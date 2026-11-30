@@ -25,6 +25,22 @@ fn test_recall_at_k_empty_truth() {
 }
 
 #[test]
+fn test_recall_at_k_counts_a_duplicated_result_once() {
+    let ground_truth = vec![1, 2];
+    let results = vec![1, 1, 1];
+    let recall = recall_at_k(&ground_truth, &results);
+    assert!((recall - 0.5).abs() < 1e-5, "recall {recall} must be 1/2");
+}
+
+#[test]
+fn test_recall_at_k_expects_a_duplicated_truth_id_once() {
+    let ground_truth = vec![1, 1, 2];
+    let results = vec![1, 2];
+    let recall = recall_at_k(&ground_truth, &results);
+    assert!((recall - 1.0).abs() < 1e-5, "recall {recall} must be 2/2");
+}
+
+#[test]
 fn test_precision_at_k_perfect() {
     let ground_truth = vec![1, 2, 3, 4, 5];
     let results = vec![1, 2, 3];
@@ -38,6 +54,17 @@ fn test_precision_at_k_partial() {
     let results = vec![1, 4, 5, 6, 7];
     let precision = precision_at_k(&ground_truth, &results);
     assert!((precision - 0.2).abs() < 1e-5); // 1/5
+}
+
+#[test]
+fn test_precision_at_k_counts_a_duplicated_result_once() {
+    let ground_truth = vec![1];
+    let results = vec![1, 1];
+    let precision = precision_at_k(&ground_truth, &results);
+    assert!(
+        (precision - 0.5).abs() < 1e-5,
+        "precision {precision} must be 1/2"
+    );
 }
 
 #[test]
