@@ -1306,6 +1306,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **VelesQL `CONTAINS` takes its mode from the quantifier it parsed**
+  (core, every binding, 2026-12-01). The parser picked `ALL`/`ANY` by
+  searching the whole expression's upper-cased text for `CONTAINS ALL` /
+  `CONTAINS ANY`, column name and string literals included, with exactly one
+  space. `tags CONTAINS ANY ('contains all', 'x')` parsed as `ALL` and
+  silently dropped rows holding only `'x'`; `tags CONTAINS 'contains any'`
+  and `tags CONTAINS  ANY ('a')` (two spaces, a tab or a newline — all valid
+  whitespace) were refused with `E001`. After: the grammar names the
+  quantifier (`contains_quantifier`) and the parser reads the mode from that
+  token; the language itself is unchanged.
+
 - **Relative-score fusion: an id repeated within one branch keeps its best
   score** (core, WASM, 2026-12-01). `min_max_normalize` — the normalizer of
   `RelativeScore` and `WeightedRelativeScore` — let the last occurrence of an

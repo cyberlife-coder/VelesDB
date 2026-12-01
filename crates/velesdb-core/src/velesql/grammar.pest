@@ -451,11 +451,13 @@ like_op = { ^"ILIKE" | ^"LIKE" }
 contains_text_expr = { where_column ~ ^"CONTAINS_TEXT" ~ string }
 
 // CONTAINS expression: column CONTAINS value | column CONTAINS ANY/ALL (values)
+// The quantifier is a rule of its own so the parser reads which one matched
+// from the tree instead of searching the expression's text.
 contains_expr = {
-    where_column ~ ^"CONTAINS" ~ ^"ALL" ~ "(" ~ value_list ~ ")" |
-    where_column ~ ^"CONTAINS" ~ ^"ANY" ~ "(" ~ value_list ~ ")" |
+    where_column ~ ^"CONTAINS" ~ contains_quantifier ~ "(" ~ value_list ~ ")" |
     where_column ~ ^"CONTAINS" ~ value
 }
+contains_quantifier = { ^"ALL" | ^"ANY" }
 
 // GEO_DISTANCE expression: GEO_DISTANCE(column, lat, lng) op meters
 geo_number = { float | integer }
