@@ -849,6 +849,11 @@ fn rsf_branch_weights(
 
 /// Min-max normalize a branch of `(id, score)` pairs to the `[0, 1]` range.
 ///
+/// An id repeated within the branch keeps its best (highest) score, the same
+/// rule every other fusion strategy applies to a repeated id; the range is
+/// taken over those best scores, so a superseded duplicate moves no other
+/// document's normalized score.
+///
 /// If the score range is smaller than `f32::EPSILON` (all scores effectively
 /// equal), every item receives `0.5` rather than dividing by (near) zero.
 ///
@@ -859,24 +864,25 @@ fn rsf_branch_weights(
 /// issue #1545).
 #[must_use]
 pub fn min_max_normalize(branch: &[(u64, f32)]) -> HashMap<u64, f32> {
-    if branch.is_empty() {
-        return HashMap::new();
+    let mut out: HashMap<u64, f32> = HashMap::with_capacity(branch.len());
+    for &(id, s) in branch {
+        out.entry(id)
+            .and_modify(|best| *best = best.max(s))
+            .or_insert(s);
     }
     // Single pass to find both min and max.
-    let (min, max) = branch
-        .iter()
-        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &(_, s)| {
+    let (min, max) = out
+        .values()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &s| {
             (lo.min(s), hi.max(s))
         });
     let range = max - min;
-    let mut out = HashMap::with_capacity(branch.len());
-    for &(id, s) in branch {
-        let norm = if range < f32::EPSILON {
+    for s in out.values_mut() {
+        *s = if range < f32::EPSILON {
             0.5
         } else {
-            (s - min) / range
+            (*s - min) / range
         };
-        out.insert(id, norm);
     }
     out
 }
