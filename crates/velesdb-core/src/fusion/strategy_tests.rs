@@ -265,6 +265,46 @@ fn test_min_max_normalize_empty_branch() {
     assert!(min_max_normalize(&branch).is_empty());
 }
 
+#[test]
+fn test_min_max_normalize_repeated_id_keeps_its_best_score() {
+    // The later, worse `(1, 0.1)` must neither overwrite doc 1's best score
+    // nor stretch the range the other documents are normalized against.
+    let branch = vec![(1u64, 0.9), (2u64, 0.5), (3u64, 0.3), (1u64, 0.1)];
+    let normalized = min_max_normalize(&branch);
+    assert_eq!(normalized.len(), 3);
+    assert!((normalized[&1] - 1.0).abs() < 1e-6);
+    assert!((normalized[&2] - (0.2 / 0.6)).abs() < 1e-6);
+    assert!((normalized[&3] - 0.0).abs() < 1e-6);
+}
+
+#[test]
+fn test_relative_score_repeated_id_ranks_by_its_best_score() {
+    let strategy = FusionStrategy::relative_score(0.5, 0.5).expect("weights");
+    let fused = strategy
+        .fuse(vec![vec![(1, 0.9), (2, 0.5), (1, 0.1)], vec![]])
+        .expect("fuse");
+    assert_eq!(
+        fused[0].0, 1,
+        "doc 1's best score ranks it first: {fused:?}"
+    );
+    assert!((fused[0].1 - 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn test_relative_score_repeated_id_on_a_distance_branch_keeps_the_nearest() {
+    let strategy = FusionStrategy::relative_score(0.5, 0.5).expect("weights");
+    let fused = strategy
+        .fuse_with_directions(
+            vec![vec![(1, 0.1), (2, 0.5), (1, 0.9)], vec![]],
+            &[
+                ScoreDirection::LowerIsBetter,
+                ScoreDirection::HigherIsBetter,
+            ],
+        )
+        .expect("fuse");
+    assert_eq!(fused[0].0, 1, "doc 1's nearest distance wins: {fused:?}");
+}
+
 // =============================================================================
 // Test helpers
 // =============================================================================
