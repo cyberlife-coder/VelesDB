@@ -250,7 +250,8 @@ pub(crate) fn wal_truncate(wal_path: &Path) -> Result<()> {
 ///
 /// Missing WAL file returns `Ok(0)`. A truncated final entry (partial
 /// crash during append) is logged at `warn` level and skipped. Unknown
-/// opcodes are logged and skipped without aborting replay.
+/// opcodes, empty entries and entries too short for their opcode are
+/// logged and skipped without aborting replay.
 ///
 /// # Errors
 ///
@@ -272,6 +273,12 @@ pub(crate) fn wal_replay(wal_path: &Path, index: &Bm25Index) -> Result<u64> {
             break;
         };
         pos = body_start;
+        if body_len == 0 {
+            // No encoder writes an empty body; a zero-filled tail (power cut
+            // after delayed allocation) is a run of them. Nothing to apply.
+            tracing::warn!("BM25 WAL empty entry at offset {body_start}");
+            continue;
+        }
         if pos + body_len > data.len() {
             tracing::warn!(
                 "BM25 WAL truncated at offset {body_start}: declared {body_len} bytes but only {} remain",
@@ -304,7 +311,7 @@ fn replay_single_entry(
 ) -> Result<u64> {
     match op {
         WAL_OP_ADD => replay_add_entry(data, pos, body_start, body_len, index),
-        WAL_OP_REMOVE => replay_remove_entry(data, pos, index),
+        WAL_OP_REMOVE => replay_remove_entry(data, pos, body_start, body_len, index),
         unknown => {
             tracing::warn!("BM25 WAL unknown op 0x{unknown:02x} at offset {body_start}");
             *pos = body_start + body_len;
@@ -344,7 +351,18 @@ fn replay_add_entry(
 }
 
 /// Replays a single `remove_document` entry.
-fn replay_remove_entry(data: &[u8], pos: &mut usize, index: &Bm25Index) -> Result<u64> {
+fn replay_remove_entry(
+    data: &[u8],
+    pos: &mut usize,
+    body_start: usize,
+    body_len: usize,
+    index: &Bm25Index,
+) -> Result<u64> {
+    if body_len < REMOVE_ENTRY_HEADER {
+        tracing::warn!("BM25 WAL remove entry too short at offset {body_start}");
+        *pos = body_start + body_len;
+        return Ok(0);
+    }
     let id = read_le_u64(data, *pos)?;
     *pos += 8;
     index.remove_document(id);
@@ -353,16 +371,16 @@ fn replay_remove_entry(data: &[u8], pos: &mut usize, index: &Bm25Index) -> Resul
 
 #[inline]
 fn read_le_u64(data: &[u8], pos: usize) -> Result<u64> {
-    data[pos..pos + 8]
-        .try_into()
+    data.get(pos..pos + 8)
+        .and_then(|b| b.try_into().ok())
         .map(u64::from_le_bytes)
-        .map_err(|_| Error::Index(format!("BM25 WAL: corrupt u64 at offset {pos}")))
+        .ok_or_else(|| Error::Index(format!("BM25 WAL: corrupt u64 at offset {pos}")))
 }
 
 #[inline]
 fn read_le_u32(data: &[u8], pos: usize) -> Result<u32> {
-    data[pos..pos + 4]
-        .try_into()
+    data.get(pos..pos + 4)
+        .and_then(|b| b.try_into().ok())
         .map(u32::from_le_bytes)
-        .map_err(|_| Error::Index(format!("BM25 WAL: corrupt u32 at offset {pos}")))
+        .ok_or_else(|| Error::Index(format!("BM25 WAL: corrupt u32 at offset {pos}")))
 }
