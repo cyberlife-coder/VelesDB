@@ -43,23 +43,40 @@ impl VisibleColumn<'_> {
             return false;
         }
         if !qualified_wildcard(&query.select.columns) {
-            return true;
+            return !position_realigns_id(query, self.position);
         }
         let (columns, _) = super::set_operation::select_fields(&query.select.columns);
         columns
             .iter()
             .any(|col| source_within(&col.name, self.output))
-            && query
-                .compound
-                .iter()
-                .flat_map(|c| &c.operations)
-                .all(|(_, operand)| {
-                    super::set_operation::select_fields(&operand.columns)
-                        .0
-                        .get(self.position)
-                        .is_some_and(|col| col.name == "id")
-                })
+            && operand_columns_at(query, self.position)
+                .all(|column| column.is_some_and(|col| col.name == "id"))
     }
+}
+
+fn operand_columns_at(query: &Query, position: usize) -> impl Iterator<Item = Option<&Column>> {
+    query
+        .compound
+        .iter()
+        .flat_map(|compound| &compound.operations)
+        .map(move |(_, operand)| {
+            super::set_operation::select_fields(&operand.columns)
+                .0
+                .get(position)
+        })
+}
+
+fn position_realigns_id(query: &Query, position: usize) -> bool {
+    operand_columns_at(query, position)
+        .flatten()
+        .any(|col| col.name != "id")
+}
+
+fn window_shadows_column(columns: &SelectColumns, name: &str) -> bool {
+    super::set_operation::select_fields(columns)
+        .1
+        .iter()
+        .any(|wf| super::set_operation::window_name(wf) == name)
 }
 
 /// A repeated source, or a selected path below another selected source, needs
@@ -194,7 +211,9 @@ impl<'a> CompoundProjection<'a> {
                 super::set_operation::select_fields(&operand.columns)
                     .0
                     .get(position)
-                    .is_some_and(|col| col.name != name)
+                    .is_some_and(|col| {
+                        col.name != name || window_shadows_column(&operand.columns, name)
+                    })
             });
         if other_source {
             self.positional_vectors.push((name, position));
@@ -244,7 +263,7 @@ impl<'a> CompoundProjection<'a> {
                 .rev()
                 .filter(|col| OrderName::of(col.output) == kind)
                 .collect();
-            layout.bind_slots(&group, &mut used, kind);
+            layout.bind_slots(&group, &mut used, kind, query);
         }
         layout
     }
@@ -270,10 +289,11 @@ impl<'a> CompoundProjection<'a> {
         group: &[&VisibleColumn<'a>],
         used: &mut FxHashSet<&'a str>,
         kind: OrderName,
+        query: &Query,
     ) {
         let mut pending = Vec::new();
         for col in group {
-            let field = if col.source == "id" {
+            let field = if col.reads_point_id(query) {
                 ProjectedField::Source("id")
             } else if OrderName::of(col.source) <= kind && used.insert(col.source) {
                 ProjectedField::Published(col.source)
@@ -483,7 +503,11 @@ fn needs_positional_slots(
     published: bool,
     ranks: &[String],
 ) -> bool {
-    if !ranks.is_empty() {
+    if columns.iter().enumerate().any(|(i, col)| {
+        window_shadows_column(&query.select.columns, &col.name)
+            || (col.name == "id" && position_realigns_id(query, i))
+    }) || !ranks.is_empty()
+    {
         return true;
     }
     if qualified_wildcard(&query.select.columns) {

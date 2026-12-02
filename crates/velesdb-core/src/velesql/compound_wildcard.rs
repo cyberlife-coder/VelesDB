@@ -1,7 +1,7 @@
 //! Explicit outputs over a wildcard retain the rest of the source document.
 use super::{
-    listed_fields, row_key, select_fields, window_name, CompoundProjection, KeyedRow, OperandField,
-    ProjectedField, Query, SearchResult, SelectColumns, SelectStatement,
+    listed_fields, operand_key, projected_fields, select_fields, window_name, CompoundProjection,
+    KeyedRow, OperandField, ProjectedField, Query, SearchResult, SelectColumns, SelectStatement,
 };
 use serde_json::Value;
 
@@ -57,7 +57,10 @@ pub(super) fn keyed(
     if !super::super::compound_projection::qualified_wildcard(&query.select.columns) {
         return rows
             .into_iter()
-            .map(|row| (row_key(&row, &select.columns), row, operand))
+            .map(|row| {
+                let fields = projected_fields(&select.columns);
+                (operand_key(&row, &select.columns, fields), row, operand)
+            })
             .collect();
     }
     let key = WildcardKey::new(&select.columns, query);

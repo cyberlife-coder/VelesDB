@@ -181,6 +181,10 @@ pub fn operand_queries(query: &Query, ceiling: u64) -> Vec<Query> {
 /// point ID and the supplied payload, including members covered by explicit
 /// aliases. Selected similarity scores also contribute to the key.
 ///
+/// When a window shadows a listed source retained for similarity ordering,
+/// the operand key includes both the retained source and the rank. The
+/// compound compares the selected rank where that source is used only to sort.
+///
 /// [`execute_compound`] aligns operands by position and compares the outputs
 /// published over a qualified wildcard. For `t.*, a AS label`, the operand key
 /// includes the stored `label`. The compound publishes `a` under that name.
@@ -206,13 +210,21 @@ pub fn operand_queries(query: &Query, ceiling: u64) -> Vec<Query> {
 /// ```
 #[must_use]
 pub fn row_key(result: &SearchResult, columns: &SelectColumns) -> String {
+    operand_key(result, columns, listed_fields(columns))
+}
+
+fn operand_key<'a>(
+    result: &SearchResult,
+    columns: &SelectColumns,
+    fields: impl Iterator<Item = OperandField<'a>>,
+) -> String {
     let (listed, include_score) = key_columns(columns);
     let lists_windows = matches!(columns, SelectColumns::Mixed { window_functions, qualified_wildcards, .. }
         if !window_functions.is_empty() && qualified_wildcards.is_empty());
     if !listed.is_empty() || lists_windows {
         return projected_values_key(
             result,
-            &mut listed_fields(columns).map(|field| field.read(result)),
+            &mut fields.map(|field| field.read(result)),
             include_score,
         );
     }
@@ -462,7 +474,7 @@ fn column_renames<'a>(
     // An identity assignment still restores a window output if an earlier
     // position writes the same name. Read its value before any assignment.
     let mut changed = rustc_hash::FxHashSet::default();
-    let mut renames: Vec<_> = listed_fields(columns)
+    let mut renames: Vec<_> = projected_fields(columns)
         .zip(listed_fields(first).enumerate().map(|(i, field)| {
             layout.map_or(Some(field.storage()), |l| l.destination(i, field.storage()))
         }))
@@ -556,6 +568,15 @@ pub(super) fn select_fields(
     }
 }
 
+/// A windowed SELECT publishes the rank under its name. A saved source at
+/// that name is read separately by the positional similarity sort.
+fn projected_fields(columns: &SelectColumns) -> impl Iterator<Item = OperandField<'_>> {
+    listed_fields(columns).map(|field| match field {
+        OperandField::RankInput(name) => OperandField::Rank(name),
+        other => other,
+    })
+}
+
 fn listed_fields(columns: &SelectColumns) -> impl Iterator<Item = OperandField<'_>> {
     let (cols, windows) = select_fields(columns);
     let wildcard = super::compound_projection::qualified_wildcard(columns);
@@ -595,7 +616,7 @@ fn listed_fields(columns: &SelectColumns) -> impl Iterator<Item = OperandField<'
     named.chain(ranks)
 }
 
-fn window_name(window: &super::WindowFunction) -> &str {
+pub(super) fn window_name(window: &super::WindowFunction) -> &str {
     window
         .alias
         .as_deref()

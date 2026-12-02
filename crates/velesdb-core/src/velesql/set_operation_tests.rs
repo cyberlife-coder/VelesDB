@@ -183,6 +183,35 @@ fn window_outputs_are_part_of_a_rows_identity() {
     assert_eq!(ids(&rows), [1, 2], "(tech, 1) and (tech, 2) are two rows");
 }
 
+#[test]
+fn the_standalone_operand_key_includes_the_source_retained_for_sorting() {
+    let query = parse(
+        "SELECT id AS picked, RANK() OVER (ORDER BY id) AS r FROM lhs UNION
+         SELECT b AS picked, RANK() OVER (ORDER BY id) AS b FROM rhs
+         ORDER BY similarity(id, [1, 0]) DESC",
+    );
+    let right = &operand_queries(&query, 10)[1].select;
+    let columns = &right.columns;
+    let names = crate::velesql::compound_rank_inputs(&query, columns);
+    let mut rows = vec![row(2, 1.0, json!({"b": [0, 1]}))];
+    let mut inputs = WindowInputs::capture(right, &rows);
+    crate::velesql::window_evaluator::evaluate_compound_windows(
+        &mut rows,
+        select_fields(columns).1,
+        &mut inputs,
+        &names,
+    )
+    .unwrap();
+    inputs.publish(&mut rows, columns, 0);
+
+    let raw = parse("SELECT picked, r FROM rhs");
+    let expected = row(2, 1.0, json!({"picked": [0, 1], "r": 1}));
+    assert_eq!(
+        row_key(&rows[0], columns),
+        row_key(&expected, &raw.select.columns)
+    );
+}
+
 /// A duplicate whose score wins brings its score breakdown along, so
 /// `vector_score` reads the score the row now carries.
 #[test]

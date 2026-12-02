@@ -257,7 +257,8 @@ fn positional_sources<'a>(
             matches!(&item.expr, OrderByExpr::Similarity(sim)
             if sim.field == first.name && sim.field != super::super::PRIMARY_VECTOR_FIELD)
         });
-        (first.name != own.name && named).then_some(own.name.as_str())
+        (named && (first.name != own.name || super::window_shadows_column(columns, &own.name)))
+            .then_some(own.name.as_str())
     })
 }
 

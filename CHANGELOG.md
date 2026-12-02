@@ -1317,7 +1317,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can be visible between batches. Indexed time predicates use one timestamp
   per execution. Named-vector sorting reads each row's own payload, including
   on JOIN and compound rows. A SELECT captures these vector keys before a
-  window alias can overwrite their input. JOIN windows rank the joined rows
+  window alias can overwrite their input. Set operators compare window ranks
+  in their selected positions and use the incoming vectors for similarity
+  ordering. A later operand can supply its own value for a position named
+  after the first operand's point ID. JOIN windows rank the joined rows
   and preserve the input columns named in the projection.
   `similarity(vector, $q)` scores the original vector. Bare `similarity()`
   retains the NEAR score, including PQ or OPQ scores and the index's

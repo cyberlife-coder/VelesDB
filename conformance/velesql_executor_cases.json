@@ -341,6 +341,13 @@
       "points": [
         {"id": 75, "vector": [1, 0], "payload": {"meta": {"v": 4}, "meta.v": [0, 1], "aux": {"v": 8}, "aux.v": [0, 1]}}
       ]
+    },
+    {
+      "collection": "ranked_vector", "dimension": 2, "metric": "cosine",
+      "points": [
+        {"id": 1, "vector": [1, 0], "payload": {"id": [1, 0], "b": [0, 1]}},
+        {"id": 2, "vector": [1, 0], "payload": {"b": [0, 1]}}
+      ]
     }
   ],
   "join_cases": [
@@ -1860,6 +1867,60 @@
       "query": "SELECT meta.v, id AS sample FROM typed_rows WHERE id=74 UNION ALL SELECT id, id AS sample FROM typed_rows WHERE id IN (75,77) ORDER BY similarity(meta.v,$x) DESC, id ASC LIMIT 2",
       "expect_rows": [{"meta.v": 75, "sample": 75}, {"meta.v": 77, "sample": 77}],
       "note": "An absent or null vector named id has the same score. The selected id column still reads the physical point ID."
+    },
+    {
+      "id": "P078",
+      "query": "SELECT id AS picked, RANK() OVER (ORDER BY id) AS r FROM ranked_vector WHERE id=1 UNION SELECT b AS picked, RANK() OVER (ORDER BY id) AS b FROM ranked_vector WHERE id=2 ORDER BY similarity(id,$x) DESC",
+      "expect_rows": [{"picked": 1, "r": 1}],
+      "note": "The hidden similarity input does not distinguish equal projected ranks."
+    },
+    {
+      "id": "P079",
+      "query": "SELECT id AS picked, RANK() OVER (ORDER BY id) AS r FROM ranked_vector WHERE id=1 INTERSECT SELECT b AS picked, RANK() OVER (ORDER BY id) AS b FROM ranked_vector WHERE id=2 ORDER BY similarity(id,$x) DESC",
+      "expect_rows": [{"picked": 1, "r": 1}],
+      "note": "Both operands publish the same two values."
+    },
+    {
+      "id": "P080",
+      "query": "SELECT id AS picked, RANK() OVER (ORDER BY id) AS r FROM ranked_vector WHERE id=1 EXCEPT SELECT b AS picked, RANK() OVER (ORDER BY id) AS b FROM ranked_vector WHERE id=2 ORDER BY similarity(id,$x) DESC",
+      "expect_rows": [],
+      "note": "Subtracting the matching projection leaves no rows."
+    },
+    {
+      "id": "P081",
+      "query": "SELECT id AS picked, RANK() OVER (ORDER BY id) AS r FROM ranked_vector WHERE id=1 UNION ALL SELECT b AS picked, RANK() OVER (ORDER BY id) AS b FROM ranked_vector WHERE id=2 ORDER BY similarity(id,$x) DESC",
+      "expect_rows": [{"picked": 1, "r": 1}, {"picked": 1, "r": 1}],
+      "note": "Both matching projections survive UNION ALL."
+    },
+    {
+      "id": "P082",
+      "query": "SELECT v1 AS picked, RANK() OVER (ORDER BY id) AS r FROM set_vectors WHERE id=41 UNION SELECT v2 AS picked, RANK() OVER (ORDER BY id) AS r FROM set_vectors WHERE id=42 ORDER BY similarity(v1,$x) DESC",
+      "expect_rows": [{"picked": [1, 0], "r": 1}, {"picked": [0.6, 0.8], "r": 1}],
+      "note": "The projected vectors remain distinct and the positional similarity orders them."
+    },
+    {
+      "id": "P083",
+      "query": "SELECT b AS picked, RANK() OVER (ORDER BY id) AS b FROM ranked_vector WHERE id=1 UNION SELECT v1 AS picked, RANK() OVER (ORDER BY id) AS v1 FROM set_vectors WHERE id=42 ORDER BY similarity(b,$x) DESC",
+      "expect_rows": [{"picked": 1, "b": 1}],
+      "note": "The original vector used to rank each operand does not overwrite the selected rank under another output name."
+    },
+    {
+      "id": "P084",
+      "query": "SELECT id AS picked, RANK() OVER (ORDER BY id) AS r FROM ranked_vector WHERE id=1 UNION ALL SELECT b AS picked, RANK() OVER (ORDER BY id) AS b FROM ranked_vector WHERE id=2",
+      "expect_rows": [{"picked": 1, "r": 1}, {"picked": 1, "r": 1}],
+      "note": "Both arms publish their selected values without a sort, including the rank of the point whose ID is 2."
+    },
+    {
+      "id": "P085",
+      "query": "SELECT v1 AS picked, RANK() OVER (ORDER BY id) AS r FROM set_vectors WHERE id=41 UNION ALL SELECT v1 AS other, RANK() OVER (ORDER BY id) AS v1 FROM set_vectors WHERE id=41 ORDER BY similarity(v1,$x) DESC",
+      "expect_rows": [{"picked": [0.6, 0.8], "r": 1}, {"picked": 1, "r": 1}],
+      "note": "The sort reads v1 on both operands while the second SELECT publishes the rank at the same position."
+    },
+    {
+      "id": "P086",
+      "query": "SELECT v1 AS picked, RANK() OVER (ORDER BY id) AS v1 FROM set_vectors WHERE id=41 UNION SELECT id AS other, RANK() OVER (ORDER BY id) AS s FROM set_vectors WHERE id=41",
+      "expect_rows": [{"picked": 1, "v1": 1}, {"picked": 41, "v1": 1}],
+      "note": "The first operand's rank does not overwrite the second operand's projected point ID."
     }
   ],
   "vector_group_cases": [
