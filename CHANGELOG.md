@@ -1306,6 +1306,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Payload WAL recovery on Windows** (core, 2026-12-03). Opening a WAL
+  with a torn tail and rolling back a partial append now truncate the
+  original file through a handle with write access. Subsequent records
+  survive a reopen.
+
 - **Payload WAL: a write that fails partway through a record no longer
   costs the records written after it** (core, 2026-11-20, #2850). A record
   at least as large as the `BufWriter`'s buffer goes straight to the file, so
