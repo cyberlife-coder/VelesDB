@@ -1369,6 +1369,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   After: blank entries are dropped before the filter is built, and an empty
   filter means every type, as an absent one does.
 
+- **Core: `recall_at_k` and `precision_at_k` count a repeated id once**
+  (core, 2026-11-30). Both counted every copy of a relevant id in `results`,
+  so `recall_at_k(&[a, b], &[a, a, a])` returned 1.5 and
+  `precision_at_k(&[a], &[a, a])` returned 1.0 — scores outside, or at the
+  top of, their documented `0.0..=1.0` range for a search that returned one
+  relevant document. The recall benches feed this function into the
+  Recall@10 gate, so a search returning duplicate ids could pass it with an
+  inflated score. Both now count distinct relevant ids; recall divides by the
+  number of distinct ground-truth ids, and precision keeps `results.len()` as
+  its denominator, so a duplicate still costs the slot it occupies. Results
+  without duplicates score as before.
+
+
 - **Payload WAL: a write that fails partway through a record no longer
   costs the records written after it** (core, 2026-11-20, #2850). A record
   at least as large as the `BufWriter`'s buffer goes straight to the file, so
