@@ -1249,6 +1249,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Updated the TypeScript SDK development dependencies to cross-spawn 7.1.2
+  and minimatch 11.0.10 to address GHSA-ghv9-86vm-4v8m and GHSA-cf2h-pxjq-68xw.
+
+- **cookie, curve25519-dalek and url patched for three RustSec advisories**
+  (deps, 2026-12-01). The Security Audit job failed on every pull request:
+  `cookie 0.18.1` (RUSTSEC-2026-0594, private-cookie nonces can repeat in
+  processes that fork), `curve25519-dalek 5.0.0` (RUSTSEC-2026-0620, scalar
+  multiplication arithmetic bug in the AVX-512 backend) and `url 2.5.8`
+  (RUSTSEC-2026-0592, stack overflow in `Url::origin()` on nested `blob:`
+  URLs). Lockfile-only bump to the patched releases: cookie 0.18.3,
+  curve25519-dalek 5.1.0, url 2.5.9 (form_urlencoded 1.2.3 follows url).
+
 - **The npm audit gate takes dated, per-advisory exceptions; picomatch's
   ReDoS (GHSA-fc5q-39xc-vjpf) is the first** (CI, 2026-11-17). Every high
   advisory in the `sdks/typescript`, `examples/react-wasm-search` and
@@ -1306,6 +1318,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Rank admitted rows before applying SELECT `LIMIT` and `OFFSET`** (core,
+  WASM, 2026-11-21). For example, `ORDER BY similarity(vector, $q) ASC LIMIT 1`
+  can now return the least similar row even when it occurs after the first
+  100,000 candidates. Core scans every admitted row for sort keys it can
+  compute, including scalar, arithmetic, secondary and named-vector keys.
+  The scan stores all candidate IDs and buffers O(`OFFSET + LIMIT` + batch
+  size) hydrated rows. It honors expiry, the exact similarity scan's candidate
+  ceiling, and the cardinality guard on the final rows. Concurrent writes
+  can be visible between batches. Indexed time predicates use one timestamp
+  per execution. Named-vector sorting reads each row's own payload, including
+  on JOIN and compound rows. A SELECT captures these vector keys before a
+  window alias can overwrite their input. Set operators compare window ranks
+  in their selected positions and use the incoming vectors for similarity
+  ordering. A later operand can supply its own value for a position named
+  after the first operand's point ID. JOIN windows rank the joined rows
+  and preserve the input columns named in the projection.
+  `similarity(vector, $q)` scores the original vector. Bare `similarity()`
+  retains the NEAR score, including PQ or OPQ scores and the index's
+  floating-point rounding for cosine and Jaccard.
+  Vector searches whose ranking already matches the requested order read
+  past ties at the cut, up to the fetch ceiling. Sparse rankings already
+  order equal scores by ascending ID. Reordered BM25 and sparse scores, fusions,
+  `DISTINCT`, vector grouping and window functions use up to
+  `MAX_SELECT_LIMIT` candidates and warn on a full capped fetch. WASM uses
+  this ceiling for sparse and fused searches that need it.
+
+- **VelesQL: a JOIN's alias is never taken for the FROM side** (core,
+  Python, 2026-11-20). `SelectStatement::from_alias` lists every alias in
+  scope — the FROM alias, then each JOIN alias — yet two readers still took
+  the whole list for the FROM side. JOIN pushdown named the base collection
+  by it, so a predicate on an outer join's alias (`LEFT JOIN products p …
+  WHERE p.id IS NULL`) ran on the base rows, where `p` is absent, and every
+  row passed; it now holds on the joined rows. The Python
+  `ParsedStatement.table_alias` read its first entry, the JOIN alias in
+  `FROM docs JOIN tags t`, and `table_aliases` listed each JOIN alias twice.
+  Core gains `velesql::base_alias` (the FROM's own alias, `None` when only
+  JOINs are aliased), which `velesql::base_side` is now built on: one
+  resolver for every reader. `table_alias` retains the FROM alias when a
+  JOIN reuses its name. `table_aliases` lists one entry per declaration.
+  A text `MATCH` on an aliased JOIN beside an unaliased FROM now reads the
+  joined collection's text index through the original JOIN declarations.
+
+- **An empty relationship-type filter no longer filters out every edge**
+  (REST server, CLI, 2026-11-27). `GET
+  /collections/{name}/graph/traverse/stream?relationship_types=` (or a value
+  of only commas and spaces), `velesdb graph traverse --rel-types ","` and the
+  REPL's `.graph traverse … --rel-types ,` passed a `""` type to core, which
+  reads it as a type no edge carries, so the traversal returned no node.
+  After: blank entries are dropped before the filter is built, and an empty
+  filter means every type, as an absent one does.
+
 - **Core: `recall_at_k` and `precision_at_k` count a repeated id once**
   (core, 2026-11-30). Both counted every copy of a relevant id in `results`,
   so `recall_at_k(&[a, b], &[a, a, a])` returned 1.5 and
@@ -1317,6 +1380,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   number of distinct ground-truth ids, and precision keeps `results.len()` as
   its denominator, so a duplicate still costs the slot it occupies. Results
   without duplicates score as before.
+
 
 - **Payload WAL: a write that fails partway through a record no longer
   costs the records written after it** (core, 2026-11-20, #2850). A record
