@@ -1,9 +1,36 @@
 //! Temporary fields used only while ordering a compound. Their names are
 //! chosen after inspecting the input documents and the projected columns.
 use super::{
-    occupy_order_names, qualified_wildcard, Column, CompoundProjection, FxHashSet, OrderByExpr,
+    qualified_wildcard, ArithmeticExpr, Column, CompoundProjection, FxHashSet, OrderByExpr,
     ProjectedField, Query, SearchResult, SelectColumns, SelectOrderBy, Value,
 };
+
+fn occupy_order_names<'a>(expr: &'a OrderByExpr, occupied: &mut FxHashSet<&'a str>) {
+    match expr {
+        OrderByExpr::Field(name) => {
+            occupied.insert(name);
+        }
+        OrderByExpr::Similarity(sim) => {
+            occupied.insert(&sim.field);
+        }
+        OrderByExpr::Arithmetic(arithmetic) => {
+            let mut pending = vec![arithmetic];
+            while let Some(node) = pending.pop() {
+                match node {
+                    ArithmeticExpr::Variable(name) => {
+                        occupied.insert(name);
+                    }
+                    ArithmeticExpr::BinaryOp { left, right, .. } => {
+                        pending.extend([left.as_ref(), right.as_ref()]);
+                    }
+                    ArithmeticExpr::Similarity(order) => occupy_order_names(order, occupied),
+                    ArithmeticExpr::Literal(_) => {}
+                }
+            }
+        }
+        OrderByExpr::Aggregate(_) | OrderByExpr::SimilarityBare => {}
+    }
+}
 
 /// Scalar values whose normal output slots shadow a vector input. The
 /// alternative literal keys exist only while the compound is being ordered.

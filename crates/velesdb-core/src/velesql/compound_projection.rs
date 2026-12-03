@@ -82,6 +82,9 @@ fn window_shadows_column(columns: &SelectColumns, name: &str) -> bool {
 /// A repeated source, or a selected path below another selected source, needs
 /// independent storage for the values supplied by later operands.
 fn sources_overlap(columns: &[Column]) -> bool {
+    if columns.len() < 2 {
+        return false;
+    }
     let sources: FxHashSet<&str> = columns.iter().map(|col| col.name.as_str()).collect();
     let nested = |col: &Column| {
         col.name
@@ -442,33 +445,6 @@ fn wildcard_retains_input(
         })
 }
 
-fn occupy_order_names<'a>(expr: &'a OrderByExpr, occupied: &mut FxHashSet<&'a str>) {
-    match expr {
-        OrderByExpr::Field(name) => {
-            occupied.insert(name);
-        }
-        OrderByExpr::Similarity(sim) => {
-            occupied.insert(&sim.field);
-        }
-        OrderByExpr::Arithmetic(arithmetic) => {
-            let mut pending = vec![arithmetic];
-            while let Some(node) = pending.pop() {
-                match node {
-                    ArithmeticExpr::Variable(name) => {
-                        occupied.insert(name);
-                    }
-                    ArithmeticExpr::BinaryOp { left, right, .. } => {
-                        pending.extend([left.as_ref(), right.as_ref()]);
-                    }
-                    ArithmeticExpr::Similarity(order) => occupy_order_names(order, occupied),
-                    ArithmeticExpr::Literal(_) => {}
-                }
-            }
-        }
-        OrderByExpr::Aggregate(_) | OrderByExpr::SimilarityBare => {}
-    }
-}
-
 // A slot may stand for an output if every context that reads that output as a
 // payload field also reads the slot as one. Bare similarity is a field, while
 // ScoreContext::resolve_variable reads arithmetic similarity as the score.
@@ -516,7 +492,7 @@ fn needs_positional_slots(
     if published {
         return orders_named_vector(query);
     }
-    (columns.len() >= 2 && sources_overlap(columns)) || has_positional_vector(query)
+    sources_overlap(columns) || has_positional_vector(query)
 }
 
 fn window_publishes_columns(columns: &[Column], windows: &[WindowFunction]) -> bool {
