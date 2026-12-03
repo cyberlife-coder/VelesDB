@@ -1381,6 +1381,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its denominator, so a duplicate still costs the slot it occupies. Results
   without duplicates score as before.
 
+
+- **Payload WAL recovery on Windows** (core, 2026-12-03). Opening a WAL
+  with a torn tail and rolling back a partial append now truncate the
+  original file through a handle with write access. Subsequent records
+  survive a reopen.
+- **Vector storage preserves the original offsets when interrupted twice
+  during compaction recovery.** Recovery now makes removal of the staged
+  index durable before removing the data file that marks an uncommitted
+  swap. A subsequent open can safely resume an interrupted cleanup.
+
 - **Vector storage: a compaction that fails after its data-file swap no
   longer serves wrong vectors after the next growth** (core, 2026-11-28).
   The swap of `vectors.dat` is compaction's commit point; the mmap and the
@@ -1390,10 +1400,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which stayed on the replaced inode. The next `ensure_capacity` grew and
   remapped *that* file under compacted offsets: surviving vectors read back
   as zeros or as other vectors' bytes, and new writes went to an unlinked
-  file. After: `CompactionContext::compact` hands back the compacted file it
-  opened at the swap, and the storage adopts it whatever the result, with
-  no second open that could fail
-  (`test_compact_finalize_failure_keeps_data_file_on_compacted_file`).
+  file. Compaction now adopts the staged file and its writable mapping as soon
+  as the rename commits. Reads and later growth use that same file even
+  when reopening it by name would fail. Before starting another compacted
+  layout, a retry makes the preceding index durable and preserves later
+  writes in the WAL. On Windows, a failed retry keeps the original backup
+  available for recovery.
 
 - **Filters: an array or object compares its numbers by value, as a scalar
   does** (core, 2026-11-29). `values_equal` compared composites with
