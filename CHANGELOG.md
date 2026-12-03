@@ -1249,6 +1249,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Updated the TypeScript SDK development dependencies to cross-spawn 7.1.2
+  and minimatch 11.0.10 to address GHSA-ghv9-86vm-4v8m and GHSA-cf2h-pxjq-68xw.
+
+- **cookie, curve25519-dalek and url patched for three RustSec advisories**
+  (deps, 2026-12-01). The Security Audit job failed on every pull request:
+  `cookie 0.18.1` (RUSTSEC-2026-0594, private-cookie nonces can repeat in
+  processes that fork), `curve25519-dalek 5.0.0` (RUSTSEC-2026-0620, scalar
+  multiplication arithmetic bug in the AVX-512 backend) and `url 2.5.8`
+  (RUSTSEC-2026-0592, stack overflow in `Url::origin()` on nested `blob:`
+  URLs). Lockfile-only bump to the patched releases: cookie 0.18.3,
+  curve25519-dalek 5.1.0, url 2.5.9 (form_urlencoded 1.2.3 follows url).
+
 - **The npm audit gate takes dated, per-advisory exceptions; picomatch's
   ReDoS (GHSA-fc5q-39xc-vjpf) is the first** (CI, 2026-11-17). Every high
   advisory in the `sdks/typescript`, `examples/react-wasm-search` and
@@ -1331,6 +1343,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DISTINCT`, vector grouping and window functions use up to
   `MAX_SELECT_LIMIT` candidates and warn on a full capped fetch. WASM uses
   this ceiling for sparse and fused searches that need it.
+
+- **VelesQL: a JOIN's alias is never taken for the FROM side** (core,
+  Python, 2026-11-20). `SelectStatement::from_alias` lists every alias in
+  scope — the FROM alias, then each JOIN alias — yet two readers still took
+  the whole list for the FROM side. JOIN pushdown named the base collection
+  by it, so a predicate on an outer join's alias (`LEFT JOIN products p …
+  WHERE p.id IS NULL`) ran on the base rows, where `p` is absent, and every
+  row passed; it now holds on the joined rows. The Python
+  `ParsedStatement.table_alias` read its first entry, the JOIN alias in
+  `FROM docs JOIN tags t`, and `table_aliases` listed each JOIN alias twice.
+  Core gains `velesql::base_alias` (the FROM's own alias, `None` when only
+  JOINs are aliased), which `velesql::base_side` is now built on: one
+  resolver for every reader. `table_alias` retains the FROM alias when a
+  JOIN reuses its name. `table_aliases` lists one entry per declaration.
+  A text `MATCH` on an aliased JOIN beside an unaliased FROM now reads the
+  joined collection's text index through the original JOIN declarations.
 
 - **Payload WAL: a write that fails partway through a record no longer
   costs the records written after it** (core, 2026-11-20, #2850). A record
