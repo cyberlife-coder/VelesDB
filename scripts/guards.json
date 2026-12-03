@@ -42,6 +42,35 @@
   ],
   "guards": [
     {
+      "script": "scripts/cla.py",
+      "purpose": "Verify every GitHub-linked commit author against CLA evidence and verify proposed signature records against their original comments.",
+      "workflow": ".github/workflows/cla.yml",
+      "job": "cla-assistant",
+      "required": false,
+      "mode": "strict",
+      "self_test": "scripts.tests.test_cla",
+      "self_test_required": true,
+      "blind_spot": {
+        "issue": null,
+        "summary": "Publishes a per-PR commit status independently of CI Success. Local tests simulate GitHub writes. GitHub authenticates the account behind each attestation."
+      },
+      "must_refuse": [
+        {
+          "vector": "A genuine comment by the contributor with no attestation cannot yield a CLA signature receipt. The same reader checks live and proposed signatures.",
+          "files": {
+            "event.json": "{\"repository\": {\"id\": 42}, \"issue\": {\"number\": 7, \"url\": \"https://api.github.com/repos/example/project/issues/7\", \"pull_request\": {}}, \"comment\": {\"issue_url\": \"https://api.github.com/repos/example/project/issues/7\", \"user\": {\"id\": 123, \"login\": \"contributor\"}, \"id\": 111, \"created_at\": \"2026-04-27T15:41:51Z\", \"body\": \"I have a question about the CLA\"}}"
+          },
+          "argv": [
+            "receipt",
+            "{root}/event.json"
+          ],
+          "accepts": {
+            "event.json": "{\"repository\": {\"id\": 42}, \"issue\": {\"number\": 7, \"url\": \"https://api.github.com/repos/example/project/issues/7\", \"pull_request\": {}}, \"comment\": {\"issue_url\": \"https://api.github.com/repos/example/project/issues/7\", \"user\": {\"id\": 123, \"login\": \"contributor\"}, \"id\": 111, \"created_at\": \"2026-04-27T15:41:51Z\", \"body\": \"I have read the CLA Document and I hereby sign the CLA\"}}"
+          }
+        }
+      ]
+    },
+    {
       "script": "scripts/check_prod_unwraps.py",
       "purpose": "No .unwrap()/.expect() in production code (QUALITY_BAR Gate 3).",
       "workflow": ".github/workflows/ci.yml",
