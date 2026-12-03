@@ -164,3 +164,24 @@ fn test_discard_with_an_empty_buffer_cuts_the_fragment() {
 
     assert_eq!(file.metadata().expect("metadata").len(), 30);
 }
+
+#[test]
+fn rollback_truncates_the_open_append_file_after_its_path_is_replaced() {
+    use std::io::Write;
+    let dir = TempDir::new().expect("temp dir");
+    let path = dir.path().join("payloads.log");
+    let moved = dir.path().join("moved.log");
+    let mut writer = std::fs::OpenOptions::new()
+        .create_new(true)
+        .append(true)
+        .open(&path)
+        .expect("append-only WAL");
+    writer.write_all(b"goodtorn").expect("write torn tail");
+    std::fs::rename(&path, &moved).expect("move open file");
+    std::fs::write(&path, b"replacement").expect("replace path");
+
+    discard_torn_record(&writer, 0, 4).expect("truncate original WAL");
+    writer.write_all(b"next").expect("append after rollback");
+    assert_eq!(std::fs::read(moved).expect("original WAL"), b"goodnext");
+    assert_eq!(std::fs::read(path).expect("replacement"), b"replacement");
+}

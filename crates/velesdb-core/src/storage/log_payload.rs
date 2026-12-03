@@ -200,7 +200,7 @@ impl LogPayloadStorage {
         if good_len >= wal_len {
             return Ok(wal_len);
         }
-        wal.get_ref().set_len(good_len)?;
+        super::log_payload_io::truncate_append_file(wal.get_ref(), good_len)?;
         wal.get_ref().sync_all()?;
         tracing::warn!(
             kept_bytes = good_len,
