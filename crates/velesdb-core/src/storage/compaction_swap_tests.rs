@@ -188,3 +188,54 @@ mod retry {
         Ok(())
     }
 }
+
+mod discard {
+    use super::super::recover_compaction_artifacts;
+    use std::{fs, io};
+
+    #[cfg(unix)]
+    #[test]
+    fn empty_parent_syncs_the_current_directory() -> io::Result<()> {
+        super::super::durable_rename_barrier(Some(std::path::Path::new("")), &[])
+    }
+
+    #[test]
+    fn failed_index_discard_keeps_the_uncommitted_marker() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path().join("vectors.dat");
+        let index = dir.path().join("vectors.idx");
+        let data_stage = dir.path().join("vectors.dat.tmp");
+        let index_stage = dir.path().join("vectors.idx.tmp");
+        fs::write(&data, b"old data")?;
+        fs::write(&index, b"old offsets")?;
+        fs::write(&data_stage, b"uncommitted data")?;
+        // A directory forces remove_file to fail on every supported platform.
+        fs::create_dir(&index_stage)?;
+        assert!(recover_compaction_artifacts(&data).is_err());
+        assert_eq!(fs::read(&data_stage)?, b"uncommitted data");
+        fs::remove_dir(&index_stage)?;
+        fs::write(&index_stage, b"uncommitted offsets")?;
+        recover_compaction_artifacts(&data)?;
+        assert_eq!(fs::read(index)?, b"old offsets");
+        assert!(!data_stage.exists());
+        assert!(!index_stage.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_after_discarding_the_index_keeps_original_offsets() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path().join("vectors.dat");
+        let index = dir.path().join("vectors.idx");
+        let stage = dir.path().join("vectors.dat.tmp");
+        fs::write(&data, b"old data")?;
+        fs::write(&index, b"old offsets")?;
+        // Process stopped after removing the index sidecar, before removing
+        // the data marker. The copy was never committed.
+        fs::write(&stage, b"uncommitted data")?;
+        recover_compaction_artifacts(&data)?;
+        assert_eq!(fs::read(index)?, b"old offsets");
+        assert!(!stage.exists());
+        Ok(())
+    }
+}

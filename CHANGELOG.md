@@ -1306,6 +1306,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Vector storage preserves the original offsets when interrupted twice
+  during compaction recovery.** Recovery now makes removal of the staged
+  index durable before removing the data file that marks an uncommitted
+  swap. A subsequent open can safely resume an interrupted cleanup.
+
 - **Vector storage: a compaction that fails after its data-file swap no
   longer serves wrong vectors after the next growth** (core, 2026-11-28).
   The swap of `vectors.dat` is compaction's commit point; the mmap and the
