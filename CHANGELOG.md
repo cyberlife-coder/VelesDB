@@ -1249,6 +1249,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Updated the TypeScript SDK development dependencies to cross-spawn 7.1.2
+  and minimatch 11.0.10 to address GHSA-ghv9-86vm-4v8m and GHSA-cf2h-pxjq-68xw.
+
+- **cookie, curve25519-dalek and url patched for three RustSec advisories**
+  (deps, 2026-12-01). The Security Audit job failed on every pull request:
+  `cookie 0.18.1` (RUSTSEC-2026-0594, private-cookie nonces can repeat in
+  processes that fork), `curve25519-dalek 5.0.0` (RUSTSEC-2026-0620, scalar
+  multiplication arithmetic bug in the AVX-512 backend) and `url 2.5.8`
+  (RUSTSEC-2026-0592, stack overflow in `Url::origin()` on nested `blob:`
+  URLs). Lockfile-only bump to the patched releases: cookie 0.18.3,
+  curve25519-dalek 5.1.0, url 2.5.9 (form_urlencoded 1.2.3 follows url).
+
 - **The npm audit gate takes dated, per-advisory exceptions; picomatch's
   ReDoS (GHSA-fc5q-39xc-vjpf) is the first** (CI, 2026-11-17). Every high
   advisory in the `sdks/typescript`, `examples/react-wasm-search` and
