@@ -341,28 +341,26 @@ fn recover_staged_compaction(data_path: &Path) -> io::Result<()> {
     let idx_tmp_path = data_path.with_file_name("vectors.idx.tmp");
 
     if new_path.try_exists()? {
-        // The data stage marks an uncommitted swap. Keep it until the staged
-        // index is durably gone, or a second recovery could promote offsets
-        // for data that never replaced vectors.dat.
-        if idx_tmp_path.try_exists()? {
-            std::fs::remove_file(&idx_tmp_path)?;
-        }
-        // Repeat the barrier even if the previous recovery removed the index
-        // and failed to sync. The data stage is still unopened and unmapped.
-        durable_rename_barrier(data_path.parent(), &[&new_path])?;
-        std::fs::remove_file(&new_path)?;
-    } else if idx_tmp_path.try_exists()? {
-        // The swap committed (vectors.dat.tmp was consumed by the rename) but
-        // the crash hit before the index promotion. Finish the commit so the
-        // on-disk index matches the compacted layout. The stale WAL is left
-        // alone on purpose: replaying it onto the promoted index converges
-        // (store records carry the full vector value, deletes replay in
-        // order), and the normal replay flow truncates it once the recovered
-        // state is durable.
-        promote_index_sidecar(&idx_tmp_path, &data_path.with_file_name("vectors.idx"))?;
+        return discard_uncommitted_stage(&new_path, &idx_tmp_path);
     }
-
+    if idx_tmp_path.try_exists()? {
+        // The data swap consumed its stage but the index was not promoted.
+        // Leave the WAL for normal replay: stores carry their full values and
+        // deletes replay in order.
+        return promote_index_sidecar(&idx_tmp_path, &data_path.with_file_name("vectors.idx"));
+    }
     Ok(())
+}
+
+/// Keep the uncommitted marker until the staged offsets are durably gone.
+fn discard_uncommitted_stage(data_stage: &Path, index_stage: &Path) -> io::Result<()> {
+    if index_stage.try_exists()? {
+        std::fs::remove_file(index_stage)?;
+    }
+    // Repeat the barrier even if the previous recovery removed the index and
+    // failed to sync. This storage has not mapped the data stage during open.
+    durable_rename_barrier(data_stage.parent(), &[data_stage])?;
+    std::fs::remove_file(data_stage)
 }
 
 /// Preserve the last committed layout before a new data stage can make
@@ -380,7 +378,7 @@ fn settle_index_before_staging(
     // durability barrier. This is indistinguishable after reopening from an
     // ordinary index. Keep the WAL: writes since that swap still need it.
     if index.try_exists()? {
-        durable_rename_barrier(Some(dir), &[&index])?;
+        return durable_rename_barrier(Some(dir), &[&index]);
     }
     Ok(())
 }
