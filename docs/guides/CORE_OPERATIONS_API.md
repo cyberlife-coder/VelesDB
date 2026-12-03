@@ -575,8 +575,8 @@ use velesdb_core::{
 let truth: Vec<u64> = vec![1, 2, 3];
 let top_3: Vec<u64> = vec![1, 4, 2];          // pass the top-k slice yourself
 
-let recall = recall_at_k(&truth, &top_3);       // 2/3: found / |truth|
-let precision = precision_at_k(&truth, &top_3); // 2/3: found / |results|
+let recall = recall_at_k(&truth, &top_3);       // 2/3: distinct ids found / |truth|
+let precision = precision_at_k(&truth, &top_3); // 2/3: distinct ids found / |results|
 let first_hit = mrr(&truth, &top_3);            // 1.0: rank 1 is relevant
 let graded = ndcg_at_k(&[3.0, 0.0, 2.0], 3);    // graded relevance per returned rank
 
