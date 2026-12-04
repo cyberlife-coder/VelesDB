@@ -24,28 +24,28 @@ const WAL_HEADER_LEN: usize = 13;
 /// Reads a little-endian `u64` from `data[pos..pos+8]`.
 #[inline]
 pub(super) fn read_le_u64(data: &[u8], pos: usize, context: &str) -> Result<u64> {
-    data[pos..pos + 8]
-        .try_into()
+    data.get(pos..pos + 8)
+        .and_then(|b| b.try_into().ok())
         .map(u64::from_le_bytes)
-        .map_err(|_| Error::SparseIndexError(format!("{context} at offset {pos}")))
+        .ok_or_else(|| Error::SparseIndexError(format!("{context} at offset {pos}")))
 }
 
 /// Reads a little-endian `u32` from `data[pos..pos+4]`.
 #[inline]
 pub(super) fn read_le_u32(data: &[u8], pos: usize, context: &str) -> Result<u32> {
-    data[pos..pos + 4]
-        .try_into()
+    data.get(pos..pos + 4)
+        .and_then(|b| b.try_into().ok())
         .map(u32::from_le_bytes)
-        .map_err(|_| Error::SparseIndexError(format!("{context} at offset {pos}")))
+        .ok_or_else(|| Error::SparseIndexError(format!("{context} at offset {pos}")))
 }
 
 /// Reads a little-endian `f32` from `data[pos..pos+4]`.
 #[inline]
 pub(super) fn read_le_f32(data: &[u8], pos: usize, context: &str) -> Result<f32> {
-    data[pos..pos + 4]
-        .try_into()
+    data.get(pos..pos + 4)
+        .and_then(|b| b.try_into().ok())
         .map(f32::from_le_bytes)
-        .map_err(|_| Error::SparseIndexError(format!("{context} at offset {pos}")))
+        .ok_or_else(|| Error::SparseIndexError(format!("{context} at offset {pos}")))
 }
 
 // ---------------------------------------------------------------------------
@@ -308,6 +308,12 @@ fn replay_wal_bytes(data: &[u8], mut pos: usize, index: &SparseInvertedIndex) ->
         };
         pos += 4;
 
+        if total_len == 0 {
+            // No encoder writes an empty body; a zero-filled tail (power cut
+            // after delayed allocation) is a run of them. Torn, like a short upsert.
+            tracing::warn!("Sparse WAL empty entry at offset {body_start}");
+            break;
+        }
         if pos + total_len > data.len() {
             tracing::warn!(
                 "Sparse WAL truncated at offset {body_start}: declared {total_len} bytes but only {} remain",
@@ -392,6 +398,10 @@ fn replay_single_entry(
             Ok(Some((new_pos, 1)))
         }
         WAL_OP_DELETE => {
+            if total_len < 1 + 8 {
+                tracing::warn!("Sparse WAL delete entry too short at offset {body_start}");
+                return Ok(None);
+            }
             let point_id = read_le_u64(data, pos, "WAL entry corrupted: bad point_id bytes")?;
             index.delete(point_id);
             Ok(Some((pos + 8, 1)))

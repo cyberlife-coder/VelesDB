@@ -1440,6 +1440,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whitespace) were refused with `E001`. After: the grammar names the
   quantifier (`contains_quantifier`) and the parser reads the mode from that
   token; the language itself is unchanged.
+- **A BM25 or sparse WAL with an empty or short frame no longer panics on
+  open** (core, 2026-12-02). Replay read the opcode of a zero-length frame
+  past the end of the file, so a WAL ending in zeros — what a power cut after
+  delayed allocation leaves — panicked on collection open instead of being
+  skipped as a torn tail. A BM25 remove frame or sparse delete frame too short
+  for its point id read the next frame's bytes as that id: at the end of the
+  file it panicked, mid-file it dropped the next frame (a BM25 document lost on
+  recovery). After: BM25 replay skips empty and too-short remove frames, as it
+  already did a too-short add; sparse replay stops at them, as it already did
+  at a too-short upsert; the byte readers return their "corrupt" error instead
+  of panicking on a slice past the end.
+
 - **Payload WAL: a write that fails partway through a record no longer
   costs the records written after it** (core, 2026-11-20, #2850). A record
   at least as large as the `BufWriter`'s buffer goes straight to the file, so
