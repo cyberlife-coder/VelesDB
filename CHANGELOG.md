@@ -1418,6 +1418,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   members. Reachable through the JSON `Filter` API (REST, SDKs, WASM) and the
   `Condition` builders; VelesQL has no composite literals.
 
+- **Relative-score fusion: an id repeated within one branch keeps its best
+  score** (core, WASM, 2026-12-01). `min_max_normalize` — the normalizer of
+  `RelativeScore` and `WeightedRelativeScore` — let the last occurrence of an
+  id overwrite the earlier ones, so `[(1, 0.9), (2, 0.5), (1, 0.1)]` scored
+  doc 1 at `0.0` and ranked it below doc 2; the superseded score also stayed
+  in the min/max range and shifted every other document's normalized score.
+  Every other strategy (`Average`, `Maximum`, `Weighted`, `RRF`,
+  `WeightedRRF`) already kept a repeated id's best score or rank. After: the
+  branch is reduced to each id's best score (the nearest, on a
+  `LowerIsBetter` branch passed to `fuse_with_directions`) before the range is
+  taken.
+
 - **Payload WAL: a write that fails partway through a record no longer
   costs the records written after it** (core, 2026-11-20, #2850). A record
   at least as large as the `BufWriter`'s buffer goes straight to the file, so
