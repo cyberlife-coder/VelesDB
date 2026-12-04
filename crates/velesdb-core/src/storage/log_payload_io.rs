@@ -186,13 +186,49 @@ pub(super) fn discard_torn_record(
     let file_end = offset.saturating_sub(buffered as u64);
     let file_len = file.metadata()?.len();
     if file_len > file_end {
-        file.set_len(file_end)?;
+        truncate_append_file(file, file_end)?;
         tracing::warn!(
             discarded_bytes = file_len - file_end,
             "payload WAL torn append truncated"
         );
     }
     Ok(())
+}
+
+#[cfg(not(windows))]
+pub(super) fn truncate_append_file(file: &std::fs::File, len: u64) -> io::Result<()> {
+    file.set_len(len)
+}
+
+/// An append-only Windows handle lacks the right to resize the file. Reopen
+/// the same file by handle so a moved or replaced path cannot redirect repair.
+#[cfg(windows)]
+pub(super) fn truncate_append_file(file: &std::fs::File, len: u64) -> io::Result<()> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        ReOpenFile, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    // SAFETY: ReOpenFile requires a live file handle.
+    // - The File borrow keeps its owned handle open throughout this call.
+    // Reason: reopen the original WAL with resize access, even if its path moved.
+    let handle = unsafe {
+        ReOpenFile(
+            file.as_raw_handle(),
+            GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            0,
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: from_raw_handle takes sole ownership of a valid file handle.
+    // - ReOpenFile returned a fresh handle and its failure sentinel was checked.
+    // Reason: File closes the handle on both success and failure of set_len.
+    let repair_file = unsafe { std::fs::File::from_raw_handle(handle) };
+    repair_file.set_len(len)
 }
 
 /// Writes `record` through the WAL writer: where a test tears an append.

@@ -1,15 +1,15 @@
 name: CLA Assistant
 
 on:
+  workflow_run:
+    workflows: [CI]
+    types: [in_progress]
   issue_comment:
-    types: [created]
-  pull_request_target:
-    types: [opened, closed, synchronize]
+    types: [created, edited, deleted]
 
 permissions:
-  contents: write
-  pull-requests: write
-  statuses: write
+  contents: read
+  pull-requests: read
 
 env:
   # rustup never installs a toolchain on its own: a Rust call reached before the
@@ -17,30 +17,62 @@ env:
   RUSTUP_AUTO_INSTALL: "0"
 
 jobs:
-  cla-assistant:
+  resolve:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' ||
+      (github.event.issue.pull_request != null &&
+       (contains(github.event.comment.body, 'I have read the CLA Document and I hereby sign the CLA') ||
+        contains(github.event.changes.body.from, 'I have read the CLA Document and I hereby sign the CLA') ||
+        github.event.comment.body == 'recheck'))
     runs-on: ubuntu-latest
-    if: |
-      github.event_name == 'pull_request_target' ||
-      (github.event.comment.body == 'recheck' ||
-       github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA')
+    outputs:
+      numbers: ${{ steps.resolve.outputs.numbers }}
     steps:
-      - name: CLA Assistant
-        uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path-to-signatures: signatures/cla.json
-          path-to-document: https://github.com/cyberlife-coder/velesdb/blob/develop/CONTRIBUTING.md#contributor-license-agreement-cla
-          branch: develop
-          allowlist: cyberlife-coder,dependabot[bot],github-actions[bot]
-          lock-pullrequest-aftermerge: false
-          custom-notsigned-prcomment: |
-            Thank you for your contribution to VelesDB!
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/cla.py resolve >> "$GITHUB_OUTPUT"
 
-            Before this PR can be merged, please sign the Contributor License Agreement by posting the following comment:
+  cla-assistant:
+    needs: resolve
+    if: needs.resolve.outputs.numbers != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        number: ${{ fromJSON(needs.resolve.outputs.numbers) }}
+    concurrency:
+      group: cla-pr-${{ matrix.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Show the comment receipt for optional archival
+        if: github.event_name == 'issue_comment' && github.event.action != 'deleted'
+        shell: bash
+        run: |
+          if python3 scripts/cla.py receipt "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/cla-receipt.json"; then
+            {
+              echo 'To archive this signature, append this entry to signatures/cla.json in a pull request.'
+              echo
+              echo '```json'
+              cat "$RUNNER_TEMP/cla-receipt.json"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
-            `I have read the CLA Document and I hereby sign the CLA`
-
-            This grants the project a license to use your contribution under the VelesDB Core License 1.0 and future licensing terms.
-          custom-pr-sign-comment: "I have read the CLA Document and I hereby sign the CLA"
-          custom-allsigned-prcomment: "All contributors have signed the CLA. Thank you!"
+      - name: Verify the contributors on the current pull request head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ matrix.number }}
+        run: python3 scripts/cla.py verify "$PR_NUMBER"
