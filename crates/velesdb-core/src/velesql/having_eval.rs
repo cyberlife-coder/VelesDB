@@ -3,19 +3,21 @@
 
 use std::cmp::Ordering;
 
-use super::aggregator::AggregateResult;
-use super::ast::{CompareOp, HavingClause, LogicalOp, Value};
+use super::ast::{AggregateFunction, CompareOp, HavingClause, LogicalOp, Value};
 use super::validation::{ValidationError, ValidationErrorKind};
 
 impl HavingClause {
-    /// Whether a group whose aggregates are `result` passes this HAVING, with
-    /// SQL's precedence: `AND` binds tighter than `OR`, so `a OR b AND c` is
-    /// `a OR (b AND c)`.
-    pub(crate) fn accepts(&self, result: &AggregateResult) -> bool {
+    /// Whether a group whose aggregates read as `value_of` passes this HAVING,
+    /// with SQL's precedence: `AND` binds tighter than `OR`, so
+    /// `a OR b AND c` is `a OR (b AND c)`.
+    pub(crate) fn accepts(
+        &self,
+        value_of: impl Fn(&AggregateFunction) -> serde_json::Value,
+    ) -> bool {
         let mut verdicts = self
             .conditions
             .iter()
-            .map(|c| compare(&result.value_of(&c.aggregate), c.operator, &c.value));
+            .map(|c| compare(&value_of(&c.aggregate), c.operator, &c.value));
         let Some(first) = verdicts.next() else {
             return true;
         };
