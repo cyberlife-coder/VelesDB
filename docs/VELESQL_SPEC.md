@@ -1467,6 +1467,8 @@ a parameter or subquery whose value is neither fails the query with `V018`
 too. A `NULL` threshold — `= NULL`, a parameter bound to `null`, a subquery
 returning no row — is SQL's UNKNOWN and matches no group. HAVING may test any aggregate, listed in SELECT or
 not; `COUNT(col)` over a column no row of the group holds is `0`.
+`FIRST(col)` reads the group's best row, as it does in SELECT; a value that
+is not a number matches no threshold.
 
 ```sql
 -- Single condition

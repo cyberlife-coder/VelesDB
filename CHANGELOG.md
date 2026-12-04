@@ -1318,6 +1318,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **HAVING over `FIRST(col)` reads the group's best row** (core, WASM,
+  2026-12-04). `HAVING FIRST(price) > 1` compared against `null`, the value a
+  running aggregate holds for `FIRST`, so it matched no group and the query
+  returned `[]` whatever the data; a `FIRST` beside another condition under
+  `AND` emptied the result too. After: the grouper keeps every `FIRST` column
+  HAVING names, listed in SELECT or not, and HAVING compares the best row's
+  value, as the SELECT output shows it.
+
 - **Rank admitted rows before applying SELECT `LIMIT` and `OFFSET`** (core,
   WASM, 2026-11-21). For example, `ORDER BY similarity(vector, $q) ASC LIMIT 1`
   can now return the least similar row even when it occurs after the first
