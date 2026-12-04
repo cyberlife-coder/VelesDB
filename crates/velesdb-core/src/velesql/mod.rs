@@ -205,6 +205,8 @@ mod clause_edge_tests;
 #[cfg(test)]
 mod comment_tests;
 #[cfg(test)]
+mod contains_mode_tests;
+#[cfg(test)]
 mod dml_extended_tests;
 #[cfg(test)]
 mod dml_v2_tests;

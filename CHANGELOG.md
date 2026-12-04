@@ -1430,6 +1430,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `LowerIsBetter` branch passed to `fuse_with_directions`) before the range is
   taken.
 
+- **VelesQL `CONTAINS` takes its mode from the quantifier it parsed**
+  (core, every binding, 2026-12-01). The parser picked `ALL`/`ANY` by
+  searching the whole expression's upper-cased text for `CONTAINS ALL` /
+  `CONTAINS ANY`, column name and string literals included, with exactly one
+  space. `tags CONTAINS ANY ('contains all', 'x')` parsed as `ALL` and
+  silently dropped rows holding only `'x'`; `tags CONTAINS 'contains any'`
+  and `tags CONTAINS  ANY ('a')` (two spaces, a tab or a newline — all valid
+  whitespace) were refused with `E001`. After: the grammar names the
+  quantifier (`contains_quantifier`) and the parser reads the mode from that
+  token; the language itself is unchanged.
 - **Payload WAL: a write that fails partway through a record no longer
   costs the records written after it** (core, 2026-11-20, #2850). A record
   at least as large as the `BufWriter`'s buffer goes straight to the file, so
