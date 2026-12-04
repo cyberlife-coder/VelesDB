@@ -661,8 +661,15 @@ fn window_plain(
     if stmt.distinct == DistinctMode::All {
         results = apply_distinct(results, &stmt.columns);
     }
+    let higher_is_better = order.higher_is_better;
     let mut order = velesql_orderby::RowOrder::prepare(stmt, &results, order)?;
-    velesql_project::inject_window_functions(stmt, &mut results, &mut order.window, rank_inputs)?;
+    velesql_project::inject_window_functions(
+        stmt,
+        &mut results,
+        &mut order.window,
+        rank_inputs,
+        higher_is_better,
+    )?;
     let inputs = order.apply(&mut results);
     let mut results =
         apply_limit_offset(stmt, results, velesdb_core::velesql::DEFAULT_SELECT_LIMIT);

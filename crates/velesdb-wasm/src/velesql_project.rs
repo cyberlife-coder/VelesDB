@@ -57,11 +57,14 @@ pub(crate) fn to_search_results(rows: Vec<OwnedScanRow>) -> Vec<SearchResult> {
 
 /// Runs core window evaluation, injecting window-function aliases into each
 /// row payload before ORDER BY / projection. No-op when the SELECT has none.
+/// `higher_is_better` is the scoring metric's direction, which
+/// `similarity()` in an `OVER (ORDER BY …)` follows.
 pub(crate) fn inject_window_functions(
     stmt: &SelectStatement,
     results: &mut [SearchResult],
     inputs: &mut WindowInputs,
     rank_inputs: &[String],
+    higher_is_better: bool,
 ) -> Result<(), ExecError> {
     let Some(window_functions) = extract_window_functions(&stmt.columns) else {
         return Ok(());
@@ -72,6 +75,7 @@ pub(crate) fn inject_window_functions(
             window_functions,
             inputs,
             rank_inputs,
+            higher_is_better,
         )?,
     )
 }

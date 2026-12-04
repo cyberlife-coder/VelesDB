@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (core): `window_evaluator::evaluate_compound_windows` takes the
+  metric's direction** (core, WASM, 2026-12-04). Its new last argument,
+  `higher_is_better`, lets `OVER (ORDER BY similarity() DESC)` rank the most
+  similar row first under a distance metric (see Fixed). Migration: pass
+  `metric.higher_is_better()` of the collection that scored the rows;
+  `window_evaluator::evaluate` keeps its signature and reads scores as
+  similarities.
+
 - **BREAKING (core, REST server, CLI, Tauri, Python, WASM): a compound one
   of whose operands is an aggregation is refused** (core, 2026-11-20).
   `SELECT COUNT(*) FROM a UNION ALL SELECT COUNT(*) FROM b` — or a `UNION`
@@ -1317,6 +1325,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file. Anything else is now a usage error (exit 2).
 
 ### Fixed
+
+- **A window's `ORDER BY similarity() DESC` ranks the most similar row first
+  under a distance metric** (core, WASM, 2026-12-04). On a Euclidean
+  collection, `RANK() OVER (ORDER BY similarity() DESC)` sorted the raw
+  distance, so the farthest row got rank 1 while the statement's own
+  `ORDER BY similarity() DESC` put the nearest first. After: the window
+  orders `similarity()` in the metric's direction, as `ORDER BY` does;
+  Cosine and dot-product results are unchanged.
 
 - **HAVING over `FIRST(col)` reads the group's best row** (core, WASM,
   2026-12-04). `HAVING FIRST(price) > 1` compared against `null`, the value a

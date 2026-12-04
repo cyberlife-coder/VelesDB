@@ -118,3 +118,44 @@ fn test_leading_rows_equal_the_full_sort_prefix() {
         }
     }
 }
+
+/// `RANK() OVER (ORDER BY similarity() DESC)` ranks the most similar row
+/// first under every metric, as the statement's own ORDER BY does: under a
+/// distance metric the smallest score is the most similar.
+#[test]
+fn window_similarity_desc_ranks_the_most_similar_row_first() {
+    use crate::collection::Collection;
+    use crate::point::Point;
+    use crate::velesql::Parser;
+    use crate::DistanceMetric;
+
+    // Against [1, 0], ids 1..=4 are both ever less cosine-similar and ever
+    // farther in Euclidean distance.
+    let vectors = [
+        (1, [1.0, 0.0]),
+        (2, [1.0, 1.0]),
+        (3, [0.0, 1.0]),
+        (4, [-1.0, 1.0]),
+    ];
+    let sql = "SELECT id, RANK() OVER (ORDER BY similarity() DESC) AS r \
+               FROM docs WHERE vector NEAR $q LIMIT 4";
+    let query = Parser::parse(sql).expect("test: parse window query");
+    let params = std::collections::HashMap::from([("q".to_owned(), json!([1.0, 0.0]))]);
+    for metric in [DistanceMetric::Cosine, DistanceMetric::Euclidean] {
+        let dir = tempfile::tempdir().expect("test: temp dir");
+        let col = Collection::create(dir.path().to_path_buf(), 2, metric)
+            .expect("test: create collection");
+        col.upsert(
+            vectors
+                .iter()
+                .map(|&(id, v)| Point::new(id, v.to_vec(), None)),
+        )
+        .expect("test: seed vectors");
+        let rows = col.execute_query(&query, &params).expect("test: rank");
+        assert_eq!(rows.len(), 4, "{metric:?}");
+        for row in rows {
+            let rank = row.point.payload.as_ref().expect("test: rank payload")["r"].clone();
+            assert_eq!(rank, json!(row.point.id), "{metric:?}: id {}", row.point.id);
+        }
+    }
+}

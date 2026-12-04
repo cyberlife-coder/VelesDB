@@ -200,6 +200,7 @@ fn the_standalone_operand_key_includes_the_source_retained_for_sorting() {
         select_fields(columns).1,
         &mut inputs,
         &names,
+        true,
     )
     .unwrap();
     inputs.publish(&mut rows, columns, 0);

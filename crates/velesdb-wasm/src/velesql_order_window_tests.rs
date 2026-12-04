@@ -55,6 +55,38 @@ fn window_alias_keeps_the_input_embedding() {
     }
 }
 
+/// `RANK() OVER (ORDER BY similarity() DESC)` ranks the most similar row
+/// first under every metric, as core does: under a distance metric the
+/// smallest score is the most similar.
+#[test]
+fn window_similarity_desc_ranks_the_most_similar_row_first() {
+    // Against [1, 0], ids 1..=4 are both ever less cosine-similar and ever
+    // farther in Euclidean distance.
+    let vectors = [
+        (1, [1.0, 0.0]),
+        (2, [1.0, 1.0]),
+        (3, [0.0, 1.0]),
+        (4, [-1.0, 1.0]),
+    ];
+    let sql = "SELECT id, RANK() OVER (ORDER BY similarity() DESC) AS r \
+               FROM docs WHERE vector NEAR $q LIMIT 4";
+    for metric in ["cosine", "euclidean"] {
+        let mut db = DatabaseInner::new();
+        db.create_collection("docs", 2, metric).expect("test: docs");
+        let store = db.get_shared_store("docs").expect("test: store");
+        for (id, vector) in vectors {
+            crate::store_insert::insert_with_payload(&mut store.borrow_mut(), id, &vector, None);
+        }
+        let result = execute(&mut db, sql, Some(QUERY)).expect("test: rank");
+        let rows: serde_json::Value =
+            serde_json::from_str(&result.rows_json()).expect("test: rows");
+        assert_eq!(result.row_count(), 4, "{metric}");
+        for row in rows.as_array().expect("test: rows array") {
+            assert_eq!(row["r"], row["id"], "{metric}: {row}");
+        }
+    }
+}
+
 /// The rank of row `id` in similarity to `[1, 0]`: its vector is
 /// `[1, rank / 10]`, so a smaller rank is more similar. `17 · id mod 41`
 /// permutes `1..=40`, far from the id order.

@@ -59,14 +59,14 @@ struct WindowSnapshot {
 }
 
 impl WindowSnapshot {
-    fn capture(results: &[SearchResult], wf: &WindowFunction) -> Self {
+    fn capture(results: &[SearchResult], wf: &WindowFunction, higher_is_better: bool) -> Self {
         let order_by_values = results
             .iter()
             .map(|r| {
                 wf.over_clause
                     .order_by
                     .iter()
-                    .map(|ob| extract_sort_value(r, &ob.column))
+                    .map(|ob| extract_sort_value(r, &ob.column, higher_is_better))
                     .collect()
             })
             .collect();
@@ -90,6 +90,9 @@ impl WindowSnapshot {
 /// inter-function contamination (an earlier function's alias collides
 /// with a later function's ORDER BY or PARTITION BY column).
 ///
+/// Reads each row's score as a similarity, higher meaning more similar; a
+/// distance metric's scores go through [`evaluate_compound_windows`].
+///
 /// Returns `Ok(())` unconditionally; the `Result` signature is kept for
 /// pipeline consistency with the execution engine.
 ///
@@ -103,7 +106,13 @@ pub fn evaluate(
     results: &mut [SearchResult],
     window_functions: &[WindowFunction],
 ) -> crate::Result<()> {
-    evaluate_compound_windows(results, window_functions, &mut WindowInputs::default(), &[])
+    evaluate_compound_windows(
+        results,
+        window_functions,
+        &mut WindowInputs::default(),
+        &[],
+        true,
+    )
 }
 
 /// Evaluates an operand's window functions after preserving the source fields
@@ -113,6 +122,10 @@ pub fn evaluate(
 /// If local ordering permutes rows, pass their original positions to
 /// [`WindowInputs::ordered`]. After applying the local page, call
 /// [`WindowInputs::publish`] with that page's offset.
+///
+/// `higher_is_better` is the direction of the metric that scored the rows:
+/// `ORDER BY similarity() DESC` puts the most similar row first, the smallest
+/// score under a distance metric, as the statement's own ORDER BY does.
 ///
 /// # Examples
 ///
@@ -139,7 +152,13 @@ pub fn evaluate(
 ///     if let SelectColumns::Mixed { window_functions, .. } = &operand.select.columns {
 ///         let names = compound_rank_inputs(&query, &operand.select.columns);
 ///         let mut inputs = WindowInputs::capture(&operand.select, &rows);
-///         evaluate_compound_windows(&mut rows, window_functions, &mut inputs, &names)?;
+///         evaluate_compound_windows(
+///             &mut rows,
+///             window_functions,
+///             &mut inputs,
+///             &names,
+///             DistanceMetric::Cosine.higher_is_better(),
+///         )?;
 ///         inputs.publish(&mut rows, &operand.select.columns, 0);
 ///     }
 ///     Ok(rows)
@@ -167,6 +186,7 @@ pub fn evaluate_compound_windows(
     window_functions: &[WindowFunction],
     inputs: &mut WindowInputs,
     rank_inputs: &[String],
+    higher_is_better: bool,
 ) -> crate::Result<()> {
     // Phase 0: snapshot EVERY window function's inputs before any injection.
     // This is the fix for inter-function contamination — once any window
@@ -174,7 +194,7 @@ pub fn evaluate_compound_windows(
     // injected values instead of the originals.
     let snapshots: Vec<WindowSnapshot> = window_functions
         .iter()
-        .map(|wf| WindowSnapshot::capture(results, wf))
+        .map(|wf| WindowSnapshot::capture(results, wf, higher_is_better))
         .collect();
 
     inputs.take_rank_inputs(rank_inputs, results);
@@ -387,10 +407,20 @@ fn snapshots_tied(
 /// Extracts a sortable value from a result for comparison.
 ///
 /// Special-cases `"similarity"` to use the search score, consistent with
-/// the main ORDER BY system in `ordering.rs`.
-fn extract_sort_value(result: &SearchResult, column: &str) -> serde_json::Value {
+/// the main ORDER BY system in `ordering.rs`: a distance is negated, so a
+/// greater value is a more similar row whatever the metric.
+fn extract_sort_value(
+    result: &SearchResult,
+    column: &str,
+    higher_is_better: bool,
+) -> serde_json::Value {
     if column == "similarity" {
-        return serde_json::Value::from(f64::from(result.score));
+        let similarity = if higher_is_better {
+            result.score
+        } else {
+            -result.score
+        };
+        return serde_json::Value::from(f64::from(similarity));
     }
     column_value(result, column)
 }

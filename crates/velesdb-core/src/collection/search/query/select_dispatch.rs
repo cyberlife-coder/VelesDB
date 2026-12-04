@@ -541,6 +541,7 @@ impl Collection {
                 wfs,
                 &mut keys.window,
                 rank_inputs,
+                self.storage.config.read().metric.higher_is_better(),
             )?;
         }
         if order_by.is_empty() {

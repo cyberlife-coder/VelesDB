@@ -1527,7 +1527,9 @@ All three functions take no arguments; the `OVER (...)` clause is mandatory.
 - **`ORDER BY`** (optional inside `OVER`) defines the ordering within each
   partition. Without an `ORDER BY`, ranks are assigned in the order rows
   arrive at the evaluator — deterministic for a given input but not
-  meaningful.
+  meaningful. `similarity()` orders as the statement's own `ORDER BY` does:
+  `DESC` puts the most similar row first under every metric, the smallest
+  distance under Euclidean or Hamming.
 - **Stability**: when two rows tie on the `ORDER BY` key, relative input
   order is preserved (stable ordering).
 
