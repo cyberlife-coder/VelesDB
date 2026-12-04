@@ -108,6 +108,10 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# Command-line parsing runs at startup in the three release binaries.
+[profile.release.package.clap_builder]
+opt-level = "z"
+
 # napi-rs converts Rust panics into JS exceptions via catch_unwind, which is a
 # no-op under `panic = "abort"` (the default release profile above) — any panic
 # would SIGABRT the whole Node host. The velesdb-node addon is built with this

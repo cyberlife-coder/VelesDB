@@ -175,6 +175,177 @@ fn seed_indexed_join_fixtures(db: &Database) {
 }
 
 #[test]
+fn joined_aggregates_charge_the_scalar_or_the_returned_groups() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(dir.path()).unwrap();
+    seed_indexed_join_fixtures(&db);
+    let run = |columns: &str, tail: &str| {
+        let sql =
+            format!("SELECT {columns} FROM products p JOIN inventory i ON i.sku = p.sku {tail}");
+        let query = crate::velesql::Parser::parse(&sql).unwrap();
+        db.execute_aggregate(&query, &std::collections::HashMap::new())
+    };
+    let scalar = "COUNT(*) AS n";
+    let groups = "i.wh, COUNT(*) AS n";
+    let two = "WHERE p.id = 1 GROUP BY i.wh";
+    assert_eq!(run(groups, two).unwrap().as_array().unwrap().len(), 2);
+    db.update_guardrails(&crate::guardrails::QueryLimits::new().with_max_cardinality(1));
+    assert_eq!(run(scalar, "").unwrap()["n"], 2);
+    assert_eq!(
+        run(groups, "GROUP BY i.wh ORDER BY i.wh LIMIT 1 OFFSET 1")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(matches!(
+        run(groups, two),
+        Err(crate::Error::GuardRail {
+            kind: crate::error::GuardRailKind::Cardinality,
+            ..
+        })
+    ));
+    db.update_guardrails(&crate::guardrails::QueryLimits::new().with_max_cardinality(0));
+    assert_eq!(
+        run(groups, "WHERE p.id = 99 GROUP BY i.wh").unwrap(),
+        serde_json::json!([])
+    );
+    assert!(matches!(
+        run(scalar, "WHERE p.id = 99"),
+        Err(crate::Error::GuardRail {
+            kind: crate::error::GuardRailKind::Cardinality,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn joined_window_charges_the_returned_page() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(dir.path()).unwrap();
+    seed_indexed_join_fixtures(&db);
+    db.update_guardrails(&crate::guardrails::QueryLimits::new().with_max_cardinality(1));
+    let sql = "SELECT i.id AS child, ROW_NUMBER() OVER (ORDER BY i.id) AS rn FROM products p \
+               JOIN inventory i ON i.sku = p.sku ORDER BY i.id DESC LIMIT 1";
+    let rows = run_sql(&db, sql).expect("two inputs can supply a one-row window");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].point.payload.as_ref().unwrap()["rn"], 2);
+}
+
+#[test]
+fn joined_window_counts_every_returned_child_of_one_base_row() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(dir.path()).unwrap();
+    seed_indexed_join_fixtures(&db);
+    let sql = "SELECT i.id AS child, ROW_NUMBER() OVER (ORDER BY i.id) AS rn FROM products p \
+               JOIN inventory i ON i.sku = p.sku WHERE p.id = 1 ORDER BY i.id LIMIT 2";
+    assert_eq!(run_sql(&db, sql).unwrap().len(), 2);
+    db.update_guardrails(&crate::guardrails::QueryLimits::new().with_max_cardinality(1));
+    let products = db.resolve_collection("products").unwrap();
+    let breaker = &products.guard_rails().circuit_breaker;
+    breaker.reconfigure(2, 60);
+    breaker.record_failure();
+    assert!(matches!(
+        run_sql(&db, sql),
+        Err(crate::Error::GuardRail {
+            kind: crate::error::GuardRailKind::Cardinality,
+            ..
+        })
+    ));
+    breaker.record_failure();
+    assert!(
+        matches!(
+            run_sql(&db, "SELECT * FROM products LIMIT 1"),
+            Err(crate::Error::GuardRail {
+                kind: crate::error::GuardRailKind::CircuitOpen,
+                ..
+            })
+        ),
+        "a refused joined page must preserve the previous failure"
+    );
+}
+
+#[test]
+fn joined_cardinality_observes_the_deployment_page() {
+    let dir = tempdir().unwrap();
+    let mut config = crate::config::VelesConfig::default();
+    config.search.max_results = 1;
+    let db = Database::open_with_config(dir.path(), config).unwrap();
+    seed_indexed_join_fixtures(&db);
+    db.update_guardrails(&crate::guardrails::QueryLimits::new().with_max_cardinality(1));
+    let sql = "SELECT i.id AS child, ROW_NUMBER() OVER (ORDER BY i.id) AS rn FROM products p \
+               JOIN inventory i ON i.sku = p.sku WHERE p.id = 1 ORDER BY i.id DESC LIMIT 2";
+    let rows = run_sql(&db, sql).expect("the deployment returns one joined row");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].point.payload.as_ref().unwrap()["rn"], 2);
+}
+
+#[test]
+fn joined_operand_cardinality_observes_the_compound_page() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(dir.path()).unwrap();
+    seed_indexed_join_fixtures(&db);
+    let arm = "SELECT i.id AS child, ROW_NUMBER() OVER (ORDER BY i.id) AS rn FROM products p \
+               JOIN inventory i ON i.sku = p.sku WHERE p.id = 1";
+    let run = |limit| {
+        run_sql(
+            &db,
+            &format!("{arm} UNION ALL {arm} ORDER BY child DESC LIMIT {limit}"),
+        )
+    };
+    assert_eq!(run(4).unwrap().len(), 4);
+    db.update_guardrails(&crate::guardrails::QueryLimits::new().with_max_cardinality(1));
+    assert_eq!(
+        run(1).expect("the compound returns one joined row").len(),
+        1
+    );
+    assert!(matches!(
+        run(2),
+        Err(crate::Error::GuardRail {
+            kind: crate::error::GuardRailKind::Cardinality,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_later_operand_on_the_same_collection_keeps_its_client_timeout() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(dir.path()).unwrap();
+    seed_indexed_join_fixtures(&db);
+    let products = db.resolve_collection("products").unwrap();
+    let _clock = crate::guardrails::QueryClockSkewGuard::activate(products.guard_rails(), 10);
+    let sql = "SELECT p.id FROM products p JOIN inventory i ON i.sku = p.sku \
+               UNION ALL SELECT id FROM products LIMIT 2";
+    assert_eq!(run_sql(&db, sql).unwrap().len(), 2);
+    assert!(matches!(
+        run_sql(&db, &format!("{sql} WITH (timeout_ms=1)")),
+        Err(crate::Error::GuardRail {
+            kind: crate::error::GuardRailKind::Timeout(crate::error::TimeoutBudget::Client),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn the_second_collection_records_its_successful_compound_read() {
+    use crate::guardrails::CircuitState;
+    let dir = tempdir().unwrap();
+    let db = Database::open(dir.path()).unwrap();
+    seed_indexed_join_fixtures(&db);
+    let inventory = db.resolve_collection("inventory").unwrap();
+    let breaker = &inventory.guard_rails().circuit_breaker;
+    breaker.reconfigure(1, 0);
+    breaker.record_failure();
+    assert_eq!(breaker.state(), CircuitState::Open);
+    let sql = "SELECT p.id FROM products p JOIN inventory i ON i.sku = p.sku \
+               UNION ALL SELECT id FROM inventory LIMIT 2";
+    assert_eq!(run_sql(&db, sql).unwrap().len(), 2);
+    assert_eq!(breaker.state(), CircuitState::Closed);
+}
+
+#[test]
 fn indexed_inner_join_emits_one_row_per_match() {
     let dir = tempdir().unwrap();
     let db = Database::open(dir.path()).unwrap();
@@ -288,6 +459,57 @@ fn an_array_join_key_matches_though_the_column_is_indexed() {
 }
 
 // =========================================================================
+// Base side of a join — the FROM table, whatever the JOINs are aliased
+// =========================================================================
+
+/// An unaliased FROM is read under its table name even when the JOIN is
+/// aliased: `from_alias` lists the JOIN alias too, and taking its first
+/// entry scoped the base rows under `p`, leaving `inventory.*` unreadable.
+#[test]
+fn an_unaliased_base_reads_under_its_table_beside_an_aliased_join() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(dir.path()).unwrap();
+    seed_indexed_join_fixtures(&db);
+
+    let rows = run_sql(
+        &db,
+        "SELECT * FROM inventory JOIN products AS p ON inventory.sku = p.sku \
+         ORDER BY inventory.id ASC LIMIT 10",
+    )
+    .unwrap();
+    let sides: Vec<(Option<u64>, Option<u64>)> = rows
+        .iter()
+        .map(|r| {
+            let payload = r.point.payload.as_ref().unwrap();
+            (
+                payload["inventory"]["id"].as_u64(),
+                payload["p"]["id"].as_u64(),
+            )
+        })
+        .collect();
+    assert_eq!(sides, [(Some(10), Some(1)), (Some(11), Some(1))]);
+}
+
+/// A predicate on a LEFT JOIN's alias holds on the joined rows. Read as a
+/// base-collection name (`from_alias` lists JOIN aliases too), it ran on the
+/// base rows, where `p` is absent, so `p.id IS NULL` let every row through.
+#[test]
+fn an_outer_join_alias_predicate_holds_on_the_joined_rows() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(dir.path()).unwrap();
+    seed_indexed_join_fixtures(&db);
+
+    let rows = run_sql(
+        &db,
+        "SELECT * FROM inventory LEFT JOIN products AS p ON inventory.sku = p.sku \
+         WHERE p.id IS NULL LIMIT 10",
+    )
+    .unwrap();
+    let ids: Vec<u64> = rows.iter().map(|r| r.point.id).collect();
+    assert_eq!(ids, [12], "only the `nice` row has no product");
+}
+
+// =========================================================================
 // A text MATCH in a JOIN: the side its qualifier names
 // =========================================================================
 
@@ -368,11 +590,13 @@ fn a_joined_side_match_tests_that_sides_hits() {
     let db = Database::open(dir.path()).unwrap();
     seed_text_join_fixtures(&db);
 
-    let rows = run_sql(
-        &db,
+    for sql in [
         "SELECT * FROM tags AS t JOIN docs AS d ON t.id = d.id WHERE d.content MATCH 'apple' \
          ORDER BY id LIMIT 10",
-    )
-    .unwrap();
-    assert_eq!(result_ids(&rows), [1, 3, 6]);
+        "SELECT * FROM tags LEFT JOIN docs AS d ON tags.id = d.id WHERE d.content MATCH 'apple' \
+         ORDER BY tags.id LIMIT 10",
+    ] {
+        let rows = run_sql(&db, sql).expect(sql);
+        assert_eq!(result_ids(&rows), [1, 3, 6], "{sql}");
+    }
 }
