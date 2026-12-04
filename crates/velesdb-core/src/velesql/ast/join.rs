@@ -19,6 +19,13 @@ pub struct JoinClause {
     pub using_columns: Option<Vec<String>>,
 }
 
+impl JoinClause {
+    /// Whether this join emits rows for joined points without a matching base row.
+    pub(crate) fn keeps_unmatched_side_rows(&self) -> bool {
+        matches!(self.join_type, JoinType::Right | JoinType::Full)
+    }
+}
+
 /// Type of SQL JOIN operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[non_exhaustive]

@@ -171,6 +171,14 @@ pub(super) fn validate_grouped_rows(stmt: &SelectStatement) -> Result<(), Valida
     validate_having(stmt)?;
     validate_output_names(stmt)?;
     if stmt.is_vector_group_by() {
+        if stmt.keeps_unmatched_side_rows() {
+            return Err(ValidationError::new(
+                ValidationErrorKind::UnscoredOuterGroup,
+                None,
+                "RIGHT or FULL JOIN in vector GROUP BY",
+                "Use INNER or LEFT JOIN to group ranked base rows, or omit NEAR for relational groups",
+            ));
+        }
         stmt.order_by_aggregates_as_fields()?;
     } else if stmt.group_by.is_some() {
         stmt.grouped_sort_keys()?;

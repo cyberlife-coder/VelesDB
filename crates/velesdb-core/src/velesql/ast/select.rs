@@ -576,6 +576,11 @@ impl SelectStatement {
             || !self.columns.window_functions().is_empty()
     }
 
+    /// Whether a JOIN can emit a row without a matching base point.
+    pub(crate) fn keeps_unmatched_side_rows(&self) -> bool {
+        self.joins.iter().any(JoinClause::keeps_unmatched_side_rows)
+    }
+
     /// Returns `true` for a vector `GROUP BY`: `GROUP BY` over the results of
     /// a vector `NEAR` search, which groups search results (one per group,
     /// scored) rather than aggregating rows. The single test every surface
