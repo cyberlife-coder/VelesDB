@@ -1407,6 +1407,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes in the WAL. On Windows, a failed retry keeps the original backup
   available for recovery.
 
+- **Filters: an array or object compares its numbers by value, as a scalar
+  does** (core, 2026-11-29). `values_equal` compared composites with
+  `serde_json`'s derived `==`, which tells `1` from `1.0`, while scalars
+  already used `compare_numbers`. So a payload `{"v": [1.0, 2.0]}` — how
+  Python and JS write floats — failed `eq("v", [1, 2])` and *passed*
+  `neq("v", [1, 2])`, and `{"o": {"a": 1.0}}` matched `o.a = 1` but not
+  `o = {"a": 1}`. Arrays now compare element-wise and objects key-wise with
+  the scalar rule, for `=`, `!=`, `IN` and array-contains of composite
+  members. Reachable through the JSON `Filter` API (REST, SDKs, WASM) and the
+  `Condition` builders; VelesQL has no composite literals.
+
 - **Payload WAL: a write that fails partway through a record no longer
   costs the records written after it** (core, 2026-11-20, #2850). A record
   at least as large as the `BufWriter`'s buffer goes straight to the file, so
