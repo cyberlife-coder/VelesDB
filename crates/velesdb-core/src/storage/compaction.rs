@@ -286,6 +286,9 @@ fn durable_rename_barrier(dir: Option<&Path>, renamed: &[&Path]) -> io::Result<(
     {
         let _ = renamed;
         match dir {
+            // A bare relative filename has an empty parent. Open the current
+            // directory explicitly to sync the same entry in that case.
+            Some(d) if d.as_os_str().is_empty() => File::open(".")?.sync_all(),
             Some(d) => File::open(d)?.sync_all(),
             None => Ok(()),
         }
@@ -337,24 +340,46 @@ fn recover_staged_compaction(data_path: &Path) -> io::Result<()> {
     let new_path = data_path.with_extension("dat.tmp");
     let idx_tmp_path = data_path.with_file_name("vectors.idx.tmp");
 
-    if new_path.exists() {
-        // Uncommitted compaction: the data swap never happened, so the old
-        // dat/idx/WAL triple is authoritative. Drop both staged files.
-        std::fs::remove_file(&new_path)?;
-        if idx_tmp_path.exists() {
-            std::fs::remove_file(&idx_tmp_path)?;
-        }
-    } else if idx_tmp_path.exists() {
-        // The swap committed (vectors.dat.tmp was consumed by the rename) but
-        // the crash hit before the index promotion. Finish the commit so the
-        // on-disk index matches the compacted layout. The stale WAL is left
-        // alone on purpose: replaying it onto the promoted index converges
-        // (store records carry the full vector value, deletes replay in
-        // order), and the normal replay flow truncates it once the recovered
-        // state is durable.
-        promote_index_sidecar(&idx_tmp_path, &data_path.with_file_name("vectors.idx"))?;
+    if new_path.try_exists()? {
+        return discard_uncommitted_stage(&new_path, &idx_tmp_path);
     }
+    if idx_tmp_path.try_exists()? {
+        // The data swap consumed its stage but the index was not promoted.
+        // Leave the WAL for normal replay: stores carry their full values and
+        // deletes replay in order.
+        return promote_index_sidecar(&idx_tmp_path, &data_path.with_file_name("vectors.idx"));
+    }
+    Ok(())
+}
 
+/// Keep the uncommitted marker until the staged offsets are durably gone.
+fn discard_uncommitted_stage(data_stage: &Path, index_stage: &Path) -> io::Result<()> {
+    if index_stage.try_exists()? {
+        std::fs::remove_file(index_stage)?;
+    }
+    // Repeat the barrier even if the previous recovery removed the index and
+    // failed to sync. This storage has not mapped the data stage during open.
+    durable_rename_barrier(data_stage.parent(), &[data_stage])?;
+    std::fs::remove_file(data_stage)
+}
+
+/// Preserve the last committed layout before a new data stage can make
+/// recovery interpret an index sidecar as belonging to an uncommitted swap.
+fn settle_index_before_staging(
+    dir: &Path,
+    data_stage: &Path,
+    index_stage: &Path,
+) -> io::Result<()> {
+    let index = dir.join("vectors.idx");
+    if !data_stage.try_exists()? && index_stage.try_exists()? {
+        promote_index_sidecar(index_stage, &index)?;
+    }
+    // A previous promotion may have renamed the sidecar and then failed its
+    // durability barrier. This is indistinguishable after reopening from an
+    // ordinary index. Keep the WAL: writes since that swap still need it.
+    if index.try_exists()? {
+        return durable_rename_barrier(Some(dir), &[&index]);
+    }
     Ok(())
 }
 
@@ -374,11 +399,10 @@ fn atomic_replace(src: &Path, dst: &Path) -> io::Result<()> {
         // Strategy: dst -> backup, src -> dst, remove backup
         let backup = dst.with_extension("dat.bak");
 
-        // Remove stale backup if exists
-        let _ = std::fs::remove_file(&backup);
-
-        // Move existing dst to backup (if exists)
+        // A failed rollback can leave the backup as the only old copy. On
+        // retry it remains recoverable until the new data is in place.
         if dst.exists() {
+            let _ = std::fs::remove_file(&backup);
             std::fs::rename(dst, &backup)?;
         }
 
@@ -447,12 +471,16 @@ impl CompactionContext<'_> {
     ///
     /// # Returns
     ///
-    /// The number of bytes reclaimed.
+    /// The number of bytes reclaimed. Once the data-file swap has committed,
+    /// `swapped_data_file` holds the compacted `vectors.dat`, opened
+    /// read/write, *whatever the result*: the mmap and the index already
+    /// describe that file, so the caller's own handle must follow it even
+    /// when a later step fails.
     ///
     /// # Errors
     ///
     /// Returns an error if file operations fail.
-    pub fn compact(&self) -> io::Result<usize> {
+    pub fn compact(&self, swapped_data_file: &mut Option<File>) -> io::Result<usize> {
         let vector_size = self.dimension * std::mem::size_of::<f32>();
 
         // 1. Get current state (EPIC-033/US-004: Use ShardedIndex)
@@ -475,6 +503,8 @@ impl CompactionContext<'_> {
 
         // 2. Create temporary file for compacted data
         let temp_path = self.path.join("vectors.dat.tmp");
+        let idx_tmp_path = self.path.join("vectors.idx.tmp");
+        settle_index_before_staging(self.path, &temp_path, &idx_tmp_path)?;
         let temp_file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -530,55 +560,23 @@ impl CompactionContext<'_> {
 
         // 4. Make the temp file durable (data via msync, metadata via fsync)
         temp_mmap.flush()?;
-        drop(temp_mmap);
         temp_file.sync_all()?;
-        drop(temp_file);
 
         // 5. Stage the new index sidecar (vectors.idx.tmp, fsynced) BEFORE the
         // swap, so a crash between the swap and the promotion in step 6 is
         // repaired by `recover_compaction_artifacts` at the next startup.
-        let idx_tmp_path = self.path.join("vectors.idx.tmp");
         persist_flat_index(&idx_tmp_path, &new_index)?;
 
-        // 5b. Release the live mapping of the OLD data file BEFORE the swap.
-        // Windows refuses to rename/replace a memory-mapped file
-        // (ERROR_ACCESS_DENIED), so `atomic_replace` below would fail while the
-        // old mapping is held — leaving compaction entirely broken on Windows.
-        // Swap in a tiny anonymous placeholder to unmap the file; step 7 remaps
-        // the compacted file. Safe because the caller holds `&mut self`
-        // (exclusive), so no `VectorSliceGuard` is outstanding to invalidate.
-        {
-            let placeholder = MmapMut::map_anon(1)?;
-            // Dropping the replaced value unmaps the old file-backed mapping,
-            // releasing the OS handle so the swap can rename the data file.
-            let _ = std::mem::replace(&mut *self.mmap.write(), placeholder);
-        }
+        // A failed swap keeps the original file, mapping and offsets together.
+        // On Windows atomic_replace moves each source to a vacant name. Both
+        // files use the standard read/write/delete sharing on their handles.
+        atomic_replace(&temp_path, &self.path.join("vectors.dat"))?;
 
-        // 6. COMMIT POINT: atomically swap the compacted temp file into place.
-        // After this succeeds, `vectors.dat` IS the compacted layout.
-        let data_path = self.path.join("vectors.dat");
-        let swapped = atomic_replace(&temp_path, &data_path);
-
-        // 7. Remap the live data file so storage never stays on the step-5b
-        // placeholder. `data_path` is the compacted file if the swap succeeded,
-        // otherwise the untouched original.
-        let new_data_file = OpenOptions::new().read(true).write(true).open(&data_path)?;
-        // SAFETY: `MmapMut::map_mut` requires a writable file sized for mapping.
-        // - Condition 1: `new_data_file` is opened read/write after the swap.
-        // - Condition 2: File contents are fully materialized by the preceding flush/rename flow.
-        // SAFETY: Reloading mmap is required to switch storage to compacted bytes.
-        let new_mmap = unsafe { MmapMut::map_mut(&new_data_file)? };
-        *self.mmap.write() = new_mmap;
-
-        // 8. Reconcile the in-memory index with what is now on disk. If the swap
-        // failed, the original data file is intact and the existing index/offset
-        // still describe it, so return the error without touching them.
-        swapped?;
-        // Swap succeeded: `vectors.dat` is the compacted layout, so the index and
-        // offset MUST switch to it. Adopt them BEFORE finalizing, so a failure in
-        // `finalize_commit` still leaves the index and the mmap mutually
-        // consistent (startup recovery reconciles the durable index/WAL). Issue
-        // #316: readers never observe an intermediate empty state (`&mut self`).
+        // The rename committed. Publish the exact file and mapping that were
+        // filled and synced. Reopening by name or allocating another mapping
+        // here could fail after the compacted layout is already authoritative.
+        *self.mmap.write() = temp_mmap;
+        *swapped_data_file = Some(temp_file);
         self.index.replace_all(new_index);
         // Reason: Release ordering pairs with the Acquire loads in
         // `should_compact` and `compact` to ensure readers on ARM/weak-memory
@@ -693,3 +691,7 @@ impl CompactionContext<'_> {
         ratio.max(0.0)
     }
 }
+
+#[cfg(test)]
+#[path = "compaction_swap_tests.rs"]
+mod swap_tests;
