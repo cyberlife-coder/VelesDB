@@ -110,10 +110,8 @@ impl Database {
         }
     }
 
-    /// A SELECT with JOINs (`single_query`, its compound removed; `select`
-    /// as written): its joined rows, windowed. As in SQL, DISTINCT, ORDER BY,
-    /// OFFSET and LIMIT window the joined rows, so the base query runs
-    /// without them ([`JoinWindow`]).
+    /// Execute the base scan, join its matches, then group and window those
+    /// joined rows using the original SELECT.
     fn execute_joined_select(
         &self,
         mut single_query: crate::velesql::Query,
@@ -122,7 +120,7 @@ impl Database {
         params: &std::collections::HashMap<String, serde_json::Value>,
         ctx: &crate::guardrails::QueryContext,
     ) -> Result<Vec<SearchResult>> {
-        let deferred_let = defer_join_windows(&mut single_query);
+        let deferred_let = defer_join_outputs(&mut single_query);
         let window = JoinWindow::take(&mut single_query.select);
         let validate_let = deferred_let
             .as_ref()
@@ -169,7 +167,7 @@ impl Database {
         let row_budget = Self::join_row_budget(select, &post_join_filters);
         // A RIGHT or FULL join tells an unmatched joined point only against
         // every base row, so it reads them all at once.
-        let mut fetch = BaseFetch::new(if keeps_unmatched_side_rows(&select.joins) {
+        let mut fetch = BaseFetch::new(if select.keeps_unmatched_side_rows() {
             BaseFetch::CEILING
         } else {
             row_budget
@@ -247,7 +245,7 @@ impl Database {
                 join.alias.as_deref(),
                 &join.table,
             ));
-            after_outer_join |= keeps_unmatched_side_rows(std::slice::from_ref(join));
+            after_outer_join |= join.keeps_unmatched_side_rows();
         }
         if !plan.post_join_filters.is_empty() {
             results = Self::apply_post_join_filters(
@@ -311,7 +309,7 @@ impl Database {
         // RIGHT or FULL join a base predicate would hide the base row a joined
         // point matches, so the whole WHERE holds on the joined rows there.
         let resolved_where = single_query.select.where_clause.clone();
-        let outer = keeps_unmatched_side_rows(&single_query.select.joins);
+        let outer = single_query.select.keeps_unmatched_side_rows();
         let base = crate::velesql::base_side(&single_query.select).to_string();
         single_query.select.joins.clear();
         if outer {
@@ -410,25 +408,21 @@ fn scope_base_rows(base: Vec<SearchResult>, alias: &str) -> Vec<SearchResult> {
         .collect()
 }
 
-/// Whether any of `joins` is RIGHT or FULL: one that adds rows for the joined
-/// points no base row matched.
-fn keeps_unmatched_side_rows(joins: &[crate::velesql::JoinClause]) -> bool {
-    use crate::velesql::JoinType;
-    joins
-        .iter()
-        .any(|join| matches!(join.join_type, JoinType::Right | JoinType::Full))
-}
-
-/// Window partitions consist of the joined rows admitted by WHERE and
-/// DISTINCT. Keep their SELECT outputs and dependent LETs off the base scan.
-fn defer_join_windows(
+/// Keep the base scan on source points. Vector groups aggregate the joined
+/// rows that survive WHERE, including every match for the same base point.
+/// Window functions and LET bindings also need their joined or grouped inputs.
+fn defer_join_outputs(
     query: &mut crate::velesql::Query,
 ) -> Option<Vec<crate::velesql::LetBinding>> {
-    query
-        .select
-        .columns
-        .clear_window_functions()
-        .then(|| std::mem::take(&mut query.let_bindings))
+    let select = &mut query.select;
+    if select.is_vector_group_by() {
+        select.columns = crate::velesql::SelectColumns::All;
+        select.group_by = None;
+        select.having = None;
+    } else if !select.columns.clear_window_functions() {
+        return None;
+    }
+    Some(std::mem::take(&mut query.let_bindings))
 }
 
 /// The clauses a JOIN applies to its joined rows rather than to the base

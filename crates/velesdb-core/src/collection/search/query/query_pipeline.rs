@@ -337,23 +337,31 @@ impl Collection {
         })
     }
 
-    /// Applies vector-search GROUP BY post-processing on search results,
-    /// HAVING bound with `params`, through
-    /// [`vector_group_by::group_search_results`].
-    pub(super) fn apply_vector_group_by(
+    /// Group scored source rows after joins and their filters have finished.
+    /// A grouped ORDER BY reads the aggregate fields written into the payload.
+    pub(super) fn group_select_rows<'s>(
         &self,
-        stmt: &crate::velesql::SelectStatement,
-        results: &[SearchResult],
+        stmt: &'s crate::velesql::SelectStatement,
+        results: &mut Vec<SearchResult>,
         params: &std::collections::HashMap<String, serde_json::Value>,
         source: super::WindowScoreSource,
-    ) -> Result<Vec<SearchResult>> {
+    ) -> Result<std::borrow::Cow<'s, crate::velesql::SelectStatement>> {
+        if !stmt.is_vector_group_by() {
+            return Ok(std::borrow::Cow::Borrowed(stmt));
+        }
         let having = stmt
             .having
             .as_ref()
             .map(|h| Self::resolve_having_params(h, params))
             .transpose()?;
         let higher_is_better = source.higher_first(self.storage.config.read().metric);
-        vector_group_by::group_search_results(stmt, results, having.as_ref(), higher_is_better)
+        *results = vector_group_by::group_search_results(
+            stmt,
+            results,
+            having.as_ref(),
+            higher_is_better,
+        )?;
+        Ok(stmt.order_by_aggregates_as_fields()?)
     }
 
     /// Checks timeout and cardinality guard-rails, recording failure on violation.
