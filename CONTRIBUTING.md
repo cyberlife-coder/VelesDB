@@ -399,6 +399,17 @@ By submitting a pull request, you agree to the VelesDB CLA: you grant cyberlife-
 
 This is required to allow VelesDB to offer commercial licensing alongside the source-available version. All past contributions are covered retroactively.
 
+If the CLA check requests your signature, read the agreement above and post
+`I have read the CLA Document and I hereby sign the CLA` as a comment on the
+pull request. The check matches your GitHub account to your commits, including
+co-authored commits. The check accepts your comment on that pull request and can verify it again
+on later contributions, including contributions from forks.
+
+You or a maintainer can also archive the signature by including
+its receipt in `signatures/cla.json` in a normal pull request. The CLA run for
+your signature comment shows the JSON entry in its job summary. The check
+verifies the receipt against your original GitHub comment.
+
 ## Recognition
 
 Contributors are recognized in:

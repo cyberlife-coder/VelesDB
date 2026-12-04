@@ -529,3 +529,32 @@ fn like_escape_takes_a_whole_multibyte_character() {
     assert_eq!(like_match("aé", "a\\é", false), Some(true));
     assert_eq!(like_match("ax", "a\\é", false), Some(false));
 }
+
+/// Arrays and objects compare their numbers by value, as scalars do: a
+/// payload written as `[1.0, 2.0]` (Python, JS) equals the literal `[1, 2]`,
+/// and `!=` must not let it through.
+#[test]
+fn composite_equality_compares_member_numbers_by_value() {
+    let p = payload(json!({"v": [1.0, 2.0], "o": {"a": 1.0, "n": [0.0]}}));
+    assert!(Condition::eq("o.a", 1).matches(&p), "the scalar rule");
+    assert!(Condition::eq("v", json!([1, 2])).matches(&p));
+    assert!(Condition::eq("o", json!({"a": 1, "n": [-0.0]})).matches(&p));
+    assert!(Condition::is_in("v", vec![json!([1, 2])]).matches(&p));
+    assert!(!Condition::neq("v", json!([1, 2])).matches(&p));
+}
+
+#[test]
+fn composite_equality_still_tells_different_members_apart() {
+    let p = payload(json!({"v": [1.0, 2.0], "o": {"a": 1.0}}));
+    for other in [json!([1, 2.5]), json!([2, 1]), json!([1]), json!([1, 2, 3])] {
+        assert!(!Condition::eq("v", other.clone()).matches(&p), "{other}");
+    }
+    for other in [
+        json!({"a": 2}),
+        json!({"b": 1}),
+        json!({"a": 1, "b": 1}),
+        json!({}),
+    ] {
+        assert!(!Condition::eq("o", other.clone()).matches(&p), "{other}");
+    }
+}

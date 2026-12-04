@@ -29,20 +29,24 @@ use std::hash::Hash;
 ///
 /// A value between 0.0 and 1.0, where 1.0 means perfect recall.
 ///
-/// # Panics
-///
 /// Returns 0.0 if `ground_truth` is empty (to avoid division by zero).
+///
+/// # Duplicates
+///
+/// Both sides are treated as sets: an id repeated in `results` is found once,
+/// and an id repeated in `ground_truth` is expected once. Counting each copy
+/// let `[a, a, a]` against `[a, b]` score 1.5 — a recall above 1.0 that a
+/// search returning duplicate ids, the very defect a recall gate should catch,
+/// would have passed with.
 #[must_use]
 pub fn recall_at_k<T: Eq + Hash + Copy>(ground_truth: &[T], results: &[T]) -> f64 {
-    if ground_truth.is_empty() {
+    let truth_set: HashSet<T> = ground_truth.iter().copied().collect();
+    if truth_set.is_empty() {
         return 0.0;
     }
 
-    let truth_set: HashSet<T> = ground_truth.iter().copied().collect();
-    let found = results.iter().filter(|id| truth_set.contains(id)).count();
-
     #[allow(clippy::cast_precision_loss)]
-    let recall = found as f64 / ground_truth.len() as f64;
+    let recall = distinct_hits(&truth_set, results) as f64 / truth_set.len() as f64;
     recall
 }
 
@@ -64,9 +68,13 @@ pub fn recall_at_k<T: Eq + Hash + Copy>(ground_truth: &[T], results: &[T]) -> f6
 ///
 /// A value between 0.0 and 1.0, where 1.0 means perfect precision.
 ///
-/// # Panics
-///
 /// Returns 0.0 if results is empty (to avoid division by zero).
+///
+/// # Duplicates
+///
+/// A relevant id repeated in `results` counts as relevant once; its other
+/// copies occupy result slots without retrieving anything new, so they stay in
+/// the denominator. `[a, a]` against `[a]` is 0.5, not 1.0.
 #[must_use]
 pub fn precision_at_k<T: Eq + Hash + Copy>(ground_truth: &[T], results: &[T]) -> f64 {
     if results.is_empty() {
@@ -74,11 +82,19 @@ pub fn precision_at_k<T: Eq + Hash + Copy>(ground_truth: &[T], results: &[T]) ->
     }
 
     let truth_set: HashSet<T> = ground_truth.iter().copied().collect();
-    let relevant = results.iter().filter(|id| truth_set.contains(id)).count();
 
     #[allow(clippy::cast_precision_loss)]
-    let precision = relevant as f64 / results.len() as f64;
+    let precision = distinct_hits(&truth_set, results) as f64 / results.len() as f64;
     precision
+}
+
+/// Number of distinct ids of `results` that are in `truth_set`.
+fn distinct_hits<T: Eq + Hash + Copy>(truth_set: &HashSet<T>, results: &[T]) -> usize {
+    results
+        .iter()
+        .filter(|id| truth_set.contains(id))
+        .collect::<HashSet<_>>()
+        .len()
 }
 
 /// Calculates Mean Reciprocal Rank (MRR): quality based on the rank of the first relevant result.

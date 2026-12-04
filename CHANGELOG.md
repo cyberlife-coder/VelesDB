@@ -1249,6 +1249,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Updated the TypeScript SDK development dependencies to cross-spawn 7.1.2
+  and minimatch 11.0.10 to address GHSA-ghv9-86vm-4v8m and GHSA-cf2h-pxjq-68xw.
+
+- **cookie, curve25519-dalek and url patched for three RustSec advisories**
+  (deps, 2026-12-01). The Security Audit job failed on every pull request:
+  `cookie 0.18.1` (RUSTSEC-2026-0594, private-cookie nonces can repeat in
+  processes that fork), `curve25519-dalek 5.0.0` (RUSTSEC-2026-0620, scalar
+  multiplication arithmetic bug in the AVX-512 backend) and `url 2.5.8`
+  (RUSTSEC-2026-0592, stack overflow in `Url::origin()` on nested `blob:`
+  URLs). Lockfile-only bump to the patched releases: cookie 0.18.3,
+  curve25519-dalek 5.1.0, url 2.5.9 (form_urlencoded 1.2.3 follows url).
+
 - **The npm audit gate takes dated, per-advisory exceptions; picomatch's
   ReDoS (GHSA-fc5q-39xc-vjpf) is the first** (CI, 2026-11-17). Every high
   advisory in the `sdks/typescript`, `examples/react-wasm-search` and
@@ -1305,6 +1317,118 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file. Anything else is now a usage error (exit 2).
 
 ### Fixed
+
+- **Rank admitted rows before applying SELECT `LIMIT` and `OFFSET`** (core,
+  WASM, 2026-11-21). For example, `ORDER BY similarity(vector, $q) ASC LIMIT 1`
+  can now return the least similar row even when it occurs after the first
+  100,000 candidates. Core scans every admitted row for sort keys it can
+  compute, including scalar, arithmetic, secondary and named-vector keys.
+  The scan stores all candidate IDs and buffers O(`OFFSET + LIMIT` + batch
+  size) hydrated rows. It honors expiry, the exact similarity scan's candidate
+  ceiling, and the cardinality guard on the final rows. Concurrent writes
+  can be visible between batches. Indexed time predicates use one timestamp
+  per execution. Named-vector sorting reads each row's own payload, including
+  on JOIN and compound rows. A SELECT captures these vector keys before a
+  window alias can overwrite their input. Set operators compare window ranks
+  in their selected positions and use the incoming vectors for similarity
+  ordering. A later operand can supply its own value for a position named
+  after the first operand's point ID. JOIN windows rank the joined rows
+  and preserve the input columns named in the projection.
+  `similarity(vector, $q)` scores the original vector. Bare `similarity()`
+  retains the NEAR score, including PQ or OPQ scores and the index's
+  floating-point rounding for cosine and Jaccard.
+  Vector searches whose ranking already matches the requested order read
+  past ties at the cut, up to the fetch ceiling. Sparse rankings already
+  order equal scores by ascending ID. Reordered BM25 and sparse scores, fusions,
+  `DISTINCT`, vector grouping and window functions use up to
+  `MAX_SELECT_LIMIT` candidates and warn on a full capped fetch. WASM uses
+  this ceiling for sparse and fused searches that need it.
+
+- **VelesQL: a JOIN's alias is never taken for the FROM side** (core,
+  Python, 2026-11-20). `SelectStatement::from_alias` lists every alias in
+  scope — the FROM alias, then each JOIN alias — yet two readers still took
+  the whole list for the FROM side. JOIN pushdown named the base collection
+  by it, so a predicate on an outer join's alias (`LEFT JOIN products p …
+  WHERE p.id IS NULL`) ran on the base rows, where `p` is absent, and every
+  row passed; it now holds on the joined rows. The Python
+  `ParsedStatement.table_alias` read its first entry, the JOIN alias in
+  `FROM docs JOIN tags t`, and `table_aliases` listed each JOIN alias twice.
+  Core gains `velesql::base_alias` (the FROM's own alias, `None` when only
+  JOINs are aliased), which `velesql::base_side` is now built on: one
+  resolver for every reader. `table_alias` retains the FROM alias when a
+  JOIN reuses its name. `table_aliases` lists one entry per declaration.
+  A text `MATCH` on an aliased JOIN beside an unaliased FROM now reads the
+  joined collection's text index through the original JOIN declarations.
+
+- **An empty relationship-type filter no longer filters out every edge**
+  (REST server, CLI, 2026-11-27). `GET
+  /collections/{name}/graph/traverse/stream?relationship_types=` (or a value
+  of only commas and spaces), `velesdb graph traverse --rel-types ","` and the
+  REPL's `.graph traverse … --rel-types ,` passed a `""` type to core, which
+  reads it as a type no edge carries, so the traversal returned no node.
+  After: blank entries are dropped before the filter is built, and an empty
+  filter means every type, as an absent one does.
+
+- **Core: `recall_at_k` and `precision_at_k` count a repeated id once**
+  (core, 2026-11-30). Both counted every copy of a relevant id in `results`,
+  so `recall_at_k(&[a, b], &[a, a, a])` returned 1.5 and
+  `precision_at_k(&[a], &[a, a])` returned 1.0 — scores outside, or at the
+  top of, their documented `0.0..=1.0` range for a search that returned one
+  relevant document. The recall benches feed this function into the
+  Recall@10 gate, so a search returning duplicate ids could pass it with an
+  inflated score. Both now count distinct relevant ids; recall divides by the
+  number of distinct ground-truth ids, and precision keeps `results.len()` as
+  its denominator, so a duplicate still costs the slot it occupies. Results
+  without duplicates score as before.
+
+
+- **Payload WAL recovery on Windows** (core, 2026-12-03). Opening a WAL
+  with a torn tail and rolling back a partial append now truncate the
+  original file through a handle with write access. Subsequent records
+  survive a reopen.
+- **Vector storage preserves the original offsets when interrupted twice
+  during compaction recovery.** Recovery now makes removal of the staged
+  index durable before removing the data file that marks an uncommitted
+  swap. A subsequent open can safely resume an interrupted cleanup.
+
+- **Vector storage: a compaction that fails after its data-file swap no
+  longer serves wrong vectors after the next growth** (core, 2026-11-28).
+  The swap of `vectors.dat` is compaction's commit point; the mmap and the
+  index adopt the compacted file right after it. When the step that follows
+  (index promotion, directory fsync, WAL truncation) returned an error,
+  `MmapStorage::compact` returned before reopening its data-file handle,
+  which stayed on the replaced inode. The next `ensure_capacity` grew and
+  remapped *that* file under compacted offsets: surviving vectors read back
+  as zeros or as other vectors' bytes, and new writes went to an unlinked
+  file. Compaction now adopts the staged file and its writable mapping as soon
+  as the rename commits. Reads and later growth use that same file even
+  when reopening it by name would fail. Before starting another compacted
+  layout, a retry makes the preceding index durable and preserves later
+  writes in the WAL. On Windows, a failed retry keeps the original backup
+  available for recovery.
+
+- **Filters: an array or object compares its numbers by value, as a scalar
+  does** (core, 2026-11-29). `values_equal` compared composites with
+  `serde_json`'s derived `==`, which tells `1` from `1.0`, while scalars
+  already used `compare_numbers`. So a payload `{"v": [1.0, 2.0]}` — how
+  Python and JS write floats — failed `eq("v", [1, 2])` and *passed*
+  `neq("v", [1, 2])`, and `{"o": {"a": 1.0}}` matched `o.a = 1` but not
+  `o = {"a": 1}`. Arrays now compare element-wise and objects key-wise with
+  the scalar rule, for `=`, `!=`, `IN` and array-contains of composite
+  members. Reachable through the JSON `Filter` API (REST, SDKs, WASM) and the
+  `Condition` builders; VelesQL has no composite literals.
+
+- **Relative-score fusion: an id repeated within one branch keeps its best
+  score** (core, WASM, 2026-12-01). `min_max_normalize` — the normalizer of
+  `RelativeScore` and `WeightedRelativeScore` — let the last occurrence of an
+  id overwrite the earlier ones, so `[(1, 0.9), (2, 0.5), (1, 0.1)]` scored
+  doc 1 at `0.0` and ranked it below doc 2; the superseded score also stayed
+  in the min/max range and shifted every other document's normalized score.
+  Every other strategy (`Average`, `Maximum`, `Weighted`, `RRF`,
+  `WeightedRRF`) already kept a repeated id's best score or rank. After: the
+  branch is reduced to each id's best score (the nearest, on a
+  `LowerIsBetter` branch passed to `fuse_with_directions`) before the range is
+  taken.
 
 - **VelesQL `CONTAINS` takes its mode from the quantifier it parsed**
   (core, every binding, 2026-12-01). The parser picked `ALL`/`ANY` by
