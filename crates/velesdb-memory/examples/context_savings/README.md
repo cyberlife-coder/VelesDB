@@ -47,7 +47,7 @@ whose context accumulates the way a real coding agent's does (growing turn
 history, the same source file read twice by tools, a 180-line CI log, a
 negative constraint, exact values), compiled before every model call the way
 the [`velesdb-context-optimizer` skill](../../../../skills/velesdb-context-optimizer/SKILL.md)
-prescribes — budget 4 000, everything counted with a **real cl100k BPE**:
+prescribes — budget 4 000, text counted with the **`o200k_base` encoding**:
 
 ```text
 turn | fragments | raw_tokens | compiled_tokens | saved% | latency_ms

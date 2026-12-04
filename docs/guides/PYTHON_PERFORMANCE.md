@@ -148,7 +148,7 @@ sufficient. Use `accurate` or `perfect` only for offline evaluation.
 |---------|-------------------|--------|-----------------|
 | `"fast"` | 96 | 97.4%* | Lowest |
 | `"balanced"` | 160 | 99.8%* | Default |
-| `"accurate"` | 512 | 100%*; 0.98 on SIFT1M's 1M | ~2x slower than balanced in BENCHMARKS.md's native index-level p50s (130 vs 57 µs, March 2026, Balanced then at ef 128) |
+| `"accurate"` | 512 | 100%*; 0.98 on SIFT1M's 1M in v3.3.0 | ~2x slower than balanced in BENCHMARKS.md's native index-level p50s (130 vs 57 µs, March 2026, Balanced then at ef 128) |
 | `"perfect"` | — (exhaustive scan) | exact top-k | Exhaustive — evaluation only; refused above `max_perfect_mode_vectors` |
 | `"autotune"` | Adaptive | — (no run measures it) | Scales with collection size |
 
@@ -464,4 +464,4 @@ See also: [TUNING_GUIDE.md](TUNING_GUIDE.md) for HNSW parameter tuning and
 
 ---
 
-Last updated: 2026-09-10 · Applies to: velesdb-core 8.2.0
+Last updated: 2026-12-04 · Applies to: velesdb-core 9.0.0

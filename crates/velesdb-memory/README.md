@@ -47,7 +47,7 @@ sent — deterministically, with no AI call of its own.
 
 | What improves | Measured | How it was measured |
 |---|---|---|
-| Context sent to the model | **82.5 % smaller** on a 12-turn coding session (80–87 % per turn as it grows) | [committed corpus, real cl100k tokenizer](examples/context_savings) — recompiled twice per run, byte-identical |
+| Context sent to the model | **82.5 % smaller** on a 12-turn coding session (80–87 % per turn as it grows) | [committed corpus, `o200k_base` tokenizer](examples/context_savings) — recompiled twice per run, byte-identical |
 | Your actual bill | **10.9 % to 21.9 %** saved on the same session, A/B, real billing | [billed campaign](../../examples/real-session-benchmark#billed-campaign-results-2026-07-19-cli-runner-claude-sonnet-5) |
 | Cost of storing a memory | **zero AI calls** — nothing is sent anywhere | the write path never calls a model |
 | A 55 KB build log entering context | **767 characters**, error and file:line kept | the [`PostToolUse` hook](../../integrations/agent-hooks/README.md) |

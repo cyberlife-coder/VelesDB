@@ -1,0 +1,356 @@
+{
+  "version": "9.0.0",
+  "run_date": "2026-12-04",
+  "host": {
+    "os": "macOS 27.2.1",
+    "target": "aarch64-apple-darwin",
+    "rustc": "1.90.0",
+    "llvm": "20.1.8",
+    "node": "v26.8.1",
+    "python": "3.12.16",
+    "numpy": "2.5.5",
+    "gpt-tokenizer": "4.1.2"
+  },
+  "reproduction": {
+    "working_directory": "repository root unless the command changes directory",
+    "builds": "The sparse counters and web bundle used the 9.0.0 build with typed window keys. The remaining suites used the 9.0.0 qualification checkout before the window AST migration.",
+    "node_context_setup": "cd crates/velesdb-node && npm ci && npm install --no-save --package-lock=false gpt-tokenizer@4.1.2 && CARGO_PROFILE_RELEASE_NODE_STRIP=none npm run build",
+    "context_units": "Session totals sum the accumulated prompt at each turn. The installed gpt-tokenizer 4.1.2 default encode function was identical to its o200k_base export. Replaying all four scenarios with the explicit o200k_base import reproduced the same per-turn counts, including both 19-turn variants. The 12-turn corpus counts text tokens; the 14-, 19- and 36-turn simulations also estimate image tokens from pixels."
+  },
+  "groups": {
+    "hnsw_recall": {
+      "command": "cargo bench --locked -p velesdb-core --bench recall_benchmark -- --test",
+      "corpus": {
+        "vectors": 10000,
+        "dimensions": 128,
+        "queries": 100,
+        "k": 10,
+        "generator": "generate_vector seeded by row number; query seeds start at 10000",
+        "reference": "brute-force cosine",
+        "index": "HnswParams::max_recall"
+      },
+      "profiles": [
+        "Fast ef=96",
+        "Balanced ef=160",
+        "Accurate ef=512",
+        "Perfect exhaustive"
+      ],
+      "recall_at_10_percent_by_run": [
+        [
+          97.4,
+          99.8,
+          100.0,
+          100.0
+        ],
+        [
+          97.4,
+          99.8,
+          100.0,
+          100.0
+        ],
+        [
+          97.4,
+          99.8,
+          100.0,
+          100.0
+        ]
+      ]
+    },
+    "quantized_recall": {
+      "commands": [
+        "cargo bench --locked -p velesdb-core --bench pq_recall_benchmark -- full_precision_baseline --test",
+        "cargo bench --locked -p velesdb-core --bench pq_recall_benchmark -- pq_recall_m8_k256_rescore --test"
+      ],
+      "corpus": {
+        "vectors": 5000,
+        "dimensions": 128,
+        "queries": 50,
+        "k": 10,
+        "data_seed": 42,
+        "query_seed": 123,
+        "distribution": "uniform [-1,1]",
+        "reference": "brute-force Euclidean"
+      },
+      "run_order": "One invocation with the baseline filter and four with the rescore filter. Each invocation builds its graphs and prints all six recall values.",
+      "recall_at_10_by_run": {
+        "PQ m=8 k=256 rescore": [
+          0.996,
+          0.996,
+          0.998,
+          0.996,
+          0.996
+        ],
+        "Full-precision": [
+          0.986,
+          0.984,
+          0.99,
+          0.988,
+          0.984
+        ],
+        "PQ no-rescore": [
+          0.986,
+          0.988,
+          0.986,
+          0.988,
+          0.988
+        ],
+        "OPQ m=8 k=256 rescore": [
+          0.996,
+          0.996,
+          0.998,
+          0.996,
+          0.996
+        ],
+        "RaBitQ 128d": [
+          0.99,
+          0.988,
+          0.984,
+          0.984,
+          0.988
+        ],
+        "PQ oversampling=8": [
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "full_precision_observed_range": [
+        0.984,
+        0.99
+      ]
+    },
+    "python_sdk_recall": {
+      "commands": [
+        "maturin build --locked --release --manifest-path crates/velesdb-python/Cargo.toml --interpreter python3.12 --out target/wheels",
+        "python3.12 -m pip install numpy==2.5.5 target/wheels/velesdb-9.0.0-cp39-abi3-macosx_11_0_arm64.whl",
+        "cd benchmarks && python3.12 -c \"from velesdb_benchmark import measure_recall; print(measure_recall(10000, 384))\""
+      ],
+      "corpus": {
+        "vectors": 10000,
+        "dimensions": 384,
+        "clusters": 50,
+        "seed": 42,
+        "queries": 100,
+        "k": 10,
+        "reference": "brute-force cosine"
+      },
+      "observed": {
+        "recall_at_10_mean": 1.0,
+        "recall_at_10_min": 1.0
+      }
+    },
+    "sparse_strategy_operations": {
+      "command": "VELESDB_SPARSE_CROSSOVER_DOCS=1100000,1500000 cargo test --locked --release -p velesdb-core --features internal-bench,persistence --test sparse_strategy_crossover -- --nocapture --test-threads=1",
+      "corpus": {
+        "terms": 30000,
+        "nonzero_terms_per_document": 60,
+        "queries_per_shape": 8,
+        "k": 10,
+        "uniform_query_terms": 125,
+        "skewed_query_terms": 30,
+        "score_tolerance": 0.0001
+      },
+      "unit": "posting inspections",
+      "observations": [
+        {
+          "docs": 1100000,
+          "shape": "uniform",
+          "linear_ops": 2190840,
+          "maxscore_ops": 527108516,
+          "maxscore_over_linear": 240.6
+        },
+        {
+          "docs": 1100000,
+          "shape": "skewed",
+          "linear_ops": 527990,
+          "maxscore_ops": 41241743,
+          "maxscore_over_linear": 78.11
+        },
+        {
+          "docs": 1500000,
+          "shape": "uniform",
+          "linear_ops": 2985488,
+          "maxscore_ops": 719722220,
+          "maxscore_over_linear": 241.07
+        },
+        {
+          "docs": 1500000,
+          "shape": "skewed",
+          "linear_ops": 719197,
+          "maxscore_ops": 55283063,
+          "maxscore_over_linear": 76.87
+        }
+      ]
+    },
+    "wasm_web_bundle": {
+      "commands": [
+        "wasm-pack build crates/velesdb-wasm --target web --release",
+        "shasum -a 256 crates/velesdb-wasm/pkg/velesdb_wasm_bg.wasm",
+        "wc -c < crates/velesdb-wasm/pkg/velesdb_wasm_bg.wasm",
+        "gzip -n -6 -c crates/velesdb-wasm/pkg/velesdb_wasm_bg.wasm | wc -c",
+        "gzip -c crates/velesdb-wasm/pkg/velesdb_wasm_bg.wasm | wc -c"
+      ],
+      "scope": "optimized velesdb_wasm_bg.wasm alone, web target",
+      "tools": {
+        "wasm-pack": "0.15.0",
+        "Binaryen wasm-opt": "117"
+      },
+      "raw_sha256": "7bf207185377a207e139e86710435462f9b71005e607f112579407557b3ffe32",
+      "raw_bytes": 2810700,
+      "gzip_n_level6_bytes": 971085,
+      "gzip_with_file_header_bytes": 971106,
+      "repeatability": "Two release builds from the same checkout into separate output directories produced byte-identical WebAssembly. Both this build and an earlier build embedded the same 24 Rust source paths. The earlier checkout prefix was four bytes longer and its data section was 96 bytes larger. Its gzip -n -6 output was 112 bytes larger. The raw hash identifies the measured artifact and can change with the checkout path."
+    },
+    "context_12_turn": {
+      "command": "node crates/velesdb-memory/examples/context_savings/real_measures/agent_session.mjs",
+      "corpus": "12 accumulating coding/debugging turns; each turn compiled twice with byte-identical output.",
+      "budget_tokens": 4000,
+      "raw_tokens": 26533,
+      "compiled_tokens": 4647,
+      "saved_percent": 82.5,
+      "cacheable_prefix_tokens": 45
+    },
+    "context_14_turn": {
+      "command": "node examples/real-session-benchmark/offline.mjs",
+      "corpus": "14 cumulative debugging turns with screenshots, documentation and CI logs.",
+      "raw_tokens": 84334,
+      "modes": [
+        {
+          "budget_tokens": 1000000,
+          "compiled_tokens": 69843,
+          "saved_percent": 17.2
+        },
+        {
+          "budget_tokens": 8000,
+          "compiled_tokens": 67194,
+          "saved_percent": 20.3
+        }
+      ]
+    },
+    "context_19_turn": {
+      "commands": [
+        "node examples/real-session-benchmark/offline-vibe.mjs",
+        "BENCH_MEDIA=0 node examples/real-session-benchmark/offline-vibe.mjs"
+      ],
+      "corpus": "19 cumulative implementation turns, with and without screenshots.",
+      "budget_tokens": 1000000,
+      "metadata_cap_bytes": 65536,
+      "variants": [
+        {
+          "screenshots": true,
+          "raw_tokens": 67597,
+          "compiled_tokens": 55266,
+          "saved_percent": 18.2,
+          "fragments_with_metadata": 41,
+          "metadata_bytes_p95": 129,
+          "metadata_bytes_max": 4688
+        },
+        {
+          "screenshots": false,
+          "raw_tokens": 51589,
+          "compiled_tokens": 47477,
+          "saved_percent": 8.0,
+          "fragments_with_metadata": 35,
+          "metadata_bytes_p95": 129,
+          "metadata_bytes_max": 4688
+        }
+      ]
+    },
+    "context_36_turn": {
+      "command": "node examples/real-session-benchmark/long-session.mjs",
+      "corpus": "36 cumulative turns of continued iteration.",
+      "modes": [
+        "raw",
+        "compiled_lossless",
+        "compiled_window_8000"
+      ],
+      "cumulative_tokens": [
+        449836,
+        310850,
+        202097
+      ],
+      "final_turn_tokens": [
+        20280,
+        12513,
+        6320
+      ],
+      "rounded_mean_growth_tokens_per_turn": [
+        555,
+        333,
+        156
+      ],
+      "saved_percent": [
+        0,
+        30.9,
+        55.1
+      ],
+      "verification_phase": {
+        "turns": [
+          27,
+          36
+        ],
+        "mean_growth_tokens_per_turn": [
+          233.5,
+          35.4,
+          15.9
+        ]
+      },
+      "projection": {
+        "basis": "linear extrapolation from the observed 36-turn session",
+        "threshold_tokens": 180000,
+        "estimated_threshold_crossing_turn": [
+          324,
+          539,
+          1149
+        ]
+      }
+    },
+    "memory_multihop": {
+      "corpus": "24 decision → pull request → problem chains; 24 direct and 24 two-hop questions; k=10.",
+      "hits_columns": [
+        "direct_vector",
+        "direct_vector_plus_graph",
+        "two_hop_vector",
+        "two_hop_vector_plus_graph"
+      ],
+      "hash": {
+        "command": "cargo run --locked --release -p velesdb-memory --example bench_multihop",
+        "hits": [
+          24,
+          24,
+          0,
+          24
+        ]
+      },
+      "all_minilm": {
+        "command": "VELESDB_MEMORY_EMBEDDER=ollama cargo run --locked --release -p velesdb-memory --features embedder-http --example bench_multihop",
+        "setup": "Serve the model locally with Ollama. The qualification run used an isolated loopback port and the same example with only its endpoint changed.",
+        "model": "all-minilm:latest",
+        "model_sha256": "1b226e2802dbb772b5fc32a58f103ca1804ef7501331012de126ab22f67475ef",
+        "ollama": "0.40.19",
+        "inference_device": "Metal, Apple M5 Pro",
+        "hits": [
+          24,
+          24,
+          8,
+          24
+        ]
+      }
+    },
+    "mcp_scalar_wire": {
+      "suite": "mcp_schema_bdd",
+      "checks": [
+        {
+          "command": "cargo test --locked -p velesdb-memory --test mcp_schema_bdd same_named_scalar_input_slots_share_wire_tolerance -- --exact --test-threads=1",
+          "passed": 1
+        },
+        {
+          "command": "cargo test --locked -p velesdb-memory --test mcp_schema_bdd every_non_string_scalar_input_rejects_incompatible_forms -- --exact --test-threads=1",
+          "passed": 1
+        }
+      ]
+    }
+  }
+}

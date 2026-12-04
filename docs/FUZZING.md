@@ -326,4 +326,4 @@ thread 'main' panicked at ...
 
 ---
 
-*Last updated: 2026-08-13 · Applies to: velesdb-core 8.2.0 (introduced: EPIC-025)*
+*Last updated: 2026-08-13 · Applies to: velesdb-core 9.0.0 (introduced: EPIC-025)*

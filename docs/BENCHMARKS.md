@@ -1,6 +1,6 @@
 # VelesDB Performance Benchmarks
 
-*Last updated: 2026-09-13 · Applies to: velesdb-core 8.2.0. Figures are re-validated at each release only when re-measured — each section carries its own measurement date and machine; this stamp tracks the document revision, not a fresh measurement.*
+*Last updated: 2026-12-04 · Applies to: velesdb-core 9.0.0. Figures are re-validated at each release only when re-measured — each section carries its own measurement date and machine; this stamp tracks the document revision, not a fresh measurement.*
 
 ---
 
@@ -72,13 +72,13 @@ Product Quantization (PQ) trades recall for memory compression and faster approx
 
 | Mode | Recall@10 | Search Latency (50 queries) | Per-Query |
 |------|-----------|----------------------------|-----------|
-| **Full Precision** | 98.4% | 19.1 ms ² | 382 us ² |
-| **PQ (m=8, k=256, rescore)** | (needs re-measure; PQ-07 contract asserts recall>=0.92) | 30.6 ms ² | 612 us ² |
+| **Full Precision** | 98.4–99.0% | 19.1 ms ² | 382 us ² |
+| **PQ (m=8, k=256, rescore)** | 99.6–99.8% | 30.6 ms ² | 612 us ² |
 
 Notes:
-- Full-precision recall@10 is 98.4% on this uniform-random setup (not 100%, because HNSW is approximate search), from the run recorded by commit e35d9612 on 2026-03-08, which moved the benchmark to uniform-random data and restored its >= 0.95 assert. The figure this row showed before came from the clustered data the benchmark generated until the day before (7f05d0f0).
-- ² The latencies come from that earlier clustered-data run (2026-03-07, commit 7f05d0f0, when the PQ row let the benchmark choose m and k automatically) and have not been re-measured on the current setup.
-- The PQ recall@10 cell needs re-measurement; the PQ-07 contract asserts recall>=0.92, so the prior 30.6% figure was an obsolete artifact rather than a representative result.
+- Full-precision recall@10 ranged from 98.4% to 99.0% across five runs on the 9.0.0 development tree on 2026-12-04. Each run used the same seeded corpus and queries.
+- ² The latency columns record a separate clustered-data run from 2026-03-07 (commit `7f05d0f0`), which chose m and k automatically.
+- The PQ-07 regression test requires recall@10 of at least 0.92.
 - Rescore oversampling (default 4x) is applied.
 
 ### PQ vs SQ8 vs Full HNSW Latency (pq_hnsw_benchmark)
@@ -180,7 +180,7 @@ The RRF fusion step is a simple score merge with no distance computation, so hyb
 
 *Recall values from `recall_benchmark`'s recall report (10K random 128-D vectors, Cosine, an index built with `HnswParams::max_recall`: M=32, ef_construction=500; 100 queries, k=10), re-measured 2026-09-10 on 6.0.0 (Apple M5 Pro) at the current presets; two runs gave the same figures. Neither that report nor the March run records the Adaptive row, so it carries no figure (#2266). No recorded run measures latency at these presets, so the table shows none: the latency column it carried was attributed to the March 19, 2026 run, but its figures were already in this file when commit 92cc35bd recorded that run, which left them unchanged, and they date from ef values no row uses today (Fast 64, Balanced 128, Accurate 256, Perfect as HNSW at ef 2048). ef_search values are base values (scaled with k).*
 
-Recall@10 >= 95% is the design target for Balanced mode and above: the 10K table above measures Balanced at 99.8%, and at 1M §11.3 measures Accurate at 0.98 — a measured target, not a hard guarantee, since HNSW is an approximate index. The **Adaptive** mode starts with a low ef and escalates only for hard queries; its median-latency gain has no recorded measurement here. Use `HnswParams::for_dataset_size()` for automatic parameter tuning.
+Recall@10 >= 95% is the design target for Balanced mode and above: the 10K table above measures Balanced at 99.8%, and at 1M §11.3 measures Accurate at 0.98 on v3.3.0 — a measured target, not a hard guarantee, since HNSW is an approximate index. The **Adaptive** mode starts with a low ef and escalates only for hard queries; its median-latency gain has no recorded measurement here. Use `HnswParams::for_dataset_size()` for automatic parameter tuning.
 
 ### Search Optimization Notes (v1.7.2)
 
@@ -336,7 +336,7 @@ the pre-seed round.
 The only reproducible cross-implementation reference point today is the
 **SIFT1M standardized ANN harness** (§11). SIFT1M is the de-facto standard
 ANN benchmark used by Faiss, HNSWlib, ScaNN, DiskANN, Qdrant, Weaviate,
-and Milvus. Recall@10 and per-query latency are reported against a fixed
+and Milvus. The historical v3.3.0 results report recall@10 and per-query latency against a fixed
 public dataset (INRIA TEXMEX) with pinned `ef_search` values and
 groundtruth supplied by the dataset itself, which lets an external
 reviewer compare VelesDB against the numbers those libraries publish for
@@ -423,11 +423,11 @@ Section 9 explains why VelesDB does not currently publish head-to-head competito
 - **Recall@10** = mean over 10,000 queries of `|retrieved_top10 ∩ groundtruth_top10| / 10`.
 - **Latency** measured by Criterion (20 samples / ef value, mean + 95% CI). Recall measured in a separate pass after the timing pass so the timing loop is not polluted by intersection bookkeeping.
 
-### 11.3 Measured results
+### 11.3 Historical results for VelesDB v3.3.0
 
 First reproducible run, **VelesDB v3.3.0** (M=16, ef_construction=200, L2), full 1M base × 10K queries. Host: **Apple Silicon (M-series, ARM64/NEON), rustc release build**, measured on an **otherwise-idle machine, single bench process** (Criterion 20-sample with 95% CIs; latency stable within ±1% run-to-run). The i9-14900KF `target-cpu=native` reference run is tracked separately — latency is hardware-specific; **recall is hardware-independent**, so the recall columns are portable.
 
-**Plain-HNSW path** (`search_raw`, fixed `ef_search`, no reranking — the apples-to-apples methodology comparable to the SIFT1M numbers HNSWlib, Faiss or ScaNN publish):
+**v3.3.0 plain-HNSW path** (`search_raw`, fixed `ef_search`, no reranking — the apples-to-apples methodology comparable to the SIFT1M numbers HNSWlib, Faiss or ScaNN publish):
 
 | ef_search | Recall@10 | p50 latency (Criterion median) |
 |-----------|-----------|--------------------------------|
@@ -436,7 +436,7 @@ First reproducible run, **VelesDB v3.3.0** (M=16, ef_construction=200, L2), full
 | 256 | 0.9659 | 235.8 µs |
 | 512 | 0.9759 | 433.3 µs |
 
-**Production path** (`search_with_quality` — quality-aware ef scaling + exact-SIMD reranking in the fixed-ef modes (Fast, Balanced, Accurate, Custom); `Perfect` is a plain exhaustive scan, which a collection refuses at this size):
+**v3.3.0 production path** (`search_with_quality` — quality-aware ef scaling + exact-SIMD reranking in the fixed-ef modes (Fast, Balanced, Accurate, Custom); `Perfect` is a plain exhaustive scan, which a collection refuses at this size):
 
 | Mode | ef_search (at 1M) | Recall@10 |
 |------|-------------------|-----------|
@@ -483,7 +483,7 @@ cargo bench -p velesdb-core --bench sift1m_recall --features bench-sift1m 2>&1 \
 Two layers of CI coverage:
 
 - **Per-PR compile check** — the SIFT1M bench is feature-gated behind `bench-sift1m`, so regular workspace `cargo check` / `cargo clippy` runs do NOT discover this code. To prevent silent API drift (e.g., [`HnswIndex::search_raw`] signature changes), CI runs a dedicated `Bench SIFT1M Compile Check` job (see `.github/workflows/ci.yml`) that invokes `cargo check -p velesdb-core --benches --features bench-sift1m` and the same for `--tests ... --test sift1m_loader_unit_tests`. The job only type-checks — it does not download the dataset or run any benchmark.
-- **Nightly recall gate** — `.github/workflows/bench-sift1m-nightly.yml` (`SIFT1M Recall (nightly)`) downloads the dataset, builds the full 1M index, runs the ef sweep, and **gates Recall@10 ≥ 0.90 at ef=128** (§11.5). Latency is reported but not gated (runner variance). This is the job that keeps the §11.3 numbers from silently regressing.
+- **Nightly recall gate** — `.github/workflows/bench-sift1m-nightly.yml` (`SIFT1M Recall (nightly)`) downloads the dataset, builds the full 1M index, runs the ef sweep, and **gates Recall@10 ≥ 0.90 at ef=128** (§11.5). Latency is reported but not gated (runner variance). A completed run provides a recall verdict for the tested commit.
 
 ### 11.7 Known limitations of this harness
 

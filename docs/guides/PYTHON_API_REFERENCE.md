@@ -495,4 +495,4 @@ see [PYTHON_PERFORMANCE.md](PYTHON_PERFORMANCE.md).
 
 ---
 
-Last updated: 2026-08-08 · Applies to: velesdb-core 8.2.0
+Last updated: 2026-08-08 · Applies to: velesdb-core 9.0.0

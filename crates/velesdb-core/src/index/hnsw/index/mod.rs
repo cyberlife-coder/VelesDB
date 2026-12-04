@@ -11,7 +11,7 @@
 //! - `Balanced`: `ef_search=160`, 99.8% recall@10 there, good tradeoff
 //!   (default)
 //! - `Accurate`: `ef_search=512`, 100% recall@10 there and 0.98 on SIFT1M's
-//!   1M (`docs/BENCHMARKS.md`), high precision
+//!   1M in v3.3.0 (`docs/BENCHMARKS.md`), high precision
 //! - `Perfect`: an exhaustive scan that leaves the graph, returning the
 //!   exact top-k under the index's own distance, ties aside, at O(n). This
 //!   type does not cap it; a collection refuses it above

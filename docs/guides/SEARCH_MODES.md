@@ -1,6 +1,6 @@
 # 🎯 Search Modes - Recall Configuration Guide
 
-*Version 8.2.0 -- Last updated: 2026-09-10*
+*Version 9.0.0 -- Last updated: 2026-12-04*
 
 Complete guide to the **recall vs latency** trade-off in VelesDB: what the search modes mean and when to pick which. Covers dense search (HNSW), sparse search (SPLADE/BM42), and hybrid search (dense+sparse with fusion). Includes a comparison with Milvus, OpenSearch, and Qdrant practices.
 
@@ -761,7 +761,7 @@ recall_benchmark`: 10K random 128-D vectors, Cosine, an index built with
 | Accurate | 512 | 100.0% |
 | Perfect | exhaustive | 100.0% |
 
-At 1M points (SIFT1M), `Accurate` reads 0.98 and `Perfect`, the exhaustive
+On SIFT1M’s 1M points in v3.3.0, `Accurate` measured 0.98 and `Perfect`, the exhaustive
 scan, 0.9994 against the dataset's ground truth. Latency depends on the
 machine and the dimension; [BENCHMARKS.md](../BENCHMARKS.md) records each
 figure with the hardware it came from.
@@ -778,7 +778,7 @@ figure with the hardware it came from.
 
 ### Q: Does Perfect mode return every true neighbour?
 
-**A:** It returns the exact top-k under the index's own distance, ties aside. `SearchQuality::Perfect` does not use the graph: it scores every vector — at O(n) cost, which is why a collection refuses it above `limits.max_perfect_mode_vectors` (500 000 by default). As the global `[search] default_mode`, `perfect` is applied as `accurate`, with a warning. Against an external ground truth it can still read below 1.0 — SIFT1M's 0.9994 in `BENCHMARKS.md` is this scan's.
+**A:** It returns the exact top-k under the index's own distance, ties aside. `SearchQuality::Perfect` does not use the graph: it scores every vector — at O(n) cost, which is why a collection refuses it above `limits.max_perfect_mode_vectors` (500 000 by default). As the global `[search] default_mode`, `perfect` is applied as `accurate`, with a warning. Against an external ground truth it can still read below 1.0 — the v3.3.0 SIFT1M run measured 0.9994 for this scan (`BENCHMARKS.md`).
 
 ### Q: Can I use Perfect in production?
 
@@ -821,4 +821,4 @@ println!("Recall@10: {:.1}%", recall * 100.0);
 
 ---
 
-*VelesDB Documentation -- Last updated: 2026-10-29 · Applies to: velesdb-core 8.2.0*
+*VelesDB Documentation -- Last updated: 2026-12-04 · Applies to: velesdb-core 9.0.0*

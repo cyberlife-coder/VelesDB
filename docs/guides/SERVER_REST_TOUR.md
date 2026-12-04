@@ -212,7 +212,7 @@ curl -X POST http://localhost:8080/v1/collections/demo/search \
 |-------|-------------|
 | `fast` | Low latency: 97.4% recall@10* |
 | `balanced` | Default: 99.8% recall@10* |
-| `accurate` | High precision: 100% recall@10*; 0.98 on SIFT1M's 1M |
+| `accurate` | High precision: 100% recall@10*; 0.98 on SIFT1M's 1M in v3.3.0 |
 | `perfect` | Exhaustive scan — the exact top-k |
 | `autotune` (aliases `auto`, `auto_tune`) | ef computed from collection size |
 | `custom:<ef>` | Fixed `ef_search` in 16–4096, e.g. `custom:256` |
@@ -528,20 +528,20 @@ public when API keys are configured.
 `/v1/health` always answers `200` while the process is up:
 
 ```json
-{"status": "ok", "version": "8.2.0"}
+{"status": "ok", "version": "9.0.0"}
 ```
 
 `/v1/ready` answers `200` once every collection is loaded from disk:
 
 ```json
-{"status": "ready", "version": "8.2.0"}
+{"status": "ready", "version": "9.0.0"}
 ```
 
 …and `503` until then, which is what makes it usable as a Kubernetes
 readiness probe:
 
 ```json
-{"status": "not_ready", "version": "8.2.0"}
+{"status": "not_ready", "version": "9.0.0"}
 ```
 
 ---
@@ -588,4 +588,4 @@ each on the machine named with it:
 
 ---
 
-Last updated: 2026-09-10 · Applies to: velesdb-core 8.2.0
+Last updated: 2026-12-04 · Applies to: velesdb-core 9.0.0

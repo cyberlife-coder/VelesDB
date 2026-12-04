@@ -1,6 +1,6 @@
 # 📚 VelesDB Documentation
 
-> **VelesDB — the explainable, local-first memory engine for AI agents.** One ~14 MB binary fuses vector + graph + columnar under VelesQL; [`why()`](./guides/AGENT_MEMORY.md) returns the evidence path behind every recall. Zero cloud.
+> **VelesDB — the explainable, local-first memory engine for AI agents.** One ~15 MB binary fuses vector + graph + columnar under VelesQL; [`why()`](./guides/AGENT_MEMORY.md) returns the evidence path behind every recall. Zero cloud.
 
 Welcome to the VelesDB documentation. This guide will help you get started and make the most of VelesDB.
 
@@ -185,4 +185,4 @@ the remaining debt is. Read these when you need the *why* behind a behaviour.
 *VelesDB — the explainable, local-first memory engine for AI agents. (Microsecond vector search is the proof, not the pitch.)*
 
 ---
-Last updated: 2026-10-29 · Applies to: velesdb-core 8.2.0
+Last updated: 2026-10-29 · Applies to: velesdb-core 9.0.0

@@ -91,4 +91,4 @@ so you can drop in your own implementation. `dimension` is inferred after the fi
 
 ---
 
-Last updated: 2026-07-25 · Applies to: velesdb-core 8.2.0
+Last updated: 2026-07-25 · Applies to: velesdb-core 9.0.0

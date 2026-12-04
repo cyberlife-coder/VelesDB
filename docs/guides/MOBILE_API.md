@@ -337,7 +337,7 @@ breaker on the first failure.
 |---|---|---|
 | `Fast` | 96 | 97.4% recall@10*, lowest latency |
 | `Balanced` | 160 | 99.8% recall@10*, default |
-| `Accurate` | 512 | 100% recall@10*; 0.98 on SIFT1M's 1M |
+| `Accurate` | 512 | 100% recall@10*; v3.3.0 measured 0.98 on SIFT1M's 1M |
 | `Perfect` | — (exhaustive scan, no graph) | Exact top-k, ties aside; refused above `max_perfect_mode_vectors` |
 | `Custom { ef }` | caller-set, 16–4096 | Fine-grained control; outside the range, `searchWithQuality` throws `VelesError.Database` (#2275) |
 | `Adaptive { minEf, maxEf }` | max(minEf, k), then once more at min(2×, maxEf) on a hard query | Escalates only hard queries; both bounds in 16–4096, or `searchWithQuality` throws |
@@ -465,4 +465,4 @@ not a measurement.
 
 ---
 
-Last updated: 2026-10-29 · Applies to: velesdb-core 8.2.0
+Last updated: 2026-12-04 · Applies to: velesdb-core 9.0.0

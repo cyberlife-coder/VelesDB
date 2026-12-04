@@ -52,7 +52,7 @@ deterministically, and without calling any model itself.
 
 | What improves | Measured | How it was measured |
 |---|---|---|
-| Context sent to the model | **82.5 % smaller** over a 12-turn coding session (80.8–87.4 % per turn as it grows) | [committed corpus, real cl100k tokenizer](../velesdb-memory/examples/context_savings) — every turn compiled twice, byte-identical |
+| Context sent to the model | **82.5 % smaller** over a 12-turn coding session (80.8–87.4 % per turn as it grows) | [committed corpus, `o200k_base` tokenizer](../velesdb-memory/examples/context_savings) — every turn compiled twice, byte-identical |
 | Compile cost | **0.7 ms** stateless, 24.5 ms with source/event persistence on | same run |
 | Storing a memory | **zero AI calls** — nothing leaves the process | the write path never calls a model |
 | Prompt-cache prefix | **byte-stable across all 12 turns** (45 tokens reusable) | same run |
@@ -352,4 +352,4 @@ Questions: contact@wiscale.fr.
 
 ---
 
-`velesdb-node v0.18.0` (npm `@wiscale/velesdb-memory-node@0.18.0`) · Last updated: 2026-11-02 · Applies to: velesdb-core 8.2.0 · [Report a docs error](https://github.com/cyberlife-coder/VelesDB/issues)
+`velesdb-node v0.18.0` (npm `@wiscale/velesdb-memory-node@0.18.0`) · Last updated: 2026-11-02 · Applies to: velesdb-core 9.0.0 · [Report a docs error](https://github.com/cyberlife-coder/VelesDB/issues)

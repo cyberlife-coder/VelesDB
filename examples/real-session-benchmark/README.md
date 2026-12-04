@@ -60,10 +60,13 @@ see "CLI runner — verified wire shapes") and **answer quality**
 ```bash
 cd crates/velesdb-node
 npm ci && npm run build
-npm install --no-save gpt-tokenizer
+npm install --no-save gpt-tokenizer@4.1.2
 ```
 
 ## Results — OFFLINE (all measured, reproduced twice, byte-identical)
+
+The offline session reports count text with `o200k_base` and estimate image
+tokens from pixel dimensions. Billed runs report the provider’s usage counters.
 
 ### Base session, lossless mode (headline)
 

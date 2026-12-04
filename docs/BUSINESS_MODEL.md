@@ -108,7 +108,7 @@ This design ensures:
 | Capability | VelesDB | Typical Competitors |
 |------------|---------|---------------------|
 | Unified Vector + Graph engine | Yes | Separate systems |
-| Self-contained single binary (~14 MB) | Yes | Containers / clusters |
+| Self-contained single binary (~15 MB) | Yes | Containers / clusters |
 | Sub-millisecond search latency | Yes | A network round trip per query (cloud) |
 | WASM / Mobile native | Yes | Server-only |
 | SQL-like query language (VelesQL) | Yes | JSON DSL / SDK-only |
@@ -122,4 +122,4 @@ This design ensures:
 | Enterprise | On-premise cluster with SLA | Commercial |
 
 ---
-Last updated: 2026-07-25 · Applies to: velesdb-core 8.2.0
+Last updated: 2026-07-25 · Applies to: velesdb-core 9.0.0

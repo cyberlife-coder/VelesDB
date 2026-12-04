@@ -4,10 +4,10 @@
 // same way everywhere.
 //
 // What it counts, per turn:
-//   Bras A (raw): cl100k tokens of every accumulated fragment's text +
+//   Bras A (raw): o200k_base text tokens of every accumulated fragment's text +
 //     pixels/750 cost of every accumulated image. The naive resend-all arm.
-//   Bras B (compiled): cl100k tokens of compileContext's `content` output
-//     + cl100k tokens of the ctx://source/ HANDLE STRINGS the agent must
+//   Bras B (compiled): o200k_base text tokens of compileContext's `content` output
+//     + o200k_base text tokens of the ctx://source/ HANDLE STRINGS the agent must
 //     also send so the model knows retrieval is possible (review fix: the
 //     compiled arm is billed for its handles — omitting them undercounted
 //     bras B by ~1k tokens/session in the budgeted mode) + pixels/750 cost

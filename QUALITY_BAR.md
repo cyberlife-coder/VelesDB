@@ -4,7 +4,7 @@ This document specifies the **explicit, enforceable thresholds** below which Vel
 
 These gates are not aspirational. They are enforced via CI workflows, scripts, and explicit pre-merge protocols. Each gate listed here links to its enforcement mechanism so that the gate can be inspected, contested, or extended publicly.
 
-> **Last updated:** 2026-11-09 — applies to v8.x (workspace 8.2.0).
+> **Last updated:** 2026-11-09 — applies to v9.x (workspace 9.0.0).
 
 ---
 
@@ -70,7 +70,7 @@ A pull request that breaks any of these gates **cannot be merged**. There are no
 
 ## Gate 2 — End-to-end search latency p50 ≤ 450 µs
 
-**Why:** This is the **canonical claim** in the README and in marketing material (Quick Comparison table). It is the full production path: VelesQL parse + plan + WAL fsync + HNSW search + recall ≥ 96%. We do not ship a release that breaks this number.
+**Why:** This is the **canonical claim** in the README and in marketing material (Quick Comparison table). The harness times the Python SDK's vector search through HNSW and payload hydration with persistence enabled. It measures WAL-backed insertion separately and checks recall ≥ 96% against exact neighbors. We do not ship a release that breaks this number.
 
 **Threshold:** 450 µs p50 on 10K vectors / 384D with WAL ON, measured on the i9-14900KF reference machine.
 

@@ -18,7 +18,7 @@ velesdb repl ./my_db    # explicit path
 ```
 
 ```
-VelesDB v8.2.0 - VelesQL REPL
+VelesDB v9.0.0 - VelesQL REPL
 Database: ./data
 Type .help for commands, .quit to exit
 
@@ -478,4 +478,4 @@ executed successfully.`, `Admin statement executed successfully.`, or
 
 ---
 
-Last updated: 2026-11-11 · Applies to: velesdb-core 8.2.0
+Last updated: 2026-11-11 · Applies to: velesdb-core 9.0.0
