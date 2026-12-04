@@ -4,6 +4,9 @@
 
 use serde::{Deserialize, Serialize};
 
+#[path = "window_order_wire.rs"]
+mod wire;
+
 /// Window function type (Phase 1: ranking functions).
 ///
 /// Marked `#[non_exhaustive]` so future phases (`LAG`, `LEAD`,
@@ -33,11 +36,22 @@ impl WindowFunctionType {
     }
 }
 
+/// Sort expression inside a window's `OVER (ORDER BY ...)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[serde(rename_all = "snake_case")]
+pub enum WindowOrderKey {
+    /// A column, including one literally named `similarity` or `similarity()`.
+    Field(String),
+    /// The primary score produced by this query, written `similarity()` in SQL.
+    Similarity,
+}
+
 /// `ORDER BY` item inside a window `OVER` clause.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowOrderBy {
-    /// Column to sort by within the partition.
-    pub column: String,
+    /// Expression to sort by within the partition.
+    pub key: WindowOrderKey,
     /// Sort direction (`true` = DESC).
     pub descending: bool,
 }

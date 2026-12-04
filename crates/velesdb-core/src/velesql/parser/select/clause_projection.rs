@@ -6,7 +6,7 @@ use super::validation;
 use crate::velesql::ast::OverClause;
 use crate::velesql::ast::{
     AggregateArg, AggregateFunction, AggregateType, Column, SelectColumns, SimilarityScoreExpr,
-    WindowFunction, WindowFunctionType, WindowOrderBy,
+    WindowFunction, WindowFunctionType, WindowOrderBy, WindowOrderKey,
 };
 use crate::velesql::error::ParseError;
 use crate::velesql::Parser;
@@ -377,37 +377,21 @@ impl Parser {
     fn parse_window_order_by_item(
         pair: pest::iterators::Pair<Rule>,
     ) -> Result<WindowOrderBy, ParseError> {
-        let mut column = None;
-        let mut descending = false;
-
-        for inner in pair.into_inner() {
-            match inner.as_rule() {
-                Rule::window_order_by_expr => {
-                    // The expression can be column_name or order_by_similarity_bare
-                    for expr_inner in inner.into_inner() {
-                        match expr_inner.as_rule() {
-                            Rule::column_name => {
-                                column = Some(Self::parse_column_name(&expr_inner));
-                            }
-                            Rule::order_by_similarity_bare => {
-                                column = Some("similarity".to_string());
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                Rule::sort_direction => {
-                    descending = inner.as_str().to_uppercase() == "DESC";
-                }
-                _ => {}
-            }
-        }
-
-        Ok(WindowOrderBy {
-            column: column.ok_or_else(|| {
-                ParseError::syntax(0, "", "Expected column name in window ORDER BY")
-            })?,
-            descending,
-        })
+        let mut parts = pair.into_inner();
+        let error =
+            || ParseError::syntax(0, "", "Expected field or similarity() in window ORDER BY");
+        let expr = parts
+            .next()
+            .and_then(|expr| expr.into_inner().next())
+            .ok_or_else(error)?;
+        let key = match expr.as_rule() {
+            Rule::column_name => WindowOrderKey::Field(Self::parse_column_name(&expr)),
+            Rule::order_by_similarity_bare => WindowOrderKey::Similarity,
+            _ => return Err(error()),
+        };
+        let descending = parts
+            .next()
+            .is_some_and(|dir| dir.as_str().eq_ignore_ascii_case("DESC"));
+        Ok(WindowOrderBy { key, descending })
     }
 }

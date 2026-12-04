@@ -55,7 +55,7 @@ pub use train::TrainStatement;
 pub use values::{
     CorrelatedColumn, IntervalUnit, IntervalValue, Subquery, TemporalExpr, Value, VectorExpr,
 };
-pub use window::{OverClause, WindowFunction, WindowFunctionType, WindowOrderBy};
+pub use window::{OverClause, WindowFunction, WindowFunctionType, WindowOrderBy, WindowOrderKey};
 pub use with_clause::{QuantizationMode, WithClause, WithOption, WithValue};
 
 /// A complete VelesQL query.

@@ -71,8 +71,9 @@ fn test_inject_window_functions_noop_without_window() {
     assert_eq!(results[0].point.payload.as_ref().unwrap()["cat"], "a");
 }
 
-#[test]
-fn projected_window_score_ranks_match_the_metric_order() {
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn projected_window_ranks_keep_scores_and_similarly_named_fields_distinct() {
     use velesdb_core::velesql::Parser;
     let scores = [
         f32::NAN,
@@ -83,8 +84,11 @@ fn projected_window_score_ranks_match_the_metric_order() {
         -f32::NAN,
     ];
     for keyword in ["ASC", "DESC"] {
-        let sql =
-            format!("SELECT id, RANK() OVER (ORDER BY similarity() {keyword}) AS sr FROM docs");
+        let sql = format!(
+            "SELECT id, RANK() OVER (ORDER BY similarity() {keyword}) AS sr, \
+            RANK() OVER (ORDER BY similarity ASC) AS fr, \
+            RANK() OVER (ORDER BY \"similarity()\" DESC) AS qr FROM docs"
+        );
         let stmt = Parser::parse(&sql).unwrap().select;
         for higher in [false, true] {
             let projected = project_window_scores(&stmt, &scores, higher);
@@ -98,6 +102,8 @@ fn projected_window_score_ranks_match_the_metric_order() {
                     })
                     .count();
                 assert_eq!(body["sr"], rank, "{keyword}, higher={higher}, id={i}");
+                assert_eq!(body["fr"], i + 1, "unquoted field at {i}");
+                assert_eq!(body["qr"], scores.len() - i, "quoted field at {i}");
             }
         }
     }
@@ -111,7 +117,13 @@ fn project_window_scores(
     let rows = scores
         .iter()
         .enumerate()
-        .map(|(i, &score)| OwnedScanRow::vector_scored(i as u64, score, None))
+        .map(|(i, &score)| {
+            OwnedScanRow::vector_scored(
+                i as u64,
+                score,
+                Some(serde_json::json!({"similarity": i, "similarity()": i})),
+            )
+        })
         .collect();
     let mut results = to_search_results(rows);
     inject_window_functions(

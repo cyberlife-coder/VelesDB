@@ -8,7 +8,7 @@ mod tests {
     use crate::point::{Point, SearchResult};
     use crate::velesql::{
         window_evaluator, OverClause, Parser, SelectColumns, WindowFunction, WindowFunctionType,
-        WindowOrderBy,
+        WindowOrderBy, WindowOrderKey,
     };
 
     // ================================================================
@@ -63,7 +63,10 @@ mod tests {
 
                 assert_eq!(wf.over_clause.partition_by, vec!["category".to_string()]);
                 assert_eq!(wf.over_clause.order_by.len(), 1);
-                assert_eq!(wf.over_clause.order_by[0].column, "price");
+                assert_eq!(
+                    wf.over_clause.order_by[0].key,
+                    WindowOrderKey::Field("price".into())
+                );
                 assert!(!wf.over_clause.order_by[0].descending);
             }
             other => panic!("Expected Mixed, got: {:?}", other),
@@ -84,7 +87,10 @@ mod tests {
                 assert_eq!(wf.function_type, WindowFunctionType::Rank);
                 assert_eq!(wf.alias, Some("rnk".to_string()));
                 assert!(wf.over_clause.partition_by.is_empty());
-                assert_eq!(wf.over_clause.order_by[0].column, "score");
+                assert_eq!(
+                    wf.over_clause.order_by[0].key,
+                    WindowOrderKey::Field("score".into())
+                );
                 assert!(wf.over_clause.order_by[0].descending);
             }
             other => panic!("Expected Mixed, got: {:?}", other),
@@ -145,10 +151,40 @@ mod tests {
                 window_functions, ..
             } => {
                 let wf = &window_functions[0];
-                assert_eq!(wf.over_clause.order_by[0].column, "similarity");
+                assert_eq!(wf.over_clause.order_by[0].key, WindowOrderKey::Similarity);
                 assert!(wf.over_clause.order_by[0].descending);
             }
             other => panic!("Expected Mixed, got: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn window_literal_field_names_and_score_have_independent_ranks() {
+        let sql = r#"SELECT RANK() OVER (ORDER BY similarity DESC) AS plain,
+            RANK() OVER (ORDER BY "similarity()" DESC) AS quoted,
+            RANK() OVER (ORDER BY similarity() DESC) AS scored FROM docs"#;
+        let SelectColumns::Mixed {
+            window_functions, ..
+        } = Parser::parse(sql).unwrap().select.columns
+        else {
+            panic!("test: window projection");
+        };
+        let mut rows = vec![
+            make_result(
+                1,
+                serde_json::json!({"similarity": 0, "similarity()": 1}),
+                4.0,
+            ),
+            make_result(
+                2,
+                serde_json::json!({"similarity": 1, "similarity()": 1}),
+                2.0,
+            ),
+        ];
+        window_evaluator::evaluate(&mut rows, &window_functions).unwrap();
+        for (row, want) in rows.iter().zip([[2, 1, 1], [1, 1, 2]]) {
+            let ranks = ["plain", "quoted", "scored"].map(|key| get_payload_u64(row, key).unwrap());
+            assert_eq!(ranks, want);
         }
     }
 
@@ -178,9 +214,15 @@ mod tests {
             } => {
                 let wf = &window_functions[0];
                 assert_eq!(wf.over_clause.order_by.len(), 2);
-                assert_eq!(wf.over_clause.order_by[0].column, "salary");
+                assert_eq!(
+                    wf.over_clause.order_by[0].key,
+                    WindowOrderKey::Field("salary".into())
+                );
                 assert!(wf.over_clause.order_by[0].descending);
-                assert_eq!(wf.over_clause.order_by[1].column, "name");
+                assert_eq!(
+                    wf.over_clause.order_by[1].key,
+                    WindowOrderKey::Field("name".into())
+                );
                 assert!(!wf.over_clause.order_by[1].descending);
             }
             other => panic!("Expected Mixed, got: {:?}", other),
@@ -225,7 +267,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec![],
                 order_by: vec![WindowOrderBy {
-                    column: "score".to_string(),
+                    key: WindowOrderKey::Field("score".into()),
                     descending: false,
                 }],
             },
@@ -254,7 +296,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec!["cat".to_string()],
                 order_by: vec![WindowOrderBy {
-                    column: "val".to_string(),
+                    key: WindowOrderKey::Field("val".into()),
                     descending: false,
                 }],
             },
@@ -286,7 +328,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec![],
                 order_by: vec![WindowOrderBy {
-                    column: "score".to_string(),
+                    key: WindowOrderKey::Field("score".into()),
                     descending: true,
                 }],
             },
@@ -316,7 +358,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec![],
                 order_by: vec![WindowOrderBy {
-                    column: "score".to_string(),
+                    key: WindowOrderKey::Field("score".into()),
                     descending: true,
                 }],
             },
@@ -341,7 +383,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec![],
                 order_by: vec![WindowOrderBy {
-                    column: "score".to_string(),
+                    key: WindowOrderKey::Field("score".into()),
                     descending: false,
                 }],
             },
@@ -362,7 +404,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec![],
                 order_by: vec![WindowOrderBy {
-                    column: "val".to_string(),
+                    key: WindowOrderKey::Field("val".into()),
                     descending: false,
                 }],
             },
@@ -386,7 +428,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec!["cat".to_string()],
                 order_by: vec![WindowOrderBy {
-                    column: "val".to_string(),
+                    key: WindowOrderKey::Field("val".into()),
                     descending: false,
                 }],
             },
@@ -413,7 +455,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec![],
                 order_by: vec![WindowOrderBy {
-                    column: "val".to_string(),
+                    key: WindowOrderKey::Field("val".into()),
                     descending: false,
                 }],
             },
@@ -437,7 +479,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec!["source".to_string()],
                 order_by: vec![WindowOrderBy {
-                    column: "similarity".to_string(),
+                    key: WindowOrderKey::Similarity,
                     descending: true,
                 }],
             },
@@ -465,7 +507,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec![],
                 order_by: vec![WindowOrderBy {
-                    column: "score".to_string(),
+                    key: WindowOrderKey::Field("score".into()),
                     descending: false,
                 }],
             },
@@ -492,7 +534,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec![],
                 order_by: vec![WindowOrderBy {
-                    column: "score".to_string(),
+                    key: WindowOrderKey::Field("score".into()),
                     descending: false,
                 }],
             },
@@ -539,7 +581,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec!["metadata.source".to_string()],
                 order_by: vec![WindowOrderBy {
-                    column: "val".to_string(),
+                    key: WindowOrderKey::Field("val".into()),
                     descending: false,
                 }],
             },
@@ -569,7 +611,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec![],
                 order_by: vec![WindowOrderBy {
-                    column: "val".to_string(),
+                    key: WindowOrderKey::Field("val".into()),
                     descending: true,
                 }],
             },
@@ -614,7 +656,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec![],
                 order_by: vec![WindowOrderBy {
-                    column: "score".to_string(),
+                    key: WindowOrderKey::Field("score".into()),
                     descending: true,
                 }],
             },
@@ -666,7 +708,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec![],
                 order_by: vec![WindowOrderBy {
-                    column: "score".to_string(),
+                    key: WindowOrderKey::Field("score".into()),
                     descending: true,
                 }],
             },
@@ -731,7 +773,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec![],
                 order_by: vec![WindowOrderBy {
-                    column: "score".to_string(),
+                    key: WindowOrderKey::Field("score".into()),
                     descending: true,
                 }],
             },
@@ -746,7 +788,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec![],
                 order_by: vec![WindowOrderBy {
-                    column: "score".to_string(),
+                    key: WindowOrderKey::Field("score".into()),
                     descending: true,
                 }],
             },
@@ -819,7 +861,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec![],
                 order_by: vec![WindowOrderBy {
-                    column: "val".to_string(),
+                    key: WindowOrderKey::Field("val".into()),
                     descending: false,
                 }],
             },
@@ -832,7 +874,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec!["group".to_string()],
                 order_by: vec![WindowOrderBy {
-                    column: "val".to_string(),
+                    key: WindowOrderKey::Field("val".into()),
                     descending: false,
                 }],
             },
@@ -909,7 +951,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec!["cat".to_string()],
                 order_by: vec![WindowOrderBy {
-                    column: "val".to_string(),
+                    key: WindowOrderKey::Field("val".into()),
                     descending: false,
                 }],
             },
@@ -943,7 +985,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec!["cat".to_string()],
                 order_by: vec![WindowOrderBy {
-                    column: "val".to_string(),
+                    key: WindowOrderKey::Field("val".into()),
                     descending: false,
                 }],
             },
@@ -992,7 +1034,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec![],
                 order_by: vec![WindowOrderBy {
-                    column: "similarity".to_string(),
+                    key: WindowOrderKey::Similarity,
                     descending: true,
                 }],
             },
@@ -1025,7 +1067,7 @@ mod tests {
             over_clause: OverClause {
                 partition_by: vec![],
                 order_by: vec![WindowOrderBy {
-                    column: "rank".to_string(),
+                    key: WindowOrderKey::Field("rank".into()),
                     descending: true,
                 }],
             },

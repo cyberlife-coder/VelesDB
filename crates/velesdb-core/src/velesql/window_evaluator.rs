@@ -36,7 +36,7 @@
 
 use super::group_key::normalise;
 use super::json_path::column_value;
-use crate::velesql::{WindowFunction, WindowFunctionType, WindowOrderBy};
+use crate::velesql::{WindowFunction, WindowFunctionType, WindowOrderBy, WindowOrderKey};
 use crate::SearchResult;
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -72,12 +72,12 @@ enum WindowSortKey {
 
 impl WindowSortKey {
     fn capture(rows: &[SearchResult], item: &WindowOrderBy, higher_is_better: bool) -> Self {
-        match item.column.as_str() {
-            "similarity" => Self::Score {
+        match &item.key {
+            WindowOrderKey::Similarity => Self::Score {
                 scores: rows.iter().map(|row| row.score).collect(),
                 higher_first: item.descending == higher_is_better,
             },
-            name => Self::Field {
+            WindowOrderKey::Field(name) => Self::Field {
                 values: rows.iter().map(|row| column_value(row, name)).collect(),
                 descending: item.descending,
             },

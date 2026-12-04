@@ -1543,6 +1543,30 @@ All three functions take no arguments; the `OVER (...)` clause is mandatory.
 - **Stability**: when two rows tie on the `ORDER BY` key, relative input
   order is preserved (stable ordering).
 
+### Field names and the primary score
+
+Inside `OVER`, `ORDER BY similarity` reads the column named `similarity`,
+`ORDER BY "similarity()"` reads the column whose name includes the parentheses,
+and `ORDER BY similarity()` reads the query's primary score.
+
+Rust callers select the expression when constructing the AST:
+
+```rust
+use velesdb_core::velesql::{WindowOrderBy, WindowOrderKey};
+
+let field = WindowOrderBy { key: WindowOrderKey::Field("similarity".into()), descending: true };
+let score = WindowOrderBy { key: WindowOrderKey::Similarity, descending: true };
+```
+
+The JSON representations of those keys are `{"key":{"field":"similarity"},"descending":true}`
+and `{"key":"similarity","descending":true}`. When reading an earlier JSON AST,
+`column: "similarity"` retains its historical score meaning. Other legacy names
+remain fields. Version 8 readers require `column` and reject JSON produced by
+version 9. Upgrade JSON readers before writers when exchanging stored queries.
+Postcard readers in the new version also accept the earlier
+representation. Encoding the newly expressible literal field `similarity` for
+Postcard requires a new reader.
+
 ### Evaluation Order
 
 Window functions are evaluated **after** `WHERE`, `GROUP BY`, `HAVING`, and

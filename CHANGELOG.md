@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (Rust AST)** `WindowOrderBy::column: String` is now
+  `WindowOrderBy::key: WindowOrderKey`. Construct `WindowOrderKey::Field(name)`
+  for a column and `WindowOrderKey::Similarity` for the query score. In SQL,
+  `OVER (ORDER BY similarity)` now reads the field and `OVER (ORDER BY similarity())`
+  reads the score. Existing JSON and Postcard ASTs retain their original meaning
+  when read by the new version.
+
 - **BREAKING (core, REST server, CLI, Tauri, Python, WASM): a compound one
   of whose operands is an aggregation is refused** (core, 2026-11-20).
   `SELECT COUNT(*) FROM a UNION ALL SELECT COUNT(*) FROM b` — or a `UNION`

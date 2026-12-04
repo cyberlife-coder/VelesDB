@@ -332,6 +332,7 @@ pub use ast::{
     WindowFunction,
     WindowFunctionType,
     WindowOrderBy,
+    WindowOrderKey,
     WithClause,
     WithOption,
     WithValue,
