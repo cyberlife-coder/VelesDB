@@ -13,6 +13,19 @@ use crate::point::SearchResult;
 use super::{pushdown, ExtractedComponents, MAX_LIMIT};
 use crate::velesql::distinct_evaluator;
 
+/// Names retained for compound ordering and the primary score's source.
+#[derive(Clone, Copy)]
+pub(crate) struct WindowRankInputs<'a> {
+    names: &'a [String],
+    source: super::WindowScoreSource,
+}
+
+impl<'a> WindowRankInputs<'a> {
+    pub(crate) fn new(source: super::WindowScoreSource, names: &'a [String]) -> Self {
+        Self { names, source }
+    }
+}
+
 impl Collection {
     /// Computes the CBO execution strategy and over-fetch factor for the query.
     ///
@@ -486,7 +499,7 @@ impl Collection {
         params: &std::collections::HashMap<String, serde_json::Value>,
         limit: usize,
         let_bindings: &[crate::velesql::LetBinding],
-        rank_inputs: &[String],
+        rank_inputs: WindowRankInputs<'_>,
     ) -> Result<Vec<SearchResult>> {
         // Step 1: DISTINCT — deduplication before any ranking (see pipeline
         // order contract in the doc comment above).
@@ -530,17 +543,19 @@ impl Collection {
         params: &std::collections::HashMap<String, serde_json::Value>,
         let_bindings: &[crate::velesql::LetBinding],
         leading: usize,
-        rank_inputs: &[String],
+        rank_inputs: WindowRankInputs<'_>,
     ) -> Result<crate::velesql::window_evaluator::WindowInputs> {
         let order_by = stmt.order_by.as_deref().unwrap_or_default();
         let mut keys = self.precompute_similarity_scores(results, order_by, params)?;
         if let Some(wfs) = Self::extract_window_functions(&stmt.columns) {
             keys.window = crate::velesql::window_evaluator::WindowInputs::capture(stmt, results);
-            crate::velesql::window_evaluator::evaluate_compound_windows(
+            let metric = self.storage.config.read().metric;
+            crate::velesql::window_evaluator::evaluate_compound_windows_with_score_direction(
                 results,
                 wfs,
                 &mut keys.window,
-                rank_inputs,
+                rank_inputs.names,
+                rank_inputs.source.higher_first(metric),
             )?;
         }
         if order_by.is_empty() {

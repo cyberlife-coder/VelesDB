@@ -57,21 +57,40 @@ pub(crate) fn to_search_results(rows: Vec<OwnedScanRow>) -> Vec<SearchResult> {
 
 /// Runs core window evaluation, injecting window-function aliases into each
 /// row payload before ORDER BY / projection. No-op when the SELECT has none.
+/// `higher_is_better` describes the collection metric. The rows and the
+/// fusion strategy determine the direction of the score used by the window.
 pub(crate) fn inject_window_functions(
     stmt: &SelectStatement,
     results: &mut [SearchResult],
     inputs: &mut WindowInputs,
     rank_inputs: &[String],
+    higher_is_better: bool,
 ) -> Result<(), ExecError> {
     let Some(window_functions) = extract_window_functions(&stmt.columns) else {
         return Ok(());
     };
+    // A dense score follows the metric. Sparse, BM25 and mixed-branch
+    // scores are relevance; only homogeneous score-preserving fusion can
+    // return distances without tagging them as a vector component.
+    let higher_is_better = higher_is_better
+        || match crate::velesql_fused::find_fused_search(stmt.where_clause.as_ref()) {
+            Some(fused) => {
+                use velesdb_core::fusion::ScoreDirection::{HigherIsBetter, LowerIsBetter};
+                fused
+                    .fusion
+                    .near_fused_strategy()
+                    .fused_direction(&[LowerIsBetter])
+                    == HigherIsBetter
+            }
+            None => !results.iter().any(|row| row.component_scores.is_some()),
+        };
     Ok(
-        velesdb_core::velesql::window_evaluator::evaluate_compound_windows(
+        velesdb_core::velesql::window_evaluator::evaluate_compound_windows_with_score_direction(
             results,
             window_functions,
             inputs,
             rank_inputs,
+            higher_is_better,
         )?,
     )
 }

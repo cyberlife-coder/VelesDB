@@ -93,6 +93,7 @@ fn main_window_warnings(col: &Collection, sql: &str, winner: u64) -> usize {
     };
     let ctx = QueryContext::new(QueryLimits::new().with_max_cardinality(1));
     let args = DispatchFinalizeArgs {
+        source: crate::collection::search::query::WindowScoreSource::of(&query.select, &extracted),
         extracted: &extracted,
         search_opts: &search_opts,
         limit: 1,

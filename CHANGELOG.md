@@ -1318,6 +1318,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A window's `ORDER BY similarity() DESC` ranks the most similar row first
+  under a distance metric** (core, WASM, 2026-12-04). On a Euclidean
+  collection, `RANK() OVER (ORDER BY similarity() DESC)` sorted the raw
+  distance, so the farthest row got rank 1 while the statement's own
+  `ORDER BY similarity() DESC` put the nearest first. Windows now rank
+  dense distances lowest first and BM25, sparse and RRF relevance highest
+  first. Infinities retain their numeric order, signed zeros tie, and NaNs
+  tie after all numbers in both directions. Core callers can pass the score
+  direction to `evaluate_compound_windows_with_score_direction`.
+
 - **HAVING over `FIRST(col)` reads the group's best row** (core, WASM,
   2026-12-04). `HAVING FIRST(price) > 1` compared against `null`, the value a
   running aggregate holds for `FIRST`, so it matched no group and the query

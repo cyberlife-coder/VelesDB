@@ -161,6 +161,7 @@ fn native_pair_oracle(col: &Collection, predicate: &str, hint: &str) -> (bool, V
     let mut planned = Collection::extract_query_components(stmt, &params).expect("planned");
     col.select_fetch_window(stmt, &mut planned, &params, fetch, &mut opts);
     let context = QueryFinalizationContext {
+        source: super::super::WindowScoreSource::of(stmt, &planned),
         stmt,
         params: &params,
         limit: 2,

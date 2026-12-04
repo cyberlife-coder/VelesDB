@@ -248,7 +248,7 @@ fn operand_key<'a>(
 /// rows and leaves set comparison to this function. The operand's
 /// column aliases may have been adjusted for positional alignment. When evaluating
 /// its windows, call [`super::compound_rank_inputs`] with the original compound
-/// and the supplied columns. The [window callback example](super::window_evaluator::evaluate_compound_windows)
+/// and the supplied columns. The [window callback example](super::window_evaluator::evaluate_compound_windows_with_score_direction)
 /// shows how to keep a sort input before a window publishes its rank over it.
 /// The `order_by` callback sorts by the expressions it receives, whose field
 /// names may also have been adjusted for positional alignment.

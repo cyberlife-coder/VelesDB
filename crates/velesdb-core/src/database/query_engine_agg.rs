@@ -96,7 +96,9 @@ impl Database {
         select.offset = None;
         select.limit = None;
         let budget = select.clone();
-        let rows = self.joined_rows(rows_query, &budget, collection, params, &ctx, false)?;
+        let rows = self
+            .joined_rows(rows_query, &budget, collection, params, &ctx, false)?
+            .rows;
         let result = crate::collection::Collection::aggregate_rows(query, &rows, params, &|| {
             collection.check_read_deadline(&ctx)
         })?;

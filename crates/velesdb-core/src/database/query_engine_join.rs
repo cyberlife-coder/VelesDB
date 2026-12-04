@@ -5,6 +5,7 @@
 //!
 //! Extracted from `query_engine.rs` (file line budget).
 
+use crate::collection::search::query::{ScoredSelect, WindowRankInputs};
 use crate::{Result, SearchResult};
 
 use super::Database;
@@ -126,7 +127,7 @@ impl Database {
         let validate_let = deferred_let
             .as_ref()
             .is_some_and(|bindings| !bindings.is_empty());
-        let rows = self.joined_rows(
+        let selected = self.joined_rows(
             single_query,
             select,
             base_collection,
@@ -135,12 +136,12 @@ impl Database {
             validate_let,
         )?;
         let rows = window.apply(
-            rows,
+            selected.rows,
             select,
             base_collection,
             params,
             deferred_let.as_deref(),
-            &ctx.window_rank_inputs,
+            WindowRankInputs::new(selected.source, &ctx.window_rank_inputs),
         )?;
         base_collection.check_read_deadline(ctx)?;
         Ok(rows)
@@ -157,7 +158,7 @@ impl Database {
         params: &std::collections::HashMap<String, serde_json::Value>,
         ctx: &crate::guardrails::QueryContext,
         validate_deferred_let: bool,
-    ) -> Result<Vec<SearchResult>> {
+    ) -> Result<ScoredSelect> {
         let (analysis, post_join_filters) = self.prepare_join_filters(
             &mut query,
             base_collection,
@@ -183,10 +184,13 @@ impl Database {
         };
         loop {
             let base = Self::base_rows(base_collection, &mut query, fetch.rows, params, ctx)?;
-            let base_len = base.len();
-            let joined = self.join_base_rows(base, &plan)?;
+            let base_len = base.rows.len();
+            let joined = self.join_base_rows(base.rows, &plan)?;
             if fetch.is_enough(base_len, joined.len()) {
-                return Ok(joined);
+                return Ok(ScoredSelect {
+                    rows: joined,
+                    source: base.source,
+                });
             }
             fetch.grow();
         }
@@ -200,12 +204,10 @@ impl Database {
         fetch: usize,
         params: &std::collections::HashMap<String, serde_json::Value>,
         ctx: &crate::guardrails::QueryContext,
-    ) -> Result<Vec<SearchResult>> {
+    ) -> Result<ScoredSelect> {
         query.select.limit = Some(u64::try_from(fetch).unwrap_or(u64::MAX));
         crate::velesql::QueryValidator::validate(query)?;
-        collection
-            .execute_in_query_context(query, params, ctx)
-            .map(|(rows, _)| rows)
+        collection.execute_select_in_context(query, params, ctx)
     }
 
     /// Joins the base rows of a SELECT: each scoped under the FROM alias
@@ -464,7 +466,7 @@ impl JoinWindow {
         collection: &crate::collection::Collection,
         params: &std::collections::HashMap<String, serde_json::Value>,
         deferred_let: Option<&[crate::velesql::LetBinding]>,
-        rank_inputs: &[String],
+        rank_inputs: WindowRankInputs<'_>,
     ) -> Result<Vec<SearchResult>> {
         let limit = usize::try_from(self.limit.unwrap_or(crate::velesql::DEFAULT_SELECT_LIMIT))
             .unwrap_or(usize::MAX);

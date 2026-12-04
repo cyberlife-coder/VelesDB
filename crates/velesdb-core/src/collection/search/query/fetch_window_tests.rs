@@ -518,3 +518,90 @@ mod plans;
 
 #[path = "fetch_window_warning_tests.rs"]
 mod warnings;
+
+#[test]
+fn window_rank_follows_the_score_produced_by_the_search() {
+    let (_dir, db) = vector_collection();
+    for (predicate, higher) in [
+        ("content MATCH 'banana'", true),
+        ("vector SPARSE_NEAR $s", true),
+        ("NOT (similarity(vector, $q) > 1.0)", false),
+        ("id = 1 OR similarity(vector, $q) > 3.0", false),
+        ("vector NEAR $mid AND content MATCH 'banana'", true),
+        ("vector NEAR $mid AND vector SPARSE_NEAR $s", true),
+        ("vector NEAR_FUSED [$q, $q] USING FUSION 'rrf'", true),
+        ("vector NEAR_FUSED [$q, $q] USING FUSION 'average'", false),
+        ("vector NEAR_FUSED [$q, $q] USING FUSION 'maximum'", false),
+        (
+            "content MATCH 'banana' AND similarity(vector, $q) > 5.0",
+            false,
+        ),
+    ] {
+        assert_primary_score_ranks(&db, &format!("edocs WHERE {predicate}"), higher);
+    }
+    assert_primary_score_ranks(
+        &db,
+        "edocs b JOIN docs t ON b.id = t.id WHERE vector NEAR $q AND t.content MATCH 'banana'",
+        false,
+    );
+}
+
+fn assert_primary_score_ranks(db: &Database, source: &str, higher: bool) {
+    let sql = format!("SELECT id, RANK() OVER (ORDER BY similarity() DESC) AS r FROM {source}");
+    let query = Parser::parse(&sql).expect("test: parse");
+    let rows = db
+        .execute_query(&query, &query_params())
+        .expect("test: execute");
+    let mut scores: Vec<_> = rows.iter().map(|row| row.score).collect();
+    scores.sort_by(|&a, &b| crate::distance::rank_scores(a, b, higher));
+    assert!(scores.first() != scores.last(), "{source}: score control");
+    for row in rows {
+        let position = scores
+            .iter()
+            .position(|&s| crate::distance::rank_scores(s, row.score, higher).is_eq())
+            .expect("test: score");
+        assert_eq!(
+            row.point.payload.expect("test: payload")["r"],
+            json!(position + 1),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn outer_join_window_ranks_metadata_scores_above_the_unmatched_right_row() {
+    let (_dir, db) = vector_collection();
+    let extra = fixture_row(ROWS + 1);
+    db.get_vector_collection("docs")
+        .expect("test: docs")
+        .upsert([extra])
+        .expect("test: unmatched right");
+    for join in ["RIGHT", "FULL"] {
+        for filter in ["", "WHERE t.id > 0"] {
+            let from = format!("edocs b {join} JOIN docs t ON b.id = t.id {filter}");
+            let sql = format!(
+                "SELECT id, RANK() OVER (ORDER BY similarity() DESC) AS r FROM {from} LIMIT 100"
+            );
+            let query = Parser::parse(&sql).expect("test: parse");
+            let rows = db
+                .execute_query(&query, &query_params())
+                .expect("test: join");
+            assert_eq!(rows.len(), usize::try_from(ROWS + 1).expect("test: count"));
+            let scores: Vec<_> = rows.iter().map(|r| r.score).collect();
+            assert_eq!(scores.iter().filter(|&&s| s.to_bits() == 0).count(), 1);
+            for row in rows {
+                let (score, rank) = if row.point.id == ROWS + 1 {
+                    (0.0_f32, ROWS + 1)
+                } else {
+                    (1.0_f32, 1)
+                };
+                assert_eq!(row.score.to_bits(), score.to_bits(), "{from}");
+                assert_eq!(
+                    row.point.payload.expect("test: rank payload")["r"],
+                    json!(rank),
+                    "{from}"
+                );
+            }
+        }
+    }
+}

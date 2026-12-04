@@ -55,6 +55,38 @@ fn window_alias_keeps_the_input_embedding() {
     }
 }
 
+/// `RANK() OVER (ORDER BY similarity() DESC)` ranks the most similar row
+/// first under every metric, as core does: under a distance metric the
+/// smallest score is the most similar.
+#[test]
+fn window_similarity_desc_ranks_the_most_similar_row_first() {
+    // Against [1, 0], ids 1..=4 are both ever less cosine-similar and ever
+    // farther in Euclidean distance.
+    let vectors = [
+        (1, [1.0, 0.0]),
+        (2, [1.0, 1.0]),
+        (3, [0.0, 1.0]),
+        (4, [-1.0, 1.0]),
+    ];
+    let sql = "SELECT id, RANK() OVER (ORDER BY similarity() DESC) AS r \
+               FROM docs WHERE vector NEAR $q LIMIT 4";
+    for metric in ["cosine", "euclidean"] {
+        let mut db = DatabaseInner::new();
+        db.create_collection("docs", 2, metric).expect("test: docs");
+        let store = db.get_shared_store("docs").expect("test: store");
+        for (id, vector) in vectors {
+            crate::store_insert::insert_with_payload(&mut store.borrow_mut(), id, &vector, None);
+        }
+        let result = execute(&mut db, sql, Some(QUERY)).expect("test: rank");
+        let rows: serde_json::Value =
+            serde_json::from_str(&result.rows_json()).expect("test: rows");
+        assert_eq!(result.row_count(), 4, "{metric}");
+        for row in rows.as_array().expect("test: rows array") {
+            assert_eq!(row["r"], row["id"], "{metric}: {row}");
+        }
+    }
+}
+
 /// The rank of row `id` in similarity to `[1, 0]`: its vector is
 /// `[1, rank / 10]`, so a smaller rank is more similar. `17 · id mod 41`
 /// permutes `1..=40`, far from the id order.
@@ -286,5 +318,71 @@ fn a_match_ranks_every_row_before_its_limit() {
         let scored = (1..=ROWS).filter(|&id| !unscored(id));
         let want = expected(scored, |_| true, descending, 0, 3);
         assert_eq!(ids(&mut db, &sql, params), want, "{sql}");
+    }
+}
+
+#[test]
+fn window_rank_follows_the_score_produced_by_the_search() {
+    let mut db = DatabaseInner::new();
+    db.create_collection("docs", 2, "euclidean")
+        .expect("test: docs");
+    let store = db.get_shared_store("docs").expect("test: store");
+    for (id, vector, weight) in [(1, [1.0, 0.0], 3.0), (2, [4.0, 0.0], 1.0)] {
+        let mut store = store.borrow_mut();
+        crate::store_insert::insert_with_payload(&mut store, id, &vector, None);
+        store
+            .sparse_insert(id, &[7], &[weight])
+            .expect("test: sparse");
+    }
+    for predicate in [
+        "vector SPARSE_NEAR {7: 1.0}",
+        "vector NEAR $q AND vector SPARSE_NEAR {7: 1.0}",
+        "vector NEAR_FUSED [$q, $q] USING FUSION 'rrf'",
+        "vector NEAR_FUSED [$q, $q] USING FUSION 'average'",
+        "vector NEAR_FUSED [$q, $q] USING FUSION 'maximum'",
+    ] {
+        let sql = format!(
+            "SELECT id, RANK() OVER (ORDER BY similarity() DESC) AS r FROM docs WHERE {predicate}"
+        );
+        let result = execute(&mut db, &sql, Some(QUERY)).expect("test: rank");
+        let rows: serde_json::Value =
+            serde_json::from_str(&result.rows_json()).expect("test: rows");
+        assert_eq!(result.row_count(), 2, "{predicate}");
+        for row in rows.as_array().expect("test: rows array") {
+            assert_eq!(row["r"], row["id"], "{predicate}: {row}");
+        }
+    }
+}
+
+#[test]
+fn metadata_outer_join_window_keeps_the_scan_scores_tied() {
+    let mut db = DatabaseInner::new();
+    for (name, ids) in [("base", [1, 2]), ("side", [2, 3])] {
+        db.create_collection(name, 2, "euclidean")
+            .expect("test: create");
+        let store = db.get_shared_store(name).expect("test: store");
+        for id in ids {
+            crate::store_insert::insert_with_payload(
+                &mut store.borrow_mut(),
+                id,
+                &[1.0, 0.0],
+                None,
+            );
+        }
+    }
+    for (join, count) in [("RIGHT", 2), ("FULL", 3)] {
+        let sql = format!("SELECT id, RANK() OVER (ORDER BY similarity() DESC) AS r FROM base b {join} JOIN side t ON b.id = t.id");
+        let result = execute(&mut db, &sql, None).expect("test: join");
+        assert_eq!(result.row_count(), count);
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(&result.rows_json()).expect("test: rows");
+        for (index, row) in rows.into_iter().enumerate() {
+            assert_eq!(
+                result.row(index).expect("test: row").score().to_bits(),
+                0,
+                "{sql}"
+            );
+            assert_eq!(row["r"], 1, "{sql}: {row}");
+        }
     }
 }

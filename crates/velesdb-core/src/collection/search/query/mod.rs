@@ -90,6 +90,8 @@ pub(crate) mod row_universe;
 #[cfg(test)]
 mod scan_cap_observability_tests;
 mod select_dispatch;
+pub(crate) use fetch_window::WindowScoreSource;
+pub(crate) use select_dispatch::WindowRankInputs;
 mod similarity_filter;
 mod similarity_scan;
 mod sparse_dispatch;
@@ -111,6 +113,13 @@ pub use join::{execute_join, JoinedResult, JOIN_ROW_CEILING};
 
 // Re-export types from options.rs so sibling submodules can use `super::*`.
 pub(crate) use options::QuerySearchOptions;
+
+/// A SELECT's rows and the units of their primary scores. A JOIN keeps
+/// the base search's units when it extends those rows.
+pub(crate) struct ScoredSelect {
+    pub(crate) rows: Vec<crate::SearchResult>,
+    pub(crate) source: WindowScoreSource,
+}
 
 /// Outcome of a counted (EXPLAIN ANALYZE) execution: the results plus the
 /// execution facts the plain path discards — graph-traversal counters and
@@ -139,6 +148,7 @@ use std::collections::HashSet;
 /// [`Collection::dispatch_and_finalize`] to stay within the parameter limit.
 struct DispatchFinalizeArgs<'a> {
     extracted: &'a ExtractedComponents,
+    source: WindowScoreSource,
     search_opts: &'a QuerySearchOptions,
     limit: usize,
     fetch_limit: usize,
@@ -159,6 +169,7 @@ impl DispatchFinalizeArgs<'_> {
             params,
             limit: self.limit,
             extracted: self.extracted,
+            source: self.source,
             ctx: self.ctx,
             started_at: self.started_at,
             let_bindings,
@@ -290,12 +301,19 @@ impl Collection {
             return Ok((results, None));
         }
 
-        let resolved_query = self.bind_select(query, params)?;
-        let query = resolved_query.as_ref().unwrap_or(query);
+        let selected = self.execute_select_in_context(query, params, ctx)?;
+        Ok((selected.rows, ctx.executed_filter_strategy()))
+    }
 
-        // Phase 2-3: SELECT extraction, early-return, dispatch, and finalization.
-        let results = self.execute_select_pipeline(query, params, ctx)?;
-        Ok((results, ctx.executed_filter_strategy()))
+    /// The SELECT with its WHERE bound and its scoring source retained.
+    pub(crate) fn execute_select_in_context(
+        &self,
+        query: &crate::velesql::Query,
+        params: &std::collections::HashMap<String, serde_json::Value>,
+        ctx: &crate::guardrails::QueryContext,
+    ) -> Result<ScoredSelect> {
+        let bound = self.bind_select(query, params)?;
+        self.execute_select_pipeline(bound.as_ref().unwrap_or(query), params, ctx)
     }
 
     /// The statement a SELECT runs, checked once before any row is read: a
@@ -329,7 +347,7 @@ impl Collection {
         query: &crate::velesql::Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
         ctx: &crate::guardrails::QueryContext,
-    ) -> Result<Vec<SearchResult>> {
+    ) -> Result<ScoredSelect> {
         let stmt = &query.select;
         let started_at = ctx.select_started_at();
         let (limit, fetch_limit) = Self::compute_fetch_limit(stmt);
@@ -338,7 +356,10 @@ impl Collection {
         // A covering secondary index can supply the finished ORDER BY page.
         // The scan checks the filter and sort shape before applying OFFSET/LIMIT.
         if let Some(results) = self.try_ordered_index_scan(query, stmt, &extracted, ctx)? {
-            return Ok(results);
+            return Ok(ScoredSelect {
+                rows: results,
+                source: WindowScoreSource::Relevance,
+            });
         }
 
         // The fetch stops at LIMIT + OFFSET only when the rows it stops at
@@ -349,7 +370,9 @@ impl Collection {
             .with_executed_strategy_probe(ctx);
         let window =
             self.select_fetch_window(stmt, &mut extracted, params, fetch_limit, &mut search_opts);
+        let source = WindowScoreSource::of(stmt, &extracted);
         let args = DispatchFinalizeArgs {
+            source,
             extracted: &extracted,
             search_opts: &search_opts,
             limit,
@@ -358,7 +381,8 @@ impl Collection {
             ctx,
             started_at,
         };
-        self.execute_fetch_window(query, params, window, args)
+        let rows = self.execute_fetch_window(query, params, window, args)?;
+        Ok(ScoredSelect { rows, source })
     }
 
     /// Runs the selected candidate window and finalizes its rows.

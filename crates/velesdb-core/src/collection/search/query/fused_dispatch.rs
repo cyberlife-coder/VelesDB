@@ -39,9 +39,10 @@ impl Collection {
             .as_ref()
             .and_then(Self::extract_metadata_filter)
             .map(|c| crate::filter::Filter::new(crate::filter::Condition::from(c)));
+        let source = super::WindowScoreSource::fused(&strategy);
         let results = self.multi_query_search(&slices, limit, strategy, filter.as_ref())?;
         self.warn_if_window_capped(stmt, results.len());
-        self.finalize_ranked_and_check(stmt, params, results, ctx)
+        self.finalize_ranked_and_check(stmt, params, results, ctx, source)
     }
 }
 

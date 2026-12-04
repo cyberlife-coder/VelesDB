@@ -1527,7 +1527,19 @@ All three functions take no arguments; the `OVER (...)` clause is mandatory.
 - **`ORDER BY`** (optional inside `OVER`) defines the ordering within each
   partition. Without an `ORDER BY`, ranks are assigned in the order rows
   arrive at the evaluator — deterministic for a given input but not
-  meaningful.
+  meaningful. Inside `OVER`, `similarity() DESC` assigns the best score
+  rank 1. Dense scores follow the vector metric (the smallest Euclidean or
+  Hamming distance). BM25, sparse dot products, RRF and mixed-branch
+  relevance scores rank highest first. A `NEAR_FUSED` average or maximum
+  of homogeneous distances retains distance units and ranks lowest first.
+  An outer join retains the base search's score convention. In a native
+  metadata scan a matched base row scores 1, and a row supplied solely by
+  the right side scores 0. The WASM JOIN scan assigns 0 to its base rows
+  as well, so those rows tie with unmatched right rows on this key.
+  Infinities retain their numeric order, signed zeros tie, and NaNs tie
+  after all numbers in either direction. The statement's outer
+  `ORDER BY similarity()` reads the primary score in the collection
+  metric's direction.
 - **Stability**: when two rows tie on the `ORDER BY` key, relative input
   order is preserved (stable ordering).
 

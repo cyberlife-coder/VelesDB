@@ -118,3 +118,123 @@ fn test_leading_rows_equal_the_full_sort_prefix() {
         }
     }
 }
+
+/// `RANK() OVER (ORDER BY similarity() DESC)` ranks the most similar row
+/// first under every metric, as the statement's own ORDER BY does: under a
+/// distance metric the smallest score is the most similar.
+#[test]
+fn window_similarity_desc_ranks_the_most_similar_row_first() {
+    use crate::collection::Collection;
+    use crate::point::Point;
+    use crate::velesql::Parser;
+    use crate::DistanceMetric;
+
+    // Against [1, 0], ids 1..=4 are both ever less cosine-similar and ever
+    // farther in Euclidean distance.
+    let vectors = [
+        (1, [1.0, 0.0]),
+        (2, [1.0, 1.0]),
+        (3, [0.0, 1.0]),
+        (4, [-1.0, 1.0]),
+    ];
+    let sql = "SELECT id, RANK() OVER (ORDER BY similarity() DESC) AS r \
+               FROM docs WHERE vector NEAR $q LIMIT 4";
+    let query = Parser::parse(sql).expect("test: parse window query");
+    let params = std::collections::HashMap::from([("q".to_owned(), json!([1.0, 0.0]))]);
+    for metric in [DistanceMetric::Cosine, DistanceMetric::Euclidean] {
+        let dir = tempfile::tempdir().expect("test: temp dir");
+        let col = Collection::create(dir.path().to_path_buf(), 2, metric)
+            .expect("test: create collection");
+        col.upsert(
+            vectors
+                .iter()
+                .map(|&(id, v)| Point::new(id, v.to_vec(), None)),
+        )
+        .expect("test: seed vectors");
+        let rows = col.execute_query(&query, &params).expect("test: rank");
+        assert_eq!(rows.len(), 4, "{metric:?}");
+        for row in rows {
+            let rank = row.point.payload.as_ref().expect("test: rank payload")["r"].clone();
+            assert_eq!(rank, json!(row.point.id), "{metric:?}: id {}", row.point.id);
+        }
+    }
+}
+
+/// Even vectors with finite components can produce non-finite metric scores.
+#[test]
+fn window_score_ranks_match_select_in_both_directions() {
+    use crate::velesql::{Parser, SelectColumns};
+
+    let scores = [
+        f32::NAN,
+        -0.0,
+        f32::INFINITY,
+        0.0,
+        -f32::NAN,
+        f32::NEG_INFINITY,
+        1.0,
+    ];
+    for keyword in ["ASC", "DESC"] {
+        let sql = format!(
+            "SELECT id, RANK() OVER (ORDER BY similarity() {keyword}) AS r, \
+            DENSE_RANK() OVER (ORDER BY similarity() {keyword}) AS d, \
+            ROW_NUMBER() OVER (ORDER BY similarity() {keyword}) AS n \
+            FROM docs ORDER BY similarity() {keyword}"
+        );
+        let stmt = Parser::parse(&sql).unwrap().select;
+        let SelectColumns::Mixed {
+            window_functions, ..
+        } = &stmt.columns
+        else {
+            panic!("test: expected window functions")
+        };
+        for higher in [false, true] {
+            let mut rows: Vec<_> = scores
+                .iter()
+                .enumerate()
+                .map(|(i, &score)| {
+                    crate::SearchResult::new(crate::Point::new(i as u64, vec![], None), score)
+                })
+                .collect();
+            crate::velesql::window_evaluator::evaluate_compound_windows_with_score_direction(
+                &mut rows,
+                window_functions,
+                &mut crate::velesql::window_evaluator::WindowInputs::default(),
+                &[],
+                higher,
+            )
+            .unwrap();
+            assert_window_ranks(&rows, &scores, &stmt.order_by.as_ref().unwrap()[0], higher);
+        }
+    }
+}
+
+fn assert_window_ranks(
+    rows: &[crate::SearchResult],
+    scores: &[f32],
+    order: &crate::velesql::SelectOrderBy,
+    higher: bool,
+) {
+    let mut indices: Vec<_> = (0..scores.len()).collect();
+    let compare =
+        |a: usize, b: usize| order.directed_score(Some(scores[a]), Some(scores[b]), higher);
+    indices.sort_by(|&a, &b| compare(a, b));
+    let (mut rank, mut dense) = (1, 1);
+    for (position, &i) in indices.iter().enumerate() {
+        if position > 0 && !compare(i, indices[position - 1]).is_eq() {
+            rank = position + 1;
+            dense += 1;
+        }
+        let actual = rows[i].point.payload.as_ref().unwrap();
+        assert_eq!(
+            (
+                actual["r"].as_u64(),
+                actual["d"].as_u64(),
+                actual["n"].as_u64()
+            ),
+            (Some(rank as u64), Some(dense), Some(position as u64 + 1)),
+            "{order:?}, higher={higher}, score={:?}",
+            scores[i]
+        );
+    }
+}
