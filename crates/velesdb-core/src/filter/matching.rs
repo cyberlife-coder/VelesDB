@@ -356,17 +356,30 @@ pub(crate) fn equality_truth(operand: Option<&Value>, literal: &Value) -> Option
 /// Compares two JSON values for equality; numbers by exact value, as
 /// [`crate::velesql::compare_numbers`] orders them (`-0.0` is `0`, an
 /// integer beyond 2^53 is not the float it rounds to, and no tolerance
-/// makes two different values equal).
+/// makes two different values equal). Arrays and objects apply the same
+/// rule to every member, so `[1.0, 2.0] = [1, 2]` holds as `1.0 = 1` does.
 fn values_equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Null, Value::Null) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
         (Value::Number(a), Value::Number(b)) => crate::velesql::compare_numbers(a, b).is_eq(),
         (Value::String(a), Value::String(b)) => a == b,
-        (Value::Array(a), Value::Array(b)) => a == b,
-        (Value::Object(a), Value::Object(b)) => a == b,
+        (Value::Array(a), Value::Array(b)) => arrays_equal(a, b),
+        (Value::Object(a), Value::Object(b)) => objects_equal(a, b),
         _ => false,
     }
+}
+
+/// Element-wise [`values_equal`], in order.
+fn arrays_equal(a: &[Value], b: &[Value]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| values_equal(x, y))
+}
+
+/// Key-wise [`values_equal`]: the same keys, each mapped to an equal value.
+fn objects_equal(a: &serde_json::Map<String, Value>, b: &serde_json::Map<String, Value>) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .all(|(key, x)| b.get(key).is_some_and(|y| values_equal(x, y)))
 }
 
 /// Compares two JSON values.

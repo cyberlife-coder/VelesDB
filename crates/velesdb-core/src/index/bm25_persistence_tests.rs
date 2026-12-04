@@ -363,3 +363,52 @@ fn test_concurrent_add_document_safe_with_wal_append() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Malformed frames — replay skips them instead of panicking
+// ---------------------------------------------------------------------------
+
+/// Appends raw bytes to the WAL, bypassing the encoder.
+fn append_raw(wal_path: &std::path::Path, bytes: &[u8]) {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(wal_path)
+        .unwrap();
+    f.write_all(bytes).unwrap();
+}
+
+/// A zero-filled tail — what a power cut can leave after delayed allocation —
+/// is a run of zero length prefixes. Each one has no opcode to read.
+#[test]
+fn test_wal_replay_skips_zero_filled_tail() {
+    let dir = tempdir().unwrap();
+    let wal_path = wal_path_for_bm25(dir.path());
+    wal_append_add_document(&wal_path, 1, "alpha beta").unwrap();
+    append_raw(&wal_path, &[0u8; 4096]);
+
+    let replayed = Bm25Index::new();
+    let count = wal_replay(&wal_path, &replayed).expect("wal_replay");
+    assert_eq!(count, 1);
+    assert_eq!(replayed.len(), 1);
+}
+
+/// A remove frame whose body cannot hold a point id is skipped, whether it
+/// ends the file or sits before a valid frame — whose bytes it must not read
+/// as a point id.
+#[test]
+fn test_wal_replay_skips_remove_frame_too_short_for_point_id() {
+    let dir = tempdir().unwrap();
+    let wal_path = wal_path_for_bm25(dir.path());
+    wal_append_add_document(&wal_path, 1, "alpha beta").unwrap();
+    let short_remove = [1, 0, 0, 0, 0x02];
+    append_raw(&wal_path, &short_remove);
+    wal_append_add_document(&wal_path, 2, "gamma delta").unwrap();
+    append_raw(&wal_path, &short_remove);
+
+    let replayed = Bm25Index::new();
+    let count = wal_replay(&wal_path, &replayed).expect("wal_replay");
+    assert_eq!(count, 2, "only the two add frames apply");
+    assert_eq!(replayed.len(), 2);
+}
