@@ -84,22 +84,26 @@ impl Parser {
         }))
     }
 
-    /// Detects the CONTAINS mode (ALL, ANY, or Single) and parses values.
+    /// Reads the CONTAINS mode from the `contains_quantifier` the grammar
+    /// matched (none means a single value), then parses the values.
     fn detect_contains_mode(
         inner: &mut pest::iterators::Pairs<Rule>,
         raw: &str,
     ) -> Result<(ContainsMode, Vec<crate::velesql::ast::Value>), ParseError> {
-        let upper = raw.to_uppercase();
-        if upper.contains("CONTAINS ALL") {
-            let values = Self::collect_value_list(inner, raw)?;
-            Ok((ContainsMode::All, values))
-        } else if upper.contains("CONTAINS ANY") {
-            let values = Self::collect_value_list(inner, raw)?;
-            Ok((ContainsMode::Any, values))
-        } else {
+        let quantifier = inner
+            .peek()
+            .filter(|p| p.as_rule() == Rule::contains_quantifier);
+        let Some(quantifier) = quantifier else {
             let value = Self::next_value(inner, "Expected value after CONTAINS")?;
-            Ok((ContainsMode::Single, vec![value]))
-        }
+            return Ok((ContainsMode::Single, vec![value]));
+        };
+        inner.next();
+        let mode = if quantifier.as_str().eq_ignore_ascii_case("ALL") {
+            ContainsMode::All
+        } else {
+            ContainsMode::Any
+        };
+        Ok((mode, Self::collect_value_list(inner, raw)?))
     }
 
     /// Collects values from a `value_list` rule in the parse tree.
