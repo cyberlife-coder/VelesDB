@@ -262,13 +262,10 @@ impl QueryValidator {
 
     /// Returns true if `SelectColumns` references `similarity()`.
     fn select_uses_similarity(columns: &SelectColumns) -> bool {
-        match columns {
-            SelectColumns::SimilarityScore(_) => true,
-            SelectColumns::Mixed {
-                similarity_scores, ..
-            } => !similarity_scores.is_empty(),
-            _ => false,
-        }
+        matches!(columns, SelectColumns::SimilarityScore(_))
+            || columns
+                .mixed_projection()
+                .is_some_and(|mixed| !mixed.similarity_scores.is_empty())
     }
 
     /// Validates that qualified wildcard aliases are declared in FROM/JOIN.
@@ -293,17 +290,12 @@ impl QueryValidator {
             Ok(())
         };
 
-        match &stmt.columns {
-            SelectColumns::QualifiedWildcard(alias) => check_alias(alias)?,
-            SelectColumns::Mixed {
-                qualified_wildcards,
-                ..
-            } => {
-                for alias in qualified_wildcards {
-                    check_alias(alias)?;
-                }
+        if let SelectColumns::QualifiedWildcard(alias) = &stmt.columns {
+            check_alias(alias)?;
+        } else if let Some(mixed) = stmt.columns.mixed_projection() {
+            for alias in mixed.qualified_wildcards {
+                check_alias(alias)?;
             }
-            _ => {}
         }
 
         Ok(())
@@ -535,14 +527,14 @@ impl QueryValidator {
     /// - output names, ORDER BY and HAVING over grouped rows (`V016`–`V018`,
     ///   in `grouped_order.rs`)
     fn validate_aggregation(stmt: &super::ast::SelectStatement) -> Result<(), ValidationError> {
-        let aggregations = Self::collect_aggregations(&stmt.columns);
+        let aggregations = super::grouping::select_aggregations(&stmt.columns);
         let has_group_by = stmt.group_by.is_some();
         let has_vector_near = stmt
             .where_clause
             .as_ref()
             .is_some_and(super::ast::condition::Condition::has_vector_search);
 
-        for agg in &aggregations {
+        for agg in aggregations {
             Self::validate_single_aggregate(agg, has_group_by, has_vector_near)?;
         }
         super::grouped_order::validate_grouped_rows(stmt)
@@ -578,15 +570,6 @@ impl QueryValidator {
             ));
         }
         Ok(())
-    }
-
-    /// Collects aggregate functions from `SelectColumns`.
-    fn collect_aggregations(columns: &SelectColumns) -> Vec<super::ast::AggregateFunction> {
-        match columns {
-            SelectColumns::Aggregations(aggs) => aggs.clone(),
-            SelectColumns::Mixed { aggregations, .. } => aggregations.clone(),
-            _ => Vec::new(),
-        }
     }
 }
 

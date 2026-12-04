@@ -109,9 +109,105 @@ pub enum SelectColumns {
     SimilarityScore(SimilarityScoreExpr),
     /// Select alias.* (qualified wildcard).
     QualifiedWildcard(String),
+    /// Mixed projection with unambiguous window sort keys.
+    MixedWithTypedWindows {
+        /// Regular columns.
+        columns: Vec<Column>,
+        /// Aggregate functions.
+        aggregations: Vec<AggregateFunction>,
+        /// Projected search scores.
+        similarity_scores: Vec<SimilarityScoreExpr>,
+        /// Qualified wildcard aliases.
+        qualified_wildcards: Vec<String>,
+        /// Window functions with explicit sort keys.
+        window_functions: Vec<super::TypedWindowFunction>,
+    },
+}
+
+/// Borrowed mixed projection shared by legacy and typed window expressions.
+#[derive(Debug, Clone, Copy)]
+pub struct MixedProjectionRef<'a> {
+    /// Regular columns.
+    pub columns: &'a [Column],
+    /// Aggregate functions.
+    pub aggregations: &'a [AggregateFunction],
+    /// Projected search scores.
+    pub similarity_scores: &'a [SimilarityScoreExpr],
+    /// Qualified wildcard aliases.
+    pub qualified_wildcards: &'a [String],
+    /// Window functions.
+    pub window_functions: super::WindowFunctions<'a>,
 }
 
 impl SelectColumns {
+    /// Borrow the mixed projection's components in either AST representation.
+    #[must_use]
+    pub fn mixed_projection(&self) -> Option<MixedProjectionRef<'_>> {
+        match self {
+            Self::Mixed {
+                columns,
+                aggregations,
+                similarity_scores,
+                qualified_wildcards,
+                ..
+            }
+            | Self::MixedWithTypedWindows {
+                columns,
+                aggregations,
+                similarity_scores,
+                qualified_wildcards,
+                ..
+            } => Some(MixedProjectionRef {
+                columns,
+                aggregations,
+                similarity_scores,
+                qualified_wildcards,
+                window_functions: self.window_functions(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Borrow the regular columns of a mixed projection for alias resolution.
+    pub(crate) fn mixed_columns_mut(&mut self) -> Option<&mut [Column]> {
+        match self {
+            Self::Mixed { columns, .. } | Self::MixedWithTypedWindows { columns, .. } => {
+                Some(columns)
+            }
+            _ => None,
+        }
+    }
+
+    /// Remove windows for deferred evaluation and return whether any were present.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn clear_window_functions(&mut self) -> bool {
+        let had_windows = !self.window_functions().is_empty();
+        match self {
+            Self::Mixed {
+                window_functions, ..
+            } => window_functions.clear(),
+            Self::MixedWithTypedWindows {
+                window_functions, ..
+            } => window_functions.clear(),
+            _ => {}
+        }
+        had_windows
+    }
+
+    /// Borrow all window expressions from this SELECT list.
+    #[must_use]
+    pub fn window_functions(&self) -> super::WindowFunctions<'_> {
+        match self {
+            Self::Mixed {
+                window_functions, ..
+            } => super::WindowFunctions::Legacy(window_functions),
+            Self::MixedWithTypedWindows {
+                window_functions, ..
+            } => super::WindowFunctions::Typed(window_functions),
+            _ => super::WindowFunctions::Legacy(&[]),
+        }
+    }
+
     /// Returns human-readable column names for display, one per SELECT-list
     /// item in grammar order.
     ///
@@ -145,7 +241,14 @@ impl SelectColumns {
                 aggregations,
                 similarity_scores,
                 qualified_wildcards,
-                window_functions,
+                ..
+            }
+            | Self::MixedWithTypedWindows {
+                columns,
+                aggregations,
+                similarity_scores,
+                qualified_wildcards,
+                ..
             } => {
                 // Order mirrors the SELECT-list grammar: columns, aggregates,
                 // similarity(), qualified wildcards (`alias.*`), window
@@ -164,11 +267,11 @@ impl SelectColumns {
                         .unwrap_or_else(|| "similarity".to_string())
                 }));
                 result.extend(qualified_wildcards.iter().map(|alias| format!("{alias}.*")));
-                result.extend(window_functions.iter().map(|wf| {
-                    wf.alias
-                        .clone()
-                        .unwrap_or_else(|| wf.function_type.default_alias().to_string())
-                }));
+                result.extend(
+                    self.window_functions()
+                        .iter()
+                        .map(|wf| wf.output_name().to_owned()),
+                );
                 result
             }
             Self::SimilarityScore(expr) => {
@@ -454,8 +557,9 @@ impl SelectStatement {
     pub fn is_aggregation_query(&self) -> bool {
         let has_aggs = match &self.columns {
             SelectColumns::Aggregations(_) => true,
-            SelectColumns::Mixed { aggregations, .. } => !aggregations.is_empty(),
-            _ => false,
+            columns => columns
+                .mixed_projection()
+                .is_some_and(|p| !p.aggregations.is_empty()),
         };
         if self.is_vector_group_by() {
             return false;
@@ -469,10 +573,7 @@ impl SelectStatement {
     pub fn reshapes_rows_before_window(&self) -> bool {
         self.distinct == DistinctMode::All
             || self.is_vector_group_by()
-            || matches!(
-                &self.columns,
-                SelectColumns::Mixed { window_functions, .. } if !window_functions.is_empty()
-            )
+            || !self.columns.window_functions().is_empty()
     }
 
     /// Returns `true` for a vector `GROUP BY`: `GROUP BY` over the results of

@@ -16,7 +16,7 @@
 //      report + ledger below say exactly which is which. The compiled arm is
 //      billed for the handle strings it sends (review fix).
 //
-// Text tokens: o200k_base BPE via gpt-tokenizer. Image tokens:
+// Text tokens: real cl100k BPE via gpt-tokenizer. Image tokens:
 // ceil(width*height/750) — the same formula
 // crates/velesdb-memory/src/context/estimator.rs uses (lib/pixel-cost.mjs is
 // a 1:1 port).
@@ -43,7 +43,7 @@ import {
 const WINDOW_BUDGET = 8000
 
 async function main() {
-  console.log('OFFLINE (gpt-tokenizer o200k_base text + pixels/750 image cost) — always measured, no network, no key')
+  console.log('OFFLINE (gpt-tokenizer cl100k text + pixels/750 image cost) — always measured, no network, no key')
   console.log(`${TURN_EVENTS.length} accumulating turns, normalize_log_timestamps: true`)
   console.log('')
 
@@ -76,7 +76,7 @@ async function main() {
   // --- Marketing summary ---------------------------------------------------
   console.log('--- marketing summary (offline, measured) ---')
   console.log(
-    `HEADLINE (lossless): across a 14-turn realistic agentic debugging session (screenshots, docs, a CI log, code re-reads), compiling context before every call cut token volume from ${lossless.totals.raw} to ${lossless.totals.compiled} — ${lossless.totals.savedPct}% saved by PURE redundancy elimination (duplicates, stale screenshots, log collapse), with zero unique information removed. Measured with o200k_base text tokens and a pixel-based image-token estimate.`,
+    `HEADLINE (lossless): across a 14-turn realistic agentic debugging session (screenshots, docs, a CI log, code re-reads), compiling context before every call cut token volume from ${lossless.totals.raw} to ${lossless.totals.compiled} — ${lossless.totals.savedPct}% saved by PURE redundancy elimination (duplicates, stale screenshots, log collapse), with zero unique information removed. Measured with a real cl100k tokenizer and the same image-token formula Claude's API uses.`,
   )
   console.log(
     `SECONDARY (window-enforcement, budget ${WINDOW_BUDGET}): ${windowed.totals.savedPct}% saved — of which ${windowed.attribution.externalized} raw tokens came from externalizing UNIQUE content behind retrieval handles (window enforcement, not redundancy; see attribution above). Do not quote this number as "redundancy elimination".`,

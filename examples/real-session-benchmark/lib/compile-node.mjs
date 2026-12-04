@@ -16,5 +16,5 @@ export function loadNodeAddon() {
 export function loadTokenizer() {
   // gpt-tokenizer is installed (--no-save) into crates/velesdb-node's
   // node_modules by the same prereq step, so resolve it from there too.
-  return require('gpt-tokenizer/encoding/o200k_base')
+  return require('gpt-tokenizer')
 }

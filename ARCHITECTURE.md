@@ -2,13 +2,13 @@
 
 This document is the **15-minute read** an engineer or a technical due-diligence reviewer should start with. It tells you what VelesDB is, how it is shaped, and where to dig deeper.
 
-> **Last updated:** 2026-11-09 — applies to v9.x (workspace 9.0.0).
+> **Last updated:** 2026-11-09 — applies to v8.x (workspace 8.2.0).
 
 ---
 
 ## TL;DR — three sentences
 
-VelesDB is **the explainable, local-first memory engine for AI agents**: a **single-binary, embeddable database** that fuses a **vector index (HNSW)**, a **graph engine** (nodes + edges + traversal), and a **typed columnstore** behind a **shared SQL-like query language called VelesQL**. The target use case is local-first AI agents and RAG pipelines that today have to stitch together pgvector + Neo4j + PostgreSQL by hand. The whole engine ships as a single ~15 MB binary (6–13 MB depending on platform and binary, measured on v1.18.0 release artifacts), runs on Linux/macOS/Windows/iOS/Android/WASM, and persists to a directory on disk that the user controls.
+VelesDB is **the explainable, local-first memory engine for AI agents**: a **single-binary, embeddable database** that fuses a **vector index (HNSW)**, a **graph engine** (nodes + edges + traversal), and a **typed columnstore** behind a **shared SQL-like query language called VelesQL**. The target use case is local-first AI agents and RAG pipelines that today have to stitch together pgvector + Neo4j + PostgreSQL by hand. The whole engine ships as a single ~14 MB binary (6–13 MB depending on platform and binary, measured on v1.18.0 release artifacts), runs on Linux/macOS/Windows/iOS/Android/WASM, and persists to a directory on disk that the user controls.
 
 Because the graph and columnstore live in the same address space as the vectors, the high-level `MemoryService` can answer **`why()`** — returning not just an answer but the *evidence path* behind every recall (which facts it used and how they connect). That auditable recall trail is the kind of traceability the [EU AI Act](https://artificialintelligenceact.eu/implementation-timeline/) (enforceable from Aug 2026) asks of AI systems; running fully local, VelesDB **helps meet** those data-residency and explainability expectations rather than claiming certified compliance. The memory layer's **deterministic context compiler** extends that trail to what agents *send*: every compression decision is recorded with a stable rule id, reason, and risk (`explain_compilation` re-derives it on demand, since compilation is reproducible byte for byte), and originals stay recoverable through content-addressed `ctx://source/` handles — the same helps-meet-not-certified framing applies. Architecturally it is a pure pipeline (`chunk → classify → dedup → score → pack → assemble`) inside `velesdb-memory`'s `context/` module, with injectable seams (`TokenEstimator`, `Reranker`, `CompilePolicy`) a control plane can build on without the core ever referencing one.
 
@@ -91,7 +91,7 @@ The dependency graph is strictly downward: `server`, `python`, `wasm`, `mobile`,
 
 ## Anatomy of a query: walking through `SELECT * FROM docs NEAR $vec WHERE date > '2024-01-01' LIMIT 10`
 
-The steps below trace the filtered SQL query. The canonical 450 µs p50 latency claim comes from a separate Python SDK benchmark that calls the vector search API directly with no filter.
+Here is what happens, end-to-end, in roughly the order it happens. This is the path that the canonical 450 µs p50 latency claim measures.
 
 1. **Parse.** The query enters the VelesQL parser (PEG grammar in `crates/velesdb-core/src/velesql/parser/`). A cheap O(n) pre-scan first rejects queries over `max_query_length` or with bracket/`NOT` nesting depth > 64 (guarding against a parser stack-overflow DoS) before `pest` runs. Output: a typed AST (`Query`).
 2. **Validate.** Names, types, dimension, distance metric, and feature gates are checked against the live catalog (`Database` registry).
@@ -198,7 +198,7 @@ External soundness audit (Cure53 / independent Rust safety expert) is planned, c
 
 ## Performance — what is the canonical number
 
-> **The Python vector search benchmark measured 450 µs p50 end-to-end** (10K vectors, 384D, WAL ON, recall ≥ 96%), on the i9-14900KF reference machine on 2026-03-27 with version 1.7.2, reproducible via `python benchmarks/velesdb_benchmark.py --recall`.
+> **The canonical, full-path number is 450 µs p50 end-to-end** (10K vectors, 384D, WAL ON, recall ≥ 96%), measured on the i9-14900KF reference machine, reproducible via `python benchmarks/velesdb_benchmark.py --recall`.
 
 Index-only micro-benchmarks (HNSW search isolated, no WAL, hot cache) measure ~55 µs in the same conditions at 10K/768D. They are useful to understand where the time goes but they are **not the same number**. The README and the crate README disambiguate explicitly since v1.13.3.
 

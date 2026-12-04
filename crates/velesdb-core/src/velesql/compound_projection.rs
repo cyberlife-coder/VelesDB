@@ -7,7 +7,7 @@ use super::json_path::ProjectedField;
 use super::window_evaluator::WindowInputs;
 use super::{
     is_builtin_score_variable, ArithmeticExpr, Column, OrderByExpr, Query, SelectColumns,
-    SelectOrderBy, SimilarityScoreExpr, WindowFunction,
+    SelectOrderBy, SimilarityScoreExpr, WindowFunctions,
 };
 use crate::SearchResult;
 
@@ -73,10 +73,10 @@ fn position_realigns_id(query: &Query, position: usize) -> bool {
 }
 
 fn window_shadows_column(columns: &SelectColumns, name: &str) -> bool {
-    super::set_operation::select_fields(columns)
-        .1
+    columns
+        .window_functions()
         .iter()
-        .any(|wf| super::set_operation::window_name(wf) == name)
+        .any(|wf| wf.output_name() == name)
 }
 
 /// A repeated source, or a selected path below another selected source, needs
@@ -95,16 +95,12 @@ fn sources_overlap(columns: &[Column]) -> bool {
 }
 
 fn computed_outputs<'a>(
-    windows: &'a [WindowFunction],
+    windows: WindowFunctions<'a>,
     scores: &'a [SimilarityScoreExpr],
 ) -> FxHashSet<&'a str> {
     windows
         .iter()
-        .map(|wf| {
-            wf.alias
-                .as_deref()
-                .unwrap_or(wf.function_type.default_alias())
-        })
+        .map(crate::velesql::WindowFunctionRef::output_name)
         .chain(
             scores
                 .iter()
@@ -116,32 +112,22 @@ fn computed_outputs<'a>(
 impl<'a> CompoundProjection<'a> {
     pub(super) fn for_query(query: &'a Query) -> Option<Self> {
         query.compound.as_ref()?;
-        let (columns, windows, scores) = match &query.select.columns {
-            SelectColumns::Columns(cols) => (cols.as_slice(), &[][..], &[][..]),
-            SelectColumns::Mixed {
-                columns,
-                window_functions,
-                similarity_scores,
-                ..
-            } => (
-                columns.as_slice(),
-                window_functions.as_slice(),
-                similarity_scores.as_slice(),
-            ),
-            _ => return None,
+        let selection = &query.select.columns;
+        let (columns, windows) = super::set_operation::select_fields(selection);
+        let scores = match selection.mixed_projection() {
+            Some(mixed) => mixed.similarity_scores,
+            None if matches!(selection, SelectColumns::Columns(_)) => &[],
+            None => return None,
         };
         let rank_inputs = compound_rank_inputs(query, &query.select.columns);
-        let published =
-            qualified_wildcard(&query.select.columns) || window_publishes_columns(columns, windows);
-        needs_positional_slots(query, columns, published, &rank_inputs).then(|| {
-            let mut layout = Self::from_sources(query, columns, windows, scores, published);
-            if !published && rank_inputs.is_empty() {
-                layout.preserve_disjoint_paths(columns);
-            }
-            layout.bind_ranks(windows, &rank_inputs);
-            layout.bind_vector_sources(columns, query);
-            layout
-        })
+        let published = positional_mode(query, columns, windows, &rank_inputs)?;
+        let mut layout = Self::from_sources(query, columns, windows, scores, published);
+        if !published && rank_inputs.is_empty() {
+            layout.preserve_disjoint_paths(columns);
+        }
+        layout.bind_ranks(windows, &rank_inputs);
+        layout.bind_vector_sources(columns, query);
+        Some(layout)
     }
 
     // The columns-only projector follows nested source paths. Preserve those
@@ -159,15 +145,12 @@ impl<'a> CompoundProjection<'a> {
         }
     }
 
-    fn bind_ranks(&mut self, windows: &'a [WindowFunction], inputs: &[String]) {
+    fn bind_ranks(&mut self, windows: WindowFunctions<'a>, inputs: &[String]) {
         if inputs.is_empty() {
             return;
         }
-        for wf in windows {
-            let name = wf
-                .alias
-                .as_deref()
-                .unwrap_or(wf.function_type.default_alias());
+        for wf in windows.iter() {
+            let name = wf.output_name();
             self.named
                 .push(Some((name, ProjectedField::Published(name))));
             if inputs.iter().any(|n| n == name) {
@@ -229,7 +212,7 @@ impl<'a> CompoundProjection<'a> {
     fn from_sources(
         query: &Query,
         columns: &'a [Column],
-        windows: &'a [WindowFunction],
+        windows: WindowFunctions<'a>,
         scores: &'a [SimilarityScoreExpr],
         published: bool,
     ) -> Self {
@@ -395,22 +378,14 @@ impl<'a> CompoundProjection<'a> {
 /// operand with the first SELECT. Compute this list before running the operand.
 #[must_use]
 pub fn compound_rank_inputs(query: &Query, columns: &SelectColumns) -> Vec<String> {
-    let SelectColumns::Mixed {
-        window_functions, ..
-    } = columns
-    else {
-        return Vec::new();
-    };
+    let window_functions = columns.window_functions();
     if query.compound.is_none() || window_functions.is_empty() {
         return Vec::new();
     }
     let order = super::compound_window(query).order_by.unwrap_or_default();
     let mut names = Vec::new();
     for (position, wf) in window_functions.iter().enumerate() {
-        let name = wf
-            .alias
-            .as_deref()
-            .unwrap_or(wf.function_type.default_alias());
+        let name = wf.output_name();
         let retained = retains_vector_input(query, columns, order, name)
             || wildcard_retains_input(query, columns, name, position);
         if retained && !names.iter().any(|n| n == name) {
@@ -437,12 +412,10 @@ fn wildcard_retains_input(
             .is_some_and(|(root, _)| root == name)
     });
     projected_path
-        || first.get(index).is_some_and(|wf| {
-            wf.alias
-                .as_deref()
-                .unwrap_or(wf.function_type.default_alias())
-                != name
-        })
+        || first
+            .iter()
+            .nth(index)
+            .is_some_and(|wf| wf.output_name() != name)
 }
 
 // A slot may stand for an output if every context that reads that output as a
@@ -470,7 +443,24 @@ impl OrderName {
 }
 
 pub(super) fn qualified_wildcard(columns: &SelectColumns) -> bool {
-    matches!(columns, SelectColumns::Mixed { qualified_wildcards, .. } if !qualified_wildcards.is_empty())
+    columns
+        .mixed_projection()
+        .is_some_and(|mixed| !mixed.qualified_wildcards.is_empty())
+}
+
+fn positional_mode(
+    query: &Query,
+    columns: &[Column],
+    windows: WindowFunctions<'_>,
+    ranks: &[String],
+) -> Option<bool> {
+    if super::set_operation::has_grouped_operand(query) {
+        // A group key and a point path can have identical spelling but distinct storage.
+        return Some(true);
+    }
+    let published =
+        qualified_wildcard(&query.select.columns) || window_publishes_columns(columns, windows);
+    needs_positional_slots(query, columns, published, ranks).then_some(published)
 }
 
 fn needs_positional_slots(
@@ -495,7 +485,7 @@ fn needs_positional_slots(
     sources_overlap(columns) || has_positional_vector(query)
 }
 
-fn window_publishes_columns(columns: &[Column], windows: &[WindowFunction]) -> bool {
+fn window_publishes_columns(columns: &[Column], windows: WindowFunctions<'_>) -> bool {
     !windows.is_empty()
         && WindowInputs::projection_fields(columns, windows)
             .any(|(_, field)| matches!(field, ProjectedField::Published(_)))
@@ -504,34 +494,23 @@ fn window_publishes_columns(columns: &[Column], windows: &[WindowFunction]) -> b
 /// A windowed operand publishes captured columns by source. Positional
 /// alignment assigns output slots once its set key and vector inputs are known.
 pub(super) fn preserve_operand_positions(selection: &mut SelectColumns, vector_order: bool) {
-    if qualified_wildcard(selection) {
-        return;
-    }
-    let SelectColumns::Mixed {
-        columns,
-        window_functions,
-        ..
-    } = selection
-    else {
+    let Some(mixed) = selection.mixed_projection() else {
         return;
     };
-    if window_publishes_columns(columns, window_functions)
-        && (vector_order || window_output_repeats(columns, window_functions))
+    if mixed.qualified_wildcards.is_empty()
+        && window_publishes_columns(mixed.columns, mixed.window_functions)
+        && (vector_order || window_output_repeats(mixed.columns, mixed.window_functions))
     {
-        for col in columns {
+        for col in selection.mixed_columns_mut().into_iter().flatten() {
             col.alias = None;
         }
     }
 }
 
-fn window_output_repeats(columns: &[Column], window_functions: &[WindowFunction]) -> bool {
+fn window_output_repeats(columns: &[Column], window_functions: WindowFunctions<'_>) -> bool {
     let mut outputs: FxHashSet<_> = window_functions
         .iter()
-        .map(|wf| {
-            wf.alias
-                .as_deref()
-                .unwrap_or(wf.function_type.default_alias())
-        })
+        .map(crate::velesql::WindowFunctionRef::output_name)
         .collect();
     columns
         .iter()

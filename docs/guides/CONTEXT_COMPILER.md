@@ -831,7 +831,7 @@ An AI coding assistant re-sends everything it has seen on every message — old
 screenshots, logs it already read, files it re-opened. A committed benchmark
 replays a realistic multi-turn coding session two ways: once sending
 everything raw, once compiled through `compile_context`. Everything is counted
-with `o200k_base` for text and a pixel-based estimate for images; every
+with cl100k (a real tokenizer) and the API's own image-pricing formula; every
 run is deterministic and was reproduced twice, byte-identical.
 
 ![Benchmark protocol: one realistic coding session is sent to the model two ways — without VelesDB everything is re-sent every message, with VelesDB the context is compiled first; both arms are measured on billed tokens and graded answer quality](../../crates/velesdb-memory/docs/diagrams/benchmark-protocol.svg)
@@ -872,7 +872,7 @@ reported, never hidden. Full protocol, attribution details, and caveats:
 
 The reproducible benchmark
 [`examples/context_savings`](../../crates/velesdb-memory/examples/context_savings)
-measures **82.5 % real (`o200k_base`) token savings on a committed 12-turn
+measures **82.5 % real (cl100k) token savings on a committed 12-turn
 agent-session benchmark** (sub-millisecond stateless compiles) and 75–82 %
 estimated savings on its static corpus in ~2 ms. With `memory_scope`'s fused
 HNSW + graph walk over `relate`-linked fact chains, the committed tri-engine
@@ -894,4 +894,4 @@ skill teaches an agent the full workflow — including when *not* to compress.
 
 ---
 
-Last updated: 2026-12-04 · Applies to: velesdb-memory 0.18.0
+Last updated: 2026-11-02 · Applies to: velesdb-memory 0.18.0

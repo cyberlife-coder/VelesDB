@@ -20,7 +20,7 @@ pub enum SearchQuality {
     #[default]
     Balanced,
     /// Accurate search with `ef_search=512`: 100% recall@10 in
-    /// `recall_benchmark`, 0.98 on SIFT1M's 1M (`docs/BENCHMARKS.md`) in v3.3.0.
+    /// `recall_benchmark`, 0.98 on SIFT1M's 1M (`docs/BENCHMARKS.md`).
     Accurate,
     /// Exhaustive unless the index's exact-distance features are off: every
     /// stored vector is scored, so it returns the exact top-k under the index's
@@ -40,7 +40,7 @@ pub enum SearchQuality {
     /// `perfect_quality_is_refused_above_the_configured_cap`.
     ///
     /// This paragraph said the opposite until #2238 — "tunes the HNSW graph's
-    /// effort and is not exhaustive". Its v3.3.0 figure of ~0.9994 at 1M was measured
+    /// effort and is not exhaustive". Its ~0.9994 figure at 1M was measured
     /// through this very scan, on `HnswIndex` directly, which has no cap
     /// (#1225); a collection that size is refused. The paragraph was read off
     /// `ef_search()` without checking which arm runs.

@@ -149,7 +149,7 @@ pub(in crate::velesql) fn exchange_member(
 
 fn written_member(field: ProjectedField<'_>) -> &str {
     match field {
-        ProjectedField::Published(key) => key,
+        ProjectedField::Group(key) | ProjectedField::Published(key) => key,
         ProjectedField::Source(path) => path.split_once('.').map_or(path, |(root, _)| root),
     }
 }

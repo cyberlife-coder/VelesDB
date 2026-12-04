@@ -221,7 +221,7 @@ impl Collection {
         if !stmt.is_vector_group_by() {
             return self.postprocess_ranked_results(stmt, params, results, rank_inputs);
         }
-        let groups = self.apply_vector_group_by(stmt, &results, params)?;
+        let groups = self.apply_vector_group_by(stmt, &results, params, rank_inputs.source)?;
         let stmt = stmt.order_by_aggregates_as_fields()?;
         self.postprocess_ranked_results(&stmt, params, groups, rank_inputs)
     }

@@ -2,7 +2,7 @@
 
 > SQL-like query language for vector + graph + column-store search in VelesDB.
 
-**Version**: 3.10.0 | Last updated: 2026-12-04 · Applies to: velesdb-core 9.0.0
+**Version**: 3.10.0 | Last updated: 2026-10-31 · Applies to: velesdb-core 8.2.0
 
 ---
 
@@ -1540,32 +1540,17 @@ All three functions take no arguments; the `OVER (...)` clause is mandatory.
   after all numbers in either direction. The statement's outer
   `ORDER BY similarity()` reads the primary score in the collection
   metric's direction.
+- A field named `similarity` can participate in the same window as the score.
+  For example, `OVER (ORDER BY similarity ASC, similarity() DESC)` sorts by
+  the field first, then uses the search score to break ties. In Rust, a
+  `MixedWithTypedWindows` projection represents the field as
+  `WindowOrderKey::Field("similarity".into())` and the score as
+  `WindowOrderKey::Similarity`. Existing `WindowOrderBy` values keep their
+  original meaning, including the score spelling `column: "similarity"`.
+  Readers of serialized query ASTs need support for the new projection
+  before a writer sends a window that uses the literal field.
 - **Stability**: when two rows tie on the `ORDER BY` key, relative input
   order is preserved (stable ordering).
-
-### Field names and the primary score
-
-Inside `OVER`, `ORDER BY similarity` reads the column named `similarity`,
-`ORDER BY "similarity()"` reads the column whose name includes the parentheses,
-and `ORDER BY similarity()` reads the query's primary score.
-
-Rust callers select the expression when constructing the AST:
-
-```rust
-use velesdb_core::velesql::{WindowOrderBy, WindowOrderKey};
-
-let field = WindowOrderBy { key: WindowOrderKey::Field("similarity".into()), descending: true };
-let score = WindowOrderBy { key: WindowOrderKey::Similarity, descending: true };
-```
-
-The JSON representations of those keys are `{"key":{"field":"similarity"},"descending":true}`
-and `{"key":"similarity","descending":true}`. When reading an earlier JSON AST,
-`column: "similarity"` retains its historical score meaning. Other legacy names
-remain fields. Version 8 readers require `column` and reject JSON produced by
-version 9. Upgrade JSON readers before writers when exchanging stored queries.
-Postcard readers in the new version also accept the earlier
-representation. Encoding the newly expressible literal field `similarity` for
-Postcard requires a new reader.
 
 ### Evaluation Order
 
@@ -1574,6 +1559,14 @@ Window functions are evaluated **after** `WHERE`, `GROUP BY`, `HAVING`, and
 Each window call pre-captures its inputs and emits one output value per
 input row; the outer `ORDER BY` then sees those values as ordinary
 projected columns.
+For example, `GROUP BY similarity HAVING COUNT(*) > 1` leaves one row
+per qualifying group. A projected `RANK() OVER (ORDER BY similarity DESC) AS r`
+ranks those groups, and `ORDER BY r LIMIT 1` returns the highest-ranked group.
+Ordinary SQL groups have no primary score, so they tie on a window's
+`similarity()` key, even when a similarity threshold filtered their inputs.
+A vector group retains its search score. A sparse dot product selects
+the largest score for `FIRST`. A dense Euclidean search selects the
+smallest distance.
 With a JOIN, the window ranks the joined rows. A parent with several
 matching children can have a different rank on each result row. The native
 engine applies its JOIN candidate ceiling even when the outer query asks

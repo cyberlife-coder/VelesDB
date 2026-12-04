@@ -46,25 +46,16 @@ impl Collection {
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<serde_json::Value> {
         let stmt = &query.select;
-        // The grouper returns its groups by GROUP BY key already: only an
-        // ORDER BY sorts them again.
-        let sort_columns = if stmt.order_by.is_some() {
-            stmt.grouped_sort_keys()?
-        } else {
-            Vec::new()
-        };
-
         // Rows carry no search score here, so the metric direction is moot.
         let mut grouper = Grouper::new(stmt, having, true)?;
         self.scan_and_group(stmt, &mut grouper, params)?;
 
         let rows = grouper
-            .finish()
+            .finish_with_windows(stmt.columns.window_functions())
             .into_iter()
             .map(|group| group.row)
             .collect();
-        let results = Self::order_and_page(rows, &sort_columns, stmt.limit, stmt.offset);
-        Ok(serde_json::Value::Array(results))
+        Self::shape_groups(stmt, rows)
     }
 
     /// Aggregates rows the caller produced — a JOIN's joined rows, WHERE
@@ -97,7 +88,7 @@ impl Collection {
         feed_joined_groups(&ordered, &mut grouper, check_deadline)?;
         check_deadline()?;
         let groups: Vec<serde_json::Value> = grouper
-            .finish()
+            .finish_with_windows(stmt.columns.window_functions())
             .into_iter()
             .map(|group| group.row)
             .collect();

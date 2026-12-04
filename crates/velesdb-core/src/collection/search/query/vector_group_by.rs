@@ -12,7 +12,7 @@ use crate::velesql::{GroupInput, Grouper, HavingClause, SelectStatement};
 use std::collections::HashMap;
 
 /// Groups `results` for `stmt`, a vector GROUP BY whose HAVING is `having`
-/// with its parameters bound, best group first under the metric's
+/// with its parameters bound, best group first under the primary score's
 /// direction (`higher_is_better`).
 ///
 /// # Errors

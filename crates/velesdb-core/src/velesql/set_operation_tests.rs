@@ -195,11 +195,12 @@ fn the_standalone_operand_key_includes_the_source_retained_for_sorting() {
     let names = crate::velesql::compound_rank_inputs(&query, columns);
     let mut rows = vec![row(2, 1.0, json!({"b": [0, 1]}))];
     let mut inputs = WindowInputs::capture(right, &rows);
-    crate::velesql::window_evaluator::evaluate_compound_windows(
+    crate::velesql::window_evaluator::evaluate_projection_windows(
         &mut rows,
         select_fields(columns).1,
         &mut inputs,
         &names,
+        true,
     )
     .unwrap();
     inputs.publish(&mut rows, columns, 0);

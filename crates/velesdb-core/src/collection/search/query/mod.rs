@@ -443,7 +443,7 @@ impl Collection {
         // before ORDER BY / LIMIT / OFFSET are applied, which then sort the
         // groups on the payload fields their aggregates landed in.
         let stmt = if args.is_vgb {
-            results = self.apply_vector_group_by(stmt, &results, params)?;
+            results = self.apply_vector_group_by(stmt, &results, params, args.source)?;
             stmt.order_by_aggregates_as_fields()?
         } else {
             std::borrow::Cow::Borrowed(stmt)

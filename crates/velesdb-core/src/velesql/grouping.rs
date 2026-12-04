@@ -302,6 +302,24 @@ impl<'s> Grouper<'s> {
             .collect()
     }
 
+    /// Finish aggregation and HAVING, then rank the surviving groups using their
+    /// output fields. Vector groups also expose their search score; other groups
+    /// tie on `similarity()`. The result remains in group order until ORDER BY.
+    #[must_use]
+    pub fn finish_with_windows(self, windows: super::WindowFunctions<'_>) -> Vec<GroupOutput> {
+        let (higher_is_better, vector_group) = (self.higher_is_better, self.columns.vector);
+        let mut groups = self.finish();
+        if !windows.is_empty() {
+            super::window_evaluator::evaluate_group_windows(
+                &mut groups,
+                windows,
+                higher_is_better,
+                vector_group,
+            );
+        }
+        groups
+    }
+
     fn output(&self, group: Group, result: &AggregateResult) -> GroupOutput {
         let score = group.score(self.average_score);
         let mut row = serde_json::Map::new();
@@ -540,12 +558,12 @@ fn running_columns(selected: &[AggregateFunction], having: Option<&HavingClause>
     columns
 }
 
-fn select_aggregations(columns: &SelectColumns) -> &[AggregateFunction] {
+pub(super) fn select_aggregations(columns: &SelectColumns) -> &[AggregateFunction] {
     match columns {
-        SelectColumns::Aggregations(aggregations) | SelectColumns::Mixed { aggregations, .. } => {
-            aggregations
-        }
-        _ => &[],
+        SelectColumns::Aggregations(aggregations) => aggregations,
+        _ => columns
+            .mixed_projection()
+            .map_or(&[], |mixed| mixed.aggregations),
     }
 }
 

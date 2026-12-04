@@ -412,7 +412,8 @@ fn projection_is_plain(columns: &crate::velesql::SelectColumns) -> bool {
                 && qualified_wildcards.is_empty()
                 && window_functions.is_empty()
         }
-        SelectColumns::Aggregations(_)
+        SelectColumns::MixedWithTypedWindows { .. }
+        | SelectColumns::Aggregations(_)
         | SelectColumns::SimilarityScore(_)
         | SelectColumns::QualifiedWildcard(_) => false,
     }

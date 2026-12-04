@@ -208,7 +208,7 @@ pub enum SearchQuality {
     #[default]
     Balanced,
     /// Accurate search (`ef_search=512`): 100% recall@10 in the core's
-    /// `recall_benchmark`, 0.98 on SIFT1M's 1M. The SIFT1M result is from v3.3.0.
+    /// `recall_benchmark`, 0.98 on SIFT1M's 1M.
     Accurate,
     /// Exhaustive scan: every vector scored — the exact top-k under the index's
     /// own distance, ties aside — at O(n).

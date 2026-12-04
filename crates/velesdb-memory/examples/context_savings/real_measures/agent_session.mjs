@@ -1,6 +1,6 @@
 // Committed measurement harness for the context compiler (see ../README.md).
 // Prereqs: from crates/velesdb-node run 'npm ci && npm run build' then
-// 'npm install --no-save gpt-tokenizer@4.1.2'. Run this file with plain 'node'.
+// 'npm install --no-save gpt-tokenizer'. Run this file with plain 'node'.
 //
 // AGENT-SESSION BENCHMARK — the conditions an agent like Claude actually
 // operates in when following the velesdb-context-optimizer skill: a
@@ -10,7 +10,7 @@
 // turn the naive agent would send the whole accumulated context raw; the
 // skill-following agent calls compileContext (budget from argv, default
 // 4000) and sends the compiled output instead. Everything is counted with a
-// o200k_base BPE (gpt-tokenizer) — no estimates in the printed savings.
+// REAL cl100k BPE (gpt-tokenizer) — no estimates in the printed savings.
 //
 // Prints per-turn raw vs compiled real tokens and compile latency, then the
 // session totals, the byte-stability of the cache-marked prefix across
@@ -22,7 +22,7 @@ import { join } from 'node:path'
 import { createRequire } from 'node:module'
 const nodeCrate = new URL('../../../../velesdb-node/', import.meta.url).pathname
 const require = createRequire(nodeCrate)
-const { encode } = require('gpt-tokenizer/encoding/o200k_base')
+const { encode } = require('gpt-tokenizer')
 const { MemoryService } = require(nodeCrate + 'index.js')
 
 const bpe = (s) => encode(s).length
@@ -107,7 +107,7 @@ const TURN_EVENTS = [
 const dir = mkdtempSync(join(tmpdir(), 'veles-agent-session-'))
 const mem = MemoryService.open(dir, 'hash')
 
-console.log('AGENT-SESSION BENCHMARK (o200k_base text tokens, gpt-tokenizer)')
+console.log('AGENT-SESSION BENCHMARK (real cl100k tokens, gpt-tokenizer)')
 console.log(`12 accumulating turns, compileContext budget ${budget}, node addon`)
 console.log('')
 console.log('turn | fragments | raw_tokens | compiled_tokens | saved% | risk | latency_ms')

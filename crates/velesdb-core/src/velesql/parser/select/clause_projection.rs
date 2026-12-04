@@ -3,10 +3,11 @@
 use super::super::helpers::strip_identifier_quotes;
 use super::super::{extract_identifier, Rule};
 use super::validation;
-use crate::velesql::ast::OverClause;
+use crate::velesql::ast::LEGACY_WINDOW_SCORE;
 use crate::velesql::ast::{
-    AggregateArg, AggregateFunction, AggregateType, Column, SelectColumns, SimilarityScoreExpr,
-    WindowFunction, WindowFunctionType, WindowOrderBy, WindowOrderKey,
+    AggregateArg, AggregateFunction, AggregateType, Column, OverClause, SelectColumns,
+    SimilarityScoreExpr, TypedWindowFunction, TypedWindowOrderBy, WindowFunction,
+    WindowFunctionType, WindowOrderBy, WindowOrderKey,
 };
 use crate::velesql::error::ParseError;
 use crate::velesql::Parser;
@@ -16,9 +17,14 @@ use crate::velesql::Parser;
 /// bare `Option<...>, Option<...>, Option<String>` trio.
 type WindowItemParts = (
     Option<WindowFunctionType>,
-    Option<OverClause>,
+    Option<ParsedOverClause>,
     Option<String>,
 );
+
+struct ParsedOverClause {
+    partition_by: Vec<String>,
+    order_by: Vec<TypedWindowOrderBy>,
+}
 
 /// Accumulator for parsed SELECT items before building `SelectColumns`.
 struct SelectItemAccumulator {
@@ -26,7 +32,7 @@ struct SelectItemAccumulator {
     aggregations: Vec<AggregateFunction>,
     similarity_scores: Vec<SimilarityScoreExpr>,
     qualified_wildcards: Vec<String>,
-    window_functions: Vec<WindowFunction>,
+    window_functions: Vec<TypedWindowFunction>,
 }
 
 impl SelectItemAccumulator {
@@ -49,12 +55,54 @@ impl SelectItemAccumulator {
         }
 
         // Mixed: 2+ item types
+        self.into_mixed()
+    }
+
+    fn into_mixed(self) -> SelectColumns {
+        // The legacy representation reserves only the exact field spelling `similarity`.
+        let needs_typed = self.window_functions.iter().flat_map(|w| &w.order_by).any(
+            |order| matches!(&order.key, WindowOrderKey::Field(field) if field == LEGACY_WINDOW_SCORE),
+        );
+        if needs_typed {
+            return SelectColumns::MixedWithTypedWindows {
+                columns: self.columns,
+                aggregations: self.aggregations,
+                similarity_scores: self.similarity_scores,
+                qualified_wildcards: self.qualified_wildcards,
+                window_functions: self.window_functions,
+            };
+        }
+        let window_functions = self
+            .window_functions
+            .into_iter()
+            .map(|w| {
+                let order_by = w
+                    .order_by
+                    .into_iter()
+                    .map(|item| WindowOrderBy {
+                        column: match item.key {
+                            WindowOrderKey::Field(field) => field,
+                            WindowOrderKey::Similarity => LEGACY_WINDOW_SCORE.to_owned(),
+                        },
+                        descending: item.descending,
+                    })
+                    .collect();
+                WindowFunction {
+                    function_type: w.function_type,
+                    alias: w.alias,
+                    over_clause: OverClause {
+                        partition_by: w.partition_by,
+                        order_by,
+                    },
+                }
+            })
+            .collect();
         SelectColumns::Mixed {
             columns: self.columns,
             aggregations: self.aggregations,
             similarity_scores: self.similarity_scores,
             qualified_wildcards: self.qualified_wildcards,
-            window_functions: self.window_functions,
+            window_functions,
         }
     }
 
@@ -92,13 +140,7 @@ impl SelectItemAccumulator {
             }
         }
         // Multiple similarity scores, wildcards, or window functions without other types -> Mixed
-        SelectColumns::Mixed {
-            columns: self.columns,
-            aggregations: self.aggregations,
-            similarity_scores: self.similarity_scores,
-            qualified_wildcards: self.qualified_wildcards,
-            window_functions: self.window_functions,
-        }
+        self.into_mixed()
     }
 }
 
@@ -267,14 +309,18 @@ impl Parser {
     /// Parses a `window_item`: `window_function_call OVER (over_clause) [AS alias]`.
     pub(crate) fn parse_window_item(
         pair: pest::iterators::Pair<Rule>,
-    ) -> Result<WindowFunction, ParseError> {
+    ) -> Result<TypedWindowFunction, ParseError> {
         let (function_type, over_clause, alias) = Self::parse_window_item_parts(pair)?;
 
-        Ok(WindowFunction {
+        let ParsedOverClause {
+            partition_by,
+            order_by,
+        } = over_clause.ok_or_else(|| ParseError::syntax(0, "", "Expected OVER clause"))?;
+        Ok(TypedWindowFunction {
             function_type: function_type
                 .ok_or_else(|| ParseError::syntax(0, "", "Expected window function"))?,
-            over_clause: over_clause
-                .ok_or_else(|| ParseError::syntax(0, "", "Expected OVER clause"))?,
+            partition_by,
+            order_by,
             alias,
         })
     }
@@ -323,7 +369,9 @@ impl Parser {
     }
 
     /// Parses `partition_by_clause? ~ window_order_by_clause?`.
-    fn parse_over_clause(pair: pest::iterators::Pair<Rule>) -> Result<OverClause, ParseError> {
+    fn parse_over_clause(
+        pair: pest::iterators::Pair<Rule>,
+    ) -> Result<ParsedOverClause, ParseError> {
         let mut partition_by = Vec::new();
         let mut order_by = Vec::new();
 
@@ -339,7 +387,7 @@ impl Parser {
             }
         }
 
-        Ok(OverClause {
+        Ok(ParsedOverClause {
             partition_by,
             order_by,
         })
@@ -360,10 +408,10 @@ impl Parser {
         cols
     }
 
-    /// Parses `window_order_by_clause` into a list of `WindowOrderBy`.
+    /// Parses `window_order_by_clause` into typed window sort keys.
     fn parse_window_order_by(
         pair: pest::iterators::Pair<Rule>,
-    ) -> Result<Vec<WindowOrderBy>, ParseError> {
+    ) -> Result<Vec<TypedWindowOrderBy>, ParseError> {
         let mut items = Vec::new();
         for inner in pair.into_inner() {
             if inner.as_rule() == Rule::window_order_by_item {
@@ -376,22 +424,40 @@ impl Parser {
     /// Parses a single `window_order_by_item`.
     fn parse_window_order_by_item(
         pair: pest::iterators::Pair<Rule>,
-    ) -> Result<WindowOrderBy, ParseError> {
-        let mut parts = pair.into_inner();
-        let error =
-            || ParseError::syntax(0, "", "Expected field or similarity() in window ORDER BY");
-        let expr = parts
-            .next()
-            .and_then(|expr| expr.into_inner().next())
-            .ok_or_else(error)?;
-        let key = match expr.as_rule() {
-            Rule::column_name => WindowOrderKey::Field(Self::parse_column_name(&expr)),
-            Rule::order_by_similarity_bare => WindowOrderKey::Similarity,
-            _ => return Err(error()),
-        };
-        let descending = parts
-            .next()
-            .is_some_and(|dir| dir.as_str().eq_ignore_ascii_case("DESC"));
-        Ok(WindowOrderBy { key, descending })
+    ) -> Result<TypedWindowOrderBy, ParseError> {
+        let mut key = None;
+        let mut descending = false;
+
+        for inner in pair.into_inner() {
+            match inner.as_rule() {
+                Rule::window_order_by_expr => {
+                    // The expression can be column_name or order_by_similarity_bare
+                    for expr_inner in inner.into_inner() {
+                        match expr_inner.as_rule() {
+                            Rule::column_name => {
+                                key = Some(WindowOrderKey::Field(Self::parse_column_name(
+                                    &expr_inner,
+                                )));
+                            }
+                            Rule::order_by_similarity_bare => {
+                                key = Some(WindowOrderKey::Similarity);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Rule::sort_direction => {
+                    descending = inner.as_str().to_uppercase() == "DESC";
+                }
+                _ => {}
+            }
+        }
+
+        Ok(TypedWindowOrderBy {
+            key: key.ok_or_else(|| {
+                ParseError::syntax(0, "", "Expected column name in window ORDER BY")
+            })?,
+            descending,
+        })
     }
 }

@@ -1,4 +1,4 @@
-# VelesDB Architecture Diagrams — v9.0.0
+# VelesDB Architecture Diagrams — v8.2.0
 
 ## 1. Workspace Dependency Graph
 

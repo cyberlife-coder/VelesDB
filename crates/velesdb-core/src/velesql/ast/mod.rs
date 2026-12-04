@@ -47,15 +47,20 @@ pub use introspection::{DescribeCollectionStatement, IntrospectionStatement};
 pub use join::{ColumnRef, JoinClause, JoinCondition, JoinType};
 pub use result_kind::QueryResultKind;
 pub use select::{
-    ArithmeticExpr, ArithmeticOp, Column, DistinctMode, LetBinding, OrderByExpr, SelectColumns,
-    SelectOrderBy, SelectStatement, SimilarityOrderBy, SimilarityScoreExpr, DEFAULT_SELECT_LIMIT,
-    MAX_SELECT_LIMIT,
+    ArithmeticExpr, ArithmeticOp, Column, DistinctMode, LetBinding, MixedProjectionRef,
+    OrderByExpr, SelectColumns, SelectOrderBy, SelectStatement, SimilarityOrderBy,
+    SimilarityScoreExpr, DEFAULT_SELECT_LIMIT, MAX_SELECT_LIMIT,
 };
 pub use train::TrainStatement;
 pub use values::{
     CorrelatedColumn, IntervalUnit, IntervalValue, Subquery, TemporalExpr, Value, VectorExpr,
 };
-pub use window::{OverClause, WindowFunction, WindowFunctionType, WindowOrderBy, WindowOrderKey};
+pub(crate) use window::LEGACY_WINDOW_SCORE;
+pub use window::{
+    OverClause, TypedWindowFunction, TypedWindowOrderBy, WindowFunction, WindowFunctionRef,
+    WindowFunctionType, WindowFunctions, WindowOrderBy, WindowOrderKey, WindowOrderRef,
+    WindowOrders,
+};
 pub use with_clause::{QuantizationMode, WithClause, WithOption, WithValue};
 
 /// A complete VelesQL query.

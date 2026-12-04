@@ -44,14 +44,48 @@ use rustc_hash::FxHashSet;
 #[must_use]
 pub fn apply_distinct(results: Vec<SearchResult>, columns: &SelectColumns) -> Vec<SearchResult> {
     let (columns, include_score) = key_columns(columns);
+    distinct_by(
+        results,
+        &columns.iter().map(|col| ProjectedField::Source(&col.name)),
+        include_score,
+    )
+}
+
+/// Grouping has already published its aggregate results and literal GROUP BY keys.
+/// Window outputs still come after DISTINCT.
+#[must_use]
+pub fn apply_group_distinct(
+    results: Vec<SearchResult>,
+    columns: &SelectColumns,
+) -> Vec<SearchResult> {
+    let (named, include_score) = key_columns(columns);
+    let aggregates = match columns {
+        SelectColumns::Aggregations(items) => &items[..],
+        _ => columns
+            .mixed_projection()
+            .filter(|p| p.qualified_wildcards.is_empty())
+            .map_or(&[][..], |p| p.aggregations),
+    };
+    let keys: Vec<_> = aggregates
+        .iter()
+        .map(super::AggregateFunction::result_key)
+        .collect();
+    let fields = named
+        .iter()
+        .map(|col| ProjectedField::group_input(&col.name))
+        .chain(keys.iter().map(|name| ProjectedField::Published(name)));
+    distinct_by(results, &fields, include_score)
+}
+
+fn distinct_by<'a>(
+    results: Vec<SearchResult>,
+    fields: &(impl Iterator<Item = ProjectedField<'a>> + Clone),
+    include_score: bool,
+) -> Vec<SearchResult> {
     let mut seen: FxHashSet<String> = FxHashSet::default();
     results
         .into_iter()
-        .filter(|r| {
-            let fields = columns.iter().map(|col| ProjectedField::Source(&col.name));
-            let key = projected_key(r, fields, include_score);
-            seen.insert(key)
-        })
+        .filter(|row| seen.insert(projected_key(row, fields.clone(), include_score)))
         .collect()
 }
 
@@ -62,6 +96,12 @@ pub(super) fn key_columns(columns: &SelectColumns) -> (&[super::Column], bool) {
     match columns {
         SelectColumns::Columns(cols) => (cols, false),
         SelectColumns::Mixed {
+            columns: cols,
+            similarity_scores,
+            qualified_wildcards,
+            ..
+        }
+        | SelectColumns::MixedWithTypedWindows {
             columns: cols,
             similarity_scores,
             qualified_wildcards,

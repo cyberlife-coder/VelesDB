@@ -569,6 +569,25 @@ fn assert_primary_score_ranks(db: &Database, source: &str, higher: bool) {
 }
 
 #[test]
+fn typed_window_ranks_the_full_input_before_limit() {
+    let (_dir, db) = vector_collection();
+    let query = Parser::parse(
+        "SELECT id, RANK() OVER (ORDER BY similarity) AS null_rank, \
+             ROW_NUMBER() OVER (ORDER BY id DESC) AS position \
+             FROM docs ORDER BY id ASC LIMIT 1",
+    )
+    .expect("test: parse");
+    let rows = db
+        .execute_query(&query, &query_params())
+        .expect("test: rank");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].point.id, 1);
+    let payload = rows[0].point.payload.as_ref().expect("test: payload");
+    assert_eq!(payload["null_rank"], 1);
+    assert_eq!(payload["position"], ROWS);
+}
+
+#[test]
 fn outer_join_window_ranks_metadata_scores_above_the_unmatched_right_row() {
     let (_dir, db) = vector_collection();
     let extra = fixture_row(ROWS + 1);
@@ -580,7 +599,8 @@ fn outer_join_window_ranks_metadata_scores_above_the_unmatched_right_row() {
         for filter in ["", "WHERE t.id > 0"] {
             let from = format!("edocs b {join} JOIN docs t ON b.id = t.id {filter}");
             let sql = format!(
-                "SELECT id, RANK() OVER (ORDER BY similarity() DESC) AS r FROM {from} LIMIT 100"
+                "SELECT id, RANK() OVER (ORDER BY similarity() DESC) AS r, \
+                 RANK() OVER (ORDER BY similarity DESC) AS literal_rank FROM {from} LIMIT 100"
             );
             let query = Parser::parse(&sql).expect("test: parse");
             let rows = db
@@ -596,12 +616,22 @@ fn outer_join_window_ranks_metadata_scores_above_the_unmatched_right_row() {
                     (1.0_f32, 1)
                 };
                 assert_eq!(row.score.to_bits(), score.to_bits(), "{from}");
-                assert_eq!(
-                    row.point.payload.expect("test: rank payload")["r"],
-                    json!(rank),
-                    "{from}"
-                );
+                let payload = row.point.payload.expect("test: rank payload");
+                assert_eq!(payload["r"], json!(rank), "{from}");
+                assert_eq!(payload["literal_rank"], json!(1), "absent field: {from}");
             }
         }
     }
+}
+
+#[test]
+fn joined_groups_rank_their_materialized_dotted_keys() {
+    let (_dir, db) = vector_collection();
+    let query = Parser::parse(
+        "SELECT b.cat, COUNT(*) AS n, RANK() OVER (ORDER BY b.cat DESC) AS r \
+        FROM edocs b JOIN docs t ON b.id = t.id GROUP BY b.cat ORDER BY r LIMIT 1",
+    )
+    .unwrap();
+    let groups = db.execute_aggregate(&query, &query_params()).unwrap();
+    assert_eq!(groups, json!([{"b.cat":"b","n":ROWS / 2,"r":1}]));
 }

@@ -415,4 +415,4 @@ exception back, so it surfaces synchronously, as the getter's own error.
 
 ---
 
-Last updated: 2026-08-09 · Applies to: velesdb-core 9.0.0
+Last updated: 2026-08-09 · Applies to: velesdb-core 8.2.0

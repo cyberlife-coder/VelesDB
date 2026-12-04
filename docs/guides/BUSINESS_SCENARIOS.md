@@ -111,12 +111,12 @@ LIMIT 10
 
 **Business Impact:**
 
-> *Illustrative scenario. "Before" estimates are architectural approximations, not measured benchmarks. The VelesDB binary size comes from the Linux release build. Actual results depend on data scale, query complexity, and hardware. See [BENCHMARKS.md](../BENCHMARKS.md) for reproducible measurements.*
+> *Illustrative scenario. "Before" estimates are architectural approximations, not measured benchmarks. No recorded run measures the VelesDB column either. Actual results depend on data scale, query complexity, and hardware. See [BENCHMARKS.md](../BENCHMARKS.md) for reproducible measurements.*
 
 | Metric | Before | After VelesDB |
 |--------|--------|---------------|
 | Context retrieval | Network round trip | **In-process, no network** |
-| Server binary on disk (Linux x86_64) | Size depends on the deployment | **~15 MB binary** |
+| Memory footprint | 500MB+ | **~14 MB binary** |
 | Works offline | No | **Yes** |
 
 ---

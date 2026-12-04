@@ -225,7 +225,7 @@ parameter with dynamic scaling based on the requested result count `k`.
 |---------|---------------|---------|----------------|----------|
 | `Fast` | 96 | max(96, k*3) | 97.4%* | Real-time serving, low latency |
 | `Balanced` (default) | 160 | max(160, k*5) | 99.8%* | General purpose, production |
-| `Accurate` | 512 | max(512, k*16) | 100%*; v3.3.0 measured 0.98 on SIFT1M's 1M | Analytics, batch processing |
+| `Accurate` | 512 | max(512, k*16) | 100%*; 0.98 on SIFT1M's 1M | Analytics, batch processing |
 | `Perfect` | — (exhaustive scan, no graph) | — | exact top-k, ties aside | Ground truth, evaluation; refused above `limits.max_perfect_mode_vectors` |
 | `AutoTune` | size-aware | `auto_ef_range(count, dim, k)` where both phases run; Balanced's max(160, k*5), scaled by size, where one graph pass runs; neither where a path scans exactly or ignores the mode ([When the two phases run](SEARCH_MODES.md#when-the-two-phases-run)) | not measured | No ef to pick by hand (see [AutoTune Mode](#autotune-mode-v172)) |
 | `Custom(n)` | n | n | Varies | Fine-grained control |
@@ -656,4 +656,4 @@ against your own baseline.
 
 ---
 
-*VelesDB Documentation -- Last updated: 2026-12-04 · Applies to: velesdb-core 9.0.0*
+*VelesDB Documentation -- Last updated: 2026-10-29 · Applies to: velesdb-core 8.2.0*

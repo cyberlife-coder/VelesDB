@@ -137,4 +137,4 @@ EXPLAIN SELECT * FROM docs WHERE VECTOR NEAR $v LIMIT 10;
 
 ---
 
-Last updated: 2026-07-25 · Applies to: velesdb-core 9.0.0
+Last updated: 2026-07-25 · Applies to: velesdb-core 8.2.0

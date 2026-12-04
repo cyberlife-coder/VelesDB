@@ -38,8 +38,8 @@ impl SelectStatement {
     ///
     /// An item that repeats a SELECT aggregate (`ORDER BY COUNT(*)`, whatever
     /// its alias) resolves to that aggregate's field; a name resolves to the
-    /// field it is, an aggregate's or a GROUP BY column's — the two never
-    /// share a name in a validated query (`V017`). A statement without ORDER
+    /// corresponding aggregate, window output or GROUP BY column.
+    /// A statement without ORDER
     /// BY resolves to its GROUP BY columns.
     ///
     /// # Errors
@@ -98,7 +98,7 @@ impl SelectStatement {
         &self,
         wanted: &AggregateFunction,
     ) -> Result<&AggregateFunction, ValidationError> {
-        aggregations(self)
+        super::grouping::select_aggregations(&self.columns)
             .iter()
             .find(|agg| {
                 agg.function_type == wanted.function_type && agg.argument == wanted.argument
@@ -117,16 +117,20 @@ impl SelectStatement {
                 .order_by_aggregate_target(wanted)
                 .map(AggregateFunction::result_key),
             OrderByExpr::Field(name) => {
-                let is_aggregate = aggregations(self)
+                let is_aggregate = super::grouping::select_aggregations(&self.columns)
                     .iter()
                     .any(|agg| agg.result_key() == *name);
-                if is_aggregate || group_columns(self).any(|column| column == name) {
+                let is_window = self
+                    .columns
+                    .window_functions()
+                    .iter()
+                    .any(|w| w.output_name() == name);
+                if is_aggregate || is_window || group_columns(self).any(|column| column == name) {
                     Ok(name.clone())
                 } else {
                     Err(not_in_result(
                         name.clone(),
-                        "order groups by a GROUP BY column, or by a SELECT aggregate, \
-                         its alias or its default name",
+                        "order groups by a GROUP BY column, a SELECT aggregate or a window output",
                     ))
                 }
             }
@@ -193,43 +197,54 @@ fn validate_having(stmt: &SelectStatement) -> Result<(), ValidationError> {
     having.check_thresholds(false)
 }
 
-/// Refuses (`V017`) an aggregate whose output field repeats another output
-/// column's name: a GROUP BY column, a selected column, or another aggregate.
+/// Refuses (`V017`) aggregate and window outputs that share a name with
+/// another column of a grouped result.
 /// A selected column outside GROUP BY counts although no grouped row carries
 /// it, so a name means one thing in the SELECT list. In a vector GROUP BY an
 /// aggregate may not be named `id` or `score` either: its groups come back as
 /// search results carrying their own, which ORDER BY `id` / `score` reads. A
 /// SQL GROUP BY row has neither, so `AVG(rating) AS score` is a plain name.
 fn validate_output_names(stmt: &SelectStatement) -> Result<(), ValidationError> {
-    let aggregate_fields: Vec<String> = aggregations(stmt)
+    let aggregate_fields: Vec<String> = super::grouping::select_aggregations(&stmt.columns)
         .iter()
         .map(AggregateFunction::result_key)
         .collect();
+    if stmt.group_by.is_none() && aggregate_fields.is_empty() {
+        return Ok(());
+    }
     let selected_columns = match &stmt.columns {
-        SelectColumns::Mixed { columns, .. } | SelectColumns::Columns(columns) => {
-            columns.as_slice()
-        }
-        _ => &[],
+        SelectColumns::Columns(columns) => columns.as_slice(),
+        columns => columns
+            .mixed_projection()
+            .map_or(&[][..], |mixed| mixed.columns),
     };
-    let reserved: &[&str] = if stmt.is_vector_group_by() {
-        &["id", "score"]
-    } else {
-        &[]
-    };
+    let vector_group = stmt.is_vector_group_by();
+    let reserved: &[&str] = if vector_group { &["id", "score"] } else { &[] };
     let mut names: HashSet<&str> = group_columns(stmt)
         .map(String::as_str)
         .chain(selected_columns.iter().map(|column| column.name.as_str()))
         .collect();
-    let clash = aggregate_fields
+    let aggregates = aggregate_fields
         .iter()
-        .find(|field| reserved.contains(&field.as_str()) || !names.insert(field));
+        .map(|name| ("an aggregate", name.as_str()));
+    // Vector GROUP BY returns search hits and follows their window alias
+    // shadowing rules in apply_window_order. SQL groups publish one JSON object.
+    let windows = stmt
+        .columns
+        .window_functions()
+        .iter()
+        .filter(|_| !vector_group)
+        .map(|w| ("a window", w.output_name()));
+    let clash = aggregates
+        .chain(windows)
+        .find(|(_, field)| reserved.contains(field) || !names.insert(field));
     match clash {
-        Some(field) => Err(ValidationError::new(
+        Some((source, field)) => Err(ValidationError::new(
             ValidationErrorKind::DuplicateOutputColumn,
             None,
-            field.clone(),
+            field,
             format!(
-                "an aggregate is output as '{field}', which another column of the result \
+                "{source} is output as '{field}', which another column of the result \
                  already is (a vector GROUP BY group carries its own id and score): give \
                  it a distinct alias (AS ...)"
             ),
@@ -240,15 +255,6 @@ fn validate_output_names(stmt: &SelectStatement) -> Result<(), ValidationError> 
 
 fn group_columns(stmt: &SelectStatement) -> impl Iterator<Item = &String> {
     stmt.group_by.iter().flat_map(|group_by| &group_by.columns)
-}
-
-fn aggregations(stmt: &SelectStatement) -> &[AggregateFunction] {
-    match &stmt.columns {
-        SelectColumns::Aggregations(aggregations) | SelectColumns::Mixed { aggregations, .. } => {
-            aggregations
-        }
-        _ => &[],
-    }
 }
 
 /// A `V016` error naming the unresolved ORDER BY item, which the error's

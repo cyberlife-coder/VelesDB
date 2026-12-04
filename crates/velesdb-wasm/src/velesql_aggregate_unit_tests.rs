@@ -9,15 +9,18 @@ use velesdb_core::velesql::{
     Value,
 };
 
-use crate::velesql_aggregate::{apply, needs_aggregation_pipeline, ScannedRow};
+use crate::velesql_aggregate::{apply, needs_aggregation_pipeline};
+use crate::velesql_scan::OwnedScanRow;
 use crate::velesql_value::Params;
 
 fn row(id: u64, score: f32, payload: &serde_json::Value) -> (u64, f32, serde_json::Value) {
     (id, score, payload.clone())
 }
 
-fn scanned<'a>(rows: &'a [(u64, f32, serde_json::Value)]) -> Vec<ScannedRow<'a>> {
-    rows.iter().map(|(id, s, p)| (*id, *s, Some(p))).collect()
+fn scanned(rows: &[(u64, f32, serde_json::Value)]) -> Vec<OwnedScanRow> {
+    rows.iter()
+        .map(|(id, s, p)| OwnedScanRow::new(*id, *s, Some(p.clone())))
+        .collect()
 }
 
 fn base_select() -> SelectStatement {

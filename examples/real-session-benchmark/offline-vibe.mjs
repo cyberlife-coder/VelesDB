@@ -44,7 +44,7 @@ async function main() {
   const variantLabel =
     (mediaOn ? 'with-screenshots' : 'no-screenshots (BENCH_MEDIA=0)') + (VIBE_RETINA ? ' retina-1512x982 (BENCH_RETINA=1)' : '')
 
-  console.log('OFFLINE — VIBE-CODING scenario (gpt-tokenizer o200k_base text + pixels/750 image cost)')
+  console.log('OFFLINE — VIBE-CODING scenario (gpt-tokenizer cl100k text + pixels/750 image cost)')
   console.log(`${turnEvents.length} accumulating turns, variant: ${variantLabel}, normalize_log_timestamps: true`)
   console.log('')
 

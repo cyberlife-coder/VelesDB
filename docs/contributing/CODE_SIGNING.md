@@ -298,4 +298,4 @@ Required secrets:
 
 ---
 
-Last updated: 2026-09-02 · Applies to: VelesDB 9.0.0
+Last updated: 2026-09-02 · Applies to: VelesDB 8.2.0

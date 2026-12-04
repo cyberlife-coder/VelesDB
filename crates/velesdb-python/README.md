@@ -233,4 +233,4 @@ plain `except Exception`.
 
 ---
 
-`velesdb-python v9.0.0` · Last updated: 2026-10-29 · Applies to: velesdb-core 9.0.0 · [Report a docs error](https://github.com/cyberlife-coder/VelesDB/issues)
+`velesdb-python v8.2.0` · Last updated: 2026-10-29 · Applies to: velesdb-core 8.2.0 · [Report a docs error](https://github.com/cyberlife-coder/VelesDB/issues)

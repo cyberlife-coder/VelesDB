@@ -1,6 +1,6 @@
 use super::*;
 use crate::point::Point;
-use crate::velesql::Column;
+use crate::velesql::{Column, SimilarityScoreExpr};
 
 fn make_result(id: u64, score: f32, payload: serde_json::Value) -> SearchResult {
     SearchResult::new(
@@ -281,4 +281,163 @@ fn test_project_mixed_wildcard_exposes_let_injected_payload_field() {
         (hybrid - 0.5).abs() < 1e-5,
         "hybrid should be 0.5, got {hybrid}"
     );
+}
+
+#[test]
+fn vector_groups_publish_dotted_keys_counts_and_window_ranks() {
+    let (_tmp, col) = crate::test_fixtures::fixtures::setup_collection(2);
+    let points = [(1, "A"), (2, "B"), (3, "B")].map(|(id, team)| {
+        crate::Point::new(
+            id,
+            vec![1.0, 0.0],
+            Some(serde_json::json!({"meta":{"team":team}})),
+        )
+    });
+    col.upsert(points).unwrap();
+    for alias in ["meta", "ordinary"] {
+        let sql = format!(
+            "SELECT meta.team, COUNT(*) AS n, RANK() OVER (ORDER BY meta.team ASC) AS {alias} \
+            FROM docs WHERE vector NEAR [1,0] GROUP BY meta.team ORDER BY meta.team DESC"
+        );
+        let query = crate::velesql::Parser::parse(&sql).unwrap();
+        let hits = col
+            .execute_query(&query, &std::collections::HashMap::new())
+            .unwrap();
+        let expected = vec![
+            serde_json::json!({"meta.team":"B","n":2,(alias):2}),
+            serde_json::json!({"meta.team":"A","n":1,(alias):1}),
+        ];
+        let raw: Vec<_> = hits
+            .iter()
+            .map(|r| r.point.payload.clone().unwrap())
+            .collect();
+        assert_eq!(raw, expected, "{sql}");
+        assert_eq!(
+            super::project_query_results(&hits, &query),
+            expected,
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn compound_set_keys_keep_each_operands_group_or_source_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = crate::Database::open(dir.path()).unwrap();
+    seed_grouped_set_operands(&db);
+    let grouped = "SELECT meta.team, COUNT(*) AS n, RANK() OVER (ORDER BY meta.team) AS r FROM grp WHERE vector NEAR [1,0] GROUP BY meta.team";
+    let a = serde_json::json!({"meta.team":"A","n":1,"r":1});
+    for (name, other, equal) in [
+        ("same", a.clone(), true),
+        (
+            "diff",
+            serde_json::json!({"meta.team":"B","n":7,"r":1}),
+            false,
+        ),
+        (
+            "count_diff",
+            serde_json::json!({"meta.team":"A","n":7,"r":1}),
+            false,
+        ),
+        (
+            "rank_diff",
+            serde_json::json!({"meta.team":"A","n":1,"r":2}),
+            false,
+        ),
+    ] {
+        let rank = if name == "rank_diff" {
+            "rank"
+        } else {
+            "RANK() OVER (ORDER BY meta.team)"
+        };
+        let plain = format!("SELECT meta.team, k AS n, {rank} AS r FROM {name}");
+        for (lhs, rhs, first) in [
+            (grouped, plain.as_str(), &a),
+            (plain.as_str(), grouped, &other),
+        ] {
+            for op in ["UNION ALL", "UNION", "INTERSECT", "EXCEPT"] {
+                let sql = format!("{lhs} {op} {rhs} ORDER BY meta.team, n, r");
+                let expected = match (op, equal) {
+                    ("UNION ALL", _) | ("UNION", false) => vec![a.clone(), other.clone()],
+                    ("INTERSECT" | "UNION", true) => vec![a.clone()],
+                    ("EXCEPT", false) => vec![first.clone()],
+                    _ => vec![],
+                };
+                assert_eq!(run_projected_sql(&db, &sql), expected, "{sql}");
+            }
+        }
+    }
+}
+
+fn run_projected_sql(db: &crate::Database, sql: &str) -> Vec<serde_json::Value> {
+    let query = crate::velesql::Parser::parse(sql).unwrap();
+    crate::velesql::QueryValidator::validate(&query).unwrap();
+    let rows = db
+        .execute_query(&query, &std::collections::HashMap::new())
+        .unwrap();
+    super::project_query_results(&rows, &query)
+}
+
+fn seed_grouped_set_operands(db: &crate::Database) {
+    for (name, team, dotted, k, rank) in [
+        ("grp", "A", "unused", 1, 1),
+        ("same", "A", "other", 1, 1),
+        ("diff", "B", "A", 7, 1),
+        ("count_diff", "A", "A", 7, 1),
+        ("rank_diff", "A", "A", 1, 2),
+    ] {
+        db.create_collection(name, 2, crate::DistanceMetric::Euclidean)
+            .unwrap();
+        db.get_vector_collection(name)
+            .unwrap()
+            .upsert([crate::Point::new(
+                1,
+                vec![1., 0.],
+                Some(
+                    serde_json::json!({"meta":{"team":team},"meta.team":dotted,"k":k,"rank":rank}),
+                ),
+            )])
+            .unwrap();
+    }
+}
+
+#[test]
+fn distinct_keys_read_published_group_columns_and_aggregates() {
+    let (_dir, col) = crate::test_fixtures::fixtures::setup_collection(2);
+    let points = [(1, "A"), (2, "B"), (3, "C"), (4, "C")].map(|(id, team)| {
+        crate::Point::new(
+            id,
+            vec![1., 0.],
+            Some(serde_json::json!({"meta":{"team":team}})),
+        )
+    });
+    col.upsert(points).unwrap();
+    for (project, expected) in [
+        (
+            "meta.team, COUNT(*) AS n",
+            vec![
+                serde_json::json!({"meta.team":"A","n":1}),
+                serde_json::json!({"meta.team":"B","n":1}),
+                serde_json::json!({"meta.team":"C","n":2}),
+            ],
+        ),
+        (
+            "COUNT(*) AS n",
+            vec![serde_json::json!({"n":1}), serde_json::json!({"n":2})],
+        ),
+        (
+            "COUNT(*) AS n, RANK() OVER (ORDER BY n DESC) AS r",
+            vec![
+                serde_json::json!({"n":1,"r":2}),
+                serde_json::json!({"n":2,"r":1}),
+            ],
+        ),
+    ] {
+        let sql = format!("SELECT DISTINCT {project} FROM docs WHERE vector NEAR [1,0] GROUP BY meta.team ORDER BY meta.team");
+        let query = crate::velesql::Parser::parse(&sql).unwrap();
+        let hits = col
+            .execute_query(&query, &std::collections::HashMap::new())
+            .unwrap();
+        assert_eq!(super::project_query_results(&hits, &query), expected);
+    }
 }

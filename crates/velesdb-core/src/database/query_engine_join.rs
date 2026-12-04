@@ -424,17 +424,11 @@ fn keeps_unmatched_side_rows(joins: &[crate::velesql::JoinClause]) -> bool {
 fn defer_join_windows(
     query: &mut crate::velesql::Query,
 ) -> Option<Vec<crate::velesql::LetBinding>> {
-    let crate::velesql::SelectColumns::Mixed {
-        window_functions, ..
-    } = &mut query.select.columns
-    else {
-        return None;
-    };
-    if window_functions.is_empty() {
-        return None;
-    }
-    window_functions.clear();
-    Some(std::mem::take(&mut query.let_bindings))
+    query
+        .select
+        .columns
+        .clear_window_functions()
+        .then(|| std::mem::take(&mut query.let_bindings))
 }
 
 /// The clauses a JOIN applies to its joined rows rather than to the base

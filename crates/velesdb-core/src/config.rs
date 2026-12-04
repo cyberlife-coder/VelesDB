@@ -61,7 +61,7 @@ pub enum SearchMode {
     #[default]
     Balanced,
     /// Accurate search with `ef_search=512`: 100% recall@10 in
-    /// `recall_benchmark`, 0.98 on SIFT1M's 1M (`docs/BENCHMARKS.md`) in v3.3.0.
+    /// `recall_benchmark`, 0.98 on SIFT1M's 1M (`docs/BENCHMARKS.md`).
     Accurate,
     /// The engine's highest-recall mode, and the one value of this enum that no
     /// `ef_search` number can express.

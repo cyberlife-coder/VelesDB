@@ -115,7 +115,8 @@ impl Collection {
 
         let aggregations: &[AggregateFunction] = match &stmt.columns {
             SelectColumns::Aggregations(aggs) => aggs,
-            SelectColumns::Mixed { aggregations, .. } => aggregations,
+            SelectColumns::Mixed { aggregations, .. }
+            | SelectColumns::MixedWithTypedWindows { aggregations, .. } => aggregations,
             _ => {
                 return Err(crate::error::Error::Query(
                     "execute_aggregate requires aggregation functions in SELECT".to_string(),
@@ -134,7 +135,7 @@ impl Collection {
             ));
         }
 
-        if stmt.group_by.is_some() {
+        if stmt.group_by.is_some() || !stmt.columns.window_functions().is_empty() {
             // HAVING thresholds are not part of the WHERE condition tree, so
             // they need their own resolution pass (same loud-failure guard).
             let having = stmt

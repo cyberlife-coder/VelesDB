@@ -163,7 +163,7 @@ fn window_similarity_desc_ranks_the_most_similar_row_first() {
 /// Even vectors with finite components can produce non-finite metric scores.
 #[test]
 fn window_score_ranks_match_select_in_both_directions() {
-    use crate::velesql::{Parser, SelectColumns};
+    use crate::velesql::Parser;
 
     let scores = [
         f32::NAN,
@@ -182,12 +182,8 @@ fn window_score_ranks_match_select_in_both_directions() {
             FROM docs ORDER BY similarity() {keyword}"
         );
         let stmt = Parser::parse(&sql).unwrap().select;
-        let SelectColumns::Mixed {
-            window_functions, ..
-        } = &stmt.columns
-        else {
-            panic!("test: expected window functions")
-        };
+        let window_functions = stmt.columns.window_functions();
+        assert_eq!(window_functions.len(), 3);
         for higher in [false, true] {
             let mut rows: Vec<_> = scores
                 .iter()
@@ -196,7 +192,7 @@ fn window_score_ranks_match_select_in_both_directions() {
                     crate::SearchResult::new(crate::Point::new(i as u64, vec![], None), score)
                 })
                 .collect();
-            crate::velesql::window_evaluator::evaluate_compound_windows_with_score_direction(
+            crate::velesql::window_evaluator::evaluate_projection_windows(
                 &mut rows,
                 window_functions,
                 &mut crate::velesql::window_evaluator::WindowInputs::default(),

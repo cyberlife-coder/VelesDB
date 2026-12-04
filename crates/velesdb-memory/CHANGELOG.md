@@ -9,10 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- **BREAKING** for Rust callers that pass `velesdb_core::SearchQuality` to the memory API. The memory crate now uses the type from core 9. Import `velesdb_memory::SearchQuality` or update a direct dependency on `velesdb-core` to 9.
-
 ### Added
 
 - **`limits::whole_count`: the count validator every JS binding shares.** A
