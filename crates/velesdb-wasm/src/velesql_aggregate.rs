@@ -21,13 +21,8 @@ use velesdb_core::velesql::{
 
 use crate::exec_error::ExecError;
 use crate::velesql_result::QueryResultRow;
+use crate::velesql_scan::OwnedScanRow;
 use crate::velesql_value::Params;
-
-/// A scanned row as seen by the aggregator: `(id, score, payload_object)`.
-///
-/// `payload` is `None` for rows that have no payload (rare — mostly in tests
-/// or for synthetic vector-only rows). The aggregator handles it as "empty".
-pub(crate) type ScannedRow<'a> = (u64, f32, Option<&'a serde_json::Value>);
 
 /// Returns true if the SELECT uses any aggregation / GROUP BY / HAVING
 /// feature that needs post-processing beyond the raw scan.
@@ -39,7 +34,8 @@ pub(crate) fn needs_aggregation_pipeline(stmt: &SelectStatement) -> bool {
 pub(crate) fn has_aggregate_columns(cols: &SelectColumns) -> bool {
     match cols {
         SelectColumns::Aggregations(a) => !a.is_empty(),
-        SelectColumns::Mixed { aggregations, .. } => !aggregations.is_empty(),
+        SelectColumns::Mixed { aggregations, .. }
+        | SelectColumns::MixedWithTypedWindows { aggregations, .. } => !aggregations.is_empty(),
         _ => false,
     }
 }
@@ -56,13 +52,22 @@ pub(crate) fn has_aggregate_columns(cols: &SelectColumns) -> bool {
 /// or an ORDER BY the grouped rows cannot be sorted by.
 pub(crate) fn apply(
     stmt: &SelectStatement,
-    rows: &[ScannedRow<'_>],
+    rows: &[OwnedScanRow],
     params: &Params,
     higher_is_better: bool,
 ) -> Result<Vec<QueryResultRow>, ExecError> {
-    let groups = group_rows(stmt, rows, params, higher_is_better)?;
+    let score_higher_first =
+        crate::velesql_project::primary_score_higher_first(stmt, higher_is_better, || {
+            rows.iter().any(|row| row.vector_scored)
+        });
+    let groups = group_rows(stmt, rows, params, score_higher_first)?;
     if stmt.is_vector_group_by() {
-        return crate::velesql_vector_group::order_groups(stmt, groups, higher_is_better);
+        return crate::velesql_vector_group::project_groups(
+            stmt,
+            groups,
+            higher_is_better,
+            score_higher_first,
+        );
     }
     let mut json_rows: Vec<serde_json::Value> = groups
         .into_iter()
@@ -74,7 +79,7 @@ pub(crate) fn apply(
     if stmt.group_by.is_some() && stmt.order_by.is_some() {
         sort_aggregate_rows(&mut json_rows, stmt)?;
     }
-    json_rows
+    crate::velesql_select::apply_limit_offset(stmt, json_rows, u64::MAX)
         .into_iter()
         .map(QueryResultRow::synthetic)
         .collect()
@@ -84,7 +89,7 @@ pub(crate) fn apply(
 /// applied, in the grouper's order.
 fn group_rows(
     stmt: &SelectStatement,
-    rows: &[ScannedRow<'_>],
+    rows: &[OwnedScanRow],
     params: &Params,
     higher_is_better: bool,
 ) -> Result<Vec<GroupOutput>, ExecError> {
@@ -96,12 +101,17 @@ fn group_rows(
     let mut grouper = Grouper::new(stmt, having.as_ref(), higher_is_better)?;
     // Id order, as core feeds its grouper: a float SUM or AVG then adds its
     // values in the same order in both engines.
-    let mut ordered: Vec<&ScannedRow<'_>> = rows.iter().collect();
-    ordered.sort_unstable_by_key(|row| row.0);
-    for &&(id, score, payload) in &ordered {
-        grouper.push(GroupInput::new(id, score, payload))?;
+    let mut ordered: Vec<_> = rows.iter().collect();
+    ordered.sort_unstable_by_key(|row| row.id);
+    for row in ordered {
+        grouper.push(GroupInput::new(row.id, row.score, row.payload.as_ref()))?;
     }
-    Ok(grouper.finish())
+    if stmt.is_vector_group_by() {
+        // Vector groups may collapse under DISTINCT before their windows run.
+        Ok(grouper.finish())
+    } else {
+        Ok(grouper.finish_with_windows(stmt.columns.window_functions()))
+    }
 }
 
 /// `having` with each threshold parameter bound from `params`.

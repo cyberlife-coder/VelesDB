@@ -1467,6 +1467,8 @@ a parameter or subquery whose value is neither fails the query with `V018`
 too. A `NULL` threshold — `= NULL`, a parameter bound to `null`, a subquery
 returning no row — is SQL's UNKNOWN and matches no group. HAVING may test any aggregate, listed in SELECT or
 not; `COUNT(col)` over a column no row of the group holds is `0`.
+`FIRST(col)` reads the group's best row, as it does in SELECT; a value that
+is not a number matches no threshold.
 
 ```sql
 -- Single condition
@@ -1525,7 +1527,28 @@ All three functions take no arguments; the `OVER (...)` clause is mandatory.
 - **`ORDER BY`** (optional inside `OVER`) defines the ordering within each
   partition. Without an `ORDER BY`, ranks are assigned in the order rows
   arrive at the evaluator — deterministic for a given input but not
-  meaningful.
+  meaningful. Inside `OVER`, `similarity() DESC` assigns the best score
+  rank 1. Dense scores follow the vector metric (the smallest Euclidean or
+  Hamming distance). BM25, sparse dot products, RRF and mixed-branch
+  relevance scores rank highest first. A `NEAR_FUSED` average or maximum
+  of homogeneous distances retains distance units and ranks lowest first.
+  An outer join retains the base search's score convention. In a native
+  metadata scan a matched base row scores 1, and a row supplied solely by
+  the right side scores 0. The WASM JOIN scan assigns 0 to its base rows
+  as well, so those rows tie with unmatched right rows on this key.
+  Infinities retain their numeric order, signed zeros tie, and NaNs tie
+  after all numbers in either direction. The statement's outer
+  `ORDER BY similarity()` reads the primary score in the collection
+  metric's direction.
+- A field named `similarity` can participate in the same window as the score.
+  For example, `OVER (ORDER BY similarity ASC, similarity() DESC)` sorts by
+  the field first, then uses the search score to break ties. In Rust, a
+  `MixedWithTypedWindows` projection represents the field as
+  `WindowOrderKey::Field("similarity".into())` and the score as
+  `WindowOrderKey::Similarity`. Existing `WindowOrderBy` values keep their
+  original meaning, including the score spelling `column: "similarity"`.
+  Readers of serialized query ASTs need support for the new projection
+  before a writer sends a window that uses the literal field.
 - **Stability**: when two rows tie on the `ORDER BY` key, relative input
   order is preserved (stable ordering).
 
@@ -1536,6 +1559,14 @@ Window functions are evaluated **after** `WHERE`, `GROUP BY`, `HAVING`, and
 Each window call pre-captures its inputs and emits one output value per
 input row; the outer `ORDER BY` then sees those values as ordinary
 projected columns.
+For example, `GROUP BY similarity HAVING COUNT(*) > 1` leaves one row
+per qualifying group. A projected `RANK() OVER (ORDER BY similarity DESC) AS r`
+ranks those groups, and `ORDER BY r LIMIT 1` returns the highest-ranked group.
+Ordinary SQL groups have no primary score, so they tie on a window's
+`similarity()` key, even when a similarity threshold filtered their inputs.
+A vector group retains its search score. A sparse dot product selects
+the largest score for `FIRST`. A dense Euclidean search selects the
+smallest distance.
 With a JOIN, the window ranks the joined rows. A parent with several
 matching children can have a different rank on each result row. The native
 engine applies its JOIN candidate ceiling even when the outer query asks

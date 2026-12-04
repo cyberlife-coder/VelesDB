@@ -91,19 +91,8 @@ pub(crate) struct AggregateColumns {
 
 impl AggregateColumns {
     pub(crate) fn new(stmt: &SelectStatement, having: Option<&HavingClause>) -> Self {
-        let accumulated = select_aggregations(&stmt.columns).iter().chain(
-            having
-                .iter()
-                .flat_map(|h| h.conditions.iter().map(|c| &c.aggregate)),
-        );
-        let mut columns: Vec<String> = Vec::new();
-        for column in accumulated.filter_map(aggregate_column) {
-            if !columns.iter().any(|c| c == column) {
-                columns.push(column.to_string());
-            }
-        }
         Self {
-            columns,
+            columns: running_columns(select_aggregations(&stmt.columns), having),
             vector: stmt.is_vector_group_by(),
         }
     }
@@ -162,8 +151,7 @@ pub struct Grouper<'s> {
     selected: &'s [AggregateFunction],
     having: Option<&'s HavingClause>,
     columns: AggregateColumns,
-    /// Columns the SELECT's `FIRST` aggregates read, in SELECT order.
-    first_columns: Vec<String>,
+    first_columns: FirstColumns<'s>,
     higher_is_better: bool,
     average_score: bool,
     max_groups: usize,
@@ -201,12 +189,6 @@ impl<'s> Grouper<'s> {
             having.check_thresholds(true)?;
         }
         let selected = select_aggregations(&stmt.columns);
-        let first_columns = selected
-            .iter()
-            .filter(|agg| agg.function_type == AggregateType::First)
-            .filter_map(aggregate_column)
-            .map(str::to_string)
-            .collect();
         let vector = stmt.is_vector_group_by();
         Ok(Self {
             group_columns: stmt
@@ -216,7 +198,7 @@ impl<'s> Grouper<'s> {
             selected,
             having,
             columns: AggregateColumns::new(stmt, having),
-            first_columns,
+            first_columns: FirstColumns::new(selected, having),
             higher_is_better,
             average_score: vector && vector_group_score_is_average(selected),
             max_groups: if vector {
@@ -284,7 +266,8 @@ impl<'s> Grouper<'s> {
     #[must_use]
     pub fn finish(mut self) -> Vec<GroupOutput> {
         if self.groups.is_empty() && self.group_columns.is_empty() {
-            self.groups.push(Group::empty(self.first_columns.len()));
+            self.groups
+                .push(Group::empty(self.first_columns.names.len()));
         }
         // HAVING first, so only the groups kept are sorted.
         let mut kept: Vec<(Group, AggregateResult)> = std::mem::take(&mut self.groups)
@@ -292,7 +275,14 @@ impl<'s> Grouper<'s> {
             .filter_map(|mut group| {
                 let result = std::mem::take(&mut group.aggregator).finalize();
                 self.having
-                    .is_none_or(|having| having.accepts(&result))
+                    .is_none_or(|having| {
+                        having.accepts(|index, agg| {
+                            self.first_columns.having_slots[index].map_or_else(
+                                || Cow::Owned(result.value_of(agg)),
+                                |slot| Cow::Borrowed(&group.first_values[slot]),
+                            )
+                        })
+                    })
                     .then_some((group, result))
             })
             .collect();
@@ -312,15 +302,33 @@ impl<'s> Grouper<'s> {
             .collect()
     }
 
+    /// Finish aggregation and HAVING, then rank the surviving groups using their
+    /// output fields. Vector groups also expose their search score; other groups
+    /// tie on `similarity()`. The result remains in group order until ORDER BY.
+    #[must_use]
+    pub fn finish_with_windows(self, windows: super::WindowFunctions<'_>) -> Vec<GroupOutput> {
+        let (higher_is_better, vector_group) = (self.higher_is_better, self.columns.vector);
+        let mut groups = self.finish();
+        if !windows.is_empty() {
+            super::window_evaluator::evaluate_group_windows(
+                &mut groups,
+                windows,
+                higher_is_better,
+                vector_group,
+            );
+        }
+        groups
+    }
+
     fn output(&self, group: Group, result: &AggregateResult) -> GroupOutput {
         let score = group.score(self.average_score);
         let mut row = serde_json::Map::new();
         for (column, value) in self.group_columns.iter().zip(group.key) {
             row.insert(column.clone(), value);
         }
-        let mut firsts = group.first_values.into_iter();
+        let mut firsts = self.first_columns.project(group.first_values);
         for agg in self.selected {
-            let value = if agg.function_type == AggregateType::First {
+            let value = if first_column(agg).is_some() {
                 firsts.next().unwrap_or(serde_json::Value::Null)
             } else {
                 result.value_of(agg)
@@ -366,9 +374,12 @@ impl<'s> Grouper<'s> {
 
     fn first_values(&self, row: &GroupInput<'_>) -> Vec<serde_json::Value> {
         self.first_columns
+            .names
             .iter()
-            .map(|column| {
+            .enumerate()
+            .map(|(slot, column)| {
                 read(row, column, self.columns.vector)
+                    .filter(|value| slot < self.first_columns.last_use.len() || value.is_number())
                     .map_or(serde_json::Value::Null, Cow::into_owned)
             })
             .collect()
@@ -454,16 +465,108 @@ pub fn row_field<'a>(row: &'a serde_json::Value, name: &str) -> Option<&'a serde
     row.get(name).or_else(|| payload_path(row, name))
 }
 
-/// The column an aggregate reads; `None` for `COUNT(*)`.
-fn aggregate_column(agg: &AggregateFunction) -> Option<&str> {
-    agg.argument.column()
+/// A group's best row keeps one value per source, even for repeated FIRSTs.
+/// Only projected values need their full JSON; a HAVING-only source needs a
+/// number or NULL. Bind each use to its slot once for the whole query.
+#[derive(Debug)]
+struct FirstColumns<'s> {
+    names: Vec<&'s str>,
+    outputs: Vec<usize>,
+    last_use: Vec<usize>,
+    having_slots: Vec<Option<usize>>,
 }
 
-fn select_aggregations(columns: &SelectColumns) -> &[AggregateFunction] {
-    match columns {
-        SelectColumns::Aggregations(aggregations) | SelectColumns::Mixed { aggregations, .. } => {
-            aggregations
+impl<'s> FirstColumns<'s> {
+    fn new(selected: &'s [AggregateFunction], having: Option<&'s HavingClause>) -> Self {
+        let mut names = Vec::new();
+        let mut slots = HashMap::new();
+        let outputs: Vec<_> = selected
+            .iter()
+            .filter_map(first_column)
+            .map(|name| first_slot(name, &mut names, &mut slots))
+            .collect();
+        let mut last_use = vec![0; names.len()];
+        for (index, &slot) in outputs.iter().enumerate() {
+            last_use[slot] = index;
         }
-        _ => &[],
+        let having_slots = having
+            .into_iter()
+            .flat_map(|clause| &clause.conditions)
+            .map(|c| {
+                first_column(&c.aggregate).map(|name| first_slot(name, &mut names, &mut slots))
+            })
+            .collect();
+        Self {
+            names,
+            outputs,
+            last_use,
+            having_slots,
+        }
+    }
+    /// Each distinct source is moved into its final output. Earlier aliases
+    /// of that source are the only outputs that need a copy.
+    fn project(
+        &self,
+        mut values: Vec<serde_json::Value>,
+    ) -> impl Iterator<Item = serde_json::Value> + '_ {
+        self.outputs.iter().enumerate().map(move |(index, &slot)| {
+            if self.last_use[slot] == index {
+                std::mem::take(&mut values[slot])
+            } else {
+                values[slot].clone()
+            }
+        })
     }
 }
+
+fn first_slot<'s>(
+    name: &'s str,
+    names: &mut Vec<&'s str>,
+    slots: &mut HashMap<&'s str, usize>,
+) -> usize {
+    *slots.entry(name).or_insert_with(|| {
+        let slot = names.len();
+        names.push(name);
+        slot
+    })
+}
+
+fn first_column(agg: &AggregateFunction) -> Option<&str> {
+    if agg.function_type == AggregateType::First {
+        agg.argument.column()
+    } else {
+        None
+    }
+}
+
+/// The distinct columns read by the running aggregates in SELECT and HAVING.
+fn running_columns(selected: &[AggregateFunction], having: Option<&HavingClause>) -> Vec<String> {
+    let aggregates = selected.iter().chain(
+        having
+            .iter()
+            .flat_map(|h| h.conditions.iter().map(|c| &c.aggregate)),
+    );
+    let mut columns: Vec<String> = Vec::new();
+    for column in aggregates
+        .filter(|agg| agg.function_type != AggregateType::First)
+        .filter_map(|agg| agg.argument.column())
+    {
+        if !columns.iter().any(|c| c == column) {
+            columns.push(column.to_string());
+        }
+    }
+    columns
+}
+
+pub(super) fn select_aggregations(columns: &SelectColumns) -> &[AggregateFunction] {
+    match columns {
+        SelectColumns::Aggregations(aggregations) => aggregations,
+        _ => columns
+            .mixed_projection()
+            .map_or(&[], |mixed| mixed.aggregations),
+    }
+}
+
+#[cfg(test)]
+#[path = "grouping_first_tests.rs"]
+mod first_tests;

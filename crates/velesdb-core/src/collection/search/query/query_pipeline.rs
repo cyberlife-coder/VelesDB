@@ -227,7 +227,7 @@ impl Collection {
             fctx.params,
             fctx.limit,
             fctx.let_bindings,
-            &fctx.ctx.window_rank_inputs,
+            super::WindowRankInputs::new(fctx.source, &fctx.ctx.window_rank_inputs),
         )?;
         // The guard-rails count the rows the statement returns, after its
         // window, on every path (`Self::finalize_ranked_and_check`).
@@ -345,13 +345,14 @@ impl Collection {
         stmt: &crate::velesql::SelectStatement,
         results: &[SearchResult],
         params: &std::collections::HashMap<String, serde_json::Value>,
+        source: super::WindowScoreSource,
     ) -> Result<Vec<SearchResult>> {
         let having = stmt
             .having
             .as_ref()
             .map(|h| Self::resolve_having_params(h, params))
             .transpose()?;
-        let higher_is_better = self.storage.config.read().metric.higher_is_better();
+        let higher_is_better = source.higher_first(self.storage.config.read().metric);
         vector_group_by::group_search_results(stmt, results, having.as_ref(), higher_is_better)
     }
 

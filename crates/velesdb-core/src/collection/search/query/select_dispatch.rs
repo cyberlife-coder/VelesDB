@@ -13,6 +13,19 @@ use crate::point::SearchResult;
 use super::{pushdown, ExtractedComponents, MAX_LIMIT};
 use crate::velesql::distinct_evaluator;
 
+/// Names retained for compound ordering and the primary score's source.
+#[derive(Clone, Copy)]
+pub(crate) struct WindowRankInputs<'a> {
+    names: &'a [String],
+    pub(super) source: super::WindowScoreSource,
+}
+
+impl<'a> WindowRankInputs<'a> {
+    pub(crate) fn new(source: super::WindowScoreSource, names: &'a [String]) -> Self {
+        Self { names, source }
+    }
+}
+
 impl Collection {
     /// Computes the CBO execution strategy and over-fetch factor for the query.
     ///
@@ -486,12 +499,16 @@ impl Collection {
         params: &std::collections::HashMap<String, serde_json::Value>,
         limit: usize,
         let_bindings: &[crate::velesql::LetBinding],
-        rank_inputs: &[String],
+        rank_inputs: WindowRankInputs<'_>,
     ) -> Result<Vec<SearchResult>> {
         // Step 1: DISTINCT — deduplication before any ranking (see pipeline
         // order contract in the doc comment above).
         if stmt.distinct == crate::velesql::DistinctMode::All {
-            results = distinct_evaluator::apply_distinct(results, &stmt.columns);
+            results = if stmt.is_vector_group_by() {
+                distinct_evaluator::apply_group_distinct(results, &stmt.columns)
+            } else {
+                distinct_evaluator::apply_distinct(results, &stmt.columns)
+            };
         }
         // Window functions and ORDER BY operate on the distinct rows.
         let skip = stmt
@@ -530,18 +547,21 @@ impl Collection {
         params: &std::collections::HashMap<String, serde_json::Value>,
         let_bindings: &[crate::velesql::LetBinding],
         leading: usize,
-        rank_inputs: &[String],
+        rank_inputs: WindowRankInputs<'_>,
     ) -> Result<crate::velesql::window_evaluator::WindowInputs> {
         let order_by = stmt.order_by.as_deref().unwrap_or_default();
         let mut keys = self.precompute_similarity_scores(results, order_by, params)?;
-        if let Some(wfs) = Self::extract_window_functions(&stmt.columns) {
+        let wfs = stmt.columns.window_functions();
+        if !wfs.is_empty() {
             keys.window = crate::velesql::window_evaluator::WindowInputs::capture(stmt, results);
-            crate::velesql::window_evaluator::evaluate_compound_windows(
+            let metric = self.storage.config.read().metric;
+            crate::velesql::window_evaluator::evaluate_statement_windows(
+                stmt,
                 results,
-                wfs,
                 &mut keys.window,
-                rank_inputs,
-            )?;
+                rank_inputs.names,
+                rank_inputs.source.higher_first(metric),
+            );
         }
         if order_by.is_empty() {
             return Ok(keys.window);
@@ -581,18 +601,6 @@ impl Collection {
                 )
             })
             .collect()
-    }
-
-    /// Extracts window functions from `SelectColumns`, if any are present.
-    fn extract_window_functions(
-        columns: &crate::velesql::SelectColumns,
-    ) -> Option<&[crate::velesql::WindowFunction]> {
-        match columns {
-            crate::velesql::SelectColumns::Mixed {
-                window_functions, ..
-            } if !window_functions.is_empty() => Some(window_functions),
-            _ => None,
-        }
     }
 }
 

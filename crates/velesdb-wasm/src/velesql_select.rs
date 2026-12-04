@@ -616,32 +616,10 @@ fn finalize(
     let store = db.get_shared_store(&stmt.from)?;
     let borrowed = store.borrow();
     if velesql_aggregate::needs_aggregation_pipeline(stmt) {
-        return finalize_aggregated(stmt, rows, params, borrowed.metric.higher_is_better());
+        return velesql_aggregate::apply(stmt, &rows, params, borrowed.metric.higher_is_better());
     }
     let results = window_plain(stmt, rows, &order_context(&borrowed, params), &[])?;
     velesql_project::project(stmt, &results)
-}
-
-fn finalize_aggregated(
-    stmt: &SelectStatement,
-    rows: Vec<OwnedScanRow>,
-    params: &Params,
-    higher_is_better: bool,
-) -> Result<Vec<QueryResultRow>, ExecError> {
-    let scanned: Vec<_> = rows
-        .iter()
-        .map(|row| (row.id, row.score, row.payload.as_ref()))
-        .collect();
-    let out = velesql_aggregate::apply(stmt, &scanned, params, higher_is_better)?;
-    // A vector GROUP BY is a search, which core caps at the SELECT default
-    // LIMIT. SQL aggregation output is not row-capped by core: a LIMIT-less
-    // GROUP BY returns every group.
-    let default_limit = if stmt.is_vector_group_by() {
-        velesdb_core::velesql::DEFAULT_SELECT_LIMIT
-    } else {
-        u64::MAX
-    };
-    Ok(apply_limit_offset(stmt, out, default_limit))
 }
 
 /// The non-aggregated rows of a SELECT in their final order and window,
@@ -661,14 +639,30 @@ fn window_plain(
     if stmt.distinct == DistinctMode::All {
         results = apply_distinct(results, &stmt.columns);
     }
+    let higher_is_better = order.higher_is_better;
     let mut order = velesql_orderby::RowOrder::prepare(stmt, &results, order)?;
-    velesql_project::inject_window_functions(stmt, &mut results, &mut order.window, rank_inputs)?;
+    velesql_project::inject_window_functions(
+        stmt,
+        &mut results,
+        &mut order.window,
+        rank_inputs,
+        higher_is_better,
+    )?;
+    Ok(page_search_rows(stmt, results, order))
+}
+
+/// Applies statement ordering and paging, then restores selected fields shadowed by windows.
+pub(crate) fn page_search_rows(
+    stmt: &SelectStatement,
+    mut results: Vec<SearchResult>,
+    order: velesql_orderby::RowOrder<'_>,
+) -> Vec<SearchResult> {
     let inputs = order.apply(&mut results);
     let mut results =
         apply_limit_offset(stmt, results, velesdb_core::velesql::DEFAULT_SELECT_LIMIT);
     let offset = usize::try_from(stmt.offset.unwrap_or_default()).unwrap_or(usize::MAX);
     inputs.publish(&mut results, &stmt.columns, offset);
-    Ok(results)
+    results
 }
 
 /// Applies OFFSET/LIMIT, using `default_limit` when the statement omits LIMIT.
@@ -677,7 +671,11 @@ fn window_plain(
 /// `DEFAULT_SELECT_LIMIT` (10), not "every row" — previously WASM used
 /// `u64::MAX`, diverging from every other surface (#8b). Aggregation passes
 /// `u64::MAX` so a LIMIT-less GROUP BY still returns every group.
-fn apply_limit_offset<T>(stmt: &SelectStatement, rows: Vec<T>, default_limit: u64) -> Vec<T> {
+pub(crate) fn apply_limit_offset<T>(
+    stmt: &SelectStatement,
+    rows: Vec<T>,
+    default_limit: u64,
+) -> Vec<T> {
     let offset = usize::try_from(stmt.offset.unwrap_or(0)).unwrap_or(usize::MAX);
     // A LIMIT past the ceiling is capped to it, as core caps it.
     let limit = stmt

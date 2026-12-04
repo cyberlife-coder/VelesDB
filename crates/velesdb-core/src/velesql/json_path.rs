@@ -271,13 +271,22 @@ pub fn column_value(row: &crate::point::SearchResult, column: &str) -> Value {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum ProjectedField<'a> {
     Source(&'a str),
+    Group(&'a str),
     Published(&'a str),
 }
 
 impl<'a> ProjectedField<'a> {
+    pub(super) fn group_input(name: &'a str) -> Self {
+        if name == "id" {
+            Self::Source(name)
+        } else {
+            Self::Group(name)
+        }
+    }
+
     pub(super) fn name(self) -> &'a str {
         match self {
-            Self::Source(name) | Self::Published(name) => name,
+            Self::Source(name) | Self::Published(name) | Self::Group(name) => name,
         }
     }
 
@@ -287,6 +296,7 @@ impl<'a> ProjectedField<'a> {
             Self::Source("id") => return std::borrow::Cow::Owned(Value::from(row.point.id)),
             Self::Source(path) => payload.and_then(|p| payload_path(p, path)),
             Self::Published(key) => payload.and_then(|p| p.get(key)),
+            Self::Group(name) => payload.and_then(|p| super::row_field(p, name)),
         };
         std::borrow::Cow::Borrowed(value.unwrap_or(&Value::Null))
     }
@@ -294,7 +304,7 @@ impl<'a> ProjectedField<'a> {
     /// Align a later operand with the field the first operand's projection reads.
     pub(super) fn write(self, payload: &mut Value, value: Value) {
         match self {
-            Self::Published(key) => payload[key] = value,
+            Self::Group(key) | Self::Published(key) => payload[key] = value,
             Self::Source(path) => {
                 let mut target = payload;
                 for key in path.split('.') {

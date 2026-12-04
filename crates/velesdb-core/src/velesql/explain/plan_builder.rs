@@ -403,13 +403,7 @@ impl QueryPlan {
     /// Returns the aggregate function names in SELECT-list order, or an empty
     /// vec when the projection has no aggregates.
     fn aggregate_function_names(columns: &crate::velesql::ast::SelectColumns) -> Vec<String> {
-        use crate::velesql::ast::SelectColumns;
-        let aggregations = match columns {
-            SelectColumns::Aggregations(aggs) => aggs.as_slice(),
-            SelectColumns::Mixed { aggregations, .. } => aggregations.as_slice(),
-            _ => &[],
-        };
-        aggregations
+        crate::velesql::grouping::select_aggregations(columns)
             .iter()
             .map(|a| format!("{:?}", a.function_type))
             .collect()

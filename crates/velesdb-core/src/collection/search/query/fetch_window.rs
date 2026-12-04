@@ -87,6 +87,51 @@ enum FetchRanking<'a> {
     Fused,
 }
 
+/// Units of the primary score a SELECT returns, also retained across a JOIN.
+#[derive(Clone, Copy)]
+pub(crate) enum WindowScoreSource {
+    /// Dense vector scores in the collection metric's units.
+    Metric,
+    /// Larger is better, including a metadata match versus an unmatched side.
+    Relevance,
+}
+
+impl WindowScoreSource {
+    pub(super) fn higher_first(self, metric: crate::DistanceMetric) -> bool {
+        matches!(self, Self::Relevance) || metric.higher_is_better()
+    }
+
+    pub(super) fn fused(strategy: &crate::fusion::FusionStrategy) -> Self {
+        use crate::fusion::ScoreDirection::LowerIsBetter;
+        // Homogeneous dense fusion either preserves the metric's units or
+        // produces relevance (e.g. RRF). The distinction matters for distance.
+        if strategy.fused_direction(&[LowerIsBetter]) == LowerIsBetter {
+            Self::Metric
+        } else {
+            Self::Relevance
+        }
+    }
+
+    pub(super) fn of(stmt: &SelectStatement, extracted: &ExtractedComponents) -> Self {
+        if let Some((_, config)) = &extracted.fused_search {
+            return Self::fused(&config.near_fused_strategy());
+        }
+        // The exact scan scores by its first similarity leaf even under NOT/OR.
+        if extracted.similarity_scan {
+            return Self::Metric;
+        }
+        if extracted.vector_search.is_none() && extracted.similarity_conditions.is_empty() {
+            return Self::Relevance;
+        }
+        match FetchRanking::of(stmt, extracted) {
+            FetchRanking::Vector { .. } => Self::Metric,
+            FetchRanking::Unranked | FetchRanking::Fused | FetchRanking::OwnScore => {
+                Self::Relevance
+            }
+        }
+    }
+}
+
 /// Where the dense dispatch gets its primary score.
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum NearPath {

@@ -142,6 +142,12 @@ impl Collection {
                 )
                 .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e))?;
         }
-        self.finalize_ranked_and_check(early.stmt, early.params, results, early.ctx)
+        self.finalize_ranked_and_check(
+            early.stmt,
+            early.params,
+            results,
+            early.ctx,
+            super::WindowScoreSource::Metric,
+        )
     }
 }

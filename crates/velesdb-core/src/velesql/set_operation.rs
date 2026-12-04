@@ -37,7 +37,7 @@ use super::compound_projection::{
 use super::distinct_evaluator::{compute_distinct_key, key_columns, projected_values_key};
 use super::json_path::ProjectedField;
 use super::window_evaluator::WindowInputs;
-use super::{Query, SelectColumns, SelectOrderBy, SelectStatement, SetOperator};
+use super::{Query, SelectColumns, SelectOrderBy, SelectStatement, SetOperator, WindowFunctions};
 
 /// A surviving row keeps its own operand's positional schema until ordering.
 type KeyedRow = (String, SearchResult, usize);
@@ -210,7 +210,7 @@ pub fn operand_queries(query: &Query, ceiling: u64) -> Vec<Query> {
 /// ```
 #[must_use]
 pub fn row_key(result: &SearchResult, columns: &SelectColumns) -> String {
-    operand_key(result, columns, listed_fields(columns))
+    operand_key(result, columns, listed_fields(columns, false))
 }
 
 fn operand_key<'a>(
@@ -219,8 +219,9 @@ fn operand_key<'a>(
     fields: impl Iterator<Item = OperandField<'a>>,
 ) -> String {
     let (listed, include_score) = key_columns(columns);
-    let lists_windows = matches!(columns, SelectColumns::Mixed { window_functions, qualified_wildcards, .. }
-        if !window_functions.is_empty() && qualified_wildcards.is_empty());
+    let lists_windows = columns.mixed_projection().is_some_and(|mixed| {
+        !mixed.window_functions.is_empty() && mixed.qualified_wildcards.is_empty()
+    });
     if !listed.is_empty() || lists_windows {
         return projected_values_key(
             result,
@@ -248,7 +249,7 @@ fn operand_key<'a>(
 /// rows and leaves set comparison to this function. The operand's
 /// column aliases may have been adjusted for positional alignment. When evaluating
 /// its windows, call [`super::compound_rank_inputs`] with the original compound
-/// and the supplied columns. The [window callback example](super::window_evaluator::evaluate_compound_windows)
+/// and the supplied columns. The [window callback example](super::window_evaluator::evaluate_projection_windows)
 /// shows how to keep a sort input before a window publishes its rank over it.
 /// The `order_by` callback sorts by the expressions it receives, whose field
 /// names may also have been adjusted for positional alignment.
@@ -268,7 +269,9 @@ pub fn execute_compound<E>(
     for operand in &mut operands {
         preserve_operand_positions(&mut operand.select.columns, vector_order);
     }
-    let combined = combine_operands(query, &operands, higher_is_better, &mut run_operand)?;
+    let projection_query = grouped::projection_query(query);
+    let query = projection_query.as_ref();
+    let combined = combine_operands(query, &mut operands, higher_is_better, &mut run_operand)?;
     let window = compound_window(query);
     let PreparedCompound {
         mut rows,
@@ -299,7 +302,8 @@ fn prepare_compound_rows(
     let slots = layout.as_ref().and_then(|layout| {
         layout.vector_sort_slots(
             order?,
-            listed_fields(&query.select.columns).map(OperandField::storage),
+            listed_fields(&query.select.columns, query.select.is_vector_group_by())
+                .map(OperandField::storage),
             combined.iter().map(|(_, row, _)| row),
             layout.wildcard_replacements(query),
         )
@@ -339,7 +343,7 @@ fn aligned_rows(
         .map(|operand| {
             let ranks = super::compound_rank_inputs(query, &operand.select.columns);
             (
-                column_renames(&operand.select.columns, query, layout, &ranks),
+                column_renames(&operand.select, query, layout, &ranks),
                 ranks,
                 slots.map_or_else(Vec::new, |s| {
                     s.replaced_members(select_fields(&operand.select.columns).0)
@@ -359,14 +363,20 @@ fn aligned_rows(
 
 fn combine_operands<E>(
     query: &Query,
-    operands: &[Query],
+    operands: &mut [Query],
     higher_is_better: bool,
     run: &mut dyn FnMut(&Query) -> Result<Vec<SearchResult>, E>,
 ) -> Result<Vec<KeyedRow>, E> {
-    let mut combined = keyed(run(&operands[0])?, &operands[0].select, 0, query);
+    let mut read_operand = |operand: &mut Query, index| {
+        let rows = run(operand)?;
+        grouped::publish_aggregate_positions(&mut operand.select);
+        Ok(keyed(rows, &operand.select, index, query))
+    };
+    let mut combined = read_operand(&mut operands[0], 0)?;
     let operators = query.compound.iter().flat_map(|c| c.operations.iter());
-    for ((operator, _), (index, operand)) in operators.zip(operands.iter().enumerate().skip(1)) {
-        let right = keyed(run(operand)?, &operand.select, index, query);
+    for ((operator, _), (index, operand)) in operators.zip(operands.iter_mut().enumerate().skip(1))
+    {
+        let right = read_operand(operand, index)?;
         combined = combine(combined, right, *operator, higher_is_better);
     }
     Ok(combined)
@@ -458,24 +468,24 @@ fn rank_by_score(rows: &mut [SearchResult], higher_is_better: bool) {
 /// (a compound's columns are positional). Rows of a `*` operand, or under a
 /// first operand's `id`, which reads the point id, are left as they are.
 fn column_renames<'a>(
-    columns: &'a SelectColumns,
+    select: &'a SelectStatement,
     query: &'a Query,
     layout: Option<&CompoundProjection<'a>>,
     ranks: &[String],
 ) -> Vec<(OperandField<'a>, ProjectedField<'a>)> {
     let first = &query.select.columns;
     if super::compound_projection::qualified_wildcard(first) {
-        let mut fields = wildcard_bindings(columns, query, layout);
+        let mut fields = wildcard_bindings(select, query, layout);
         if let Some(layout) = layout {
-            add_positional_vectors(&mut fields, layout, columns);
+            add_positional_vectors(&mut fields, layout, select);
         }
         return fields;
     }
     // An identity assignment still restores a window output if an earlier
     // position writes the same name. Read its value before any assignment.
     let mut changed = rustc_hash::FxHashSet::default();
-    let mut renames: Vec<_> = projected_fields(columns)
-        .zip(listed_fields(first).enumerate().map(|(i, field)| {
+    let mut renames: Vec<_> = projected_fields(select)
+        .zip(listed_fields(first, query.select.is_vector_group_by()).enumerate().map(|(i, field)| {
             layout.map_or(Some(field.storage()), |l| l.destination(i, field.storage()))
         }))
         .filter_map(|(own, first)| first.map(|first| (own, first)))
@@ -492,7 +502,7 @@ fn column_renames<'a>(
         })
         .collect();
     if let Some(layout) = layout {
-        add_positional_vectors(&mut renames, layout, columns);
+        add_positional_vectors(&mut renames, layout, select);
     }
     renames
 }
@@ -500,12 +510,13 @@ fn column_renames<'a>(
 fn add_positional_vectors<'a>(
     renames: &mut Vec<(OperandField<'a>, ProjectedField<'a>)>,
     layout: &CompoundProjection<'a>,
-    columns: &'a SelectColumns,
+    select: &'a SelectStatement,
 ) {
-    let (cols, _) = select_fields(columns);
+    let (cols, _) = select_fields(&select.columns);
     for &(name, i) in layout.positional_vectors() {
         if let Some(col) = cols.get(i).filter(|col| col.name != name) {
-            if let Some(source) = listed_fields(columns).nth(i) {
+            if let Some(source) = listed_fields(&select.columns, select.is_vector_group_by()).nth(i)
+            {
                 renames.push((source.vector(&col.name), ProjectedField::Published(name)));
             }
         }
@@ -554,74 +565,55 @@ fn restore_rank_inputs(payload: &mut serde_json::Value, ranks: &[String]) {
 }
 
 /// Named columns followed by the window outputs, in projection order.
-pub(super) fn select_fields(
-    columns: &SelectColumns,
-) -> (&[super::Column], &[super::WindowFunction]) {
-    match columns {
-        SelectColumns::Columns(cols) => (cols.as_slice(), &[][..]),
-        SelectColumns::Mixed {
-            columns,
-            window_functions,
-            ..
-        } => (columns.as_slice(), window_functions.as_slice()),
-        _ => (&[][..], &[][..]),
+pub(super) fn select_fields(columns: &SelectColumns) -> (&[super::Column], WindowFunctions<'_>) {
+    if let Some(mixed) = columns.mixed_projection() {
+        return (mixed.columns, mixed.window_functions);
     }
+    let columns = match columns {
+        SelectColumns::Columns(columns) => columns.as_slice(),
+        _ => &[],
+    };
+    (columns, WindowFunctions::Legacy(&[]))
 }
 
 /// A windowed SELECT publishes the rank under its name. A saved source at
 /// that name is read separately by the positional similarity sort.
-fn projected_fields(columns: &SelectColumns) -> impl Iterator<Item = OperandField<'_>> {
-    listed_fields(columns).map(|field| match field {
+fn projected_fields(select: &SelectStatement) -> impl Iterator<Item = OperandField<'_>> {
+    listed_fields(&select.columns, select.is_vector_group_by()).map(|field| match field {
         OperandField::RankInput(name) => OperandField::Rank(name),
         other => other,
     })
 }
 
-fn listed_fields(columns: &SelectColumns) -> impl Iterator<Item = OperandField<'_>> {
+fn listed_fields(columns: &SelectColumns, grouped: bool) -> impl Iterator<Item = OperandField<'_>> {
     let (cols, windows) = select_fields(columns);
     let wildcard = super::compound_projection::qualified_wildcard(columns);
     let named = WindowInputs::projection_fields(cols, windows).map(move |(col, field)| {
-        let field = if wildcard {
-            ProjectedField::Source(&col.name)
-        } else {
-            field
-        };
+        let field = grouped::operand_column(&col.name, field, grouped, wildcard);
         if let Some((root, tail)) = col.name.split_once('.') {
-            if windows.iter().any(|wf| window_name(wf) == root) {
+            if windows.iter().any(|wf| wf.output_name() == root) {
                 return OperandField::RankPath(root, tail, field);
             }
         }
         if field.name() == col.name
             && col.name != "id"
             && !col.name.contains('.')
-            && windows.iter().any(|wf| {
-                wf.alias
-                    .as_deref()
-                    .unwrap_or(wf.function_type.default_alias())
-                    == col.name
-            })
+            && windows.iter().any(|wf| wf.output_name() == col.name)
         {
             OperandField::RankInput(&col.name)
         } else {
             OperandField::Column(field)
         }
     });
-    let ranks = windows.iter().map(|wf| {
-        OperandField::Rank(
-            wf.alias
-                .as_deref()
-                .unwrap_or(wf.function_type.default_alias()),
-        )
-    });
+    let ranks = windows
+        .iter()
+        .map(|wf| OperandField::Rank(wf.output_name()));
     named.chain(ranks)
 }
 
-pub(super) fn window_name(window: &super::WindowFunction) -> &str {
-    window
-        .alias
-        .as_deref()
-        .unwrap_or(window.function_type.default_alias())
-}
+#[path = "compound_group.rs"]
+mod grouped;
+pub(super) use grouped::has_grouped_operand;
 
 #[path = "compound_wildcard.rs"]
 mod wildcard;

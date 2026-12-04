@@ -36,14 +36,23 @@
 
 use super::group_key::normalise;
 use super::json_path::column_value;
-use crate::velesql::{WindowFunction, WindowFunctionType, WindowOrderBy};
+use crate::velesql::{
+    WindowFunction, WindowFunctionRef, WindowFunctionType, WindowFunctions, WindowOrderKey,
+    WindowOrderRef,
+};
 use crate::SearchResult;
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 #[path = "window_inputs.rs"]
 mod inputs;
 pub use inputs::WindowInputs;
+
+#[path = "window_rows.rs"]
+mod rows;
+pub(crate) use rows::grouped_search_field;
+use rows::{FieldReader, WindowRow};
 
 /// Pre-computed per-row snapshot of the inputs a single window function
 /// reads from the result set.
@@ -51,28 +60,87 @@ pub use inputs::WindowInputs;
 /// Captured in [`evaluate`] **before any window function injects values**
 /// so sequential injection cannot contaminate later functions' inputs.
 struct WindowSnapshot {
-    /// For each row (parallel index to `results`), the value of each
-    /// ORDER BY column in the `OVER` clause, in declaration order.
-    order_by_values: Vec<Vec<serde_json::Value>>,
+    /// One key per ORDER BY expression, in declaration order.
+    order_by_values: Vec<WindowSortKey>,
     /// For each row, the pre-computed PARTITION BY key string.
     partition_keys: Vec<String>,
 }
 
+/// Scores retain their full numeric domain; payload fields follow JSON value order.
+enum WindowSortKey {
+    Score {
+        scores: Vec<f32>,
+        higher_first: bool,
+    },
+    Field {
+        values: Vec<serde_json::Value>,
+        descending: bool,
+    },
+}
+
+impl WindowSortKey {
+    fn capture<R: WindowRow>(
+        rows: &[R],
+        item: WindowOrderRef<'_>,
+        score_higher_first: Option<bool>,
+        field: FieldReader<R>,
+    ) -> Option<Self> {
+        match item.key {
+            WindowOrderKey::Similarity => Some(Self::Score {
+                higher_first: item.descending == score_higher_first?,
+                scores: rows.iter().map(WindowRow::score).collect(),
+            }),
+            WindowOrderKey::Field(name) => Some(Self::Field {
+                values: rows.iter().map(|row| field(row, name)).collect(),
+                descending: item.descending,
+            }),
+        }
+    }
+
+    fn compare(&self, left: usize, right: usize) -> Ordering {
+        match self {
+            Self::Score {
+                scores,
+                higher_first,
+            } => crate::distance::rank_scores(scores[left], scores[right], *higher_first),
+            Self::Field { values, descending } => {
+                let order = super::compare_json_values(Some(&values[left]), Some(&values[right]));
+                if *descending {
+                    order.reverse()
+                } else {
+                    order
+                }
+            }
+        }
+    }
+}
+
 impl WindowSnapshot {
-    fn capture(results: &[SearchResult], wf: &WindowFunction) -> Self {
-        let order_by_values = results
+    // Keep multi-key comparison out of the stable sorter's partition and merge loops;
+    // inlining emits copies of the JSON and score ordering in each.
+    #[inline(never)]
+    fn compare(&self, left: usize, right: usize) -> Ordering {
+        self.order_by_values
             .iter()
-            .map(|r| {
-                wf.over_clause
-                    .order_by
-                    .iter()
-                    .map(|ob| extract_sort_value(r, &ob.column))
-                    .collect()
-            })
+            .map(|key| key.compare(left, right))
+            .find(|ordering| !ordering.is_eq())
+            .unwrap_or(Ordering::Equal)
+    }
+
+    fn capture<R: WindowRow>(
+        results: &[R],
+        wf: WindowFunctionRef<'_>,
+        score_higher_first: Option<bool>,
+        field: FieldReader<R>,
+    ) -> Self {
+        let order_by_values = wf
+            .order_by
+            .iter()
+            .filter_map(|item| WindowSortKey::capture(results, item, score_higher_first, field))
             .collect();
         let partition_keys = results
             .iter()
-            .map(|r| partition_key(r, &wf.over_clause.partition_by))
+            .map(|r| partition_key(r, wf.partition_by, field))
             .collect();
         Self {
             order_by_values,
@@ -90,6 +158,9 @@ impl WindowSnapshot {
 /// inter-function contamination (an earlier function's alias collides
 /// with a later function's ORDER BY or PARTITION BY column).
 ///
+/// Reads each row's score as a similarity, higher meaning more similar; a
+/// distance metric's scores go through [`evaluate_projection_windows`].
+///
 /// Returns `Ok(())` unconditionally; the `Result` signature is kept for
 /// pipeline consistency with the execution engine.
 ///
@@ -106,6 +177,29 @@ pub fn evaluate(
     evaluate_compound_windows(results, window_functions, &mut WindowInputs::default(), &[])
 }
 
+/// Evaluates compound operand windows using higher-is-better similarity scores.
+///
+/// For a stream of distances, pass its score direction to
+/// [`evaluate_projection_windows`].
+///
+/// # Errors
+///
+/// Propagates any error evaluating an operand's windows.
+pub fn evaluate_compound_windows(
+    results: &mut [SearchResult],
+    window_functions: &[WindowFunction],
+    inputs: &mut WindowInputs,
+    rank_inputs: &[String],
+) -> crate::Result<()> {
+    evaluate_projection_windows(
+        results,
+        WindowFunctions::Legacy(window_functions),
+        inputs,
+        rank_inputs,
+        true,
+    )
+}
+
 /// Evaluates an operand's window functions after preserving the source fields
 /// its compound will rank. The selected ranks remain scalar for local ordering.
 ///
@@ -113,6 +207,10 @@ pub fn evaluate(
 /// If local ordering permutes rows, pass their original positions to
 /// [`WindowInputs::ordered`]. After applying the local page, call
 /// [`WindowInputs::publish`] with that page's offset.
+///
+/// Pass the direction of the scores carried by the rows. For example, use
+/// `false` for raw Euclidean distances and `true` for BM25 relevance or RRF
+/// scores. A descending window gives the best score rank one.
 ///
 /// # Examples
 ///
@@ -122,8 +220,8 @@ pub fn evaluate(
 /// ```
 /// use velesdb_core::{DistanceMetric, Error, Point, Result, SearchResult};
 /// use velesdb_core::velesql::{
-///     compound_rank_inputs, execute_compound, payload_vector, OrderByExpr, Parser, SelectColumns,
-///     window_evaluator::{evaluate_compound_windows, WindowInputs},
+///     compound_rank_inputs, execute_compound, payload_vector, OrderByExpr, Parser,
+///     window_evaluator::{evaluate_projection_windows, WindowInputs},
 /// };
 ///
 /// # fn main() -> Result<()> {
@@ -136,10 +234,17 @@ pub fn evaluate(
 ///     let (id, v) = if operand.select.from == "a" { (1, [0, 1]) } else { (9, [1, 0]) };
 ///     let payload = serde_json::json!({ "meta": { "v": v } });
 ///     let mut rows = vec![SearchResult::new(Point::new(id, vec![], Some(payload)), 0.0)];
-///     if let SelectColumns::Mixed { window_functions, .. } = &operand.select.columns {
+///     let window_functions = operand.select.columns.window_functions();
+///     if !window_functions.is_empty() {
 ///         let names = compound_rank_inputs(&query, &operand.select.columns);
 ///         let mut inputs = WindowInputs::capture(&operand.select, &rows);
-///         evaluate_compound_windows(&mut rows, window_functions, &mut inputs, &names)?;
+///         evaluate_projection_windows(
+///             &mut rows,
+///             window_functions,
+///             &mut inputs,
+///             &names,
+///             DistanceMetric::Cosine.higher_is_better(),
+///         )?;
 ///         inputs.publish(&mut rows, &operand.select.columns, 0);
 ///     }
 ///     Ok(rows)
@@ -162,26 +267,101 @@ pub fn evaluate(
 /// }
 /// # Ok(()) }
 /// ```
-pub fn evaluate_compound_windows(
+pub fn evaluate_projection_windows(
     results: &mut [SearchResult],
-    window_functions: &[WindowFunction],
+    window_functions: WindowFunctions<'_>,
     inputs: &mut WindowInputs,
     rank_inputs: &[String],
+    higher_is_better: bool,
 ) -> crate::Result<()> {
-    // Phase 0: snapshot EVERY window function's inputs before any injection.
-    // This is the fix for inter-function contamination — once any window
-    // function injects values into payloads, later snapshots would read the
-    // injected values instead of the originals.
-    let snapshots: Vec<WindowSnapshot> = window_functions
-        .iter()
-        .map(|wf| WindowSnapshot::capture(results, wf))
-        .collect();
-
-    inputs.take_rank_inputs(rank_inputs, results);
-    for (wf, snapshot) in window_functions.iter().zip(snapshots.iter()) {
-        apply_single_window(results, wf, snapshot);
-    }
+    evaluate_search_rows(
+        results,
+        window_functions,
+        inputs,
+        rank_inputs,
+        higher_is_better,
+        column_value,
+    );
     Ok(())
+}
+
+/// Evaluates the SELECT's windows over the rows surviving DISTINCT, before statement
+/// ordering and pagination. Vector groups read already-published GROUP BY fields.
+/// `higher_is_better` describes the primary score produced by this search.
+pub fn evaluate_statement_windows(
+    stmt: &super::SelectStatement,
+    results: &mut [SearchResult],
+    inputs: &mut WindowInputs,
+    rank_inputs: &[String],
+    higher_is_better: bool,
+) {
+    let field: FieldReader<SearchResult> = if stmt.is_vector_group_by() {
+        rows::grouped_search_field
+    } else {
+        column_value
+    };
+    evaluate_search_rows(
+        results,
+        stmt.columns.window_functions(),
+        inputs,
+        rank_inputs,
+        higher_is_better,
+        field,
+    );
+}
+
+fn evaluate_search_rows(
+    results: &mut [SearchResult],
+    windows: WindowFunctions<'_>,
+    inputs: &mut WindowInputs,
+    rank_inputs: &[String],
+    higher_is_better: bool,
+    field: FieldReader<SearchResult>,
+) {
+    apply_windows(results, windows, Some(higher_is_better), field, |rows| {
+        inputs.take_rank_inputs(rank_inputs, rows);
+    });
+}
+
+pub(super) fn evaluate_group_windows(
+    groups: &mut [super::GroupOutput],
+    windows: WindowFunctions<'_>,
+    higher_is_better: bool,
+    vector_group: bool,
+) {
+    let field: FieldReader<super::GroupOutput> = if vector_group {
+        rows::vector_group_field
+    } else {
+        rows::group_field
+    };
+    // A SQL group has no search score. Its similarity key is equal for all
+    // groups even when a WHERE predicate scored individual source rows.
+    apply_windows(
+        groups,
+        windows,
+        vector_group.then_some(higher_is_better),
+        field,
+        |_| {},
+    );
+}
+
+fn apply_windows<R: WindowRow>(
+    rows: &mut [R],
+    windows: WindowFunctions<'_>,
+    score_higher_first: Option<bool>,
+    field: FieldReader<R>,
+    before_writing: impl FnOnce(&mut [R]),
+) {
+    // All keys must still hold their source values when another window uses
+    // a source field name as its output alias.
+    let snapshots: Vec<_> = windows
+        .iter()
+        .map(|wf| WindowSnapshot::capture(rows, wf, score_higher_first, field))
+        .collect();
+    before_writing(rows);
+    for (wf, snapshot) in windows.iter().zip(&snapshots) {
+        apply_single_window(rows, wf, snapshot);
+    }
 }
 
 /// Applies a single window function across all partitions, using a
@@ -191,48 +371,35 @@ pub fn evaluate_compound_windows(
 /// 1. **Snapshot** captured up-front by [`evaluate`] (read-only from here).
 /// 2. **Compute** rankings from the snapshot.
 /// 3. **Inject** ranking values into payloads (write-only).
-fn apply_single_window(
-    results: &mut [SearchResult],
-    wf: &WindowFunction,
+fn apply_single_window<R: WindowRow>(
+    results: &mut [R],
+    wf: WindowFunctionRef<'_>,
     snapshot: &WindowSnapshot,
 ) {
-    let alias = wf
-        .alias
-        .as_deref()
-        .unwrap_or(wf.function_type.default_alias());
+    let alias = wf.output_name();
 
     // Warn when ORDER BY is empty — ranking is non-deterministic without it.
-    if wf.over_clause.order_by.is_empty() {
+    if wf.order_by.is_empty() {
         tracing::warn!(
             function = alias,
             "Window function OVER clause has no ORDER BY; ranking order is non-deterministic"
         );
     }
 
-    // Phase 2: Build partitions from the pre-snapshotted partition keys
-    // and compute rankings (read-only from snapshots).
-    let partitions = build_partitions_from_snapshot(&snapshot.partition_keys);
-    let mut all_rankings: Vec<(usize, u64)> = Vec::new();
-
-    for indices in partitions.values() {
-        let sorted = sort_partition_from_snapshots(
-            indices,
-            &snapshot.order_by_values,
-            &wf.over_clause.order_by,
-        );
-        let rankings = compute_rankings(
-            &sorted,
-            &snapshot.order_by_values,
-            &wf.over_clause.order_by,
-            wf.function_type,
-        );
-        all_rankings.extend(rankings);
+    for (idx, value) in rank_partitions(snapshot, wf.function_type) {
+        results[idx].set_rank(alias, value);
     }
+}
 
-    // Phase 3: Inject all rankings (write-only, no more reads).
-    for (idx, value) in all_rankings {
-        inject_ranking(&mut results[idx], alias, value);
+/// Ranking depends only on the captured keys. Share the stable sort between
+/// search rows and aggregate rows, preserving encounter order for equal keys.
+fn rank_partitions(snapshot: &WindowSnapshot, function: WindowFunctionType) -> Vec<(usize, u64)> {
+    let mut rankings = Vec::with_capacity(snapshot.partition_keys.len());
+    for mut indices in build_partitions_from_snapshot(&snapshot.partition_keys).into_values() {
+        indices.sort_by(|&a, &b| snapshot.compare(a, b));
+        rankings.extend(compute_rankings(&indices, snapshot, function));
     }
+    rankings
 }
 
 /// Groups row indices by their pre-computed `PARTITION BY` key.
@@ -253,38 +420,15 @@ fn build_partitions_from_snapshot(partition_keys: &[String]) -> BTreeMap<String,
 /// Empty `columns` → single partition key (`""`).
 /// Multiple columns are joined with `\x1F` (ASCII Unit Separator) to avoid
 /// collisions when values contain common delimiters.
-fn partition_key(result: &SearchResult, columns: &[String]) -> String {
+fn partition_key<R>(result: &R, columns: &[String], field: FieldReader<R>) -> String {
     if columns.is_empty() {
         return String::new();
     }
     columns
         .iter()
-        .map(|col| extract_payload_value(result, col))
+        .map(|col| normalise(Cow::Owned(field(result, col))).to_string())
         .collect::<Vec<_>>()
         .join("\x1F")
-}
-
-/// Sorts indices within a partition using pre-snapshotted sort values.
-///
-/// This avoids reading from payloads during sorting, preventing any
-/// corruption from prior injections.
-fn sort_partition_from_snapshots(
-    indices: &[usize],
-    snapshots: &[Vec<serde_json::Value>],
-    order_by: &[WindowOrderBy],
-) -> Vec<usize> {
-    let mut sorted = indices.to_vec();
-    sorted.sort_by(|&a, &b| {
-        for (col_idx, ob) in order_by.iter().enumerate() {
-            let cmp = compare_json_values(&snapshots[a][col_idx], &snapshots[b][col_idx]);
-            let cmp = if ob.descending { cmp.reverse() } else { cmp };
-            if cmp != std::cmp::Ordering::Equal {
-                return cmp;
-            }
-        }
-        std::cmp::Ordering::Equal
-    });
-    sorted
 }
 
 /// Computes ranking values from pre-snapshotted sort values.
@@ -296,14 +440,13 @@ fn sort_partition_from_snapshots(
 /// Returns a list of `(result_index, ranking_value)` pairs.
 fn compute_rankings(
     sorted_indices: &[usize],
-    snapshots: &[Vec<serde_json::Value>],
-    order_by: &[WindowOrderBy],
+    snapshot: &WindowSnapshot,
     fn_type: WindowFunctionType,
 ) -> Vec<(usize, u64)> {
     match fn_type {
         WindowFunctionType::RowNumber => compute_row_numbers(sorted_indices),
-        WindowFunctionType::Rank => compute_rank(sorted_indices, snapshots, order_by),
-        WindowFunctionType::DenseRank => compute_dense_rank(sorted_indices, snapshots, order_by),
+        WindowFunctionType::Rank => compute_rank(sorted_indices, snapshot),
+        WindowFunctionType::DenseRank => compute_dense_rank(sorted_indices, snapshot),
     }
 }
 
@@ -320,15 +463,11 @@ fn compute_row_numbers(sorted_indices: &[usize]) -> Vec<(usize, u64)> {
 ///
 /// When the current row's snapshot ties with the previous row's, the rank
 /// is carried forward; otherwise it jumps to `position + 1`.
-fn compute_rank(
-    sorted_indices: &[usize],
-    snapshots: &[Vec<serde_json::Value>],
-    order_by: &[WindowOrderBy],
-) -> Vec<(usize, u64)> {
+fn compute_rank(sorted_indices: &[usize], snapshot: &WindowSnapshot) -> Vec<(usize, u64)> {
     let mut rankings = Vec::with_capacity(sorted_indices.len());
     let mut rank: u64 = 1;
     for (position, &idx) in sorted_indices.iter().enumerate() {
-        if is_new_group(position, sorted_indices, snapshots, order_by, idx) {
+        if is_new_group(position, sorted_indices, snapshot, idx) {
             rank = (position as u64) + 1;
         }
         rankings.push((idx, rank));
@@ -337,15 +476,11 @@ fn compute_rank(
 }
 
 /// `DENSE_RANK()`: no gaps after ties (1, 2, 2, 3).
-fn compute_dense_rank(
-    sorted_indices: &[usize],
-    snapshots: &[Vec<serde_json::Value>],
-    order_by: &[WindowOrderBy],
-) -> Vec<(usize, u64)> {
+fn compute_dense_rank(sorted_indices: &[usize], snapshot: &WindowSnapshot) -> Vec<(usize, u64)> {
     let mut rankings = Vec::with_capacity(sorted_indices.len());
     let mut dense_rank: u64 = 1;
     for (position, &idx) in sorted_indices.iter().enumerate() {
-        if is_new_group(position, sorted_indices, snapshots, order_by, idx) {
+        if is_new_group(position, sorted_indices, snapshot, idx) {
             dense_rank += 1;
         }
         rankings.push((idx, dense_rank));
@@ -359,74 +494,12 @@ fn compute_dense_rank(
 fn is_new_group(
     position: usize,
     sorted_indices: &[usize],
-    snapshots: &[Vec<serde_json::Value>],
-    order_by: &[WindowOrderBy],
+    snapshot: &WindowSnapshot,
     idx: usize,
 ) -> bool {
     if position == 0 {
         return false;
     }
     let prev_idx = sorted_indices[position - 1];
-    !snapshots_tied(&snapshots[idx], &snapshots[prev_idx], order_by)
-}
-
-/// Returns `true` if two snapshot rows have identical ORDER BY values.
-fn snapshots_tied(
-    snap_a: &[serde_json::Value],
-    snap_b: &[serde_json::Value],
-    order_by: &[WindowOrderBy],
-) -> bool {
-    for (col_idx, _ob) in order_by.iter().enumerate() {
-        if compare_json_values(&snap_a[col_idx], &snap_b[col_idx]) != std::cmp::Ordering::Equal {
-            return false;
-        }
-    }
-    true
-}
-
-/// Extracts a sortable value from a result for comparison.
-///
-/// Special-cases `"similarity"` to use the search score, consistent with
-/// the main ORDER BY system in `ordering.rs`.
-fn extract_sort_value(result: &SearchResult, column: &str) -> serde_json::Value {
-    if column == "similarity" {
-        return serde_json::Value::from(f64::from(result.score));
-    }
-    column_value(result, column)
-}
-
-/// Extracts a canonical-JSON string representation of a payload value for
-/// partition keys.
-///
-/// Numbers key as `GROUP BY` keys them (`group_key::normalise`): `1` and
-/// `1.0`, or `0` and `-0.0`, share a partition. `serde_json`'s `Display`
-/// (`value.to_string()`) then preserves the JSON type discriminator (quotes
-/// around strings, bare digits for numbers, `null` literal for NULL) so
-/// rows with different types cannot collide into the same partition.
-///
-/// Examples of collisions that this prevents:
-/// - `Value::Null` vs `Value::String("null")` → `null` vs `"null"` (distinct)
-/// - `Value::Number(1)` vs `Value::String("1")` → `1` vs `"1"` (distinct)
-/// - `Value::Bool(true)` vs `Value::String("true")` → `true` vs `"true"`
-///
-/// DISTINCT keys use the same numeric normalisation before serializing values.
-fn extract_payload_value(result: &SearchResult, column: &str) -> String {
-    normalise(Cow::Owned(column_value(result, column))).to_string()
-}
-
-/// Compares two window ORDER BY values in the order every ORDER BY uses
-/// ([`super::compare_json_values`]): `null` last in ascending order.
-fn compare_json_values(a: &serde_json::Value, b: &serde_json::Value) -> std::cmp::Ordering {
-    super::compare_json_values(Some(a), Some(b))
-}
-
-/// Injects a ranking value into the result's payload as a new JSON field.
-fn inject_ranking(result: &mut SearchResult, alias: &str, value: u64) {
-    let payload = result
-        .point
-        .payload
-        .get_or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-    if let serde_json::Value::Object(map) = payload {
-        map.insert(alias.to_string(), serde_json::json!(value));
-    }
+    !snapshot.compare(idx, prev_idx).is_eq()
 }

@@ -24,7 +24,8 @@ use velesdb_core::velesql::window_evaluator::WindowInputs;
 
 use crate::js_value::row_id_json;
 use velesdb_core::velesql::{
-    Column, SelectColumns, SelectStatement, SimilarityScoreExpr, WindowFunction,
+    Column, MixedProjectionRef, SelectColumns, SelectStatement, SimilarityScoreExpr,
+    WindowFunctionRef, WindowFunctions,
 };
 
 use crate::exec_error::ExecError;
@@ -57,34 +58,54 @@ pub(crate) fn to_search_results(rows: Vec<OwnedScanRow>) -> Vec<SearchResult> {
 
 /// Runs core window evaluation, injecting window-function aliases into each
 /// row payload before ORDER BY / projection. No-op when the SELECT has none.
+/// `higher_is_better` describes the collection metric. The rows and the
+/// fusion strategy determine the direction of the score used by the window.
 pub(crate) fn inject_window_functions(
     stmt: &SelectStatement,
     results: &mut [SearchResult],
     inputs: &mut WindowInputs,
     rank_inputs: &[String],
+    higher_is_better: bool,
 ) -> Result<(), ExecError> {
-    let Some(window_functions) = extract_window_functions(&stmt.columns) else {
+    let window_functions = stmt.columns.window_functions();
+    if window_functions.is_empty() {
         return Ok(());
-    };
+    }
+    let higher_is_better = primary_score_higher_first(stmt, higher_is_better, || {
+        results.iter().any(|row| row.component_scores.is_some())
+    });
     Ok(
-        velesdb_core::velesql::window_evaluator::evaluate_compound_windows(
+        velesdb_core::velesql::window_evaluator::evaluate_projection_windows(
             results,
             window_functions,
             inputs,
             rank_inputs,
+            higher_is_better,
         )?,
     )
 }
 
-/// Returns the window functions in a `SELECT` list, if any (mirrors core's
-/// `Collection::extract_window_functions`).
-fn extract_window_functions(columns: &SelectColumns) -> Option<&[WindowFunction]> {
-    match columns {
-        SelectColumns::Mixed {
-            window_functions, ..
-        } if !window_functions.is_empty() => Some(window_functions),
-        _ => None,
-    }
+/// The primary score source determines window ranks and the best row of a group.
+pub(crate) fn primary_score_higher_first(
+    stmt: &SelectStatement,
+    metric_higher_first: bool,
+    has_vector_score: impl FnOnce() -> bool,
+) -> bool {
+    // A dense score follows the metric. Sparse, BM25 and mixed-branch
+    // scores are relevance; only homogeneous score-preserving fusion can
+    // return distances without tagging them as a vector component.
+    metric_higher_first
+        || match crate::velesql_fused::find_fused_search(stmt.where_clause.as_ref()) {
+            Some(fused) => {
+                use velesdb_core::fusion::ScoreDirection::{HigherIsBetter, LowerIsBetter};
+                fused
+                    .fusion
+                    .near_fused_strategy()
+                    .fused_direction(&[LowerIsBetter])
+                    == HigherIsBetter
+            }
+            None => !has_vector_score(),
+        }
 }
 
 /// Projects each result by the SELECT column list, preserving the real `id` /
@@ -115,27 +136,14 @@ pub(crate) fn project_compound(
 /// Projects one result into a JSON row — mirror of `projection::project_single`.
 fn project_single(result: &SearchResult, columns: &SelectColumns) -> serde_json::Value {
     match columns {
-        SelectColumns::All | SelectColumns::QualifiedWildcard(_) => project_wildcard(result),
         SelectColumns::Columns(cols) => project_columns(result, cols),
         SelectColumns::SimilarityScore(expr) => project_similarity_only(result, expr),
         // Aggregations are handled by the aggregation pipeline, not here.
         SelectColumns::Aggregations(_) => serde_json::Value::Object(JsonMap::new()),
-        SelectColumns::Mixed {
-            columns,
-            similarity_scores,
-            qualified_wildcards,
-            window_functions,
-            ..
-        } => project_mixed(
-            result,
-            columns,
-            similarity_scores,
-            qualified_wildcards,
-            window_functions,
+        _ => columns.mixed_projection().map_or_else(
+            || project_wildcard(result),
+            |mixed| project_mixed(result, mixed),
         ),
-        // `SelectColumns` is non_exhaustive; an unknown future variant falls
-        // back to the wildcard shape (id + payload) rather than dropping rows.
-        _ => project_wildcard(result),
     }
 }
 
@@ -149,7 +157,7 @@ fn project_wildcard(result: &SearchResult) -> serde_json::Value {
 /// `SELECT col1, col2 [AS alias]`: only the named fields.
 fn project_columns(result: &SearchResult, columns: &[Column]) -> serde_json::Value {
     let mut map = JsonMap::new();
-    insert_named_columns(&mut map, result, columns, &[]);
+    insert_named_columns(&mut map, result, columns, WindowFunctions::Legacy(&[]));
     serde_json::Value::Object(map)
 }
 
@@ -163,15 +171,19 @@ fn project_similarity_only(result: &SearchResult, expr: &SimilarityScoreExpr) ->
 
 /// Mixed projection: qualified wildcards + columns + similarity scores +
 /// window functions (window aliases were injected into the payload upstream).
-fn project_mixed(
-    result: &SearchResult,
-    columns: &[Column],
-    similarity_scores: &[SimilarityScoreExpr],
-    qualified_wildcards: &[String],
-    window_functions: &[WindowFunction],
-) -> serde_json::Value {
+fn project_mixed(result: &SearchResult, mixed: MixedProjectionRef<'_>) -> serde_json::Value {
+    let MixedProjectionRef {
+        columns,
+        similarity_scores,
+        qualified_wildcards,
+        window_functions,
+        ..
+    } = mixed;
     let mut map = JsonMap::new();
-    let window_aliases: Vec<&str> = window_functions.iter().map(window_alias).collect();
+    let window_aliases: Vec<&str> = window_functions
+        .iter()
+        .map(WindowFunctionRef::output_name)
+        .collect();
     if !qualified_wildcards.is_empty() {
         insert_wildcard_fields(&mut map, result, &window_aliases);
     }
@@ -180,8 +192,8 @@ fn project_mixed(
         let key = expr.alias.as_deref().unwrap_or("similarity");
         map.insert(key.to_string(), score_value(result));
     }
-    for wf in window_functions {
-        let alias = window_alias(wf);
+    for wf in window_functions.iter() {
+        let alias = wf.output_name();
         let value = payload_field(result, alias).unwrap_or(serde_json::Value::Null);
         map.insert(alias.to_string(), value);
     }
@@ -206,9 +218,9 @@ fn insert_named_columns(
     map: &mut JsonMap,
     result: &SearchResult,
     columns: &[Column],
-    windows: &[WindowFunction],
+    windows: WindowFunctions<'_>,
 ) {
-    for (col, value) in WindowInputs::selected_columns(result, columns, windows) {
+    for (col, value) in WindowInputs::selected_projection_columns(result, columns, windows) {
         let key = col.alias.as_deref().unwrap_or(&col.name);
         let value = if col.name == "id" {
             row_id_json(result.point.id)
@@ -228,13 +240,6 @@ fn payload_field(result: &SearchResult, path: &str) -> Option<serde_json::Value>
 /// The materialized search score as a JSON number.
 fn score_value(result: &SearchResult) -> serde_json::Value {
     serde_json::Value::from(f64::from(result.score))
-}
-
-/// The output alias of a window function.
-fn window_alias(wf: &WindowFunction) -> &str {
-    wf.alias
-        .as_deref()
-        .unwrap_or_else(|| wf.function_type.default_alias())
 }
 
 #[cfg(test)]

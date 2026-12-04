@@ -51,6 +51,36 @@ fn test_validator_accepts_alias_group_column_and_default_name() {
 }
 
 #[test]
+fn outer_order_reads_the_grouped_window_output() {
+    let sql = "SELECT similarity, COUNT(*), RANK() OVER (ORDER BY similarity DESC) AS r \
+               FROM docs GROUP BY similarity ORDER BY r";
+    validate(sql).expect("a grouped window publishes its rank before the outer sort");
+    assert_eq!(
+        sort_keys(sql),
+        vec![("r".into(), false), ("similarity".into(), false)]
+    );
+}
+
+#[test]
+fn a_grouped_window_cannot_replace_the_group_key_or_aggregate() {
+    for alias in ["similarity", "n"] {
+        assert_v017(&format!(
+            "SELECT similarity, COUNT(*) AS n, RANK() OVER (ORDER BY similarity) AS {alias} \
+             FROM docs GROUP BY similarity"
+        ));
+    }
+}
+
+#[test]
+fn vector_groups_keep_search_hit_window_aliases() {
+    validate(
+        "SELECT category, RANK() OVER (ORDER BY category) AS category \
+              FROM docs WHERE vector NEAR $v GROUP BY category",
+    )
+    .expect("vector groups follow the search hit projection rules");
+}
+
+#[test]
 fn test_validator_refuses_a_vector_group_by_order_by_aggregate_missing_from_select() {
     // Refused before execution, so EXPLAIN and every executor see it too.
     assert_v016(

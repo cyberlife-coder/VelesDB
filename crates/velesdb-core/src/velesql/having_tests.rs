@@ -252,3 +252,67 @@ fn test_executor_having_without_groupby_returns_error() {
         "Error should mention HAVING requires GROUP BY, got: {err_msg}"
     );
 }
+
+// ========== HAVING over FIRST ==========
+
+/// Group A's first row (smallest id) has price 10, group B's has price 5.
+fn first_price_fixture() -> (Collection, tempfile::TempDir) {
+    let (collection, tmp) = create_test_collection();
+    let rows = [(1, "A", 10.0), (2, "A", 1.0), (3, "B", 5.0), (4, "B", 50.0)];
+    let points: Vec<Point> = rows
+        .iter()
+        .map(|&(id, category, price)| Point {
+            id,
+            vector: vec![0.1; 4],
+            payload: Some(serde_json::json!({"category": category, "price": price})),
+            sparse_vectors: None,
+        })
+        .collect();
+    collection.upsert(points).unwrap();
+    (collection, tmp)
+}
+
+fn grouped_categories(collection: &Collection, sql: &str) -> Vec<serde_json::Value> {
+    let query = Parser::parse(sql).unwrap();
+    let result = collection
+        .execute_aggregate(&query, &HashMap::new())
+        .unwrap();
+    result
+        .as_array()
+        .expect("Result should be array")
+        .iter()
+        .map(|group| group["category"].clone())
+        .collect()
+}
+
+#[test]
+fn test_executor_having_first_reads_the_group_first_row() {
+    let (collection, _tmp) = first_price_fixture();
+    let kept = grouped_categories(
+        &collection,
+        "SELECT category, FIRST(price) FROM items GROUP BY category HAVING FIRST(price) > 6",
+    );
+    assert_eq!(kept, vec![serde_json::json!("A")]);
+}
+
+#[test]
+fn test_executor_having_first_not_in_select() {
+    let (collection, _tmp) = first_price_fixture();
+    let kept = grouped_categories(
+        &collection,
+        "SELECT category, COUNT(*) FROM items GROUP BY category HAVING FIRST(price) < 6",
+    );
+    assert_eq!(kept, vec![serde_json::json!("B")]);
+}
+
+#[test]
+fn test_executor_having_first_combined_with_running_aggregate() {
+    let (collection, _tmp) = first_price_fixture();
+    // A: MAX 10, FIRST 10; B: MAX 50, FIRST 5.
+    let kept = grouped_categories(
+        &collection,
+        "SELECT category, MAX(price), FIRST(price) FROM items GROUP BY category \
+         HAVING MAX(price) > 20 AND FIRST(price) > 0",
+    );
+    assert_eq!(kept, vec![serde_json::json!("B")]);
+}

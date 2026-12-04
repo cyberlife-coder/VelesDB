@@ -148,6 +148,8 @@ mod planner;
 #[cfg(test)]
 mod planner_tests;
 mod projection_item;
+pub(crate) mod row_projection;
+pub use row_projection::project_vector_group;
 #[cfg(test)]
 mod projection_parser_tests;
 mod query_stats;
@@ -298,6 +300,7 @@ pub use ast::{
     LikeCondition,
     LogicalOp,
     MatchCondition,
+    MixedProjectionRef,
     OrderByExpr,
     // Window functions (Issue #386)
     OverClause,
@@ -322,6 +325,8 @@ pub use ast::{
     // TRAIN statement
     TrainStatement,
     TruncateStatement,
+    TypedWindowFunction,
+    TypedWindowOrderBy,
     UpdateAssignment,
     UpdateStatement,
     Value,
@@ -330,8 +335,13 @@ pub use ast::{
     VectorFusedSearch,
     VectorSearch,
     WindowFunction,
+    WindowFunctionRef,
     WindowFunctionType,
+    WindowFunctions,
     WindowOrderBy,
+    WindowOrderKey,
+    WindowOrderRef,
+    WindowOrders,
     WithClause,
     WithOption,
     WithValue,

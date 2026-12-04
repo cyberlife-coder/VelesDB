@@ -1,23 +1,28 @@
 //! Explicit outputs over a wildcard retain the rest of the source document.
 use super::{
-    listed_fields, operand_key, projected_fields, select_fields, window_name, CompoundProjection,
-    KeyedRow, OperandField, ProjectedField, Query, SearchResult, SelectColumns, SelectStatement,
+    listed_fields, operand_key, projected_fields, select_fields, CompoundProjection, KeyedRow,
+    OperandField, ProjectedField, Query, SearchResult, SelectStatement,
 };
 use serde_json::Value;
 
 pub(super) fn wildcard_bindings<'a>(
-    columns: &'a SelectColumns,
+    select: &'a SelectStatement,
     query: &'a Query,
     layout: Option<&CompoundProjection<'a>>,
 ) -> Vec<(OperandField<'a>, ProjectedField<'a>)> {
+    let columns = &select.columns;
     let (cols, windows) = select_fields(&query.select.columns);
     let outputs = cols
         .iter()
         .map(|c| c.alias.as_deref().unwrap_or(&c.name))
-        .chain(windows.iter().map(window_name));
+        .chain(
+            windows
+                .iter()
+                .map(crate::velesql::WindowFunctionRef::output_name),
+        );
     let order = super::compound_window(query).order_by.unwrap_or_default();
     let retained = super::super::compound_rank_inputs(query, columns);
-    let mut bindings: Vec<_> = listed_fields(columns)
+    let mut bindings: Vec<_> = listed_fields(columns, select.is_vector_group_by())
         .zip(outputs)
         .enumerate()
         .filter_map(|(i, (source, output))| {
@@ -55,15 +60,16 @@ pub(super) fn keyed(
     query: &Query,
 ) -> Vec<KeyedRow> {
     if !super::super::compound_projection::qualified_wildcard(&query.select.columns) {
+        let fields: Vec<_> = projected_fields(select).collect();
         return rows
             .into_iter()
             .map(|row| {
-                let fields = projected_fields(&select.columns);
-                (operand_key(&row, &select.columns, fields), row, operand)
+                let key = operand_key(&row, &select.columns, fields.iter().copied());
+                (key, row, operand)
             })
             .collect();
     }
-    let key = WildcardKey::new(&select.columns, query);
+    let key = WildcardKey::new(select, query);
     rows.into_iter()
         .map(|mut row| (key.encode(&mut row), row, operand))
         .collect()
@@ -79,23 +85,22 @@ struct WildcardKey<'a> {
 }
 
 impl<'a> WildcardKey<'a> {
-    fn new(columns: &'a SelectColumns, query: &'a Query) -> Self {
+    fn new(select: &'a SelectStatement, query: &'a Query) -> Self {
+        let columns = &select.columns;
         let first = &query.select.columns;
         let (_, windows) = select_fields(first);
-        let is_window = |name: &str| windows.iter().any(|wf| window_name(wf) == name);
+        let is_window = |name: &str| windows.iter().any(|wf| wf.output_name() == name);
         let mut restore = super::super::compound_rank_inputs(query, columns);
         restore.retain(|name| !is_window(name));
-        let scores: Vec<_> = match first {
-            SelectColumns::Mixed {
-                similarity_scores, ..
-            } => similarity_scores
+        let scores: Vec<_> = first.mixed_projection().map_or_else(Vec::new, |mixed| {
+            mixed
+                .similarity_scores
                 .iter()
                 .map(|s| s.alias.as_deref().unwrap_or("similarity"))
                 .filter(|name| !is_window(name))
-                .collect(),
-            _ => Vec::new(),
-        };
-        let mut fields = wildcard_bindings(columns, query, None);
+                .collect()
+        });
+        let mut fields = wildcard_bindings(select, query, None);
         fields.retain(|(_, target)| !scores.contains(&target.name()));
         Self {
             fields,

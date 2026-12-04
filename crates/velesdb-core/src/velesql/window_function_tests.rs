@@ -153,6 +153,72 @@ mod tests {
     }
 
     #[test]
+    fn test_window_projection_distinguishes_literal_fields_and_score() {
+        use crate::velesql::WindowOrderKey::{Field, Similarity};
+        let query = Parser::parse(
+            r#"SELECT id, RANK() OVER (ORDER BY similarity DESC, similarity(), "similarity()", "similarity", Similarity) AS r FROM docs"#,
+        )
+        .unwrap();
+        let columns = &query.select.columns;
+        assert!(matches!(
+            columns,
+            SelectColumns::MixedWithTypedWindows { .. }
+        ));
+        assert_eq!(columns.to_display_names(), ["id", "r"]);
+        let projection = columns.mixed_projection().unwrap();
+        assert_eq!(projection.columns[0].name, "id");
+        let window = projection.window_functions.iter().next().unwrap();
+        assert_eq!(window.output_name(), "r");
+        let keys: Vec<_> = window
+            .order_by
+            .iter()
+            .map(|o| (o.key, o.descending))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                (Field("similarity"), true),
+                (Similarity, false),
+                (Field("similarity()"), false),
+                (Field("similarity"), false),
+                (Field("Similarity"), false)
+            ]
+        );
+    }
+
+    #[test]
+    fn test_typed_window_defers_limit_and_preserves_aggregation_routing() {
+        let query =
+            Parser::parse("SELECT RANK() OVER (ORDER BY similarity) FROM docs LIMIT 1").unwrap();
+        assert_eq!(query.select.limit, Some(1));
+        assert!(query.select.reshapes_rows_before_window());
+        assert!(!query.select.is_aggregation_query());
+
+        let grouped =
+            Parser::parse("SELECT COUNT(*), RANK() OVER (ORDER BY similarity) FROM docs").unwrap();
+        assert!(grouped.select.is_aggregation_query());
+    }
+
+    #[test]
+    fn test_losslessly_representable_window_keeps_original_projection() {
+        use crate::velesql::WindowOrderKey::{Field, Similarity};
+        let query = Parser::parse(
+            r#"SELECT RANK() OVER (ORDER BY similarity(), "similarity()") FROM docs"#,
+        )
+        .unwrap();
+        assert!(matches!(query.select.columns, SelectColumns::Mixed { .. }));
+        let window = query
+            .select
+            .columns
+            .window_functions()
+            .iter()
+            .next()
+            .unwrap();
+        let keys: Vec<_> = window.order_by.iter().map(|o| o.key).collect();
+        assert_eq!(keys, [Similarity, Field("similarity()")]);
+    }
+
+    #[test]
     fn test_parse_rank_as_column_name_no_ambiguity() {
         // "rank" without parens should parse as a regular column, not a window function
         let query = Parser::parse("SELECT rank FROM docs").unwrap();
@@ -270,6 +336,47 @@ mod tests {
         // Partition B: id=2(val=20)→1, id=4(val=40)→2
         assert_eq!(get_payload_u64(&results[1], "rn"), Some(1));
         assert_eq!(get_payload_u64(&results[3], "rn"), Some(2));
+    }
+
+    #[test]
+    fn tied_search_and_group_rows_keep_their_partition_encounter_order() {
+        let stmt = Parser::parse(
+            "SELECT ROW_NUMBER() OVER (PARTITION BY p ORDER BY k) AS rn, \
+                    RANK() OVER (PARTITION BY p ORDER BY k) AS r, \
+                    DENSE_RANK() OVER (PARTITION BY p ORDER BY k) AS d FROM docs",
+        )
+        .expect("test: parse windows")
+        .select;
+        let windows = stmt.columns.window_functions();
+        let mut rows = Vec::new();
+        let mut groups = Vec::new();
+        for i in 0..64 {
+            let payload = serde_json::json!({"p": i % 2, "k": i / 2 % 2});
+            rows.push(make_result(7, payload.clone(), 1.0));
+            groups.push(crate::velesql::GroupOutput {
+                id: 7,
+                score: 1.0,
+                row: payload,
+            });
+        }
+        window_evaluator::evaluate_projection_windows(
+            &mut rows,
+            windows,
+            &mut window_evaluator::WindowInputs::default(),
+            &[],
+            true,
+        )
+        .expect("test: evaluate search rows");
+        window_evaluator::evaluate_group_windows(&mut groups, windows, true, true);
+
+        for (i, (row, group)) in (0u64..).zip(rows.iter().zip(&groups)) {
+            let key = i / 2 % 2;
+            let rank = 1 + key * 16;
+            for (name, value) in [("rn", rank + i / 4), ("r", rank), ("d", key + 1)] {
+                assert_eq!(get_payload_u64(row, name), Some(value));
+                assert_eq!(group.row[name].as_u64(), Some(value));
+            }
+        }
     }
 
     #[test]

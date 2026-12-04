@@ -219,6 +219,70 @@ fn union_keys_the_qualified_projection_of_a_joined_window() {
     }
 }
 
+fn setup_typed_window_operands(db: &Database) {
+    execute_sql(
+        db,
+        "CREATE COLLECTION docs (dimension = 2, metric = 'cosine')",
+    )
+    .unwrap();
+    let docs = db.get_vector_collection("docs").unwrap();
+    let points = [
+        (1, "left", 20, [1, 0]),
+        (2, "left", 10, [0, 1]),
+        (3, "right", 10, [1, 0]),
+        (4, "right", 20, [0, 1]),
+    ];
+    docs.upsert(points.map(|(id, side, similarity, emb)| {
+        Point::new(
+            id,
+            vec![1.0, 0.0],
+            Some(json!({
+                "side": side, "similarity": similarity, "emb": emb
+            })),
+        )
+    }))
+    .unwrap();
+}
+
+#[test]
+fn typed_window_set_identity_ignores_hidden_sort_vectors() {
+    use velesdb_core::collection::search::query::projection::project_query_results;
+    use velesdb_core::velesql::Parser;
+
+    let (_dir, db) = create_test_db();
+    setup_typed_window_operands(&db);
+    let operand = |side| {
+        format!(
+            "SELECT similarity AS value, RANK() OVER (ORDER BY similarity ASC) AS emb FROM docs WHERE side = '{side}'"
+        )
+    };
+    for (op, expected) in [
+        ("UNION", vec![1, 2]),
+        ("INTERSECT", vec![1, 2]),
+        ("EXCEPT", vec![]),
+        ("UNION ALL", vec![1, 1, 2, 2]),
+    ] {
+        let sql = format!(
+            "{} {op} {} ORDER BY similarity(emb,[1,0]) DESC",
+            operand("left"),
+            operand("right")
+        );
+        let query = Parser::parse(&sql).unwrap();
+        let rows = execute_sql(&db, &sql).unwrap();
+        let projected = project_query_results(&rows, &query);
+        let mut ranks: Vec<_> = projected
+            .iter()
+            .map(|row| {
+                let rank = row["emb"].as_u64().unwrap();
+                assert_eq!(row["value"], rank * 10, "{op}");
+                rank
+            })
+            .collect();
+        ranks.sort_unstable();
+        assert_eq!(ranks, expected, "{op}");
+    }
+}
+
 /// GIVEN two collections `alpha` (ids 1,2,3) and `beta` (ids 3,4,5), whose
 ///       point 3 differs (`tech` in alpha, `science` in beta)
 /// WHEN `SELECT * … UNION SELECT * …`

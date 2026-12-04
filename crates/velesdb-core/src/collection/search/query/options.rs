@@ -179,6 +179,7 @@ pub(super) struct OrderedPrefilter {
 ///
 /// [`Collection::finalize_query_results`]: crate::collection::Collection::finalize_query_results
 pub(in crate::collection::search::query) struct QueryFinalizationContext<'a> {
+    pub(super) source: super::WindowScoreSource,
     pub(in crate::collection::search::query) stmt: &'a crate::velesql::SelectStatement,
     pub(in crate::collection::search::query) params:
         &'a std::collections::HashMap<String, serde_json::Value>,

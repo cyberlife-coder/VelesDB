@@ -1,59 +1,57 @@
-//! ORDER BY for a vector GROUP BY (`NEAR` + GROUP BY) in the WASM executor.
-//!
-//! Core's engine-shared `Grouper` already made each group what core's vector
-//! GROUP BY returns: its best row's id, the group score, and the group row,
-//! best group first. Core then sorts those search results with its search
-//! ORDER BY once each ORDER BY aggregate has become the field the group
-//! stores it in; this module does the same with the WASM search ORDER BY
-//! (`velesql_orderby::sort_rows`), so `similarity()`, arithmetic, fields and
-//! aggregates order the groups as they do in core, and each row keeps the
-//! group's id and score.
+//! Finalizes vector GROUP BY rows under the native SELECT pipeline order.
 
 use velesdb_core::point::{Point, SearchResult};
-use velesdb_core::velesql::{GroupOutput, SelectStatement};
+use velesdb_core::velesql::distinct_evaluator::apply_group_distinct;
+use velesdb_core::velesql::window_evaluator::evaluate_statement_windows;
+use velesdb_core::velesql::{project_vector_group, DistinctMode, GroupOutput, SelectStatement};
 
 use crate::exec_error::ExecError;
+use crate::velesql_orderby::{OrderContext, RowOrder};
 use crate::velesql_result::QueryResultRow;
 
-/// Orders finished vector GROUP BY groups by the statement's ORDER BY, under
-/// the collection metric's direction (`higher_is_better`).
-///
-/// # Errors
-///
-/// Returns core's `V016` message for an ORDER BY aggregate the SELECT does
-/// not list, and the WASM search ORDER BY's error for a form it cannot
-/// evaluate.
-pub(crate) fn order_groups(
+/// Deduplicates the selected group fields before computing ranks. Statement
+/// ordering and paging retain the fields that the final projection omits.
+pub(crate) fn project_groups(
     stmt: &SelectStatement,
     groups: Vec<GroupOutput>,
     higher_is_better: bool,
+    score_higher_first: bool,
 ) -> Result<Vec<QueryResultRow>, ExecError> {
     let stmt = stmt
         .order_by_aggregates_as_fields()
         .map_err(velesdb_core::Error::from)?;
-    let mut results: Vec<SearchResult> = groups
-        .into_iter()
-        .map(|group| {
-            SearchResult::new(
-                Point::new(group.id, Vec::new(), Some(group.row)),
-                group.score,
-            )
-        })
-        .collect();
-    crate::velesql_orderby::sort_rows(
+    let mut results = groups.into_iter().map(group_result).collect();
+    if stmt.distinct == DistinctMode::All {
+        results = apply_group_distinct(results, &stmt.columns);
+    }
+    let mut order = RowOrder::prepare(
+        &stmt,
+        &results,
+        &OrderContext::without_vectors(higher_is_better),
+    )?;
+    evaluate_statement_windows(
         &stmt,
         &mut results,
-        &crate::velesql_orderby::OrderContext::without_vectors(higher_is_better),
-    )?;
-    results
-        .iter()
-        .map(|result| {
-            let row = result
-                .point
-                .payload
-                .as_ref()
-                .unwrap_or(&serde_json::Value::Null);
-            QueryResultRow::from_projected(result.point.id, result.score, row)
+        &mut order.window,
+        &[],
+        score_higher_first,
+    );
+    let page = crate::velesql_select::page_search_rows(&stmt, results, order);
+    page.iter()
+        .map(|row| {
+            let value = project_vector_group(row, &stmt.columns, crate::js_value::row_id_json);
+            QueryResultRow::from_projected(row.point.id, row.score, &value)
         })
         .collect()
 }
+
+fn group_result(group: GroupOutput) -> SearchResult {
+    SearchResult::new(
+        Point::new(group.id, Vec::new(), Some(group.row)),
+        group.score,
+    )
+}
+
+#[cfg(test)]
+#[path = "velesql_vector_group_tests.rs"]
+mod tests;

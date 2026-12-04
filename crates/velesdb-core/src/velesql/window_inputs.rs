@@ -1,7 +1,7 @@
 use crate::velesql::json_path::{column_value, ProjectedField};
 use crate::velesql::{
     compare_json_values, row_field, Column, OrderByExpr, SelectColumns, SelectStatement,
-    WindowFunction,
+    WindowFunction, WindowFunctions,
 };
 use crate::SearchResult;
 use serde_json::Value;
@@ -15,6 +15,7 @@ pub struct WindowInputs {
     ordering: Vec<(usize, Vec<Value>)>,
     projection: Vec<(usize, Vec<Value>)>,
     positions: Vec<usize>,
+    vector_group: bool,
     rank_inputs: Vec<(String, Vec<Option<Value>>)>,
 }
 
@@ -27,18 +28,19 @@ impl WindowInputs {
     /// Capture the input paths a window output will overwrite.
     #[must_use]
     pub fn capture(stmt: &SelectStatement, rows: &[SearchResult]) -> Self {
-        let SelectColumns::Mixed {
-            columns,
-            window_functions,
-            ..
-        } = &stmt.columns
-        else {
+        let Some(mixed) = stmt.columns.mixed_projection() else {
             return Self::default();
         };
+        let columns = mixed.columns;
+        let window_functions = mixed.window_functions;
         if window_functions.is_empty() {
             return Self::default();
         }
-        let mut inputs = Self::default();
+        let mut inputs = Self {
+            vector_group: stmt.is_vector_group_by(),
+            ..Self::default()
+        };
+        let read = inputs.field_reader();
         for (index, name) in stmt
             .order_by
             .iter()
@@ -61,14 +63,19 @@ impl WindowInputs {
             .enumerate()
             .filter(|(_, col)| shadowed_path(window_functions, &col.name))
         {
-            inputs.projection.push((
-                index,
-                rows.iter()
-                    .map(|row| column_value(row, &col.name))
-                    .collect(),
-            ));
+            inputs
+                .projection
+                .push((index, rows.iter().map(|row| read(row, &col.name)).collect()));
         }
         inputs
+    }
+
+    fn field_reader(&self) -> super::rows::FieldReader<SearchResult> {
+        if self.vector_group {
+            super::rows::grouped_search_field
+        } else {
+            column_value
+        }
     }
 
     /// Move the values a compound still needs out of the input rows, after
@@ -145,14 +152,12 @@ impl WindowInputs {
         if self.projection.is_empty() {
             return;
         }
-        let SelectColumns::Mixed {
-            columns,
-            window_functions,
-            ..
-        } = columns
-        else {
+        let Some(mixed) = columns.mixed_projection() else {
             return;
         };
+        let columns = mixed.columns;
+        let window_functions = mixed.window_functions;
+        let read = self.field_reader();
         let outputs = columns
             .iter()
             .enumerate()
@@ -173,7 +178,7 @@ impl WindowInputs {
                     let key = col.alias.as_deref().unwrap_or(&col.name);
                     let value = captured_column(&self.projection, *index_col)
                         .and_then(|i| self.projection[i].1.get_mut(index))
-                        .map_or_else(|| column_value(row, &col.name), std::mem::take);
+                        .map_or_else(|| read(row, &col.name), std::mem::take);
                     (key.to_owned(), value)
                 })
                 .collect::<Vec<_>>();
@@ -190,13 +195,38 @@ impl WindowInputs {
         columns: &'a [Column],
         windows: &'a [WindowFunction],
     ) -> impl Iterator<Item = (&'a Column, Value)> {
+        Self::selected_projection_columns(row, columns, WindowFunctions::Legacy(windows))
+    }
+
+    /// Resolve explicit output columns for either window representation.
+    pub fn selected_projection_columns<'a>(
+        row: &'a SearchResult,
+        columns: &'a [Column],
+        windows: WindowFunctions<'a>,
+    ) -> impl Iterator<Item = (&'a Column, Value)> {
         Self::projection_fields(columns, windows)
             .map(move |(col, field)| (col, field.read(row).into_owned()))
     }
 
+    pub(crate) fn selected_group_columns<'a>(
+        row: &'a SearchResult,
+        columns: &'a [Column],
+        windows: WindowFunctions<'a>,
+    ) -> impl Iterator<Item = (&'a Column, Value)> {
+        Self::projection_fields(columns, windows).map(move |(col, field)| {
+            let value = match field {
+                ProjectedField::Source(name) => super::rows::grouped_search_field(row, name),
+                ProjectedField::Group(_) | ProjectedField::Published(_) => {
+                    field.read(row).into_owned()
+                }
+            };
+            (col, value)
+        })
+    }
+
     pub(in crate::velesql) fn projection_fields<'a>(
         columns: &'a [Column],
-        windows: &[WindowFunction],
+        windows: WindowFunctions<'_>,
     ) -> impl Iterator<Item = (&'a Column, ProjectedField<'a>)> + 'a {
         let published =
             !windows.is_empty() && columns.iter().any(|col| shadowed_path(windows, &col.name));
@@ -211,19 +241,14 @@ impl WindowInputs {
     }
 }
 
-fn shadowed_path(windows: &[WindowFunction], field: &str) -> bool {
+fn shadowed_path(windows: WindowFunctions<'_>, field: &str) -> bool {
     field
         .split_once('.')
         .is_some_and(|(side, _)| names_window(windows, side))
 }
 
-fn names_window(windows: &[WindowFunction], name: &str) -> bool {
-    windows.iter().any(|wf| {
-        wf.alias
-            .as_deref()
-            .unwrap_or(wf.function_type.default_alias())
-            == name
-    })
+fn names_window(windows: WindowFunctions<'_>, name: &str) -> bool {
+    windows.iter().any(|wf| wf.output_name() == name)
 }
 
 /// ORDER BY resolves a literal dotted key before traversing a nested path.
