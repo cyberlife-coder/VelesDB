@@ -1461,6 +1461,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whitespace) were refused with `E001`. After: the grammar names the
   quantifier (`contains_quantifier`) and the parser reads the mode from that
   token; the language itself is unchanged.
+- **A column-store row that names its primary key twice is keyed by the
+  value it stores** (core, 2026-12-05). `insert_row(&[("id", Int(1)), ("id",
+  Int(2))])` indexed the row under `1` (the first entry) while the cell held
+  `2` (the row writer keeps the last), so `get_row_idx_by_pk(1)` found a row
+  `filter_eq_int("id", 1)` did not, and a second insert of `2` succeeded,
+  leaving two live rows with key `2`. After: the primary key is read as the
+  last entry, the value stored, on `insert_row` and `upsert` alike.
 - **A BM25 or sparse WAL with an empty or short frame no longer panics on
   open** (core, 2026-12-02). Replay read the opcode of a zero-length frame
   past the end of the file, so a WAL ending in zeros — what a power cut after
