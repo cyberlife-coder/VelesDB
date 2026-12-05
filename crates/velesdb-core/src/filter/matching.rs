@@ -115,19 +115,30 @@ enum ArrayMode {
     All,
 }
 
-/// Evaluates a geospatial distance on a known operand; a value that is not
-/// a `{lat, lng}` point is known not to satisfy it.
+/// Evaluates a geospatial distance on a known operand.
+///
+/// UNKNOWN (`None`) when no distance is defined: an off-globe reference
+/// point or a NaN threshold (the predicate itself is undefined, as with a
+/// `NULL` literal), or a stored point that is off the globe (treated like a
+/// null `GeoPoint`, see [`crate::geo_distance`]). Answering `false` there
+/// instead would let an enclosing `NOT` turn "no distance" into a match.
+/// A value that is not a `{lat, lng}` point is known not to satisfy it.
 fn match_geo_distance(
     operand: &Value,
     lat: f64,
     lng: f64,
     operator: crate::velesql::CompareOp,
     threshold: f64,
-) -> bool {
-    extract_geo_point(operand).is_some_and(|(plat, plng)| {
-        let dist = crate::geo_distance::great_circle_distance_m(plat, plng, lat, lng);
-        crate::geo_distance::distance_satisfies(dist, operator.into(), threshold)
-    })
+) -> Option<bool> {
+    use crate::geo_distance::{distance_satisfies, great_circle_distance_m, is_valid_coordinate};
+    if !is_valid_coordinate(lat, lng) || threshold.is_nan() {
+        return None;
+    }
+    let Some((plat, plng)) = extract_geo_point(operand) else {
+        return Some(false);
+    };
+    let dist = great_circle_distance_m(plat, plng, lat, lng)?;
+    Some(distance_satisfies(Some(dist), operator.into(), threshold))
 }
 
 /// Evaluates a geospatial bounding box on a known operand.
@@ -285,9 +296,7 @@ impl Condition {
                 operator,
                 threshold,
                 ..
-            } => Some(match_geo_distance(
-                operand, *lat, *lng, *operator, *threshold,
-            )),
+            } => match_geo_distance(operand, *lat, *lng, *operator, *threshold),
             Self::GeoBbox {
                 lat_min,
                 lng_min,

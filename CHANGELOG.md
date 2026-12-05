@@ -1461,6 +1461,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whitespace) were refused with `E001`. After: the grammar names the
   quantifier (`contains_quantifier`) and the parser reads the mode from that
   token; the language itself is unchanged.
+- **`NOT GEO_DISTANCE(...)` no longer matches a row that has no distance**
+  (core, 2026-12-05). A stored point off the globe (latitude outside
+  `[-90, 90]` or longitude outside `[-180, 180]`), an off-globe reference
+  point, or a NaN threshold evaluated to *false* instead of UNKNOWN, so an
+  enclosing `NOT` turned it into a match: `NOT (GEO_DISTANCE(loc, 51.5, -0.13)
+  < 1000)` admitted a row at latitude `90.5` (but not a row whose `loc` is
+  `null`), `WHERE NOT GEO_DISTANCE(loc, 95, 0) < 1000` admitted every located
+  row, and `NOT (d = x)` disagreed with `d != x`. After: "no distance" is
+  UNKNOWN under every operator and every negation, exactly like a null
+  `GeoPoint`; a value that is not a `{lat, lng}` object is still known not to
+  match.
 - **A BM25 or sparse WAL with an empty or short frame no longer panics on
   open** (core, 2026-12-02). Replay read the opcode of a zero-length frame
   past the end of the file, so a WAL ending in zeros — what a power cut after
