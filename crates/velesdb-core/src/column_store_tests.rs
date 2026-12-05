@@ -535,6 +535,30 @@ mod tests {
         assert!(store.get_row_idx_by_pk(12345).is_some());
     }
 
+    /// A primary key named twice in one row is keyed by the value the row
+    /// stores (the last), so the index and the cell never disagree and the
+    /// stored key cannot be inserted a second time.
+    #[test]
+    fn test_duplicate_pk_entry_keys_the_stored_value() {
+        let mut store = ColumnStore::with_primary_key(
+            &[("id", ColumnType::Int), ("value", ColumnType::Float)],
+            "id",
+        )
+        .unwrap();
+
+        let idx = store
+            .insert_row(&[("id", ColumnValue::Int(1)), ("id", ColumnValue::Int(2))])
+            .unwrap();
+
+        assert_eq!(store.get_row_idx_by_pk(2), Some(idx));
+        assert_eq!(store.get_row_idx_by_pk(1), None);
+        assert_eq!(store.filter_eq_int("id", 2), vec![idx]);
+        assert!(matches!(
+            store.insert_row(&[("id", ColumnValue::Int(2))]),
+            Err(ColumnStoreError::DuplicateKey(2))
+        ));
+    }
+
     #[test]
     fn test_get_row_by_pk_returns_correct_row() {
         // Arrange
