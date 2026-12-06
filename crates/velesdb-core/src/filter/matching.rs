@@ -384,14 +384,18 @@ fn objects_equal(a: &serde_json::Map<String, Value>, b: &serde_json::Map<String,
 
 /// Compares two JSON values.
 ///
-/// Returns `None` if the types are incompatible (e.g. Number vs String):
-/// such values are known not to satisfy any ordering. `NULL` operands never
-/// reach it — [`operand`] and [`known_literal`] make those UNKNOWN first.
+/// Booleans order `false < true`, as ORDER BY sorts them
+/// ([`crate::velesql::compare_json_values`]) and the graph range index
+/// ranges them. Returns `None` if the types are incompatible (e.g. Number
+/// vs String): such values are known not to satisfy any ordering. `NULL`
+/// operands never reach it — [`operand`] and [`known_literal`] make those
+/// UNKNOWN first.
 fn compare_values(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
     match (a, b) {
         // Exactly, an integer and a float included (`2^53 + 1 > 2^53.0`).
         (Value::Number(a), Value::Number(b)) => Some(crate::velesql::compare_numbers(a, b)),
         (Value::String(a), Value::String(b)) => Some(a.cmp(b)),
+        (Value::Bool(a), Value::Bool(b)) => Some(a.cmp(b)),
         _ => None,
     }
 }
