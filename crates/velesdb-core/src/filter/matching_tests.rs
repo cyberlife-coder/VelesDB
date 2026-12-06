@@ -120,6 +120,59 @@ fn bool_field_never_matches_numeric_ordering() {
     .matches(&p));
 }
 
+// Booleans order `false < true`, as ORDER BY and the graph range index do;
+// a `NOT` must not invert a comparison that was decided wrongly as false.
+#[test]
+fn bool_field_orders_against_bool_literal() {
+    let p = payload(json!({"active": true}));
+    let t = json!(true);
+    let f = json!(false);
+    let cases = [
+        (
+            Condition::Gte {
+                field: "active".into(),
+                value: t.clone(),
+            },
+            true,
+        ),
+        (
+            Condition::Lte {
+                field: "active".into(),
+                value: t.clone(),
+            },
+            true,
+        ),
+        (
+            Condition::Gt {
+                field: "active".into(),
+                value: t.clone(),
+            },
+            false,
+        ),
+        (
+            Condition::Gt {
+                field: "active".into(),
+                value: f.clone(),
+            },
+            true,
+        ),
+        (
+            Condition::Lt {
+                field: "active".into(),
+                value: f,
+            },
+            false,
+        ),
+    ];
+    for (leaf, expected) in cases {
+        let negated = Condition::Not {
+            condition: Box::new(leaf.clone()),
+        };
+        assert_eq!(leaf.matches(&p), expected, "{leaf:?}");
+        assert_eq!(negated.matches(&p), !expected, "NOT {leaf:?}");
+    }
+}
+
 // A string field must not match a numeric comparison operand.
 #[test]
 fn string_field_never_matches_number_operand() {
