@@ -857,12 +857,19 @@ fn rsf_branch_weights(
 /// If the score range is smaller than `f32::EPSILON` (all scores effectively
 /// equal), every item receives `0.5` rather than dividing by (near) zero.
 ///
+/// The arithmetic runs in `f64`: the difference of two finite `f32` scores
+/// can exceed `f32::MAX` (`f32::MAX - -f32::MAX`), and in `f32` that range
+/// overflows to infinity, turning the top score's `inf / inf` into NaN and
+/// ranking the best document last. In `f64` it is always finite.
+///
 /// This is the single canonical implementation of min-max normalization for
 /// `VelesDB` fusion. It is `pub` specifically so other engines that need the
 /// same per-branch normalization semantics can call it directly instead of
 /// maintaining a second copy of this math that could silently drift (see
 /// issue #1545).
 #[must_use]
+// Reason: the `f64` quotient lies in `[0, 1]`, so narrowing it to `f32` only rounds.
+#[allow(clippy::cast_possible_truncation)]
 pub fn min_max_normalize(branch: &[(u64, f32)]) -> HashMap<u64, f32> {
     let mut out: HashMap<u64, f32> = HashMap::with_capacity(branch.len());
     for &(id, s) in branch {
@@ -876,12 +883,13 @@ pub fn min_max_normalize(branch: &[(u64, f32)]) -> HashMap<u64, f32> {
         .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &s| {
             (lo.min(s), hi.max(s))
         });
+    let (min, max) = (f64::from(min), f64::from(max));
     let range = max - min;
     for s in out.values_mut() {
-        *s = if range < f32::EPSILON {
+        *s = if range < f64::from(f32::EPSILON) {
             0.5
         } else {
-            (*s - min) / range
+            ((f64::from(*s) - min) / range) as f32
         };
     }
     out
