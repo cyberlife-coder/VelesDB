@@ -1439,6 +1439,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   members. Reachable through the JSON `Filter` API (REST, SDKs, WASM) and the
   `Condition` builders; VelesQL has no composite literals.
 
+- **Relative-score fusion: a branch whose finite scores span more than
+  `f32::MAX` ranks its best document first** (core, WASM, 2026-12-07).
+  `min_max_normalize` took `max - min` in `f32`, so `[(1, f32::MAX),
+  (2, -f32::MAX)]` overflowed the range to infinity, scored doc 1 at
+  `inf / inf` = NaN and ranked it last under `RelativeScore` and
+  `WeightedRelativeScore`. After: the normalization runs in `f64`, where that
+  range is finite, and doc 1 scores `1.0`. Non-finite scores are unchanged.
+
 - **Relative-score fusion: an id repeated within one branch keeps its best
   score** (core, WASM, 2026-12-01). `min_max_normalize` — the normalizer of
   `RelativeScore` and `WeightedRelativeScore` — let the last occurrence of an

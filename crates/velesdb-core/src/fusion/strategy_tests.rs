@@ -278,6 +278,27 @@ fn test_min_max_normalize_repeated_id_keeps_its_best_score() {
 }
 
 #[test]
+fn test_min_max_normalize_finite_range_wider_than_f32_max() {
+    // `f32::MAX - -f32::MAX` overflows `f32`; the top score must still be 1.0,
+    // not `inf / inf` = NaN.
+    let branch = vec![(1u64, f32::MAX), (2u64, -f32::MAX), (3u64, 0.0)];
+    let normalized = min_max_normalize(&branch);
+    assert!((normalized[&1] - 1.0).abs() < 1e-6, "{normalized:?}");
+    assert!(normalized[&2].abs() < 1e-6, "{normalized:?}");
+    assert!((normalized[&3] - 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn test_relative_score_ranks_best_first_across_an_extreme_range() {
+    let strategy = FusionStrategy::relative_score(0.5, 0.5).expect("weights");
+    let fused = strategy
+        .fuse(vec![vec![(1, f32::MAX), (2, -f32::MAX)], vec![]])
+        .expect("fuse");
+    assert_eq!(fused[0].0, 1, "the top score ranks first: {fused:?}");
+    assert!(fused.iter().all(|(_, s)| s.is_finite()), "{fused:?}");
+}
+
+#[test]
 fn test_relative_score_repeated_id_ranks_by_its_best_score() {
     let strategy = FusionStrategy::relative_score(0.5, 0.5).expect("weights");
     let fused = strategy
