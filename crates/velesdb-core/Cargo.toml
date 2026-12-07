@@ -73,7 +73,7 @@ features = ["std", "serde"]
 
 # EPIC-033/US-003: Windows hole-punch (FSCTL_SET_ZERO_DATA)
 [target.'cfg(target_os = "windows")'.dependencies.windows-sys]
-version = "0.61.2"
+version = "0.101.0"
 features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
