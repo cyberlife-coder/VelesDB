@@ -136,10 +136,13 @@ fn a_plain_codebook_ignores_a_stale_rotation_file() {
     );
 
     let reopened = Collection::open(PathBuf::from(temp.path())).expect("test: reopen");
-    let guard = reopened.pq_quantizer_read();
-    let restored = guard.as_ref().expect("test: plain codebook must restore");
-    assert!(
-        restored.rotation.is_none(),
-        "a plain codebook must not pick up a stale OPQ rotation"
+    let rotation = reopened
+        .pq_quantizer_read()
+        .as_ref()
+        .map(|pq| pq.rotation.is_some());
+    assert_eq!(
+        rotation,
+        Some(false),
+        "the plain codebook must restore, without a stale OPQ rotation"
     );
 }
