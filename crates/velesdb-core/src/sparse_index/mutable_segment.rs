@@ -115,8 +115,7 @@ impl MutableSegment {
     /// Removes every document of `ids` the segment holds, in one pass over
     /// the posting lists, and returns the ones it held.
     ///
-    /// Membership is `doc_set`, so a document indexed with an empty vector
-    /// (no postings) is found and removed too.
+    /// Membership is `doc_set`, so a held document is found without a scan.
     pub(super) fn delete_many(&mut self, ids: &FxHashSet<u64>) -> FxHashSet<u64> {
         let held: FxHashSet<u64> = ids
             .iter()

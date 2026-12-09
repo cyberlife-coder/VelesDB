@@ -1318,6 +1318,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A sparse vector with no terms no longer leaves a phantom document in the
+  sparse index** (core, WASM, 2026-12-09). An upsert carrying an empty sparse
+  vector held the point with no postings, a membership the compacted snapshot
+  cannot record: after a reload `contains` turned false, `delete` retired
+  nothing, a re-upsert counted the point again, and `doc_count` stayed high
+  for good (it is written back into the next snapshot). An empty vector now
+  only retires the point, in `insert` and `insert_batch_chunk` alike, so the
+  index holds a point iff a posting list names it — before and after a reload.
+  Search results are unchanged: such a point had nothing to score.
+
 - **A window's `ORDER BY similarity() DESC` ranks the most similar row first
   under a distance metric** (core, WASM, 2026-12-04). On a Euclidean
   collection, `RANK() OVER (ORDER BY similarity() DESC)` sorted the raw
