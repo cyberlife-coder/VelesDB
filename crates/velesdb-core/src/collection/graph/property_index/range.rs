@@ -6,6 +6,7 @@
 // Index population is wired via graph_property_index_wiring.rs;
 // lookups serve the MATCH prefilter (search/query/match_exec/index_prefilter.rs).
 
+use crate::collection::graph::helpers::btree_range_is_valid;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ops::Bound;
@@ -101,6 +102,9 @@ impl BTreeOrderedIndex {
     }
 
     fn collect_range(&self, start: Bound<OrderedValue>, end: Bound<OrderedValue>) -> Vec<u64> {
+        if !btree_range_is_valid(&start, &end) {
+            return Vec::new();
+        }
         self.entries
             .range((start, end))
             .flat_map(|(_, ids)| ids.iter().copied())
