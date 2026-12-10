@@ -1318,6 +1318,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A MATCH `BETWEEN` whose bounds order backwards matches nothing instead
+  of panicking** (core, 2026-12-10). `MATCH (p:Person) WHERE p.age BETWEEN 30
+  AND 10 RETURN p` — or a mixed-type `BETWEEN 10 AND 'a'`, whose string bound
+  sorts below the number — handed the inverted pair to the range-index
+  prefilter, where `BTreeMap::range` panics on a start above the end, so the
+  query aborted. After: both range indexes (`CompositeRangeIndex` behind the
+  prefilter, and `RangeIndex::range_*`) answer such a pair with the empty set,
+  as WHERE evaluates it (`graph::helpers::btree_range_is_valid`, tested
+  against `BTreeSet::range` itself on every bound pair).
+
 - **A window's `ORDER BY similarity() DESC` ranks the most similar row first
   under a distance metric** (core, WASM, 2026-12-04). On a Euclidean
   collection, `RANK() OVER (ORDER BY similarity() DESC)` sorted the raw

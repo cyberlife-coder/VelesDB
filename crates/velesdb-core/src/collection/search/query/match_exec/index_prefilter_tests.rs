@@ -326,3 +326,44 @@ fn an_annotated_alias_narrows_by_id_only() {
         "an unannotated alias still narrows by property"
     );
 }
+
+/// A `BETWEEN` whose bounds order backwards — inverted numbers, or a mixed
+/// type whose string bound sorts below the number — is an empty range, as
+/// WHERE evaluates it. The range-index lookup used to hand such bounds to
+/// `BTreeMap::range`, which panics on them, so the query aborted instead.
+#[cfg(feature = "persistence")]
+#[test]
+fn a_between_with_bounds_ordered_backwards_matches_nothing() {
+    let dir = tempfile::tempdir().expect("test: temp dir");
+    let coll = crate::collection::Collection::create(
+        dir.path().join("g"),
+        2,
+        crate::distance::DistanceMetric::Cosine,
+    )
+    .expect("test: create");
+    let points: Vec<crate::point::Point> = (1..=3_u64)
+        .map(|id| {
+            let payload = serde_json::json!({ "_labels": ["Person"], "age": id * 10 });
+            crate::point::Point::new(id, vec![1.0, 0.0], Some(payload))
+        })
+        .collect();
+    coll.upsert(points).expect("test: upsert");
+
+    for sql in [
+        "MATCH (p:Person) WHERE p.age BETWEEN 30 AND 10 RETURN p",
+        "MATCH (p:Person) WHERE p.age BETWEEN 10 AND 'a' RETURN p",
+    ] {
+        let query = crate::velesql::Parser::parse(sql).expect("test: parse");
+        let rows = coll
+            .execute_query(&query, &HashMap::new())
+            .expect("test: query runs");
+        assert!(rows.is_empty(), "{sql} returned {} rows", rows.len());
+    }
+    let query =
+        crate::velesql::Parser::parse("MATCH (p:Person) WHERE p.age BETWEEN 10 AND 30 RETURN p")
+            .expect("test: parse");
+    let rows = coll
+        .execute_query(&query, &HashMap::new())
+        .expect("test: query runs");
+    assert_eq!(rows.len(), 3, "positive control: an ordered range matches");
+}
