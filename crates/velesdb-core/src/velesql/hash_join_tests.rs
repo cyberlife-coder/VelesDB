@@ -193,8 +193,8 @@ fn a_qualified_key_never_reads_another_sides_field() {
 }
 
 /// Arrays and objects match as a WHERE `=` compares them: `-0.0` and `0.0`
-/// nested inside are equal, key order does not matter, `1` and `1.0`
-/// nested inside stay apart.
+/// nested inside are equal, key order does not matter, and `1` and `1.0`
+/// nested inside are one number (`[1.0, 2.0] = [1, 2]`, #2892).
 #[test]
 fn nested_keys_match_as_where_equality_does() {
     let rows = vec![
@@ -210,6 +210,16 @@ fn nested_keys_match_as_where_equality_does() {
     let sql = "SELECT * FROM o JOIN c ON o.v = c.v";
     assert_eq!(
         pairs(&run(sql, rows, &side)),
-        [(1, Some(10)), (2, Some(11))]
+        [(1, Some(10)), (2, Some(11)), (3, Some(12))]
     );
+}
+
+/// A nested integer and a float that is not integral stay apart, as WHERE
+/// keeps `1` and `1.5` apart.
+#[test]
+fn nested_keys_keep_unequal_numbers_apart() {
+    let rows = vec![order(1, json!({"v": {"a": [1]}}))];
+    let side = [customer(10, json!({"v": {"a": [1.5]}}))];
+    let sql = "SELECT * FROM o JOIN c ON o.v = c.v";
+    assert_eq!(pairs(&run(sql, rows, &side)), []);
 }
