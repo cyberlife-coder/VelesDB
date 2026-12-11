@@ -1249,6 +1249,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **`serde_json` 1.0.157 in every lockfile** (2026-12-11). RUSTSEC-2026-0649
+  (a `RawValue` deserialized from a map skips JSON validation),
+  RUSTSEC-2026-0650 (parsing a `Value` from untrusted input can overflow the
+  stack) and RUSTSEC-2026-0659 (a `bool` map key can yield a non-UTF-8 error
+  message) affect `serde_json` below 1.0.157, which the root lockfile and the
+  six example, demo and fuzz lockfiles all pinned; `cargo deny` refused the
+  root one. Lockfiles only: no manifest requirement changed.
+
 - Updated the TypeScript SDK development dependencies to cross-spawn 7.1.2
   and minimatch 11.0.10 to address GHSA-ghv9-86vm-4v8m and GHSA-cf2h-pxjq-68xw.
 
