@@ -1318,6 +1318,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A JOIN matches arrays and objects whose nested numbers are equal by
+  value** (core, WASM, 2026-12-11). Since #2892 a WHERE `=` finds
+  `[1.0, 2.0]` equal to `[1, 2]`, but `JOIN ... ON o.v = c.v` still keyed
+  nested numbers by spelling: one side written as `[1, 2]`, the other as
+  `[1.0, 2.0]` (as a float-only client writes it) did not match, and
+  LEFT/RIGHT/FULL joins padded nulls. The join key now normalises numbers
+  at every depth, so a JOIN matches exactly what WHERE `=` does.
+
+- **`traverse_bfs_config` with `min_depth > 1` returns the same nodes
+  whichever path answers** (core, 2026-12-11). While the CSR rebuild was
+  debounced, the streaming fallback counted nodes above `min_depth`
+  against `limit`: `with_range(2, 3).with_limit(1)` on `1→2→3→4` returned
+  `[]` there and `[3]` from the CSR path. The limit now counts only the
+  results returned, on both paths.
+
 - **A window's `ORDER BY similarity() DESC` ranks the most similar row first
   under a distance metric** (core, WASM, 2026-12-04). On a Euclidean
   collection, `RANK() OVER (ORDER BY similarity() DESC)` sorted the raw
