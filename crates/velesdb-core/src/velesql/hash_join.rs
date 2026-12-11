@@ -244,16 +244,16 @@ fn base_key(row: &SearchResult, column: &ColumnRef) -> Option<String> {
 /// The hash key of a join value: one key for values a WHERE `=` finds
 /// equal; none for `NULL`, which matches nothing.
 fn join_key(value: &Value) -> Option<String> {
-    (!value.is_null()).then(|| canonical(normalise(Cow::Borrowed(value))).to_string())
+    (!value.is_null()).then(|| canonical(value.clone()).to_string())
 }
 
-/// `value` spelled one way for every value WHERE `=` finds equal to it. The
-/// top level is already [`normalise`]d (one number for `1` and `1.0`);
-/// nested inside an array or object, as WHERE compares JSON there, `-0.0`
-/// is `0.0`, object keys are in name order, and `1` and `1.0` stay apart.
+/// `value` spelled one way for every value WHERE `=` finds equal to it: every
+/// number, at any depth, [`normalise`]d (one number for `1`, `1.0` and for
+/// `0`, `-0.0`), as `values_equal` in `filter/matching.rs` compares nested
+/// numbers by value; object keys in name order.
 fn canonical(value: Value) -> Value {
     match value {
-        Value::Number(n) if n.as_f64() == Some(0.0) && n.is_f64() => Value::from(0.0),
+        Value::Number(_) => normalise(Cow::Owned(value)),
         Value::Array(items) => Value::Array(items.into_iter().map(canonical).collect()),
         Value::Object(map) => {
             let sorted: std::collections::BTreeMap<String, Value> =

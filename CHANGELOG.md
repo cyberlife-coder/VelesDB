@@ -1249,6 +1249,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **`serde_json` 1.0.157 in every lockfile** (2026-12-11). RUSTSEC-2026-0649
+  (a `RawValue` deserialized from a map skips JSON validation),
+  RUSTSEC-2026-0650 (parsing a `Value` from untrusted input can overflow the
+  stack) and RUSTSEC-2026-0659 (a `bool` map key can yield a non-UTF-8 error
+  message) affect `serde_json` below 1.0.157, which the root lockfile and the
+  six example, demo and fuzz lockfiles all pinned; `cargo deny` refused the
+  root one. Lockfiles only: no manifest requirement changed.
+
 - Updated the TypeScript SDK development dependencies to cross-spawn 7.1.2
   and minimatch 11.0.10 to address GHSA-ghv9-86vm-4v8m and GHSA-cf2h-pxjq-68xw.
 
@@ -1317,6 +1325,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file. Anything else is now a usage error (exit 2).
 
 ### Fixed
+
+- **A JOIN matches arrays and objects whose nested numbers are equal by
+  value** (core, WASM, 2026-12-11). Since #2892 a WHERE `=` finds
+  `[1.0, 2.0]` equal to `[1, 2]`, but `JOIN ... ON o.v = c.v` still keyed
+  nested numbers by spelling: one side written as `[1, 2]`, the other as
+  `[1.0, 2.0]` (as a float-only client writes it) did not match, and
+  LEFT/RIGHT/FULL joins padded nulls. The join key now normalises numbers
+  at every depth, so a JOIN matches exactly what WHERE `=` does.
+
+- **`traverse_bfs_config` with `min_depth > 1` returns the same nodes
+  whichever path answers** (core, 2026-12-11). While the CSR rebuild was
+  debounced, the streaming fallback counted nodes above `min_depth`
+  against `limit`: `with_range(2, 3).with_limit(1)` on `1→2→3→4` returned
+  `[]` there and `[3]` from the CSR path. The limit now counts only the
+  results returned, on both paths.
 
 - **A window's `ORDER BY similarity() DESC` ranks the most similar row first
   under a distance metric** (core, WASM, 2026-12-04). On a Euclidean
