@@ -599,11 +599,15 @@ impl Collection {
         }
 
         // Fallback: streaming BFS via per-shard locks (also the correctness
-        // path while the CSR rebuild is debounced).
+        // path while the CSR rebuild is debounced). The stream yields every
+        // depth from 1, so it takes no limit of its own: one would count the
+        // nodes above `min_depth` and stop before the deeper results the CSR
+        // path returns. The stream is lazy, so the `take` after the filter
+        // still ends the walk once `limit` results qualify.
         let streaming = StreamingConfig {
             max_depth: config.max_depth,
             rel_types: config.rel_types.clone(),
-            limit: Some(config.limit),
+            limit: None,
             max_visited_size: MAX_VISITED_SIZE,
             deadline: config.deadline,
         };
