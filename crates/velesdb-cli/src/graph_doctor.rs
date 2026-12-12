@@ -54,7 +54,8 @@ impl DoctorMode {
 }
 
 /// Returns whether `node_id` has a stored payload, memoizing lookups so a
-/// high-degree node is only queried once per scan.
+/// high-degree node is only queried once per scan. Stored, not readable: a
+/// TTL-expired node is hidden from reads and its edges are no phantoms.
 fn node_has_payload(
     col: &GraphCollection,
     cache: &mut HashMap<u64, bool>,
@@ -64,9 +65,8 @@ fn node_has_payload(
         return Ok(cached);
     }
     let has = col
-        .get_node_payload(node_id)
-        .map_err(|e| anyhow::anyhow!("{e}"))?
-        .is_some();
+        .node_is_stored(node_id)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     cache.insert(node_id, has);
     Ok(has)
 }

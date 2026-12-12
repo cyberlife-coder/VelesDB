@@ -589,6 +589,17 @@ impl GraphCollection {
         self.inner.get_node_payload(node_id)
     }
 
+    /// Whether the graph stores a node under `node_id`, the test an edge's
+    /// endpoints pass. A TTL-expired node is hidden from
+    /// [`get_node_payload`](Self::get_node_payload) and still stored.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the payload store cannot be read.
+    pub fn node_is_stored(&self, node_id: u64) -> Result<bool> {
+        self.inner.node_is_stored(node_id)
+    }
+
     // -------------------------------------------------------------------------
     // Optional embedding search
     // -------------------------------------------------------------------------

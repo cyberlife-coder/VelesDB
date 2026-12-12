@@ -26,10 +26,17 @@ const CODEBOOK_FILE: &str = "codebook.pq";
 const ROTATION_FILE: &str = "rotation.opq";
 
 /// Removes `dir/rotation.opq`; a directory without one is left as it is.
-fn remove_stale_rotation(dir: &std::path::Path) -> Result<(), Error> {
-    match std::fs::remove_file(dir.join(ROTATION_FILE)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::Io(e)),
-        _ => Ok(()),
+///
+/// Best effort: nothing reads the file, so one that cannot be removed is
+/// reported and left — it must not fail the save of the codebook that is
+/// already in place.
+fn remove_stale_rotation(dir: &std::path::Path) {
+    let path = dir.join(ROTATION_FILE);
+    match std::fs::remove_file(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            tracing::warn!(path = %path.display(), error = %e, "stale OPQ rotation file not removed");
+        }
+        _ => {}
     }
 }
 
@@ -100,7 +107,8 @@ impl ProductQuantizer {
     /// Returns `Error::Io` if serialization or file I/O fails.
     pub fn save_codebook(&self, dir: &std::path::Path) -> Result<(), Error> {
         postcard_save_atomic(dir, CODEBOOK_FILE, self, "PQ codebook")?;
-        remove_stale_rotation(dir)
+        remove_stale_rotation(dir);
+        Ok(())
     }
 
     /// Load codebook from `<dir>/codebook.pq`. Returns `None` if file doesn't exist.

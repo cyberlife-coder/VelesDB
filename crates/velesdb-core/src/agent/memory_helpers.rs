@@ -116,9 +116,7 @@ pub(super) fn clear_collection(collection: &Collection) -> Result<(), AgentMemor
     // Every stored id, so nothing is left behind (`all_ids` lists rows only).
     let existing_ids = collection.stored_ids();
     if !existing_ids.is_empty() {
-        collection
-            .delete(&existing_ids)
-            .map_err(|e| AgentMemoryError::CollectionError(e.to_string()))?;
+        collection.delete(&existing_ids).map_err(collection_error)?;
     }
     Ok(())
 }
@@ -192,7 +190,7 @@ pub(super) fn deserialize_into_collection(
     if !snapshot.edges.is_empty() {
         collection
             .add_edges_batch(snapshot.edges)
-            .map_err(|e| AgentMemoryError::CollectionError(e.to_string()))?;
+            .map_err(collection_error)?;
     }
 
     Ok(Some(snapshot.points))
@@ -203,9 +201,7 @@ pub(super) fn delete_from_collection(
     collection: &Collection,
     ids: &[u64],
 ) -> Result<(), AgentMemoryError> {
-    collection
-        .delete(ids)
-        .map_err(|e| AgentMemoryError::CollectionError(e.to_string()))
+    collection.delete(ids).map_err(collection_error)
 }
 
 /// Upserts points into a collection.
@@ -213,9 +209,7 @@ pub(super) fn upsert_points(
     collection: &Collection,
     points: Vec<Point>,
 ) -> Result<(), AgentMemoryError> {
-    collection
-        .upsert(points)
-        .map_err(|e| AgentMemoryError::CollectionError(e.to_string()))
+    collection.upsert(points).map_err(collection_error)
 }
 
 /// Writes back points read from a collection and changed since: their
@@ -226,9 +220,12 @@ pub(super) fn write_back_points(
     collection: &Collection,
     points: Vec<Point>,
 ) -> Result<(), AgentMemoryError> {
-    collection
-        .write_back(points)
-        .map_err(|e| AgentMemoryError::CollectionError(e.to_string()))
+    collection.write_back(points).map_err(collection_error)
+}
+
+/// A collection's refusal, as the memory API reports it.
+fn collection_error(error: crate::Error) -> AgentMemoryError {
+    AgentMemoryError::CollectionError(error.to_string())
 }
 
 /// Searches a collection by vector similarity at `quality`; `None` keeps the
@@ -243,7 +240,7 @@ pub(super) fn search_collection(
         Some(quality) => collection.search_with_quality(query, k, quality),
         None => collection.search(query, k),
     }
-    .map_err(|e| AgentMemoryError::CollectionError(e.to_string()))
+    .map_err(collection_error)
 }
 
 /// Deletes a point by ID, removes it from the `stored_ids` tracking set, and
@@ -510,7 +507,7 @@ pub(super) fn add_relation_edge(
         return resolve_existing_edge(&existing, edge_id, endpoints, rel_type);
     }
     let mut edge = crate::collection::graph::GraphEdge::new(edge_id, from_id, to_id, rel_type)
-        .map_err(|e| AgentMemoryError::CollectionError(e.to_string()))?;
+        .map_err(collection_error)?;
     if let Some(props) = properties {
         let map: std::collections::HashMap<String, serde_json::Value> =
             props.iter().map(|(k, v)| (k.clone(), v.clone())).collect();

@@ -583,6 +583,35 @@ fn import_snapshot_refuses_before_writing_anything() {
     assert_eq!(store.edge_count().unwrap(), 1);
 }
 
+/// An edge's endpoint must be a stored node, as core's `add_edge` checks
+/// it: a node whose TTL has passed is hidden from reads and still stored,
+/// so a snapshot edge to it imports, as adding that edge does.
+#[test]
+fn import_snapshot_accepts_an_edge_to_a_ttl_expired_stored_node() {
+    let (dir, _db, store) = store_with_nodes(1);
+    store
+        .inner
+        .upsert_node_payload(
+            9,
+            &serde_json::json!({"_labels": ["Person"], "_veles_expires_at": 1}),
+        )
+        .unwrap();
+    assert!(store.get_node(9).unwrap().is_none(), "a read hides it");
+    store.add_edge(knows_edge(100, 1, 9)).unwrap();
+
+    let snapshot = serde_json::json!({
+        "nodes": [],
+        "edges": [
+            {"id": 200, "source": 9, "target": 1, "label": "KNOWS", "properties_json": null}
+        ]
+    });
+    store
+        .import_snapshot(write_snapshot(&dir, &snapshot))
+        .unwrap();
+
+    assert_eq!(store.edge_count().unwrap(), 2);
+}
+
 #[test]
 fn import_snapshot_missing_file_errors() {
     let (_dir, _db, store) = graph_db();

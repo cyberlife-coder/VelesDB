@@ -227,11 +227,31 @@ impl Collection {
     /// payload.
     fn validate_edge_endpoints_exist(payload: &LogPayloadStorage, edge: &GraphEdge) -> Result<()> {
         for node_id in [edge.source(), edge.target()] {
-            if payload.retrieve(node_id)?.is_none() {
+            if !Self::payload_is_stored(payload, node_id)? {
                 return Err(Error::NodeNotFound(node_id));
             }
         }
         Ok(())
+    }
+
+    /// Whether `payload` holds a row for `node_id`, expired or not.
+    fn payload_is_stored(payload: &LogPayloadStorage, node_id: u64) -> Result<bool> {
+        Ok(payload.retrieve(node_id)?.is_some())
+    }
+
+    /// Whether the graph stores a node under `node_id` — the test an edge's
+    /// endpoints pass ([`add_edge`](Self::add_edge)).
+    ///
+    /// Storage, not visibility: a node whose TTL has passed is hidden from
+    /// every read ([`get_node_payload`](Self::get_node_payload) answers
+    /// `None`) and is still stored until it is deleted, so its edges are no
+    /// dangling edges.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the payload store cannot be read.
+    pub fn node_is_stored(&self, node_id: u64) -> Result<bool> {
+        Self::payload_is_stored(&self.storage.payload_storage.read(), node_id)
     }
 
     /// Enforces referential integrity for an edge write.
@@ -538,6 +558,7 @@ impl Collection {
     ///
     /// A TTL-expired node the sweep has not removed yet reads `None`, as
     /// [`get`](Self::get) and every search read it (`collection/expiry.rs`).
+    /// Whether a node is stored at all is [`node_is_stored`](Self::node_is_stored).
     ///
     /// # Errors
     ///

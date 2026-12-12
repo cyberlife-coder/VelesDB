@@ -535,8 +535,8 @@ every write that changes which ids a store holds while that write's storage
 guard is held (`collection/core/size.rs`). On a vector or metadata
 collection a write to one store takes no guard of the other. A vector
 collection's writes follow one rule of **node locks** (position **1c**): a
-row write — `upsert`, `upsert_bulk`, `upsert_bulk_from_raw`, and the
-streaming drain and the DML writes that run through them — takes `text_wal`
+row write — `upsert`, `write_back`, `upsert_bulk`, `upsert_bulk_from_raw`,
+and the streaming drain and the DML writes that run through them — takes `text_wal`
 (1a) shared, then the node locks of its ids, and holds both across its
 payload store, its vector store (payloads first) and its BM25 change
 (`Collection::write_rows`); a payload write to its rows alone

@@ -146,7 +146,8 @@ fn test_fusion_with_where_clause() {
 }
 
 /// A fusion parameter key is an identifier: quoted, it names the same
-/// parameter.
+/// parameter. A guard — the key was read through its parse tree before
+/// the quoted-name fixes, unlike the atomic rules they corrected.
 #[test]
 fn test_using_fusion_quoted_parameter_key() {
     for sql in [

@@ -42,7 +42,14 @@ pub(crate) use point_ids::{exact_as_f64, value_as_point_id};
 
 // The WHERE `=` truth, for the inline pattern properties every MATCH engine
 // tests (`velesql::inline_properties_hold`).
-pub(crate) use matching::{compare_values, equality_truth};
+pub(crate) use matching::equality_truth;
+
+// The WHERE ordering, for the two other paths that order a payload value
+// against a literal: the payload mirror's bool column and a MATCH WHERE.
+// Both live in `collection`, a `persistence`-gated module, so the re-export
+// is gated with them.
+#[cfg(feature = "persistence")]
+pub(crate) use matching::compare_values;
 
 /// A filter for metadata-based search refinement.
 ///

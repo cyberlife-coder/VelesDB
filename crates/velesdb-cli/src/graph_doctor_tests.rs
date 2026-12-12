@@ -293,3 +293,55 @@ fn test_doctor_leaves_all_valid_edges_when_no_phantoms_exist_stub_mode() {
         Some(serde_json::json!({}))
     );
 }
+
+// =========================================================================
+// TTL-expired nodes are stored nodes
+// =========================================================================
+
+/// GIVEN a node whose TTL has passed and which the store still holds, with
+/// an edge to it
+/// WHEN doctor runs, in report mode and then with `--stub` and `--purge`
+/// THEN the edge is no phantom: a read hides the node, but it is stored, and
+/// neither its payload nor its edge is touched.
+#[test]
+fn test_doctor_leaves_a_ttl_expired_node_and_its_edges_alone() {
+    let (_dir, path) = setup_graph_db();
+    let expired = serde_json::json!({
+        "name": "old",
+        velesdb_core::collection::EXPIRES_AT_KEY: 1,
+    });
+    {
+        let col = open_graph(&path);
+        col.upsert_node_payload(1, &serde_json::json!({"name": "live"}))
+            .expect("test: live node");
+        col.upsert_node_payload(2, &expired)
+            .expect("test: expired node");
+        col.add_edge(GraphEdge::new(10, 1, 2, "KNOWS").expect("test: edge"))
+            .expect("test: add edge");
+        col.flush().expect("test: flush");
+        assert!(
+            col.get_node_payload(2).expect("test: read").is_none(),
+            "a read hides the expired node"
+        );
+    }
+
+    for (purge, stub) in [(false, false), (false, true), (true, false)] {
+        run_doctor(&path, purge, stub).expect("doctor should succeed");
+        let col = open_graph(&path);
+        assert!(
+            crate::graph_doctor::scan_phantom_edges(&col)
+                .expect("test: scan")
+                .is_empty(),
+            "purge={purge} stub={stub}: an edge to a stored node is no phantom"
+        );
+        assert_eq!(
+            col.get_edges(None).len(),
+            1,
+            "purge={purge} stub={stub}: the edge stays"
+        );
+        assert!(
+            col.get_node_payload(2).expect("test: read").is_none(),
+            "purge={purge} stub={stub}: the node is still the expired one, not a stub"
+        );
+    }
+}

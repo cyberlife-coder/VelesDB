@@ -1422,7 +1422,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   than `k` results until the sweep runs. `get_node_payload` reads by the
   same rule: it returned the expired node's payload — to the CLI graph
   commands, the mobile graph API, the REST node-payload route and the
-  Python binding — and now answers `None`.
+  Python binding — and now answers `None`. Whether a node is stored is a
+  separate question with its own answer, `node_is_stored` (on `Collection`
+  and `GraphCollection`), the test an edge's endpoints pass: an expired
+  node is hidden from reads and still stored. `velesdb graph doctor` and
+  the mobile snapshot import ask that one, so the doctor reports no phantom
+  edge for an expired node — `--stub` and `--purge` leave it and its edges
+  alone — and a snapshot edge to one imports, as `add_edge` accepts it.
 
 - **`POST /collections/{name}/points/delete` with an empty `ids` list
   returns `404` for a missing collection** (REST server, 2026-12-12). It
