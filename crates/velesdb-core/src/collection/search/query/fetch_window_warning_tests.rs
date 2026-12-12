@@ -98,7 +98,6 @@ fn main_window_warnings(col: &Collection, sql: &str, winner: u64) -> usize {
         search_opts: &search_opts,
         limit: 1,
         fetch_limit,
-        is_vgb: false,
         ctx: &ctx,
         started_at: ctx.select_started_at(),
     };
