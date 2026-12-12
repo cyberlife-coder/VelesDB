@@ -105,8 +105,9 @@ fn a_rotated_codebook_still_restores_on_rotation_invariant_metrics() {
     }
 }
 
-/// A plain PQ codebook is restored without a rotation, even when an earlier
-/// OPQ training left `rotation.opq` beside it.
+/// A plain PQ codebook is restored without a rotation, even when a
+/// `rotation.opq` sits beside it — the state an earlier version left after
+/// an OPQ training followed by a plain one.
 ///
 /// `codebook.pq` serializes the whole quantizer, rotation field included, so
 /// a plain codebook says `None` on purpose. Attaching the leftover rotation
@@ -118,21 +119,19 @@ fn a_plain_codebook_ignores_a_stale_rotation_file() {
     let vectors = training_vectors();
     create_pq_mode_collection(temp.path(), DistanceMetric::Euclidean, &vectors);
 
-    // First training: OPQ, which writes codebook.pq and rotation.opq.
-    let opq = crate::quantization::train_opq(&vectors, 2, 4, true, 5).expect("test: train OPQ");
-    opq.save_codebook(temp.path())
-        .expect("test: save OPQ codebook");
-    opq.save_rotation(temp.path())
-        .expect("test: save OPQ rotation");
-    // Retraining as plain PQ replaces codebook.pq only.
     let plain =
         crate::quantization::ProductQuantizer::train(&vectors, 2, 4).expect("test: train plain PQ");
     plain
         .save_codebook(temp.path())
         .expect("test: save plain codebook");
+    // Planted after the codebook, since `save_codebook` removes such a
+    // file; the earlier version left it in place.
+    let opq = crate::quantization::train_opq(&vectors, 2, 4, true, 5).expect("test: train OPQ");
+    opq.save_rotation(temp.path())
+        .expect("test: plant the stale rotation");
     assert!(
         temp.path().join("rotation.opq").exists(),
-        "test setup: the stale rotation file must still be on disk"
+        "test setup: the stale rotation file must be on disk"
     );
 
     let reopened = Collection::open(PathBuf::from(temp.path())).expect("test: reopen");

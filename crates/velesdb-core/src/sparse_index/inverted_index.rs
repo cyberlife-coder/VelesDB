@@ -50,7 +50,11 @@ pub(crate) struct FrozenSegment {
 }
 
 impl FrozenSegment {
-    /// Creates a new frozen segment from postings and a document count.
+    /// Creates a new frozen segment from postings alone: its documents are
+    /// the ids the postings name, and its count is how many there are. The
+    /// index holds a document iff some posting list names it, so the count
+    /// needs no second source — a snapshot's recorded count can only
+    /// disagree with it.
     ///
     /// In debug builds, asserts the "sorted ascending by `doc_id`" invariant
     /// documented on the struct. The check runs only under
@@ -59,14 +63,12 @@ impl FrozenSegment {
     /// the assertion during local / CI test runs before shipping a release
     /// binary that relies on the invariant.
     #[cfg(feature = "persistence")]
-    pub(crate) fn new(
-        postings: FxHashMap<u32, (Vec<PostingEntry>, f32)>,
-        doc_count: usize,
-    ) -> Self {
-        let doc_ids = postings
+    pub(crate) fn new(postings: FxHashMap<u32, (Vec<PostingEntry>, f32)>) -> Self {
+        let doc_ids: FxHashSet<u64> = postings
             .values()
             .flat_map(|(entries, _)| entries.iter().map(|e| e.doc_id))
             .collect();
+        let doc_count = doc_ids.len();
         Self::with_doc_ids(postings, doc_ids, doc_count)
     }
 

@@ -3288,7 +3288,7 @@ TRAIN QUANTIZER ON my_collection WITH (m = 8, k = 256);
 - Re-training overwrites the existing quantizer.
 - OPQ can be enabled via the `type` parameter.
 - Trained quantizers are persisted in the collection directory
-  (`codebook.pq` / `rotation.opq` for PQ/OPQ, `rabitq.idx` for RaBitQ,
+  (`codebook.pq` for PQ/OPQ, rotation included; `rabitq.idx` for RaBitQ;
   `sq8.idx` for SQ8) and restored on database open: the PQ cache and the
   RaBitQ/SQ8 encodings are rebuilt by re-encoding the stored vectors (O(n)
   at open).

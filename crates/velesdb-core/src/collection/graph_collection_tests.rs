@@ -1382,3 +1382,23 @@ fn test_search_by_embedding_excludes_ttl_expired_node() {
         "expired node 10 must not be returned by search"
     );
 }
+
+/// `get_node_payload` reads a node by the rule `get` reads it by
+/// (`collection/expiry.rs`): a TTL-expired node the sweep has not removed
+/// yet has no payload to return.
+#[test]
+fn test_get_node_payload_hides_ttl_expired_node() {
+    let (_dir, col) = make_test_collection(None);
+    col.upsert_node_payload(
+        10,
+        &serde_json::json!({"name": "expired", "_veles_expires_at": 1_000_u64}),
+    )
+    .unwrap();
+    col.upsert_node_payload(20, &serde_json::json!({"name": "live"}))
+        .unwrap();
+
+    assert!(col.get(&[10])[0].is_none(), "get hides the expired node");
+    assert!(col.get_node_payload(10).unwrap().is_none());
+    let live = col.get_node_payload(20).unwrap().expect("a live node");
+    assert_eq!(live["name"], "live");
+}

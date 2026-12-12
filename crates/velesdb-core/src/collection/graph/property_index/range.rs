@@ -6,7 +6,7 @@
 // Index population is wired via graph_property_index_wiring.rs;
 // lookups serve the MATCH prefilter (search/query/match_exec/index_prefilter.rs).
 
-use crate::collection::graph::helpers::btree_range_is_valid;
+use crate::index::secondary::btree_range_is_valid;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ops::Bound;

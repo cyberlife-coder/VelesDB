@@ -63,10 +63,10 @@ impl Collection {
             return Ok(());
         }
         // codebook.pq serializes the whole quantizer, rotation field included,
-        // so it alone decides whether the codes live in a rotated basis. The
-        // standalone rotation.opq is not consulted: plain PQ training replaces
-        // codebook.pq and leaves an earlier OPQ run's rotation.opq behind, and
-        // attaching it rotated every vector away from the centroids.
+        // so it alone decides whether the codes live in a rotated basis. A
+        // rotation.opq an earlier version left beside it is not consulted
+        // (attaching it to a plain codebook rotated every vector away from
+        // the centroids); `save_codebook` removes it at its next write.
         // An OPQ rotation puts the codes in a different basis, which Hamming
         // and Jaccard do not survive — the rescore path rotates the query to
         // match, and a rotated "binary" vector is not binary. `train_opq`

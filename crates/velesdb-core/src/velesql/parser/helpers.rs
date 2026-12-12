@@ -61,7 +61,7 @@ pub(crate) fn parse_scalar_from_rule(
 
 /// Parses a `$name` parameter token into [`Value::Parameter`].
 fn parse_parameter_value(raw: &str) -> Value {
-    Value::Parameter(raw.trim_start_matches('$').to_string())
+    Value::Parameter(parameter_name(raw))
 }
 
 /// Parses an integer literal string into [`Value::Integer`] or [`Value::UnsignedInteger`].
@@ -170,15 +170,17 @@ pub(crate) fn strip_identifier_quotes(s: &str) -> String {
     }
 }
 
-/// Unquotes a raw dotted column reference, segment by segment.
+/// Splits a raw dotted reference at each `.` outside backticks and double
+/// quotes, leaving the segments as written. `None` when a quote is left
+/// open.
 ///
-/// `column_name` is an atomic grammar rule, so its consumers receive the raw
-/// text rather than `identifier` children. A `.` inside backticks or double
-/// quotes belongs to the segment, so `"a.b".c` becomes `a.b.c` with two
-/// segments — the same result the WHERE clause reaches from its parse tree.
-/// Toggling on each quote character also handles the `""` escape: it closes
-/// and reopens the quoted region with no character between.
-pub(crate) fn unquote_column_name(raw: &str) -> String {
+/// `column_name`, `column_ref` and `property_access` are atomic grammar
+/// rules, so their consumers receive the raw text rather than `identifier`
+/// children; this is the one scan that tells a separator from a `.` inside
+/// a quoted segment. Toggling on each quote character also handles the `""`
+/// escape: it closes and reopens the quoted region with no character
+/// between.
+fn split_unquoted_dots(raw: &str) -> Option<Vec<&str>> {
     let mut segments = Vec::new();
     let mut open_quote = None;
     let mut start = 0;
@@ -187,14 +189,51 @@ pub(crate) fn unquote_column_name(raw: &str) -> String {
             (None, '`' | '"') => open_quote = Some(ch),
             (Some(quote), _) if ch == quote => open_quote = None,
             (None, '.') => {
-                segments.push(strip_identifier_quotes(&raw[start..index]));
+                segments.push(&raw[start..index]);
                 start = index + 1;
             }
             _ => {}
         }
     }
-    segments.push(strip_identifier_quotes(&raw[start..]));
-    segments.join(".")
+    segments.push(&raw[start..]);
+    open_quote.is_none().then_some(segments)
+}
+
+/// Unquotes a raw dotted column reference, segment by segment.
+///
+/// A `.` inside backticks or double quotes belongs to the segment, so
+/// `"a.b".c` becomes `a.b.c` with two segments — the same result the WHERE
+/// clause reaches from its parse tree. The grammar closes every quote it
+/// opens; text that does not is returned as written.
+pub(crate) fn unquote_column_name(raw: &str) -> String {
+    split_unquoted_dots(raw).map_or_else(
+        || raw.to_string(),
+        |segments| {
+            let names: Vec<String> = segments.into_iter().map(strip_identifier_quotes).collect();
+            names.join(".")
+        },
+    )
+}
+
+/// Splits a raw `table.column` reference into its two unquoted names.
+///
+/// `None` unless the text holds exactly one separator — a `.` outside
+/// quotes — with a name on each side.
+pub(crate) fn split_column_ref(raw: &str) -> Option<(String, String)> {
+    let [table, column] = <[&str; 2]>::try_from(split_unquoted_dots(raw)?).ok()?;
+    if table.is_empty() || column.is_empty() {
+        return None;
+    }
+    Some((
+        strip_identifier_quotes(table),
+        strip_identifier_quotes(column),
+    ))
+}
+
+/// The name of a raw `$name` parameter: `parameter` is an atomic rule over
+/// an identifier, so a quoted name arrives with its quotes.
+pub(crate) fn parameter_name(raw: &str) -> String {
+    strip_identifier_quotes(raw.strip_prefix('$').unwrap_or(raw))
 }
 
 #[cfg(test)]

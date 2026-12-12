@@ -300,3 +300,55 @@ fn test_parse_quoted_column_in_aggregate_and_geo_distance() {
         other => panic!("Expected GeoDistance, got {other:?}"),
     }
 }
+
+/// `property_access` is atomic too: a quoted segment of a dotted ORDER BY
+/// key, or of a MATCH RETURN item, reads as the name WHERE reads.
+#[test]
+fn test_parse_quoted_property_access_in_order_by_and_return() {
+    let fields = |sql: &str| -> Vec<String> {
+        let query = Parser::parse(sql).unwrap();
+        let order_by = query.select.order_by.expect("ORDER BY");
+        order_by
+            .iter()
+            .map(|item| match &item.expr {
+                OrderByExpr::Field(field) => field.clone(),
+                other => panic!("Expected Field, got {other:?}"),
+            })
+            .collect()
+    };
+    assert_eq!(
+        fields(r#"SELECT * FROM t ORDER BY meta.`order`, "meta"."price" DESC, `a.b`.c"#),
+        ["meta.order", "meta.price", "a.b.c"]
+    );
+
+    let query =
+        Parser::parse(r#"MATCH (n:Person) RETURN n."first name", `n` ORDER BY n.`order`"#).unwrap();
+    let returned = query.match_clause.expect("MATCH").return_clause;
+    assert_eq!(returned.items[0].expression, "n.first name");
+    assert_eq!(returned.items[1].expression, "n");
+    let order_by = returned.order_by.expect("ORDER BY");
+    assert!(matches!(&order_by[0].expr, OrderByExpr::Field(f) if f == "n.order"));
+}
+
+/// `parameter` is atomic over an identifier: a quoted parameter name is the
+/// name between the quotes, wherever a parameter is read.
+#[test]
+fn test_parse_quoted_parameter_name() {
+    let query =
+        Parser::parse(r#"SELECT * FROM t WHERE vector NEAR $`q v` AND a = $"my p""#).unwrap();
+    let Some(Condition::And(near, comparison)) = query.select.where_clause else {
+        panic!("Expected AND");
+    };
+    assert!(
+        matches!(&*near, Condition::VectorSearch(v) if v.vector == VectorExpr::Parameter("q v".into()))
+    );
+    assert!(
+        matches!(&*comparison, Condition::Comparison(c) if c.value == Value::Parameter("my p".into()))
+    );
+
+    let query = Parser::parse("SELECT * FROM t WHERE vector SPARSE_NEAR $`s v` LIMIT 3").unwrap();
+    assert!(matches!(
+        &query.select.where_clause,
+        Some(Condition::SparseVectorSearch(s)) if s.vector == SparseVectorExpr::Parameter("s v".into())
+    ));
+}

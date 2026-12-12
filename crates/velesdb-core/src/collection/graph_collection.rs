@@ -574,7 +574,8 @@ impl GraphCollection {
         }
     }
 
-    /// Retrieves node payload.
+    /// Retrieves node payload; `None` for a node that stores none or whose
+    /// TTL has expired, as [`get`](Self::get) reads it.
     ///
     /// # Errors
     ///

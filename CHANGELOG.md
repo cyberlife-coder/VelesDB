@@ -1326,6 +1326,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A boolean orders against a boolean literal in a WHERE, `false` before
+  `true`** (core, 2026-12-12). `SELECT * FROM c WHERE active > false`
+  returned no row and `NOT (active > false)` every row with a non-null
+  `active`: the filter ordered two numbers or two strings only, so the
+  comparison was decided false, where ORDER BY and the graph range index
+  already put `false` before `true`. After: `<`, `<=`, `>`, `>=` and
+  `BETWEEN` order two booleans on every path that answers a WHERE — the
+  payload filter of a SELECT; the payload mirror, which answers a boolean
+  literal from its boolean column and leaves one compared with a number or
+  string column to the filter, so a collection returns the same rows before
+  and after its mirror is built; and a MATCH WHERE (`MATCH (p:Person) WHERE
+  p.active > false`), which decided only `=` and `!=` between booleans. A
+  boolean against a number or a string still satisfies no ordering.
+
+- **A plain PQ codebook no longer picks up a stale OPQ rotation on open**
+  (core, 2026-12-12). `TRAIN QUANTIZER … WITH (type=opq)` stored the
+  rotation twice, inside `codebook.pq` and as `rotation.opq`. Retraining
+  with `type=pq, force=true` replaced `codebook.pq` only, and the next open
+  attached the leftover `rotation.opq` to the plain codebook: every vector
+  was rotated into a basis its centroids were never trained in, and PQ
+  distances stayed wrong until the next training. After: `codebook.pq`,
+  which serializes the whole quantizer, alone says whether the codes are
+  rotated. `rotation.opq` is no longer written; one left by an earlier
+  version is ignored on open and removed the next time the codebook is
+  written (a training or a full flush). `ProductQuantizer::save_rotation`
+  and `load_rotation` remain as a standalone export the engine does not
+  read.
+
 - **A MATCH `BETWEEN` whose bounds order backwards matches nothing instead
   of panicking** (core, 2026-12-10). `MATCH (p:Person) WHERE p.age BETWEEN 30
   AND 10 RETURN p` — or a mixed-type `BETWEEN 10 AND 'a'`, whose string bound
@@ -1333,8 +1361,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prefilter, where `BTreeMap::range` panics on a start above the end, so the
   query aborted. After: both range indexes (`CompositeRangeIndex` behind the
   prefilter, and `RangeIndex::range_*`) answer such a pair with the empty set,
-  as WHERE evaluates it (`graph::helpers::btree_range_is_valid`, tested
-  against `BTreeSet::range` itself on every bound pair).
+  as WHERE evaluates it (`index::secondary::btree_range_is_valid`, tested
+  against `BTreeSet::range` itself on every bound pair). The other two B-tree
+  range lookups answer by the same rule: the secondary payload index, which
+  recognised only an inverted inclusive pair, and
+  `TemporalIndex::range(start, end)`, which panicked on `start > end` and
+  now returns no entry.
 
 - **A quoted column name is unquoted in projections, aggregates and
   `GEO_DISTANCE`, as in WHERE** (core, 2026-12-12). `column_name` is an
@@ -1342,8 +1374,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on the dot inside the quotes and kept them (`"a.b"`), and so did a window
   `ORDER BY` or `PARTITION BY` key; `SUM("price")` and
   `GEO_DISTANCE("loc", …)` kept the quotes on any quoted name. None matched
-  a payload key. Every consumer now unquotes segment by segment, splitting
-  only on a `.` outside backticks or double quotes.
+  a payload key. So did the readers of the atomic `property_access` rule:
+  ``ORDER BY meta.`order` `` and `ORDER BY "meta"."price"` sorted by a field
+  whose name held the quotes, which no row has, leaving the rows unsorted,
+  and `MATCH … RETURN n."first name"` looked up a property named with its
+  quotes. Every consumer of
+  `column_name` and `property_access` now unquotes segment by segment,
+  splitting only on a `.` outside backticks or double quotes — the one scan
+  a JOIN's `table.column` reference is split by. A quoted parameter name
+  (``$`my param` ``) likewise binds the name between the quotes.
 
 - **A graph collection's embedding search skips a TTL-expired node** (core,
   2026-12-12). `GraphCollection::search` / `search_by_embedding` returned a
@@ -1351,12 +1390,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   removed, payload included, while `get` already read it as `None`. Hits
   are now hydrated through the same TTL-aware path as vector search. An
   expired hit is dropped, not replaced, so such a search can return fewer
-  than `k` results until the sweep runs.
+  than `k` results until the sweep runs. `get_node_payload` reads by the
+  same rule: it returned the expired node's payload — to the CLI graph
+  commands, the mobile graph API, the REST node-payload route and the
+  Python binding — and now answers `None`.
 
 - **`POST /collections/{name}/points/delete` with an empty `ids` list
   returns `404` for a missing collection** (REST server, 2026-12-12). It
   returned `200 "No points to delete"` before looking the collection up.
-  The empty-batch no-op on an existing collection is unchanged.
+  The empty-batch no-op on an existing vector collection is unchanged. An
+  existing graph or metadata-only collection now answers the empty batch
+  with `404` (`VELES-002`) too, as it already answered a non-empty one: the
+  points endpoints serve vector collections.
 
 - **A JOIN matches arrays and objects whose nested numbers are equal by
   value** (core, WASM, 2026-12-11). Since #2892 a WHERE `=` finds
@@ -1388,7 +1433,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for good (it is written back into the next snapshot). An empty vector now
   only retires the point, in `insert` and `insert_batch_chunk` alike, so the
   index holds a point iff a posting list names it — before and after a reload.
-  Search results are unchanged: such a point had nothing to score.
+  Search results are unchanged: such a point had nothing to score. A snapshot
+  compacted with such a point keeps its inflated count in its meta file; a
+  load now counts the documents the postings name instead of reading that
+  number, so `doc_count` is right from the first open and the next
+  compaction writes it back corrected.
 
 - **A window's `ORDER BY similarity() DESC` ranks the most similar row first
   under a distance metric** (core, WASM, 2026-12-04). On a Euclidean
@@ -1559,7 +1608,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `2` (the row writer keeps the last), so `get_row_idx_by_pk(1)` found a row
   `filter_eq_int("id", 1)` did not, and a second insert of `2` succeeded,
   leaving two live rows with key `2`. After: the primary key is read as the
-  last entry, the value stored, on `insert_row` and `upsert` alike.
+  last entry, the value stored, on `insert_row` and `upsert` alike, and
+  `batch_upsert` reports a failed row under that key (it reported the first
+  entry).
 - **A BM25 or sparse WAL with an empty or short frame no longer panics on
   open** (core, 2026-12-02). Replay read the opcode of a zero-length frame
   past the end of the file, so a WAL ending in zeros — what a power cut after

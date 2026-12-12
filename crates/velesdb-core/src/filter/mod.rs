@@ -42,7 +42,7 @@ pub(crate) use point_ids::{exact_as_f64, value_as_point_id};
 
 // The WHERE `=` truth, for the inline pattern properties every MATCH engine
 // tests (`velesql::inline_properties_hold`).
-pub(crate) use matching::equality_truth;
+pub(crate) use matching::{compare_values, equality_truth};
 
 /// A filter for metadata-based search refinement.
 ///

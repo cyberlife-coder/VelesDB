@@ -83,6 +83,18 @@ mod tests {
         assert_eq!(range.len(), 2);
     }
 
+    /// A range whose start is after its end holds no event; it is not the
+    /// panic `BTreeMap::range` answers such bounds with.
+    #[test]
+    fn test_temporal_index_range_backwards_bounds_is_empty() {
+        let index = TemporalIndex::new();
+        index.insert(1, 1000);
+        index.insert(2, 2000);
+
+        assert!(index.range(2000, 1000).is_empty());
+        assert_eq!(index.range(1000, 1000).len(), 1);
+    }
+
     #[test]
     fn test_temporal_index_serialize_deserialize() {
         let index = TemporalIndex::new();

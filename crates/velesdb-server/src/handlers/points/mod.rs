@@ -421,11 +421,13 @@ pub struct BulkDeleteRequest {
 ///
 /// # Empty payload semantics
 ///
-/// `{ "ids": [] }` on an existing collection is a successful no-op: the
+/// `{ "ids": [] }` on a vector collection is a successful no-op: the
 /// response is `200 OK` with `deleted_count = 0`. The collection is looked
-/// up first, so an empty batch for a missing collection gets `404`. This matches Kubernetes-style
-/// idempotent batch APIs and lets callers send empty batches without
-/// special-casing on the client side.
+/// up first, so an empty batch gets the `404` a non-empty one gets — for a
+/// missing collection, and for a graph or metadata-only one, which this
+/// endpoint does not serve. This matches Kubernetes-style idempotent batch
+/// APIs and lets callers send empty batches without special-casing on the
+/// client side.
 ///
 /// # Limits
 ///

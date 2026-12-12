@@ -391,7 +391,9 @@ fn objects_equal(a: &serde_json::Map<String, Value>, b: &serde_json::Map<String,
             .all(|(key, x)| b.get(key).is_some_and(|y| values_equal(x, y)))
 }
 
-/// Compares two JSON values.
+/// Compares two JSON values: the one ordering a WHERE decides `<`, `<=`,
+/// `>`, `>=` and `BETWEEN` by. The payload mirror's bool column and a MATCH
+/// WHERE on a bool property call it too, so they order as this filter does.
 ///
 /// Booleans order `false < true`, as ORDER BY sorts them
 /// ([`crate::velesql::compare_json_values`]) and the graph range index
@@ -399,7 +401,7 @@ fn objects_equal(a: &serde_json::Map<String, Value>, b: &serde_json::Map<String,
 /// vs String): such values are known not to satisfy any ordering. `NULL`
 /// operands never reach it — [`operand`] and [`known_literal`] make those
 /// UNKNOWN first.
-fn compare_values(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
+pub(crate) fn compare_values(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
     match (a, b) {
         // Exactly, an integer and a float included (`2^53 + 1 > 2^53.0`).
         (Value::Number(a), Value::Number(b)) => Some(crate::velesql::compare_numbers(a, b)),

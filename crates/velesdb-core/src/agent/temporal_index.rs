@@ -10,8 +10,10 @@
 // These values are validated against buffer bounds before use.
 #![allow(clippy::cast_possible_truncation)]
 
+use crate::index::secondary::btree_range_is_valid;
 use parking_lot::RwLock;
 use std::collections::BTreeMap;
+use std::ops::Bound;
 
 /// Entry in the temporal index.
 #[derive(Debug, Clone)]
@@ -102,13 +104,18 @@ impl TemporalIndex {
     ///
     /// # Returns
     ///
-    /// Vector of (id, timestamp) pairs within the range.
+    /// Vector of (id, timestamp) pairs within the range; empty when `start`
+    /// is after `end`.
     #[must_use]
     pub fn range(&self, start: i64, end: i64) -> Vec<TemporalEntry> {
+        let bounds = (Bound::Included(start), Bound::Included(end));
+        if !btree_range_is_valid(&bounds.0, &bounds.1) {
+            return Vec::new();
+        }
         let by_ts = self.by_timestamp.read();
         let mut results = Vec::new();
 
-        for (&ts, ids) in by_ts.range(start..=end) {
+        for (&ts, ids) in by_ts.range(bounds) {
             for &id in ids {
                 results.push(TemporalEntry { id, timestamp: ts });
             }

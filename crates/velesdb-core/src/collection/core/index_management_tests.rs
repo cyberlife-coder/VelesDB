@@ -554,6 +554,34 @@ mod tests {
         assert!(bm.contains(4));
     }
 
+    /// A BETWEEN whose bounds order backwards prefilters to no row: the
+    /// secondary index answers the pair as an empty range.
+    #[test]
+    fn test_build_prefilter_bitmap_between_backwards_bounds_is_empty() {
+        let (collection, _temp) = create_test_collection();
+        collection
+            .create_index("price")
+            .expect("test: index creation");
+        populate_price_index(&collection);
+
+        let filter = crate::filter::Filter::new(crate::filter::Condition::And {
+            conditions: vec![
+                crate::filter::Condition::Gte {
+                    field: "price".to_string(),
+                    value: serde_json::json!(40),
+                },
+                crate::filter::Condition::Lte {
+                    field: "price".to_string(),
+                    value: serde_json::json!(20),
+                },
+            ],
+        });
+        let bitmap = collection
+            .build_prefilter_bitmap(&filter)
+            .expect("test: an indexed BETWEEN produces a bitmap");
+        assert!(bitmap.is_empty());
+    }
+
     #[test]
     fn test_build_prefilter_bitmap_range_no_index() {
         let (collection, _temp) = create_test_collection();

@@ -1,5 +1,6 @@
 //! GROUP BY, HAVING, and ORDER BY clause parsing.
 
+use super::super::helpers::unquote_column_name;
 use super::super::{extract_identifier, Rule};
 use super::validation;
 use crate::velesql::ast::{
@@ -181,7 +182,8 @@ impl Parser {
                     ));
                 }
                 Rule::property_access => {
-                    return Ok((OrderByExpr::Field(inner_pair.as_str().to_string()), false))
+                    let field = unquote_column_name(inner_pair.as_str());
+                    return Ok((OrderByExpr::Field(field), false));
                 }
                 _ => {}
             }
