@@ -486,10 +486,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   vector check `check_len` is: a collection that stores no vector refuses a
   written vector with `VELES-014`, one that stores vectors checks its
   dimension (`VELES-004`). The DML binder (`VectorColumn`), every API write
-  entry point (`Collection::upsert`, `upsert_bulk`, `upsert_bulk_from_raw` on
-  a graph, `MetadataCollection::upsert`) and the WASM executor apply it; the
-  raw bulk path on a metadata collection still compares its buffer's
-  dimension with 0 (`VELES-004`). Through the
+  entry point (`Collection::upsert`, `upsert_bulk`, `upsert_bulk_from_raw`,
+  `MetadataCollection::upsert`) and the WASM executor apply it. Through the
   collection API a point with an empty vector writes no vector: each kind of
   collection writes its points by one rule, shared by `upsert` and
   `upsert_bulk` (`RowUniverse::of`), so a metadata collection takes such a
@@ -1361,10 +1359,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   TTL through `PATCH /collections/{name}/points/{id}/ttl` — left its sparse
   indexes; `SPARSE_NEAR` and a sparse or hybrid search no longer found it.
   After: both write the row back through `Collection::write_back` (also on
+
+- **`UPDATE`, a TTL change and an agent-memory rewrite keep a row's sparse
+  vectors** (core, REST, WASM, 2026-12-12). Each rewrites a row it read, and
+  a read returns no sparse vectors: the row was upserted back without them,
+  and an upsert states what the point is, so every row an `UPDATE` touched,
+  every point given a TTL through `PATCH /collections/{name}/points/{id}/ttl`
+  and every memory rewritten by `set_ttl_durable`,
+  `SemanticMemory::update_metadata` or `ProceduralMemory::reinforce` left its
+  sparse indexes; `SPARSE_NEAR` and a sparse or hybrid search no longer found
+  it. After: all write the row back through `Collection::write_back` (also on
   `AnyCollection`), an upsert that leaves the sparse vectors a row does not
   carry as they are, on a vector, a graph and a metadata collection alike.
   `upsert` is unchanged: a point upserted without sparse vectors has none.
-  WASM, which rewrites a row in place, already kept them.
+  The WASM executor's `UPDATE`, which rewrites a row in place, already kept
+  them; its `INSERT` and `UPSERT` left the postings of a row they replaced,
+  so `SPARSE_NEAR` kept answering for a row restated without them — they are
+  retired now, as core's upsert retires them (the store's own `insert` is
+  unchanged: there `sparse_insert` and `sparse_remove` own the postings).
 
 - **`upsert_bulk_from_raw` writes a metadata collection's rows instead of
   panicking** (core, 2026-12-12). The flat bulk path sent a metadata

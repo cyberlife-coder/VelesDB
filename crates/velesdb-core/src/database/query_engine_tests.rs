@@ -198,7 +198,7 @@ fn sparse_near_ids(db: &Database, table: &str) -> Vec<u64> {
 /// An UPDATE rewrites the rows it read, and a read returns no sparse
 /// vectors: it used to upsert them back, which dropped the sparse vectors
 /// of every row it touched — `SPARSE_NEAR` no longer found them. It keeps
-/// them now, on a vector and on a metadata collection.
+/// them now, on a vector collection, a metadata collection and a graph.
 #[test]
 fn test_execute_query_update_keeps_sparse_vectors() {
     let dir = tempdir().unwrap();
@@ -207,8 +207,22 @@ fn test_execute_query_update_keeps_sparse_vectors() {
         .unwrap();
     db.create_collection_typed("notes", &crate::CollectionType::MetadataOnly)
         .unwrap();
+    db.create_collection_typed(
+        "nodes",
+        &crate::CollectionType::Graph {
+            dimension: Some(2),
+            metric: DistanceMetric::Cosine,
+            schema: crate::collection::GraphSchema::schemaless(),
+        },
+    )
+    .unwrap();
     let sparse = crate::index::sparse::SparseVector::new(vec![(7, 1.0)]);
-    for (table, vector) in [("docs", vec![1.0, 0.0]), ("notes", vec![])] {
+    let tables = [
+        ("docs", vec![1.0, 0.0]),
+        ("notes", vec![]),
+        ("nodes", vec![]),
+    ];
+    for (table, vector) in tables {
         db.get_any_collection(table)
             .unwrap()
             .upsert(vec![Point::with_sparse(

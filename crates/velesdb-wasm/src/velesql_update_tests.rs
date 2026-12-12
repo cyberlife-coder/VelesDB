@@ -168,3 +168,24 @@ fn set_vector_is_refused_on_a_metadata_collection_and_at_another_dimension() {
     .expect_err("test: dimension");
     assert!(err.to_string().contains("dimension mismatch"), "{err}");
 }
+
+/// An `UPDATE` rewrites the fields it names: the sparse postings of the rows
+/// it touches stay, as in core (`Collection::write_back`).
+#[test]
+fn test_update_keeps_the_sparse_postings_of_the_rows_it_rewrites() {
+    let mut db = DatabaseInner::new();
+    seed_metadata_docs(&mut db);
+    let store = db.get_shared_store("docs").expect("test: store");
+    store
+        .borrow_mut()
+        .sparse_insert(1, &[7], &[1.0])
+        .expect("test: sparse insert");
+    let stmt = parse_update("UPDATE docs SET title = 'renamed' WHERE id = 1");
+
+    execute(&db, &stmt, &parse_params(None).expect("test: p")).expect("test: update");
+
+    assert!(
+        store.borrow_mut().sparse_remove(1),
+        "the rewritten row's postings must still be there"
+    );
+}

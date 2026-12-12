@@ -27,7 +27,10 @@ impl Collection {
     /// - Returns [`crate::error::Error::InvalidVector`] if `vectors.len() != ids.len() * dimension`.
     /// - Returns [`crate::error::Error::InvalidVector`] if any vector component is NaN or infinite
     ///   (same gate as the `Point` path — a stored NaN corrupts HNSW ordering persistently).
-    /// - Returns [`crate::error::Error::DimensionMismatch`] if `dimension` does not match the collection.
+    /// - Returns [`crate::error::Error::DimensionMismatch`] if `dimension` does not match a
+    ///   collection that stores vectors.
+    /// - Returns [`crate::error::Error::VectorNotAllowed`] if the buffer holds vectors for a
+    ///   collection that stores none (a metadata collection, a graph without embeddings).
     ///
     /// A graph and a metadata collection write the rows by their own rule,
     /// as [`Self::upsert_bulk`] does — which takes points, so their rows are

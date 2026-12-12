@@ -643,19 +643,21 @@ fn the_flat_bulk_path_refuses_a_vector_on_a_metadata_collection() {
 
 /// The three kinds of collection, each holding row 1 with a payload and the
 /// sparse vector `kw` → term 7: a vector collection's row and a graph's
-/// embedded node carry a vector, a graph's other node and a metadata row
-/// none.
+/// embedded node carry a vector; a graph's other node, the node of a graph
+/// without embeddings and a metadata row none.
 fn rows_with_sparse() -> Vec<(&'static str, TempDir, Collection)> {
     let vectors_dir = tempfile::tempdir().expect("test: tempdir");
     let vectors = Collection::create(PathBuf::from(vectors_dir.path()), 2, DistanceMetric::Cosine)
         .expect("test: vector collection");
     let (embedded_dir, embedded) = graph(Some(2));
     let (bare_dir, bare) = graph(Some(2));
+    let (plain_dir, plain) = graph(None);
     let (metadata_dir, metadata) = metadata_rows();
     let kinds = vec![
         ("vectors", vec![1.0, 0.0], vectors_dir, vectors),
         ("embedded node", vec![1.0, 0.0], embedded_dir, embedded),
         ("bare node", vec![], bare_dir, bare),
+        ("plain graph", vec![], plain_dir, plain),
         ("metadata", vec![], metadata_dir, metadata),
     ];
     kinds
@@ -724,5 +726,33 @@ fn write_back_writes_the_sparse_vectors_a_row_carries() {
         tagged.sort_unstable();
         assert_eq!(tagged, vec![1, 2], "{kind}");
         assert_eq!(collection.len(), 2, "{kind}");
+    }
+}
+
+/// A batch naming an id twice is written as the same rows written one after
+/// the other: the last payload is the one stored, the sparse vector a row
+/// names is written, and a later row naming none leaves it.
+#[test]
+fn write_back_resolves_a_repeated_id_as_sequential_writes_do() {
+    for (kind, _dir, collection) in rows_with_sparse() {
+        let row = collection.get(&[1]).remove(0).expect("test: row 1");
+        let mut tagged = row.clone();
+        tagged.payload = Some(json!({"n": 2}));
+        tagged.sparse_vectors = Some(sparse("tags", 9));
+        let mut last = row;
+        last.payload = Some(json!({"n": 3}));
+
+        collection
+            .write_back([tagged, last])
+            .expect("test: write back");
+
+        assert_eq!(
+            stored(&collection, 1).and_then(|(_, payload)| payload),
+            Some(json!({"n": 3})),
+            "{kind}: the last payload"
+        );
+        assert_eq!(sparse_ids(&collection, "kw", 7), vec![1], "{kind}");
+        assert_eq!(sparse_ids(&collection, "tags", 9), vec![1], "{kind}");
+        assert_eq!(collection.len(), 1, "{kind}");
     }
 }

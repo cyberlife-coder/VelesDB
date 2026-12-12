@@ -263,8 +263,8 @@ impl Collection {
     /// detection compares storage IDs against HNSW mappings and re-indexes
     /// any missing vectors. The recovery window is bounded by one batch.
     ///
-    /// Sparse vectors are not phase work: `apply_sparse_batch_upsert`
-    /// replaces them afterwards.
+    /// Sparse vectors are not phase work: the caller writes them afterwards
+    /// ([`Self::write_row_sparse`]).
     fn upsert_storage_and_index(&self, points: &[Point], storage_mode: StorageMode) -> Result<()> {
         let ids: Vec<u64> = points.iter().map(|p| p.id).collect();
         let writes = payload_writes(points);

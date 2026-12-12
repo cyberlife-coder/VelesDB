@@ -218,6 +218,19 @@ pub(super) fn upsert_points(
         .map_err(|e| AgentMemoryError::CollectionError(e.to_string()))
 }
 
+/// Writes back points read from a collection and changed since: their
+/// vector and payload are replaced, and the sparse vectors they store —
+/// which a read does not return — are left as they are
+/// (`Collection::write_back`).
+pub(super) fn write_back_points(
+    collection: &Collection,
+    points: Vec<Point>,
+) -> Result<(), AgentMemoryError> {
+    collection
+        .write_back(points)
+        .map_err(|e| AgentMemoryError::CollectionError(e.to_string()))
+}
+
 /// Searches a collection by vector similarity at `quality`; `None` keeps the
 /// collection's own runtime quality.
 pub(super) fn search_collection(
@@ -618,14 +631,9 @@ pub(super) fn set_ttl_durable(
             "memory id {id} in {collection_name} has a non-object payload; cannot persist TTL"
         )));
     }
-    upsert_points(
+    write_back_points(
         &collection,
-        vec![Point {
-            id,
-            vector: point.vector,
-            payload: Some(payload),
-            sparse_vectors: point.sparse_vectors,
-        }],
+        vec![Point::new(id, point.vector, Some(payload))],
     )?;
     ttl.set_expiry(kind, id, expires_at);
     Ok(())

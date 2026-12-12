@@ -16,11 +16,11 @@
 //! Both writes run the same payload effects (BM25, histograms:
 //! `Collection::apply_payload_effects`), and both store the sparse vectors a
 //! row carries, which are independent of its dense one. Every write entry
-//! point of a graph — `upsert`, `upsert_bulk`, `upsert_bulk_from_raw`,
-//! `upsert_metadata`, streaming (which drains through `upsert`) and
-//! `AnyCollection::upsert` — goes through these rules. A metadata
-//! collection's rows are written by the payload half of the same rule
-//! ([`Collection::write_payload_rows`]), by `upsert` and `upsert_bulk` alike.
+//! point of a graph — `upsert`, `write_back`, `upsert_bulk`,
+//! `upsert_bulk_from_raw`, `upsert_metadata`, streaming (which drains through
+//! `upsert`) and their `AnyCollection` forms — goes through these rules. A
+//! metadata collection's rows are written by the payload half of the same
+//! rule ([`Collection::write_payload_rows`]), by each of those entry points.
 
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
