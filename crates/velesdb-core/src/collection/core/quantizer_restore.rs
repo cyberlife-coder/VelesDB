@@ -1,7 +1,7 @@
 //! Quantizer restore at collection open (PQ codebook / `RaBitQ` index).
 //!
 //! `TRAIN QUANTIZER` persists trained artifacts in the collection directory
-//! (`codebook.pq`, `rotation.opq`, `rabitq.idx`); this module reloads them on
+//! (`codebook.pq`, `rabitq.idx`); this module reloads them on
 //! [`Collection::open`] so quantized search survives a restart. Without this
 //! step the PQ ADC rescore path and the `RaBitQ` binary-traversal backend
 //! would silently fall back to full-precision f32 search after reopen.
@@ -35,7 +35,7 @@ impl Collection {
         }
     }
 
-    /// Restores the persisted PQ codebook (and OPQ rotation) and rebuilds the
+    /// Restores the persisted PQ codebook (OPQ rotation included) and rebuilds the
     /// PQ cache by re-encoding every stored vector.
     ///
     /// Lock order: `vector_storage` (2) → `pq_cache` (4) → `pq_quantizer` (5),
@@ -44,7 +44,7 @@ impl Collection {
         if self.storage.pq_quantizer.read().is_some() {
             return Ok(());
         }
-        let Some(mut pq) = ProductQuantizer::load_codebook(&self.storage.path)? else {
+        let Some(pq) = ProductQuantizer::load_codebook(&self.storage.path)? else {
             return Ok(());
         };
         // Warn-and-degrade like the RaBitQ restore below: a stale or foreign
@@ -62,11 +62,11 @@ impl Collection {
             );
             return Ok(());
         }
-        // codebook.pq serializes the rotation when trained via OPQ; the
-        // standalone rotation.opq artifact covers codebooks saved without it.
-        if pq.rotation.is_none() {
-            pq.rotation = ProductQuantizer::load_rotation(&self.storage.path)?;
-        }
+        // codebook.pq serializes the whole quantizer, rotation field included,
+        // so it alone decides whether the codes live in a rotated basis. The
+        // standalone rotation.opq is not consulted: plain PQ training replaces
+        // codebook.pq and leaves an earlier OPQ run's rotation.opq behind, and
+        // attaching it rotated every vector away from the centroids.
         // An OPQ rotation puts the codes in a different basis, which Hamming
         // and Jaccard do not survive — the rescore path rotates the query to
         // match, and a rotated "binary" vector is not binary. `train_opq`

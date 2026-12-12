@@ -46,24 +46,27 @@ fn plant_opq_codebook(dir: &std::path::Path, vectors: &[Vec<f32>]) {
     pq.save_codebook(dir).expect("test: save codebook");
 }
 
+/// Creates a populated collection in `dir` whose storage mode is PQ, so the
+/// next `Collection::open` runs `restore_persisted_pq`.
+fn create_pq_mode_collection(dir: &std::path::Path, metric: DistanceMetric, vectors: &[Vec<f32>]) {
+    let coll =
+        Collection::create(PathBuf::from(dir), DIM, metric).expect("test: create collection");
+    coll.upsert(points(vectors)).expect("test: upsert");
+    // Restore is gated on the storage mode, which training flips alongside
+    // writing the codebook; without it `restore_persisted_pq` never runs
+    // and every assertion below would pass for the wrong reason.
+    {
+        let mut config = coll.config_write();
+        config.storage_mode = crate::StorageMode::ProductQuantization;
+    }
+    coll.save_config().expect("test: persist config");
+    coll.flush_full().expect("test: flush");
+}
+
 fn restore_with_metric(metric: DistanceMetric) -> bool {
     let temp = tempfile::tempdir().expect("test: temp dir");
     let vectors = training_vectors();
-
-    {
-        let coll = Collection::create(PathBuf::from(temp.path()), DIM, metric)
-            .expect("test: create collection");
-        coll.upsert(points(&vectors)).expect("test: upsert");
-        // Restore is gated on the storage mode, which training flips alongside
-        // writing the codebook; without it `restore_persisted_pq` never runs
-        // and every assertion below would pass for the wrong reason.
-        {
-            let mut config = coll.config_write();
-            config.storage_mode = crate::StorageMode::ProductQuantization;
-        }
-        coll.save_config().expect("test: persist config");
-        coll.flush_full().expect("test: flush");
-    }
+    create_pq_mode_collection(temp.path(), metric, &vectors);
 
     plant_opq_codebook(temp.path(), &vectors);
 
@@ -100,4 +103,46 @@ fn a_rotated_codebook_still_restores_on_rotation_invariant_metrics() {
             "{metric:?}: an OPQ codebook must still restore"
         );
     }
+}
+
+/// A plain PQ codebook is restored without a rotation, even when an earlier
+/// OPQ training left `rotation.opq` beside it.
+///
+/// `codebook.pq` serializes the whole quantizer, rotation field included, so
+/// a plain codebook says `None` on purpose. Attaching the leftover rotation
+/// rotated every vector into a basis the centroids were never trained in,
+/// and every PQ distance after the reopen was silently wrong.
+#[test]
+fn a_plain_codebook_ignores_a_stale_rotation_file() {
+    let temp = tempfile::tempdir().expect("test: temp dir");
+    let vectors = training_vectors();
+    create_pq_mode_collection(temp.path(), DistanceMetric::Euclidean, &vectors);
+
+    // First training: OPQ, which writes codebook.pq and rotation.opq.
+    let opq = crate::quantization::train_opq(&vectors, 2, 4, true, 5).expect("test: train OPQ");
+    opq.save_codebook(temp.path())
+        .expect("test: save OPQ codebook");
+    opq.save_rotation(temp.path())
+        .expect("test: save OPQ rotation");
+    // Retraining as plain PQ replaces codebook.pq only.
+    let plain =
+        crate::quantization::ProductQuantizer::train(&vectors, 2, 4).expect("test: train plain PQ");
+    plain
+        .save_codebook(temp.path())
+        .expect("test: save plain codebook");
+    assert!(
+        temp.path().join("rotation.opq").exists(),
+        "test setup: the stale rotation file must still be on disk"
+    );
+
+    let reopened = Collection::open(PathBuf::from(temp.path())).expect("test: reopen");
+    let rotation = reopened
+        .pq_quantizer_read()
+        .as_ref()
+        .map(|pq| pq.rotation.is_some());
+    assert_eq!(
+        rotation,
+        Some(false),
+        "the plain codebook must restore, without a stale OPQ rotation"
+    );
 }
