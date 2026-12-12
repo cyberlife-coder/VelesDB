@@ -285,6 +285,46 @@ fn test_get_edge_returns_the_edge_by_id() {
     assert!(col.get_edge(7).is_none(), "edge gone after remove");
 }
 
+/// `upsert_node` names a payload and, at most, an embedding: it has no way
+/// to state a node's sparse vectors, so it leaves them — with an embedding
+/// as without one. Given an embedding it used to upsert the node, and an
+/// upsert without sparse vectors drops the stored ones.
+#[test]
+fn test_upsert_node_keeps_the_sparse_vectors_of_the_node() {
+    let (_dir, col) = make_test_collection(Some(2));
+    let term = crate::index::sparse::SparseVector::new(vec![(7, 1.0)]);
+    let sparse = std::collections::BTreeMap::from([("kw".to_string(), term.clone())]);
+    col.inner
+        .upsert([Point::with_sparse(
+            1,
+            vec![1.0, 0.0],
+            Some(serde_json::json!({"name": "Ada"})),
+            Some(sparse),
+        )])
+        .unwrap();
+    let sparse_ids = || -> Vec<u64> {
+        col.inner
+            .sparse_hits("kw", &term, 10, None, None)
+            .unwrap()
+            .iter()
+            .map(|hit| hit.point.id)
+            .collect()
+    };
+    assert_eq!(sparse_ids(), vec![1], "seeded");
+
+    col.upsert_node(1, &serde_json::json!({"name": "Ada L."}), None)
+        .unwrap();
+    assert_eq!(sparse_ids(), vec![1], "payload only");
+
+    col.upsert_node(1, &serde_json::json!({"name": "Ada"}), Some(vec![0.0, 1.0]))
+        .unwrap();
+    assert_eq!(sparse_ids(), vec![1], "with an embedding");
+    assert_eq!(
+        col.get_node_payload(1).unwrap(),
+        Some(serde_json::json!({"name": "Ada"}))
+    );
+}
+
 #[test]
 fn test_upsert_node_without_vector_stores_payload_only() {
     // No embeddings: the `None`-vector branch delegates to upsert_node_payload.

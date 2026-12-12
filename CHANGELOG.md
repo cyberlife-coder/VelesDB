@@ -1352,14 +1352,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `load_rotation` remain as a standalone export the engine does not
   read.
 
-- **`UPDATE` and a TTL change keep a row's sparse vectors** (core, REST,
-  2026-12-12). Both rewrite a row they read, and a read returns no sparse
-  vectors: the row was upserted back without them, and an upsert states what
-  the point is, so every row an `UPDATE` touched — and every point given a
-  TTL through `PATCH /collections/{name}/points/{id}/ttl` — left its sparse
-  indexes; `SPARSE_NEAR` and a sparse or hybrid search no longer found it.
-  After: both write the row back through `Collection::write_back` (also on
-
 - **`UPDATE`, a TTL change and an agent-memory rewrite keep a row's sparse
   vectors** (core, REST, WASM, 2026-12-12). Each rewrites a row it read, and
   a read returns no sparse vectors: the row was upserted back without them,
@@ -1371,6 +1363,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it. After: all write the row back through `Collection::write_back` (also on
   `AnyCollection`), an upsert that leaves the sparse vectors a row does not
   carry as they are, on a vector, a graph and a metadata collection alike.
+  `GraphCollection::upsert_node` given an embedding upserted the node too,
+  where the same call without one kept its sparse vectors; it writes back
+  as well — it names a payload and an embedding, never a sparse vector.
   `upsert` is unchanged: a point upserted without sparse vectors has none.
   The WASM executor's `UPDATE`, which rewrites a row in place, already kept
   them; its `INSERT` and `UPSERT` left the postings of a row they replaced,

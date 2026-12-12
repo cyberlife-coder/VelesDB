@@ -556,6 +556,10 @@ impl GraphCollection {
 
     /// Inserts or updates a node payload, optionally with an embedding vector.
     ///
+    /// The sparse vectors the node stores are left as they are, with an
+    /// embedding as without one: this call names none, so it states none
+    /// (`Collection::write_back`).
+    ///
     /// # Errors
     ///
     /// Returns an error if storage fails, the vector dimension is invalid, or
@@ -567,9 +571,10 @@ impl GraphCollection {
         vector: Option<Vec<f32>>,
     ) -> Result<()> {
         match vector {
-            Some(vector) => self
-                .inner
-                .upsert([Point::new(node_id, vector, Some(payload.clone()))]),
+            Some(vector) => {
+                self.inner
+                    .write_back([Point::new(node_id, vector, Some(payload.clone()))])
+            }
             None => self.upsert_node_payload(node_id, payload),
         }
     }
