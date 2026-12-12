@@ -1,6 +1,6 @@
 //! SELECT list, column, and aggregate parsing.
 
-use super::super::helpers::strip_identifier_quotes;
+use super::super::helpers::unquote_column_name;
 use super::super::{extract_identifier, Rule};
 use super::validation;
 use crate::velesql::ast::LEGACY_WINDOW_SCORE;
@@ -273,7 +273,7 @@ impl Parser {
         if raw.eq_ignore_ascii_case("score") {
             return AggregateArg::Score;
         }
-        AggregateArg::Column(raw.to_string())
+        AggregateArg::Column(unquote_column_name(raw))
     }
 
     pub(crate) fn parse_column(pair: pest::iterators::Pair<Rule>) -> Result<Column, ParseError> {
@@ -287,19 +287,7 @@ impl Parser {
     }
 
     pub(crate) fn parse_column_name(pair: &pest::iterators::Pair<Rule>) -> String {
-        let raw = pair.as_str();
-        Self::strip_quotes_from_column_name(raw)
-    }
-
-    fn strip_quotes_from_column_name(raw: &str) -> String {
-        if raw.contains('.') {
-            raw.split('.')
-                .map(strip_identifier_quotes)
-                .collect::<Vec<_>>()
-                .join(".")
-        } else {
-            strip_identifier_quotes(raw)
-        }
+        unquote_column_name(pair.as_str())
     }
 
     // ────────────────────────────────────────────────────────────

@@ -1,6 +1,6 @@
 //! WHERE clause and condition parsing.
 
-use super::helpers::compare_op_from_str;
+use super::helpers::{compare_op_from_str, unquote_column_name};
 use super::{extract_identifier, Rule};
 use crate::metrics::global_guardrails_metrics;
 use crate::velesql::ast::{
@@ -26,7 +26,8 @@ impl Parser {
             .collect();
 
         if parts.is_empty() {
-            pair.as_str().to_string()
+            // The atomic `column_name` rule exposes no `identifier` children.
+            unquote_column_name(pair.as_str())
         } else {
             parts.join(".")
         }

@@ -254,3 +254,49 @@ fn test_regression_order_by_similarity_two_arg() {
     let order_by = query.select.order_by.as_ref().unwrap();
     assert!(matches!(&order_by[0].expr, OrderByExpr::Similarity(_)));
 }
+
+// ========== Quoted identifiers containing a dot ==========
+
+/// A quoted projection segment that contains a `.` must be unquoted the same
+/// way the WHERE clause unquotes it (`"a.b"` -> `a.b`), not split on the dot
+/// inside the quotes, which leaves the quote characters in the column name.
+#[test]
+fn test_parse_projection_quoted_identifier_containing_dot() {
+    let query = Parser::parse(r#"SELECT "a.b", `x.y` FROM t WHERE "a.b" = 1"#).unwrap();
+    let where_col = match &query.select.where_clause {
+        Some(Condition::Comparison(c)) => c.column.clone(),
+        other => panic!("Expected comparison, got {other:?}"),
+    };
+    assert_eq!(where_col, "a.b");
+    match &query.select.columns {
+        SelectColumns::Columns(cols) => {
+            assert_eq!(
+                cols[0].name, where_col,
+                "projection must unquote like WHERE"
+            );
+            assert_eq!(cols[1].name, "x.y");
+        }
+        other => panic!("Expected Columns, got {other:?}"),
+    }
+}
+
+/// Every consumer of the atomic `column_name` rule unquotes its identifier:
+/// an aggregate argument and a `GEO_DISTANCE` column used to keep the quotes.
+#[test]
+fn test_parse_quoted_column_in_aggregate_and_geo_distance() {
+    let query = Parser::parse(r#"SELECT SUM("price"), AVG(`a.b`) FROM t"#).unwrap();
+    match &query.select.columns {
+        SelectColumns::Aggregations(aggs) => {
+            assert_eq!(aggs[0].argument, AggregateArg::Column("price".to_string()));
+            assert_eq!(aggs[1].argument, AggregateArg::Column("a.b".to_string()));
+        }
+        other => panic!("Expected Aggregations, got {other:?}"),
+    }
+
+    let query =
+        Parser::parse(r#"SELECT * FROM t WHERE GEO_DISTANCE("loc", 1.0, 2.0) < 5"#).unwrap();
+    match &query.select.where_clause {
+        Some(Condition::GeoDistance(geo)) => assert_eq!(geo.column, "loc"),
+        other => panic!("Expected GeoDistance, got {other:?}"),
+    }
+}
