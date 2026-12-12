@@ -1318,6 +1318,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A quoted column name is unquoted in projections, aggregates and
+  `GEO_DISTANCE`, as in WHERE** (core, 2026-12-12). `column_name` is an
+  atomic grammar rule, so its consumers read raw text. `SELECT "a.b"` split
+  on the dot inside the quotes and kept them (`"a.b"`), and so did a window
+  `ORDER BY` or `PARTITION BY` key; `SUM("price")` and
+  `GEO_DISTANCE("loc", …)` kept the quotes on any quoted name. None matched
+  a payload key. Every consumer now unquotes segment by segment, splitting
+  only on a `.` outside backticks or double quotes.
+
+- **A graph collection's embedding search skips a TTL-expired node** (core,
+  2026-12-12). `GraphCollection::search` / `search_by_embedding` returned a
+  node whose `_veles_expires_at` had passed but which the sweep had not yet
+  removed, payload included, while `get` already read it as `None`. Hits
+  are now hydrated through the same TTL-aware path as vector search. An
+  expired hit is dropped, not replaced, so such a search can return fewer
+  than `k` results until the sweep runs.
+
+- **`POST /collections/{name}/points/delete` with an empty `ids` list
+  returns `404` for a missing collection** (REST server, 2026-12-12). It
+  returned `200 "No points to delete"` before looking the collection up.
+  The empty-batch no-op on an existing collection is unchanged.
+
 - **A window's `ORDER BY similarity() DESC` ranks the most similar row first
   under a distance metric** (core, WASM, 2026-12-04). On a Euclidean
   collection, `RANK() OVER (ORDER BY similarity() DESC)` sorted the raw
