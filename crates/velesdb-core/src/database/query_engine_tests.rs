@@ -182,6 +182,64 @@ fn test_execute_query_update_modifies_payload() {
     assert_eq!(payload["count"], serde_json::json!(0));
 }
 
+/// The ids `SPARSE_NEAR {7: 1.0}` returns from `table`.
+fn sparse_near_ids(db: &Database, table: &str) -> Vec<u64> {
+    let query = Parser::parse(&format!(
+        "SELECT * FROM {table} WHERE vector SPARSE_NEAR {{7: 1.0}} LIMIT 5"
+    ))
+    .unwrap();
+    db.execute_query(&query, &std::collections::HashMap::new())
+        .unwrap()
+        .iter()
+        .map(|result| result.point.id)
+        .collect()
+}
+
+/// An UPDATE rewrites the rows it read, and a read returns no sparse
+/// vectors: it used to upsert them back, which dropped the sparse vectors
+/// of every row it touched — `SPARSE_NEAR` no longer found them. It keeps
+/// them now, on a vector and on a metadata collection.
+#[test]
+fn test_execute_query_update_keeps_sparse_vectors() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(dir.path()).unwrap();
+    db.create_collection("docs", 2, DistanceMetric::Cosine)
+        .unwrap();
+    db.create_collection_typed("notes", &crate::CollectionType::MetadataOnly)
+        .unwrap();
+    let sparse = crate::index::sparse::SparseVector::new(vec![(7, 1.0)]);
+    for (table, vector) in [("docs", vec![1.0, 0.0]), ("notes", vec![])] {
+        db.get_any_collection(table)
+            .unwrap()
+            .upsert(vec![Point::with_sparse(
+                1,
+                vector,
+                Some(serde_json::json!({"status": "draft"})),
+                Some(std::collections::BTreeMap::from([(
+                    String::new(),
+                    sparse.clone(),
+                )])),
+            )])
+            .unwrap();
+        assert_eq!(sparse_near_ids(&db, table), vec![1], "{table}: seeded");
+
+        let update = format!("UPDATE {table} SET status = 'published' WHERE id = 1");
+        let updated = db
+            .execute_query(
+                &Parser::parse(&update).unwrap(),
+                &std::collections::HashMap::new(),
+            )
+            .unwrap();
+        assert_eq!(updated.len(), 1, "{table}");
+        assert_eq!(
+            updated[0].point.payload.as_ref().unwrap()["status"],
+            serde_json::json!("published"),
+            "{table}"
+        );
+        assert_eq!(sparse_near_ids(&db, table), vec![1], "{table}: updated");
+    }
+}
+
 // =========================================================================
 // Schema version interaction with plan cache
 // =========================================================================

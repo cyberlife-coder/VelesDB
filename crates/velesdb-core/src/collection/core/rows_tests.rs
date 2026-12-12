@@ -598,3 +598,131 @@ fn upsert_bulk_on_a_metadata_collection_keeps_the_bulk_contract() {
     );
     assert_eq!(rows.len(), 1, "a refused batch writes nothing");
 }
+
+/// The flat bulk path writes a metadata collection's rows by the rule
+/// `upsert_bulk` writes them by. It used to take the vector path, whose
+/// finiteness check splits the buffer into rows of the collection's
+/// dimension — 0 here, a panic — and whose storage is the vector store a
+/// metadata collection does not have.
+#[test]
+fn the_flat_bulk_path_writes_the_rows_of_a_metadata_collection() {
+    let (dir, rows) = metadata_rows();
+    let written = rows
+        .upsert_bulk_from_raw(
+            &[],
+            &[4, 5, 6],
+            0,
+            Some(&[Some(json!({"a": 4})), None, Some(json!({"a": 6}))]),
+        )
+        .expect("test: flat bulk");
+    assert_eq!(written, 3, "a row without a payload is created empty");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(stored(&rows, 4), Some((vec![], Some(json!({"a": 4})))));
+    assert_eq!(
+        rows.upsert_bulk_from_raw(&[], &[4], 0, None).ok(),
+        Some(0),
+        "a stored row given nothing keeps its payload"
+    );
+    assert_eq!(stored(&rows, 4), Some((vec![], Some(json!({"a": 4})))));
+    rows.flush().expect("test: flush");
+    drop(rows);
+    let reopened = Collection::open(PathBuf::from(dir.path())).expect("test: reopen");
+    assert_eq!(reopened.len(), 3, "reopened");
+    assert_eq!(stored(&reopened, 6), Some((vec![], Some(json!({"a": 6})))));
+}
+
+/// A vector handed to a metadata collection through the flat bulk path is
+/// refused as `upsert_bulk` refuses it, before anything is written.
+#[test]
+fn the_flat_bulk_path_refuses_a_vector_on_a_metadata_collection() {
+    let (_dir, rows) = metadata_rows();
+    let refused = rows.upsert_bulk_from_raw(&[1.0, 2.0], &[7, 8], 1, None);
+    assert_eq!(refused.map_err(|e| e.code()), Err("VELES-014"));
+    assert_eq!(rows.len(), 0, "a refused batch writes nothing");
+}
+
+/// The three kinds of collection, each holding row 1 with a payload and the
+/// sparse vector `kw` → term 7: a vector collection's row and a graph's
+/// embedded node carry a vector, a graph's other node and a metadata row
+/// none.
+fn rows_with_sparse() -> Vec<(&'static str, TempDir, Collection)> {
+    let vectors_dir = tempfile::tempdir().expect("test: tempdir");
+    let vectors = Collection::create(PathBuf::from(vectors_dir.path()), 2, DistanceMetric::Cosine)
+        .expect("test: vector collection");
+    let (embedded_dir, embedded) = graph(Some(2));
+    let (bare_dir, bare) = graph(Some(2));
+    let (metadata_dir, metadata) = metadata_rows();
+    let kinds = vec![
+        ("vectors", vec![1.0, 0.0], vectors_dir, vectors),
+        ("embedded node", vec![1.0, 0.0], embedded_dir, embedded),
+        ("bare node", vec![], bare_dir, bare),
+        ("metadata", vec![], metadata_dir, metadata),
+    ];
+    kinds
+        .into_iter()
+        .map(|(kind, vector, dir, collection)| {
+            collection
+                .upsert([Point::with_sparse(
+                    1,
+                    vector,
+                    Some(json!({"n": 1})),
+                    Some(sparse("kw", 7)),
+                )])
+                .expect("test: upsert");
+            (kind, dir, collection)
+        })
+        .collect()
+}
+
+/// A read returns no sparse vectors, so a row read and upserted again
+/// loses them — an upsert says what the point is. `write_back` is the write
+/// of a row that was read: it replaces the vector and the payload and leaves
+/// the sparse vectors the row did not carry, on every kind of collection and
+/// across a reopen.
+#[test]
+fn write_back_keeps_the_sparse_vectors_a_read_does_not_return() {
+    for (kind, dir, collection) in rows_with_sparse() {
+        let mut row = collection.get(&[1]).remove(0).expect("test: row 1");
+        assert!(row.sparse_vectors.is_none(), "{kind}: a read returns none");
+        row.payload = Some(json!({"n": 2}));
+        collection
+            .write_back([row.clone()])
+            .expect("test: write back");
+        assert_eq!(sparse_ids(&collection, "kw", 7), vec![1], "{kind}");
+        assert_eq!(
+            stored(&collection, 1).and_then(|(_, payload)| payload),
+            Some(json!({"n": 2})),
+            "{kind}: the payload is replaced"
+        );
+        collection.flush().expect("test: flush");
+        drop(collection);
+        let reopened = Collection::open(PathBuf::from(dir.path())).expect("test: reopen");
+        assert_eq!(sparse_ids(&reopened, "kw", 7), vec![1], "{kind}: reopened");
+
+        reopened.upsert([row]).expect("test: upsert");
+        assert!(
+            sparse_ids(&reopened, "kw", 7).is_empty(),
+            "{kind}: an upsert without sparse vectors still drops them"
+        );
+    }
+}
+
+/// `write_back` writes the sparse vectors a row does carry, by name, next
+/// to the stored ones it does not name; and a row it creates is a row.
+#[test]
+fn write_back_writes_the_sparse_vectors_a_row_carries() {
+    for (kind, _dir, collection) in rows_with_sparse() {
+        let mut row = collection.get(&[1]).remove(0).expect("test: row 1");
+        row.sparse_vectors = Some(sparse("tags", 9));
+        let mut created = row.clone();
+        created.id = 2;
+        collection
+            .write_back([row, created])
+            .expect("test: write back");
+        assert_eq!(sparse_ids(&collection, "kw", 7), vec![1], "{kind}");
+        let mut tagged = sparse_ids(&collection, "tags", 9);
+        tagged.sort_unstable();
+        assert_eq!(tagged, vec![1, 2], "{kind}");
+        assert_eq!(collection.len(), 2, "{kind}");
+    }
+}

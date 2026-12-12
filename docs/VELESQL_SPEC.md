@@ -3124,7 +3124,10 @@ is optional: an `INSERT` or `UPSERT` without it writes the node's payload and
 leaves its vector store alone — a new node has no embedding (the node `INSERT
 NODE` writes), an existing one keeps the embedding it has — and `UPDATE … SET
 vector = $v` attaches one, its dimension checked (`VELES-004`). A row without a
-vector never reaches the vector store. `INSERT`, `UPSERT` and `UPDATE` return
+vector never reaches the vector store. An `UPDATE` changes the columns it
+assigns and nothing else: a row keeps its sparse vectors, which no VelesQL
+column names, while an `INSERT` or `UPSERT` states the row and leaves it
+none. `INSERT`, `UPSERT` and `UPDATE` return
 the rows they leave stored, as a `SELECT` reads them back: a row written
 without a vector returns the embedding its node kept. In core the read-back
 follows the write, one row per row written, in statement order: a row already

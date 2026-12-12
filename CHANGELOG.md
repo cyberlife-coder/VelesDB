@@ -1354,6 +1354,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `load_rotation` remain as a standalone export the engine does not
   read.
 
+- **`UPDATE` and a TTL change keep a row's sparse vectors** (core, REST,
+  2026-12-12). Both rewrite a row they read, and a read returns no sparse
+  vectors: the row was upserted back without them, and an upsert states what
+  the point is, so every row an `UPDATE` touched — and every point given a
+  TTL through `PATCH /collections/{name}/points/{id}/ttl` — left its sparse
+  indexes; `SPARSE_NEAR` and a sparse or hybrid search no longer found it.
+  After: both write the row back through `Collection::write_back` (also on
+  `AnyCollection`), an upsert that leaves the sparse vectors a row does not
+  carry as they are, on a vector, a graph and a metadata collection alike.
+  `upsert` is unchanged: a point upserted without sparse vectors has none.
+  WASM, which rewrites a row in place, already kept them.
+
+- **`upsert_bulk_from_raw` writes a metadata collection's rows instead of
+  panicking** (core, 2026-12-12). The flat bulk path sent a metadata
+  collection down the vector path, whose finiteness check splits the buffer
+  into rows of the collection's dimension — 0 there, a panic
+  (`chunks_exact(0)`) — and whose storage is the vector store such a
+  collection does not have. After: it routes by the kind of collection, as
+  `upsert_bulk` does — a metadata collection's rows are written as payload
+  rows under the bulk contract, and a vector handed to one is refused with
+  `VELES-014` before anything is written.
+
 - **A MATCH `BETWEEN` whose bounds order backwards matches nothing instead
   of panicking** (core, 2026-12-10). `MATCH (p:Person) WHERE p.age BETWEEN 30
   AND 10 RETURN p` — or a mixed-type `BETWEEN 10 AND 'a'`, whose string bound
