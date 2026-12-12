@@ -152,7 +152,6 @@ struct DispatchFinalizeArgs<'a> {
     search_opts: &'a QuerySearchOptions,
     limit: usize,
     fetch_limit: usize,
-    is_vgb: bool,
     ctx: &'a crate::guardrails::QueryContext,
     started_at: std::time::Instant,
 }
@@ -377,7 +376,6 @@ impl Collection {
             search_opts: &search_opts,
             limit,
             fetch_limit,
-            is_vgb: stmt.is_vector_group_by(),
             ctx,
             started_at,
         };
@@ -439,19 +437,9 @@ impl Collection {
         })?;
         self.warn_if_window_capped_at(stmt, most_fetched, CEILING);
 
-        // Vector GROUP BY post-processing: group results by parent field
-        // before ORDER BY / LIMIT / OFFSET are applied, which then sort the
-        // groups on the payload fields their aggregates landed in.
-        let stmt = if args.is_vgb {
-            results = self.apply_vector_group_by(stmt, &results, params, args.source)?;
-            stmt.order_by_aggregates_as_fields()?
-        } else {
-            std::borrow::Cow::Borrowed(stmt)
-        };
-
         self.finalize_query_results(
             &mut results,
-            &args.finalization(&stmt, params, &query.let_bindings),
+            &args.finalization(stmt, params, &query.let_bindings),
         )?;
         // The ef_search cost estimate belongs to vector dispatch. The separate
         // ordered scan shares finalization and records its latency there.

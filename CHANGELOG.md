@@ -1333,6 +1333,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `[]` there and `[3]` from the CSR path. The limit now counts only the
   results returned, on both paths.
 
+- **Vector GROUP BY after a JOIN** (core, 2026-12-04). `WHERE vector NEAR`
+  now groups the rows that survive an inner or left join and its filters. Each matching
+  partner contributes to aggregates, and `FIRST` uses the best surviving
+  hit. `HAVING`, ordering and pagination apply to the resulting groups.
+  Ranked groups with a right or full join return `V020`: a right-side row
+  without a matching base point has no vector distance.
+
 - **A window's `ORDER BY similarity() DESC` ranks the most similar row first
   under a distance metric** (core, WASM, 2026-12-04). On a Euclidean
   collection, `RANK() OVER (ORDER BY similarity() DESC)` sorted the raw
