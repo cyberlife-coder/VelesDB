@@ -66,3 +66,32 @@ fn test_atomic_save_overwrites_existing_snapshot() {
     assert_eq!(Sample::load_from_file(&path).expect("test: load"), second);
     assert!(!path.with_extension("tmp").exists());
 }
+
+/// `btree_range_is_valid` must agree with the B-tree `range` itself on every
+/// bound pair: `true` exactly when `range` does not panic. (`BTreeSet::range`
+/// is `BTreeMap::range` over the set's keys, with the same panics.)
+#[test]
+fn test_btree_range_is_valid_matches_btreemap_range() {
+    use std::collections::BTreeSet;
+    use std::ops::Bound;
+
+    let set: BTreeSet<i32> = (0..3).collect();
+    let bounds = |k: i32| [Bound::Included(k), Bound::Excluded(k), Bound::Unbounded];
+    for a in 0..3 {
+        for b in 0..3 {
+            for start in bounds(a) {
+                for end in bounds(b) {
+                    let panics = std::panic::catch_unwind(|| {
+                        set.range((start, end)).count();
+                    })
+                    .is_err();
+                    assert_eq!(
+                        btree_range_is_valid(&start, &end),
+                        !panics,
+                        "start={start:?} end={end:?}"
+                    );
+                }
+            }
+        }
+    }
+}

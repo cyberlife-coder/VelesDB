@@ -89,6 +89,29 @@ pub(crate) fn make_label_prop_key(label: &str, property: &str) -> (String, Strin
     (label.to_string(), property.to_string())
 }
 
+// =============================================================================
+// B-tree range bounds
+// =============================================================================
+
+/// Whether `BTreeMap::range` accepts `(start, end)`, i.e. does not panic.
+///
+/// `BTreeMap::range` panics when the start bound is greater than the end
+/// bound, or when both are `Excluded` at the same key. Range lookups built
+/// from a query (`BETWEEN 30 AND 10`, or a mixed-type `BETWEEN 10 AND 'a'`
+/// whose bounds order backwards) hit exactly those cases, and their answer is
+/// the empty set — which is what a range index returns when this is `false`.
+pub(crate) fn btree_range_is_valid<T: Ord>(
+    start: &std::ops::Bound<T>,
+    end: &std::ops::Bound<T>,
+) -> bool {
+    use std::ops::Bound::{Excluded, Included, Unbounded};
+    match (start, end) {
+        (Unbounded, _) | (_, Unbounded) => true,
+        (Excluded(s), Excluded(e)) => s < e,
+        (Included(s) | Excluded(s), Included(e) | Excluded(e)) => s <= e,
+    }
+}
+
 #[cfg(test)]
 #[path = "helpers_tests.rs"]
 mod tests;
