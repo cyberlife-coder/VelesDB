@@ -470,7 +470,7 @@ impl Collection {
         analysis
     }
 
-    /// Applies DISTINCT, window functions, ORDER BY (with LET bindings), OFFSET, LIMIT, and
+    /// Applies vector GROUP BY and HAVING, DISTINCT, window functions, ORDER BY, OFFSET, LIMIT, and
     /// LET payload injection (Issue #473).
     ///
     /// # Pipeline order and its SQL-standard deviation
@@ -501,6 +501,7 @@ impl Collection {
         let_bindings: &[crate::velesql::LetBinding],
         rank_inputs: WindowRankInputs<'_>,
     ) -> Result<Vec<SearchResult>> {
+        let stmt = self.group_select_rows(stmt, &mut results, params, rank_inputs.source)?;
         // Step 1: DISTINCT — deduplication before any ranking (see pipeline
         // order contract in the doc comment above).
         if stmt.distinct == crate::velesql::DistinctMode::All {
@@ -515,7 +516,7 @@ impl Collection {
             .offset
             .map_or(0, |offset| usize::try_from(offset).unwrap_or(usize::MAX));
         let inputs = self.apply_window_order(
-            stmt,
+            &stmt,
             &mut results,
             params,
             let_bindings,

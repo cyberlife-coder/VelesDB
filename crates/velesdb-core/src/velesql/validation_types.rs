@@ -159,6 +159,9 @@ pub enum ValidationErrorKind {
     /// and the aggregate engine runs one SELECT, so it would answer for the
     /// first operand alone.
     CompoundAggregation,
+    /// Vector groups need ranked base rows. A RIGHT or FULL JOIN can emit
+    /// rows without a base point to score.
+    UnscoredOuterGroup,
 }
 
 impl ValidationErrorKind {
@@ -185,6 +188,7 @@ impl ValidationErrorKind {
             Self::DuplicateOutputColumn => "V017",
             Self::InvalidHaving => "V018",
             Self::CompoundAggregation => "V019",
+            Self::UnscoredOuterGroup => "V020",
         }
     }
 
@@ -218,6 +222,9 @@ impl ValidationErrorKind {
             Self::DuplicateOutputColumn => "Two output columns share a name",
             Self::InvalidHaving => "Invalid HAVING clause",
             Self::CompoundAggregation => "An aggregation cannot be an operand of a compound query",
+            Self::UnscoredOuterGroup => {
+                "Vector GROUP BY with RIGHT or FULL JOIN cannot rank rows without a base point"
+            }
         }
     }
 }
