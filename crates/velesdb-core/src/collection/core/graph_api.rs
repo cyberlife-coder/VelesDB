@@ -7,12 +7,13 @@ use crate::collection::graph::{
     EdgeRemoval, GraphEdge, GraphSchema, TraversalConfig, TraversalResult,
 };
 use crate::collection::search::pending::PendingRestriction;
+use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
 use crate::error::{Error, Result};
-use crate::point::{Point, SearchResult};
+use crate::point::SearchResult;
 use crate::scored_result::ScoredResult;
-use crate::storage::{LogPayloadStorage, PayloadStorage, VectorStorage};
+use crate::storage::{LogPayloadStorage, PayloadStorage};
 
 use super::graph_property_index_wiring::extract_labels;
 
@@ -726,22 +727,14 @@ impl Collection {
     }
 
     /// Hydrates embedding hits whose vector is still stored, in hit order,
-    /// reading vector then payload storage (lock order).
+    /// skipping a TTL-expired node the sweep has not removed yet — as
+    /// [`get`](crate::collection::GraphCollection::get) and every vector
+    /// search do (`collection/expiry.rs`).
     fn hydrate_embedding_hits(&self, hits: &[ScoredResult]) -> Vec<SearchResult> {
-        let vector_storage = self.storage.vector_storage.read();
-        let payload_storage = self.storage.payload_storage.read();
-        hits.iter()
-            .filter_map(|hit| {
-                let vector = vector_storage.retrieve(hit.id).ok().flatten()?;
-                let payload = payload_storage.retrieve(hit.id).ok().flatten();
-                let point = Point {
-                    id: hit.id,
-                    vector,
-                    payload,
-                    sparse_vectors: None,
-                };
-                Some(SearchResult::new(point, hit.score))
-            })
-            .collect()
+        self.first_rows(
+            hits.iter().map(|hit| (hit.id, hit.score)),
+            hits.len(),
+            RowUniverse::Vectors,
+        )
     }
 }
