@@ -70,9 +70,9 @@ impl FrozenSegment {
         Self::with_doc_ids(postings, doc_ids, doc_count)
     }
 
-    /// [`Self::new`] for a caller that knows the segment's documents: the
-    /// freeze path, whose `doc_set` also holds documents indexed with an
-    /// empty vector, which no posting list names.
+    /// [`Self::new`] for a caller that already has the segment's documents:
+    /// the freeze path, whose `doc_set` equals the ids its postings name
+    /// (`SparseInvertedIndex::insert` holds no document with an empty vector).
     fn with_doc_ids(
         postings: FxHashMap<u32, (Vec<PostingEntry>, f32)>,
         doc_ids: FxHashSet<u64>,
@@ -141,11 +141,22 @@ impl SparseInvertedIndex {
     /// after its segment froze is not held — and scored — twice. `doc_count`
     /// grows only for a genuinely new document.
     ///
+    /// An empty `vector` holds nothing: the document is only retired. The
+    /// index holds a document iff some posting list names it, the one
+    /// membership a snapshot can restore (`FrozenSegment::new` rebuilds it
+    /// from the postings alone).
+    ///
     /// If the mutable segment reaches [`FREEZE_THRESHOLD`] documents,
     /// it is automatically frozen into an immutable segment.
     pub fn insert(&self, point_id: u64, vector: &SparseVector) {
         let mut seg = self.mutable.write();
         let retired = self.retire_locked(&mut seg, &FxHashSet::from_iter([point_id]));
+        if vector.is_empty() {
+            if retired > 0 {
+                self.doc_count.fetch_sub(retired, Ordering::Relaxed);
+            }
+            return;
+        }
         seg.insert(point_id, vector);
         if retired == 0 {
             self.doc_count.fetch_add(1, Ordering::Relaxed);
@@ -164,7 +175,8 @@ impl SparseInvertedIndex {
     /// and call this method once per chunk rather than calling `insert` per document.
     ///
     /// Same semantics as repeated [`Self::insert`]: each document ends up with
-    /// exactly the postings of its **last** entry in the batch.
+    /// exactly the postings of its **last** entry in the batch, and a last
+    /// entry with an empty vector only retires the document.
     pub fn insert_batch_chunk(&self, docs: &[(u64, SparseVector)]) {
         if docs.is_empty() {
             return;
@@ -175,14 +187,21 @@ impl SparseInvertedIndex {
             last.insert(*point_id, vector);
         }
         let ids: FxHashSet<u64> = last.keys().copied().collect();
+        let held_ids: FxHashSet<u64> = last
+            .iter()
+            .filter(|(_, vector)| !vector.is_empty())
+            .map(|(&id, _)| id)
+            .collect();
         let (batch_postings, batch_max_weights) = Self::build_batch_buffers(&last);
 
         let mut seg = self.mutable.write();
         let retired = self.retire_locked(&mut seg, &ids);
-        let new_docs = Self::merge_doc_ids(&mut seg, ids);
-        let net_new = new_docs.saturating_sub(retired);
-        if net_new > 0 {
-            self.doc_count.fetch_add(net_new, Ordering::Relaxed);
+        let added = Self::merge_doc_ids(&mut seg, held_ids);
+        // Every id was retired above, so each `added` id is newly held.
+        if added > retired {
+            self.doc_count.fetch_add(added - retired, Ordering::Relaxed);
+        } else if retired > added {
+            self.doc_count.fetch_sub(retired - added, Ordering::Relaxed);
         }
 
         Self::merge_batch_into_segment(&mut seg, batch_postings, &batch_max_weights);

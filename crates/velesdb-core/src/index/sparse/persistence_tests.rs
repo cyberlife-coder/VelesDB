@@ -126,6 +126,23 @@ fn test_compaction_round_trip() {
 }
 
 #[test]
+fn test_compaction_round_trip_keeps_doc_count_with_an_empty_vector() {
+    let dir = tempdir().unwrap();
+    let index = SparseInvertedIndex::new();
+    index.insert(1, &make_vector(vec![(7, 1.0)]));
+    index.insert(2, &make_vector(vec![]));
+    compact(dir.path(), &index).unwrap();
+
+    let loaded = load_from_disk(dir.path()).unwrap().unwrap();
+    assert_eq!(loaded.doc_count(), index.doc_count());
+    assert_eq!(loaded.contains(2), index.contains(2));
+
+    loaded.insert(2, &make_vector(vec![]));
+    loaded.delete(1);
+    assert_eq!(loaded.doc_count(), 0, "no count left behind after reload");
+}
+
+#[test]
 fn test_empty_directory_returns_none() {
     let dir = tempdir().unwrap();
     let result = load_from_disk(dir.path()).unwrap();
