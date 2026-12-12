@@ -203,14 +203,10 @@ impl Collection {
         }
     }
 
-    /// The SELECT post-processing of a path that ranks its own rows (the
-    /// sparse/hybrid search, the `NEAR_FUSED` fusion, the exact
-    /// `similarity()` scan): a vector `GROUP BY` groups the ranked rows, as
-    /// the main pipeline's `dispatch_and_finalize` does, then the main
-    /// pipeline's post-processing ([`Self::apply_select_postprocessing`]:
-    /// DISTINCT, window functions, ORDER BY, OFFSET) runs at the statement's
-    /// own `LIMIT`. LET bindings never reach these paths
-    /// (`validate_let_binding_support`).
+    /// Apply the statement's output limit to sparse, fused and exact
+    /// similarity searches through the shared SELECT post-processing path.
+    /// A vector GROUP BY aggregates all their ranked matches before this
+    /// limit. [`Self::validate_let_binding_support`] checks their LET support.
     pub(super) fn finalize_ranked_results(
         &self,
         stmt: &crate::velesql::SelectStatement,
@@ -218,12 +214,13 @@ impl Collection {
         results: Vec<SearchResult>,
         rank_inputs: super::WindowRankInputs<'_>,
     ) -> Result<Vec<SearchResult>> {
-        if !stmt.is_vector_group_by() {
-            return self.postprocess_ranked_results(stmt, params, results, rank_inputs);
-        }
-        let groups = self.apply_vector_group_by(stmt, &results, params, rank_inputs.source)?;
-        let stmt = stmt.order_by_aggregates_as_fields()?;
-        self.postprocess_ranked_results(&stmt, params, groups, rank_inputs)
+        // Intentional saturating clamp: a missing or out-of-range limit collapses
+        // to `MAX_LIMIT` rather than erroring.
+        let final_limit =
+            usize::try_from(stmt.limit.unwrap_or(crate::velesql::DEFAULT_SELECT_LIMIT))
+                .unwrap_or(MAX_LIMIT)
+                .min(MAX_LIMIT);
+        self.apply_select_postprocessing(stmt, results, params, final_limit, &[], rank_inputs)
     }
 
     /// The SELECT post-processing of a ranked fetch's rows
@@ -253,23 +250,6 @@ impl Collection {
             .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e))?;
         self.check_guardrails_and_record(ctx, results.len())?;
         Ok(results)
-    }
-
-    /// [`Self::apply_select_postprocessing`] at the statement's own `LIMIT`.
-    fn postprocess_ranked_results(
-        &self,
-        stmt: &crate::velesql::SelectStatement,
-        params: &std::collections::HashMap<String, serde_json::Value>,
-        results: Vec<SearchResult>,
-        rank_inputs: super::WindowRankInputs<'_>,
-    ) -> Result<Vec<SearchResult>> {
-        // Intentional saturating clamp: a missing or out-of-range limit collapses
-        // to `MAX_LIMIT` rather than erroring.
-        let final_limit =
-            usize::try_from(stmt.limit.unwrap_or(crate::velesql::DEFAULT_SELECT_LIMIT))
-                .unwrap_or(MAX_LIMIT)
-                .min(MAX_LIMIT);
-        self.apply_select_postprocessing(stmt, results, params, final_limit, &[], rank_inputs)
     }
 
     /// Resolves the fusion strategy from the query's FUSION clause: RRF when
