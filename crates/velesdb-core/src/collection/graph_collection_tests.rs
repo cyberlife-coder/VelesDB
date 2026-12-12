@@ -1349,3 +1349,36 @@ fn test_a_vector_written_to_a_graph_without_embeddings_is_refused_with_veles_014
     }
     assert_eq!(plain.len(), 0, "a refused write commits nothing");
 }
+
+/// A TTL-expired node is invisible to `get` (`get_stored_nodes`) — and so
+/// must be to the embedding search on the same collection, as it is to
+/// every vector-collection search (`collection/expiry.rs`).
+#[test]
+fn test_search_by_embedding_excludes_ttl_expired_node() {
+    let (_dir, col) = make_test_collection(Some(4));
+    col.upsert_node(
+        10,
+        &serde_json::json!({"name": "expired", "_veles_expires_at": 1_000_u64}),
+        Some(vec![1.0, 0.0, 0.0, 0.0]),
+    )
+    .unwrap();
+    col.upsert_node(
+        20,
+        &serde_json::json!({"name": "live"}),
+        Some(vec![0.0, 1.0, 0.0, 0.0]),
+    )
+    .unwrap();
+
+    assert!(col.get(&[10])[0].is_none(), "get hides the expired node");
+    let ids: Vec<u64> = col
+        .search_by_embedding(&[1.0, 0.0, 0.0, 0.0], 10)
+        .unwrap()
+        .iter()
+        .map(|r| r.point.id)
+        .collect();
+    assert_eq!(
+        ids,
+        vec![20],
+        "expired node 10 must not be returned by search"
+    );
+}

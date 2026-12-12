@@ -170,6 +170,33 @@ pub(crate) fn strip_identifier_quotes(s: &str) -> String {
     }
 }
 
+/// Unquotes a raw dotted column reference, segment by segment.
+///
+/// `column_name` is an atomic grammar rule, so its consumers receive the raw
+/// text rather than `identifier` children. A `.` inside backticks or double
+/// quotes belongs to the segment, so `"a.b".c` becomes `a.b.c` with two
+/// segments — the same result the WHERE clause reaches from its parse tree.
+/// Toggling on each quote character also handles the `""` escape: it closes
+/// and reopens the quoted region with no character between.
+pub(crate) fn unquote_column_name(raw: &str) -> String {
+    let mut segments = Vec::new();
+    let mut open_quote = None;
+    let mut start = 0;
+    for (index, ch) in raw.char_indices() {
+        match (open_quote, ch) {
+            (None, '`' | '"') => open_quote = Some(ch),
+            (Some(quote), _) if ch == quote => open_quote = None,
+            (None, '.') => {
+                segments.push(strip_identifier_quotes(&raw[start..index]));
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    segments.push(strip_identifier_quotes(&raw[start..]));
+    segments.join(".")
+}
+
 #[cfg(test)]
 #[path = "helpers_tests.rs"]
 mod tests;

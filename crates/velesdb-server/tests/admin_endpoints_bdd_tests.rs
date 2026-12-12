@@ -268,6 +268,28 @@ async fn bulk_delete_unknown_collection_returns_404() {
 }
 
 #[tokio::test]
+async fn bulk_delete_empty_ids_on_unknown_collection_returns_404() {
+    // Negative: the empty-batch no-op must not mask a missing collection.
+    let temp_dir = TempDir::new().expect("test: temp dir");
+    let app = create_test_app(&temp_dir);
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/collections/ghost_collection/points/delete")
+                .header("Content-Type", "application/json")
+                .body(Body::from(json!({ "ids": [] }).to_string()))
+                .expect("test: build delete request"),
+        )
+        .await
+        .expect("test: delete request");
+    let status = response.status();
+    let json = read_json(response).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "body: {json}");
+}
+
+#[tokio::test]
 async fn bulk_delete_malformed_payload_returns_400() {
     // Negative: missing `ids` field must be a deserialisation failure (4xx).
     let temp_dir = TempDir::new().expect("test: temp dir");

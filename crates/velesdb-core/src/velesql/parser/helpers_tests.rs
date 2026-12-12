@@ -102,3 +102,13 @@ fn test_parse_integer_overflow_to_float() {
     let result = parse_integer_literal("18446744073709551616").unwrap();
     assert!(matches!(result, Value::Float(_)));
 }
+
+#[test]
+fn test_unquote_column_name_keeps_quoted_dot_in_its_segment() {
+    assert_eq!(unquote_column_name("plain"), "plain");
+    assert_eq!(unquote_column_name("a.b"), "a.b");
+    assert_eq!(unquote_column_name(r#""a.b""#), "a.b");
+    assert_eq!(unquote_column_name("`x.y`.z"), "x.y.z");
+    assert_eq!(unquote_column_name(r#"t."col.name""#), "t.col.name");
+    assert_eq!(unquote_column_name(r#""say ""hi"".x""#), r#"say "hi".x"#);
+}
