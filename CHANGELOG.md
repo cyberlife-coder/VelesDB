@@ -1354,6 +1354,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   missing. An edge write now holds the vector store's read guard beside
   the payload store's until the edge is written, so a concurrent delete of
   an embedding-only endpoint waits for it and its cascade removes the edge.
+  The mobile graph store reads the node it counts: `has_node` and
+  `get_node` answered `false` and `None` for an embedding-only node that
+  `node_count` included, and now return it with an empty label, no
+  properties and its vector; `get_nodes_by_label("")` lists it with the
+  other unlabelled nodes.
 
 - **A boolean orders against a boolean literal in a WHERE, `false` before
   `true`** (core, 2026-12-12). `SELECT * FROM c WHERE active > false`

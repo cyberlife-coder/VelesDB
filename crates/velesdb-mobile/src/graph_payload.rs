@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 
 use serde_json::{Map, Value};
-use velesdb_core::{GraphCollection, GraphEdge};
+use velesdb_core::{GraphCollection, GraphEdge, Point};
 
 use crate::graph::{MobileGraphEdge, MobileGraphNode};
 use crate::VelesError;
@@ -62,11 +62,7 @@ pub(crate) fn node_payload(node: &MobileGraphNode) -> Result<Value, VelesError> 
 ///
 /// A payload that is not a JSON object (written through VelesQL, say) has no
 /// labels to read; it is handed back whole as `properties_json`.
-pub(crate) fn node_from_payload(
-    id: u64,
-    payload: Value,
-    vector: Option<Vec<f32>>,
-) -> MobileGraphNode {
+fn node_from_payload(id: u64, payload: Value, vector: Option<Vec<f32>>) -> MobileGraphNode {
     let Value::Object(mut properties) = payload else {
         return MobileGraphNode {
             id,
@@ -96,9 +92,26 @@ pub(crate) fn node_from_payload(
     }
 }
 
+/// The node a stored point is: the label and properties of its payload —
+/// none for an embedding-only node — and its embedding when it stores one.
+pub(crate) fn node_from_point(point: Point) -> MobileGraphNode {
+    let vector = Some(point.vector).filter(|vector| !vector.is_empty());
+    let payload = point.payload.unwrap_or_else(|| Value::Object(Map::new()));
+    node_from_payload(point.id, payload, vector)
+}
+
+/// Whether a stored node carries `label`: [`node_has_label`] on its payload,
+/// a node without one carrying no label.
+pub(crate) fn point_has_label(point: &Point, label: &str) -> bool {
+    point
+        .payload
+        .as_ref()
+        .map_or(label.is_empty(), |payload| node_has_label(payload, label))
+}
+
 /// Whether a core node payload carries `label`, as `MATCH (n:label)` decides
 /// it: any `_labels` entry matches. The empty label matches a node with none.
-pub(crate) fn node_has_label(payload: &Value, label: &str) -> bool {
+fn node_has_label(payload: &Value, label: &str) -> bool {
     let labels = payload.get(LABELS_KEY).and_then(Value::as_array);
     if label.is_empty() {
         return labels.is_none_or(Vec::is_empty);

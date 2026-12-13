@@ -651,6 +651,43 @@ fn import_snapshot_accepts_an_edge_to_an_embedding_only_node() {
     assert_eq!(store.edge_count().unwrap(), 2);
 }
 
+/// A node the store counts is a node it reads: an embedding-only node has
+/// no label and no properties, and `get_node` answers it with its vector
+/// instead of `None`.
+#[test]
+fn an_embedding_only_node_is_read_as_the_node_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = VelesDatabase::open(dir.path().to_string_lossy().into_owned()).unwrap();
+    db.create_graph_collection_with_embeddings("kg".to_string(), 2, DistanceMetric::Cosine)
+        .unwrap();
+    let store = db.get_graph_store("kg".to_string()).unwrap().unwrap();
+    db.inner
+        .get_any_collection("kg")
+        .unwrap()
+        .upsert(vec![velesdb_core::Point::new(9, vec![1.0, 0.0], None)])
+        .unwrap();
+    assert_eq!(store.node_count().unwrap(), 1, "the node is counted");
+
+    assert!(store.has_node(9).unwrap(), "a counted node exists");
+    let node = store.get_node(9).unwrap().expect("a counted node is read");
+    assert_eq!(node.label, "");
+    assert_eq!(node.properties_json, None);
+    assert_eq!(node.vector, Some(vec![1.0, 0.0]));
+    let unlabelled = store.get_nodes_by_label(String::new()).unwrap();
+    assert_eq!(
+        unlabelled.iter().map(|n| n.id).collect::<Vec<_>>(),
+        vec![9],
+        "a node with no label is listed under the empty label"
+    );
+    assert!(store
+        .get_nodes_by_label("Person".to_string())
+        .unwrap()
+        .is_empty());
+
+    assert!(!store.has_node(10).unwrap(), "an id storing nothing");
+    assert!(store.get_node(10).unwrap().is_none());
+}
+
 #[test]
 fn import_snapshot_missing_file_errors() {
     let (_dir, _db, store) = graph_db();
