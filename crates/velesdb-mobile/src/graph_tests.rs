@@ -597,6 +597,14 @@ fn import_snapshot_accepts_an_edge_to_a_ttl_expired_stored_node() {
         )
         .unwrap();
     assert!(store.get_node(9).unwrap().is_none(), "a read hides it");
+    assert!(!store.has_node(9).unwrap(), "as `has_node` does");
+    let listed = |label: &str| -> Vec<u64> {
+        let nodes = store.get_nodes_by_label(label.to_string()).unwrap();
+        nodes.iter().map(|node| node.id).collect()
+    };
+    assert_eq!(listed("Person"), vec![1], "and a scan by its label");
+    assert!(listed("").is_empty(), "under no label either");
+    assert_eq!(store.node_count().unwrap(), 2, "it is still counted");
     store.add_edge(knows_edge(100, 1, 9)).unwrap();
 
     let snapshot = serde_json::json!({
@@ -686,6 +694,44 @@ fn an_embedding_only_node_is_read_as_the_node_it_is() {
 
     assert!(!store.has_node(10).unwrap(), "an id storing nothing");
     assert!(store.get_node(10).unwrap().is_none());
+}
+
+/// Makes every payload in the open `kg` log unreadable, in place: the
+/// entries keep their offsets and lengths, and their JSON no longer parses.
+fn corrupt_stored_payloads(dir: &TempDir) {
+    use std::io::Write;
+
+    let log = dir.path().join("kg").join("payloads.log");
+    let mut bytes = std::fs::read(&log).unwrap();
+    let openings: Vec<usize> = (0..bytes.len().saturating_sub(1))
+        .filter(|&at| &bytes[at..at + 2] == b"{\"")
+        .collect();
+    assert!(!openings.is_empty(), "the log holds a payload to damage");
+    for at in openings {
+        bytes[at] = b'#';
+    }
+    let mut file = std::fs::OpenOptions::new().write(true).open(&log).unwrap();
+    file.write_all(&bytes).unwrap();
+    file.sync_all().unwrap();
+}
+
+/// A payload the store cannot read is an error on every node read: it is
+/// neither an absent node nor one without a label.
+#[test]
+fn node_reads_surface_a_payload_the_store_cannot_read() {
+    let (dir, _db, store) = store_with_nodes(1);
+    corrupt_stored_payloads(&dir);
+
+    assert!(store.get_node(1).is_err(), "get_node");
+    assert!(store.has_node(1).is_err(), "has_node");
+    assert!(
+        store.get_nodes_by_label("Person".to_string()).is_err(),
+        "get_nodes_by_label"
+    );
+    assert!(
+        store.get_nodes_by_label(String::new()).is_err(),
+        "get_nodes_by_label, no label"
+    );
 }
 
 #[test]

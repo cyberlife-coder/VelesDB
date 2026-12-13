@@ -67,8 +67,11 @@ try {
 | `VELES-001` | the collection already exists |
 | `VELES-002` | the collection was not found — check the name, it is case-sensitive |
 | `VELES-004` | vector dimension mismatch |
-| `VELES-009` | wrong collection family |
+| `VELES-009` | invalid configuration — an unknown metric, fusion or quality mode |
 | `VELES-010` | VelesQL parse error |
+| `VELES-014` | a vector written to a collection that stores none |
+| `VELES-015` | a vector search on a collection that stores no vectors |
+| `VELES-018` | a graph command on a collection that is not a graph |
 
 Every rejection also carries `recoverable`, core's answer to whether a retry can
 succeed.

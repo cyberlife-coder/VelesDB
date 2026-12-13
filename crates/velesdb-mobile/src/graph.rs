@@ -425,10 +425,11 @@ impl MobileGraphStore {
     }
 
     /// Checks if a node exists: whether [`get_node`](Self::get_node) returns
-    /// one.
+    /// one. The node itself is not assembled for the answer.
     pub fn has_node(&self, id: u64) -> Result<bool, VelesError> {
         self.authorize("has_node")?;
-        Ok(self.read_node(id)?.is_some())
+        Ok(self.inner.get_node_payload(id)?.is_some()
+            || self.read_node_without_payload(id).is_some())
     }
 
     /// Checks if an edge exists.
@@ -452,8 +453,8 @@ impl MobileGraphStore {
     /// Gets all nodes carrying `label`.
     pub fn get_nodes_by_label(&self, label: String) -> Result<Vec<MobileGraphNode>, VelesError> {
         self.authorize("get_nodes_by_label")?;
-        // One payload read per node, and an embedding read only for a node
-        // that is returned: the scan never holds every vector at once.
+        // An embedding is read only for a node that is returned: the scan
+        // never holds every vector at once.
         let mut nodes = Vec::new();
         for id in self.inner.all_node_ids() {
             nodes.extend(self.read_node_with_label(id, &label)?);

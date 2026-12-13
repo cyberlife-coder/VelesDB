@@ -486,13 +486,17 @@ export function upsert(request: UpsertRequest): Promise<number> {
 }
 
 /**
- * Inserts or updates metadata-only points in a collection.
- * 
- * Use this for collections created with createMetadataCollection().
- * 
+ * Inserts or updates points that carry a payload and no vector.
+ *
+ * On a collection created with createMetadataCollection() these are its
+ * points; on a graph collection they are payload-only nodes, which edges can
+ * then reference; on a vector collection the call replaces the payloads of
+ * points already stored.
+ *
  * @param request - Upsert request with collection name and metadata points
  * @returns Number of points upserted
- * @throws {CommandError} If collection doesn't exist or is not metadata-only
+ * @throws {CommandError} If the collection doesn't exist, or (`VELES-016`) an
+ *   id is new to a vector collection, where every point needs a vector
  * 
  * @example
  * ```typescript

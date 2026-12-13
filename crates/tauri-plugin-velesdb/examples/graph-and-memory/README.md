@@ -1,7 +1,7 @@
 # graph-and-memory — beyond vector search
 
-Three surfaces the quickstart does not touch, and the two places where the IPC
-layer alone is not enough:
+Three surfaces the quickstart does not touch, and the two pieces this example
+keeps on the Rust side:
 
 ```text
 src-tauri/src/velesdb_setup.rs   <- the Rust half: graph nodes, custom commands

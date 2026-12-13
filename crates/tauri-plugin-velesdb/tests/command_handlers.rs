@@ -990,6 +990,21 @@ fn graph_nodes_are_created_by_the_upsert_commands() {
     ))
     .expect_err("a vector on a graph without embeddings");
     assert_eq!(refused.code, "VELES-014", "{refused:?}");
+
+    // Nor can it be searched by vector: it stores none.
+    let unsearchable = run(search(
+        handle(&app),
+        st(&app),
+        SearchRequest {
+            collection: "kg".to_string(),
+            vector: vec![1.0, 0.0],
+            top_k: 1,
+            filter: None,
+            quality: None,
+        },
+    ))
+    .expect_err("a vector search on a graph without embeddings");
+    assert_eq!(unsearchable.code, "VELES-015", "{unsearchable:?}");
 }
 
 #[test]
