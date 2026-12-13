@@ -14,7 +14,9 @@ use velesdb_core::{
 };
 
 use crate::collection::deny_if_scoped;
-use crate::graph_payload::{edge_to_core, node_from_point, node_payload, point_has_label};
+use crate::graph_payload::{
+    edge_to_core, node_from_payload, node_from_point, node_has_label, node_payload,
+};
 use crate::VelesError;
 
 /// A graph node for knowledge graph construction.
@@ -169,8 +171,56 @@ impl MobileGraphStore {
 
     /// Reads node `id`: what the graph stores under it — a payload, an
     /// embedding or both — or `None` for an id storing neither, or a node
+    /// whose TTL has passed. A payload the store cannot read is an error,
+    /// not an absent node.
+    fn read_node(&self, id: u64) -> Result<Option<MobileGraphNode>, VelesError> {
+        Ok(match self.inner.get_node_payload(id)? {
+            Some(payload) => Some(self.assemble_node(id, payload)),
+            None => self.read_node_without_payload(id),
+        })
+    }
+
+    /// Builds node `id` from its payload, with its embedding when the
+    /// collection stores them.
+    fn assemble_node(&self, id: u64, payload: serde_json::Value) -> MobileGraphNode {
+        let vector = if self.inner.has_embeddings() {
+            self.inner
+                .get(&[id])
+                .into_iter()
+                .flatten()
+                .next()
+                .map(|point| point.vector)
+                // A payload-only node reads back with an empty vector.
+                .filter(|vector| !vector.is_empty())
+        } else {
+            None
+        };
+        node_from_payload(id, payload, vector)
+    }
+
+    /// Node `id` when it carries `label`, as `MATCH (n:label)` decides it:
+    /// a node with no readable payload has no label, so only the empty one
+    /// matches it.
+    fn read_node_with_label(
+        &self,
+        id: u64,
+        label: &str,
+    ) -> Result<Option<MobileGraphNode>, VelesError> {
+        Ok(match self.inner.get_node_payload(id)? {
+            Some(payload) if node_has_label(&payload, label) => {
+                Some(self.assemble_node(id, payload))
+            }
+            Some(_) => None,
+            None if label.is_empty() => self.read_node_without_payload(id),
+            None => None,
+        })
+    }
+
+    /// Node `id` once [`get_node_payload`](GraphCollection::get_node_payload)
+    /// has answered `None` for it: an embedding-only node, read as the
+    /// stored node it is, or `None` for an id storing nothing or a node
     /// whose TTL has passed.
-    fn read_node(&self, id: u64) -> Option<MobileGraphNode> {
+    fn read_node_without_payload(&self, id: u64) -> Option<MobileGraphNode> {
         self.inner
             .get(&[id])
             .into_iter()
@@ -225,11 +275,12 @@ impl MobileGraphStore {
         Ok(())
     }
 
-    /// Gets a node by ID: every node [`node_count`](Self::node_count)
-    /// counts, an embedding-only one with an empty label and no properties.
+    /// Gets a node by ID. An embedding-only node is returned with an empty
+    /// label and no properties. A node whose TTL has passed reads `None`,
+    /// though [`node_count`](Self::node_count) counts it until it is deleted.
     pub fn get_node(&self, id: u64) -> Result<Option<MobileGraphNode>, VelesError> {
         self.authorize("get_node")?;
-        Ok(self.read_node(id))
+        self.read_node(id)
     }
 
     /// Gets an edge by ID.
@@ -377,7 +428,7 @@ impl MobileGraphStore {
     /// one.
     pub fn has_node(&self, id: u64) -> Result<bool, VelesError> {
         self.authorize("has_node")?;
-        Ok(self.read_node(id).is_some())
+        Ok(self.read_node(id)?.is_some())
     }
 
     /// Checks if an edge exists.
@@ -401,14 +452,13 @@ impl MobileGraphStore {
     /// Gets all nodes carrying `label`.
     pub fn get_nodes_by_label(&self, label: String) -> Result<Vec<MobileGraphNode>, VelesError> {
         self.authorize("get_nodes_by_label")?;
-        Ok(self
-            .inner
-            .get(&self.inner.all_node_ids())
-            .into_iter()
-            .flatten()
-            .filter(|point| point_has_label(point, &label))
-            .map(node_from_point)
-            .collect())
+        // One payload read per node, and an embedding read only for a node
+        // that is returned: the scan never holds every vector at once.
+        let mut nodes = Vec::new();
+        for id in self.inner.all_node_ids() {
+            nodes.extend(self.read_node_with_label(id, &label)?);
+        }
+        Ok(nodes)
     }
 
     /// Gets all edges with a specific label.

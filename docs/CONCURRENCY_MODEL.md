@@ -407,6 +407,10 @@ now stall behind an in-flight edge write for up to one `fsync` (the edge
 WAL append) — typically 0.05–5 ms on an SSD, consistent with the
 single-writer-per-collection model this section belongs under (see
 [`guides/WRITE_CONCURRENCY.md`](guides/WRITE_CONCURRENCY.md#edge-writes-and-payload-contention)).
+While such a writer waits, a new reader of the same store — a search on
+`vector_storage`, a `get` on `payload_storage` — queues behind it: the
+locks prefer a waiting writer, so the stall reaches reads for that one
+`fsync` too.
 
 **Known limitation (accepted)**: this only protects edges written through
 `Collection::add_edge`/`add_edges_batch`. Edges loaded from a pre-existing

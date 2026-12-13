@@ -81,9 +81,9 @@ async function knowledgeGraph() {
     request: { name: GRAPH },
   });
 
-  // Nodes must exist before any edge can reference them, and no IPC command
-  // creates them. This is the app's own Rust command — see
-  // ../src-tauri/src/velesdb_setup.rs.
+  // Nodes must exist before any edge can reference them. `upsert_metadata`
+  // on the graph would write them from here; this example seeds them through
+  // the app's own Rust command instead — see ../src-tauri/src/velesdb_setup.rs.
   const seeded = await invoke('seed_graph_nodes', { collection: GRAPH });
   log(`seeded ${seeded} graph nodes from Rust`);
 

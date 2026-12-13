@@ -1351,14 +1351,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without a `_labels` type, which an embedding-only node never carries, is
   a schema violation (`VELES-017`) as before, and only an id stored nowhere
   is `NodeNotFound`; an embedding-only endpoint used to be reported
-  missing. An edge write now holds the vector store's read guard beside
-  the payload store's until the edge is written, so a concurrent delete of
-  an embedding-only endpoint waits for it and its cascade removes the edge.
-  The mobile graph store reads the node it counts: `has_node` and
-  `get_node` answered `false` and `None` for an embedding-only node that
-  `node_count` included, and now return it with an empty label, no
-  properties and its vector; `get_nodes_by_label("")` lists it with the
-  other unlabelled nodes.
+  missing — over REST that endpoint answers `400` where it answered `404`,
+  and the Python binding raises `ValueError` where it raised
+  `KeyError`. An edge write now holds the vector store's read guard beside
+  the payload store's until the edge is written, so neither store can give
+  up an endpoint between the check and the write; a delete already waited
+  for the payload guard, and its cascade removes the edge.
+  The mobile graph store reads an embedding-only node: `has_node` and
+  `get_node` answered `false` and `None` for one that `node_count`
+  included, and now return it with an empty label, no properties and its
+  vector; `get_nodes_by_label("")` lists it with the other unlabelled
+  nodes.
+
+- **The Tauri plugin's docs say how the frontend writes graph nodes**
+  (tauri, docs, 2026-12-13). The README, the recipes and the
+  `graph-and-memory` example stated that no IPC command creates a graph
+  node, so nodes had to be seeded from Rust. `upsert_metadata` on a graph
+  collection stores a payload-only node and `upsert` a node with an
+  embedding, which a test now pins; the Rust-side seeding stays in the
+  example as one way to do it. The troubleshooting row for `VELES-009 … is
+  not a vector collection`, a message the plugin no longer produces, gives
+  way to the `VELES-014` a vector gets on a collection that stores none.
 
 - **A boolean orders against a boolean literal in a WHERE, `false` before
   `true`** (core, 2026-12-12). `SELECT * FROM c WHERE active > false`

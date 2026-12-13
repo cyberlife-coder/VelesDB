@@ -94,8 +94,10 @@ payload or both, so neither store may give one up while the edge is written.
 The practical effect: a vector or payload writer (`upsert`,
 `delete`) racing an in-flight edge write can stall for up to one `fsync` of
 the edge WAL — typically 0.05-5 ms on an SSD, the same per-write fsync cost
-that already existed for edges. This is consistent with the single-writer
-model above, not a new bottleneck class.
+that already existed for edges. A read of the same store that arrives while
+that writer waits (a search, a `get`) queues behind it for the same `fsync`,
+since the locks prefer a waiting writer. This is consistent with the
+single-writer model above, not a new bottleneck class.
 
 If you migrate or seed graphs with many edges per endpoint node, prefer
 `add_edges_batch` with batches of **up to ~10k edges**: the two read guards

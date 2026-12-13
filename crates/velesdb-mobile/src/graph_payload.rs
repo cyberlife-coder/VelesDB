@@ -62,7 +62,11 @@ pub(crate) fn node_payload(node: &MobileGraphNode) -> Result<Value, VelesError> 
 ///
 /// A payload that is not a JSON object (written through VelesQL, say) has no
 /// labels to read; it is handed back whole as `properties_json`.
-fn node_from_payload(id: u64, payload: Value, vector: Option<Vec<f32>>) -> MobileGraphNode {
+pub(crate) fn node_from_payload(
+    id: u64,
+    payload: Value,
+    vector: Option<Vec<f32>>,
+) -> MobileGraphNode {
     let Value::Object(mut properties) = payload else {
         return MobileGraphNode {
             id,
@@ -100,18 +104,9 @@ pub(crate) fn node_from_point(point: Point) -> MobileGraphNode {
     node_from_payload(point.id, payload, vector)
 }
 
-/// Whether a stored node carries `label`: [`node_has_label`] on its payload,
-/// a node without one carrying no label.
-pub(crate) fn point_has_label(point: &Point, label: &str) -> bool {
-    point
-        .payload
-        .as_ref()
-        .map_or(label.is_empty(), |payload| node_has_label(payload, label))
-}
-
 /// Whether a core node payload carries `label`, as `MATCH (n:label)` decides
 /// it: any `_labels` entry matches. The empty label matches a node with none.
-fn node_has_label(payload: &Value, label: &str) -> bool {
+pub(crate) fn node_has_label(payload: &Value, label: &str) -> bool {
     let labels = payload.get(LABELS_KEY).and_then(Value::as_array);
     if label.is_empty() {
         return labels.is_none_or(Vec::is_empty);

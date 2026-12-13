@@ -1357,6 +1357,11 @@ mod tests {
         add_edge_with_nodes(&collection, make_edge(1, 1, 2, "NEXT")).expect("e1");
         add_edge_with_nodes(&collection, make_edge(2, 2, 3, "NEXT")).expect("e2");
         add_edge_with_nodes(&collection, make_edge(3, 3, 4, "NEXT")).expect("e3");
+        let edge_store = &collection.graph.edge_store;
+        assert!(
+            !edge_store.csr_is_authoritative() && !edge_store.csr_rebuild_due(),
+            "the traversal below must take the streaming fallback"
+        );
         let config = TraversalConfig::with_range(2, 3).with_limit(1);
 
         let streamed: Vec<u64> = collection
