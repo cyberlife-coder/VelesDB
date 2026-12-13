@@ -267,10 +267,12 @@ impl Database {
     /// # Errors
     ///
     /// Returns an error if the query is invalid or the read gate refuses it,
-    /// and [`Error::CollectionNotFound`] when a collection the read names —
+    /// and [`Error::CollectionNotFound`] when a collection the plan reads —
     /// its `FROM`, a JOIN's other side, a set-operation operand, a `MATCH`
-    /// target or `@collection` — does not exist: a plan answers as the read
-    /// it describes would.
+    /// target or `@collection`, a `SELECT EDGES` collection — does not
+    /// exist. A scalar subquery is a read of its own, run before the
+    /// statement is planned: a plan-only `EXPLAIN` neither runs it nor
+    /// resolves its collection.
     pub fn explain_query(
         &self,
         query: &crate::velesql::Query,
@@ -765,8 +767,10 @@ impl Database {
             })
     }
 
-    /// Resolves every collection the read `query` states names, as that read
-    /// would before its first row: a plan describes a read that can run.
+    /// Resolves every collection the plan of `query` reads, as the read
+    /// would before its first row — the ones the plan-only gate decides
+    /// ([`Self::authorize_unscoped_statement`]); a scalar subquery is not
+    /// among them.
     ///
     /// # Errors
     ///
@@ -781,6 +785,9 @@ impl Database {
                 self.resolve_collection(name)?;
             }
             return self.match_sources(query.match_clause.as_ref()).map(drop);
+        }
+        if let Some(DmlStatement::SelectEdges(stmt)) = &query.dml {
+            return self.resolve_collection(&stmt.collection).map(drop);
         }
         // A statement that is not a read names no `FROM`.
         for name in Self::select_sources(query).filter(|name| !name.is_empty()) {

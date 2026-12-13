@@ -23,7 +23,7 @@
 //! - the **NEAR description** — WASM searches brute-force, not via an HNSW
 //!   index, so the core wording would overstate the execution.
 
-use velesdb_core::velesql::{PlanStep, Query, QueryPlan, SelectStatement};
+use velesdb_core::velesql::{PlanStep, Query, QueryPlan};
 
 use crate::database::DatabaseInner;
 use crate::exec_error::ExecError;
@@ -123,21 +123,13 @@ fn step_rows(db: &DatabaseInner, query: &Query) -> Result<Vec<StepRow>, ExecErro
     Ok(rows)
 }
 
-/// The SELECT of `query` and of each set-operation operand, in read order.
-fn selects(query: &Query) -> impl Iterator<Item = &SelectStatement> {
-    let operands = query.compound.iter().flat_map(|c| &c.operations);
-    std::iter::once(&query.select).chain(operands.map(|(_, select)| select))
-}
-
 /// What the read `query` states answers before it reads a row: its gate,
 /// asked about every collection it names, then core's `CollectionNotFound`
 /// (`VELES-002`) for one that does not exist — after the gate, so a refused
 /// caller learns nothing about which collections exist.
 fn check_read(db: &DatabaseInner, query: &Query) -> Result<(), ExecError> {
-    for select in selects(query) {
-        crate::velesql_select::check_select_access(db, select)?;
-    }
-    for select in selects(query) {
+    crate::velesql_select::check_read_access(db, query)?;
+    for select in crate::velesql_select::selects(query) {
         db.get_shared_store(&select.from)?;
         for join in &select.joins {
             db.get_shared_store(&join.table)?;

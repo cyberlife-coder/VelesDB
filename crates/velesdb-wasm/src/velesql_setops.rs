@@ -36,13 +36,15 @@ pub(crate) fn carry_own_vectors(
 ///
 /// # Errors
 ///
-/// The first error an operand returns, or an `ORDER BY` the window cannot
-/// evaluate.
+/// The read gate's refusal of any operand, asked before the first store is
+/// resolved; then the first error an operand returns, or an `ORDER BY` the
+/// window cannot evaluate.
 pub(crate) fn execute(
     db: &mut DatabaseInner,
     query: &Query,
     params: &Params,
 ) -> Result<Vec<QueryResultRow>, ExecError> {
+    crate::velesql_select::check_read_access(db, query)?;
     let higher_is_better = crate::velesql_select::metric_direction(db, &query.select)?;
     // The window ranks by the first operand's metric, as core's; each row
     // carries its own vector (`execute_operand`).

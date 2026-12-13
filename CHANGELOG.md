@@ -1362,13 +1362,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nope` got one too — for a read that returns `CollectionNotFound`. After:
   `Database::explain_query`, the `EXPLAIN` statement and `/query/explain`
   return `CollectionNotFound` (`VELES-002`, `404` on REST) for the first
-  missing collection the read names — its `FROM`, a JOIN's other side, a
-  set-operation operand, a `MATCH` target or `@collection` — after the read
-  gate, so a refused caller is not told which collections exist;
-  `/query/explain` checked the `FROM` before the gate. The WASM `EXPLAIN`
-  ran no gate at all: a plan carries the collection's row count, and a
-  caller the observer refuses `SELECT` got it. It now passes the gate of the
-  read it explains, then names a missing collection as core does.
+  missing collection the plan reads — its `FROM`, a JOIN's other side, a
+  set-operation operand, a `MATCH` target or `@collection`, a `SELECT EDGES`
+  collection — after the read gate, so a refused caller is not told which
+  collections exist; `/query/explain` checked the `FROM` before the gate. A
+  scalar subquery stays out of the plan: the read runs it first, as a read
+  of its own, and a plan-only `EXPLAIN` neither runs it nor resolves its
+  collection. The WASM `EXPLAIN` ran no gate at all: a plan carries the
+  collection's row count, and a caller the observer refuses `SELECT` got it.
+  It now passes the gate of the read it explains, then names a missing
+  collection as core does. A WASM `UNION` / `INTERSECT` / `EXCEPT` asked the
+  gate operand by operand, after resolving the first operand's collection:
+  a caller refused on one operand learnt whether another's collection
+  exists. It now asks about every operand before resolving any.
 
 - **VelesQL divides by a small non-zero number** (core, WASM, 2026-12-13).
   `ORDER BY price / 0.00000001` and `LET s = price / rate` with a `rate` of

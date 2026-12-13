@@ -144,7 +144,8 @@ fn test_explain_names_a_missing_collection_anywhere_in_the_read() {
 }
 
 /// The plan API answers as the `EXPLAIN` statement does: REST
-/// `/query/explain`, the CLI and the Python binding read plans through it.
+/// `/query/explain`, the CLI and Python's `Database.explain` read plans
+/// through it.
 #[test]
 fn test_explain_query_names_a_missing_collection() {
     let dir = tempdir().unwrap();
@@ -190,6 +191,48 @@ fn test_explain_query_names_a_missing_match_collection() {
             "{statement}: got {err:?}"
         );
     }
+}
+
+/// `SELECT EDGES` is a read the gate decides for a plan too: its collection
+/// is resolved like any other the plan would read.
+#[test]
+fn test_explain_query_names_a_missing_select_edges_collection() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(dir.path()).unwrap();
+
+    let query = Parser::parse("SELECT EDGES FROM nope").unwrap();
+    let err = db
+        .explain_query(&query)
+        .expect_err("no plan for a collection that does not exist");
+
+    assert!(
+        matches!(&err, crate::Error::CollectionNotFound(name) if name == "nope"),
+        "got {err:?}"
+    );
+}
+
+/// A scalar subquery is a read of its own, run before the statement that
+/// carries it is planned: a plan-only `EXPLAIN` neither runs it, asks the
+/// gate about it, nor resolves its collection. The read does all three.
+#[test]
+fn test_explain_query_leaves_a_scalar_subquery_to_the_read() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(dir.path()).unwrap();
+    db.create_collection("plans", 4, DistanceMetric::Cosine)
+        .unwrap();
+
+    let query =
+        Parser::parse("SELECT * FROM plans WHERE price > (SELECT AVG(price) FROM nope)").unwrap();
+
+    db.explain_query(&query)
+        .expect("the plan of the outer read");
+    let err = db
+        .execute_query(&query, &std::collections::HashMap::new())
+        .expect_err("the read runs the subquery");
+    assert!(
+        matches!(&err, crate::Error::CollectionNotFound(name) if name == "nope"),
+        "got {err:?}"
+    );
 }
 
 #[test]

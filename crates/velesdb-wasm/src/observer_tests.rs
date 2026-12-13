@@ -184,6 +184,23 @@ fn set_operation_operands_are_each_gated() {
     assert!(err.to_string().contains("denied"));
 }
 
+/// The gate is asked about every operand before any store is resolved: a
+/// refused caller is not told which operand names a collection that exists.
+#[test]
+fn a_denied_set_operation_does_not_say_which_operand_exists() {
+    let mut inner = seeded_metadata_db();
+    inner.register_observer(DenyObserver::new(vec![WasmQueryOperationKind::Select]));
+    for statement in [
+        "SELECT * FROM ghost UNION SELECT * FROM docs",
+        "SELECT * FROM docs UNION SELECT * FROM ghost",
+    ] {
+        let err = crate::velesql_exec::execute(&mut inner, statement, None)
+            .expect_err(statement)
+            .to_string();
+        assert!(err.contains("denied"), "{statement}: {err}");
+    }
+}
+
 // --- Graph read paths ------------------------------------------------------
 
 #[test]

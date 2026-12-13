@@ -46,8 +46,8 @@ pub(crate) fn execute(
 ) -> Result<Vec<QueryResultRow>, ExecError> {
     // Read-path gate (audit F-5.4, #1392): consulted before any store access.
     // Placed ahead of the JOIN early-return below so joined SELECTs are gated
-    // too. Set-operation operands re-enter here via `velesql_setops::run_select`,
-    // so each operand is gated with its own source collection.
+    // too. A set operation gates all its operands itself
+    // ([`check_read_access`]) and runs each through [`execute_operand`].
     check_select(db, &query.select, params)?;
 
     if !query.let_bindings.is_empty() {
@@ -83,17 +83,20 @@ fn with_base_columns(select: &SelectStatement) -> std::borrow::Cow<'_, SelectSta
 /// DISTINCT / ORDER BY / OFFSET / LIMIT but not projected, so the compound
 /// keys and combines them (`velesdb_core::velesql::execute_compound`).
 ///
+/// The caller has asked the read gate about every operand
+/// ([`check_read_access`]) before running the first one.
+///
 /// # Errors
 ///
-/// What [`execute`] refuses, and an operand that joins or aggregates: its
-/// rows are not points a set operation can combine here.
+/// What [`execute`] refuses past the gate, and an operand that joins or
+/// aggregates: its rows are not points a set operation can combine here.
 pub(crate) fn execute_operand(
     db: &mut DatabaseInner,
     query: &Query,
     params: &Params,
     rank_inputs: &[String],
 ) -> Result<Vec<SearchResult>, ExecError> {
-    check_select(db, &query.select, params)?;
+    check_query_vectors(db, &query.select, params)?;
     if !query.let_bindings.is_empty() {
         return Err(ExecError::refused("LET bindings are not supported in WASM"));
     }
@@ -173,10 +176,7 @@ fn scan(
 /// WHERE makes it a vector search — the kind `WasmCollectionHandle.search`
 /// asks with — so a policy refusing vector search is not bypassed through
 /// VelesQL.
-pub(crate) fn check_select_access(
-    db: &DatabaseInner,
-    select: &SelectStatement,
-) -> Result<(), ExecError> {
+fn check_select_access(db: &DatabaseInner, select: &SelectStatement) -> Result<(), ExecError> {
     let kind = if select
         .where_clause
         .as_ref()
@@ -191,6 +191,20 @@ pub(crate) fn check_select_access(
         db.check_query_access(&join.table, WasmQueryOperationKind::Select)?;
     }
     Ok(())
+}
+
+/// The SELECT of `query` and of each set-operation operand, in read order.
+pub(crate) fn selects(query: &Query) -> impl Iterator<Item = &SelectStatement> {
+    let operands = query.compound.iter().flat_map(|c| &c.operations);
+    std::iter::once(&query.select).chain(operands.map(|(_, select)| select))
+}
+
+/// Consults the read gate for every collection the read `query` states
+/// names — its SELECT and each set-operation operand
+/// ([`check_select_access`]) — before any store is resolved, so a refused
+/// caller is not told which of them exist.
+pub(crate) fn check_read_access(db: &DatabaseInner, query: &Query) -> Result<(), ExecError> {
+    selects(query).try_for_each(|select| check_select_access(db, select))
 }
 
 /// The checks a SELECT passes before any store is read: the read gate
