@@ -57,13 +57,6 @@ fn explain_parsed(
     req: &ExplainRequest,
     parsed: &velesdb_core::velesql::Query,
 ) -> axum::response::Response {
-    let select = &parsed.select;
-
-    let collection_exists = state.db.get_any_collection(&select.from).is_some();
-    if !collection_exists && !select.from.is_empty() {
-        return velesql_collection_not_found(&select.from);
-    }
-
     if req.analyze {
         return explain_with_analyze(state, req, parsed);
     }
@@ -86,52 +79,58 @@ fn explain_plan_only(
     req: &ExplainRequest,
     parsed: &velesdb_core::velesql::Query,
 ) -> axum::response::Response {
-    let select = &parsed.select;
-    let query_type = query_type(parsed);
-
     // Single-sourced from core: the plan steps come from the canonical
     // `QueryPlan`, not a server-side AST reconstruction, and the features /
     // estimated-cost sections derive from that same plan — nothing is
-    // re-derived from the AST server-side (#2678). `explain_query`
-    // runs the read gate in-core with the query's own operation kind — a
-    // denial or an unnarrowable scope is an error it returns, and it is
-    // surfaced as one: a failure folded into a plan payload would answer
-    // HTTP 200 for a plan the caller was refused (#2587). The request's
-    // params go through so a `MATCH` whose target rides in `_collection` is
-    // gated on the collection it actually traverses (#2598).
-    let (plan, cache_hit, plan_reuse_count, features, estimated_cost) =
-        match state.db.explain_query_with_params(parsed, &req.params) {
-            Ok(qp) => (
-                core_plan_steps(&qp),
-                qp.cache_hit,
-                qp.plan_reuse_count,
-                ExplainFeatures::from_plan(&qp),
-                ExplainCost::from_plan(&qp),
-            ),
-            Err(e) => {
-                return velesql_execution_error(
-                    &e,
-                    "VELESQL_EXPLAIN_ERROR",
-                    "The read gate refused the plan or the query failed plan-time checks",
-                );
-            }
-        };
+    // re-derived from the AST server-side (#2678).
+    let plan = match run_plan_query(state, parsed, &req.params) {
+        Ok(plan) => plan,
+        Err(resp) => return *resp,
+    };
 
     Json(ExplainResponse {
         query: req.query.clone(),
-        query_type: query_type.to_string(),
-        collection: select.from.clone(),
-        plan,
-        estimated_cost,
-        features,
-        cache_hit,
-        plan_reuse_count,
+        query_type: query_type(parsed).to_string(),
+        collection: parsed.select.from.clone(),
+        plan: core_plan_steps(&plan),
+        estimated_cost: ExplainCost::from_plan(&plan),
+        features: ExplainFeatures::from_plan(&plan),
+        cache_hit: plan.cache_hit,
+        plan_reuse_count: plan.plan_reuse_count,
         estimated_cost_ms: None,
         actual_time_ms: None,
         actual_stats: None,
         node_stats: None,
     })
     .into_response()
+}
+
+/// Runs the core `explain_query_with_params` call, mapping core errors to the
+/// matching HTTP responses.
+///
+/// Core runs the read gate with the query's own operation kind — a denial or
+/// an unnarrowable scope is an error it returns, and it is surfaced as one: a
+/// failure folded into a plan payload would answer HTTP 200 for a plan the
+/// caller was refused (#2587). The request's params go through so a `MATCH`
+/// whose target rides in `_collection` is gated on the collection it actually
+/// traverses (#2598). Core names a missing collection after that gate, so a
+/// refused caller is not told which collections exist.
+fn run_plan_query(
+    state: &AppState,
+    parsed: &velesdb_core::velesql::Query,
+    params: &std::collections::HashMap<String, serde_json::Value>,
+) -> std::result::Result<QueryPlan, Box<axum::response::Response>> {
+    match state.db.explain_query_with_params(parsed, params) {
+        Ok(plan) => Ok(plan),
+        Err(CoreError::CollectionNotFound(name)) => {
+            Err(Box::new(velesql_collection_not_found(&name)))
+        }
+        Err(e) => Err(Box::new(velesql_execution_error(
+            &e,
+            "VELESQL_EXPLAIN_ERROR",
+            "The read gate refused the plan or the query failed plan-time checks",
+        ))),
+    }
 }
 
 /// Build an EXPLAIN ANALYZE response (with execution and actual stats).

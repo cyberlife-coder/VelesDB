@@ -173,7 +173,10 @@ fn scan(
 /// WHERE makes it a vector search — the kind `WasmCollectionHandle.search`
 /// asks with — so a policy refusing vector search is not bypassed through
 /// VelesQL.
-fn check_select_access(db: &DatabaseInner, select: &SelectStatement) -> Result<(), ExecError> {
+pub(crate) fn check_select_access(
+    db: &DatabaseInner,
+    select: &SelectStatement,
+) -> Result<(), ExecError> {
     let kind = if select
         .where_clause
         .as_ref()

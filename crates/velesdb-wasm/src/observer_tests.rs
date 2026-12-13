@@ -120,6 +120,25 @@ fn check_query_access_denies_only_targeted_op() {
 
 // --- VelesQL SELECT read path ---------------------------------------------
 
+/// A plan carries the collection's row count: `EXPLAIN` passes the gate of
+/// the read it explains, and a refused caller is not told whether the
+/// collection exists either.
+#[test]
+fn explain_of_a_denied_select_is_denied() {
+    let mut inner = seeded_metadata_db();
+    inner.register_observer(DenyObserver::new(vec![WasmQueryOperationKind::Select]));
+    for statement in [
+        "EXPLAIN SELECT * FROM docs",
+        "EXPLAIN SELECT * FROM ghost",
+        "EXPLAIN SELECT * FROM ghost UNION SELECT * FROM docs",
+    ] {
+        let err = crate::velesql_exec::execute(&mut inner, statement, None)
+            .expect_err(statement)
+            .to_string();
+        assert!(err.contains("denied"), "{statement}: {err}");
+    }
+}
+
 #[test]
 fn select_denied_returns_error_and_no_rows() {
     let mut inner = seeded_metadata_db();

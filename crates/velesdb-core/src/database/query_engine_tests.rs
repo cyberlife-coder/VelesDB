@@ -117,6 +117,81 @@ fn test_explain_statement_names_a_missing_collection() {
     );
 }
 
+/// Every collection the explained read names is resolved, in the order the
+/// read resolves them: a JOIN's other side and a set operation's operand, not
+/// the `FROM` alone.
+#[test]
+fn test_explain_names_a_missing_collection_anywhere_in_the_read() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(dir.path()).unwrap();
+    db.create_collection("plans", 4, DistanceMetric::Cosine)
+        .unwrap();
+
+    for inner in [
+        "SELECT * FROM plans AS p JOIN nope AS n ON p.id = n.id",
+        "SELECT * FROM plans UNION SELECT * FROM nope",
+        "SELECT * FROM plans UNION SELECT * FROM plans AS p JOIN nope AS n ON p.id = n.id",
+    ] {
+        let statement = Parser::parse(&format!("EXPLAIN {inner}")).unwrap();
+        let err = db
+            .execute_query(&statement, &std::collections::HashMap::new())
+            .expect_err(inner);
+        assert!(
+            matches!(&err, crate::Error::CollectionNotFound(name) if name == "nope"),
+            "{inner}: got {err:?}"
+        );
+    }
+}
+
+/// The plan API answers as the `EXPLAIN` statement does: REST
+/// `/query/explain`, the CLI and the Python binding read plans through it.
+#[test]
+fn test_explain_query_names_a_missing_collection() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(dir.path()).unwrap();
+
+    let query = Parser::parse("SELECT * FROM nope").unwrap();
+    let err = db
+        .explain_query(&query)
+        .expect_err("no plan for a collection that does not exist");
+
+    assert!(
+        matches!(&err, crate::Error::CollectionNotFound(name) if name == "nope"),
+        "got {err:?}"
+    );
+}
+
+/// A `MATCH` reads its target and each `@collection` a node names: a plan
+/// for one that does not exist is refused as the traversal would be.
+#[test]
+fn test_explain_query_names_a_missing_match_collection() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(dir.path()).unwrap();
+    db.create_collection("plans", 4, DistanceMetric::Cosine)
+        .unwrap();
+
+    for (statement, target) in [
+        ("MATCH (a)-[:KNOWS]->(b) RETURN b LIMIT 5", "nope"),
+        (
+            "MATCH (a)-[:KNOWS]->(b:Person@nope) RETURN b LIMIT 5",
+            "plans",
+        ),
+    ] {
+        let query = Parser::parse(statement).unwrap();
+        let params = std::collections::HashMap::from([(
+            "_collection".to_string(),
+            serde_json::json!(target),
+        )]);
+        let err = db
+            .explain_query_with_params(&query, &params)
+            .expect_err(statement);
+        assert!(
+            matches!(&err, crate::Error::CollectionNotFound(name) if name == "nope"),
+            "{statement}: got {err:?}"
+        );
+    }
+}
+
 #[test]
 fn test_explain_query_returns_valid_plan() {
     let dir = tempdir().unwrap();

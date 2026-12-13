@@ -4655,6 +4655,62 @@ async fn test_explain_hybrid_vector_filter_surfaces_filter_step() {
     }
 }
 
+/// A plan describes a read that can run: `/query/explain` names a missing
+/// collection as `/query` does for that read, wherever the read names it.
+#[tokio::test]
+async fn test_explain_endpoint_names_a_missing_collection() {
+    let temp_dir = TempDir::new().unwrap();
+    let app = create_test_app(&temp_dir);
+    let created = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/collections")
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    json!({"name": "docs", "dimension": 4, "metric": "cosine"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+
+    for query in [
+        "SELECT * FROM nonexistent",
+        "SELECT * FROM docs AS d JOIN nonexistent AS n ON d.id = n.id",
+        "SELECT * FROM docs UNION SELECT * FROM nonexistent",
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/query/explain")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(json!({ "query": query }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{query}");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            json["error"]["code"], "VELESQL_COLLECTION_NOT_FOUND",
+            "{query}"
+        );
+        assert_eq!(
+            json["error"]["details"]["collection"], "nonexistent",
+            "{query}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn test_explain_match_query_surfaces_traversal_with_strategy() {
     // Backlog #14: EXPLAIN of a MATCH query must surface a MatchTraversal step

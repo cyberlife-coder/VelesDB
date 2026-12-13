@@ -1353,11 +1353,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dispatch runs answered `422` `VELESQL_MUTATION_ERROR`, where a `SELECT`,
   an aggregation and `/query/explain` answer `404`
   `VELESQL_COLLECTION_NOT_FOUND`, the status the endpoint documents. After:
-  they answer the same `404`, with the collection in `error.details`. The
-  `EXPLAIN SELECT * FROM nope` statement answered `200` with a plan for a
-  collection that does not exist; core now returns `CollectionNotFound`
-  (`VELES-002`) for it, on `/query` and in every binding that executes the
-  statement.
+  they answer the same `404`, with the collection in `error.details`.
+
+- **`EXPLAIN` has no plan for a collection that does not exist** (core, REST
+  server, WASM, 2026-12-13). The `EXPLAIN SELECT * FROM nope` statement
+  answered a plan, and `/query/explain` looked at the `FROM` only, so
+  `SELECT * FROM a JOIN nope ON …` and `SELECT * FROM a UNION SELECT * FROM
+  nope` got one too — for a read that returns `CollectionNotFound`. After:
+  `Database::explain_query`, the `EXPLAIN` statement and `/query/explain`
+  return `CollectionNotFound` (`VELES-002`, `404` on REST) for the first
+  missing collection the read names — its `FROM`, a JOIN's other side, a
+  set-operation operand, a `MATCH` target or `@collection` — after the read
+  gate, so a refused caller is not told which collections exist;
+  `/query/explain` checked the `FROM` before the gate. The WASM `EXPLAIN`
+  ran no gate at all: a plan carries the collection's row count, and a
+  caller the observer refuses `SELECT` got it. It now passes the gate of the
+  read it explains, then names a missing collection as core does.
 
 - **VelesQL divides by a small non-zero number** (core, WASM, 2026-12-13).
   `ORDER BY price / 0.00000001` and `LET s = price / rate` with a `rate` of

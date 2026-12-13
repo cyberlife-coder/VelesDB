@@ -369,6 +369,28 @@ async fn plan_only_explain_honours_the_read_gate() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
+/// GIVEN the observer denies `items`
+/// WHEN a plan-only `/query/explain` names `items` beside a collection that
+///      does not exist
+/// THEN the gate answers first: the caller is refused, not told `404` for
+///      the other name.
+#[tokio::test]
+async fn plan_only_explain_asks_the_gate_before_it_names_a_missing_collection() {
+    let (_dir, app, observer) = setup().await;
+    let explain = json!({
+        "query": "SELECT * FROM ghost UNION SELECT * FROM items",
+        "analyze": false,
+        "params": {}
+    });
+
+    observer.set(Rule::Deny);
+    let (status, body) = send(&app, "POST", "/query/explain", Some(explain)).await;
+    assert!(
+        !status.is_success() && status != StatusCode::NOT_FOUND,
+        "denied EXPLAIN must be refused before any name is resolved, got {status}: {body}"
+    );
+}
+
 /// GIVEN an observer that denies `VectorSearch` reads of `items` but allows
 ///      `Select` on it — a refusal the endpoint's own `Select`-keyed check
 ///      cannot see, only the in-core gate can

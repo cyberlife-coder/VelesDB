@@ -14,7 +14,8 @@
 //! # Legacy WAL Format (pre-#317, no CRC)
 //!
 //! Distinguished from CRC-framed by scanning for at least one CRC-valid record
-//! (see [`is_crc_framed_wal`]). A file with no CRC-valid record anywhere is
+//! (see [`is_crc_framed_wal`]). The scan starts at offset 0 and follows each
+//! frame's own length: a file in which it reaches no CRC-valid record is
 //! treated as legacy and replay is skipped (the persisted index is
 //! authoritative for legacy data). Such a file is emptied at open (see
 //! [`discard_unreplayable_wal`]): the writer appends CRC frames to whatever
@@ -185,7 +186,7 @@ fn discard_unreplayable_wal(wal_path: &Path) -> io::Result<()> {
     truncate_wal(wal_path)?;
     tracing::warn!(
         discarded_bytes,
-        "vector WAL held no CRC-valid record; emptied at open"
+        "vector WAL: the format scan from offset 0 reached no CRC-valid record; emptied at open"
     );
     Ok(())
 }
