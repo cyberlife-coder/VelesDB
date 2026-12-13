@@ -365,9 +365,9 @@ fn test_torn_only_wal_tail_truncated_so_later_write_recovers() {
 }
 
 #[test]
-fn test_genuine_legacy_wal_not_truncated_on_open() {
-    // A fully legacy-framed WAL is skipped by replay by design; it must NOT be
-    // truncated at open (#2754 only truncates unframed tails).
+fn test_legacy_wal_is_emptied_on_open() {
+    // A legacy-framed WAL is never replayed. It is emptied at open: a CRC
+    // frame appended behind it would be unreadable on the next open.
     let dir = tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let dim = 3;
@@ -377,24 +377,71 @@ fn test_genuine_legacy_wal_not_truncated_on_open() {
         drop(storage);
     }
 
+    // Two legacy store frames (no CRC): op=1, id, len, payload.
+    let mut wal = Vec::new();
+    for id in [2u64, 3] {
+        wal.push(1u8);
+        wal.extend_from_slice(&id.to_le_bytes());
+        let data = vec3_bytes([7.0, 8.0, 9.0]);
+        wal.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        wal.extend_from_slice(&data);
+    }
+    std::fs::write(path.join("vectors.wal"), &wal).unwrap();
+
+    let storage = MmapStorage::new(&path, dim).unwrap();
+    assert!(
+        storage.retrieve(2).unwrap().is_none() && storage.retrieve(3).unwrap().is_none(),
+        "legacy WAL entries are not replayed"
+    );
+    assert_eq!(
+        std::fs::metadata(path.join("vectors.wal")).unwrap().len(),
+        0,
+        "a WAL replay cannot read must not stay in front of later appends"
+    );
+}
+
+/// Opens over `initial_wal`, stores id 5, drops without a full flush, and
+/// returns what the next open recovers for id 5.
+fn store_behind_initial_wal(initial_wal: &[u8]) -> Option<Vec<f32>> {
+    let dir = tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let dim = 3;
+    drop(MmapStorage::new(&path, dim).unwrap());
+    std::fs::write(path.join("vectors.wal"), initial_wal).unwrap();
+    {
+        let mut storage = MmapStorage::new(&path, dim).unwrap();
+        storage.store(5, &[1.0, 2.0, 3.0]).unwrap();
+        storage.wal().write().flush().unwrap();
+        storage.wal().write().get_ref().sync_all().unwrap();
+    }
+    MmapStorage::new(&path, dim).unwrap().retrieve(5).unwrap()
+}
+
+#[test]
+fn test_write_behind_a_preserved_legacy_wal_is_recovered() {
     // Legacy store frame (no CRC): op=1, id=2, len, payload.
     let mut wal = vec![1u8];
     wal.extend_from_slice(&2u64.to_le_bytes());
     let data = vec3_bytes([7.0, 8.0, 9.0]);
     wal.extend_from_slice(&(data.len() as u32).to_le_bytes());
     wal.extend_from_slice(&data);
-    let wal_len = wal.len() as u64;
-    std::fs::write(path.join("vectors.wal"), &wal).unwrap();
-
-    let storage = MmapStorage::new(&path, dim).unwrap();
-    assert!(
-        storage.retrieve(2).unwrap().is_none(),
-        "legacy WAL entries are not replayed"
-    );
     assert_eq!(
-        std::fs::metadata(path.join("vectors.wal")).unwrap().len(),
-        wal_len,
-        "an intact legacy WAL must be preserved, not truncated (#2754)"
+        store_behind_initial_wal(&wal),
+        Some(vec![1.0, 2.0, 3.0]),
+        "an acknowledged write appended behind a legacy WAL must be recovered"
+    );
+}
+
+#[test]
+fn test_write_behind_a_torn_delete_record_is_recovered() {
+    // A CRC delete frame torn inside its CRC: op=2, id=7, one CRC byte of four.
+    let mut wal = vec![2u8];
+    wal.extend_from_slice(&7u64.to_le_bytes());
+    wal.push(0xAA);
+    assert_eq!(
+        store_behind_initial_wal(&wal),
+        Some(vec![1.0, 2.0, 3.0]),
+        "an acknowledged write appended behind a torn first record must be recovered"
     );
 }
 

@@ -1197,7 +1197,7 @@ WAL format uses a single-byte opcode prefix:
 On `MmapStorage::new()`, the constructor calls `replay_wal_to_index()` which:
 
 1. Opens `vectors.wal` and validates it uses the CRC32-framed format
-   (legacy pre-#317 WAL files without CRC are detected and skipped).
+   (legacy pre-#317 WAL files without CRC are detected, skipped and emptied).
 2. Reads entries sequentially, verifying each CRC32 checksum. A CRC
    mismatch or truncated entry indicates a crash mid-write; replay stops
    at the corruption boundary (all prior valid entries are applied).

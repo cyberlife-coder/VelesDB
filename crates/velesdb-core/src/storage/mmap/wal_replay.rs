@@ -16,7 +16,10 @@
 //! Distinguished from CRC-framed by scanning for at least one CRC-valid record
 //! (see [`is_crc_framed_wal`]). A file with no CRC-valid record anywhere is
 //! treated as legacy and replay is skipped (the persisted index is
-//! authoritative for legacy data). Keying detection off the FIRST record alone
+//! authoritative for legacy data). Such a file is emptied at open (see
+//! [`discard_unreplayable_wal`]): the writer appends CRC frames to whatever
+//! the file holds, and a frame appended behind bytes replay cannot read is
+//! itself unreadable on the next open. Keying detection off the FIRST record alone
 //! used to discard the ENTIRE WAL when only that record was corrupt — losing
 //! every valid write behind it — even though the writer always emits CRC frames
 //! (#317), so a "legacy-looking" first record is really a damaged recent write.
@@ -47,7 +50,7 @@ use crate::storage::sharded_index::ShardedIndex;
 
 use memmap2::MmapMut;
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, Read, Seek};
 use std::path::Path;
 
 /// Minimum store entry size: op(1) + id(8) + len(4) + crc(4) = 17.
@@ -126,12 +129,11 @@ pub(crate) fn replay_wal_to_index(
     touched_ids: &mut Vec<u64>,
 ) -> io::Result<usize> {
     let Some((mut reader, file_len)) = open_crc_wal(wal_path)? else {
-        // Not CRC-framed. A genuine legacy WAL is left untouched (replay skips
-        // it by design), but a file with no CRC-valid record and a torn/corrupt
-        // tail holds nothing replay can reach — truncate the tail so later
-        // appends stay frame-aligned instead of landing behind the garbage and
-        // being lost on the next open (#2754).
-        truncate_unframed_tail(wal_path)?;
+        // Not CRC-framed: no record in the file validates, so it holds
+        // nothing replay can reach. Empty it, so later appends start at a
+        // frame boundary instead of landing behind bytes the next open
+        // cannot read past (#2754).
+        discard_unreplayable_wal(wal_path)?;
         return Ok(0);
     };
 
@@ -158,82 +160,32 @@ pub(crate) fn truncate_wal(wal_path: &Path) -> io::Result<()> {
     file.sync_all()
 }
 
-/// Truncates a non-CRC-framed WAL whose tail is not a complete legacy frame.
+/// Empties a WAL that holds no CRC-valid record.
 ///
-/// A genuine legacy WAL (every byte parses as a complete legacy frame) is
-/// preserved: replay skips it by design and the persisted index is
-/// authoritative. Anything else — e.g. a lone torn record left by a crash
-/// during the first append after an empty WAL — contains no CRC-valid record,
-/// so no replay path can recover bytes past the last complete legacy frame.
-/// Truncating there keeps future appends frame-aligned. The recovered state
-/// (the persisted index) is already durable when this runs, so the truncation
-/// is safe to apply immediately.
-fn truncate_unframed_tail(wal_path: &Path) -> io::Result<()> {
+/// Replay reads nothing from such a file — a pre-#317 legacy WAL, or the
+/// remains of a record torn by a crash — and the persisted index is the
+/// recovered state, already durable when this runs. Leaving the bytes in place
+/// would lose the next session's writes: the writer appends CRC frames behind
+/// them, and the next open's format scan ([`is_crc_framed_wal`]) starts at
+/// offset 0, reads the old bytes as a CRC frame, lands inside the appended
+/// one and classifies the whole file as legacy again. A legacy frame and a
+/// torn CRC frame are indistinguishable byte for byte (`[2][id]` is both a
+/// legacy delete and a delete torn before its CRC), so no prefix can be kept
+/// safely.
+fn discard_unreplayable_wal(wal_path: &Path) -> io::Result<()> {
     if !wal_path.exists() {
         return Ok(());
     }
-    let file_len = File::open(wal_path)?.metadata()?.len();
-    if file_len == 0 {
+    let discarded_bytes = std::fs::metadata(wal_path)?.len();
+    if discarded_bytes == 0 {
         return Ok(());
     }
-    let mut reader = BufReader::new(File::open(wal_path)?);
-    let good_len = legacy_frame_boundary(&mut reader, file_len)?;
-    if good_len >= file_len {
-        return Ok(());
-    }
-    let file = OpenOptions::new().write(true).open(wal_path)?;
-    file.set_len(good_len)?;
-    file.sync_all()?;
+    truncate_wal(wal_path)?;
     tracing::warn!(
-        kept_bytes = good_len,
-        discarded_bytes = file_len - good_len,
-        "vector WAL unframed tail truncated at open"
+        discarded_bytes,
+        "vector WAL held no CRC-valid record; emptied at open"
     );
     Ok(())
-}
-
-/// Scans a WAL as legacy frames (`[1][id:8][len:4][payload]`, `[2][id:8]`, bare
-/// `0x04` marker) and returns the offset just past the last complete frame:
-/// `file_len` when the whole file parses, or the offset of the first
-/// torn/unknown record otherwise.
-fn legacy_frame_boundary(reader: &mut BufReader<File>, file_len: u64) -> io::Result<u64> {
-    let mut good = 0u64;
-    loop {
-        let pos = reader.stream_position()?;
-        if pos >= file_len {
-            return Ok(file_len);
-        }
-        let mut op = [0u8; 1];
-        if reader.read_exact(&mut op).is_err() {
-            return Ok(good);
-        }
-        let frame_len = match op[0] {
-            // Legacy store: op(1) + id(8) + len(4) + payload(len).
-            1 => {
-                let mut header = [0u8; 12];
-                if reader.read_exact(&mut header).is_err() {
-                    return Ok(good);
-                }
-                let len = u64::from(u32::from_le_bytes([
-                    header[8], header[9], header[10], header[11],
-                ]));
-                13u64.saturating_add(len)
-            }
-            // Legacy delete: op(1) + id(8).
-            2 => 9,
-            // Bare legacy compaction marker.
-            4 => 1,
-            _ => return Ok(good),
-        };
-        if pos.saturating_add(frame_len) > file_len {
-            return Ok(good);
-        }
-        let skip = i64::try_from(frame_len).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidData, "legacy WAL frame too large")
-        })?;
-        reader.seek(SeekFrom::Current(skip))?;
-        good = pos + frame_len;
-    }
 }
 
 /// Opens the WAL file and validates it uses CRC32-framed format.
