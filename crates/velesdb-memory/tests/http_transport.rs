@@ -833,6 +833,54 @@ async fn a_session_under_a_long_keep_alive_survives_the_same_wait() {
     shutdown(server).await;
 }
 
+/// A session whose client holds its event stream open is not idle, however
+/// quiet it is: the transport retires only a session with no request in
+/// flight and no listener (rmcp 3.13). A connected client is therefore never
+/// answered a `404` for having said nothing — the situation #1727's clients
+/// mishandled.
+///
+/// The control is [`an_idle_expired_session_returns_its_slot`]: the same
+/// keep-alive, no stream, and the session dies.
+#[tokio::test]
+async fn a_session_holding_its_event_stream_outlives_the_keep_alive() {
+    let server =
+        spawn_http_server_with_keep_alive(DEFAULT_HTTP_MAX_SESSIONS, KEEP_ALIVE_EXPIRES_PROMPTLY)
+            .await;
+
+    // The stream has to attach before the keep-alive first elapses, and a
+    // loaded runner can lose that race: a session retired before its stream
+    // opened answers the GET with a non-2xx, and the setup starts over.
+    // Once a stream IS open the wait below cannot turn the test red by
+    // running long — the session has a listener for all of it.
+    let (session, stream) = session_with_an_open_stream(server.addr).await;
+    tokio::time::sleep(PAST_EXPIRY).await;
+
+    let status = status_for_session(server.addr, &session).await;
+    assert!(
+        status_proves_session_is_alive(status),
+        "a session whose client holds its event stream must outlive the \
+         keep-alive and answer 200 OK, got {status}"
+    );
+
+    drop(stream);
+    shutdown(server).await;
+}
+
+/// A fresh session with its standalone stream open, retried until the
+/// stream attached before the session's keep-alive elapsed.
+async fn session_with_an_open_stream(addr: SocketAddr) -> (String, reqwest::Response) {
+    for _ in 0..20 {
+        let session = try_raw_initialize(addr)
+            .await
+            .expect("a session must be created");
+        let stream = open_standalone_stream(addr, &session).await;
+        if stream.status().is_success() {
+            return (session, stream);
+        }
+    }
+    panic!("no session kept its standalone stream open in 20 attempts");
+}
+
 /// Explicitly terminate `session_id` the way a well-behaved client does.
 async fn delete_session(addr: SocketAddr, session_id: &str) -> u16 {
     reqwest::Client::new()
