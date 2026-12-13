@@ -37,6 +37,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where the fragment path was `high`. The default `compile-stdin` path is
   unchanged.
 
+### Changed
+
+- **A session whose client holds its event stream is no longer retired for
+  silence** (`rmcp` 3.13.0, HTTP daemon). The idle timeout
+  (`VELESDB_MEMORY_HTTP_KEEP_ALIVE_SECS`) used to retire any session that
+  received no request for that long, connected client or not; the transport
+  now retires only a session with no request in flight and no standalone
+  stream open, so a connected client is not answered the expired-session
+  `404` after a long pause. A client that holds no stream between calls, or
+  that is gone without a `DELETE`, is retired as before, and the session cap
+  still evicts by its own rule. The manifest's `rmcp` floor is `3.13`, the
+  lowest version the crate compiles against.
+
 ### Deprecated
 
 - **`context::wire::parse_id_fields` and `parse_fragment_id_strings`.** They

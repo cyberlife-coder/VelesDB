@@ -1343,7 +1343,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `#[tool_handler]` to `rmcp::handler::server::common::reject_cursor`, which
   rmcp 3.13.0 introduces — a build on the declared floor failed with
   `cannot find function reject_cursor` (the Minimal versions job). The floor
-  is `3.13`, the lowest rmcp the crate compiles against.
+  is `3.13`, the lowest rmcp the crate compiles against. rmcp 3.13.0 also
+  stops retiring an idle session whose client holds its event stream: the
+  daemon's idle timeout now reaches only a session with no request in flight
+  and no stream open (`crates/velesdb-memory/CHANGELOG.md`).
 
 - **Vector GROUP BY after a JOIN** (core, 2026-12-04). `WHERE vector NEAR`
   now groups the rows that survive an inner or left join and its filters. Each matching
