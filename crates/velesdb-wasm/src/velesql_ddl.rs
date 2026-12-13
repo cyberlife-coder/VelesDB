@@ -1,7 +1,7 @@
 //! DDL dispatch for the WASM VelesQL executor (S4-13).
 //!
 //! Maps `CREATE COLLECTION`, `DROP COLLECTION`, `TRUNCATE`, `CREATE INDEX`,
-//! `DROP INDEX`, and `ANALYZE` AST nodes to the corresponding mutations on
+//! `DROP INDEX`, and `ANALYZE` AST nodes to the corresponding operations on
 //! [`crate::database::DatabaseInner`]. Index DDL is accepted as a no-op with
 //! a descriptive message so JavaScript callers can exercise the full VelesQL
 //! surface without crafting branch-specific SQL. `ANALYZE` changes nothing

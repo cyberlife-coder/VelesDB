@@ -216,7 +216,7 @@ fn test_explain_with_group_by_has_groupby_step() {
 }
 
 // =========================================================================
-// CREATE/DROP INDEX + ANALYZE no-op — nominal
+// CREATE/DROP INDEX no-op + ANALYZE statistics — nominal
 // =========================================================================
 
 #[test]

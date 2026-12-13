@@ -1257,17 +1257,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - **The WASM read gate is asked before a collection's rows, counts or edges
-  are read, and before it is looked up** (WASM, 2026-12-13). `EXPLAIN` and
-  `ANALYZE` ran no gate at all: both answer the collection's row count, and
-  a caller the observer refuses `SELECT` got it. Each now passes the gate
-  first — `EXPLAIN` that of the read it explains, `ANALYZE` a `Select` on
-  its collection, as core asks. A `UNION` / `INTERSECT` / `EXCEPT` asked the
-  gate operand by operand, after resolving the first operand's collection,
-  and `getEdges` / `edgeCount` looked their collection up before asking: a
-  refused caller was answered "not found" or "denied" according to whether
-  the collection exists. A set operation now asks about every operand
-  before resolving any, and the two edge reads ask first. Collection names
-  stay listable without the gate (`SHOW COLLECTIONS`, `listCollections`).
+  are read, and before it is looked up** (WASM, 2026-12-13). The `EXPLAIN`
+  of a `SELECT` or of a set operation, and `ANALYZE`, ran no gate at all:
+  both answer the collection's row count, and a caller the observer refuses
+  `SELECT` got it. Each now passes the gate first — that `EXPLAIN` the gate
+  of the read it explains, `ANALYZE` a `Select` on its collection, as core
+  asks. A `UNION` / `INTERSECT` / `EXCEPT` asked the gate operand by
+  operand, after resolving the first operand's collection, and `getEdges` /
+  `edgeCount` looked their collection up before asking: a refused caller
+  was answered "not found" or "denied" according to whether the collection
+  exists. A set operation now asks about every operand before resolving
+  any, and the two edge reads ask first. Collection names stay listable
+  without the gate (`SHOW COLLECTIONS`, `listCollections`).
 
 - **serde_json patched for three RustSec advisories** (deps, 2026-12-12).
   The Security Audit job failed on every pull request: `serde_json 1.0.154`
