@@ -597,14 +597,6 @@ fn import_snapshot_accepts_an_edge_to_a_ttl_expired_stored_node() {
         )
         .unwrap();
     assert!(store.get_node(9).unwrap().is_none(), "a read hides it");
-    assert!(!store.has_node(9).unwrap(), "as `has_node` does");
-    let listed = |label: &str| -> Vec<u64> {
-        let nodes = store.get_nodes_by_label(label.to_string()).unwrap();
-        nodes.iter().map(|node| node.id).collect()
-    };
-    assert_eq!(listed("Person"), vec![1], "and a scan by its label");
-    assert!(listed("").is_empty(), "under no label either");
-    assert_eq!(store.node_count().unwrap(), 2, "it is still counted");
     store.add_edge(knows_edge(100, 1, 9)).unwrap();
 
     let snapshot = serde_json::json!({
@@ -618,6 +610,31 @@ fn import_snapshot_accepts_an_edge_to_a_ttl_expired_stored_node() {
         .unwrap();
 
     assert_eq!(store.edge_count().unwrap(), 2);
+}
+
+/// Every node read hides a node whose TTL has passed — `get_node`,
+/// `has_node` and a scan by label, its own or the empty one — while
+/// `node_count` still counts it: core's `len` counts stored rows.
+#[test]
+fn a_ttl_expired_node_is_hidden_from_every_read_and_still_counted() {
+    let (_dir, _db, store) = store_with_nodes(1);
+    store
+        .inner
+        .upsert_node_payload(
+            9,
+            &serde_json::json!({"_labels": ["Person"], "_veles_expires_at": 1}),
+        )
+        .unwrap();
+    let listed = |label: &str| -> Vec<u64> {
+        let nodes = store.get_nodes_by_label(label.to_string()).unwrap();
+        nodes.iter().map(|node| node.id).collect()
+    };
+
+    assert!(store.get_node(9).unwrap().is_none());
+    assert!(!store.has_node(9).unwrap());
+    assert_eq!(listed("Person"), vec![1]);
+    assert!(listed("").is_empty());
+    assert_eq!(store.node_count().unwrap(), 2);
 }
 
 /// A node stored with an embedding and no payload is a stored node,
