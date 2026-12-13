@@ -334,10 +334,9 @@ impl WasmDatabase {
     ///
     /// This is the internal Rust seam: `dyn WasmObserver` is not a
     /// `wasm_bindgen`-compatible type, so JS registration would require a
-    /// concrete adapter wrapping a JS callback (documented follow-up). Reads
-    /// routed through the database after this call — `search` on handles
-    /// obtained afterwards, and every VelesQL `SELECT` / `MATCH` /
-    /// `SELECT EDGES` — consult the observer before touching the store.
+    /// concrete adapter wrapping a JS callback (documented follow-up). The
+    /// reads [`WasmQueryOperationKind`] lists consult the observer before
+    /// touching the store — on a handle, only one obtained after this call.
     pub fn register_observer(&mut self, observer: Rc<dyn WasmObserver>) {
         self.inner.register_observer(observer);
     }
@@ -668,7 +667,8 @@ impl WasmDatabase {
 pub struct WasmCollectionHandle {
     inner: SharedStore,
     /// Observer snapshotted from the database at [`WasmDatabase::get_collection`]
-    /// time. `None` (the common case) makes [`Self::search`] gate a no-op.
+    /// time. `None` (the common case) makes the gate of [`Self::search`] and
+    /// [`Self::len`] a no-op.
     observer: Option<Rc<dyn WasmObserver>>,
     /// Collection name, carried for the read-path gate context.
     name: String,

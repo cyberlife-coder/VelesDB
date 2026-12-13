@@ -220,6 +220,25 @@ fn select_edges_denied_before_store_lookup() {
     );
 }
 
+/// The graph API's edge reads ask the gate before they look the collection
+/// up, as `SELECT EDGES` does: a refused caller gets the denial whether or
+/// not the collection exists.
+#[test]
+fn the_graph_api_edge_reads_are_denied_before_the_collection_is_looked_up() {
+    let mut inner = seeded_metadata_db();
+    inner.register_observer(DenyObserver::new(vec![
+        WasmQueryOperationKind::GraphTraversal,
+    ]));
+    for collection in ["docs", "ghost"] {
+        let listed = inner.edges(collection, None).map(|edges| edges.len());
+        let counted = inner.edge_count(collection);
+        for (read, outcome) in [("edges", listed), ("edge_count", counted)] {
+            let err = outcome.expect_err(read).to_string();
+            assert!(err.contains("denied"), "{read}({collection}): {err}");
+        }
+    }
+}
+
 #[test]
 fn select_edges_allowed_passes_gate_to_store_lookup() {
     // With an allowing observer the gate is transparent: execution proceeds
@@ -429,9 +448,9 @@ fn match_gate_names_every_collection_the_match_reads() {
     assert_eq!(*observer.seen.borrow(), ["graph", "docs"]);
 }
 
-/// A VelesQL `NEAR` is a vector search, as core classifies it: a policy that
-/// refuses vector search refuses it through `executeQuery` too, where it used
-/// to be asked as a plain `Select` and pass.
+/// A VelesQL `NEAR` is a vector search: a policy that refuses vector search
+/// refuses it through `executeQuery` too, where it used to be asked as a
+/// plain `Select` and pass.
 #[test]
 fn a_velesql_near_is_gated_as_a_vector_search() {
     let mut inner = DatabaseInner::new();

@@ -242,8 +242,6 @@ fn test_explain_query_leaves_a_scalar_subquery_to_the_read() {
 fn test_explain_query_plans_a_match_that_names_no_target() {
     let dir = tempdir().unwrap();
     let db = Database::open(dir.path()).unwrap();
-    db.create_collection("plans", 4, DistanceMetric::Cosine)
-        .unwrap();
     let no_params = std::collections::HashMap::new();
 
     let query = Parser::parse("MATCH (a)-[:KNOWS]->(b) RETURN b LIMIT 5").unwrap();
@@ -253,7 +251,8 @@ fn test_explain_query_plans_a_match_that_names_no_target() {
         .execute_query(&query, &no_params)
         .expect_err("the read needs a target");
     assert!(
-        matches!(&err, crate::Error::Query(message) if message.contains("target collection")),
+        matches!(&err, crate::Error::Query(message)
+            if message.contains("MATCH query requires a target collection")),
         "got {err:?}"
     );
 

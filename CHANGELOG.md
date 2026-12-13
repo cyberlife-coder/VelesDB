@@ -1348,7 +1348,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   frame boundary. A legacy WAL is therefore no longer preserved on disk.
 
 - **`/query` answers `404` for a missing collection on every statement**
-  (core, REST server, 2026-12-13). `DROP COLLECTION nope`, `DELETE FROM nope …`,
+  (REST server, 2026-12-13). `DROP COLLECTION nope`, `DELETE FROM nope …`,
   `TRUNCATE nope`, `DESCRIBE nope` and the other statements the mutation
   dispatch runs answered `422` `VELESQL_MUTATION_ERROR`, where a `SELECT`,
   an aggregation and `/query/explain` answer `404`
@@ -1370,13 +1370,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of its own, and a plan-only `EXPLAIN` neither runs it nor resolves its
   collection. A `MATCH` that names no target keeps its plan, as before,
   where the read is refused for want of one. The WASM `EXPLAIN` ran no gate
-  at all: a plan carries the
-  collection's row count, and a caller the observer refuses `SELECT` got it.
-  It now passes the gate of the read it explains, then names a missing
-  collection as core does. A WASM `UNION` / `INTERSECT` / `EXCEPT` asked the
-  gate operand by operand, after resolving the first operand's collection:
-  a caller refused on one operand learnt whether another's collection
-  exists. It now asks about every operand before resolving any.
+  at all: a plan carries the collection's row count, and a caller the
+  observer refuses `SELECT` got it. It now passes the gate of the read it
+  explains, then names a missing collection as core does. A WASM `UNION` /
+  `INTERSECT` / `EXCEPT` asked the gate operand by operand, after resolving
+  the first operand's collection: a caller refused on one operand learnt
+  whether another's collection exists. It now asks about every operand
+  before resolving any. The WASM `getEdges` and `edgeCount` looked the
+  collection up before asking the gate, with the same leak; they ask first.
 
 - **VelesQL divides by a small non-zero number** (core, WASM, 2026-12-13).
   `ORDER BY price / 0.00000001` and `LET s = price / rate` with a `rate` of

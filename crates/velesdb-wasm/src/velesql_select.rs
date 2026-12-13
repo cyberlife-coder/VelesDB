@@ -174,10 +174,9 @@ fn scan(
 /// and each JOIN's secondary collection, whose rows the join merges into the
 /// result. Zero-overhead when no observer is registered.
 ///
-/// The source is asked as core classifies the statement: a `NEAR` in the
-/// WHERE makes it a vector search — the kind `WasmCollectionHandle.search`
-/// asks with — so a policy refusing vector search is not bypassed through
-/// VelesQL.
+/// A `NEAR`, `NEAR_FUSED` or `SPARSE_NEAR` in the WHERE makes the source's
+/// read a vector search — the kind `WasmCollectionHandle.search` asks with
+/// — so a policy refusing vector search is not bypassed through VelesQL.
 pub(crate) fn check_select_access(
     db: &DatabaseInner,
     select: &SelectStatement,

@@ -27,9 +27,9 @@
 
 use std::rc::Rc;
 
-/// The read operation being gated (wasm-local mirror of core's
-/// `QueryOperationKind`, without its `HybridSearch`: a `NEAR` next to a
-/// text predicate is a [`Self::VectorSearch`] here).
+/// The read operation being gated: three of the five kinds of core's
+/// `QueryOperationKind`. This executor runs no full-text search, so core's
+/// `TextSearch` and `HybridSearch` have no counterpart here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WasmQueryOperationKind {
     /// Vector search: `WasmCollectionHandle::search`, and a VelesQL `SELECT`
@@ -56,8 +56,9 @@ pub enum WasmQueryOperationKind {
 /// carry identity/tenant hints through untouched (mirrors core's context).
 #[derive(Debug, Clone)]
 pub struct WasmQueryAccessContext<'a> {
-    /// Target collection (or graph) name. Best-effort for `MATCH`, where the
-    /// graph is inferred from the pattern; empty string when unresolved.
+    /// The collection the read is asked about. A `MATCH` is asked about its
+    /// target — the `_collection` param, or the default `graph` store — and
+    /// then about each `@collection` its pattern names.
     pub collection: &'a str,
     /// Which read path is executing.
     pub operation: WasmQueryOperationKind,
