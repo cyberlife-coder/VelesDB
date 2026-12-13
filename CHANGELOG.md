@@ -1336,6 +1336,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A vector write behind an unreplayable WAL survives the next open** (core,
+  2026-12-13). A `vectors.wal` with no CRC-valid record — a pre-CRC legacy
+  WAL, or a first record torn by a crash, such as a delete cut inside its
+  CRC — was left in place at open, whole or in part. The writer then
+  appended CRC frames behind it, and the following open read the old bytes
+  as a frame, landed inside the appended one, classified the file as legacy
+  again and truncated the acknowledged writes away: `store(5, …)` returned
+  `Ok` under `Fsync` and `retrieve(5)` was `None` after a reopen. After:
+  such a WAL is emptied at open (it holds nothing replay reads; the
+  persisted index is the recovered state), so the next append starts at a
+  frame boundary. A legacy WAL is therefore no longer preserved on disk.
+
+- **`/query` answers `404` for a missing collection on every statement**
+  (REST server, 2026-12-13). `DROP COLLECTION nope`, `DELETE FROM nope …`,
+  `TRUNCATE nope`, `DESCRIBE nope` and the other statements the mutation
+  dispatch runs answered `422` `VELESQL_MUTATION_ERROR`, where a `SELECT`,
+  an aggregation and `/query/explain` answer `404`
+  `VELESQL_COLLECTION_NOT_FOUND`, the status the endpoint documents. After:
+  they answer the same `404`, with the collection in `error.details`.
+
+- **VelesQL divides by a small non-zero number** (core, WASM, 2026-12-13).
+  `ORDER BY price / 0.00000001` and `LET s = price / rate` with a `rate` of
+  `1e-7` evaluated every row to `0`: the division-by-zero fallback compared
+  the divisor against `f32::EPSILON` (about `1.19e-7`), so any divisor at or
+  under it counted as zero and the sort fell back to ids. After: only a
+  divisor equal to zero yields `0`.
+
 - **`velesdb-memory` declares the `rmcp` it builds against** (memory,
   2026-12-12). The manifest asked for `rmcp = "3.1"`, but rmcp takes its
   macros by a caret requirement, so a resolver that picks an old rmcp pairs
