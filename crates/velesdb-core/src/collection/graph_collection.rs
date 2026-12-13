@@ -207,6 +207,8 @@ impl GraphCollection {
     /// # Errors
     ///
     /// - Returns `Error::EdgeExists` if an edge with the same ID already exists.
+    /// - Returns `Error::NodeNotFound` if the source or the target is no
+    ///   stored node ([`node_is_stored`](Self::node_is_stored)).
     /// - Returns `Error::SchemaValidation` if the properties nest deeper than
     ///   [`MAX_VALUE_DEPTH`](crate::validation::MAX_VALUE_DEPTH).
     ///
@@ -589,14 +591,18 @@ impl GraphCollection {
         self.inner.get_node_payload(node_id)
     }
 
-    /// Whether the graph stores a node under `node_id`, the test an edge's
-    /// endpoints pass. A TTL-expired node is hidden from
-    /// [`get_node_payload`](Self::get_node_payload) and still stored.
+    /// Whether the graph stores a node under `node_id`: an embedding, a
+    /// payload or both — the nodes [`len`](Self::len) counts and
+    /// [`all_node_ids`](Self::all_node_ids) lists, and the test an edge's
+    /// endpoints pass ([`add_edge`](Self::add_edge)).
     ///
-    /// # Errors
-    ///
-    /// Returns an error if the payload store cannot be read.
-    pub fn node_is_stored(&self, node_id: u64) -> Result<bool> {
+    /// Storage, not visibility: a TTL-expired node is hidden from
+    /// [`get`](Self::get) and [`get_node_payload`](Self::get_node_payload)
+    /// and still stored. Nor is it a question about the payload: for a node
+    /// stored with an embedding alone this answers `true` and
+    /// `get_node_payload` answers `None`.
+    #[must_use]
+    pub fn node_is_stored(&self, node_id: u64) -> bool {
         self.inner.node_is_stored(node_id)
     }
 

@@ -126,8 +126,8 @@ impl<'a> GraphMigrationPhase<'a> {
         let mut created = 0u64;
         let mut failed = 0u64;
         let mut offset = None;
-        // add_edges_batch now requires every edge endpoint to have a stored
-        // node payload (#1442). This graph collection is a fresh, edge-only
+        // add_edges_batch requires every edge endpoint to be a stored node
+        // (#1442). This graph collection is a fresh, edge-only
         // index — the real point data lives in the vector destination
         // collection — so every endpoint needs a minimal stub payload
         // seeded here. Tracks ids already stubbed across the whole

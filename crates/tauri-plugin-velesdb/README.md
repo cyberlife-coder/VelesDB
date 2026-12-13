@@ -232,8 +232,8 @@ two must never be enabled in a shipping bundle.
   `collection-updated` actually fire.
 - **Graph nodes cannot be created from the frontend.** `add_edge` requires a
   collection created by `create_graph_collection`, and refuses an edge whose
-  endpoints have no stored node payload (#1442). No IPC command upserts a node
-  payload — do it from Rust through `VelesDbState::with_db`
+  endpoints are not stored nodes (#1442). No IPC command upserts a node
+  — do it from Rust through `VelesDbState::with_db`
   ([recipe](../../docs/guides/TAURI_PLUGIN_RECIPES.md#knowledge-graph)).
 - **A top-level `MATCH` needs `collection`.** A `SELECT` reads its `FROM`, but
   a `MATCH` pattern names no collection: pass `collection` in the `query`

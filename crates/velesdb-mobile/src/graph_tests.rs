@@ -612,6 +612,45 @@ fn import_snapshot_accepts_an_edge_to_a_ttl_expired_stored_node() {
     assert_eq!(store.edge_count().unwrap(), 2);
 }
 
+/// A node stored with an embedding and no payload is a stored node,
+/// counted by `node_count`: a snapshot edge to it imports, as adding that
+/// edge does. This binding writes no such node — `add_node`, the snapshot
+/// import and a VelesQL `INSERT` all store a payload — but a database
+/// written through core, the server or the Python binding can hold one, so
+/// the node is written here through the core handle.
+#[test]
+fn import_snapshot_accepts_an_edge_to_an_embedding_only_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = VelesDatabase::open(dir.path().to_string_lossy().into_owned()).unwrap();
+    db.create_graph_collection_with_embeddings("kg".to_string(), 2, DistanceMetric::Cosine)
+        .unwrap();
+    let store = db.get_graph_store("kg".to_string()).unwrap().unwrap();
+    store.add_node(person_node(1)).unwrap();
+    db.inner
+        .get_any_collection("kg")
+        .unwrap()
+        .upsert(vec![velesdb_core::Point::new(9, vec![1.0, 0.0], None)])
+        .unwrap();
+    assert_eq!(store.node_count().unwrap(), 2, "the node is counted");
+    assert!(
+        store.inner.get_node_payload(9).unwrap().is_none(),
+        "it stores no payload"
+    );
+    store.add_edge(knows_edge(100, 1, 9)).unwrap();
+
+    let snapshot = serde_json::json!({
+        "nodes": [],
+        "edges": [
+            {"id": 200, "source": 9, "target": 1, "label": "KNOWS", "properties_json": null}
+        ]
+    });
+    store
+        .import_snapshot(write_snapshot(&dir, &snapshot))
+        .unwrap();
+
+    assert_eq!(store.edge_count().unwrap(), 2);
+}
+
 #[test]
 fn import_snapshot_missing_file_errors() {
     let (_dir, _db, store) = graph_db();

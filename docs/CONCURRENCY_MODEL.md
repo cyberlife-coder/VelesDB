@@ -356,16 +356,22 @@ this section only narrates one addition to it: position **3b**,
 
 `edge_wal_lock` has two acquisition patterns:
 
-- `add_edge`/`add_edges_batch` (`collection/core/graph_api.rs`) hold
-  `payload_storage`'s **read** guard from the endpoint referential-integrity
-  check through the end of the edge write, and acquire `edge_wal_lock`
-  **while that read guard is still held** — so the acquisition order for
-  this path is `payload_storage(3) → edge_wal_lock(3b)`.
+- `add_edge`/`add_edges_batch` (`collection/core/graph_api.rs`) hold the
+  **read** guards of `vector_storage` and `payload_storage`, taken in that
+  order, from the endpoint referential-integrity check through the end of
+  the edge write, and acquire `edge_wal_lock` **while those read guards are
+  still held** — so the acquisition order for this path is
+  `vector_storage(2) → payload_storage(3) → edge_wal_lock(3b)`.
 - `remove_edge` and the delete-cascade path
   (`collection/core/crud_read_delete.rs`'s `cascade_delete_node_edges`)
   acquire `edge_wal_lock` **alone**, with no other collection lock held —
-  the delete path has already released its `payload_storage` write guard by
-  the time it reaches the cascade.
+  the delete path has already released its storage write guards by the time
+  it reaches the cascade.
+
+An edge endpoint is a **stored node**: an id under which the collection
+stores a vector, a payload or both, whether or not its TTL has passed
+(`Collection::node_is_stored`). The check reads both stores, which is why
+both guards are held.
 
 This closes a race left open by the original #1442 fix: `add_edge` used to
 release `payload_storage`'s read guard immediately after checking that both
@@ -375,23 +381,28 @@ write guard acquisition would not contend with anything, since the reader
 had already let go — and finish removing the node (and, if the edge
 happened to already exist, cascading its removal) before `add_edge` ever
 wrote it. The result was a "phantom" edge: present in the edge store,
-invisible to `all_node_ids()`/`MATCH`, since both resolve nodes from the
-payload store.
+its endpoint out of `all_node_ids()`/`MATCH`, since both read the
+collection's stored nodes, never the edge store.
 
-Holding `payload_storage`(3) across `edge_wal_lock`(3b) fixes this: a
-concurrent `delete()` needs `payload_storage`'s **write** guard, which
-cannot be acquired while `add_edge` holds the read guard, so the delete
-blocks until the edge is fully durable (WAL + edge-store apply). By the
-time the delete proceeds, the edge already exists, so its own cascade sees
-and removes it — no phantom, no compensation logic, no rollback. The same
-guard is held once for the whole batch in `add_edges_batch`, so "an
-endpoint disappears mid-batch" is impossible by construction.
+Holding the two storage guards across `edge_wal_lock`(3b) fixes this. An
+endpoint stops being stored only once neither store holds its id, and a
+store gives up an id only under its **write** guard: a concurrent
+`delete()` takes both (`write_both_stores`; a metadata collection's, the
+payload store's alone), neither of which can be acquired while `add_edge`
+holds the read guards, so the delete blocks until the edge is fully durable
+(WAL + edge-store apply) — the delete of an endpoint stored with an
+embedding and no payload included. By the time the delete proceeds, the
+edge already exists, so its own cascade sees and removes it — no phantom,
+no compensation logic, no rollback. The same guards are held once for the
+whole batch in `add_edges_batch`, so "an endpoint disappears mid-batch" is
+impossible by construction.
 
 The order stays acyclic: neither `remove_edge` nor the delete cascade ever
-acquires `payload_storage` while holding `edge_wal_lock`, so there is no
-path back from 3b to 3.
+acquires `vector_storage` or `payload_storage` while holding
+`edge_wal_lock`, so there is no path back from 3b to 2 or 3.
 
-**Residual latency**: writers to `payload_storage` (upserts, deletes) can
+**Residual latency**: writers to `vector_storage` or `payload_storage`
+(upserts, deletes) can
 now stall behind an in-flight edge write for up to one `fsync` (the edge
 WAL append) — typically 0.05–5 ms on an SSD, consistent with the
 single-writer-per-collection model this section belongs under (see

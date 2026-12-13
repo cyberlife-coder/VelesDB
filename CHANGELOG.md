@@ -1324,6 +1324,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A node stored with an embedding and no payload is an edge endpoint**
+  (core, CLI, mobile, 2026-12-13). On a graph with embeddings, a point
+  upserted without a payload is a node — one that had a payload loses it
+  and keeps its edges — which `get` returns, `len` counts and
+  `all_node_ids` lists. `add_edge` and `add_edges_batch` refused it as an
+  endpoint with `NodeNotFound` (`VELES-022`, REST `404`): they asked the
+  payload store alone. `velesdb graph doctor` asked the same, so it
+  reported the edges of such a node as phantoms — `--purge` removed them,
+  `--stub` gave the node an empty payload — and the mobile snapshot import
+  refused an edge to one. After: an endpoint is a stored node — an id with
+  a vector, a payload or both, expired or not — and `node_is_stored`
+  answers that one test for the edge check, the doctor and the snapshot
+  import alike. A vector collection's point stored without a payload is an
+  endpoint by the same test. Under a strict graph schema, a stored endpoint
+  without a `_labels` type, which an embedding-only node never carries, is
+  a schema violation (`VELES-017`) as before, and only an id stored nowhere
+  is `NodeNotFound`; an embedding-only endpoint used to be reported
+  missing. An edge write now holds the vector store's read guard beside
+  the payload store's until the edge is written, so a concurrent delete of
+  an embedding-only endpoint waits for it and its cascade removes the edge.
+
 - **A boolean orders against a boolean literal in a WHERE, `false` before
   `true`** (core, 2026-12-12). `SELECT * FROM c WHERE active > false`
   returned no row and `NOT (active > false)` every row with a non-null
@@ -1422,10 +1443,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   than `k` results until the sweep runs. `get_node_payload` reads by the
   same rule: it returned the expired node's payload — to the CLI graph
   commands, the mobile graph API, the REST node-payload route and the
-  Python binding — and now answers `None`. Whether a node is stored is a
-  separate question with its own answer, `node_is_stored` (on `Collection`
-  and `GraphCollection`), the test an edge's endpoints pass: an expired
-  node is hidden from reads and still stored. `velesdb graph doctor` and
+  Python binding — and now answers `None`. Whether a node is stored — with
+  an embedding, a payload or both — is a separate question with its own
+  answer, `node_is_stored` (on `Collection` and `GraphCollection`), the
+  test an edge's endpoints pass: an expired node is hidden from reads and
+  still stored. `velesdb graph doctor` and
   the mobile snapshot import ask that one, so the doctor reports no phantom
   edge for an expired node — `--stub` and `--purge` leave it and its edges
   alone — and a snapshot edge to one imports, as `add_edge` accepts it.

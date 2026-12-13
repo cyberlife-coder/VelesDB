@@ -972,8 +972,8 @@ mod tests {
     fn test_schemaless_mode_rejects_dangling_edge() {
         // Regression guard (#1442): endpoint existence is required regardless
         // of schema strictness — a dangling edge would otherwise be invisible
-        // to all_node_ids()/MATCH, which both resolve nodes from the payload
-        // store rather than the edge store.
+        // to all_node_ids()/MATCH, which both read the stored nodes, never
+        // the edge store.
         let (collection, _temp) = create_graph_test_collection();
         let err = collection
             .add_edge(make_edge(1, 100, 200, "ANY_REL"))

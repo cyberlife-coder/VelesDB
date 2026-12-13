@@ -160,9 +160,9 @@ Graph commands operate on a **graph collection**, not on a vector collection:
 and reject a vector or metadata collection with `VELES-018` (graph not
 supported); a name no collection has is `VELES-002`.
 
-An edge is refused unless both endpoints already have a stored node payload
-(#1442). No IPC command upserts a graph node payload today, so nodes have to be
-created on the Rust side (see [From your own Tauri
+An edge is refused unless both endpoints are already stored nodes — an
+embedding, a payload or both (#1442). No IPC command upserts a graph node
+today, so nodes have to be created on the Rust side (see [From your own Tauri
 commands](#from-your-own-tauri-commands) below):
 
 ```rust

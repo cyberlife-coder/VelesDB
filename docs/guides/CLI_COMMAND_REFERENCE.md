@@ -594,7 +594,9 @@ velesdb graph nodes ./data my_graph --format json
 
 ### `graph doctor` — legacy phantom-edge audit
 
-Audits edge-store entries whose source or target node has no stored payload.
+Audits edge-store entries whose source or target is not a stored node — an
+id with neither an embedding nor a payload. A node stored with an embedding
+alone, or one whose TTL has passed, is stored: its edges are left alone.
 This can only happen in a database created before the #1442 `add_edge`
 referential-integrity fix. Read-only by default; `--purge` and `--stub` are
 mutually exclusive and idempotent.

@@ -517,7 +517,8 @@ impl PyGraphCollection {
     ///     node_id: The node ID
     ///
     /// Returns:
-    ///     Dict of properties, or None if no payload is stored
+    ///     Dict of properties, or None if no payload is stored or the
+    ///     node's TTL has expired
     #[pyo3(signature = (node_id))]
     fn get_node_payload(&self, py: Python<'_>, node_id: u64) -> PyResult<Option<Py<PyAny>>> {
         self.authorize("get_node_payload")?;
@@ -525,7 +526,7 @@ impl PyGraphCollection {
         value.map(|v| json_to_python(py, &v)).transpose()
     }
 
-    /// Get all node IDs that have a stored payload.
+    /// Get the IDs of every stored node: an embedding, a payload or both.
     ///
     /// Returns:
     ///     List of node IDs

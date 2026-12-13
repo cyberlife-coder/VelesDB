@@ -922,7 +922,7 @@ fn graph_create_add_edges_traverse_degree() {
     .expect("create_graph_collection");
     assert_eq!(info.storage_mode, "graph");
 
-    // add_edge requires both endpoints to have a stored node payload
+    // add_edge requires both endpoints to be stored nodes
     // (#1442) — store nodes 10, 20, 30 before creating the edges below.
     st(&app)
         .with_db(|db| {

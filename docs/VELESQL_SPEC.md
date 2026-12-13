@@ -3175,8 +3175,8 @@ WITH PROPERTIES accepts key-value pairs (strings, integers, or floats).
 > `source` and `target` must already exist as nodes (created via
 > `INSERT NODE` or a point upsert) before `INSERT EDGE` — an edge to a
 > node that was never created is rejected with `NodeNotFound` (#1442),
-> since `SELECT NODES` / MATCH resolve nodes from the payload store, not
-> the edge store.
+> since `SELECT NODES` / MATCH resolve nodes from what the collection
+> stores under an id (a vector, a payload or both), not the edge store.
 
 ### DELETE EDGE (v3.3+)
 

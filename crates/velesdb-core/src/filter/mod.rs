@@ -46,8 +46,8 @@ pub(crate) use matching::equality_truth;
 
 // The WHERE ordering, for the two other paths that order a payload value
 // against a literal: the payload mirror's bool column and a MATCH WHERE.
-// Both live in `collection`, a `persistence`-gated module, so the re-export
-// is gated with them.
+// Both live in `persistence`-gated modules (`collection::payload_mirror`,
+// `collection::search`), so the re-export is gated with them.
 #[cfg(feature = "persistence")]
 pub(crate) use matching::compare_values;
 

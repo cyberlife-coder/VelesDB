@@ -201,7 +201,7 @@ mod graph_commands {
             .success();
     }
 
-    /// `add-edge` requires both endpoints to have a stored node payload
+    /// `add-edge` requires both endpoints to be stored nodes
     /// (#1442) — call this for each endpoint before creating an edge.
     fn store_payload(temp: &TempDir, collection: &str, node_id: &str) {
         cli()

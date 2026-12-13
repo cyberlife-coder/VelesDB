@@ -19,8 +19,8 @@ src/graph-and-memory.js          <- the frontend half: edges, traversal, memory,
 ## The two Rust-side workarounds
 
 **1. Graph nodes cannot be created from the frontend.** `add_edge` refuses an
-edge whose endpoints have no stored node payload (#1442), and no IPC command
-upserts a node payload. The nodes have to be created on the Rust side —
+edge whose endpoints are not stored nodes (#1442), and no IPC command
+upserts a node. The nodes have to be created on the Rust side —
 `velesdb_setup.rs` does it through `VelesDbState::run_db`, which runs the core
 call on the blocking pool rather than on an async runtime worker.
 

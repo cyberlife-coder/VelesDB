@@ -165,7 +165,7 @@ fn check_edges(
             )));
         }
         for node in [edge.source(), edge.target()] {
-            if !snapshot_nodes.contains(&node) && !graph.node_is_stored(node)? {
+            if !snapshot_nodes.contains(&node) && !graph.node_is_stored(node) {
                 return Err(VelesError::database(format!(
                     "edge {} references node {node}, which is neither in the snapshot nor \
                      in the store; add that node, then import again",

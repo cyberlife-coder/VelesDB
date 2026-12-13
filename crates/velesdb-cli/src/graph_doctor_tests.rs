@@ -1,7 +1,7 @@
 //! BDD tests for `velesdb-cli graph doctor` (GIVEN -> WHEN -> THEN).
 //!
 //! Legacy phantom edges -- present in the edge store but with a source or
-//! target that has no stored payload -- can only occur via WAL replay:
+//! target that is no stored node -- can only occur via WAL replay:
 //! `Collection::open` never re-validates edges loaded from a pre-existing
 //! WAL/snapshot (replay intentionally bypasses referential-integrity
 //! checks so a legitimate edge-only database created before the #1442 fix
@@ -329,9 +329,7 @@ fn test_doctor_leaves_a_ttl_expired_node_and_its_edges_alone() {
         run_doctor(&path, purge, stub).expect("doctor should succeed");
         let col = open_graph(&path);
         assert!(
-            crate::graph_doctor::scan_phantom_edges(&col)
-                .expect("test: scan")
-                .is_empty(),
+            crate::graph_doctor::scan_phantom_edges(&col).is_empty(),
             "purge={purge} stub={stub}: an edge to a stored node is no phantom"
         );
         assert_eq!(
@@ -342,6 +340,75 @@ fn test_doctor_leaves_a_ttl_expired_node_and_its_edges_alone() {
         assert!(
             col.get_node_payload(2).expect("test: read").is_none(),
             "purge={purge} stub={stub}: the node is still the expired one, not a stub"
+        );
+    }
+}
+
+// =========================================================================
+// Embedding-only nodes are stored nodes
+// =========================================================================
+
+/// Creates a database whose `kg` graph stores embeddings, with nodes 1 and
+/// 2, an edge between them, and node 2 then rewritten by an upsert with an
+/// embedding and no payload.
+fn setup_graph_db_with_an_embedding_only_node() -> (TempDir, PathBuf) {
+    let dir = TempDir::new().expect("test: create temp dir");
+    let path = dir.path().join("test_db");
+    let db = Database::open(&path).expect("test: open database");
+    db.create_graph_collection_with_embeddings(
+        "kg",
+        GraphSchema::schemaless(),
+        2,
+        velesdb_core::DistanceMetric::Cosine,
+    )
+    .expect("test: create graph collection");
+    let col = db.get_graph_collection("kg").expect("test: graph");
+    for id in [1, 2] {
+        col.upsert_node_payload(id, &serde_json::json!({"name": "node"}))
+            .expect("test: node");
+    }
+    col.add_edge(GraphEdge::new(10, 1, 2, "KNOWS").expect("test: edge"))
+        .expect("test: add edge");
+    db.get_any_collection("kg")
+        .expect("test: collection")
+        .upsert(vec![velesdb_core::Point::new(2, vec![1.0, 0.0], None)])
+        .expect("test: rewrite node 2 without a payload");
+    col.flush().expect("test: flush");
+    assert!(
+        col.get_node_payload(2).expect("test: read").is_none(),
+        "node 2 stores no payload any more"
+    );
+    (dir, path)
+}
+
+/// GIVEN a graph with embeddings, and a node with a payload and an edge
+/// that an upsert then rewrites with an embedding and no payload
+/// WHEN doctor runs, in report mode and then with `--stub` and `--purge`
+/// THEN the edge is no phantom: the node is stored, as `get` returns it and
+/// `len` counts it, and neither the node nor its edge is touched.
+#[test]
+fn test_doctor_leaves_an_embedding_only_node_and_its_edges_alone() {
+    let (_dir, path) = setup_graph_db_with_an_embedding_only_node();
+
+    for (purge, stub) in [(false, false), (false, true), (true, false)] {
+        run_doctor(&path, purge, stub).expect("doctor should succeed");
+        let col = open_graph(&path);
+        assert!(
+            crate::graph_doctor::scan_phantom_edges(&col).is_empty(),
+            "purge={purge} stub={stub}: an edge to a stored node is no phantom"
+        );
+        assert_eq!(
+            col.get_edges(None).len(),
+            1,
+            "purge={purge} stub={stub}: the edge stays"
+        );
+        assert!(
+            col.get_node_payload(2).expect("test: read").is_none(),
+            "purge={purge} stub={stub}: the node is not given a stub payload"
+        );
+        assert!(
+            col.get(&[2]).pop().flatten().is_some(),
+            "purge={purge} stub={stub}: the node is still stored"
         );
     }
 }

@@ -655,7 +655,7 @@
             }
           },
           "404": {
-            "description": "Collection not found, or source/target node has no stored payload (VELES-022 NodeNotFound)",
+            "description": "Collection not found, or the source or target is not a stored node — an id with neither an embedding nor a payload (VELES-022 NodeNotFound)",
             "content": {
               "application/json": {
                 "schema": {
@@ -729,7 +729,7 @@
             }
           },
           "404": {
-            "description": "Collection not found, or a source/target node has no stored payload (VELES-022 NodeNotFound) — the whole batch is rejected",
+            "description": "Collection not found, or a source or target is not a stored node — an id with neither an embedding nor a payload (VELES-022 NodeNotFound) — the whole batch is rejected",
             "content": {
               "application/json": {
                 "schema": {
@@ -2619,7 +2619,7 @@
             }
           },
           "404": {
-            "description": "Collection not found, or source/target point has no stored payload (VELES-022 NodeNotFound)",
+            "description": "Collection not found, or the source or target is not stored — an id with neither a vector nor a payload (VELES-022 NodeNotFound)",
             "content": {
               "application/json": {
                 "schema": {

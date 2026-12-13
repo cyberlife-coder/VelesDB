@@ -54,8 +54,8 @@ impl Collection {
     ///
     /// On a vector collection, whose rows are its vectors, a payload stored
     /// here for an id without a vector is an edge endpoint (`add_edge`
-    /// requires a payload at both ends) and no row: no `SELECT`, count or
-    /// enumeration reads it.
+    /// requires a vector or a payload at both ends) and no row: no `SELECT`,
+    /// count or enumeration reads it.
     ///
     /// # Errors
     ///

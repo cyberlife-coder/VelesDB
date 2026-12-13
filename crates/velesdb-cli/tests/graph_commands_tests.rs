@@ -19,7 +19,7 @@ fn create_graph_collection(dir: &std::path::Path, name: &str) {
 }
 
 /// Helper: store an empty payload on a graph node via CLI. `add-edge`
-/// requires both endpoints to have a stored node payload (#1442), so tests
+/// requires both endpoints to be stored nodes (#1442), so tests
 /// that add edges must create the endpoint nodes first.
 fn store_payload(dir: &std::path::Path, name: &str, node_id: &str) {
     cmd()
