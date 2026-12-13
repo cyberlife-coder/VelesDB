@@ -459,7 +459,8 @@ fn a_velesql_near_is_gated_as_a_vector_search() {
 }
 
 /// A `NEAR` operand of a set operation is asked as the vector search it is,
-/// whichever operand it is.
+/// whichever operand it is, and so is the read an `EXPLAIN` plans: a caller
+/// refused vector search gets neither the rows nor the plan.
 #[test]
 fn a_near_operand_of_a_set_operation_is_gated_as_a_vector_search() {
     let mut inner = DatabaseInner::new();
@@ -470,17 +471,22 @@ fn a_near_operand_of_a_set_operation_is_gated_as_a_vector_search() {
         WasmQueryOperationKind::VectorSearch,
     ]));
     let params = Some(r#"{"v": [1.0, 0.0]}"#);
-    crate::velesql_exec::execute(
-        &mut inner,
+    for allowed in [
         "SELECT * FROM vecs UNION SELECT * FROM vecs",
-        params,
-    )
-    .expect("test: plain operands are Selects");
-    let err = crate::velesql_exec::execute(
-        &mut inner,
+        "EXPLAIN SELECT * FROM vecs UNION SELECT * FROM vecs",
+    ] {
+        crate::velesql_exec::execute(&mut inner, allowed, params)
+            .unwrap_or_else(|err| panic!("{allowed}: plain operands are Selects: {err}"));
+    }
+    for statement in [
         "SELECT * FROM vecs UNION SELECT * FROM vecs WHERE vector NEAR $v LIMIT 1",
-        params,
-    )
-    .expect_err("test: the NEAR operand is a vector search");
-    assert!(err.to_string().contains("denied"), "{err}");
+        "SELECT * FROM vecs WHERE vector NEAR $v UNION SELECT * FROM vecs",
+        "EXPLAIN SELECT * FROM vecs WHERE vector NEAR $v LIMIT 1",
+        "EXPLAIN SELECT * FROM vecs UNION SELECT * FROM vecs WHERE vector NEAR $v LIMIT 1",
+    ] {
+        let err = crate::velesql_exec::execute(&mut inner, statement, params)
+            .expect_err(statement)
+            .to_string();
+        assert!(err.contains("denied"), "{statement}: {err}");
+    }
 }

@@ -31,13 +31,14 @@ use std::rc::Rc;
 /// `QueryOperationKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WasmQueryOperationKind {
-    /// Dense vector similarity search: `WasmCollectionHandle::search`, and a
-    /// VelesQL `SELECT` whose WHERE holds a `NEAR`, as core classifies it.
+    /// Vector search: `WasmCollectionHandle::search`, and a VelesQL `SELECT`
+    /// — or an operand of a set operation — whose WHERE holds a `NEAR`, a
+    /// `NEAR_FUSED` or a `SPARSE_NEAR`, as core classifies it.
     VectorSearch,
-    /// Relational-style VelesQL `SELECT` (incl. JOIN / aggregation / FUSION /
-    /// `similarity()`, and each operand of a set operation — one gate,
-    /// `velesql_select::check_select_access`, asks for all of them); a JOIN's
-    /// secondary collection is read as one, whatever the source's kind.
+    /// Any other VelesQL `SELECT` or set-operation operand (incl. JOIN /
+    /// aggregation / a `similarity()` threshold); a JOIN's secondary
+    /// collection is read as one, whatever the source's kind. One gate,
+    /// `velesql_select::check_select_access`, asks for both kinds.
     Select,
     /// Graph traversal: VelesQL `MATCH` and `SELECT EDGES`.
     GraphTraversal,
