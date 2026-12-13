@@ -396,6 +396,32 @@ fn error_responses_never_carry_client_content() {
 
 // --- T6: the preset actually captures THE #1727 signal -----------------------
 
+/// `initialize` over raw HTTP, leaving a session whose client holds nothing
+/// open afterwards.
+///
+/// Deliberately NOT rmcp's client ([`connect`]): that one keeps its
+/// standalone event stream open, and the transport does not count a session
+/// with a listener as idle (rmcp 3.13) — it is never retired, however long
+/// it stays quiet. The session the keep-alive retires is the one a crashed
+/// client, or one that never opens the stream, leaves behind.
+async fn initialize_without_a_stream(addr: SocketAddr) {
+    let status = reqwest::Client::new()
+        .post(format!("http://{addr}/mcp"))
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .body(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"idle-probe","version":"0"}}}"#,
+        )
+        .send()
+        .await
+        .expect("initialize POST reaches the server")
+        .status();
+    assert!(
+        status.is_success(),
+        "the idle session must be created first, got {status}"
+    );
+}
+
 #[test]
 fn an_idle_session_leaves_the_worker_quit_signal() {
     // The preset's `rmcp::transport::worker=debug` directive exists for one
@@ -408,13 +434,15 @@ fn an_idle_session_leaves_the_worker_quit_signal() {
     let rt = tokio::runtime::Runtime::new().expect("build tokio runtime");
     rt.block_on(async {
         let server = spawn_server_with_keep_alive(std::time::Duration::from_millis(150)).await;
-        let client = connect(server.addr).await;
+        // No request in flight and no stream open: the only session the
+        // transport retires for idleness. Nothing closes it either — a
+        // `DELETE` would end it for the wrong reason and prove nothing
+        // about idleness.
+        initialize_without_a_stream(server.addr).await;
         // Sit idle past the keep-alive and POLL for the signal instead of
         // sleeping a fixed once: a loaded runner can stretch the retirement
         // well past its nominal deadline, and a fixed sleep is how this
-        // transport's tests went flaky before (#1793). The client stays
-        // alive throughout — closing it first would end the session for the
-        // wrong reason and prove nothing about idleness.
+        // transport's tests went flaky before (#1793).
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let log = capture.text();
@@ -428,7 +456,6 @@ fn an_idle_session_leaves_the_worker_quit_signal() {
             );
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        drop(client);
         shutdown(server).await;
     });
 }
