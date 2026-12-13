@@ -250,12 +250,16 @@ fn evaluate_arithmetic_inner(expr: &ArithmeticExpr, ctx: &ScoreContext<'_>, dept
 }
 
 /// `l op r`; a division by zero is `0.0` (safe default for sorting).
+///
+/// Only a divisor equal to zero (`0.0` or `-0.0`) takes that fallback. Any
+/// other divisor divides, however small: `f32::EPSILON` is the gap after
+/// `1.0`, not a zero test.
 fn apply_op(op: ArithmeticOp, l: f32, r: f32) -> f32 {
     match op {
         ArithmeticOp::Add => l + r,
         ArithmeticOp::Sub => l - r,
         ArithmeticOp::Mul => l * r,
-        ArithmeticOp::Div if r.abs() > f32::EPSILON => l / r,
-        ArithmeticOp::Div => 0.0,
+        ArithmeticOp::Div if r == 0.0 => 0.0,
+        ArithmeticOp::Div => l / r,
     }
 }
