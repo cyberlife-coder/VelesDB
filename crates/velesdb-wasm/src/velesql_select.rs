@@ -47,7 +47,8 @@ pub(crate) fn execute(
     // Read-path gate (audit F-5.4, #1392): consulted before any store access.
     // Placed ahead of the JOIN early-return below so joined SELECTs are gated
     // too. A set operation gates all its operands itself
-    // ([`check_read_access`]) and runs each through [`execute_operand`].
+    // (`velesql_setops::check_read_access`) and runs each through
+    // [`execute_operand`].
     check_select(db, &query.select, params)?;
 
     if !query.let_bindings.is_empty() {
@@ -84,7 +85,8 @@ fn with_base_columns(select: &SelectStatement) -> std::borrow::Cow<'_, SelectSta
 /// keys and combines them (`velesdb_core::velesql::execute_compound`).
 ///
 /// The caller has asked the read gate about every operand
-/// ([`check_read_access`]) before running the first one.
+/// ([`crate::velesql_setops::check_read_access`]) before running the first
+/// one.
 ///
 /// # Errors
 ///
@@ -176,7 +178,10 @@ fn scan(
 /// WHERE makes it a vector search — the kind `WasmCollectionHandle.search`
 /// asks with — so a policy refusing vector search is not bypassed through
 /// VelesQL.
-fn check_select_access(db: &DatabaseInner, select: &SelectStatement) -> Result<(), ExecError> {
+pub(crate) fn check_select_access(
+    db: &DatabaseInner,
+    select: &SelectStatement,
+) -> Result<(), ExecError> {
     let kind = if select
         .where_clause
         .as_ref()
@@ -191,20 +196,6 @@ fn check_select_access(db: &DatabaseInner, select: &SelectStatement) -> Result<(
         db.check_query_access(&join.table, WasmQueryOperationKind::Select)?;
     }
     Ok(())
-}
-
-/// The SELECT of `query` and of each set-operation operand, in read order.
-pub(crate) fn selects(query: &Query) -> impl Iterator<Item = &SelectStatement> {
-    let operands = query.compound.iter().flat_map(|c| &c.operations);
-    std::iter::once(&query.select).chain(operands.map(|(_, select)| select))
-}
-
-/// Consults the read gate for every collection the read `query` states
-/// names — its SELECT and each set-operation operand
-/// ([`check_select_access`]) — before any store is resolved, so a refused
-/// caller is not told which of them exist.
-pub(crate) fn check_read_access(db: &DatabaseInner, query: &Query) -> Result<(), ExecError> {
-    selects(query).try_for_each(|select| check_select_access(db, select))
 }
 
 /// The checks a SELECT passes before any store is read: the read gate
@@ -474,10 +465,10 @@ fn reject_single_branch_weighted_fusion(
 }
 
 /// The `NEAR` query vector, bound, with only finite components as core's
-/// search requires. Its dimension is not checked again: [`check_select`],
-/// which [`execute`] and [`execute_operand`] — the only callers of the scans
-/// reaching here — run before any row is read, refused one the collection
-/// cannot score.
+/// search requires. Its dimension is not checked again:
+/// [`check_query_vectors`], which [`execute`] and [`execute_operand`] — the
+/// only callers of the scans reaching here — run before any row is read,
+/// refused one the collection cannot score.
 pub(crate) fn resolve_query_vector(
     vs: &VectorSearch,
     params: &Params,

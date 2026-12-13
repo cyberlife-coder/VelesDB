@@ -270,7 +270,8 @@ fn collect_similarity_leaves<'c>(cond: &'c Condition, out: &mut Vec<&'c Similari
 /// `similarity(vector, $v)`: every row's own vector against `query`, whose
 /// components must be finite. A query the collection cannot score is the
 /// SELECT's refusal, raised before any row is read
-/// (`velesql_select::check_select`, core's `QueryVectorTarget::check_select`),
+/// (`velesql_select::check_query_vectors`, core's
+/// `QueryVectorTarget::check_select`),
 /// not refused again here: a row it still reaches with no vector of the
 /// query's length is UNKNOWN, as in core.
 fn own_vector_scores(store: &StoreState, query: &[f32]) -> Result<Vec<Option<f32>>, ExecError> {

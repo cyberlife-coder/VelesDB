@@ -128,8 +128,8 @@ fn step_rows(db: &DatabaseInner, query: &Query) -> Result<Vec<StepRow>, ExecErro
 /// (`VELES-002`) for one that does not exist — after the gate, so a refused
 /// caller learns nothing about which collections exist.
 fn check_read(db: &DatabaseInner, query: &Query) -> Result<(), ExecError> {
-    crate::velesql_select::check_read_access(db, query)?;
-    for select in crate::velesql_select::selects(query) {
+    crate::velesql_setops::check_read_access(db, query)?;
+    for select in crate::velesql_setops::selects(query) {
         db.get_shared_store(&select.from)?;
         for join in &select.joins {
             db.get_shared_store(&join.table)?;

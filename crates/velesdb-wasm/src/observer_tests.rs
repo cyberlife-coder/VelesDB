@@ -171,8 +171,9 @@ fn select_without_observer_is_unchanged() {
 
 #[test]
 fn set_operation_operands_are_each_gated() {
-    // UNION operands re-enter velesql_select::execute; a Select-deny must
-    // block the compound too.
+    // A set operation asks the gate about its operands itself
+    // (`velesql_setops::check_read_access`); a Select-deny must block the
+    // compound too.
     let mut inner = seeded_metadata_db();
     inner.register_observer(DenyObserver::new(vec![WasmQueryOperationKind::Select]));
     let err = crate::velesql_exec::execute(
@@ -184,8 +185,8 @@ fn set_operation_operands_are_each_gated() {
     assert!(err.to_string().contains("denied"));
 }
 
-/// The gate is asked about every operand before any store is resolved: a
-/// refused caller is not told which operand names a collection that exists.
+/// The gate answers before any store is resolved: a refused caller is not
+/// told which operand names a collection that exists.
 #[test]
 fn a_denied_set_operation_does_not_say_which_operand_exists() {
     let mut inner = seeded_metadata_db();
@@ -323,6 +324,33 @@ fn join_secondary_collection_is_gated() {
     );
 }
 
+/// Every operand of a set operation is asked about, not the first alone —
+/// and before any store is resolved, so the denial of a later operand
+/// answers ahead of an earlier operand's missing collection. `EXPLAIN`
+/// passes the same gate.
+#[test]
+fn a_set_operation_is_refused_for_any_denied_operand() {
+    let mut inner = seeded_metadata_db();
+    inner
+        .create_metadata_collection("secret")
+        .expect("test: create secret");
+    inner.register_observer(Rc::new(DenyCollection("secret")));
+    for statement in [
+        "SELECT * FROM docs UNION SELECT * FROM secret",
+        "SELECT * FROM ghost UNION SELECT * FROM secret",
+        "SELECT * FROM docs UNION SELECT * FROM docs UNION SELECT * FROM secret",
+        "EXPLAIN SELECT * FROM ghost UNION SELECT * FROM secret",
+    ] {
+        let err = crate::velesql_exec::execute(&mut inner, statement, None)
+            .expect_err(statement)
+            .to_string();
+        assert!(
+            err.contains("denied reads of 'secret'"),
+            "{statement}: {err}"
+        );
+    }
+}
+
 // --- MATCH gate names the collection the MATCH reads ---------------------
 
 /// Observer that records the collection of every governed read.
@@ -428,4 +456,31 @@ fn a_velesql_near_is_gated_as_a_vector_search() {
     assert!(err.to_string().contains("denied"), "{err}");
     crate::velesql_exec::execute(&mut inner, "SELECT * FROM vecs", None)
         .expect("test: a plain SELECT is still a Select");
+}
+
+/// A `NEAR` operand of a set operation is asked as the vector search it is,
+/// whichever operand it is.
+#[test]
+fn a_near_operand_of_a_set_operation_is_gated_as_a_vector_search() {
+    let mut inner = DatabaseInner::new();
+    inner
+        .create_collection("vecs", 2, "cosine")
+        .expect("test: create");
+    inner.register_observer(DenyObserver::new(vec![
+        WasmQueryOperationKind::VectorSearch,
+    ]));
+    let params = Some(r#"{"v": [1.0, 0.0]}"#);
+    crate::velesql_exec::execute(
+        &mut inner,
+        "SELECT * FROM vecs UNION SELECT * FROM vecs",
+        params,
+    )
+    .expect("test: plain operands are Selects");
+    let err = crate::velesql_exec::execute(
+        &mut inner,
+        "SELECT * FROM vecs UNION SELECT * FROM vecs WHERE vector NEAR $v LIMIT 1",
+        params,
+    )
+    .expect_err("test: the NEAR operand is a vector search");
+    assert!(err.to_string().contains("denied"), "{err}");
 }

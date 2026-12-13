@@ -35,9 +35,9 @@ pub enum WasmQueryOperationKind {
     /// VelesQL `SELECT` whose WHERE holds a `NEAR`, as core classifies it.
     VectorSearch,
     /// Relational-style VelesQL `SELECT` (incl. JOIN / aggregation / FUSION /
-    /// `similarity()` / set operations — they all funnel through
-    /// `velesql_select::execute`); a JOIN's secondary collection is read as
-    /// one, whatever the source's kind.
+    /// `similarity()`, and each operand of a set operation — one gate,
+    /// `velesql_select::check_select_access`, asks for all of them); a JOIN's
+    /// secondary collection is read as one, whatever the source's kind.
     Select,
     /// Graph traversal: VelesQL `MATCH` and `SELECT EDGES`.
     GraphTraversal,
