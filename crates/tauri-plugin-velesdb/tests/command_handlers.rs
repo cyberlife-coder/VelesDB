@@ -974,6 +974,50 @@ fn graph_nodes_are_created_by_the_upsert_commands() {
     run(add_edge(handle(&app), st(&app), edge("kg_emb")))
         .expect("an edge to an embedding-only node");
 
+    // On a graph with embeddings `upsert_metadata` writes what a node
+    // carries: a payload alone keeps the embedding the node already has, and
+    // a vector sent with it is stored, where a metadata or a vector
+    // collection refuses one.
+    let node = |json: serde_json::Value| -> Vec<MetadataPointInput> {
+        vec![serde_json::from_value(json).expect("deserialize node")]
+    };
+    let write_nodes = |points: Vec<MetadataPointInput>| {
+        run(upsert_metadata(
+            handle(&app),
+            st(&app),
+            UpsertMetadataRequest {
+                collection: "kg_emb".to_string(),
+                points,
+            },
+        ))
+    };
+    write_nodes(node(
+        serde_json::json!({"id": 10, "payload": {"_labels": ["Person"], "name": "ada"}}),
+    ))
+    .expect("a payload for a node that has an embedding");
+    write_nodes(node(
+        serde_json::json!({"id": 30, "vector": [0.5, 0.5], "payload": {}}),
+    ))
+    .expect("a node written with its embedding");
+    let read = run(get_points(
+        handle(&app),
+        st(&app),
+        GetPointsRequest {
+            collection: "kg_emb".to_string(),
+            ids: vec![10, 30],
+        },
+    ))
+    .expect("get_points");
+    let vectors: Vec<Option<Vec<f32>>> = read
+        .into_iter()
+        .map(|point| point.map(|point| point.vector))
+        .collect();
+    assert_eq!(
+        vectors,
+        vec![Some(vec![1.0, 0.0]), Some(vec![0.5, 0.5])],
+        "the embedding is kept, and the one sent is stored"
+    );
+
     // A vector has no place on a graph created without a dimension: the
     // refusal names the vector, not the kind of collection.
     let with_vector = serde_json::from_value(serde_json::json!([

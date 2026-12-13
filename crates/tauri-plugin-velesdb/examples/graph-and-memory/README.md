@@ -1,7 +1,7 @@
 # graph-and-memory — beyond vector search
 
-Three surfaces the quickstart does not touch, and the two pieces this example
-keeps on the Rust side:
+Three surfaces the quickstart does not touch, and the two things a real app
+does from Rust:
 
 ```text
 src-tauri/src/velesdb_setup.rs   <- the Rust half: graph nodes, custom commands

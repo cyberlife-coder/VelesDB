@@ -50,7 +50,7 @@ apart.
 | `get_guardrails` | Read the current guardrail limits |
 | `scroll_collection` | Paginate through a collection |
 | `upsert` | Insert or update vectors with payloads |
-| `upsert_metadata` | Insert or update metadata-only points; on a graph collection, write payload-only nodes; on a vector collection, replace the payloads of stored points (an id without a vector is refused, `VELES-016`; a point sent with a `vector` is refused, `VELES-014`) |
+| `upsert_metadata` | Insert or update metadata-only points; on a graph collection, write node payloads (a node keeps the embedding it has); on a vector collection, replace the payloads of stored points (an id without a vector is refused, `VELES-016`; a point sent with a `vector` is refused, `VELES-014`) |
 | `get_points` | Retrieve points by IDs |
 | `delete_points` | Delete points by IDs |
 
@@ -300,7 +300,7 @@ string matching.
 | `VELES-010` | VelesQL parse error; a `MATCH` with no `collection` |
 | `VELES-011` | I/O error |
 | `VELES-012` | Payload could not be (de)serialized |
-| `VELES-014` | A vector written to a collection that stores none: a metadata collection, or a graph created without `dimension` |
+| `VELES-014` | A vector written where none is stored: to a metadata collection, to a graph created without `dimension`, or with `upsert_metadata` to a vector collection |
 | `VELES-015` | A vector search on a collection that stores no vectors |
 | `VELES-016` | A new point without a vector on a vector collection |
 | `VELES-018` | A graph command aimed at a vector or metadata collection |

@@ -69,7 +69,7 @@ try {
 | `VELES-004` | vector dimension mismatch |
 | `VELES-009` | invalid configuration — an unknown metric, fusion or quality mode |
 | `VELES-010` | VelesQL parse error |
-| `VELES-014` | a vector written to a collection that stores none |
+| `VELES-014` | a vector written where none is stored — a metadata collection, a graph created without `dimension`, `upsert_metadata` on a vector collection |
 | `VELES-015` | a vector search on a collection that stores no vectors |
 | `VELES-018` | a graph command on a collection that is not a graph |
 

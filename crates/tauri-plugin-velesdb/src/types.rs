@@ -125,9 +125,11 @@ pub struct MetadataPointInput {
     /// Point ID.
     #[serde(deserialize_with = "serde_id::deserialize_id_from_string_or_number")]
     pub id: u64,
-    /// A vector sent with the point: a metadata write stores none, so core
-    /// refuses the batch carrying one (`VELES-014`) instead of the field
-    /// being dropped by deserialization.
+    /// A vector sent with the point. A metadata write stores none on a
+    /// metadata collection, a vector collection or a graph without
+    /// embeddings, so core refuses the batch carrying one (`VELES-014`)
+    /// instead of the field being dropped by deserialization; a graph with
+    /// embeddings stores it as the node's.
     #[serde(default)]
     pub vector: Option<Vec<f32>>,
     /// Payload (JSON object).

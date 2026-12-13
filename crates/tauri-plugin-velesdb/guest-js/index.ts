@@ -489,9 +489,9 @@ export function upsert(request: UpsertRequest): Promise<number> {
  * Inserts or updates points that carry a payload and no vector.
  *
  * On a collection created with createMetadataCollection() these are its
- * points; on a graph collection they are payload-only nodes, which edges can
- * then reference; on a vector collection the call replaces the payloads of
- * points already stored.
+ * points; on a graph collection they are node payloads — a new id becomes a
+ * node edges can reference, a node that has an embedding keeps it; on a
+ * vector collection the call replaces the payloads of points already stored.
  *
  * @param request - Upsert request with collection name and metadata points
  * @returns Number of points upserted
@@ -1840,7 +1840,8 @@ export interface EnableStreamingRequest {
  * when the plugin is built with the `persistence` feature.
  *
  * @param request - Collection and optional streaming tuning
- * @throws {CommandError} If persistence is disabled or the collection is not a vector collection
+ * @throws {CommandError} If persistence is disabled, the collection doesn't
+ *   exist, or the streaming config is refused (`VELES-009`)
  *
  * @example
  * ```typescript
