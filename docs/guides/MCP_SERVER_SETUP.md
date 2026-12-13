@@ -431,6 +431,11 @@ A session that goes quiet is eventually retired. The next request carrying its
 id then gets a `404`, and the client is expected to answer that by
 re-initializing — which is cheap and invisible when the client does it.
 
+Quiet means no request in flight **and** no event stream open: a session
+whose client keeps its standalone stream (the long-lived `GET /mcp`) is not
+retired, however long it says nothing. The timeout reaches a client that
+holds no stream between calls, and one that is gone without a `DELETE`.
+
 **A client that mishandles the `404` surfaces it as a timeout instead.** The
 call never reaches the tool, so nothing is written, while the caller sees only
 "request timed out". Measured against this daemon: it answered the retired
@@ -474,7 +479,8 @@ your clients are chattier and you would rather reclaim sessions sooner.
 **This is a mitigation, not a fix, and two things stay true regardless:**
 
 - a session can still expire — a silence longer than the configured timeout
-  will retire it, whatever that timeout is;
+  will retire it, whatever that timeout is, unless its client holds an event
+  stream open;
 - **a timeout never proves the write succeeded**, and never proves it failed
   either.
 
