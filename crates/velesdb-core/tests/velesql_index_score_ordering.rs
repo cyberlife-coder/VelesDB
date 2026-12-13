@@ -175,10 +175,12 @@ fn check_cosine_modes(db: &Database, q: &[f32]) {
 #[test]
 fn a_jaccard_graph_tie_and_the_original_threshold_have_independent_scores() {
     let q = [1.0, 0.0];
+    // Fewer rows than the page's `LIMIT` have a non-zero exact score: a page
+    // of three then ends on a tie whichever candidates a rerank scored, so
+    // the read always goes on to the depth where the graph's scores answer.
     let points = (1..=128)
         .map(|id| {
             let v = match id {
-                1 => 1e-9,
                 2 => 1e-8,
                 128 => 4e-9,
                 _ => 0.0,
@@ -197,11 +199,7 @@ fn a_jaccard_graph_tie_and_the_original_threshold_have_independent_scores() {
     );
     assert_eq!(
         original,
-        [
-            (2, 1e-8_f32.to_bits()),
-            (128, 4e-9_f32.to_bits()),
-            (1, 1e-9_f32.to_bits())
-        ]
+        [(2, 1e-8_f32.to_bits()), (128, 4e-9_f32.to_bits()), (1, 0)]
     );
     for key in ["similarity() DESC, id ASC", "id ASC"] {
         assert_eq!(
