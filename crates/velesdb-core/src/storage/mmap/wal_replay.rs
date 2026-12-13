@@ -105,10 +105,11 @@ impl ReplayTarget<'_> {
 
 /// Replays CRC32-framed WAL entries into the sharded index and mmap.
 ///
-/// Skips legacy (non-CRC) WAL files. The WAL is **not** truncated here: the
-/// caller must first flush the recovered mmap and persist the index, then call
+/// A WAL holding replayable entries is **not** truncated here: the caller
+/// must first flush the recovered mmap and persist the index, then call
 /// [`truncate_wal`]. Truncating before the mmap is durable would open a
-/// data-loss window (#898).
+/// data-loss window (#898). A legacy (non-CRC) WAL holds none: it is skipped
+/// and emptied on the spot ([`discard_unreplayable_wal`]).
 ///
 /// Every id touched by an applied store or delete entry is appended to
 /// `touched_ids` (duplicates included) BEFORE the caller truncates the WAL,

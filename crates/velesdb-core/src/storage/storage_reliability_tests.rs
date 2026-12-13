@@ -418,7 +418,7 @@ fn store_behind_initial_wal(initial_wal: &[u8]) -> Option<Vec<f32>> {
 }
 
 #[test]
-fn test_write_behind_a_preserved_legacy_wal_is_recovered() {
+fn test_write_behind_a_legacy_wal_is_recovered() {
     // Legacy store frame (no CRC): op=1, id=2, len, payload.
     let mut wal = vec![1u8];
     wal.extend_from_slice(&2u64.to_le_bytes());
