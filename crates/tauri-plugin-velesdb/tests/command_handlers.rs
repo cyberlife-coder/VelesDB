@@ -1008,14 +1008,20 @@ fn graph_nodes_are_created_by_the_upsert_commands() {
         },
     ))
     .expect("get_points");
-    let vectors: Vec<Option<Vec<f32>>> = read
-        .into_iter()
-        .map(|point| point.map(|point| point.vector))
-        .collect();
+    let [Some(ada), Some(with_embedding)] = read.as_slice() else {
+        panic!("both nodes are read: {read:?}");
+    };
+    assert_eq!(ada.vector, vec![1.0, 0.0], "the embedding is kept");
+    let name = ada.payload.as_ref().and_then(|payload| payload.get("name"));
     assert_eq!(
-        vectors,
-        vec![Some(vec![1.0, 0.0]), Some(vec![0.5, 0.5])],
-        "the embedding is kept, and the one sent is stored"
+        name,
+        Some(&serde_json::json!("ada")),
+        "the payload is written"
+    );
+    assert_eq!(
+        with_embedding.vector,
+        vec![0.5, 0.5],
+        "the one sent is stored"
     );
 
     // A vector has no place on a graph created without a dimension: the

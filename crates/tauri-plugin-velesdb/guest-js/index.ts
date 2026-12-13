@@ -1810,7 +1810,8 @@ export interface StreamInsertRequest {
  *
  * @param request - Points to stream-insert
  * @returns Number of points written
- * @throws {CommandError} If persistence is disabled or the write fails
+ * @throws {CommandError} If the write fails. A plugin built without
+ *   `persistence` does not register the command, and Tauri rejects the call.
  */
 export function streamInsert(request: StreamInsertRequest): Promise<number> {
   return invoke<number>('plugin:velesdb|stream_insert', { request });
@@ -1840,8 +1841,9 @@ export interface EnableStreamingRequest {
  * when the plugin is built with the `persistence` feature.
  *
  * @param request - Collection and optional streaming tuning
- * @throws {CommandError} If persistence is disabled, the collection doesn't
- *   exist, or the streaming config is refused (`VELES-009`)
+ * @throws {CommandError} If the collection doesn't exist or the streaming
+ *   config is refused (`VELES-009`). A plugin built without `persistence`
+ *   does not register the command, and Tauri rejects the call.
  *
  * @example
  * ```typescript
