@@ -46,10 +46,10 @@ pub(crate) struct DatabaseInner {
     /// Optional read-path control-plane hook (audit F-5.4, #1392).
     ///
     /// `None` on the open path (zero overhead — the gate is a single `Option`
-    /// check). When `Some`, every governed read (`search`, VelesQL `SELECT` /
-    /// `MATCH` / `SELECT EDGES`) consults it before touching the store. Held
-    /// as `Rc<dyn WasmObserver>` — deliberately non-`Send` to match the
-    /// single-threaded `Rc<RefCell<VectorStore>>` store graph.
+    /// check). When `Some`, every governed read — the ones
+    /// [`WasmQueryOperationKind`] lists — consults it before touching the
+    /// store. Held as `Rc<dyn WasmObserver>` — deliberately non-`Send` to
+    /// match the single-threaded `Rc<RefCell<VectorStore>>` store graph.
     observer: Option<Rc<dyn WasmObserver>>,
 }
 
@@ -591,8 +591,9 @@ impl WasmDatabase {
     /// may).
     ///
     /// # Errors
-    /// Throws an `Error` whose `code` is `VELES-002` when the collection does
-    /// not exist, `VELES-037` when the read gate denies it.
+    /// Throws an `Error` whose `code` is `VELES-037` when the read gate
+    /// denies it — asked first, whether or not the collection exists —
+    /// `VELES-002` when the collection does not exist.
     #[wasm_bindgen(js_name = getEdges)]
     pub fn get_edges(&self, name: &str, label: Option<String>) -> Result<String, JsValue> {
         let edges = self
@@ -634,8 +635,9 @@ impl WasmDatabase {
     /// The number of edges in collection `name`.
     ///
     /// # Errors
-    /// Throws an `Error` whose `code` is `VELES-002` when the collection does
-    /// not exist, `VELES-037` when the read gate denies it.
+    /// Throws an `Error` whose `code` is `VELES-037` when the read gate
+    /// denies it — asked first, whether or not the collection exists —
+    /// `VELES-002` when the collection does not exist.
     #[wasm_bindgen(js_name = edgeCount)]
     pub fn edge_count(&self, name: &str) -> Result<usize, JsValue> {
         self.inner

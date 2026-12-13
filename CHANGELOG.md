@@ -1369,15 +1369,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scalar subquery stays out of the plan: the read runs it first, as a read
   of its own, and a plan-only `EXPLAIN` neither runs it nor resolves its
   collection. A `MATCH` that names no target keeps its plan, as before,
-  where the read is refused for want of one. The WASM `EXPLAIN` ran no gate
-  at all: a plan carries the collection's row count, and a caller the
-  observer refuses `SELECT` got it. It now passes the gate of the read it
-  explains, then names a missing collection as core does. A WASM `UNION` /
-  `INTERSECT` / `EXCEPT` asked the gate operand by operand, after resolving
-  the first operand's collection: a caller refused on one operand learnt
-  whether another's collection exists. It now asks about every operand
-  before resolving any. The WASM `getEdges` and `edgeCount` looked the
-  collection up before asking the gate, with the same leak; they ask first.
+  where the read is refused for want of one. The WASM `EXPLAIN` names a
+  missing collection as core does.
+
+- **The WASM read gate is asked before a collection's rows, counts or edges
+  are read, and before it is looked up** (WASM, 2026-12-13). `EXPLAIN` and
+  `ANALYZE` ran no gate at all: both answer the collection's row count, and
+  a caller the observer refuses `SELECT` got it. Each now passes the gate
+  first — `EXPLAIN` that of the read it explains, `ANALYZE` a `Select` on
+  its collection, as core asks. A `UNION` / `INTERSECT` / `EXCEPT` asked the
+  gate operand by operand, after resolving the first operand's collection,
+  and `getEdges` / `edgeCount` looked their collection up before asking: a
+  refused caller learnt which collections exist. A set operation now asks
+  about every operand before resolving any, and the two edge reads ask
+  first.
 
 - **VelesQL divides by a small non-zero number** (core, WASM, 2026-12-13).
   `ORDER BY price / 0.00000001` and `LET s = price / rate` with a `rate` of

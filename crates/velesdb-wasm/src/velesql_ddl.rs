@@ -121,8 +121,14 @@ fn truncate(db: &mut DatabaseInner, stmt: &TruncateStatement) -> Result<(), Exec
     Ok(())
 }
 
-/// `ANALYZE` returns synthetic statistics about the target collection.
+/// `ANALYZE` returns synthetic statistics about the target collection: its
+/// row count is a read, which the gate decides before the collection is
+/// looked up — a `Select`, as core asks for the same statement.
 fn analyze(db: &DatabaseInner, stmt: &AnalyzeStatement) -> Result<QueryResultRow, ExecError> {
+    db.check_query_access(
+        &stmt.collection,
+        crate::observer::WasmQueryOperationKind::Select,
+    )?;
     let store = db.get_shared_store(&stmt.collection)?;
     let borrowed = store.borrow();
     let payload = serde_json::json!({

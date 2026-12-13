@@ -202,6 +202,20 @@ fn a_denied_set_operation_does_not_say_which_operand_exists() {
     }
 }
 
+/// `ANALYZE` answers the collection's row count: a read the gate decides as
+/// it does `DESCRIBE`, before the collection is looked up.
+#[test]
+fn analyze_is_denied_before_the_collection_is_looked_up() {
+    let mut inner = seeded_metadata_db();
+    inner.register_observer(DenyObserver::new(vec![WasmQueryOperationKind::Select]));
+    for statement in ["ANALYZE docs", "ANALYZE ghost"] {
+        let err = crate::velesql_exec::execute(&mut inner, statement, None)
+            .expect_err(statement)
+            .to_string();
+        assert!(err.contains("denied"), "{statement}: {err}");
+    }
+}
+
 // --- Graph read paths ------------------------------------------------------
 
 #[test]

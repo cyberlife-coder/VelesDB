@@ -28,8 +28,8 @@
 use std::rc::Rc;
 
 /// The read operation being gated: three of the five kinds of core's
-/// `QueryOperationKind`. This executor runs no full-text search, so core's
-/// `TextSearch` and `HybridSearch` have no counterpart here.
+/// `QueryOperationKind`. The gated reads include no full-text search, so
+/// core's `TextSearch` and `HybridSearch` have no counterpart here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WasmQueryOperationKind {
     /// Vector search: `WasmCollectionHandle::search`, and a VelesQL `SELECT`
@@ -39,9 +39,9 @@ pub enum WasmQueryOperationKind {
     /// A read that runs no vector search: any other VelesQL `SELECT` or
     /// set-operation operand (incl. JOIN / aggregation / a `similarity()`
     /// threshold), a JOIN's secondary collection whatever the source's
-    /// kind, `DESCRIBE COLLECTION`, and `WasmCollectionHandle::len` /
-    /// `is_empty`. The `EXPLAIN` of a `SELECT` asks what the `SELECT` would
-    /// (`velesql_select::check_select_access`).
+    /// kind, `DESCRIBE COLLECTION`, `ANALYZE`, and
+    /// `WasmCollectionHandle::len` / `is_empty`. The `EXPLAIN` of a `SELECT`
+    /// asks what the `SELECT` would (`velesql_select::check_select_access`).
     Select,
     /// Graph traversal: VelesQL `MATCH` and `SELECT EDGES`, and the graph
     /// API's edge listing and edge count.
