@@ -486,13 +486,17 @@ export function upsert(request: UpsertRequest): Promise<number> {
 }
 
 /**
- * Inserts or updates metadata-only points in a collection.
- * 
- * Use this for collections created with createMetadataCollection().
- * 
+ * Inserts or updates points that carry a payload and no vector.
+ *
+ * On a collection created with createMetadataCollection() these are its
+ * points; on a graph collection they are node payloads — a new id becomes a
+ * node edges can reference, a node that has an embedding keeps it; on a
+ * vector collection the call replaces the payloads of points already stored.
+ *
  * @param request - Upsert request with collection name and metadata points
  * @returns Number of points upserted
- * @throws {CommandError} If collection doesn't exist or is not metadata-only
+ * @throws {CommandError} If the collection doesn't exist, or (`VELES-016`) an
+ *   id is new to a vector collection, where every point needs a vector
  * 
  * @example
  * ```typescript
@@ -1806,7 +1810,8 @@ export interface StreamInsertRequest {
  *
  * @param request - Points to stream-insert
  * @returns Number of points written
- * @throws {CommandError} If persistence is disabled or the write fails
+ * @throws {CommandError} If the write fails. A plugin built without
+ *   `persistence` does not register the command, and Tauri rejects the call.
  */
 export function streamInsert(request: StreamInsertRequest): Promise<number> {
   return invoke<number>('plugin:velesdb|stream_insert', { request });
@@ -1836,7 +1841,9 @@ export interface EnableStreamingRequest {
  * when the plugin is built with the `persistence` feature.
  *
  * @param request - Collection and optional streaming tuning
- * @throws {CommandError} If persistence is disabled or the collection is not a vector collection
+ * @throws {CommandError} If the collection doesn't exist or the streaming
+ *   config is refused (`VELES-009`). A plugin built without `persistence`
+ *   does not register the command, and Tauri rejects the call.
  *
  * @example
  * ```typescript

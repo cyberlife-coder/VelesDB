@@ -89,9 +89,8 @@ pub(super) fn indexed_range(
 ) -> Option<RoaringBitmap> {
     let guard = indexes.read();
     let index = guard.get(field)?;
-    if matches!((low, high), (Included(a), Included(b)) if a > b) {
-        return Some(RoaringBitmap::new());
-    }
+    // Bounds that order backwards are an empty range: the index answers
+    // them so (`btree_range_is_valid`), whatever their kind.
     let bitmap = match max_ids {
         Some(limit) => index.range_bitmap_with_limit(low, high, Some(limit)),
         None => index.range_bitmap(low, high),

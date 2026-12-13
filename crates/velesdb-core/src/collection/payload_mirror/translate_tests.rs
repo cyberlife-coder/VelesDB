@@ -135,12 +135,51 @@ fn ordering_on_numbers_matches_compare_values() {
 }
 
 #[test]
-fn ordering_with_bool_literal_is_exact_empty() {
-    // JSON compare_values never orders against a Bool → no row matches.
+fn ordering_with_bool_literal_reads_the_bool_column() {
+    // The filter orders `false < true`: rows 0 (true) and 1 (false) hold a
+    // bool, every other row a null cell.
     let state = sample_state();
-    let cond = Condition::Gt {
-        field: "price".into(),
-        value: json!(true),
+    let gt = |value| Condition::Gt {
+        field: "active".into(),
+        value,
+    };
+    let lte = |value| Condition::Lte {
+        field: "active".into(),
+        value,
+    };
+    let cases = [
+        (gt(json!(false)), vec![0]),
+        (gt(json!(true)), vec![]),
+        (lte(json!(false)), vec![1]),
+        (lte(json!(true)), vec![0, 1]),
+    ];
+    for (cond, expected) in cases {
+        let eval = condition_bitmap(&state, &cond).expect("supported");
+        assert_eq!(rows(&eval), expected, "{cond:?}");
+        assert!(eval.exact, "{cond:?}");
+    }
+}
+
+#[test]
+fn ordering_with_bool_literal_on_another_column_type_falls_back() {
+    // A row holding a bool in a number or string column is a null cell
+    // here and still orders against the literal in the JSON filter.
+    let state = sample_state();
+    for field in ["price", "category"] {
+        let cond = Condition::Gt {
+            field: field.into(),
+            value: json!(true),
+        };
+        assert!(condition_bitmap(&state, &cond).is_none(), "{field}");
+    }
+}
+
+#[test]
+fn ordering_with_bool_literal_on_absent_field_is_exact_empty() {
+    let state = sample_state();
+    let cond = Condition::Gte {
+        field: "nope".into(),
+        value: json!(false),
     };
     let eval = condition_bitmap(&state, &cond).expect("supported");
     assert!(eval.bits.is_empty());

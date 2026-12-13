@@ -120,6 +120,20 @@ fn test_range_between() {
     assert!(!result.contains(5));
 }
 
+/// Inverted bounds are an empty range, not a `BTreeMap::range` panic.
+#[test]
+fn test_range_between_inverted_bounds_is_empty() {
+    let mut index = RangeIndex::new();
+    index.create_index("Event", "timestamp");
+    index.insert("Event", "timestamp", &json!(100), 1);
+    index.insert("Event", "timestamp", &json!(200), 2);
+
+    let result = index.range_between("Event", "timestamp", &json!(200), &json!(100));
+    assert!(result.is_empty());
+    let result = index.range_between("Event", "timestamp", &json!(100), &json!(100));
+    assert_eq!(result.len(), 1, "an equal inclusive pair is one key");
+}
+
 #[test]
 fn test_range_with_floats() {
     let mut index = RangeIndex::new();

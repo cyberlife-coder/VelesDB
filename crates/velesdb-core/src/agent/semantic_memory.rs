@@ -195,7 +195,7 @@ impl SemanticMemory {
             id,
         )?;
         let payload = merge_payload(point.payload, updates)?;
-        memory_helpers::upsert_points(
+        memory_helpers::write_back_points(
             &collection,
             vec![Point::new(id, point.vector, Some(payload))],
         )?;

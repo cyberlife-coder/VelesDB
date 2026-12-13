@@ -19,6 +19,27 @@ use super::pq::ProductQuantizer;
 /// a multi-gigabyte allocation. (Addresses the alloc-cap concern of #897.)
 const MAX_PQ_ARTIFACT_BYTES: u64 = 256 * 1024 * 1024;
 
+/// The file holding a whole serialized [`ProductQuantizer`].
+const CODEBOOK_FILE: &str = "codebook.pq";
+
+/// The standalone OPQ rotation file of [`ProductQuantizer::save_rotation`].
+const ROTATION_FILE: &str = "rotation.opq";
+
+/// Removes `dir/rotation.opq`; a directory without one is left as it is.
+///
+/// Best effort: nothing reads the file, so one that cannot be removed is
+/// reported and left — it must not fail the save of the codebook that is
+/// already in place.
+fn remove_stale_rotation(dir: &std::path::Path) {
+    let path = dir.join(ROTATION_FILE);
+    match std::fs::remove_file(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            tracing::warn!(path = %path.display(), error = %e, "stale OPQ rotation file not removed");
+        }
+        _ => {}
+    }
+}
+
 /// RF-2: Serializes `value` with postcard and atomically writes to `dir/filename`.
 ///
 /// Delegates to the shared durable replacement primitive.
@@ -76,11 +97,18 @@ impl ProductQuantizer {
     /// Save trained codebook to `<dir>/codebook.pq` using postcard.
     /// Uses atomic write (write to .tmp, then rename).
     ///
+    /// The file holds the whole quantizer, OPQ rotation included, so it is
+    /// the only artifact [`Self::load_codebook`] needs. A `<dir>/rotation.opq`
+    /// left beside it — written by an earlier version on every OPQ training —
+    /// is removed once the codebook is in place: nothing reads it.
+    ///
     /// # Errors
     ///
     /// Returns `Error::Io` if serialization or file I/O fails.
     pub fn save_codebook(&self, dir: &std::path::Path) -> Result<(), Error> {
-        postcard_save_atomic(dir, "codebook.pq", self, "PQ codebook")
+        postcard_save_atomic(dir, CODEBOOK_FILE, self, "PQ codebook")?;
+        remove_stale_rotation(dir);
+        Ok(())
     }
 
     /// Load codebook from `<dir>/codebook.pq`. Returns `None` if file doesn't exist.
@@ -95,7 +123,7 @@ impl ProductQuantizer {
     /// `Error::IndexCorrupted` if the decoded codebook/rotation is inconsistent
     /// or the file exceeds `MAX_PQ_ARTIFACT_BYTES`.
     pub fn load_codebook(dir: &std::path::Path) -> Result<Option<Self>, Error> {
-        let Some(quantizer): Option<Self> = postcard_load(dir, "codebook.pq", "PQ codebook")?
+        let Some(quantizer): Option<Self> = postcard_load(dir, CODEBOOK_FILE, "PQ codebook")?
         else {
             return Ok(None);
         };
@@ -104,6 +132,10 @@ impl ProductQuantizer {
     }
 
     /// Save OPQ rotation matrix to `<dir>/rotation.opq` using postcard.
+    ///
+    /// A standalone export: the engine neither writes nor reads this file.
+    /// [`Self::save_codebook`] persists the rotation with the codebook, and
+    /// removes a `rotation.opq` it finds beside it.
     ///
     /// # Errors
     ///
@@ -115,15 +147,19 @@ impl ProductQuantizer {
                 "no rotation matrix to save",
             ))
         })?;
-        postcard_save_atomic(dir, "rotation.opq", rotation, "OPQ rotation")
+        postcard_save_atomic(dir, ROTATION_FILE, rotation, "OPQ rotation")
     }
 
     /// Load OPQ rotation matrix from `<dir>/rotation.opq`. Returns `None` if file doesn't exist.
+    ///
+    /// Reads only what [`Self::save_rotation`] wrote. The rotation a
+    /// collection searches with is the one in its codebook file
+    /// ([`Self::load_codebook`]), which this file never overrides.
     ///
     /// # Errors
     ///
     /// Returns `Error::Io` if deserialization or file I/O fails.
     pub fn load_rotation(dir: &std::path::Path) -> Result<Option<Vec<f32>>, Error> {
-        postcard_load(dir, "rotation.opq", "OPQ rotation")
+        postcard_load(dir, ROTATION_FILE, "OPQ rotation")
     }
 }

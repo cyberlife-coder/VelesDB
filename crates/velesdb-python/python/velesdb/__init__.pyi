@@ -2239,7 +2239,7 @@ class _GraphCollectionMembers:
         ...
 
     def all_node_ids(self) -> List[int]:
-        """Get all node IDs that have a stored payload."""
+        """Get the IDs of every stored node: an embedding, a payload or both."""
         ...
 
     def traverse_bfs(

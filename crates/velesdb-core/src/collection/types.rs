@@ -189,8 +189,8 @@ impl Default for RuntimeLimits {
 //                          — collection/core/size.rs)
 //   2. vector_storage
 //   3. payload_storage
-//   3b. edge_wal_lock    (see below — sometimes nested inside 3, sometimes
-//                          acquired alone)
+//   3b. edge_wal_lock    (see below — sometimes nested inside 2 and 3,
+//                          sometimes acquired alone)
 //   4. pq_cache
 //   5. pq_quantizer → pq_training_buffer
 //   6. secondary_indexes
@@ -222,18 +222,20 @@ impl Default for RuntimeLimits {
 // types) checks both in every unit test. See `docs/CONCURRENCY_MODEL.md`,
 // "Collection locks and rayon".
 //
-// `edge_wal_lock` (3b) has two call patterns, both consistent with 3 → 3b:
+// `edge_wal_lock` (3b) has two call patterns, both consistent with
+// 2 → 3 → 3b:
 //   - `add_edge`/`add_edges_batch` (collection/core/graph_api.rs) acquire it
-//     WHILE STILL HOLDING `payload_storage`'s read guard (see those
-//     functions' rustdoc for the concurrency guarantee this gives —
+//     WHILE STILL HOLDING the read guards of `vector_storage` and
+//     `payload_storage`, taken in that order (see those functions' rustdoc
+//     for the concurrency guarantee this gives —
 //     `docs/CONCURRENCY_MODEL.md`'s "Collection-level lock order" section
 //     has the full narrative).
 //   - `remove_edge` and the delete-cascade path
 //     (collection/core/crud_read_delete.rs) acquire it ALONE, with no other
 //     collection lock held (the delete path has already dropped its
-//     `payload_storage` write guard by the time it reaches the cascade).
-// Neither path ever acquires `payload_storage` while already holding
-// `edge_wal_lock` — the order stays acyclic.
+//     storage write guards by the time it reaches the cascade).
+// Neither path ever acquires `vector_storage` or `payload_storage` while
+// already holding `edge_wal_lock` — the order stays acyclic.
 //
 // `text_wal` (1a) is taken shared by every BM25 change, across its WAL
 // append and its in-memory apply, always with no collection lock held
@@ -405,10 +407,11 @@ pub(crate) struct GraphStore {
     /// entry's bytes.
     ///
     /// Lock order position: **3b**. `add_edge`/`add_edges_batch` acquire it
-    /// while still holding `payload_storage`'s (3) read guard, so a
-    /// concurrent `delete()` of an endpoint — which needs `payload_storage`'s
-    /// WRITE guard — blocks until the edge write finishes (see those
-    /// functions' rustdoc in `collection/core/graph_api.rs`). `remove_edge`
+    /// while still holding the read guards of `vector_storage` (2) and
+    /// `payload_storage` (3), so a concurrent `delete()` of an endpoint —
+    /// which needs their WRITE guards — blocks until the edge write
+    /// finishes (see those functions' rustdoc in
+    /// `collection/core/graph_api.rs`). `remove_edge`
     /// and the delete-cascade path acquire it alone, with no other
     /// collection lock held. The edge store's internal `edge_ids → shards`
     /// chain is acquired while holding it in both cases.

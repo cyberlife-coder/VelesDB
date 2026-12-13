@@ -2,6 +2,7 @@
 //!
 //! Extracted from select.rs to reduce file size and improve modularity.
 
+use super::helpers::unquote_column_name;
 use super::{extract_identifier, Rule};
 use crate::velesql::ast::Query;
 use crate::velesql::error::ParseError;
@@ -405,7 +406,7 @@ impl Parser {
                     return "similarity()".to_string();
                 }
                 Rule::property_access | Rule::identifier => {
-                    return inner_pair.as_str().to_string();
+                    return unquote_column_name(inner_pair.as_str());
                 }
                 _ => {}
             }

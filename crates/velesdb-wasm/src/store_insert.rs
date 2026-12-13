@@ -86,11 +86,16 @@ pub fn insert_with_payload(
 /// is gone, as `StoreState::clear` documents for the whole store.
 pub fn delete_at_index(store: &mut StoreState, idx: usize) {
     if let Some(&id) = store.ids.get(idx) {
-        if let Some(sparse) = store.sparse_index.as_mut() {
-            sparse.remove(id);
-        }
+        retire_sparse(store, id);
     }
     remove_at_index(store, idx);
+}
+
+/// Retires the sparse postings stored under `id`, if any.
+pub fn retire_sparse(store: &mut StoreState, id: u64) {
+    if let Some(sparse) = store.sparse_index.as_mut() {
+        sparse.remove(id);
+    }
 }
 
 pub fn remove_at_index(store: &mut StoreState, idx: usize) {

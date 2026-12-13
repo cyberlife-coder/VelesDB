@@ -52,6 +52,12 @@ impl ColumnStore {
 
     /// Extracts the integer primary key value from a row's values.
     ///
+    /// A column named more than once takes its **last** value, the one the
+    /// row writers store (`push_row_unchecked` and `set_row_values` collect
+    /// the values into a map, where a later entry replaces an earlier one).
+    /// Reading the first instead would key the index by a value the stored
+    /// cell does not hold.
+    ///
     /// `pub(super)` because `batch.rs` reuses this for upsert paths.
     pub(super) fn extract_pk_value(
         values: &[(&str, ColumnValue)],
@@ -59,6 +65,7 @@ impl ColumnStore {
     ) -> Result<i64, ColumnStoreError> {
         values
             .iter()
+            .rev()
             .find(|(name, _)| *name == pk_col)
             .and_then(|(_, value)| {
                 if let ColumnValue::Int(v) = value {

@@ -162,7 +162,7 @@ class TestBug5SeedExpansion:
                 f"Graph collection '{graph_collection_name}' not found. "
                 "The test must create it explicitly before populating."
             )
-        # add_edge requires both endpoints to have a stored node payload
+        # add_edge requires both endpoints to be stored nodes
         # (#1442) — the graph collection here is separate from the vector
         # store's document collection, so seed nodes are never otherwise
         # created in it.

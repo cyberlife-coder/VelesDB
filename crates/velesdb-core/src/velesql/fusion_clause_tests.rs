@@ -144,3 +144,18 @@ fn test_fusion_with_where_clause() {
         other => panic!("Expected comparison WHERE clause, got {other:?}"),
     }
 }
+
+/// A fusion parameter key is an identifier: quoted, it names the same
+/// parameter. A guard — the key was read through its parse tree before
+/// the quoted-name fixes, unlike the atomic rules they corrected.
+#[test]
+fn test_using_fusion_quoted_parameter_key() {
+    for sql in [
+        "SELECT * FROM docs USING FUSION(strategy = 'rrf', \"k\" = 30)",
+        "SELECT * FROM docs USING FUSION(strategy = 'rrf', `k` = 30)",
+    ] {
+        let query = Parser::parse(sql).expect("test: parse");
+        let fusion = query.select.fusion_clause.expect("test: fusion clause");
+        assert_eq!(fusion.k, Some(30), "{sql}");
+    }
+}

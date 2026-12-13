@@ -227,9 +227,9 @@ impl Collection {
     /// No-op when no PQ quantizer has been trained yet. The codebook is also
     /// saved by the explicit `TRAIN QUANTIZER` path (`database/training.rs`),
     /// so this covers the lazy-training case to prevent codebook loss on restart.
-    // The read guard spans the codebook and rotation writes because `pq`
-    // borrows out of it, and `pq_quantizer` holds a `ProductQuantizer` by
-    // value rather than behind an `Arc` -- releasing the guard first would
+    // The read guard spans the codebook write because `pq` borrows out of
+    // it, and `pq_quantizer` holds a `ProductQuantizer` by value rather
+    // than behind an `Arc` -- releasing the guard first would
     // mean deep-copying a codebook just to avoid a read lock over I/O. The
     // write happens on flush only, and a read guard excludes no other reader.
     #[expect(clippy::significant_drop_tightening)]
@@ -240,9 +240,6 @@ impl Collection {
             return Ok(());
         };
         pq.save_codebook(&self.storage.path)?;
-        if pq.rotation.is_some() {
-            pq.save_rotation(&self.storage.path)?;
-        }
         Ok(())
     }
 

@@ -408,7 +408,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
-          description: Collection not found, or source/target node has no stored payload (VELES-022 NodeNotFound)
+          description: Collection not found, or the source or target is not a stored node — an id with neither an embedding nor a payload (VELES-022 NodeNotFound)
           content:
             application/json:
               schema:
@@ -453,7 +453,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
-          description: Collection not found, or a source/target node has no stored payload (VELES-022 NodeNotFound) — the whole batch is rejected
+          description: Collection not found, or a source or target is not a stored node — an id with neither an embedding nor a payload (VELES-022 NodeNotFound) — the whole batch is rejected
           content:
             application/json:
               schema:
@@ -1254,7 +1254,7 @@ paths:
       tags:
       - points
       summary: Deletes multiple points by ID in a single request.
-      description: "Accepts a JSON body with a list of point IDs. All IDs are passed to\nthe underlying `VectorCollection::delete_counted(&[u64])` in one call,\nwhich is more efficient than individual deletions.\n\nReturns the number of points the delete removed: an id that held no\npoint is silently skipped (idempotent delete) and not counted, and an id\nrepeated in the batch counts once.\n\n# Empty payload semantics\n\n`{ \"ids\": [] }` is treated as a successful no-op: the response is\n`200 OK` with `deleted_count = 0`. This matches Kubernetes-style\nidempotent batch APIs and lets callers send empty batches without\nspecial-casing on the client side.\n\n# Limits\n\nBatches larger than `MAX_BULK_DELETE_SIZE` (10000) are rejected with\n`400 BAD_REQUEST`."
+      description: "Accepts a JSON body with a list of point IDs. All IDs are passed to\nthe underlying `VectorCollection::delete_counted(&[u64])` in one call,\nwhich is more efficient than individual deletions.\n\nReturns the number of points the delete removed: an id that held no\npoint is silently skipped (idempotent delete) and not counted, and an id\nrepeated in the batch counts once.\n\n# Empty payload semantics\n\n`{ \"ids\": [] }` on a vector collection is a successful no-op: the\nresponse is `200 OK` with `deleted_count = 0`. The collection is looked\nup first, so an empty batch gets the `404` a non-empty one gets — for a\nmissing collection, and for a graph or metadata-only one, which this\nendpoint does not serve. This matches Kubernetes-style idempotent batch\nAPIs and lets callers send empty batches without special-casing on the\nclient side.\n\n# Limits\n\nBatches larger than `MAX_BULK_DELETE_SIZE` (10000) are rejected with\n`400 BAD_REQUEST`."
       operationId: bulk_delete_points
       parameters:
       - name: name
@@ -1635,7 +1635,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
-          description: Collection not found, or source/target point has no stored payload (VELES-022 NodeNotFound)
+          description: Collection not found, or the source or target is not stored — an id with neither a vector nor a payload (VELES-022 NodeNotFound)
           content:
             application/json:
               schema:

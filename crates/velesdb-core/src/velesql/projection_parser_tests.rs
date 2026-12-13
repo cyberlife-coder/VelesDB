@@ -254,3 +254,101 @@ fn test_regression_order_by_similarity_two_arg() {
     let order_by = query.select.order_by.as_ref().unwrap();
     assert!(matches!(&order_by[0].expr, OrderByExpr::Similarity(_)));
 }
+
+// ========== Quoted identifiers containing a dot ==========
+
+/// A quoted projection segment that contains a `.` must be unquoted the same
+/// way the WHERE clause unquotes it (`"a.b"` -> `a.b`), not split on the dot
+/// inside the quotes, which leaves the quote characters in the column name.
+#[test]
+fn test_parse_projection_quoted_identifier_containing_dot() {
+    let query = Parser::parse(r#"SELECT "a.b", `x.y` FROM t WHERE "a.b" = 1"#).unwrap();
+    let where_col = match &query.select.where_clause {
+        Some(Condition::Comparison(c)) => c.column.clone(),
+        other => panic!("Expected comparison, got {other:?}"),
+    };
+    assert_eq!(where_col, "a.b");
+    match &query.select.columns {
+        SelectColumns::Columns(cols) => {
+            assert_eq!(
+                cols[0].name, where_col,
+                "projection must unquote like WHERE"
+            );
+            assert_eq!(cols[1].name, "x.y");
+        }
+        other => panic!("Expected Columns, got {other:?}"),
+    }
+}
+
+/// Every consumer of the atomic `column_name` rule unquotes its identifier:
+/// an aggregate argument and a `GEO_DISTANCE` column used to keep the quotes.
+#[test]
+fn test_parse_quoted_column_in_aggregate_and_geo_distance() {
+    let query = Parser::parse(r#"SELECT SUM("price"), AVG(`a.b`) FROM t"#).unwrap();
+    match &query.select.columns {
+        SelectColumns::Aggregations(aggs) => {
+            assert_eq!(aggs[0].argument, AggregateArg::Column("price".to_string()));
+            assert_eq!(aggs[1].argument, AggregateArg::Column("a.b".to_string()));
+        }
+        other => panic!("Expected Aggregations, got {other:?}"),
+    }
+
+    let query =
+        Parser::parse(r#"SELECT * FROM t WHERE GEO_DISTANCE("loc", 1.0, 2.0) < 5"#).unwrap();
+    match &query.select.where_clause {
+        Some(Condition::GeoDistance(geo)) => assert_eq!(geo.column, "loc"),
+        other => panic!("Expected GeoDistance, got {other:?}"),
+    }
+}
+
+/// `property_access` is atomic too: a quoted segment of a dotted ORDER BY
+/// key, or of a MATCH RETURN item, reads as the name WHERE reads.
+#[test]
+fn test_parse_quoted_property_access_in_order_by_and_return() {
+    let fields = |sql: &str| -> Vec<String> {
+        let query = Parser::parse(sql).unwrap();
+        let order_by = query.select.order_by.expect("ORDER BY");
+        order_by
+            .iter()
+            .map(|item| match &item.expr {
+                OrderByExpr::Field(field) => field.clone(),
+                other => panic!("Expected Field, got {other:?}"),
+            })
+            .collect()
+    };
+    assert_eq!(
+        fields(r#"SELECT * FROM t ORDER BY meta.`order`, "meta"."price" DESC, `a.b`.c"#),
+        ["meta.order", "meta.price", "a.b.c"]
+    );
+
+    let query =
+        Parser::parse(r#"MATCH (n:Person) RETURN n."first name", `n` ORDER BY n.`order`"#).unwrap();
+    let returned = query.match_clause.expect("MATCH").return_clause;
+    assert_eq!(returned.items[0].expression, "n.first name");
+    assert_eq!(returned.items[1].expression, "n");
+    let order_by = returned.order_by.expect("ORDER BY");
+    assert!(matches!(&order_by[0].expr, OrderByExpr::Field(f) if f == "n.order"));
+}
+
+/// `parameter` is atomic over an identifier: a quoted parameter name is the
+/// name between the quotes, wherever a parameter is read.
+#[test]
+fn test_parse_quoted_parameter_name() {
+    let query =
+        Parser::parse(r#"SELECT * FROM t WHERE vector NEAR $`q v` AND a = $"my p""#).unwrap();
+    let Some(Condition::And(near, comparison)) = query.select.where_clause else {
+        panic!("Expected AND");
+    };
+    assert!(
+        matches!(&*near, Condition::VectorSearch(v) if v.vector == VectorExpr::Parameter("q v".into()))
+    );
+    assert!(
+        matches!(&*comparison, Condition::Comparison(c) if c.value == Value::Parameter("my p".into()))
+    );
+
+    let query = Parser::parse("SELECT * FROM t WHERE vector SPARSE_NEAR $`s v` LIMIT 3").unwrap();
+    assert!(matches!(
+        &query.select.where_clause,
+        Some(Condition::SparseVectorSearch(s)) if s.vector == SparseVectorExpr::Parameter("s v".into())
+    ));
+}

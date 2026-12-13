@@ -421,10 +421,13 @@ pub struct BulkDeleteRequest {
 ///
 /// # Empty payload semantics
 ///
-/// `{ "ids": [] }` is treated as a successful no-op: the response is
-/// `200 OK` with `deleted_count = 0`. This matches Kubernetes-style
-/// idempotent batch APIs and lets callers send empty batches without
-/// special-casing on the client side.
+/// `{ "ids": [] }` on a vector collection is a successful no-op: the
+/// response is `200 OK` with `deleted_count = 0`. The collection is looked
+/// up first, so an empty batch gets the `404` a non-empty one gets — for a
+/// missing collection, and for a graph or metadata-only one, which this
+/// endpoint does not serve. This matches Kubernetes-style idempotent batch
+/// APIs and lets callers send empty batches without special-casing on the
+/// client side.
 ///
 /// # Limits
 ///
@@ -451,15 +454,6 @@ pub async fn bulk_delete_points(
     Path(name): Path<String>,
     Json(req): Json<BulkDeleteRequest>,
 ) -> impl IntoResponse {
-    if req.ids.is_empty() {
-        return Json(serde_json::json!({
-            "message": "No points to delete",
-            "collection": name,
-            "deleted_count": 0
-        }))
-        .into_response();
-    }
-
     if req.ids.len() > MAX_BULK_DELETE_SIZE {
         return error_response(
             StatusCode::BAD_REQUEST,
@@ -474,6 +468,15 @@ pub async fn bulk_delete_points(
         Ok(c) => c,
         Err(resp) => return resp,
     };
+
+    if req.ids.is_empty() {
+        return Json(serde_json::json!({
+            "message": "No points to delete",
+            "collection": name,
+            "deleted_count": 0
+        }))
+        .into_response();
+    }
 
     let ids = req.ids;
     let coll_name = name.clone();

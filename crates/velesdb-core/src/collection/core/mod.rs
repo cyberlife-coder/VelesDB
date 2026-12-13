@@ -38,6 +38,8 @@ mod graph_api_node_payload;
 #[cfg(test)]
 mod graph_api_tests;
 #[cfg(all(test, feature = "persistence"))]
+mod graph_edge_endpoint_tests;
+#[cfg(all(test, feature = "persistence"))]
 mod graph_edge_wal_recovery_tests;
 mod graph_nodes;
 mod graph_property_index_wiring;

@@ -126,9 +126,11 @@ type PreparedRow<'p> = Vec<(&'p str, PreparedCell<'p>)>;
 /// the mirror write lock. Non-scalar values (arrays, objects, nulls) and
 /// dotted keys produce no cell — `push_row_unchecked` stores null for absent
 /// columns, matching the JSON filter's "missing field never matches"
-/// semantics. All numbers map to `Float` because the JSON filter compares
-/// numbers as `f64` (`values_equal` / `compare_values`), making the `f64`
-/// mirror exactly as faithful as the JSON path itself.
+/// semantics. All numbers map to `Float`. The JSON filter compares numbers
+/// exactly, so the `f64` mirror answers only where an `f64` is exact: a
+/// leaf whose literal is 2^53 or more in magnitude falls back to the filter
+/// (`translate::classify_literals`), and below that an `f64` orders and
+/// tells apart every stored number as the filter does.
 fn prepare_row(payload: Option<&serde_json::Value>) -> PreparedRow<'_> {
     let Some(serde_json::Value::Object(map)) = payload else {
         return Vec::new();

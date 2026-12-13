@@ -486,10 +486,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   vector check `check_len` is: a collection that stores no vector refuses a
   written vector with `VELES-014`, one that stores vectors checks its
   dimension (`VELES-004`). The DML binder (`VectorColumn`), every API write
-  entry point (`Collection::upsert`, `upsert_bulk`, `upsert_bulk_from_raw` on
-  a graph, `MetadataCollection::upsert`) and the WASM executor apply it; the
-  raw bulk path on a metadata collection still compares its buffer's
-  dimension with 0 (`VELES-004`). Through the
+  entry point (`Collection::upsert`, `upsert_bulk`, `upsert_bulk_from_raw`,
+  `MetadataCollection::upsert`) and the WASM executor apply it. Through the
   collection API a point with an empty vector writes no vector: each kind of
   collection writes its points by one rule, shared by `upsert` and
   `upsert_bulk` (`RowUniverse::of`), so a metadata collection takes such a
@@ -1336,6 +1334,175 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A node stored with an embedding and no payload is an edge endpoint**
+  (core, CLI, mobile, 2026-12-13). On a graph with embeddings, a point
+  upserted without a payload is a node — one that had a payload loses it
+  and keeps its edges — which `get` returns, `len` counts and
+  `all_node_ids` lists. `add_edge` and `add_edges_batch` refused it as an
+  endpoint with `NodeNotFound` (`VELES-022`, REST `404`): they asked the
+  payload store alone. `velesdb graph doctor` asked the same, so it
+  reported the edges of such a node as phantoms — `--purge` removed them,
+  `--stub` gave the node an empty payload — and the mobile snapshot import
+  refused an edge to one. After: an endpoint is a stored node — an id with
+  a vector, a payload or both, expired or not — and `node_is_stored`
+  answers that one test for the edge check, the doctor and the snapshot
+  import alike. A vector collection's point stored without a payload is an
+  endpoint by the same test. Under a strict graph schema, a stored endpoint
+  without a `_labels` type, which an embedding-only node never carries, is
+  a schema violation (`VELES-017`) as before, and only an id stored nowhere
+  is `NodeNotFound`; an embedding-only endpoint used to be reported
+  missing — over REST that endpoint answers `400` where it answered `404`,
+  and the Python binding raises `ValueError` where it raised
+  `KeyError`. An edge write now holds the vector store's read guard beside
+  the payload store's until the edge is written, so neither store can give
+  up an endpoint between the check and the write; a delete already waited
+  for the payload guard, and its cascade removes the edge.
+  The mobile graph store reads an embedding-only node: `has_node` and
+  `get_node` answered `false` and `None` for one that `node_count`
+  included, and now return it with an empty label, no properties and its
+  vector; `get_nodes_by_label("")` lists it with the other unlabelled
+  nodes.
+
+- **The Tauri plugin's docs say how the frontend writes graph nodes**
+  (tauri, docs, 2026-12-13). The README, the recipes and the
+  `graph-and-memory` example stated that no IPC command creates a graph
+  node, so nodes had to be seeded from Rust. `upsert_metadata` on a graph
+  collection stores a payload-only node and `upsert` a node with an
+  embedding, which a test now pins; the Rust-side seeding stays in the
+  example as one way to do it. The troubleshooting row for `VELES-009 … is
+  not a vector collection`, a message the plugin no longer produces, gives
+  way to the `VELES-014` a vector gets on a collection that stores none.
+
+- **A boolean orders against a boolean literal in a WHERE, `false` before
+  `true`** (core, 2026-12-12). `SELECT * FROM c WHERE active > false`
+  returned no row and `NOT (active > false)` every row with a non-null
+  `active`: the filter ordered two numbers or two strings only, so the
+  comparison was decided false, where ORDER BY and the graph range index
+  already put `false` before `true`. After: `<`, `<=`, `>`, `>=` and
+  `BETWEEN` order two booleans on every path that answers a WHERE — the
+  payload filter of a SELECT; the payload mirror, which answers a boolean
+  literal from its boolean column and leaves one compared with a number or
+  string column to the filter, so a collection returns the same rows before
+  and after its mirror is built; and a MATCH WHERE (`MATCH (p:Person) WHERE
+  p.active > false`), which decided only `=` and `!=` between booleans. A
+  boolean against a number or a string still satisfies no ordering.
+
+- **A plain PQ codebook no longer picks up a stale OPQ rotation on open**
+  (core, 2026-12-12). `TRAIN QUANTIZER … WITH (type=opq)` stored the
+  rotation twice, inside `codebook.pq` and as `rotation.opq`. Retraining
+  with `type=pq, force=true` replaced `codebook.pq` only, and the next open
+  attached the leftover `rotation.opq` to the plain codebook: every vector
+  was rotated into a basis its centroids were never trained in, and PQ
+  distances stayed wrong until the next training. After: `codebook.pq`,
+  which serializes the whole quantizer, alone says whether the codes are
+  rotated. `rotation.opq` is no longer written; one left by an earlier
+  version is ignored on open and removed the next time the codebook is
+  written (a training or a full flush). `ProductQuantizer::save_rotation`
+  and `load_rotation` remain as a standalone export the engine does not
+  read.
+
+- **`UPDATE`, a TTL change and an agent-memory rewrite keep a row's sparse
+  vectors** (core, REST, WASM, 2026-12-12). Each rewrites a row it read, and
+  a read returns no sparse vectors: the row was upserted back without them,
+  and an upsert states what the point is, so every row an `UPDATE` touched,
+  every point given a TTL through `PATCH /collections/{name}/points/{id}/ttl`
+  and every memory rewritten by `set_ttl_durable`,
+  `SemanticMemory::update_metadata` or `ProceduralMemory::reinforce` left its
+  sparse indexes; `SPARSE_NEAR` and a sparse or hybrid search no longer found
+  it. After: all write the row back through `Collection::write_back` (also on
+  `AnyCollection`), an upsert that leaves the sparse vectors a row does not
+  carry as they are, on a vector, a graph and a metadata collection alike.
+  `GraphCollection::upsert_node` given an embedding upserted the node too,
+  where the same call without one kept its sparse vectors; it writes back
+  as well — it names a payload and an embedding, never a sparse vector.
+  `upsert` is unchanged: a point upserted without sparse vectors has none.
+  The WASM executor's `UPDATE`, which rewrites a row in place, already kept
+  them; its `INSERT` and `UPSERT` left the postings of a row they replaced,
+  so `SPARSE_NEAR` kept answering for a row restated without them — they are
+  retired now, as core's upsert retires them (the store's own `insert` is
+  unchanged: there `sparse_insert` and `sparse_remove` own the postings).
+
+- **`upsert_bulk_from_raw` writes a metadata collection's rows instead of
+  panicking** (core, 2026-12-12). The flat bulk path sent a metadata
+  collection down the vector path, whose finiteness check splits the buffer
+  into rows of the collection's dimension — 0 there, a panic
+  (`chunks_exact(0)`) — and whose storage is the vector store such a
+  collection does not have. After: it routes by the kind of collection, as
+  `upsert_bulk` does — a metadata collection's rows are written as payload
+  rows under the bulk contract, and a vector handed to one is refused with
+  `VELES-014` before anything is written.
+
+- **A MATCH `BETWEEN` whose bounds order backwards matches nothing instead
+  of panicking** (core, 2026-12-10). `MATCH (p:Person) WHERE p.age BETWEEN 30
+  AND 10 RETURN p` — or a mixed-type `BETWEEN 10 AND 'a'`, whose string bound
+  sorts below the number — handed the inverted pair to the range-index
+  prefilter, where `BTreeMap::range` panics on a start above the end, so the
+  query aborted. After: both range indexes (`CompositeRangeIndex` behind the
+  prefilter, and `RangeIndex::range_*`) answer such a pair with the empty set,
+  as WHERE evaluates it (`index::secondary::btree_range_is_valid`, tested
+  against `BTreeSet::range` itself on every bound pair). The other two B-tree
+  range lookups answer by the same rule: the secondary payload index, which
+  recognised only an inverted inclusive pair, and
+  `TemporalIndex::range(start, end)`, which panicked on `start > end` and
+  now returns no entry.
+
+- **A quoted column name is unquoted in projections, aggregates and
+  `GEO_DISTANCE`, as in WHERE** (core, 2026-12-12). `column_name` is an
+  atomic grammar rule, so its consumers read raw text. `SELECT "a.b"` split
+  on the dot inside the quotes and kept them (`"a.b"`), and so did a window
+  `ORDER BY` or `PARTITION BY` key; `SUM("price")` and
+  `GEO_DISTANCE("loc", …)` kept the quotes on any quoted name. None matched
+  a payload key. So did the readers of the atomic `property_access` rule:
+  ``ORDER BY meta.`order` `` and `ORDER BY "meta"."price"` sorted by a field
+  whose name held the quotes, which no row has, leaving the rows unsorted,
+  and `MATCH … RETURN n."first name"` looked up a property named with its
+  quotes. Every consumer of
+  `column_name` and `property_access` now unquotes segment by segment,
+  splitting only on a `.` outside backticks or double quotes — the one scan
+  a JOIN's `table.column` reference is split by. A quoted parameter name
+  (``$`my param` ``) likewise binds the name between the quotes.
+
+- **A graph collection's embedding search skips a TTL-expired node** (core,
+  2026-12-12). `GraphCollection::search` / `search_by_embedding` returned a
+  node whose `_veles_expires_at` had passed but which the sweep had not yet
+  removed, payload included, while `get` already read it as `None`. Hits
+  are now hydrated through the same TTL-aware path as vector search. An
+  expired hit is dropped, not replaced, so such a search can return fewer
+  than `k` results until the sweep runs. `get_node_payload` reads by the
+  same rule: it returned the expired node's payload — to the CLI graph
+  commands, the mobile graph API, the REST node-payload route and the
+  Python binding — and now answers `None`. Whether a node is stored — with
+  an embedding, a payload or both — is a separate question with its own
+  answer, `node_is_stored` (on `Collection` and `GraphCollection`), the
+  test an edge's endpoints pass: an expired node is hidden from reads and
+  still stored. `velesdb graph doctor` and
+  the mobile snapshot import ask that one, so the doctor reports no phantom
+  edge for an expired node — `--stub` and `--purge` leave it and its edges
+  alone — and a snapshot edge to one imports, as `add_edge` accepts it.
+
+- **`POST /collections/{name}/points/delete` with an empty `ids` list
+  returns `404` for a missing collection** (REST server, 2026-12-12). It
+  returned `200 "No points to delete"` before looking the collection up.
+  The empty-batch no-op on an existing vector collection is unchanged. An
+  existing graph or metadata-only collection now answers the empty batch
+  with `404` (`VELES-002`) too, as it already answered a non-empty one: the
+  points endpoints serve vector collections.
+
+- **A JOIN matches arrays and objects whose nested numbers are equal by
+  value** (core, WASM, 2026-12-11). Since #2892 a WHERE `=` finds
+  `[1.0, 2.0]` equal to `[1, 2]`, but `JOIN ... ON o.v = c.v` still keyed
+  nested numbers by spelling: one side written as `[1, 2]`, the other as
+  `[1.0, 2.0]` (as a float-only client writes it) did not match, and
+  LEFT/RIGHT/FULL joins padded nulls. The join key now normalises numbers
+  at every depth, so a JOIN matches exactly what WHERE `=` does.
+
+- **`traverse_bfs_config` with `min_depth > 1` returns the same nodes
+  whichever path answers** (core, 2026-12-11). While the CSR rebuild was
+  debounced, the streaming fallback counted nodes above `min_depth`
+  against `limit`: `with_range(2, 3).with_limit(1)` on `1→2→3→4` returned
+  `[]` there and `[3]` from the CSR path. The limit now counts only the
+  results returned, on both paths.
+
 - **`velesdb-memory` declares the `rmcp` it builds against** (memory,
   2026-12-12). The manifest asked for `rmcp = "3.1"`, but rmcp takes its
   macros by a caret requirement, so a resolver that picks an old rmcp pairs
@@ -1354,6 +1521,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hit. `HAVING`, ordering and pagination apply to the resulting groups.
   Ranked groups with a right or full join return `V020`: a right-side row
   without a matching base point has no vector distance.
+
+- **A sparse vector with no terms no longer leaves a phantom document in the
+  sparse index** (core, WASM, 2026-12-09). An upsert carrying an empty sparse
+  vector held the point with no postings, a membership the compacted snapshot
+  cannot record: after a reload `contains` turned false, `delete` retired
+  nothing, a re-upsert counted the point again, and `doc_count` stayed high
+  for good (it is written back into the next snapshot). An empty vector now
+  only retires the point, in `insert` and `insert_batch_chunk` alike, so the
+  index holds a point iff a posting list names it — before and after a reload.
+  Search results are unchanged: such a point had nothing to score. A snapshot
+  compacted with such a point keeps its inflated count in its meta file; a
+  load now counts the documents the postings name instead of reading that
+  number, so `doc_count` is right from the first open and the next
+  compaction writes it back corrected.
 
 - **A window's `ORDER BY similarity() DESC` ranks the most similar row first
   under a distance metric** (core, WASM, 2026-12-04). On a Euclidean
@@ -1476,6 +1657,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   members. Reachable through the JSON `Filter` API (REST, SDKs, WASM) and the
   `Condition` builders; VelesQL has no composite literals.
 
+- **Relative-score fusion: a branch whose finite scores span more than
+  `f32::MAX` ranks its best document first** (core, WASM, 2026-12-07).
+  `min_max_normalize` took `max - min` in `f32`, so `[(1, f32::MAX),
+  (2, -f32::MAX)]` overflowed the range to infinity, scored doc 1 at
+  `inf / inf` = NaN and ranked it last under `RelativeScore` and
+  `WeightedRelativeScore`. After: the normalization runs in `f64`, where that
+  range is finite, and doc 1 scores `1.0`. Non-finite scores are unchanged.
+
 - **Relative-score fusion: an id repeated within one branch keeps its best
   score** (core, WASM, 2026-12-01). `min_max_normalize` — the normalizer of
   `RelativeScore` and `WeightedRelativeScore` — let the last occurrence of an
@@ -1498,6 +1687,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whitespace) were refused with `E001`. After: the grammar names the
   quantifier (`contains_quantifier`) and the parser reads the mode from that
   token; the language itself is unchanged.
+- **`NOT GEO_DISTANCE(...)` no longer matches a row that has no distance**
+  (core, 2026-12-05). A stored point off the globe (latitude outside
+  `[-90, 90]` or longitude outside `[-180, 180]`), an off-globe reference
+  point, or a NaN threshold evaluated to *false* instead of UNKNOWN, so an
+  enclosing `NOT` turned it into a match: `NOT (GEO_DISTANCE(loc, 51.5, -0.13)
+  < 1000)` admitted a row at latitude `90.5` (but not a row whose `loc` is
+  `null`), `WHERE NOT GEO_DISTANCE(loc, 95, 0) < 1000` admitted every located
+  row, and `NOT (d = x)` disagreed with `d != x`. After: "no distance" is
+  UNKNOWN under every operator and every negation, exactly like a null
+  `GeoPoint`; a value that is not a `{lat, lng}` object is still known not to
+  match.
+
+- **A column-store row that names its primary key twice is keyed by the
+  value it stores** (core, 2026-12-05). `insert_row(&[("id", Int(1)), ("id",
+  Int(2))])` indexed the row under `1` (the first entry) while the cell held
+  `2` (the row writer keeps the last), so `get_row_idx_by_pk(1)` found a row
+  `filter_eq_int("id", 1)` did not, and a second insert of `2` succeeded,
+  leaving two live rows with key `2`. After: the primary key is read as the
+  last entry, the value stored, on `insert_row` and `upsert` alike, and
+  `batch_upsert` reports a failed row under that key (it reported the first
+  entry).
 - **A BM25 or sparse WAL with an empty or short frame no longer panics on
   open** (core, 2026-12-02). Replay read the opcode of a zero-length frame
   past the end of the file, so a WAL ending in zeros — what a power cut after

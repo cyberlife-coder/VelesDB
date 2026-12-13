@@ -54,6 +54,8 @@ const COMPACTION_REPLAY_THRESHOLD: u64 = 10_000;
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct SparseMeta {
     pub(super) version: u32,
+    /// Documents in the snapshot when it was written. Informational: a load
+    /// counts the documents the postings name (`FrozenSegment::new`).
     pub(super) doc_count: u64,
     pub(super) term_count: u32,
 }
@@ -435,8 +437,11 @@ fn load_compacted_index(paths: &SnapshotPaths, meta: &SparseMeta) -> Result<Spar
 
     let postings = build_postings_from_idx(&idx_data, &term_entries)?;
 
-    #[allow(clippy::cast_possible_truncation)]
-    let frozen = FrozenSegment::new(postings, meta.doc_count as usize);
+    // The document count comes from the postings, not from `meta.doc_count`:
+    // a snapshot compacted while an empty vector still counted as a document
+    // recorded one too many, and trusting it would write that count back
+    // into every later snapshot.
+    let frozen = FrozenSegment::new(postings);
     Ok(SparseInvertedIndex::from_frozen_segment(frozen))
 }
 

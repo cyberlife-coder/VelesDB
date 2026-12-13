@@ -484,12 +484,11 @@ impl Collection {
             (serde_json::Value::String(s), Value::String(expected_s)) => {
                 apply_ord_op(operator, &s.as_str(), &expected_s.as_str())
             }
-            (serde_json::Value::Bool(b), Value::Boolean(expected_b)) => {
-                matches!(
-                    (operator, b == expected_b),
-                    (crate::velesql::CompareOp::Eq, true)
-                        | (crate::velesql::CompareOp::NotEq, false)
-                )
+            // Booleans order `false < true`, by the rule the SELECT filter
+            // orders them with.
+            (serde_json::Value::Bool(_), Value::Boolean(expected_b)) => {
+                crate::filter::compare_values(actual, &serde_json::Value::Bool(*expected_b))
+                    .is_some_and(|ordering| ordering_holds(operator, ordering))
             }
             // Any other pair is a cross-type comparison: never equal, so
             // `!=` holds for it, exactly as the SELECT filter's `Neq` treats
@@ -634,3 +633,7 @@ fn rewrite_condition_aliases(
         other => other,
     }
 }
+
+#[cfg(test)]
+#[path = "where_eval_tests.rs"]
+mod tests;

@@ -192,7 +192,7 @@ pub enum GraphAction {
     },
 
     /// Scan for legacy phantom edges (edge store entries whose source or
-    /// target node has no stored payload) and report or repair them.
+    /// target is not a stored node) and report or repair them.
     ///
     /// Read-only by default: reports the phantom edge count with no
     /// mutation unless `--purge` or `--stub` is passed. These predate

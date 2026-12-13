@@ -8,7 +8,7 @@ not a binary you run from this directory.
 |---|---|
 | [`quickstart/`](./quickstart) | The smallest complete app that talks to VelesDB: plugin registration, the capability that unlocks the commands, and a frontend that creates a collection, upserts two points and searches. Raw `invoke` — no npm dependency beyond `@tauri-apps/api`. |
 | [`production-config/`](./production-config) | The same app configured the way you would actually ship it: per-user app-data directory, a `velesdb.toml` that fails fast, and the `Builder` that wires them together. |
-| [`graph-and-memory/`](./graph-and-memory) | Beyond vectors: knowledge-graph edges and traversal, the three agent-memory families, and collection events — plus the two Rust-side workarounds you need because some paths have no IPC command. |
+| [`graph-and-memory/`](./graph-and-memory) | Beyond vectors: knowledge-graph edges and traversal, the three agent-memory families, and collection events — plus the two Rust-side pieces: graph nodes seeded through the plugin's state, and embeddings computed by the app. |
 
 ## Prerequisites, shared by all three
 
@@ -67,8 +67,11 @@ try {
 | `VELES-001` | the collection already exists |
 | `VELES-002` | the collection was not found — check the name, it is case-sensitive |
 | `VELES-004` | vector dimension mismatch |
-| `VELES-009` | wrong collection family |
+| `VELES-009` | invalid configuration — an unknown metric, fusion or quality mode |
 | `VELES-010` | VelesQL parse error |
+| `VELES-014` | a vector written where none is stored — a metadata collection, a graph created without `dimension`, `upsert_metadata` on a vector collection |
+| `VELES-015` | a vector search on a collection that stores no vectors |
+| `VELES-018` | a graph command on a collection that is not a graph |
 
 Every rejection also carries `recoverable`, core's answer to whether a retry can
 succeed.

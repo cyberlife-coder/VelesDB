@@ -27,11 +27,15 @@ impl Collection {
     /// - Returns [`crate::error::Error::InvalidVector`] if `vectors.len() != ids.len() * dimension`.
     /// - Returns [`crate::error::Error::InvalidVector`] if any vector component is NaN or infinite
     ///   (same gate as the `Point` path — a stored NaN corrupts HNSW ordering persistently).
-    /// - Returns [`crate::error::Error::DimensionMismatch`] if `dimension` does not match the collection.
+    /// - Returns [`crate::error::Error::DimensionMismatch`] if `dimension` does not match a
+    ///   collection that stores vectors.
+    /// - Returns [`crate::error::Error::VectorNotAllowed`] if the buffer holds vectors for a
+    ///   collection that stores none (a metadata collection, a graph without embeddings).
     ///
-    /// A graph writes the rows by the graph rule, as [`Self::upsert_bulk`]
-    /// does — which takes points, so a graph's rows are copied out of the
-    /// flat buffer once, and handed to the graph write by value.
+    /// A graph and a metadata collection write the rows by their own rule,
+    /// as [`Self::upsert_bulk`] does — which takes points, so their rows are
+    /// copied out of the flat buffer once, and handed to that write by value.
+    /// Only a vector collection stores the buffer's rows without a copy.
     pub fn upsert_bulk_from_raw(
         &self,
         vectors: &[f32],
@@ -48,9 +52,17 @@ impl Collection {
         }
 
         validate_raw_shape(vectors, ids, dimension, payloads)?;
-        if self.row_universe() == RowUniverse::StoredNodes {
-            // The rows the flat buffer holds, handed over by value.
-            return self.upsert_bulk_graph_rows(raw_points(vectors, ids, dimension, payloads));
+        // The rows the flat buffer holds, handed over by value to the kinds
+        // of collection that do not store them as vectors.
+        match self.row_universe() {
+            RowUniverse::StoredNodes => {
+                return self.upsert_bulk_graph_rows(raw_points(vectors, ids, dimension, payloads));
+            }
+            RowUniverse::Payloads => {
+                return self
+                    .upsert_bulk_payload_rows(raw_points(vectors, ids, dimension, payloads));
+            }
+            RowUniverse::Vectors => {}
         }
         // Validate inputs and enforce the runtime ingest limits (parity item E)
         // BEFORE any state mutation, so the caps are not bypassable on this
@@ -126,7 +138,9 @@ impl Collection {
         // Same finiteness gate as the `Point` path (`validate_vector_upsert_batch`):
         // a stored NaN makes HNSW ordering arbitrary for every later query, and
         // the raw FFI path must not trust its caller more than the typed path
-        // does. Runs after `validate_dimension_match`, so `dimension >= 1` here.
+        // does. Only a vector collection reaches this, and its dimension is
+        // at least 1 (`validate_dimension`), so after `validate_dimension_match`
+        // `dimension >= 1` here.
         for (row, chunk) in vectors.chunks_exact(dimension).enumerate() {
             validate_vector_is_finite(chunk).map_err(|e| match e {
                 Error::InvalidVector(msg) => Error::InvalidVector(format!("row {row}: {msg}")),

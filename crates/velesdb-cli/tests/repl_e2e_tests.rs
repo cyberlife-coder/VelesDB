@@ -68,7 +68,7 @@ fn setup_graph(name: &str) -> (std::path::PathBuf, TempDir) {
         .unwrap();
     let col = db.get_graph_collection(name).unwrap();
     for i in 1u64..=3 {
-        // add_edge requires both endpoints to have a stored node payload
+        // add_edge requires both endpoints to be stored nodes
         // (#1442) — store both nodes before creating the edge.
         col.upsert_node_payload(
             i * 10,

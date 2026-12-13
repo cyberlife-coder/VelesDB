@@ -149,6 +149,37 @@ mod tests {
         assert!(bm.contains(13));
     }
 
+    /// `btree_range_is_valid` must agree with the B-tree `range` itself on
+    /// every bound pair: `true` exactly when `range` does not panic.
+    /// (`BTreeSet::range` is `BTreeMap::range` over the set's keys, with the
+    /// same panics.)
+    #[test]
+    fn test_btree_range_is_valid_matches_btreemap_range() {
+        use crate::index::secondary::btree_range_is_valid;
+        use std::collections::BTreeSet;
+        use std::ops::Bound;
+
+        let set: BTreeSet<i32> = (0..3).collect();
+        let bounds = |k: i32| [Bound::Included(k), Bound::Excluded(k), Bound::Unbounded];
+        for a in 0..3 {
+            for b in 0..3 {
+                for start in bounds(a) {
+                    for end in bounds(b) {
+                        let panics = std::panic::catch_unwind(|| {
+                            set.range((start, end)).count();
+                        })
+                        .is_err();
+                        assert_eq!(
+                            btree_range_is_valid(&start, &end),
+                            !panics,
+                            "start={start:?} end={end:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     // =====================================================================
     // range_bitmap tests
     // =====================================================================
@@ -243,6 +274,32 @@ mod tests {
         assert!(bm.contains(2));
         assert!(bm.contains(3));
         assert!(bm.contains(4));
+    }
+
+    /// Bounds that order backwards are an empty range, whatever their kind —
+    /// not the panic `BTreeMap::range` answers them with.
+    #[test]
+    fn test_range_bitmap_backwards_bounds_is_empty() {
+        use std::ops::Bound::{Excluded, Included};
+        let index = make_price_index();
+        let key20 = JsonValue::Number(crate::index::secondary::F64Key::from(20.0));
+        let key40 = JsonValue::Number(crate::index::secondary::F64Key::from(40.0));
+
+        for (low, high) in [
+            (Included(&key40), Included(&key20)),
+            (Excluded(&key40), Included(&key20)),
+            (Included(&key40), Excluded(&key20)),
+            (Excluded(&key20), Excluded(&key20)),
+        ] {
+            let bm = index
+                .range_bitmap(low, high)
+                .expect("test: an empty range is a complete answer");
+            assert!(bm.is_empty(), "({low:?}, {high:?})");
+        }
+        let bm = index
+            .range_bitmap(Included(&key20), Included(&key20))
+            .expect("test: ids within u32 range");
+        assert_eq!(bm.len(), 1, "an equal inclusive pair is one key");
     }
 
     #[test]

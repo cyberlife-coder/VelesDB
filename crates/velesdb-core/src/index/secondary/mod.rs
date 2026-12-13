@@ -187,6 +187,23 @@ impl From<Vec<u64>> for IdSet {
     }
 }
 
+/// Whether `BTreeMap::range` accepts `(start, end)`, i.e. does not panic.
+///
+/// `BTreeMap::range` panics when the start bound is greater than the end
+/// bound, or when both are `Excluded` at the same key. Range lookups built
+/// from a query (`BETWEEN 30 AND 10`, or a mixed-type `BETWEEN 10 AND 'a'`
+/// whose bounds order backwards) or from a caller's arguments hit exactly
+/// those cases, and their answer is the empty set — which is what every
+/// B-tree range lookup in the crate returns when this is `false`.
+pub(crate) fn btree_range_is_valid<T: Ord>(start: &Bound<T>, end: &Bound<T>) -> bool {
+    use Bound::{Excluded, Included, Unbounded};
+    match (start, end) {
+        (Unbounded, _) | (_, Unbounded) => true,
+        (Excluded(s), Excluded(e)) => s < e,
+        (Included(s) | Excluded(s), Included(e) | Excluded(e)) => s <= e,
+    }
+}
+
 /// Unions complete buckets until either an ID cannot be represented or the
 /// next bucket would cost more than the caller's remaining candidate count.
 fn range_bitmap_from_buckets<'a>(
@@ -281,7 +298,8 @@ impl SecondaryIndex {
     }
 
     /// Also abandons the union when the next bucket would exceed the candidate
-    /// limit. An unlimited read skips bucket cardinality checks.
+    /// limit. An unlimited read skips bucket cardinality checks. Bounds that
+    /// order backwards hold no key: `Some(empty)`.
     #[must_use]
     pub(crate) fn range_bitmap_with_limit(
         &self,
@@ -289,6 +307,9 @@ impl SecondaryIndex {
         to: Bound<&JsonValue>,
         max_ids: Option<u64>,
     ) -> Option<roaring::RoaringBitmap> {
+        if !btree_range_is_valid(&from, &to) {
+            return Some(roaring::RoaringBitmap::new());
+        }
         match self {
             Self::BTree(tree) => {
                 let guard = tree.read();

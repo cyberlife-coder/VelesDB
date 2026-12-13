@@ -126,6 +126,23 @@ fn test_compaction_round_trip() {
 }
 
 #[test]
+fn test_compaction_round_trip_keeps_doc_count_with_an_empty_vector() {
+    let dir = tempdir().unwrap();
+    let index = SparseInvertedIndex::new();
+    index.insert(1, &make_vector(vec![(7, 1.0)]));
+    index.insert(2, &make_vector(vec![]));
+    compact(dir.path(), &index).unwrap();
+
+    let loaded = load_from_disk(dir.path()).unwrap().unwrap();
+    assert_eq!(loaded.doc_count(), index.doc_count());
+    assert_eq!(loaded.contains(2), index.contains(2));
+
+    loaded.insert(2, &make_vector(vec![]));
+    loaded.delete(1);
+    assert_eq!(loaded.doc_count(), 0, "no count left behind after reload");
+}
+
+#[test]
 fn test_empty_directory_returns_none() {
     let dir = tempdir().unwrap();
     let result = load_from_disk(dir.path()).unwrap();
@@ -189,6 +206,41 @@ fn test_meta_contains_correct_values() {
     assert_eq!(meta.doc_count, 25);
     // 5 terms (0..4) + term 10 = 6 terms
     assert_eq!(meta.term_count, 6);
+}
+
+/// A snapshot written while an empty vector still counted as a document
+/// carries one count too many in its meta. The loaded index counts the
+/// documents its postings name, and the next compaction writes that count.
+#[test]
+fn test_load_counts_the_documents_the_postings_name() {
+    let dir = tempdir().unwrap();
+    let index = SparseInvertedIndex::new();
+    for i in 0..25u64 {
+        index.insert(i, &make_vector(vec![(i as u32 % 5, 1.0)]));
+    }
+    compact(dir.path(), &index).unwrap();
+    let meta_path = |dir: &std::path::Path| {
+        super::persistence_generation::active_snapshot(dir, "sparse")
+            .unwrap()
+            .unwrap()
+            .paths
+            .meta
+    };
+    let read_meta = |dir: &std::path::Path| -> SparseMeta {
+        postcard::from_bytes(&std::fs::read(meta_path(dir)).unwrap()).unwrap()
+    };
+    let mut meta = read_meta(dir.path());
+    assert_eq!(meta.doc_count, 25, "test setup: the snapshot counts 25");
+    meta.doc_count = 26;
+    std::fs::write(meta_path(dir.path()), postcard::to_allocvec(&meta).unwrap()).unwrap();
+
+    let loaded = load_from_disk(dir.path()).unwrap().unwrap();
+    assert_eq!(loaded.doc_count(), 25);
+
+    compact(dir.path(), &loaded).unwrap();
+    assert_eq!(read_meta(dir.path()).doc_count, 25);
+    let reloaded = load_from_disk(dir.path()).unwrap().unwrap();
+    assert_eq!(reloaded.doc_count(), 25);
 }
 
 #[test]

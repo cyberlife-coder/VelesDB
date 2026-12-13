@@ -347,7 +347,7 @@ pub(crate) fn handle_graph_doctor(
     format: &str,
 ) -> anyhow::Result<()> {
     let col = open_graph(path, collection)?;
-    let phantoms = graph_doctor::scan_phantom_edges(&col)?;
+    let phantoms = graph_doctor::scan_phantom_edges(&col);
 
     let mode = if purge {
         DoctorMode::Purge

@@ -3,6 +3,7 @@
 //! Provides O(log n) range queries (>, <, >=, <=, BETWEEN) instead of O(n) scans.
 
 use super::helpers::{make_label_prop_key, safe_bitmap_id, PostcardPersistence};
+use crate::index::secondary::btree_range_is_valid;
 use roaring::RoaringBitmap;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -356,6 +357,9 @@ impl RangeIndex {
         else {
             return result;
         };
+        if !btree_range_is_valid(&start_ord, &end_ord) {
+            return result;
+        }
 
         // Use BTreeMap::range() for O(log n) access
         for bitmap in btree.range((start_ord, end_ord)).map(|(_k, v)| v) {

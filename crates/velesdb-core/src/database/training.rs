@@ -193,9 +193,8 @@ impl Database {
 
         let codebook_size = pq.codebook.num_subspaces * pq.codebook.num_centroids;
 
+        // The codebook file carries the rotation.
         pq.save_codebook(collection.data_path())
-            .map_err(|e| Error::TrainingFailed(e.to_string()))?;
-        pq.save_rotation(collection.data_path())
             .map_err(|e| Error::TrainingFailed(e.to_string()))?;
 
         *collection.pq_quantizer_write() = Some(pq);

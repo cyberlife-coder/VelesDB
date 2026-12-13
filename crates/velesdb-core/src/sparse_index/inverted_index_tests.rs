@@ -374,14 +374,45 @@ fn test_reinsert_after_freeze_holds_the_document_once() {
 }
 
 #[test]
-fn test_delete_finds_a_document_indexed_with_an_empty_vector() {
+fn test_an_empty_vector_holds_no_document() {
     let index = SparseInvertedIndex::new();
     index.insert(1, &make_vector(vec![]));
-    assert_eq!(index.doc_count(), 1);
-    assert!(index.contains(1));
+    assert_eq!(index.doc_count(), 0);
+    assert!(!index.contains(1));
 
     index.delete(1);
 
     assert_eq!(index.doc_count(), 0);
+}
+
+#[test]
+fn test_upserting_an_empty_vector_retires_the_document() {
+    let index = SparseInvertedIndex::new();
+    index.insert(1, &make_vector(vec![(7, 1.0)]));
+    index.insert(2, &make_vector(vec![(7, 2.0)]));
+
+    index.insert(1, &make_vector(vec![]));
+
+    assert_eq!(index.doc_count(), 1);
     assert!(!index.contains(1));
+    let docs: Vec<u64> = index.get_all_postings(7).iter().map(|e| e.doc_id).collect();
+    assert_eq!(docs, vec![2]);
+}
+
+#[test]
+fn test_batch_with_an_empty_last_vector_retires_the_document() {
+    let index = SparseInvertedIndex::new();
+    index.insert(1, &make_vector(vec![(7, 1.0)]));
+
+    index.insert_batch_chunk(&[
+        (1, make_vector(vec![])),
+        (2, make_vector(vec![(7, 2.0)])),
+        (3, make_vector(vec![(8, 3.0)])),
+        (3, make_vector(vec![])),
+    ]);
+
+    assert_eq!(index.doc_count(), 1);
+    assert!(!index.contains(1));
+    assert!(index.contains(2));
+    assert!(!index.contains(3));
 }

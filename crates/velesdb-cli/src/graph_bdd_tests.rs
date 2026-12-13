@@ -52,7 +52,7 @@ fn open_graph(path: &PathBuf) -> GraphCollection {
 /// Populate a graph with test edges: 1→2→3→4, 2→5.
 fn populate_edges(path: &PathBuf) {
     let col = open_graph(path);
-    // add_edge requires both endpoints to have a stored node payload
+    // add_edge requires both endpoints to be stored nodes
     // (#1442) — store all 5 nodes referenced by the edges below first.
     for id in [1, 2, 3, 4, 5] {
         col.upsert_node_payload(id, &serde_json::json!({}))
@@ -132,7 +132,7 @@ fn test_remove_edge_then_readd_same_id() {
     })
     .expect("remove should succeed");
 
-    // add_edge requires both endpoints to have a stored node payload
+    // add_edge requires both endpoints to be stored nodes
     // (#1442) — store nodes 10 and 20 before the re-add below.
     let col = open_graph(&path);
     col.upsert_node_payload(10, &serde_json::json!({}))

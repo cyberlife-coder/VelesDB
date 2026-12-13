@@ -21,6 +21,11 @@ use crate::velesql_value::Params;
 ///
 /// All or nothing, as core's single batch upsert: every row is bound and
 /// checked first, and only a statement whose rows all pass writes any.
+///
+/// A row states the whole point and names no sparse vector, so the sparse
+/// postings stored under its id are retired, as core's upsert retires them.
+/// (The store's own `insert` leaves them: there the postings are a channel
+/// of their own, written by `sparse_insert` and `sparse_remove`.)
 pub(crate) fn execute(
     db: &DatabaseInner,
     stmt: &InsertStatement,
@@ -36,6 +41,7 @@ pub(crate) fn execute(
 
     let mut borrowed = store.borrow_mut();
     for point in &points {
+        crate::store_insert::retire_sparse(&mut borrowed, point.id);
         if dimension == 0 {
             insert_metadata_row(&mut borrowed, point.id, point.payload.clone());
         } else {

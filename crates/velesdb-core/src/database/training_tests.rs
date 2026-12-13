@@ -91,3 +91,64 @@ fn every_documented_with_key_is_accepted() {
         StorageMode::ProductQuantization
     );
 }
+
+/// Flushes `db`, reopens it from `dir`, and returns the reopened database
+/// with the ids its `docs` collection answers for a fixed query.
+fn reopened_hits(dir: &tempfile::TempDir, db: Database) -> (Database, Vec<u64>) {
+    assert_eq!(db.flush_all(), 0, "flush before reopen must succeed");
+    drop(db);
+    let db = Database::open(dir.path()).unwrap();
+    let query: Vec<f32> = (0..16_u8).map(|d| f32::from(d) / 16.0).collect();
+    let hits = db
+        .resolve_writable_collection("docs")
+        .unwrap()
+        .search(&query, 10)
+        .unwrap();
+    let ids = hits.iter().map(|hit| hit.point.id).collect();
+    (db, ids)
+}
+
+/// `codebook.pq` carries the whole quantizer, rotation included, so it is
+/// the only PQ artifact. A `rotation.opq` an earlier version wrote beside
+/// it is gone once the codebook is written again, and a reopen answers as a
+/// collection that only ever trained the plain codebook does.
+#[test]
+fn retraining_plain_pq_leaves_no_rotation_file_behind() {
+    let (dir, db) = seeded_db("docs");
+    train(&db, "TRAIN QUANTIZER ON docs WITH (m=4, k=16, type=opq)").unwrap();
+    let coll = db.resolve_writable_collection("docs").unwrap();
+    let rotation_file = coll.data_path().join("rotation.opq");
+    // The file an earlier version wrote beside the codebook of an OPQ run.
+    coll.pq_quantizer_read()
+        .as_ref()
+        .expect("test: OPQ is trained")
+        .save_rotation(coll.data_path())
+        .unwrap();
+    assert!(
+        rotation_file.exists(),
+        "test setup: a rotation file to retire"
+    );
+    drop(coll);
+
+    let plain = "TRAIN QUANTIZER ON docs WITH (m=4, k=16, type=pq, force=true)";
+    train(&db, plain).unwrap();
+    assert!(
+        !rotation_file.exists(),
+        "writing the plain codebook must retire the rotation file"
+    );
+    let (db, hits) = reopened_hits(&dir, db);
+    assert!(!rotation_file.exists(), "nothing writes it back");
+    let rotated = db
+        .resolve_writable_collection("docs")
+        .unwrap()
+        .pq_quantizer_read()
+        .as_ref()
+        .map(|pq| pq.rotation.is_some());
+    assert_eq!(rotated, Some(false), "the plain codebook is restored");
+
+    // Control: the same rows, trained with the plain codebook only.
+    let (control_dir, control) = seeded_db("docs");
+    train(&control, plain).unwrap();
+    let (_control, control_hits) = reopened_hits(&control_dir, control);
+    assert_eq!(hits, control_hits, "search answers from the plain codebook");
+}

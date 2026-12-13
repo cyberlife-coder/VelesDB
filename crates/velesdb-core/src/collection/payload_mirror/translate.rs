@@ -196,8 +196,14 @@ fn leaf_eq(state: &MirrorState, field: &str, value: &serde_json::Value) -> Optio
     Some(Eval::exact(bits))
 }
 
-/// Ordering leaf. JSON ordering (`compare_values`) only ever compares
-/// Number/Number or String/String; all other combinations match nothing.
+/// Ordering leaf. JSON ordering (`crate::filter`'s `compare_values`) orders
+/// a pair of numbers, of strings or of booleans (`false < true`); every
+/// other combination matches nothing.
+///
+/// A number literal is answered from a float column and a bool literal from
+/// a bool column. On a column of another type the leaf falls back: a row
+/// holding a value of the literal's type there is a null cell in the mirror
+/// and still orders against the literal in the JSON filter.
 fn leaf_ord(
     state: &MirrorState,
     field: &str,
@@ -206,8 +212,9 @@ fn leaf_ord(
 ) -> Option<Eval> {
     let col = classify_literals(state, field, std::slice::from_ref(value))?;
     match (col, value) {
-        // Non-orderable literal types compare to nothing, on any column.
-        (_, v) if !v.is_number() && !v.is_string() => Some(Eval::empty()),
+        // A null, array or object literal orders against nothing, on any
+        // column.
+        (_, v) if !is_scalar(v) => Some(Eval::empty()),
         (FieldCol::Absent, _) => Some(Eval::empty()),
         (FieldCol::Float, serde_json::Value::Number(n)) => {
             let lit = n.as_f64()?;
@@ -216,9 +223,31 @@ fn leaf_ord(
                 .filter_float_bitmap(field, move |v| v.partial_cmp(&lit).is_some_and(&holds));
             Some(Eval::exact(bits))
         }
+        (FieldCol::Bool, serde_json::Value::Bool(_)) => {
+            Some(Eval::exact(bool_ord_bitmap(state, field, value, holds)))
+        }
         // String ordering (lexicographic) and cross-type leaves fall back.
         _ => None,
     }
+}
+
+/// Rows of a bool column whose value orders against the bool `literal` as
+/// `holds` asks: the union of the `false` and `true` bitmaps the filter's
+/// own ordering ([`crate::filter::compare_values`]) admits.
+fn bool_ord_bitmap(
+    state: &MirrorState,
+    field: &str,
+    literal: &serde_json::Value,
+    holds: impl Fn(std::cmp::Ordering) -> bool,
+) -> RoaringBitmap {
+    let mut bits = RoaringBitmap::new();
+    for stored in [false, true] {
+        let ordering = crate::filter::compare_values(&serde_json::Value::Bool(stored), literal);
+        if ordering.is_some_and(&holds) {
+            bits |= state.store.filter_bool_eq_bitmap(field, stored);
+        }
+    }
+    bits
 }
 
 /// IN leaf. Eligible only when every list value matches the column type —

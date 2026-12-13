@@ -3124,7 +3124,10 @@ is optional: an `INSERT` or `UPSERT` without it writes the node's payload and
 leaves its vector store alone — a new node has no embedding (the node `INSERT
 NODE` writes), an existing one keeps the embedding it has — and `UPDATE … SET
 vector = $v` attaches one, its dimension checked (`VELES-004`). A row without a
-vector never reaches the vector store. `INSERT`, `UPSERT` and `UPDATE` return
+vector never reaches the vector store. An `UPDATE` changes the columns it
+assigns and nothing else: a row keeps its sparse vectors, which no VelesQL
+column names, while an `INSERT` or `UPSERT` states the row and leaves it
+none. `INSERT`, `UPSERT` and `UPDATE` return
 the rows they leave stored, as a `SELECT` reads them back: a row written
 without a vector returns the embedding its node kept. In core the read-back
 follows the write, one row per row written, in statement order: a row already
@@ -3172,8 +3175,8 @@ WITH PROPERTIES accepts key-value pairs (strings, integers, or floats).
 > `source` and `target` must already exist as nodes (created via
 > `INSERT NODE` or a point upsert) before `INSERT EDGE` — an edge to a
 > node that was never created is rejected with `NodeNotFound` (#1442),
-> since `SELECT NODES` / MATCH resolve nodes from the payload store, not
-> the edge store.
+> since `SELECT NODES` / MATCH resolve nodes from what the collection
+> stores under an id (a vector, a payload or both), not the edge store.
 
 ### DELETE EDGE (v3.3+)
 
@@ -3288,7 +3291,7 @@ TRAIN QUANTIZER ON my_collection WITH (m = 8, k = 256);
 - Re-training overwrites the existing quantizer.
 - OPQ can be enabled via the `type` parameter.
 - Trained quantizers are persisted in the collection directory
-  (`codebook.pq` / `rotation.opq` for PQ/OPQ, `rabitq.idx` for RaBitQ,
+  (`codebook.pq` for PQ/OPQ, rotation included; `rabitq.idx` for RaBitQ;
   `sq8.idx` for SQ8) and restored on database open: the PQ cache and the
   RaBitQ/SQ8 encodings are rebuilt by re-encoding the stored vectors (O(n)
   at open).
