@@ -28,19 +28,23 @@
 use std::rc::Rc;
 
 /// The read operation being gated (wasm-local mirror of core's
-/// `QueryOperationKind`).
+/// `QueryOperationKind`, without its `HybridSearch`: a `NEAR` next to a
+/// text predicate is a [`Self::VectorSearch`] here).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WasmQueryOperationKind {
     /// Vector search: `WasmCollectionHandle::search`, and a VelesQL `SELECT`
     /// — or an operand of a set operation — whose WHERE holds a `NEAR`, a
-    /// `NEAR_FUSED` or a `SPARSE_NEAR`, as core classifies it.
+    /// `NEAR_FUSED` or a `SPARSE_NEAR`.
     VectorSearch,
-    /// Any other VelesQL `SELECT` or set-operation operand (incl. JOIN /
-    /// aggregation / a `similarity()` threshold); a JOIN's secondary
-    /// collection is read as one, whatever the source's kind. One gate,
-    /// `velesql_select::check_select_access`, asks for both kinds.
+    /// A read that runs no vector search: any other VelesQL `SELECT` or
+    /// set-operation operand (incl. JOIN / aggregation / a `similarity()`
+    /// threshold), a JOIN's secondary collection whatever the source's
+    /// kind, `DESCRIBE COLLECTION`, and `WasmCollectionHandle::len` /
+    /// `is_empty`. The `EXPLAIN` of a `SELECT` asks what the `SELECT` would
+    /// (`velesql_select::check_select_access`).
     Select,
-    /// Graph traversal: VelesQL `MATCH` and `SELECT EDGES`.
+    /// Graph traversal: VelesQL `MATCH` and `SELECT EDGES`, and the graph
+    /// API's edge listing and edge count.
     GraphTraversal,
 }
 
@@ -81,8 +85,8 @@ pub enum WasmAccessDecision {
 /// Deliberately **not** `Send`/`Sync` (see module docs). Register an
 /// implementation via
 /// [`WasmDatabase::register_observer`](crate::WasmDatabase::register_observer);
-/// every read routed through the database (`search`, VelesQL `SELECT` /
-/// `MATCH` / `SELECT EDGES`) consults it before touching the store.
+/// the reads [`WasmQueryOperationKind`] lists consult it before touching
+/// the store.
 pub trait WasmObserver {
     /// Called immediately before a read executes. Returns [`WasmAccessDecision`].
     ///

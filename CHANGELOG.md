@@ -1368,7 +1368,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   collections exist; `/query/explain` checked the `FROM` before the gate. A
   scalar subquery stays out of the plan: the read runs it first, as a read
   of its own, and a plan-only `EXPLAIN` neither runs it nor resolves its
-  collection. The WASM `EXPLAIN` ran no gate at all: a plan carries the
+  collection. A `MATCH` that names no target keeps its plan, as before,
+  where the read is refused for want of one. The WASM `EXPLAIN` ran no gate
+  at all: a plan carries the
   collection's row count, and a caller the observer refuses `SELECT` got it.
   It now passes the gate of the read it explains, then names a missing
   collection as core does. A WASM `UNION` / `INTERSECT` / `EXCEPT` asked the

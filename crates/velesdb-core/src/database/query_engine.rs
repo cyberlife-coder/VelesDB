@@ -272,7 +272,9 @@ impl Database {
     /// target or `@collection`, a `SELECT EDGES` collection — does not
     /// exist. A scalar subquery is a read of its own, run before the
     /// statement is planned: a plan-only `EXPLAIN` neither runs it nor
-    /// resolves its collection.
+    /// resolves its collection. A `MATCH` that names no target is planned
+    /// — there is none to resolve — where the read refuses it for want of
+    /// one.
     pub fn explain_query(
         &self,
         query: &crate::velesql::Query,

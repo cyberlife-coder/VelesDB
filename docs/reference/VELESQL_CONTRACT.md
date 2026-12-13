@@ -234,7 +234,9 @@ A plan-only `EXPLAIN` — the `EXPLAIN <read>` statement on `/query`, or the
 read itself on `/query/explain` without `analyze` — answers it for the
 collections its plan reads. A scalar subquery is a read of its own that the
 plan does not run, so its collection is not resolved: the plan is returned,
-and the read it describes answers the `404`.
+and the read it describes answers the `404`. A `MATCH` that names no target
+collection has a plan too, where the read answers `422`
+`VELESQL_MISSING_COLLECTION`; a missing `@collection` in it is still a `404`.
 
 Any other statement that fails during execution answers `422` when the failure is
 the client's (`Error::is_caller_error`: a query error, an unsupported shape,

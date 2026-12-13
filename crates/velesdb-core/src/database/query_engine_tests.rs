@@ -235,6 +235,38 @@ fn test_explain_query_leaves_a_scalar_subquery_to_the_read() {
     );
 }
 
+/// A `MATCH` that names no target is planned all the same, where the
+/// database-level read refuses it for want of one: the plan has no target
+/// to resolve. A `@collection` it names is resolved like any other source.
+#[test]
+fn test_explain_query_plans_a_match_that_names_no_target() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(dir.path()).unwrap();
+    db.create_collection("plans", 4, DistanceMetric::Cosine)
+        .unwrap();
+    let no_params = std::collections::HashMap::new();
+
+    let query = Parser::parse("MATCH (a)-[:KNOWS]->(b) RETURN b LIMIT 5").unwrap();
+    db.explain_query(&query)
+        .expect("the plan of a MATCH with no target");
+    let err = db
+        .execute_query(&query, &no_params)
+        .expect_err("the read needs a target");
+    assert!(
+        matches!(&err, crate::Error::Query(message) if message.contains("target collection")),
+        "got {err:?}"
+    );
+
+    let query = Parser::parse("MATCH (a)-[:KNOWS]->(b:Person@nope) RETURN b LIMIT 5").unwrap();
+    let err = db
+        .explain_query(&query)
+        .expect_err("a source that does not exist");
+    assert!(
+        matches!(&err, crate::Error::CollectionNotFound(name) if name == "nope"),
+        "got {err:?}"
+    );
+}
+
 #[test]
 fn test_explain_query_returns_valid_plan() {
     let dir = tempdir().unwrap();
