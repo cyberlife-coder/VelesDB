@@ -904,6 +904,159 @@ fn get_points_reads_a_graph_node_without_an_embedding() {
     assert_eq!(vectors, vec![Some(vec![]), Some(vec![1.0, 0.0]), None]);
 }
 
+/// The frontend creates a graph's nodes with the point commands: on a graph
+/// collection `upsert_metadata` stores a payload-only node and `upsert` a
+/// node with an embedding, and `add_edge` accepts either as an endpoint —
+/// no Rust-side seeding through `with_db` is needed.
+#[test]
+fn graph_nodes_are_created_by_the_upsert_commands() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = mock_app(dir.path());
+    let graph = |name: &str, dimension: Option<usize>| CreateGraphCollectionRequest {
+        name: name.to_string(),
+        dimension,
+        metric: "cosine".to_string(),
+        graph_schema: None,
+    };
+    let edge = |collection: &str| AddEdgeRequest {
+        collection: collection.to_string(),
+        id: 1,
+        source: 10,
+        target: 20,
+        label: "KNOWS".to_string(),
+        properties: None,
+    };
+
+    // A graph without embeddings: payload-only nodes.
+    run(create_graph_collection(
+        handle(&app),
+        st(&app),
+        graph("kg", None),
+    ))
+    .expect("kg");
+    let nodes = [10, 20]
+        .map(|id| serde_json::json!({"id": id, "payload": {"_labels": ["Person"]}}))
+        .map(|node| serde_json::from_value(node).expect("deserialize node"));
+    let written = run(upsert_metadata(
+        handle(&app),
+        st(&app),
+        UpsertMetadataRequest {
+            collection: "kg".to_string(),
+            points: nodes.into(),
+        },
+    ))
+    .expect("upsert_metadata on a graph stores nodes");
+    assert_eq!(written, 2);
+    run(add_edge(handle(&app), st(&app), edge("kg"))).expect("an edge between upserted nodes");
+
+    // A graph with embeddings: a node with a payload, and one without.
+    run(create_graph_collection(
+        handle(&app),
+        st(&app),
+        graph("kg_emb", Some(2)),
+    ))
+    .expect("kg_emb");
+    let points = serde_json::from_value(serde_json::json!([
+        {"id": 10, "vector": [1.0, 0.0], "payload": {"_labels": ["Person"]}},
+        {"id": 20, "vector": [0.0, 1.0]},
+    ]))
+    .expect("deserialize points");
+    let written = run(upsert(
+        handle(&app),
+        st(&app),
+        UpsertRequest {
+            collection: "kg_emb".to_string(),
+            points,
+        },
+    ))
+    .expect("upsert on a graph with embeddings stores nodes");
+    assert_eq!(written, 2);
+    run(add_edge(handle(&app), st(&app), edge("kg_emb")))
+        .expect("an edge to an embedding-only node");
+
+    // On a graph with embeddings `upsert_metadata` writes what a node
+    // carries: a payload alone keeps the embedding the node already has, and
+    // a vector sent with it is stored, where a metadata or a vector
+    // collection refuses one.
+    let node = |json: serde_json::Value| -> Vec<MetadataPointInput> {
+        vec![serde_json::from_value(json).expect("deserialize node")]
+    };
+    let write_nodes = |points: Vec<MetadataPointInput>| {
+        run(upsert_metadata(
+            handle(&app),
+            st(&app),
+            UpsertMetadataRequest {
+                collection: "kg_emb".to_string(),
+                points,
+            },
+        ))
+    };
+    write_nodes(node(
+        serde_json::json!({"id": 10, "payload": {"_labels": ["Person"], "name": "ada"}}),
+    ))
+    .expect("a payload for a node that has an embedding");
+    write_nodes(node(
+        serde_json::json!({"id": 30, "vector": [0.5, 0.5], "payload": {}}),
+    ))
+    .expect("a node written with its embedding");
+    let read = run(get_points(
+        handle(&app),
+        st(&app),
+        GetPointsRequest {
+            collection: "kg_emb".to_string(),
+            ids: vec![10, 30],
+        },
+    ))
+    .expect("get_points");
+    let [Some(ada), Some(with_embedding)] = read.as_slice() else {
+        panic!("both nodes are read: {read:?}");
+    };
+    assert_eq!(ada.vector, vec![1.0, 0.0], "the embedding is kept");
+    let name = ada.payload.as_ref().and_then(|payload| payload.get("name"));
+    assert_eq!(
+        name,
+        Some(&serde_json::json!("ada")),
+        "the payload is written"
+    );
+    assert_eq!(
+        with_embedding.vector,
+        vec![0.5, 0.5],
+        "the one sent is stored"
+    );
+
+    // A vector has no place on a graph created without a dimension: the
+    // refusal names the vector, not the kind of collection.
+    let with_vector = serde_json::from_value(serde_json::json!([
+        {"id": 30, "vector": [1.0, 0.0], "payload": {}},
+    ]))
+    .expect("deserialize point");
+    let refused = run(upsert(
+        handle(&app),
+        st(&app),
+        UpsertRequest {
+            collection: "kg".to_string(),
+            points: with_vector,
+        },
+    ))
+    .expect_err("a vector on a graph without embeddings");
+    assert_eq!(refused.code, "VELES-014", "{refused:?}");
+
+    // Nor can it be searched by vector: it stores none.
+    let unsearchable = run(search(
+        handle(&app),
+        st(&app),
+        SearchRequest {
+            collection: "kg".to_string(),
+            vector: vec![1.0, 0.0],
+            top_k: 1,
+            filter: None,
+            quality: None,
+        },
+    ))
+    .expect_err("a vector search on a graph without embeddings");
+    assert_eq!(unsearchable.code, "VELES-015", "{unsearchable:?}");
+}
+
 #[test]
 fn graph_create_add_edges_traverse_degree() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -922,7 +1075,7 @@ fn graph_create_add_edges_traverse_degree() {
     .expect("create_graph_collection");
     assert_eq!(info.storage_mode, "graph");
 
-    // add_edge requires both endpoints to have a stored node payload
+    // add_edge requires both endpoints to be stored nodes
     // (#1442) — store nodes 10, 20, 30 before creating the edges below.
     st(&app)
         .with_db(|db| {

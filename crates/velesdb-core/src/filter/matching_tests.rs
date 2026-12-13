@@ -62,6 +62,31 @@ fn geo_distance_off_globe_point_or_nan_threshold_matches_no_row() {
     assert!(!geo_distance(LONDON, CompareOp::NotEq, f64::NAN).matches(&paris));
 }
 
+// "No distance" is UNKNOWN, not false: an enclosing NOT must keep it
+// unmatched, exactly as it does for a null location, so `NOT (d = x)` and
+// `d != x` agree on every row.
+#[test]
+fn negated_geo_distance_without_a_distance_matches_no_row() {
+    let not = |c| Condition::Not {
+        condition: Box::new(c),
+    };
+    let off_globe = located_at((90.5, PARIS.1));
+    let paris = located_at(PARIS);
+    let null_location = payload(json!({"location": null}));
+
+    let near_london = || geo_distance(LONDON, CompareOp::Lt, 1000.0);
+    assert!(!not(near_london()).matches(&null_location));
+    assert!(!not(near_london()).matches(&off_globe));
+    assert!(!not(geo_distance((95.0, 0.0), CompareOp::Lt, 1000.0)).matches(&paris));
+    assert!(!not(geo_distance(LONDON, CompareOp::Eq, f64::NAN)).matches(&paris));
+    assert!(!not(geo_distance(LONDON, CompareOp::Eq, 5.0)).matches(&off_globe));
+
+    // A defined distance still negates normally, and a non-point value is
+    // known not to satisfy the predicate.
+    assert!(not(near_london()).matches(&paris));
+    assert!(not(near_london()).matches(&payload(json!({"location": "Paris"}))));
+}
+
 // Verify that comparing against null never matches ordering predicates.
 // Previously compare_values returned 0 for incompatible types, causing
 // `null >= N` and `null <= N` to spuriously return true (SQL UNKNOWN ≠ true).
@@ -118,6 +143,59 @@ fn bool_field_never_matches_numeric_ordering() {
         value: n.clone()
     }
     .matches(&p));
+}
+
+// Booleans order `false < true`, as ORDER BY and the graph range index do;
+// a `NOT` must not invert a comparison that was decided wrongly as false.
+#[test]
+fn bool_field_orders_against_bool_literal() {
+    let p = payload(json!({"active": true}));
+    let t = json!(true);
+    let f = json!(false);
+    let cases = [
+        (
+            Condition::Gte {
+                field: "active".into(),
+                value: t.clone(),
+            },
+            true,
+        ),
+        (
+            Condition::Lte {
+                field: "active".into(),
+                value: t.clone(),
+            },
+            true,
+        ),
+        (
+            Condition::Gt {
+                field: "active".into(),
+                value: t.clone(),
+            },
+            false,
+        ),
+        (
+            Condition::Gt {
+                field: "active".into(),
+                value: f.clone(),
+            },
+            true,
+        ),
+        (
+            Condition::Lt {
+                field: "active".into(),
+                value: f,
+            },
+            false,
+        ),
+    ];
+    for (leaf, expected) in cases {
+        let negated = Condition::Not {
+            condition: Box::new(leaf.clone()),
+        };
+        assert_eq!(leaf.matches(&p), expected, "{leaf:?}");
+        assert_eq!(negated.matches(&p), !expected, "NOT {leaf:?}");
+    }
 }
 
 // A string field must not match a numeric comparison operand.

@@ -464,7 +464,7 @@ async fn read_gate_denies_rest_graph_reads_end_to_end() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "create graph collection");
 
-    // add_edge requires both endpoints to already have a stored payload
+    // add_edge requires both endpoints to already be stored nodes
     // (VELES-022 NodeNotFound otherwise) — seed nodes 1 and 2 first.
     for node_id in [1, 2] {
         let uri = format!("/collections/{GRAPH}/graph/nodes/{node_id}/payload");

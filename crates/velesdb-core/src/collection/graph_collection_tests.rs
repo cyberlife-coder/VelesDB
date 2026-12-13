@@ -285,6 +285,46 @@ fn test_get_edge_returns_the_edge_by_id() {
     assert!(col.get_edge(7).is_none(), "edge gone after remove");
 }
 
+/// `upsert_node` names a payload and, at most, an embedding: it has no way
+/// to state a node's sparse vectors, so it leaves them — with an embedding
+/// as without one. Given an embedding it used to upsert the node, and an
+/// upsert without sparse vectors drops the stored ones.
+#[test]
+fn test_upsert_node_keeps_the_sparse_vectors_of_the_node() {
+    let (_dir, col) = make_test_collection(Some(2));
+    let term = crate::index::sparse::SparseVector::new(vec![(7, 1.0)]);
+    let sparse = std::collections::BTreeMap::from([("kw".to_string(), term.clone())]);
+    col.inner
+        .upsert([Point::with_sparse(
+            1,
+            vec![1.0, 0.0],
+            Some(serde_json::json!({"name": "Ada"})),
+            Some(sparse),
+        )])
+        .unwrap();
+    let sparse_ids = || -> Vec<u64> {
+        col.inner
+            .sparse_hits("kw", &term, 10, None, None)
+            .unwrap()
+            .iter()
+            .map(|hit| hit.point.id)
+            .collect()
+    };
+    assert_eq!(sparse_ids(), vec![1], "seeded");
+
+    col.upsert_node(1, &serde_json::json!({"name": "Ada L."}), None)
+        .unwrap();
+    assert_eq!(sparse_ids(), vec![1], "payload only");
+
+    col.upsert_node(1, &serde_json::json!({"name": "Ada"}), Some(vec![0.0, 1.0]))
+        .unwrap();
+    assert_eq!(sparse_ids(), vec![1], "with an embedding");
+    assert_eq!(
+        col.get_node_payload(1).unwrap(),
+        Some(serde_json::json!({"name": "Ada"}))
+    );
+}
+
 #[test]
 fn test_upsert_node_without_vector_stores_payload_only() {
     // No embeddings: the `None`-vector branch delegates to upsert_node_payload.
@@ -1348,4 +1388,57 @@ fn test_a_vector_written_to_a_graph_without_embeddings_is_refused_with_veles_014
         assert_eq!(refused.expect_err("no embeddings").code(), "VELES-014");
     }
     assert_eq!(plain.len(), 0, "a refused write commits nothing");
+}
+
+/// A TTL-expired node is invisible to `get` (`get_stored_nodes`) — and so
+/// must be to the embedding search on the same collection, as it is to
+/// every vector-collection search (`collection/expiry.rs`).
+#[test]
+fn test_search_by_embedding_excludes_ttl_expired_node() {
+    let (_dir, col) = make_test_collection(Some(4));
+    col.upsert_node(
+        10,
+        &serde_json::json!({"name": "expired", "_veles_expires_at": 1_000_u64}),
+        Some(vec![1.0, 0.0, 0.0, 0.0]),
+    )
+    .unwrap();
+    col.upsert_node(
+        20,
+        &serde_json::json!({"name": "live"}),
+        Some(vec![0.0, 1.0, 0.0, 0.0]),
+    )
+    .unwrap();
+
+    assert!(col.get(&[10])[0].is_none(), "get hides the expired node");
+    let ids: Vec<u64> = col
+        .search_by_embedding(&[1.0, 0.0, 0.0, 0.0], 10)
+        .unwrap()
+        .iter()
+        .map(|r| r.point.id)
+        .collect();
+    assert_eq!(
+        ids,
+        vec![20],
+        "expired node 10 must not be returned by search"
+    );
+}
+
+/// `get_node_payload` reads a node by the rule `get` reads it by
+/// (`collection/expiry.rs`): a TTL-expired node the sweep has not removed
+/// yet has no payload to return.
+#[test]
+fn test_get_node_payload_hides_ttl_expired_node() {
+    let (_dir, col) = make_test_collection(None);
+    col.upsert_node_payload(
+        10,
+        &serde_json::json!({"name": "expired", "_veles_expires_at": 1_000_u64}),
+    )
+    .unwrap();
+    col.upsert_node_payload(20, &serde_json::json!({"name": "live"}))
+        .unwrap();
+
+    assert!(col.get(&[10])[0].is_none(), "get hides the expired node");
+    assert!(col.get_node_payload(10).unwrap().is_none());
+    let live = col.get_node_payload(20).unwrap().expect("a live node");
+    assert_eq!(live["name"], "live");
 }

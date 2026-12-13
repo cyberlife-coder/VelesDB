@@ -16,11 +16,11 @@
 //! Both writes run the same payload effects (BM25, histograms:
 //! `Collection::apply_payload_effects`), and both store the sparse vectors a
 //! row carries, which are independent of its dense one. Every write entry
-//! point of a graph — `upsert`, `upsert_bulk`, `upsert_bulk_from_raw`,
-//! `upsert_metadata`, streaming (which drains through `upsert`) and
-//! `AnyCollection::upsert` — goes through these rules. A metadata
-//! collection's rows are written by the payload half of the same rule
-//! ([`Collection::write_payload_rows`]), by `upsert` and `upsert_bulk` alike.
+//! point of a graph — `upsert`, `write_back`, `upsert_bulk`,
+//! `upsert_bulk_from_raw`, `upsert_metadata`, streaming (which drains through
+//! `upsert`) and their `AnyCollection` forms — goes through these rules. A
+//! metadata collection's rows are written by the payload half of the same
+//! rule ([`Collection::write_payload_rows`]), by each of those entry points.
 
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
@@ -93,13 +93,14 @@ impl Collection {
         &self,
         points: Vec<Point>,
         storage_mode: StorageMode,
+        absent: AbsentFields,
     ) -> Result<()> {
         let count = points.len();
-        let (embedded, payload_only) = split_graph_rows(points, AbsentFields::Replace);
+        let (embedded, payload_only) = split_graph_rows(points, absent);
         if !embedded.is_empty() {
-            self.write_vector_rows(&embedded, storage_mode)?;
+            self.write_vector_rows(&embedded, storage_mode, absent)?;
         }
-        self.write_payload_rows(&payload_only, AbsentFields::Replace)?;
+        self.write_payload_rows(&payload_only, absent)?;
         self.report_upsert(count);
         Ok(())
     }
@@ -127,13 +128,14 @@ impl Collection {
     /// Writes rows without a vector, each id once: their payloads through
     /// the node-payload write, which leaves the vector store — and an
     /// embedding the node already has — alone, and their sparse vectors as
-    /// `absent` says: replaced, as an upsert replaces a point's, or added,
-    /// as a bulk write adds them. A graph's payload-only rows and every row
+    /// `absent` says ([`Self::write_row_sparse`]): replaced, as an upsert
+    /// replaces a point's, or added, as a bulk write and a write-back add
+    /// them. A graph's payload-only rows and every row
     /// of a metadata collection are written by this rule, so the two kinds
     /// store a row the same way, sparse vectors included.
     ///
-    /// A row carrying no payload keeps the stored one (`Keep`; under
-    /// `Replace` every row carries one, [`AbsentFields::normalize`]); where
+    /// A row carrying no payload keeps the stored one (`Keep`; under the
+    /// other rules every row carries one, [`AbsentFields::normalize`]); where
     /// its id stores no row it creates one with an empty payload, as an
     /// upsert of it would — so a row carrying only sparse vectors is a row.
     /// Returns how many rows wrote something: a payload, sparse vectors, or
@@ -143,16 +145,24 @@ impl Collection {
             return Ok(0);
         }
         let created = self.write_row_payloads(rows)?;
-        match absent {
-            AbsentFields::Replace => self.apply_sparse_batch_upsert(rows)?,
-            AbsentFields::Keep => {
-                self.apply_sparse_batch_bulk(&Self::collect_sparse_batch(rows))?;
-            }
-        }
+        self.write_row_sparse(rows, absent)?;
         Ok(rows
             .iter()
             .filter(|row| row.payload.is_some() || carries_sparse(row) || created.contains(&row.id))
             .count())
+    }
+
+    /// The sparse vectors of written rows, as `absent` says: each row left
+    /// with exactly the ones it carries, or those added, by name, to the
+    /// ones it stores. Every row write ends here, whichever store its vector
+    /// or its payload went to, so the kinds of collection cannot disagree on
+    /// what a write does to a row's sparse vectors.
+    pub(super) fn write_row_sparse(&self, rows: &[Point], absent: AbsentFields) -> Result<()> {
+        if absent.keeps_sparse() {
+            self.apply_sparse_batch_bulk(&Self::collect_sparse_batch(rows))
+        } else {
+            self.apply_sparse_batch_upsert(rows)
+        }
     }
 
     /// The payload half of [`Self::write_payload_rows`]: stores the rows'
@@ -188,9 +198,9 @@ pub(super) fn carries_sparse(row: &Point) -> bool {
         .is_some_and(|sparse| !sparse.is_empty())
 }
 
-/// What a graph row's absent payload and absent sparse vectors do to the
-/// stored ones. An absent vector always keeps the stored one: an empty
-/// vector is "no vector", and a node may carry none.
+/// What a row's absent payload and absent sparse vectors do to the stored
+/// ones. An absent vector always keeps the stored one: an empty vector is
+/// "no vector", and a node may carry none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AbsentFields {
     /// An upsert replaces the row: no payload deletes the stored one — a
@@ -199,13 +209,19 @@ pub(super) enum AbsentFields {
     Replace,
     /// A bulk write leaves what the row does not carry as it is.
     Keep,
+    /// A row read from the collection and written back
+    /// ([`Collection::write_back`]) is replaced as an upsert replaces it,
+    /// except for its sparse vectors: a read returns none, so the ones the
+    /// row does not carry are left as they are.
+    KeepSparse,
 }
 
 impl AbsentFields {
     /// `point` as the node-payload write stores it under this rule: a row
-    /// without a vector or a payload is an empty payload under `Replace`.
+    /// without a vector or a payload is an empty payload, unless this rule
+    /// keeps the stored one (`Keep`).
     fn normalize(self, mut point: Point) -> Point {
-        if self == Self::Replace && point.is_metadata_only() && point.payload.is_none() {
+        if !self.keeps_payload() && point.is_metadata_only() && point.payload.is_none() {
             point.payload = Some(serde_json::Value::Object(serde_json::Map::new()));
         }
         point
@@ -213,16 +229,16 @@ impl AbsentFields {
 
     /// `later`, a write of an id `earlier` already wrote in the same batch,
     /// completed with what it leaves of `earlier`: its vector when `later`
-    /// carries none, and under `Keep` its payload and its sparse vectors
-    /// (by name) where `later` carries none.
+    /// carries none, and where this rule keeps them, its payload and its
+    /// sparse vectors (by name) where `later` carries none.
     fn carry(self, later: &mut Point, earlier: Point) {
         if later.is_metadata_only() {
             later.vector = earlier.vector;
         }
-        if self == Self::Keep {
-            if later.payload.is_none() {
-                later.payload = earlier.payload;
-            }
+        if self.keeps_payload() && later.payload.is_none() {
+            later.payload = earlier.payload;
+        }
+        if self.keeps_sparse() {
             later.sparse_vectors = match (earlier.sparse_vectors, later.sparse_vectors.take()) {
                 (Some(mut kept), Some(written)) => {
                     kept.extend(written);
@@ -232,6 +248,16 @@ impl AbsentFields {
             };
         }
     }
+
+    /// Whether a row without a payload keeps the stored one.
+    fn keeps_payload(self) -> bool {
+        self == Self::Keep
+    }
+
+    /// Whether the sparse vectors a row does not carry are left as they are.
+    fn keeps_sparse(self) -> bool {
+        self != Self::Replace
+    }
 }
 
 /// A graph batch folded to one row per id, then split by what each row
@@ -240,7 +266,7 @@ impl AbsentFields {
 /// The fold leaves each id the row its writes, made one after the other,
 /// leave: a later write overrides what it carries and keeps, through
 /// [`AbsentFields::carry`], what it does not — a vector always, its payload
-/// and sparse vectors under `Keep`. So a batch writes what the same writes
+/// and sparse vectors where `absent` keeps them. So a batch writes what the same writes
 /// made one by one do, whichever store each occurrence of an id reaches,
 /// and the two writes cannot disagree on which one wins.
 pub(super) fn split_graph_rows(

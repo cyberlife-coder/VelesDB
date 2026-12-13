@@ -253,6 +253,18 @@ impl AnyCollection {
         }
     }
 
+    /// Writes back rows read from this collection and changed since
+    /// (`Collection::write_back`): [`Self::upsert`], except that the sparse
+    /// vectors a row does not carry — a read returns none — are left as they
+    /// are.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::upsert`].
+    pub fn write_back(&self, points: Vec<crate::point::Point>) -> Result<()> {
+        self.inner().write_back(points)
+    }
+
     // -------------------------------------------------------------------------
     // Variant discriminants (`is_*`)
     // -------------------------------------------------------------------------

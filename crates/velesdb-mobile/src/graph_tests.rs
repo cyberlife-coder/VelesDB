@@ -583,6 +583,174 @@ fn import_snapshot_refuses_before_writing_anything() {
     assert_eq!(store.edge_count().unwrap(), 1);
 }
 
+/// An edge's endpoint must be a stored node, as core's `add_edge` checks
+/// it: a node whose TTL has passed is hidden from reads and still stored,
+/// so a snapshot edge to it imports, as adding that edge does.
+#[test]
+fn import_snapshot_accepts_an_edge_to_a_ttl_expired_stored_node() {
+    let (dir, _db, store) = store_with_nodes(1);
+    store
+        .inner
+        .upsert_node_payload(
+            9,
+            &serde_json::json!({"_labels": ["Person"], "_veles_expires_at": 1}),
+        )
+        .unwrap();
+    assert!(store.get_node(9).unwrap().is_none(), "a read hides it");
+    store.add_edge(knows_edge(100, 1, 9)).unwrap();
+
+    let snapshot = serde_json::json!({
+        "nodes": [],
+        "edges": [
+            {"id": 200, "source": 9, "target": 1, "label": "KNOWS", "properties_json": null}
+        ]
+    });
+    store
+        .import_snapshot(write_snapshot(&dir, &snapshot))
+        .unwrap();
+
+    assert_eq!(store.edge_count().unwrap(), 2);
+}
+
+/// Every node read hides a node whose TTL has passed — `get_node`,
+/// `has_node` and a scan by label, its own or the empty one — while
+/// `node_count` still counts it: core's `len` counts stored rows.
+#[test]
+fn a_ttl_expired_node_is_hidden_from_every_read_and_still_counted() {
+    let (_dir, _db, store) = store_with_nodes(1);
+    store
+        .inner
+        .upsert_node_payload(
+            9,
+            &serde_json::json!({"_labels": ["Person"], "_veles_expires_at": 1}),
+        )
+        .unwrap();
+    let listed = |label: &str| -> Vec<u64> {
+        let nodes = store.get_nodes_by_label(label.to_string()).unwrap();
+        nodes.iter().map(|node| node.id).collect()
+    };
+
+    assert!(store.get_node(9).unwrap().is_none());
+    assert!(!store.has_node(9).unwrap());
+    assert_eq!(listed("Person"), vec![1]);
+    assert!(listed("").is_empty());
+    assert_eq!(store.node_count().unwrap(), 2);
+}
+
+/// A node stored with an embedding and no payload is a stored node,
+/// counted by `node_count`: a snapshot edge to it imports, as adding that
+/// edge does. This binding writes no such node — `add_node`, the snapshot
+/// import and a VelesQL `INSERT` all store a payload — but a database
+/// written through core, the server or the Python binding can hold one, so
+/// the node is written here through the core handle.
+#[test]
+fn import_snapshot_accepts_an_edge_to_an_embedding_only_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = VelesDatabase::open(dir.path().to_string_lossy().into_owned()).unwrap();
+    db.create_graph_collection_with_embeddings("kg".to_string(), 2, DistanceMetric::Cosine)
+        .unwrap();
+    let store = db.get_graph_store("kg".to_string()).unwrap().unwrap();
+    store.add_node(person_node(1)).unwrap();
+    db.inner
+        .get_any_collection("kg")
+        .unwrap()
+        .upsert(vec![velesdb_core::Point::new(9, vec![1.0, 0.0], None)])
+        .unwrap();
+    assert_eq!(store.node_count().unwrap(), 2, "the node is counted");
+    assert!(
+        store.inner.get_node_payload(9).unwrap().is_none(),
+        "it stores no payload"
+    );
+    store.add_edge(knows_edge(100, 1, 9)).unwrap();
+
+    let snapshot = serde_json::json!({
+        "nodes": [],
+        "edges": [
+            {"id": 200, "source": 9, "target": 1, "label": "KNOWS", "properties_json": null}
+        ]
+    });
+    store
+        .import_snapshot(write_snapshot(&dir, &snapshot))
+        .unwrap();
+
+    assert_eq!(store.edge_count().unwrap(), 2);
+}
+
+/// A node the store counts is a node it reads: an embedding-only node has
+/// no label and no properties, and `get_node` answers it with its vector
+/// instead of `None`.
+#[test]
+fn an_embedding_only_node_is_read_as_the_node_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = VelesDatabase::open(dir.path().to_string_lossy().into_owned()).unwrap();
+    db.create_graph_collection_with_embeddings("kg".to_string(), 2, DistanceMetric::Cosine)
+        .unwrap();
+    let store = db.get_graph_store("kg".to_string()).unwrap().unwrap();
+    db.inner
+        .get_any_collection("kg")
+        .unwrap()
+        .upsert(vec![velesdb_core::Point::new(9, vec![1.0, 0.0], None)])
+        .unwrap();
+    assert_eq!(store.node_count().unwrap(), 1, "the node is counted");
+
+    assert!(store.has_node(9).unwrap(), "a counted node exists");
+    let node = store.get_node(9).unwrap().expect("a counted node is read");
+    assert_eq!(node.label, "");
+    assert_eq!(node.properties_json, None);
+    assert_eq!(node.vector, Some(vec![1.0, 0.0]));
+    let unlabelled = store.get_nodes_by_label(String::new()).unwrap();
+    assert_eq!(
+        unlabelled.iter().map(|n| n.id).collect::<Vec<_>>(),
+        vec![9],
+        "a node with no label is listed under the empty label"
+    );
+    assert!(store
+        .get_nodes_by_label("Person".to_string())
+        .unwrap()
+        .is_empty());
+
+    assert!(!store.has_node(10).unwrap(), "an id storing nothing");
+    assert!(store.get_node(10).unwrap().is_none());
+}
+
+/// Makes every payload in the open `kg` log unreadable, in place: the
+/// entries keep their offsets and lengths, and their JSON no longer parses.
+fn corrupt_stored_payloads(dir: &TempDir) {
+    use std::io::Write;
+
+    let log = dir.path().join("kg").join("payloads.log");
+    let mut bytes = std::fs::read(&log).unwrap();
+    let openings: Vec<usize> = (0..bytes.len().saturating_sub(1))
+        .filter(|&at| &bytes[at..at + 2] == b"{\"")
+        .collect();
+    assert!(!openings.is_empty(), "the log holds a payload to damage");
+    for at in openings {
+        bytes[at] = b'#';
+    }
+    let mut file = std::fs::OpenOptions::new().write(true).open(&log).unwrap();
+    file.write_all(&bytes).unwrap();
+    file.sync_all().unwrap();
+}
+
+/// A payload the store cannot read is an error on every node read: it is
+/// neither an absent node nor one without a label.
+#[test]
+fn node_reads_surface_a_payload_the_store_cannot_read() {
+    let (dir, _db, store) = store_with_nodes(1);
+    corrupt_stored_payloads(&dir);
+
+    assert!(store.get_node(1).is_err(), "get_node");
+    assert!(store.has_node(1).is_err(), "has_node");
+    assert!(
+        store.get_nodes_by_label("Person".to_string()).is_err(),
+        "get_nodes_by_label"
+    );
+    assert!(
+        store.get_nodes_by_label(String::new()).is_err(),
+        "get_nodes_by_label, no label"
+    );
+}
+
 #[test]
 fn import_snapshot_missing_file_errors() {
     let (_dir, _db, store) = graph_db();

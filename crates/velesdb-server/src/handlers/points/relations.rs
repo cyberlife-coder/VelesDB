@@ -129,7 +129,7 @@ fn relation_properties(
     responses(
         (status = 201, description = "Relation created", body = RelateResponse),
         (status = 400, description = "Invalid request", body = ErrorResponse),
-        (status = 404, description = "Collection not found, or source/target point has no stored payload (VELES-022 NodeNotFound)", body = ErrorResponse),
+        (status = 404, description = "Collection not found, or the source or target is not stored — an id with neither a vector nor a payload (VELES-022 NodeNotFound)", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
         (status = 422, response = crate::types::MalformedBody)
     ),
@@ -354,7 +354,7 @@ pub async fn set_point_ttl(
         Err(r) => return r,
     };
 
-    // The read-modify-write (get + upsert with fsync) is synchronous core
+    // The read-modify-write (get + write back with fsync) is synchronous core
     // code — run it on the blocking pool.
     run_blocking(move || set_point_ttl_sync(&coll, id, req.ttl_seconds, &name))
         .await
@@ -362,7 +362,7 @@ pub async fn set_point_ttl(
 }
 
 /// Synchronous body of [`set_point_ttl`]: reads the point, stamps the durable
-/// expiry, and upserts it back. Runs on the blocking pool.
+/// expiry, and writes it back. Runs on the blocking pool.
 fn set_point_ttl_sync(
     coll: &velesdb_core::AnyCollection,
     id: u64,
@@ -390,7 +390,9 @@ fn set_point_ttl_sync(
         Err(r) => return r,
     };
 
-    match coll.upsert(vec![updated]) {
+    // The point was read, and a read returns no sparse vectors: written
+    // back, it keeps the ones it stores, where an upsert would drop them.
+    match coll.write_back(vec![updated]) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => auto_core_error_response(&e),
     }

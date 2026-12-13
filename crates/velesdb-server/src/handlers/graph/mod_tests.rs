@@ -188,9 +188,9 @@ fn test_edge_count() {
 
 #[test]
 fn test_all_node_ids() {
-    // `all_node_ids` delegates to `inner.all_ids()`, which enumerates
-    // payload-stored IDs. Since add_edge now requires both endpoints to
-    // have a stored payload before the edge is accepted (#1442), every
+    // `all_node_ids` delegates to `inner.all_ids()`, which enumerates the
+    // stored nodes. Since add_edge requires both endpoints to be stored
+    // nodes before the edge is accepted (#1442), every
     // node reachable via add_test_edges is necessarily already visible
     // here — this asserts that invariant end-to-end rather than the
     // pre-payload/post-payload distinction from before the fix.

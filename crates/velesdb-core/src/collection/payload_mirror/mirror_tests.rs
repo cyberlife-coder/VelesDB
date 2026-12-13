@@ -402,3 +402,81 @@ fn test_mirror_keeps_three_valued_negations_exact() {
         assert_eq!(query_ids(&col, query), expected, "mirror: {query}");
     }
 }
+
+/// `query_ids` answered by the JSON scan alone: the scan debt is cleared
+/// first, so the query cannot build the mirror, and it must not be built.
+fn scan_ids(col: &Collection, query: &str) -> Vec<u64> {
+    let mirror = &col.storage.payload_mirror;
+    mirror
+        .scan_debt
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    let ids = query_ids(col, query);
+    assert!(!mirror_built(col), "the scan path must answer: {query}");
+    ids
+}
+
+/// GIVEN a bool field, which the filter orders `false < true`
+/// WHEN every ordering operator and BETWEEN compare it with a bool literal,
+///      on the scan path and then on the built mirror
+/// THEN both paths return the same, expected rows.
+#[test]
+fn test_mirror_parity_for_bool_ordering() {
+    let (_dir, col) = setup_collection();
+    let all: Vec<u64> = (0..ROWS as u64).collect();
+    let (truthy, falsy): (Vec<u64>, Vec<u64>) = all.iter().partition(|i| *i % 2 == 0);
+    let none = Vec::new();
+    let cases = [
+        ("active > false", &truthy),
+        ("active >= true", &truthy),
+        ("active >= false", &all),
+        ("active <= true", &all),
+        ("active <= false", &falsy),
+        ("active < true", &falsy),
+        ("active > true", &none),
+        ("active < false", &none),
+        ("NOT (active > false)", &falsy),
+        ("active BETWEEN false AND true", &all),
+        ("active BETWEEN true AND true", &truthy),
+    ];
+    let select = |predicate: &str| format!("SELECT * FROM c WHERE {predicate} LIMIT 500");
+    for (predicate, expected) in cases {
+        assert_eq!(
+            &scan_ids(&col, &select(predicate)),
+            expected,
+            "scan: {predicate}"
+        );
+    }
+    col.build_payload_mirror();
+    assert!(mirror_built(&col));
+    for (predicate, expected) in cases {
+        assert_eq!(
+            &query_ids(&col, &select(predicate)),
+            expected,
+            "mirror: {predicate}"
+        );
+    }
+}
+
+/// A bool held in a number or string column is a null cell in the mirror
+/// and still orders against a bool literal in the JSON filter: the mirror
+/// must hand such a leaf back to the filter rather than answer it empty.
+#[test]
+fn test_mirror_leaves_bool_ordering_on_a_mixed_type_field_to_the_filter() {
+    let (_dir, col) = setup_collection();
+    let mut odd = make_point(42);
+    odd.payload = Some(serde_json::json!({"category": true, "price": true}));
+    col.upsert(vec![odd]).expect("upsert");
+    let queries = [
+        "SELECT * FROM c WHERE price > false LIMIT 500",
+        "SELECT * FROM c WHERE category >= true LIMIT 500",
+        "SELECT * FROM c WHERE price BETWEEN false AND true LIMIT 500",
+    ];
+    for query in queries {
+        assert_eq!(scan_ids(&col, query), vec![42], "scan: {query}");
+    }
+    col.build_payload_mirror();
+    assert!(mirror_built(&col));
+    for query in queries {
+        assert_eq!(query_ids(&col, query), vec![42], "mirror: {query}");
+    }
+}

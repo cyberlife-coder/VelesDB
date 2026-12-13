@@ -153,7 +153,7 @@ A VelesDB database is **a directory**: `velesdb.lock`, the exclusive process loc
 - `hnsw-<token>.arena` — a disposable f32 arena, in SQ8 and RaBitQ collections whose `.vectors` was not adopted; removed when the graph drops
 - `sparse.wal`, `sparse.snapshot` and generation files (`.idx`, `.terms`, `.meta`) — sparse-vector indexes, prefixed `sparse-<name>` for a named one
 - `bm25.snapshot`, `bm25.wal` — the BM25 full-text index and the log of changes since its last snapshot
-- `codebook.pq`, `rotation.opq`, `rabitq.idx`, `sq8.idx` — trained quantizers, when the collection has one
+- `codebook.pq` (PQ, and OPQ with its rotation), `rabitq.idx`, `sq8.idx` — trained quantizers, when the collection has one
 - `edge_store.bin`, `edges.wal`, `property_index.bin`, `range_index.bin` — graph edges, the log of edge changes since their last flush, and property indexes, when the collection has them
 - `collection.stats.json` — the statistics `ANALYZE` records, histograms included
 

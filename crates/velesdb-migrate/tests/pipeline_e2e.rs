@@ -190,8 +190,8 @@ async fn test_pipeline_csv_e2e_persists_and_reads_back() {
     );
 }
 
-/// Regression (#1442): `add_edges_batch` now requires every edge endpoint to
-/// have a stored node payload. The graph-relations migration phase writes
+/// Regression (#1442): `add_edges_batch` requires every edge endpoint to be a
+/// stored node. The graph-relations migration phase writes
 /// edges into a fresh, edge-only `GraphCollection` that never otherwise gets
 /// node payloads — without stubbing endpoints first, every edge would now be
 /// rejected. This proves the migration still completes and produces a

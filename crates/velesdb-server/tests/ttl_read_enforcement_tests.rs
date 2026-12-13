@@ -196,3 +196,63 @@ async fn test_refreshing_expired_point_returns_404() {
         "re-PATCH of an expired point must 404"
     );
 }
+
+/// Setting a TTL rewrites the point it read, and a read returns no sparse
+/// vectors: the point was upserted back without them, so a sparse search
+/// stopped finding it. It keeps them now.
+#[tokio::test]
+async fn test_setting_a_ttl_keeps_the_sparse_vectors_of_the_point() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let app = create_test_app(&temp_dir);
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/collections",
+        Some(json!({"name": "ttl_sparse", "dimension": 4, "metric": "cosine"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/collections/ttl_sparse/points",
+        Some(json!({"points": [{
+            "id": 1,
+            "vector": [1.0, 0.0, 0.0, 0.0],
+            "payload": {"category": "tech"},
+            "sparse_vectors": {"": {"indices": [7], "values": [1.0]}}
+        }]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let sparse_search = json!({"sparse_vector": {"indices": [7], "values": [1.0]}, "top_k": 5});
+    let (status, body) = send_json(
+        &app,
+        "POST",
+        "/collections/ttl_sparse/search",
+        Some(sparse_search.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids_of(&body["results"]), vec!["1"], "seeded");
+
+    let (status, _) = send_json(
+        &app,
+        "PATCH",
+        "/collections/ttl_sparse/points/1/ttl",
+        Some(json!({"ttl_seconds": 3600})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, body) = send_json(
+        &app,
+        "POST",
+        "/collections/ttl_sparse/search",
+        Some(sparse_search),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids_of(&body["results"]), vec!["1"], "after the TTL change");
+}

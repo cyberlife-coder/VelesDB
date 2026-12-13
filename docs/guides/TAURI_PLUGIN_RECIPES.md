@@ -160,31 +160,22 @@ Graph commands operate on a **graph collection**, not on a vector collection:
 and reject a vector or metadata collection with `VELES-018` (graph not
 supported); a name no collection has is `VELES-002`.
 
-An edge is refused unless both endpoints already have a stored node payload
-(#1442). No IPC command upserts a graph node payload today, so nodes have to be
-created on the Rust side (see [From your own Tauri
-commands](#from-your-own-tauri-commands) below):
-
-```rust
-state.with_db(|db| {
-    let coll = db
-        .get_graph_collection("catalog_graph")
-        .ok_or_else(|| tauri_plugin_velesdb::Error::CollectionNotFound(
-            "catalog_graph".to_string()
-        ))?;
-    for node_id in [100_u64, 200, 300] {
-        coll.upsert_node_payload(node_id, &serde_json::json!({ "kind": "product" }))
-            .map_err(tauri_plugin_velesdb::Error::Database)?;
-    }
-    Ok(())
-})?;
-```
-
-Once the nodes exist, the frontend can drive the graph:
+An edge is refused unless both endpoints are already stored nodes — an
+embedding, a payload or both (#1442). The point commands write them:
+`upsert_metadata` on the graph collection stores a payload-only node, and
+`upsert` a node with an embedding when the graph was created with a
+`dimension`.
 
 ```javascript
 await invoke('plugin:velesdb|create_graph_collection', {
   request: { name: 'catalog_graph' }
+});
+
+await invoke('plugin:velesdb|upsert_metadata', {
+  request: {
+    collection: 'catalog_graph',
+    points: [100, 200, 300].map((id) => ({ id, payload: { kind: 'product' } }))
+  }
 });
 
 await invoke('plugin:velesdb|add_edge', {
@@ -231,6 +222,24 @@ const parallel = await invoke('plugin:velesdb|traverse_graph_parallel', {
 ```
 
 `maxDepth` defaults to 3, `limit` to 100, `algorithm` to `bfs` when omitted.
+
+Nodes can also be written on the Rust side, when the data lives there (see
+[From your own Tauri commands](#from-your-own-tauri-commands) below):
+
+```rust
+state.with_db(|db| {
+    let coll = db
+        .get_graph_collection("catalog_graph")
+        .ok_or_else(|| tauri_plugin_velesdb::Error::CollectionNotFound(
+            "catalog_graph".to_string()
+        ))?;
+    for node_id in [100_u64, 200, 300] {
+        coll.upsert_node_payload(node_id, &serde_json::json!({ "kind": "product" }))
+            .map_err(tauri_plugin_velesdb::Error::Database)?;
+    }
+    Ok(())
+})?;
+```
 
 ---
 

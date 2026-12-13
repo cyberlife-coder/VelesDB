@@ -230,10 +230,12 @@ two must never be enabled in a shipping bundle.
   `velesdb://operation-complete` are defined in `src/events.rs`, but no command
   emits them today. Only `collection-created`, `collection-deleted` and
   `collection-updated` actually fire.
-- **Graph nodes cannot be created from the frontend.** `add_edge` requires a
+- **Graph nodes are written with the point commands.** `add_edge` requires a
   collection created by `create_graph_collection`, and refuses an edge whose
-  endpoints have no stored node payload (#1442). No IPC command upserts a node
-  payload — do it from Rust through `VelesDbState::with_db`
+  endpoints are not stored nodes (#1442). There is no node command:
+  `upsert_metadata` on the graph collection stores a payload-only node, and
+  `upsert` a node with an embedding when the graph was created with a
+  `dimension`
   ([recipe](../../docs/guides/TAURI_PLUGIN_RECIPES.md#knowledge-graph)).
 - **A top-level `MATCH` needs `collection`.** A `SELECT` reads its `FROM`, but
   a `MATCH` pattern names no collection: pass `collection` in the `query`
@@ -266,7 +268,7 @@ plugin targets.
 |---|---|---|
 | `{ code: "VELES-002", message: "Collection 'x' not found" }` | the collection was never created, or the name differs | call `create_collection` first; names are case-sensitive |
 | `{ code: "VELES-001" }` on `create_collection` | the collection already exists | reuse it, or `delete_collection` first |
-| `{ code: "VELES-009", message: "Invalid configuration: Collection 'x' is not a vector collection" }` | `upsert` / `search` aimed at a graph or metadata-only collection | use the matching family: graph commands for graph collections, `upsert_metadata` for metadata ones |
+| `{ code: "VELES-014" }` on `upsert` | a vector sent to a collection that stores none: a metadata-only collection, or a graph created without a `dimension` | send those rows through `upsert_metadata`, or create the graph with a `dimension` |
 | `invoke` rejects with a permission error before reaching the plugin | the capability from step 2 is missing, or `windows` does not list the calling window's label | add `"velesdb:default"` to a capability that covers that window |
 | Panic at startup: `velesdb.toml missing or invalid` | `Builder::with_config_path` fails fast on a missing, unparsable or out-of-range config | fix the path or the values; `Error::ConfigLoad` carries the typed core error |
 | `{ code: "VELES-010", message: "Database error: [VELES-010] Query error: ..." }` | malformed query string sent to `query` | check the syntax against the [VelesQL guides](../../docs/guides/MULTIMODEL_QUERIES.md) |

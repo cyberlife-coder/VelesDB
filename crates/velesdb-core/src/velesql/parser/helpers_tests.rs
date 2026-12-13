@@ -102,3 +102,54 @@ fn test_parse_integer_overflow_to_float() {
     let result = parse_integer_literal("18446744073709551616").unwrap();
     assert!(matches!(result, Value::Float(_)));
 }
+
+#[test]
+fn test_unquote_column_name_keeps_quoted_dot_in_its_segment() {
+    assert_eq!(unquote_column_name("plain"), "plain");
+    assert_eq!(unquote_column_name("a.b"), "a.b");
+    assert_eq!(unquote_column_name(r#""a.b""#), "a.b");
+    assert_eq!(unquote_column_name("`x.y`.z"), "x.y.z");
+    assert_eq!(unquote_column_name(r#"t."col.name""#), "t.col.name");
+    assert_eq!(unquote_column_name(r#""say ""hi"".x""#), r#"say "hi".x"#);
+}
+
+/// The column-ref split and the unquoting read one scan, so a reference
+/// with a single separator names the same two segments either way —
+/// backticks and double quotes mixed, a `.` inside quotes, a `""` escape.
+#[test]
+fn test_split_column_ref_and_unquote_column_name_agree() {
+    let cases = [
+        ("t.c", ("t", "c")),
+        (r#"`a.b`."say ""hi"".x""#, ("a.b", r#"say "hi".x"#)),
+        (r#""t.1".`c"d`"#, ("t.1", r#"c"d"#)),
+        (r#""a""b".`c.d`"#, (r#"a"b"#, "c.d")),
+    ];
+    for (raw, (table, column)) in cases {
+        assert_eq!(
+            split_column_ref(raw),
+            Some((table.to_string(), column.to_string())),
+            "{raw}"
+        );
+        assert_eq!(
+            unquote_column_name(raw),
+            format!("{table}.{column}"),
+            "{raw}"
+        );
+    }
+}
+
+/// A column reference is exactly two names: no separator, a second one, an
+/// empty side or a quote left open is not one.
+#[test]
+fn test_split_column_ref_refuses_what_is_not_table_dot_column() {
+    for raw in ["plain", "a.b.c", "`a.b`", ".b", "a.", r#""a.b"#, "a.`b"] {
+        assert_eq!(split_column_ref(raw), None, "{raw}");
+    }
+}
+
+#[test]
+fn test_parameter_name_unquotes_the_identifier() {
+    assert_eq!(parameter_name("$v"), "v");
+    assert_eq!(parameter_name("$`q v`"), "q v");
+    assert_eq!(parameter_name(r#"$"my ""p""""#), r#"my "p""#);
+}

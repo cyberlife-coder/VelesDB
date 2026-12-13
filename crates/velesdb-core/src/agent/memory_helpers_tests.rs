@@ -221,4 +221,76 @@ mod persistence_tests {
             "Expected DimensionMismatch, got: {err:?}"
         );
     }
+
+    use crate::agent::procedural_memory::ProceduralMemory;
+    use crate::agent::semantic_memory::SemanticMemory;
+    use crate::index::sparse::SparseVector;
+    use std::sync::Arc;
+
+    /// Gives memory `id` of `collection_name` the sparse vector `kw` → term 7
+    /// through the collection API, the one surface that names sparse vectors.
+    fn give_sparse(db: &Database, collection_name: &str, id: u64) {
+        let collection = get_collection(db, collection_name).unwrap();
+        let mut point = collection.get(&[id]).remove(0).expect("test: stored");
+        point.sparse_vectors = Some(std::collections::BTreeMap::from([(
+            "kw".to_string(),
+            SparseVector::new(vec![(7, 1.0)]),
+        )]));
+        collection.upsert([point]).unwrap();
+        assert_eq!(sparse_hits(db, collection_name), vec![id], "seeded");
+    }
+
+    /// The ids the sparse index `kw` of `collection_name` answers for term 7.
+    fn sparse_hits(db: &Database, collection_name: &str) -> Vec<u64> {
+        get_collection(db, collection_name)
+            .unwrap()
+            .sparse_hits("kw", &SparseVector::new(vec![(7, 1.0)]), 10, None, None)
+            .unwrap()
+            .iter()
+            .map(|hit| hit.point.id)
+            .collect()
+    }
+
+    /// A memory operation that rewrites a point it read — a durable TTL, a
+    /// metadata update, a reinforcement — changes its payload and nothing
+    /// else. Each used to upsert the point back, and a read returns no
+    /// sparse vectors, so the point left its sparse indexes.
+    #[test]
+    fn rewriting_a_memory_keeps_its_sparse_vectors() {
+        let tmp = TempDir::new().unwrap();
+        let db = Arc::new(Database::open(tmp.path()).unwrap());
+        let ttl = Arc::new(MemoryTtl::new());
+        let embedding = [1.0_f32, 0.0, 0.0, 0.0];
+
+        let semantic = SemanticMemory::new(Arc::clone(&db), 4, Arc::clone(&ttl)).unwrap();
+        semantic.store(1, "a fact", &embedding).unwrap();
+        give_sparse(&db, semantic.collection_name(), 1);
+        semantic.set_ttl_durable(1, 3600).unwrap();
+        assert_eq!(sparse_hits(&db, semantic.collection_name()), vec![1], "TTL");
+        let updates = serde_json::Map::from_iter([("source".to_string(), "chat".into())]);
+        semantic.update_metadata(1, &updates).unwrap();
+        assert_eq!(
+            sparse_hits(&db, semantic.collection_name()),
+            vec![1],
+            "metadata update"
+        );
+
+        let procedural = ProceduralMemory::new(Arc::clone(&db), 4, ttl).unwrap();
+        procedural
+            .learn(
+                2,
+                "a procedure",
+                &["step".to_string()],
+                Some(&embedding),
+                0.5,
+            )
+            .unwrap();
+        give_sparse(&db, procedural.collection_name(), 2);
+        procedural.reinforce(2, true).unwrap();
+        assert_eq!(
+            sparse_hits(&db, procedural.collection_name()),
+            vec![2],
+            "reinforcement"
+        );
+    }
 }

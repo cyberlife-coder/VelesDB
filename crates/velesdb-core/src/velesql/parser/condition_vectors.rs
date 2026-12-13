@@ -1,5 +1,6 @@
 //! Vector-related condition parsing helpers (dense, sparse, fused).
 
+use super::helpers::parameter_name;
 use super::Rule;
 use crate::sparse_index::SparseVector;
 use crate::velesql::ast::condition::{SparseVectorExpr, SparseVectorSearch};
@@ -100,7 +101,7 @@ impl Parser {
         match inner.as_rule() {
             Rule::sparse_literal => Self::parse_sparse_literal(inner),
             Rule::parameter => {
-                let name = inner.as_str().trim_start_matches('$').to_string();
+                let name = parameter_name(inner.as_str());
                 Ok(SparseVectorExpr::Parameter(name))
             }
             _ => Err(ParseError::syntax(
@@ -216,7 +217,7 @@ impl Parser {
                 Ok(VectorExpr::Literal(values?))
             }
             Rule::parameter => {
-                let name = inner.as_str().trim_start_matches('$').to_string();
+                let name = parameter_name(inner.as_str());
                 Ok(VectorExpr::Parameter(name))
             }
             _ => Err(ParseError::syntax(

@@ -207,6 +207,8 @@ impl GraphCollection {
     /// # Errors
     ///
     /// - Returns `Error::EdgeExists` if an edge with the same ID already exists.
+    /// - Returns `Error::NodeNotFound` if the source or the target is no
+    ///   stored node ([`node_is_stored`](Self::node_is_stored)).
     /// - Returns `Error::SchemaValidation` if the properties nest deeper than
     ///   [`MAX_VALUE_DEPTH`](crate::validation::MAX_VALUE_DEPTH).
     ///
@@ -556,6 +558,10 @@ impl GraphCollection {
 
     /// Inserts or updates a node payload, optionally with an embedding vector.
     ///
+    /// The sparse vectors the node stores are left as they are, with an
+    /// embedding as without one: this call names none, so it states none
+    /// (`Collection::write_back`).
+    ///
     /// # Errors
     ///
     /// Returns an error if storage fails, the vector dimension is invalid, or
@@ -567,20 +573,37 @@ impl GraphCollection {
         vector: Option<Vec<f32>>,
     ) -> Result<()> {
         match vector {
-            Some(vector) => self
-                .inner
-                .upsert([Point::new(node_id, vector, Some(payload.clone()))]),
+            Some(vector) => {
+                self.inner
+                    .write_back([Point::new(node_id, vector, Some(payload.clone()))])
+            }
             None => self.upsert_node_payload(node_id, payload),
         }
     }
 
-    /// Retrieves node payload.
+    /// Retrieves node payload; `None` for a node that stores none or whose
+    /// TTL has expired, as [`get`](Self::get) reads it.
     ///
     /// # Errors
     ///
     /// Returns an error if retrieval fails.
     pub fn get_node_payload(&self, node_id: u64) -> Result<Option<serde_json::Value>> {
         self.inner.get_node_payload(node_id)
+    }
+
+    /// Whether the graph stores a node under `node_id`: an embedding, a
+    /// payload or both — the nodes [`len`](Self::len) counts and
+    /// [`all_node_ids`](Self::all_node_ids) lists, and the test an edge's
+    /// endpoints pass ([`add_edge`](Self::add_edge)).
+    ///
+    /// Storage, not visibility: a TTL-expired node is hidden from
+    /// [`get`](Self::get) and [`get_node_payload`](Self::get_node_payload)
+    /// and still stored. Nor is it a question about the payload: for a node
+    /// stored with an embedding alone this answers `true` and
+    /// `get_node_payload` answers `None`.
+    #[must_use]
+    pub fn node_is_stored(&self, node_id: u64) -> bool {
+        self.inner.node_is_stored(node_id)
     }
 
     // -------------------------------------------------------------------------

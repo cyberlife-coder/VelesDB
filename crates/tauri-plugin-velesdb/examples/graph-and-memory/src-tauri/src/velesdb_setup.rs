@@ -1,9 +1,9 @@
 // src-tauri/src/velesdb_setup.rs — the Rust half of the graph example.
 //
-// Why this file exists: `add_edge` refuses an edge whose endpoints have no
-// stored node payload (#1442), and no IPC command upserts a node payload. So
-// graph nodes have to be created on the Rust side, through the plugin's own
-// managed state.
+// Why this file exists: `add_edge` refuses an edge whose endpoints are not
+// stored nodes (#1442). The frontend could write them with
+// `upsert_metadata`; this example creates them on the Rust side instead,
+// through the plugin's own managed state, to show that path.
 //
 // Declare it from main.rs:
 //     mod velesdb_setup;

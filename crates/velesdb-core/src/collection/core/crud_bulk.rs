@@ -80,7 +80,7 @@ impl Collection {
             // borrowed one is copied, once. `upsert_bulk_from_raw` builds
             // its rows owned and hands them over without a copy.
             RowUniverse::StoredNodes => self.upsert_bulk_graph_rows(points.to_vec()),
-            RowUniverse::Payloads => self.upsert_bulk_payload_rows(points),
+            RowUniverse::Payloads => self.upsert_bulk_payload_rows(points.to_vec()),
             RowUniverse::Vectors => {
                 self.validate_vector_upsert_batch(points)?;
                 let count = self.write_bulk_vector_rows(points)?;
@@ -99,10 +99,10 @@ impl Collection {
     /// and its sparse vectors are added to the stored ones. A repeated id is
     /// folded first, as on a graph. Returns how many rows wrote something,
     /// the count the observer hears.
-    fn upsert_bulk_payload_rows(&self, points: &[Point]) -> Result<usize> {
-        self.validate_payload_rows(points)?;
-        self.validate_payload_row_contents(points)?;
-        let (embedded, rows) = split_graph_rows(points.to_vec(), AbsentFields::Keep);
+    pub(super) fn upsert_bulk_payload_rows(&self, points: Vec<Point>) -> Result<usize> {
+        self.validate_payload_rows(&points)?;
+        self.validate_payload_row_contents(&points)?;
+        let (embedded, rows) = split_graph_rows(points, AbsentFields::Keep);
         debug_assert!(embedded.is_empty(), "a metadata row stores no vector");
         let written = self.write_payload_rows(&rows, AbsentFields::Keep)?;
         self.report_upsert(written);

@@ -72,7 +72,7 @@ fn test_regression_insert_into_vector_returns_results() {
 // ============================================================================
 
 /// UPDATE was routed through a mutation path that discarded results.
-/// Core `upsert_and_collect()` builds `SearchResult` items from the updated
+/// Core `write_and_read()` builds `SearchResult` items from the updated
 /// points. This test verifies both the return value and the state change.
 #[test]
 fn test_regression_update_returns_results_and_mutates_state() {

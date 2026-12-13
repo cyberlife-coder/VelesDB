@@ -178,8 +178,8 @@ TRAIN QUANTIZER ON my_collection WITH (m=8, k=256)
 
 Training is **explicit**: it is not triggered automatically. The collection must contain enough vectors (at least k vectors recommended).
 
-**Persistence**: `TRAIN QUANTIZER` saves the codebook (`codebook.pq`, plus
-`rotation.opq` for OPQ) into the collection directory. On reopen, the
+**Persistence**: `TRAIN QUANTIZER` saves the codebook (`codebook.pq`, which
+holds the OPQ rotation too) into the collection directory. On reopen, the
 codebook is reloaded and the PQ cache is rebuilt by re-encoding all stored
 vectors (O(n) cost at open time) — ADC rescoring therefore survives
 restarts. A quantizer trained lazily at insertion time (`storage='pq'` mode

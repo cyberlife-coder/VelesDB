@@ -89,8 +89,8 @@ the response for a near-miss on the session id.
 
 ## 5. Missing graph-edge endpoint: one error code in both schema modes
 
-`add_edge` / `add_edges_batch` reject an edge whose `source` or `target` has no
-stored node payload. Until now the *error* depended on the schema mode:
+`add_edge` / `add_edges_batch` reject an edge whose `source` or `target` is not
+a stored node. Until now the *error* depended on the schema mode:
 
 | Schema mode | Before | After |
 |---|---|---|

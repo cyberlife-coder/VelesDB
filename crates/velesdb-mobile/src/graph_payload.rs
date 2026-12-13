@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 
 use serde_json::{Map, Value};
-use velesdb_core::{GraphCollection, GraphEdge};
+use velesdb_core::{GraphCollection, GraphEdge, Point};
 
 use crate::graph::{MobileGraphEdge, MobileGraphNode};
 use crate::VelesError;
@@ -96,6 +96,14 @@ pub(crate) fn node_from_payload(
     }
 }
 
+/// The node a stored point is: the label and properties of its payload —
+/// none for an embedding-only node — and its embedding when it stores one.
+pub(crate) fn node_from_point(point: Point) -> MobileGraphNode {
+    let vector = Some(point.vector).filter(|vector| !vector.is_empty());
+    let payload = point.payload.unwrap_or_else(|| Value::Object(Map::new()));
+    node_from_payload(point.id, payload, vector)
+}
+
 /// Whether a core node payload carries `label`, as `MATCH (n:label)` decides
 /// it: any `_labels` entry matches. The empty label matches a node with none.
 pub(crate) fn node_has_label(payload: &Value, label: &str) -> bool {
@@ -165,7 +173,7 @@ fn check_edges(
             )));
         }
         for node in [edge.source(), edge.target()] {
-            if !snapshot_nodes.contains(&node) && graph.get_node_payload(node)?.is_none() {
+            if !snapshot_nodes.contains(&node) && !graph.node_is_stored(node) {
                 return Err(VelesError::database(format!(
                     "edge {} references node {node}, which is neither in the snapshot nor \
                      in the store; add that node, then import again",

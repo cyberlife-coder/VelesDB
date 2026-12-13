@@ -234,3 +234,34 @@ fn assert_window_ranks(
         );
     }
 }
+
+/// A quoted segment of a dotted ORDER BY key names the field WHERE names:
+/// ``meta.`order` `` sorts by `meta.order`, not by a field whose name
+/// holds the quotes (which no row has, leaving the rows unsorted).
+#[test]
+fn a_quoted_dotted_key_sorts_by_the_field_it_names() {
+    use crate::point::Point;
+    use crate::velesql::Parser;
+
+    let (_dir, col) = crate::test_fixtures::fixtures::setup_collection(2);
+    let points = [(1, 3), (2, 1), (3, 2)].into_iter().map(|(id, order)| {
+        Point::new(
+            id,
+            vec![1.0, 0.0],
+            Some(json!({ "meta": { "order": order } })),
+        )
+    });
+    col.upsert(points).expect("test: seed rows");
+    for (key, expected) in [
+        ("meta.`order` ASC", [2, 3, 1]),
+        (r#""meta"."order" DESC"#, [1, 3, 2]),
+    ] {
+        let sql = format!("SELECT * FROM docs ORDER BY {key} LIMIT 10");
+        let query = Parser::parse(&sql).expect("test: parse");
+        let rows = col
+            .execute_query(&query, &std::collections::HashMap::new())
+            .expect("test: order rows");
+        let ids: Vec<u64> = rows.iter().map(|row| row.point.id).collect();
+        assert_eq!(ids, expected, "{sql}");
+    }
+}

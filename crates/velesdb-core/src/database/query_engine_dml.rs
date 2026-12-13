@@ -33,7 +33,8 @@ impl Database {
                 crate::velesql::bind_insert_row(&stmt.columns, row, params)?.into_point(column)
             })
             .collect::<Result<Vec<_>>>()?;
-        Self::upsert_and_collect(&collection, points)
+        // An INSERT states its rows: what one does not carry is not stored.
+        Self::write_and_read(&collection, points, |rows| collection.upsert(rows))
     }
 
     /// Executes an UPDATE statement: rewrites the rows its WHERE selects
@@ -66,29 +67,37 @@ impl Database {
             .iter()
             .map(|point| assignments.apply(point, column))
             .collect::<Result<Vec<_>>>()?;
-        Self::upsert_and_collect(&collection, updated_points)
+        // The rows were read, and a read returns no sparse vectors: written
+        // back, they keep the ones they store (`Collection::write_back`),
+        // where an upsert would drop them.
+        Self::write_and_read(&collection, updated_points, |rows| {
+            collection.write_back(rows)
+        })
     }
 
-    /// Writes rows through `Collection::upsert` — which writes each row by
-    /// what it stores and reports the write to the observer itself
-    /// (`collection::write_telemetry`) — then reads back, in statement order,
-    /// what the id of each row written stores once the write returned, as a
-    /// SELECT reads it (`Collection::get`). A row is not always what it
-    /// leaves stored: one without a vector keeps the embedding a graph node
-    /// has. The read is a second step, so what it returns is exactly what
-    /// `get` answers then: a row already TTL-expired, or deleted by a
-    /// concurrent write in between, is left out; an id the statement wrote
-    /// twice is returned twice, both times as it is finally stored; and every
-    /// row returned carries no sparse vectors (`get` reads none).
-    fn upsert_and_collect(
+    /// Writes a statement's rows with `write` — `Collection::upsert` or
+    /// `Collection::write_back`, which write each row by what it stores and
+    /// report themselves to the observer (`collection::write_telemetry`) —
+    /// then reads back, in statement order, what the id of each row written
+    /// stores once the write returned, as a SELECT reads it
+    /// (`Collection::get`). A row is not always what it leaves stored: one
+    /// without a vector keeps the embedding a graph node has. The read is a
+    /// second step, so what it returns is exactly what `get` answers then: a
+    /// row already TTL-expired, or deleted by a concurrent write in between,
+    /// is left out; an id the statement wrote twice is returned twice, both
+    /// times as it is finally stored; and every row returned carries no
+    /// sparse vectors (`get` reads none). A statement with no row writes
+    /// nothing.
+    fn write_and_read(
         collection: &crate::collection::Collection,
         points: Vec<crate::Point>,
+        write: impl FnOnce(Vec<crate::Point>) -> Result<()>,
     ) -> Result<Vec<SearchResult>> {
         if points.is_empty() {
             return Ok(Vec::new());
         }
         let ids: Vec<u64> = points.iter().map(|point| point.id).collect();
-        collection.upsert(points)?;
+        write(points)?;
         Ok(collection
             .get(&ids)
             .into_iter()

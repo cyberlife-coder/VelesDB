@@ -1,7 +1,7 @@
 # graph-and-memory — beyond vector search
 
-Three surfaces the quickstart does not touch, and the two places where the IPC
-layer alone is not enough:
+Three surfaces the quickstart does not touch, and two things an app can do
+from Rust:
 
 ```text
 src-tauri/src/velesdb_setup.rs   <- the Rust half: graph nodes, custom commands
@@ -16,13 +16,15 @@ src/graph-and-memory.js          <- the frontend half: edges, traversal, memory,
 | Agent memory | `semantic_store`, `semantic_query`, `episodic_record`, `episodic_recent`, `procedural_learn`, `procedural_recall` |
 | Events | `velesdb://collection-created`, `velesdb://collection-deleted`, `velesdb://collection-updated` |
 
-## The two Rust-side workarounds
+## The two Rust-side pieces
 
-**1. Graph nodes cannot be created from the frontend.** `add_edge` refuses an
-edge whose endpoints have no stored node payload (#1442), and no IPC command
-upserts a node payload. The nodes have to be created on the Rust side —
-`velesdb_setup.rs` does it through `VelesDbState::run_db`, which runs the core
-call on the blocking pool rather than on an async runtime worker.
+**1. Graph nodes seeded from Rust.** `add_edge` refuses an edge whose
+endpoints are not stored nodes (#1442). The frontend can write them itself —
+`upsert_metadata` on the graph collection stores a payload-only node — and
+this example seeds them from Rust instead, to show the engine called from an
+app's own command: `velesdb_setup.rs` does it through `VelesDbState::run_db`,
+which runs the core call on the blocking pool rather than on an async runtime
+worker.
 
 Call `seed_graph_nodes` from your own `#[tauri::command]`, or from the `setup`
 hook once the plugin has opened the database. Either way it must run **after**

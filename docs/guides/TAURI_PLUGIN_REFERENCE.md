@@ -50,7 +50,7 @@ apart.
 | `get_guardrails` | Read the current guardrail limits |
 | `scroll_collection` | Paginate through a collection |
 | `upsert` | Insert or update vectors with payloads |
-| `upsert_metadata` | Insert or update metadata-only points; on a vector collection, replace the payloads of stored points (an id without a vector is refused, `VELES-016`; a point sent with a `vector` is refused, `VELES-014`) |
+| `upsert_metadata` | Insert or update metadata-only points; on a graph collection, write node payloads (a node keeps the embedding it has, unless the graph stores embeddings and the point carries a `vector`, which replaces it); on a vector collection, replace the payloads of stored points (an id without a vector is refused, `VELES-016`; a point sent with a `vector` is refused, `VELES-014`) |
 | `get_points` | Retrieve points by IDs |
 | `delete_points` | Delete points by IDs |
 
@@ -296,10 +296,13 @@ string matching.
 | `VELES-002` | Collection not found |
 | `VELES-003` | Agent-memory entry not found |
 | `VELES-004` | Embedding or vector dimension differs from the stored dimension |
-| `VELES-009` | Wrong collection kind, bad quality mode, bad metric or fusion, config load failure |
+| `VELES-009` | Bad quality mode, bad metric or fusion, config load failure |
 | `VELES-010` | VelesQL parse error; a `MATCH` with no `collection` |
 | `VELES-011` | I/O error |
 | `VELES-012` | Payload could not be (de)serialized |
+| `VELES-014` | A vector written where none is stored: to a metadata collection, to a graph created without `dimension`, or with `upsert_metadata` to a vector collection |
+| `VELES-015` | A vector search on a collection that stores no vectors |
+| `VELES-016` | A new point without a vector on a vector collection |
 | `VELES-018` | A graph command aimed at a vector or metadata collection |
 | `VELES-038` | A VelesQL `$name` parameter unbound in `params`, or bound to a value its position cannot take |
 | `TASK_JOIN` | The plugin's blocking task panicked or was cancelled (`recoverable: false`); the one code core has no equivalent for |

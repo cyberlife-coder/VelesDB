@@ -541,7 +541,7 @@ impl ProceduralMemory {
         memory_helpers::attach_expiry(&mut payload, prior_expiry);
         let updated_point = Point::new(procedure_id, point.vector.clone(), Some(payload));
 
-        memory_helpers::upsert_points(&collection, vec![updated_point])?;
+        memory_helpers::write_back_points(&collection, vec![updated_point])?;
 
         Ok(())
     }

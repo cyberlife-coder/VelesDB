@@ -159,9 +159,8 @@ pub fn map_core_results(
 /// a vector collection as is, a graph or metadata collection through its
 /// structural vector view — the lookup core's gated reads use too. So a
 /// command never answers "not found" for a collection that exists;
-/// vector-semantic operations stay guarded by the engine (a metadata
-/// collection reports dimension 0, so a dense query fails its dimension
-/// check).
+/// vector-semantic operations stay guarded by the engine (a collection that
+/// stores no vectors refuses a dense query, `VELES-015`).
 pub fn require_collection(
     db: &velesdb_core::Database,
     name: &str,

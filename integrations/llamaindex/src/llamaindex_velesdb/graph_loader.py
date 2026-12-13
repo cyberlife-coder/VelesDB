@@ -521,8 +521,8 @@ class GraphLoader:
 
         A target loaded by this call resolves from ``graph_ids``. Otherwise a
         native graph collection is asked whether it already holds the node
-        (``id in graph``: a stored node payload, the check core applies before
-        accepting an edge). The in-memory graph store holds no nodes, so there
+        (``id in graph``: a node the graph stores and reads, with an embedding,
+        a payload or both). The in-memory graph store holds no nodes, so there
         only same-call targets resolve.
         """
         if target in graph_ids:

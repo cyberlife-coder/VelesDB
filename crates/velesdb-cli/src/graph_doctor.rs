@@ -1,11 +1,13 @@
 //! Core logic for `velesdb-cli graph doctor`.
 //!
 //! Detects and (optionally) repairs legacy "phantom" edges: edges present
-//! in a graph collection's edge store whose `source` or `target` node has
-//! no stored payload. These can only exist via WAL/snapshot replay at
-//! `Collection::open` — `add_edge`/`add_edges_batch` reject such edges
-//! outright (#1442) — so `doctor` exists purely to audit/repair databases
-//! created before that validation landed. Replay itself is intentionally
+//! in a graph collection's edge store whose `source` or `target` is no
+//! stored node — an id with neither an embedding nor a payload
+//! (`GraphCollection::node_is_stored`). These can only exist via
+//! WAL/snapshot replay at `Collection::open` —
+//! `add_edge`/`add_edges_batch` reject such edges outright (#1442) — so
+//! `doctor` exists purely to audit/repair databases created before that
+//! validation landed. Replay itself is intentionally
 //! left unvalidated (see `docs/CONCURRENCY_MODEL.md`): filtering edges at
 //! open time would silently drop data for legitimate edge-only graphs.
 //!
@@ -21,7 +23,7 @@ use velesdb_core::GraphCollection;
 const SAMPLE_SIZE: usize = 10;
 
 /// A single phantom edge: present in the edge store, missing one or both
-/// endpoint payloads.
+/// endpoint nodes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PhantomEdge {
     pub edge_id: u64,
@@ -53,37 +55,26 @@ impl DoctorMode {
     }
 }
 
-/// Returns whether `node_id` has a stored payload, memoizing lookups so a
-/// high-degree node is only queried once per scan.
-fn node_has_payload(
-    col: &GraphCollection,
-    cache: &mut HashMap<u64, bool>,
-    node_id: u64,
-) -> anyhow::Result<bool> {
-    if let Some(&cached) = cache.get(&node_id) {
-        return Ok(cached);
-    }
-    let has = col
-        .get_node_payload(node_id)
-        .map_err(|e| anyhow::anyhow!("{e}"))?
-        .is_some();
-    cache.insert(node_id, has);
-    Ok(has)
+/// Returns whether a node is stored under `node_id` — an embedding, a
+/// payload or both (`GraphCollection::node_is_stored`) — memoizing lookups
+/// so a high-degree node is only queried once per scan. Stored, not
+/// readable: a TTL-expired node is hidden from reads and its edges are no
+/// phantoms, and neither are those of a node stored without a payload.
+fn node_is_stored(col: &GraphCollection, cache: &mut HashMap<u64, bool>, node_id: u64) -> bool {
+    *cache
+        .entry(node_id)
+        .or_insert_with(|| col.node_is_stored(node_id))
 }
 
 /// Scans every edge in `col` and returns those whose source and/or target
-/// has no stored payload (legacy phantom edges).
-///
-/// # Errors
-///
-/// Returns an error if a node payload lookup fails.
-pub(crate) fn scan_phantom_edges(col: &GraphCollection) -> anyhow::Result<Vec<PhantomEdge>> {
+/// is no stored node (legacy phantom edges).
+pub(crate) fn scan_phantom_edges(col: &GraphCollection) -> Vec<PhantomEdge> {
     let edges = col.get_edges(None);
     let mut cache = HashMap::new();
     let mut phantoms = Vec::new();
     for edge in &edges {
-        let missing_source = !node_has_payload(col, &mut cache, edge.source())?;
-        let missing_target = !node_has_payload(col, &mut cache, edge.target())?;
+        let missing_source = !node_is_stored(col, &mut cache, edge.source());
+        let missing_target = !node_is_stored(col, &mut cache, edge.target());
         if missing_source || missing_target {
             phantoms.push(PhantomEdge {
                 edge_id: edge.id(),
@@ -95,7 +86,7 @@ pub(crate) fn scan_phantom_edges(col: &GraphCollection) -> anyhow::Result<Vec<Ph
             });
         }
     }
-    Ok(phantoms)
+    phantoms
 }
 
 /// Removes every phantom edge from the edge store. Returns the number
@@ -110,7 +101,7 @@ pub(crate) fn purge_phantom_edges(col: &GraphCollection, phantoms: &[PhantomEdge
 
 /// Seeds a minimal `{}` payload for every node referenced as a missing
 /// endpoint. Returns the number of distinct nodes stubbed. Naturally
-/// idempotent: once a node has a payload it no longer appears as missing
+/// idempotent: once a node is stored it no longer appears as missing
 /// on a re-scan.
 ///
 /// # Errors
@@ -192,7 +183,7 @@ fn print_report_table(collection: &str, phantoms: &[PhantomEdge], mode: DoctorMo
         return;
     }
     println!(
-        "  {} {} phantom edge(s) found (edge store references a node with no stored payload)\n",
+        "  {} {} phantom edge(s) found (edge store references a node that is not stored)\n",
         "⚠️".yellow(),
         phantoms.len().to_string().yellow()
     );

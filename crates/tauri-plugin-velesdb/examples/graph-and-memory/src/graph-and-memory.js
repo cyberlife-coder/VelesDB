@@ -74,16 +74,16 @@ async function subscribeToEvents() {
 async function knowledgeGraph() {
   log('--- knowledge graph ---');
 
-  // A graph collection is its own family: `upsert` and `search` reject it with
-  // VELES-009 ("Collection 'x' is not a vector collection").
-  // Omit `dimension` for a graph with no node embeddings.
+  // Omit `dimension` for a graph with no node embeddings. Such a graph stores
+  // no vector: `upsert` refuses one (VELES-014) and `search` has nothing to
+  // rank (VELES-015); its nodes are written with `upsert_metadata`.
   await invoke('plugin:velesdb|create_graph_collection', {
     request: { name: GRAPH },
   });
 
-  // Nodes must exist before any edge can reference them, and no IPC command
-  // creates them. This is the app's own Rust command — see
-  // ../src-tauri/src/velesdb_setup.rs.
+  // Nodes must exist before any edge can reference them. `upsert_metadata`
+  // on the graph would write them from here; this example seeds them through
+  // the app's own Rust command instead — see ../src-tauri/src/velesdb_setup.rs.
   const seeded = await invoke('seed_graph_nodes', { collection: GRAPH });
   log(`seeded ${seeded} graph nodes from Rust`);
 
@@ -202,7 +202,7 @@ async function agentMemory() {
 async function expectedFailures() {
   log('\n--- expected rejections ---');
 
-  // A graph collection is not a vector collection.
+  // This graph was created without `dimension`: it stores no vector to search.
   try {
     await invoke('plugin:velesdb|search', {
       request: { collection: GRAPH, vector: [1, 0, 0, 0], topK: 1 },

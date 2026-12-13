@@ -972,8 +972,8 @@ mod tests {
     fn test_schemaless_mode_rejects_dangling_edge() {
         // Regression guard (#1442): endpoint existence is required regardless
         // of schema strictness — a dangling edge would otherwise be invisible
-        // to all_node_ids()/MATCH, which both resolve nodes from the payload
-        // store rather than the edge store.
+        // to all_node_ids()/MATCH, which both read the stored nodes, never
+        // the edge store.
         let (collection, _temp) = create_graph_test_collection();
         let err = collection
             .add_edge(make_edge(1, 100, 200, "ANY_REL"))
@@ -1344,5 +1344,41 @@ mod tests {
                 collection.edge_exists(i) && collection.get_node_payload(source).unwrap().is_none();
             assert!(!is_phantom, "iteration {i}: phantom edge under stress");
         }
+    }
+
+    /// `min_depth > 1` with a `limit` returns the same deeper nodes on the
+    /// streaming fallback as on the CSR path: the nodes above `min_depth`
+    /// must not use up the limit.
+    #[test]
+    fn test_traverse_bfs_config_min_depth_respects_limit_on_streaming_path() {
+        let (collection, _temp) = create_test_collection();
+        // Three writes: the CSR rebuild is still debounced, so the streaming
+        // fallback answers.
+        add_edge_with_nodes(&collection, make_edge(1, 1, 2, "NEXT")).expect("e1");
+        add_edge_with_nodes(&collection, make_edge(2, 2, 3, "NEXT")).expect("e2");
+        add_edge_with_nodes(&collection, make_edge(3, 3, 4, "NEXT")).expect("e3");
+        let edge_store = &collection.graph.edge_store;
+        assert!(
+            !edge_store.csr_is_authoritative() && !edge_store.csr_rebuild_due(),
+            "the traversal below must take the streaming fallback"
+        );
+        let config = TraversalConfig::with_range(2, 3).with_limit(1);
+
+        let streamed: Vec<u64> = collection
+            .traverse_bfs_config(1, &config)
+            .iter()
+            .map(|r| r.target_id)
+            .collect();
+        let csr = collection.graph.edge_store.get_csr_snapshot();
+        let from_csr: Vec<u64> = crate::collection::graph::bfs_traverse_csr(&csr, 1, &config)
+            .iter()
+            .map(|r| r.target_id)
+            .collect();
+
+        assert_eq!(from_csr, vec![3]);
+        assert_eq!(
+            streamed, from_csr,
+            "min_depth=2, limit=1 must return node 3"
+        );
     }
 }

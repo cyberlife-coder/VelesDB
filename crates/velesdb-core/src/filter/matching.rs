@@ -115,19 +115,30 @@ enum ArrayMode {
     All,
 }
 
-/// Evaluates a geospatial distance on a known operand; a value that is not
-/// a `{lat, lng}` point is known not to satisfy it.
+/// Evaluates a geospatial distance on a known operand.
+///
+/// UNKNOWN (`None`) when no distance is defined: an off-globe reference
+/// point or a NaN threshold (the predicate itself is undefined, as with a
+/// `NULL` literal), or a stored point that is off the globe (treated like a
+/// null `GeoPoint`, see [`crate::geo_distance`]). Answering `false` there
+/// instead would let an enclosing `NOT` turn "no distance" into a match.
+/// A value that is not a `{lat, lng}` point is known not to satisfy it.
 fn match_geo_distance(
     operand: &Value,
     lat: f64,
     lng: f64,
     operator: crate::velesql::CompareOp,
     threshold: f64,
-) -> bool {
-    extract_geo_point(operand).is_some_and(|(plat, plng)| {
-        let dist = crate::geo_distance::great_circle_distance_m(plat, plng, lat, lng);
-        crate::geo_distance::distance_satisfies(dist, operator.into(), threshold)
-    })
+) -> Option<bool> {
+    use crate::geo_distance::{distance_satisfies, great_circle_distance_m, is_valid_coordinate};
+    if !is_valid_coordinate(lat, lng) || threshold.is_nan() {
+        return None;
+    }
+    let Some((plat, plng)) = extract_geo_point(operand) else {
+        return Some(false);
+    };
+    let dist = great_circle_distance_m(plat, plng, lat, lng)?;
+    Some(distance_satisfies(Some(dist), operator.into(), threshold))
 }
 
 /// Evaluates a geospatial bounding box on a known operand.
@@ -285,9 +296,7 @@ impl Condition {
                 operator,
                 threshold,
                 ..
-            } => Some(match_geo_distance(
-                operand, *lat, *lng, *operator, *threshold,
-            )),
+            } => match_geo_distance(operand, *lat, *lng, *operator, *threshold),
             Self::GeoBbox {
                 lat_min,
                 lng_min,
@@ -382,16 +391,22 @@ fn objects_equal(a: &serde_json::Map<String, Value>, b: &serde_json::Map<String,
             .all(|(key, x)| b.get(key).is_some_and(|y| values_equal(x, y)))
 }
 
-/// Compares two JSON values.
+/// Compares two JSON values: the one ordering a WHERE decides `<`, `<=`,
+/// `>`, `>=` and `BETWEEN` by. The payload mirror's bool column and a MATCH
+/// WHERE on a bool property call it too, so they order as this filter does.
 ///
-/// Returns `None` if the types are incompatible (e.g. Number vs String):
-/// such values are known not to satisfy any ordering. `NULL` operands never
-/// reach it — [`operand`] and [`known_literal`] make those UNKNOWN first.
-fn compare_values(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
+/// Booleans order `false < true`, as ORDER BY sorts them
+/// ([`crate::velesql::compare_json_values`]) and the graph range index
+/// ranges them. Returns `None` if the types are incompatible (e.g. Number
+/// vs String): such values are known not to satisfy any ordering. `NULL`
+/// operands never reach it — [`operand`] and [`known_literal`] make those
+/// UNKNOWN first.
+pub(crate) fn compare_values(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
     match (a, b) {
         // Exactly, an integer and a float included (`2^53 + 1 > 2^53.0`).
         (Value::Number(a), Value::Number(b)) => Some(crate::velesql::compare_numbers(a, b)),
         (Value::String(a), Value::String(b)) => Some(a.cmp(b)),
+        (Value::Bool(a), Value::Bool(b)) => Some(a.cmp(b)),
         _ => None,
     }
 }

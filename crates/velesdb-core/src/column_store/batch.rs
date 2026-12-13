@@ -247,20 +247,11 @@ impl ColumnStore {
                 Ok(UpsertResult::Inserted) => result.inserted += 1,
                 Ok(UpsertResult::Updated) => result.updated += 1,
                 Err(e) => {
-                    let pk = row
-                        .iter()
-                        .find(|(name, _)| {
-                            self.primary_key_column
-                                .as_ref()
-                                .is_some_and(|pk| pk.as_str() == *name)
-                        })
-                        .and_then(|(_, v)| {
-                            if let ColumnValue::Int(pk) = v {
-                                Some(*pk)
-                            } else {
-                                None
-                            }
-                        })
+                    // The key the row is keyed by, or 0 when it names none.
+                    let pk = self
+                        .primary_key_column
+                        .as_deref()
+                        .and_then(|pk_col| Self::extract_pk_value(row, pk_col).ok())
                         .unwrap_or(0);
                     result.failed.push((pk, e));
                 }

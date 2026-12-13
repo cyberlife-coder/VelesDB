@@ -185,3 +185,36 @@ fn test_insert_refuses_a_non_finite_vector() {
     let stmt = parse_insert("INSERT INTO vecs (id, vector) VALUES (1, $v)");
     assert!(execute(&db, &stmt, &params).is_err());
 }
+
+/// An `INSERT` or `UPSERT` states the whole row, and a row states no sparse
+/// vector: the postings the replaced row had are retired, as core's upsert
+/// retires them, on a vector collection and on a metadata-only one.
+#[test]
+fn test_upsert_retires_the_sparse_postings_of_the_row_it_replaces() {
+    let mut db = DatabaseInner::new();
+    db.create_collection("vecs", 4, "cosine")
+        .expect("test: create");
+    db.create_metadata_collection("docs").expect("test: create");
+    let params = parse_params(Some(r#"{"v": [1.0, 0.0, 0.0, 0.0]}"#)).expect("test: parse params");
+    let statements = [
+        ("vecs", "UPSERT INTO vecs (id, vector) VALUES (1, $v)"),
+        ("docs", "UPSERT INTO docs (id, title) VALUES (1, 'a')"),
+    ];
+
+    for (collection, sql) in statements {
+        let stmt = parse_insert(sql);
+        execute(&db, &stmt, &params).expect("test: first write");
+        let store = db.get_shared_store(collection).expect("test: store");
+        store
+            .borrow_mut()
+            .sparse_insert(1, &[7], &[1.0])
+            .expect("test: sparse insert");
+
+        execute(&db, &stmt, &params).expect("test: second write");
+
+        assert!(
+            !store.borrow_mut().sparse_remove(1),
+            "{collection}: the replaced row's postings must be gone"
+        );
+    }
+}
