@@ -216,7 +216,7 @@ fn test_explain_with_group_by_has_groupby_step() {
 }
 
 // =========================================================================
-// CREATE/DROP INDEX + ANALYZE no-op — nominal
+// CREATE/DROP INDEX no-op + ANALYZE statistics — nominal
 // =========================================================================
 
 #[test]
@@ -284,13 +284,25 @@ fn test_similarity_dim_mismatch_errors() {
         .contains("dimension mismatch"));
 }
 
+/// `EXPLAIN` answers as the read it explains would: a collection that does
+/// not exist has no plan, wherever the read names it.
 #[test]
-fn test_explain_missing_collection_surfaces_scan_step() {
+fn test_explain_names_a_missing_collection() {
     let mut db = DatabaseInner::new();
-    // EXPLAIN on a ghost collection: plan builder uses 0 rows hint, no error.
-    let r = execute(&mut db, "EXPLAIN SELECT * FROM ghost LIMIT 10", None)
-        .expect("test: explain ghost");
-    assert!(r.rows_json().contains("Scan"));
+    db.create_metadata_collection("real").expect("test: create");
+    for inner in [
+        "SELECT * FROM ghost LIMIT 10",
+        "SELECT * FROM real AS r JOIN ghost AS g ON r.id = g.id",
+        "SELECT * FROM real UNION SELECT * FROM ghost",
+    ] {
+        let err = execute(&mut db, &format!("EXPLAIN {inner}"), None)
+            .expect_err(inner)
+            .to_string();
+        assert!(
+            err.contains("Collection 'ghost' not found"),
+            "{inner}: {err}"
+        );
+    }
 }
 
 #[test]

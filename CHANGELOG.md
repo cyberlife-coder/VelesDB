@@ -1256,6 +1256,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **The WASM read gate is asked before a collection's rows, counts or edges
+  are read, and before it is looked up** (WASM, 2026-12-13). The `EXPLAIN`
+  of a `SELECT` or of a set operation, and `ANALYZE`, ran no gate at all:
+  both answer the collection's row count, and a caller the observer refuses
+  `SELECT` got it. Each now passes the gate first — that `EXPLAIN` the gate
+  of the read it explains, `ANALYZE` a `Select` on its collection, as core
+  asks. A `UNION` / `INTERSECT` / `EXCEPT` asked the gate operand by
+  operand, after resolving the first operand's collection, and `getEdges` /
+  `edgeCount` looked their collection up before asking: a refused caller
+  was answered "not found" or "denied" according to whether the collection
+  exists. A set operation now asks about every operand before resolving
+  any, and the two edge reads ask first. Collection names stay listable
+  without the gate (`SHOW COLLECTIONS`, `listCollections`).
+
 - **serde_json patched for three RustSec advisories** (deps, 2026-12-12).
   The Security Audit job failed on every pull request: `serde_json 1.0.154`
   deserializes a `RawValue` from a map without validating the JSON
@@ -1333,6 +1347,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file. Anything else is now a usage error (exit 2).
 
 ### Fixed
+
+- **A vector write behind an unreplayable WAL survives the next open** (core,
+  2026-12-13). A `vectors.wal` in which the scan from its first byte
+  reaches no CRC-valid record — a pre-CRC legacy
+  WAL, or a first record torn by a crash, such as a delete cut inside its
+  CRC — was left in place at open, whole or in part. The writer then
+  appended CRC frames behind it, and the following open read the old bytes
+  as a frame, landed inside the appended one, classified the file as legacy
+  again and truncated the acknowledged writes away: `store(5, …)` returned
+  `Ok` under `Fsync` and `retrieve(5)` was `None` after a reopen. After:
+  such a WAL is emptied at open (it holds nothing replay reads; the
+  persisted index is the recovered state), so the next append starts at a
+  frame boundary. A legacy WAL is therefore no longer preserved on disk.
+
+- **`/query` answers `404` for a missing collection on every statement**
+  (REST server, 2026-12-13). `DROP COLLECTION nope`, `DELETE FROM nope …`,
+  `TRUNCATE nope`, `DESCRIBE nope` and the other statements the mutation
+  dispatch runs answered `422` `VELESQL_MUTATION_ERROR`, where a `SELECT`,
+  an aggregation and `/query/explain` answer `404`
+  `VELESQL_COLLECTION_NOT_FOUND`, the status the endpoint documents. After:
+  they answer the same `404`, with the collection in `error.details`.
+
+- **`EXPLAIN` has no plan for a collection that does not exist** (core, REST
+  server, WASM, 2026-12-13). The `EXPLAIN SELECT * FROM nope` statement
+  answered a plan, and `/query/explain` looked at the `FROM` only, so
+  `SELECT * FROM a JOIN nope ON …` and `SELECT * FROM a UNION SELECT * FROM
+  nope` got one too — for a read that returns `CollectionNotFound`. After:
+  `Database::explain_query`, the `EXPLAIN` statement and `/query/explain`
+  return `CollectionNotFound` (`VELES-002`, `404` on REST) for the first
+  missing collection the plan reads — its `FROM`, a JOIN's other side, a
+  set-operation operand, a `MATCH` target or `@collection`, a `SELECT EDGES`
+  collection — after the read gate, so a refused caller is not told which
+  collections exist; `/query/explain` checked the `FROM` before the gate. A
+  scalar subquery stays out of the plan: the read runs it first, as a read
+  of its own, and a plan-only `EXPLAIN` neither runs it nor resolves its
+  collection. A `MATCH` that names no target keeps its plan, as before,
+  where the read is refused for want of one. The WASM `EXPLAIN` names a
+  missing collection as core does.
+
+- **VelesQL divides by a small non-zero number** (core, WASM, 2026-12-13).
+  `ORDER BY price / 0.00000001` and `LET s = price / rate` with a `rate` of
+  `1e-7` evaluated every row to `0`: the division-by-zero fallback compared
+  the divisor against `f32::EPSILON` (about `1.19e-7`), so any divisor at or
+  under it counted as zero and the sort fell back to ids. After: only a
+  divisor equal to zero yields `0`. The arithmetic is `f32`, so a divisor
+  smaller than `f32` can hold is that zero, and a quotient past `f32::MAX`
+  is infinite.
 
 - **A node stored with an embedding and no payload is an edge endpoint**
   (core, CLI, mobile, 2026-12-13). On a graph with embeddings, a point

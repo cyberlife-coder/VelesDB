@@ -95,7 +95,8 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns an error if the inner query is invalid.
+    /// What [`Database::explain_query`] returns: the inner query is invalid
+    /// or refused, or names a collection that does not exist.
     fn execute_explain_introspection(
         &self,
         inner_query: &crate::velesql::Query,

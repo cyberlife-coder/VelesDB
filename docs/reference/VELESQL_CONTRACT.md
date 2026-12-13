@@ -226,7 +226,21 @@ Current codes:
   executing the statement failed
 - `VELESQL_PARAMETER_ERROR`
 
-A statement that fails during execution answers `422` when the failure is
+A statement naming a collection that does not exist answers `404` with
+`VELESQL_COLLECTION_NOT_FOUND`, whichever statement it is — a `SELECT`, an
+aggregation, an `EXPLAIN`, or a DDL, DML, admin or introspection statement
+(2026-12-13; the last group answered `422` `VELESQL_MUTATION_ERROR` before).
+A plan-only `EXPLAIN` — the `EXPLAIN <read>` statement on `/query`, or the
+read itself on `/query/explain` without `analyze` — answers it for the
+collections its plan reads. A scalar subquery is a read of its own that the
+plan does not run, so its collection is not resolved: the plan is returned,
+and the read it describes answers the `404`. A `MATCH` that names no target
+collection has a plan too, where the read answers `422`
+`VELESQL_MISSING_COLLECTION`; a missing `@collection` in it is still a `404`.
+On `/query/explain` a `MATCH` target rides in `params._collection` only: the
+request has no `collection` field, and one sent in the body is ignored.
+
+Any other statement that fails during execution answers `422` when the failure is
 the client's (`Error::is_caller_error`: a query error, an unsupported shape,
 a guard-rail ceiling the query crossed, a `WITH (timeout_ms = N)` budget
 tighter than the server's limit running out, …) and the engine's own status

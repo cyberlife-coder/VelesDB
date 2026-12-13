@@ -46,8 +46,9 @@ pub(crate) fn execute(
 ) -> Result<Vec<QueryResultRow>, ExecError> {
     // Read-path gate (audit F-5.4, #1392): consulted before any store access.
     // Placed ahead of the JOIN early-return below so joined SELECTs are gated
-    // too. Set-operation operands re-enter here via `velesql_setops::run_select`,
-    // so each operand is gated with its own source collection.
+    // too. A set operation gates all its operands itself
+    // (`velesql_setops::check_read_access`) and runs each through
+    // [`execute_operand`].
     check_select(db, &query.select, params)?;
 
     if !query.let_bindings.is_empty() {
@@ -83,17 +84,21 @@ fn with_base_columns(select: &SelectStatement) -> std::borrow::Cow<'_, SelectSta
 /// DISTINCT / ORDER BY / OFFSET / LIMIT but not projected, so the compound
 /// keys and combines them (`velesdb_core::velesql::execute_compound`).
 ///
+/// The caller has asked the read gate about every operand
+/// ([`crate::velesql_setops::check_read_access`]) before running the first
+/// one.
+///
 /// # Errors
 ///
-/// What [`execute`] refuses, and an operand that joins or aggregates: its
-/// rows are not points a set operation can combine here.
+/// What [`execute`] refuses past the gate, and an operand that joins or
+/// aggregates: its rows are not points a set operation can combine here.
 pub(crate) fn execute_operand(
     db: &mut DatabaseInner,
     query: &Query,
     params: &Params,
     rank_inputs: &[String],
 ) -> Result<Vec<SearchResult>, ExecError> {
-    check_select(db, &query.select, params)?;
+    check_query_vectors(db, &query.select, params)?;
     if !query.let_bindings.is_empty() {
         return Err(ExecError::refused("LET bindings are not supported in WASM"));
     }
@@ -169,11 +174,13 @@ fn scan(
 /// and each JOIN's secondary collection, whose rows the join merges into the
 /// result. Zero-overhead when no observer is registered.
 ///
-/// The source is asked as core classifies the statement: a `NEAR` in the
-/// WHERE makes it a vector search — the kind `WasmCollectionHandle.search`
-/// asks with — so a policy refusing vector search is not bypassed through
-/// VelesQL.
-fn check_select_access(db: &DatabaseInner, select: &SelectStatement) -> Result<(), ExecError> {
+/// A `NEAR`, `NEAR_FUSED` or `SPARSE_NEAR` in the WHERE makes the source's
+/// read a vector search — the kind `WasmCollectionHandle.search` asks with
+/// — so a policy refusing vector search is not bypassed through VelesQL.
+pub(crate) fn check_select_access(
+    db: &DatabaseInner,
+    select: &SelectStatement,
+) -> Result<(), ExecError> {
     let kind = if select
         .where_clause
         .as_ref()
@@ -457,10 +464,10 @@ fn reject_single_branch_weighted_fusion(
 }
 
 /// The `NEAR` query vector, bound, with only finite components as core's
-/// search requires. Its dimension is not checked again: [`check_select`],
-/// which [`execute`] and [`execute_operand`] — the only callers of the scans
-/// reaching here — run before any row is read, refused one the collection
-/// cannot score.
+/// search requires. Its dimension is not checked again:
+/// [`check_query_vectors`], which [`execute`] and [`execute_operand`] — the
+/// only callers of the scans reaching here — run before any row is read,
+/// refused one the collection cannot score.
 pub(crate) fn resolve_query_vector(
     vs: &VectorSearch,
     params: &Params,

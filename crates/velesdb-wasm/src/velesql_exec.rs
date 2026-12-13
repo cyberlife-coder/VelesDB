@@ -26,7 +26,7 @@
 //! | `DELETE FROM coll WHERE …`                  | full             |
 //! | `CREATE COLLECTION / DROP / TRUNCATE`       | full             |
 //! | `CREATE INDEX / DROP INDEX`                 | **accepted no-op** (brute-force; explains expected behaviour) |
-//! | `ANALYZE coll`                              | **accepted no-op** (returns synthetic stats) |
+//! | `ANALYZE coll`                              | synthetic stats (row count, dimension); a gated read |
 //! | `EXPLAIN <query>`                           | full (synth plan) |
 //! | `SHOW COLLECTIONS`                          | full             |
 //! | `DESCRIBE COLLECTION <name>`                | full             |

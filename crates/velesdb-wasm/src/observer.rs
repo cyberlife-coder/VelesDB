@@ -27,19 +27,24 @@
 
 use std::rc::Rc;
 
-/// The read operation being gated (wasm-local mirror of core's
-/// `QueryOperationKind`).
+/// The read operation being gated: three of the five kinds of core's
+/// `QueryOperationKind`. The gated reads include no full-text search, so
+/// core's `TextSearch` and `HybridSearch` have no counterpart here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WasmQueryOperationKind {
-    /// Dense vector similarity search: `WasmCollectionHandle::search`, and a
-    /// VelesQL `SELECT` whose WHERE holds a `NEAR`, as core classifies it.
+    /// Vector search: `WasmCollectionHandle::search`, and a VelesQL `SELECT`
+    /// — or an operand of a set operation — whose WHERE holds a `NEAR`, a
+    /// `NEAR_FUSED` or a `SPARSE_NEAR`.
     VectorSearch,
-    /// Relational-style VelesQL `SELECT` (incl. JOIN / aggregation / FUSION /
-    /// `similarity()` / set operations — they all funnel through
-    /// `velesql_select::execute`); a JOIN's secondary collection is read as
-    /// one, whatever the source's kind.
+    /// A read that runs no vector search: any other VelesQL `SELECT` or
+    /// set-operation operand (incl. JOIN / aggregation / a `similarity()`
+    /// threshold), a JOIN's secondary collection whatever the source's
+    /// kind, `DESCRIBE COLLECTION`, `ANALYZE`, and
+    /// `WasmCollectionHandle::len` / `is_empty`. The `EXPLAIN` of a `SELECT`
+    /// asks what the `SELECT` would (`velesql_select::check_select_access`).
     Select,
-    /// Graph traversal: VelesQL `MATCH` and `SELECT EDGES`.
+    /// Graph traversal: VelesQL `MATCH` and `SELECT EDGES`, and the graph
+    /// API's edge listing and edge count.
     GraphTraversal,
 }
 
@@ -51,8 +56,9 @@ pub enum WasmQueryOperationKind {
 /// carry identity/tenant hints through untouched (mirrors core's context).
 #[derive(Debug, Clone)]
 pub struct WasmQueryAccessContext<'a> {
-    /// Target collection (or graph) name. Best-effort for `MATCH`, where the
-    /// graph is inferred from the pattern; empty string when unresolved.
+    /// The collection the read is asked about. A `MATCH` is asked about its
+    /// target — the `_collection` param, or the default `graph` store — and
+    /// then about each `@collection` its pattern names.
     pub collection: &'a str,
     /// Which read path is executing.
     pub operation: WasmQueryOperationKind,
@@ -80,8 +86,8 @@ pub enum WasmAccessDecision {
 /// Deliberately **not** `Send`/`Sync` (see module docs). Register an
 /// implementation via
 /// [`WasmDatabase::register_observer`](crate::WasmDatabase::register_observer);
-/// every read routed through the database (`search`, VelesQL `SELECT` /
-/// `MATCH` / `SELECT EDGES`) consults it before touching the store.
+/// the reads [`WasmQueryOperationKind`] lists consult it before touching
+/// the store.
 pub trait WasmObserver {
     /// Called immediately before a read executes. Returns [`WasmAccessDecision`].
     ///

@@ -59,7 +59,9 @@ console.log(r.kind, r.rowCount, r.rowsJson);  // rows 1 [{"title":"world"}]
 
 `EXPLAIN` uses the same plan vocabulary as the REST server (core's
 `QueryPlan::to_plan_steps()`), so a plan captured in the browser is comparable
-to a server plan:
+to a server plan. It answers as the read it explains would: a registered
+observer that refuses the read refuses its plan, and a collection the read
+names that does not exist is `Collection '…' not found`, not a plan:
 
 ```javascript
 const plan = db.executeQuery('EXPLAIN SELECT title FROM docs WHERE views > 10', null);

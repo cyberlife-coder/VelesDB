@@ -1,10 +1,12 @@
 //! DDL dispatch for the WASM VelesQL executor (S4-13).
 //!
 //! Maps `CREATE COLLECTION`, `DROP COLLECTION`, `TRUNCATE`, `CREATE INDEX`,
-//! `DROP INDEX`, and `ANALYZE` AST nodes to the corresponding mutations on
-//! [`crate::database::DatabaseInner`]. Index DDL and `ANALYZE` are accepted
-//! as no-ops with a descriptive message so JavaScript callers can exercise
-//! the full VelesQL surface without crafting branch-specific SQL.
+//! `DROP INDEX`, and `ANALYZE` AST nodes to the corresponding operations on
+//! [`crate::database::DatabaseInner`]. Index DDL is accepted as a no-op with
+//! a descriptive message so JavaScript callers can exercise the full VelesQL
+//! surface without crafting branch-specific SQL. `ANALYZE` changes nothing
+//! either, but it reads: it answers the collection's row count and
+//! dimension, once the read gate has let it.
 
 use velesdb_core::velesql::{
     AnalyzeStatement, CreateCollectionKind, CreateCollectionStatement, DdlStatement,
@@ -15,8 +17,8 @@ use crate::database::DatabaseInner;
 use crate::exec_error::ExecError;
 use crate::velesql_result::QueryResultRow;
 
-/// Executes any supported DDL statement. Index / ANALYZE DDL return a row
-/// with a human-readable note so the JS caller sees *something*.
+/// Executes any supported DDL statement. Index DDL and `ANALYZE` return a
+/// row with a human-readable note so the JS caller sees *something*.
 pub(crate) fn execute(
     db: &mut DatabaseInner,
     stmt: &DdlStatement,
@@ -121,8 +123,14 @@ fn truncate(db: &mut DatabaseInner, stmt: &TruncateStatement) -> Result<(), Exec
     Ok(())
 }
 
-/// `ANALYZE` returns synthetic statistics about the target collection.
+/// `ANALYZE` returns synthetic statistics about the target collection: its
+/// row count is a read, which the gate decides before the collection is
+/// looked up — a `Select`, as core asks for the same statement.
 fn analyze(db: &DatabaseInner, stmt: &AnalyzeStatement) -> Result<QueryResultRow, ExecError> {
+    db.check_query_access(
+        &stmt.collection,
+        crate::observer::WasmQueryOperationKind::Select,
+    )?;
     let store = db.get_shared_store(&stmt.collection)?;
     let borrowed = store.borrow();
     let payload = serde_json::json!({

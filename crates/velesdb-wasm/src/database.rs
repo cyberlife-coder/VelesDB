@@ -46,10 +46,11 @@ pub(crate) struct DatabaseInner {
     /// Optional read-path control-plane hook (audit F-5.4, #1392).
     ///
     /// `None` on the open path (zero overhead — the gate is a single `Option`
-    /// check). When `Some`, every governed read (`search`, VelesQL `SELECT` /
-    /// `MATCH` / `SELECT EDGES`) consults it before touching the store. Held
-    /// as `Rc<dyn WasmObserver>` — deliberately non-`Send` to match the
-    /// single-threaded `Rc<RefCell<VectorStore>>` store graph.
+    /// check). When `Some`, every governed read of the database — the ones
+    /// [`WasmQueryOperationKind`] lists — consults it before touching the
+    /// store; a collection handle consults the one it was obtained under.
+    /// Held as `Rc<dyn WasmObserver>` — deliberately non-`Send` to
+    /// match the single-threaded `Rc<RefCell<VectorStore>>` store graph.
     observer: Option<Rc<dyn WasmObserver>>,
 }
 
@@ -334,10 +335,9 @@ impl WasmDatabase {
     ///
     /// This is the internal Rust seam: `dyn WasmObserver` is not a
     /// `wasm_bindgen`-compatible type, so JS registration would require a
-    /// concrete adapter wrapping a JS callback (documented follow-up). Reads
-    /// routed through the database after this call — `search` on handles
-    /// obtained afterwards, and every VelesQL `SELECT` / `MATCH` /
-    /// `SELECT EDGES` — consult the observer before touching the store.
+    /// concrete adapter wrapping a JS callback (documented follow-up). The
+    /// reads [`WasmQueryOperationKind`] lists consult the observer before
+    /// touching the store — on a handle, only one obtained after this call.
     pub fn register_observer(&mut self, observer: Rc<dyn WasmObserver>) {
         self.inner.register_observer(observer);
     }
@@ -592,8 +592,9 @@ impl WasmDatabase {
     /// may).
     ///
     /// # Errors
-    /// Throws an `Error` whose `code` is `VELES-002` when the collection does
-    /// not exist, `VELES-037` when the read gate denies it.
+    /// Throws an `Error` whose `code` is `VELES-037` when the read gate
+    /// denies it — asked first, whether or not the collection exists —
+    /// `VELES-002` when the collection does not exist.
     #[wasm_bindgen(js_name = getEdges)]
     pub fn get_edges(&self, name: &str, label: Option<String>) -> Result<String, JsValue> {
         let edges = self
@@ -635,8 +636,9 @@ impl WasmDatabase {
     /// The number of edges in collection `name`.
     ///
     /// # Errors
-    /// Throws an `Error` whose `code` is `VELES-002` when the collection does
-    /// not exist, `VELES-037` when the read gate denies it.
+    /// Throws an `Error` whose `code` is `VELES-037` when the read gate
+    /// denies it — asked first, whether or not the collection exists —
+    /// `VELES-002` when the collection does not exist.
     #[wasm_bindgen(js_name = edgeCount)]
     pub fn edge_count(&self, name: &str) -> Result<usize, JsValue> {
         self.inner
@@ -668,7 +670,8 @@ impl WasmDatabase {
 pub struct WasmCollectionHandle {
     inner: SharedStore,
     /// Observer snapshotted from the database at [`WasmDatabase::get_collection`]
-    /// time. `None` (the common case) makes [`Self::search`] gate a no-op.
+    /// time. `None` (the common case) makes the gate of [`Self::search`] and
+    /// [`Self::len`] a no-op.
     observer: Option<Rc<dyn WasmObserver>>,
     /// Collection name, carried for the read-path gate context.
     name: String,

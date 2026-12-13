@@ -10,6 +10,11 @@
 //! `ExplainStep` wire keys (`step`, `operation`, `description`,
 //! `estimated_rows`, `estimation_method`).
 //!
+//! `EXPLAIN` answers as the read it explains would: the statement passes
+//! that read's gate, and a collection the read names that does not exist is
+//! core's `CollectionNotFound`, as in core's `Database::explain_query`
+//! ([`check_read`]).
+//!
 //! Only concerns with no core plan node stay local:
 //! - **DML/DDL** rows — core plans cover reads only;
 //! - **compound** (`UNION`/…) combine rows, folded into `Filter`-class steps;
@@ -25,8 +30,12 @@ use crate::exec_error::ExecError;
 use crate::velesql_result::QueryResultRow;
 
 /// Builds an EXPLAIN plan as a sequence of synthetic rows (one per step).
+///
+/// # Errors
+///
+/// What the explained read answers before it reads a row ([`check_read`]).
 pub(crate) fn explain(db: &DatabaseInner, query: &Query) -> Result<Vec<QueryResultRow>, ExecError> {
-    step_rows(db, query)
+    step_rows(db, query)?
         .into_iter()
         .enumerate()
         .map(|(i, row)| QueryResultRow::synthetic(row.to_json(i + 1)))
@@ -90,15 +99,15 @@ impl StepRow {
     }
 }
 
-fn step_rows(db: &DatabaseInner, query: &Query) -> Vec<StepRow> {
+fn step_rows(db: &DatabaseInner, query: &Query) -> Result<Vec<StepRow>, ExecError> {
     if let Some(dml) = &query.dml {
-        return explain_dml(dml);
+        return Ok(explain_dml(dml));
     }
     if query.ddl.is_some() {
-        return vec![StepRow::plain(
+        return Ok(vec![StepRow::plain(
             "FullScan",
             "Schema change (DDL) — no scan involved.",
-        )];
+        )]);
     }
     let plan = QueryPlan::from_query(query);
     let mut rows: Vec<StepRow> = plan
@@ -107,24 +116,46 @@ fn step_rows(db: &DatabaseInner, query: &Query) -> Vec<StepRow> {
         .map(StepRow::from_core)
         .collect();
     if query.match_clause.is_none() {
-        enrich_leading_scan(&mut rows, db, &query.select.from);
+        check_read(db, query)?;
+        enrich_leading_scan(&mut rows, db, &query.select.from)?;
     }
     append_compound_rows(&mut rows, query);
-    rows
+    Ok(rows)
+}
+
+/// What the read `query` states answers before it reads a row: its gate,
+/// asked about every collection it names, then core's `CollectionNotFound`
+/// (`VELES-002`) for one that does not exist — after the gate, so a refused
+/// caller learns nothing about which collections exist.
+fn check_read(db: &DatabaseInner, query: &Query) -> Result<(), ExecError> {
+    crate::velesql_setops::check_read_access(db, query)?;
+    for select in crate::velesql_setops::selects(query) {
+        db.get_shared_store(&select.from)?;
+        for join in &select.joins {
+            db.get_shared_store(&join.table)?;
+        }
+    }
+    Ok(())
 }
 
 /// Injects the WASM store's real row count into the leading scan step. The
 /// core plan (built without collection stats) carries no scan estimate.
-fn enrich_leading_scan(rows: &mut [StepRow], db: &DatabaseInner, collection: &str) {
+fn enrich_leading_scan(
+    rows: &mut [StepRow],
+    db: &DatabaseInner,
+    collection: &str,
+) -> Result<(), ExecError> {
     if let Some(scan) = rows
         .first_mut()
         .filter(|r| matches!(r.operation.as_str(), "FullScan" | "VectorSearch"))
     {
         if scan.estimated_rows.is_none() {
-            scan.estimated_rows = Some(row_count_hint(db, collection));
+            let row_count = db.get_shared_store(collection)?.borrow().ids.len();
+            scan.estimated_rows = Some(row_count as u64);
             scan.estimation_method = Some("row count".to_string());
         }
     }
+    Ok(())
 }
 
 fn append_compound_rows(rows: &mut Vec<StepRow>, query: &Query) {
@@ -156,12 +187,6 @@ fn explain_dml(dml: &velesdb_core::velesql::DmlStatement) -> Vec<StepRow> {
         _ => "Unsupported DML variant".to_string(),
     };
     vec![StepRow::plain("FullScan", description)]
-}
-
-fn row_count_hint(db: &DatabaseInner, name: &str) -> u64 {
-    db.get_shared_store(name)
-        .map(|s| s.borrow().ids.len() as u64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

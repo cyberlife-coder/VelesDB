@@ -108,15 +108,16 @@ impl DatabaseInner {
     ///
     /// # Errors
     ///
-    /// Returns an error when the collection does not exist or the read gate
-    /// denies it.
+    /// Returns an error when the read gate denies it — asked first, so a
+    /// refused caller is not told whether the collection exists — or the
+    /// collection does not exist.
     pub(crate) fn edges(
         &self,
         collection: &str,
         label: Option<&str>,
     ) -> Result<Vec<EdgeOutput>, ExecError> {
-        self.require_collection(collection)?;
         self.check_query_access(collection, WasmQueryOperationKind::GraphTraversal)?;
+        self.require_collection(collection)?;
         Ok(self
             .get_graph_store(collection)
             .map_or_else(Vec::new, |store| {
@@ -177,11 +178,11 @@ impl DatabaseInner {
     ///
     /// # Errors
     ///
-    /// Returns an error when the collection does not exist or the read gate
-    /// denies it.
+    /// Returns an error when the read gate denies it — asked first, as
+    /// [`Self::edges`] does — or the collection does not exist.
     pub(crate) fn edge_count(&self, collection: &str) -> Result<usize, ExecError> {
-        self.require_collection(collection)?;
         self.check_query_access(collection, WasmQueryOperationKind::GraphTraversal)?;
+        self.require_collection(collection)?;
         Ok(self
             .get_graph_store(collection)
             .map_or(0, |store| store.borrow().edges().len()))

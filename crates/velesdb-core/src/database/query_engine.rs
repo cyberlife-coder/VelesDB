@@ -266,7 +266,15 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns an error if the query is invalid or the read gate refuses it.
+    /// Returns an error if the query is invalid or the read gate refuses it,
+    /// and [`Error::CollectionNotFound`] when a collection the plan reads —
+    /// its `FROM`, a JOIN's other side, a set-operation operand, a `MATCH`
+    /// target or `@collection`, a `SELECT EDGES` collection — does not
+    /// exist. A scalar subquery is a read of its own, run before the
+    /// statement is planned: a plan-only `EXPLAIN` neither runs it nor
+    /// resolves its collection. A `MATCH` that names no target is planned
+    /// — there is none to resolve — where the read refuses it for want of
+    /// one.
     pub fn explain_query(
         &self,
         query: &crate::velesql::Query,
@@ -303,6 +311,9 @@ impl Database {
     ) -> Result<crate::velesql::QueryPlan> {
         crate::velesql::QueryValidator::validate(query)?;
         self.authorize_unscoped_statement(query, params, decisions)?;
+        // After the gate, so a refused caller learns nothing about which
+        // collections exist.
+        self.resolve_read_sources(query, params)?;
 
         let plan_key = self.build_plan_key(query);
 
@@ -739,21 +750,52 @@ impl Database {
     /// RF-DEDUP: Shared by `build_plan_key` and `populate_plan_cache`, which
     /// both need the same sorted collection-name list from the query AST.
     fn referenced_collection_names(query: &crate::velesql::Query) -> Vec<String> {
-        let mut names = vec![query.select.from.clone()];
-        for join in &query.select.joins {
-            names.push(join.table.clone());
-        }
-        if let Some(ref compound) = query.compound {
-            for (_, right_select) in &compound.operations {
-                names.push(right_select.from.clone());
-                for join in &right_select.joins {
-                    names.push(join.table.clone());
-                }
-            }
-        }
+        let mut names: Vec<String> = Self::select_sources(query).map(str::to_string).collect();
         names.sort();
         names.dedup();
         names
+    }
+
+    /// Every collection name the SELECT `query` states reads, in the order
+    /// the read resolves them: its `FROM` and its JOINs, then those of each
+    /// set-operation operand.
+    fn select_sources(query: &crate::velesql::Query) -> impl Iterator<Item = &str> {
+        let operands = query.compound.iter().flat_map(|c| &c.operations);
+        std::iter::once(&query.select)
+            .chain(operands.map(|(_, select)| select))
+            .flat_map(|select| {
+                let joined = select.joins.iter().map(|join| join.table.as_str());
+                std::iter::once(select.from.as_str()).chain(joined)
+            })
+    }
+
+    /// Resolves every collection the plan of `query` reads, as the read
+    /// would before its first row — the ones the plan-only gate decides
+    /// ([`Self::authorize_unscoped_statement`]); a scalar subquery is not
+    /// among them.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::CollectionNotFound`] for the first one that does not exist.
+    fn resolve_read_sources(
+        &self,
+        query: &crate::velesql::Query,
+        params: &std::collections::HashMap<String, serde_json::Value>,
+    ) -> Result<()> {
+        if query.is_match_query() {
+            if let Some(name) = crate::velesql::collection_target(query, params)? {
+                self.resolve_collection(name)?;
+            }
+            return self.match_sources(query.match_clause.as_ref()).map(drop);
+        }
+        if let Some(DmlStatement::SelectEdges(stmt)) = &query.dml {
+            return self.resolve_collection(&stmt.collection).map(drop);
+        }
+        // A statement that is not a read names no `FROM`.
+        for name in Self::select_sources(query).filter(|name| !name.is_empty()) {
+            self.resolve_collection(name)?;
+        }
+        Ok(())
     }
 
     /// The collections `clause`'s `@collection` annotations name, resolved

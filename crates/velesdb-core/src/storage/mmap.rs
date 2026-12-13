@@ -452,7 +452,8 @@ impl MmapStorage {
     /// Crash-safe ordering (#898): apply WAL entries → flush the recovered mmap
     /// → persist `vectors.idx` → only then truncate the WAL. Truncating before
     /// the mmap and index are durable would lose the replayed writes on a crash
-    /// in that window.
+    /// in that window. A WAL with no replayable entry has no such window and is
+    /// emptied by the replay itself.
     ///
     /// Returns the deduplicated ids touched by the replay so the caller can
     /// reconcile the persisted HNSW index against them after the WAL is gone.

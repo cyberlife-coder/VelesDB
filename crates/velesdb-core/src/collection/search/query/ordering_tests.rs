@@ -333,6 +333,36 @@ mod tests {
         );
     }
 
+    /// Only a divisor of exactly zero takes the `0.0` fallback: a small
+    /// non-zero one divides. `f32::EPSILON` is the gap after `1.0`, not a zero
+    /// test, and using it as one flattened every `x / 1e-8` sort key to `0.0`.
+    #[test]
+    fn test_arithmetic_division_by_small_nonzero_divisor_divides() {
+        let divide_one_by = |divisor: f64| {
+            let expr = ArithmeticExpr::BinaryOp {
+                left: Box::new(ArithmeticExpr::Literal(1.0)),
+                op: ArithmeticOp::Div,
+                right: Box::new(ArithmeticExpr::Literal(divisor)),
+            };
+            evaluate_arithmetic(&expr, &ScoreContext::new(0.0, None))
+        };
+        let quotient = divide_one_by(1e-8);
+        assert!(
+            (quotient - 1e8).abs() < 16.0,
+            "1 / 1e-8 should be 1e8, got {quotient}"
+        );
+        let negative = divide_one_by(-1e-8);
+        assert!(
+            (negative + 1e8).abs() < 16.0,
+            "1 / -1e-8 should be -1e8, got {negative}"
+        );
+        let by_negative_zero = divide_one_by(-0.0);
+        assert!(
+            by_negative_zero.abs() < 1e-9,
+            "division by -0.0 is a division by zero, got {by_negative_zero}"
+        );
+    }
+
     #[test]
     fn test_arithmetic_eval_subtraction() {
         let expr = ArithmeticExpr::BinaryOp {
@@ -471,6 +501,27 @@ mod tests {
             ];
             col.upsert(points).expect("upsert");
             (dir, col)
+        }
+
+        /// Dividing by a positive constant keeps the order of the field, however
+        /// small the constant: `priority / 0.00000001` sorts as `priority`.
+        #[test]
+        fn test_order_by_division_by_small_constant_keeps_field_order() {
+            let (_dir, col) = setup_ordered_collection();
+            let ids = |query: &str| -> Vec<u64> {
+                let parsed = Parser::parse(query).expect("parse");
+                col.execute_query(&parsed, &HashMap::new())
+                    .expect("execute")
+                    .iter()
+                    .map(|r| r.point.id)
+                    .collect()
+            };
+
+            assert_eq!(
+                ids("SELECT * FROM test ORDER BY priority / 0.00000001 DESC LIMIT 10"),
+                [1, 3, 2],
+                "priorities 3, 2, 1"
+            );
         }
 
         #[test]
