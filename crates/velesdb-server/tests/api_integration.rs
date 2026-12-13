@@ -1707,6 +1707,7 @@ async fn test_velesql_mutation_collection_not_found() {
         "DELETE FROM nonexistent WHERE id = 1",
         "TRUNCATE nonexistent",
         "DESCRIBE nonexistent",
+        "EXPLAIN SELECT * FROM nonexistent",
     ] {
         let response = app
             .clone()

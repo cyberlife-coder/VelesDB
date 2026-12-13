@@ -99,6 +99,24 @@ fn test_execute_query_validation_error_returns_query_error() {
 // explain_query
 // =========================================================================
 
+/// The `EXPLAIN` statement plans a read of a collection: one that does not
+/// exist has no plan, and the statement names it as the read itself would.
+#[test]
+fn test_explain_statement_names_a_missing_collection() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(dir.path()).unwrap();
+
+    let query = Parser::parse("EXPLAIN SELECT * FROM nope").unwrap();
+    let err = db
+        .execute_query(&query, &std::collections::HashMap::new())
+        .expect_err("no plan for a collection that does not exist");
+
+    assert!(
+        matches!(&err, crate::Error::CollectionNotFound(name) if name == "nope"),
+        "got {err:?}"
+    );
+}
+
 #[test]
 fn test_explain_query_returns_valid_plan() {
     let dir = tempdir().unwrap();

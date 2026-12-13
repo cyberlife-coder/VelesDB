@@ -253,7 +253,9 @@ fn evaluate_arithmetic_inner(expr: &ArithmeticExpr, ctx: &ScoreContext<'_>, dept
 ///
 /// Only a divisor equal to zero (`0.0` or `-0.0`) takes that fallback. Any
 /// other divisor divides, however small: `f32::EPSILON` is the gap after
-/// `1.0`, not a zero test.
+/// `1.0`, not a zero test. The operands are `f32`: a literal or a payload
+/// value too small for one has already become that zero, and a quotient past
+/// `f32::MAX` is infinite.
 fn apply_op(op: ArithmeticOp, l: f32, r: f32) -> f32 {
     match op {
         ArithmeticOp::Add => l + r,

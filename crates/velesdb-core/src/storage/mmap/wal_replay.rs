@@ -130,10 +130,11 @@ pub(crate) fn replay_wal_to_index(
     touched_ids: &mut Vec<u64>,
 ) -> io::Result<usize> {
     let Some((mut reader, file_len)) = open_crc_wal(wal_path)? else {
-        // Not CRC-framed: no record in the file validates, so it holds
-        // nothing replay can reach. Empty it, so later appends start at a
-        // frame boundary instead of landing behind bytes the next open
-        // cannot read past (#2754).
+        // Not CRC-framed: the format scan, which starts at offset 0 and
+        // stops at the first byte that begins no record, reached no record
+        // that validates, so replay reads nothing from the file. Empty it,
+        // so later appends start at a frame boundary instead of landing
+        // behind bytes the next open cannot read past (#2754).
         discard_unreplayable_wal(wal_path)?;
         return Ok(0);
     };
@@ -161,7 +162,7 @@ pub(crate) fn truncate_wal(wal_path: &Path) -> io::Result<()> {
     file.sync_all()
 }
 
-/// Empties a WAL that holds no CRC-valid record.
+/// Empties a WAL in which the format scan reaches no CRC-valid record.
 ///
 /// Replay reads nothing from such a file — a pre-#317 legacy WAL, or the
 /// remains of a record torn by a crash — and the persisted index is the

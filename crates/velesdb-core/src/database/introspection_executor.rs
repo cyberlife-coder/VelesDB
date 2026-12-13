@@ -95,7 +95,9 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns an error if the inner query is invalid.
+    /// Returns an error if the inner query is invalid or refused, and
+    /// [`Error::CollectionNotFound`] when the collection it reads does not
+    /// exist: the statement answers as the read it explains would.
     fn execute_explain_introspection(
         &self,
         inner_query: &crate::velesql::Query,
@@ -103,6 +105,11 @@ impl Database {
         decisions: &GateDecisions,
     ) -> Result<Vec<SearchResult>> {
         let plan = self.explain_query_ctx(inner_query, params, decisions)?;
+        // After the gate, so a refused caller learns nothing about which
+        // collections exist.
+        if let Some(name) = crate::velesql::collection_target(inner_query, params)? {
+            self.resolve_collection(name)?;
+        }
         let plan_json = serde_json::to_value(&plan)
             .unwrap_or_else(|_| serde_json::json!({"error": "failed to serialize plan"}));
 

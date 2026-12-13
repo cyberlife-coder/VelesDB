@@ -168,7 +168,8 @@ The vector WAL is **CRC32-framed**: each record carries a trailing CRC that is
 verified before the record is applied. Length fields read from the WAL (payload
 byte length, vector dimension) are bounded against the remaining file size
 before any buffer is allocated, so a corrupt or malicious length field cannot
-drive an unbounded allocation. A WAL in which *no* record validates its CRC is
+drive an unbounded allocation. A WAL in which the scan from its first byte
+reaches *no* record that validates its CRC is
 treated as the pre-CRC **legacy format**: it is not replayed (the persisted
 index is authoritative for that data) and it is emptied at open, because a CRC
 frame appended behind bytes replay cannot read would itself be unreadable on
