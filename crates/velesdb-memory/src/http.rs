@@ -127,6 +127,11 @@ pub fn http_max_sessions_from_env() -> usize {
 /// 30 minutes — so the old default let a routine pause expire the session.
 /// Sixty minutes puts the timeout beyond those normal silences.
 ///
+/// Idle has the transport's meaning: no request in flight and no event
+/// stream open. A session whose client holds its standalone stream is not
+/// retired however long it stays quiet (rmcp 3.13); the timeout applies to a
+/// client that holds neither, or that is gone.
+///
 /// It does not eliminate the case: a longer silence still expires, and a
 /// timeout STILL never proves the write succeeded. After any timeout, confirm
 /// with `list_working_contexts` that `saved_at` actually advanced before

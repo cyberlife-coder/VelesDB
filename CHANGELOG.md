@@ -962,6 +962,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still invokes `notify_upsert` after a collection write now reports it twice;
   drop the call.
 
+- **Dependencies** (2026-12-12): in `Cargo.lock`, pest 2.9.7, rmcp 3.13.0,
+  sha2 0.11.3, uniffi 0.33.0 (`velesdb-mobile`) and windows-sys 0.101.0
+  (`velesdb-core`, Windows only). In the TypeScript SDK: development
+  dependencies. Also the pinned GitHub Actions used by CI and release.
+  pest 2.9.7 inlines the parser's checkpoint into every generated rule,
+  which adds 0.13 MiB to `velesdb-server` and 0.12 MiB to `velesdb`: the
+  Binary Size Gate ceilings move to 15 MiB and 12.75 MiB
+  (`scripts/check_binary_size.py` carries the measurement).
+
 - **Dependencies** (2026-11-16): non-major updates. In `Cargo.lock`:
   arc-swap 1.9.5, flate2 1.1.11, napi 3.16.2, pest 2.9.6, rmcp 3.10.0,
   serde-saphyr 2.1.1, smallvec 1.16.5, toml 1.2.0, uuid 1.29.2 and
@@ -1249,6 +1258,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **serde_json patched for three RustSec advisories** (deps, 2026-12-12).
+  The Security Audit job failed on every pull request: `serde_json 1.0.154`
+  deserializes a `RawValue` from a map without validating the JSON
+  (RUSTSEC-2026-0649), can overflow the stack parsing a `Value` from
+  untrusted input (RUSTSEC-2026-0650) and can build a non-UTF-8 error
+  message for a `bool` map key (RUSTSEC-2026-0659). Lockfile-only bump to
+  1.0.157, in the workspace and in the six nested lockfiles (examples, fuzz,
+  the Tauri demo).
+
 - Updated the TypeScript SDK development dependencies to cross-spawn 7.1.2
   and minimatch 11.0.10 to address GHSA-ghv9-86vm-4v8m and GHSA-cf2h-pxjq-68xw.
 
@@ -1332,6 +1350,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   against `limit`: `with_range(2, 3).with_limit(1)` on `1→2→3→4` returned
   `[]` there and `[3]` from the CSR path. The limit now counts only the
   results returned, on both paths.
+
+- **`velesdb-memory` declares the `rmcp` it builds against** (memory,
+  2026-12-12). The manifest asked for `rmcp = "3.1"`, but rmcp takes its
+  macros by a caret requirement, so a resolver that picks an old rmcp pairs
+  it with the newest `rmcp-macros`; from 3.13.0 those expand
+  `#[tool_handler]` to `rmcp::handler::server::common::reject_cursor`, which
+  rmcp 3.13.0 introduces — a build on the declared floor failed with
+  `cannot find function reject_cursor` (the Minimal versions job). The floor
+  is `3.13`, the lowest rmcp the crate compiles against. rmcp 3.13.0 also
+  stops retiring an idle session whose client holds its event stream: the
+  daemon's idle timeout now reaches only a session with no request in flight
+  and no stream open (`crates/velesdb-memory/CHANGELOG.md`).
 
 - **Vector GROUP BY after a JOIN** (core, 2026-12-04). `WHERE vector NEAR`
   now groups the rows that survive an inner or left join and its filters. Each matching

@@ -62,8 +62,17 @@ BINARIES = [
     # read-authorization gate covered the server's read surfaces, ~14.41 MiB
     # adding the 8.0.0 VelesQL work (aliased aggregates in ORDER BY, range
     # index v2, the point-id bitmap prefilter) — no dependency changed in
-    # either. Ceiling = measured + ~2.5 %.
-    ("velesdb-server", 14.75 * MIB),
+    # either. 14.72 MiB on the ubuntu x86_64 runner before pest 2.9.7 and
+    # 14.85 with it: 2.9.7 marks the parser's checkpoint
+    # (`CallLimitTracker::enter`, run on every rule and combinator entry)
+    # `#[inline]` and moves the stack measurement out of line, so the
+    # generated VelesQL parser carries that bookkeeping at each of its
+    # entries. The same change adds 0.12 MiB to `velesdb`, which embeds the
+    # parser too, and 0.01 MiB to `velesdb-migrate`, which does not; no
+    # other crate of that update is linked into these binaries on Linux.
+    # Ceiling = 15 MiB, where the README's "~14 MB" stops being true: the
+    # gate holds the headline itself, ~1 % over the measured size.
+    ("velesdb-server", 15 * MIB),
     # Measured 11.51 MiB on the 8.0.0 release cut — the major's accumulated
     # feature surface added ~0.47 MiB over 6.0.0's 11.04 across the dev
     # cycle. 11.68 once the REPL daily-driver meta commands landed
@@ -78,8 +87,9 @@ BINARIES = [
     # contracts landed (#2869: one row rule, the exact filtered ranked walk
     # and its change log, BM25 membership binding for MATCH, one expiry rule
     # for every read) — core code the CLI embeds, no dependency changed.
-    # Ceiling = measured + ~2.5 %.
-    ("velesdb", 12.5 * MIB),  # was 11.51 MiB at 8.0.0, 11.04 at 6.0.0
+    # 12.50 MiB with pest 2.9.7 (see `velesdb-server`).
+    # Ceiling = measured + ~2 %.
+    ("velesdb", 12.75 * MIB),  # was 11.51 MiB at 8.0.0, 11.04 at 6.0.0
     # Measured 8.62 MiB at 6.0.0; 9.63 MiB once serde_yaml (RUSTSEC-2024-0449,
     # unmaintained, unsafe-libyaml) gave way to serde-saphyr, a safe-Rust parser.
     # The +1.0 MiB is the parser itself, not the integration: stripped build of
