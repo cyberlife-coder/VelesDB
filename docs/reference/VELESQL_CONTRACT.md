@@ -226,7 +226,12 @@ Current codes:
   executing the statement failed
 - `VELESQL_PARAMETER_ERROR`
 
-A statement that fails during execution answers `422` when the failure is
+A statement naming a collection that does not exist answers `404` with
+`VELESQL_COLLECTION_NOT_FOUND`, whichever statement it is — a `SELECT`, an
+aggregation, an `EXPLAIN`, or a DDL, DML, admin or introspection statement
+(2026-12-13; the last group answered `422` `VELESQL_MUTATION_ERROR` before).
+
+Any other statement that fails during execution answers `422` when the failure is
 the client's (`Error::is_caller_error`: a query error, an unsupported shape,
 a guard-rail ceiling the query crossed, a `WITH (timeout_ms = N)` budget
 tighter than the server's limit running out, …) and the engine's own status

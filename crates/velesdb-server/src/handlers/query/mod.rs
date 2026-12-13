@@ -166,11 +166,16 @@ fn execute_mutation_query(
         Ok(results) => build_query_response(state, start, results, parsed),
         Err(e) => {
             state.operational_metrics.inc_errors();
-            velesql_execution_error(
-                &e,
-                "VELESQL_MUTATION_ERROR",
-                "Check collection name, statement syntax, and target existence",
-            )
+            match e {
+                velesdb_core::Error::CollectionNotFound(name) => {
+                    velesql_collection_not_found(&name)
+                }
+                other => velesql_execution_error(
+                    &other,
+                    "VELESQL_MUTATION_ERROR",
+                    "Check statement syntax and target existence",
+                ),
+            }
         }
     }
 }

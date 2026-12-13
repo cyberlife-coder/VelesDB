@@ -1694,6 +1694,51 @@ async fn test_velesql_collection_not_found() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
+/// A statement the mutation dispatch runs (DDL, DML, admin, introspection)
+/// names a missing collection as a `SELECT` does: `404` with
+/// `VELESQL_COLLECTION_NOT_FOUND`, not a `422` `VELESQL_MUTATION_ERROR`.
+#[tokio::test]
+async fn test_velesql_mutation_collection_not_found() {
+    let temp_dir = TempDir::new().expect("Failed to create temp dir");
+    let app = create_test_app(&temp_dir);
+
+    for statement in [
+        "DROP COLLECTION nonexistent",
+        "DELETE FROM nonexistent WHERE id = 1",
+        "TRUNCATE nonexistent",
+        "DESCRIBE nonexistent",
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/query")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        json!({ "query": statement, "params": {} }).to_string(),
+                    ))
+                    .expect("Failed to build request"),
+            )
+            .await
+            .expect("Request failed");
+
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{statement}");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("Failed to read body");
+        let json: Value = serde_json::from_slice(&body).expect("Invalid JSON");
+        assert_eq!(
+            json["error"]["code"], "VELESQL_COLLECTION_NOT_FOUND",
+            "{statement}"
+        );
+        assert_eq!(
+            json["error"]["details"]["collection"], "nonexistent",
+            "{statement}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn test_query_match_top_level_requires_collection() {
     let temp_dir = TempDir::new().expect("Failed to create temp dir");
