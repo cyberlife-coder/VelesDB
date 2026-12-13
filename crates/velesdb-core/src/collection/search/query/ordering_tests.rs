@@ -503,6 +503,27 @@ mod tests {
             (dir, col)
         }
 
+        /// Dividing by a positive constant keeps the order of the field, however
+        /// small the constant: `priority / 0.00000001` sorts as `priority`.
+        #[test]
+        fn test_order_by_division_by_small_constant_keeps_field_order() {
+            let (_dir, col) = setup_ordered_collection();
+            let ids = |query: &str| -> Vec<u64> {
+                let parsed = Parser::parse(query).expect("parse");
+                col.execute_query(&parsed, &HashMap::new())
+                    .expect("execute")
+                    .iter()
+                    .map(|r| r.point.id)
+                    .collect()
+            };
+
+            assert_eq!(
+                ids("SELECT * FROM test ORDER BY priority / 0.00000001 DESC LIMIT 10"),
+                [1, 3, 2],
+                "priorities 3, 2, 1"
+            );
+        }
+
         #[test]
         fn test_order_by_field_asc() {
             let (_dir, col) = setup_ordered_collection();
