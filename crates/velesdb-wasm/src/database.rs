@@ -46,9 +46,10 @@ pub(crate) struct DatabaseInner {
     /// Optional read-path control-plane hook (audit F-5.4, #1392).
     ///
     /// `None` on the open path (zero overhead — the gate is a single `Option`
-    /// check). When `Some`, every governed read — the ones
+    /// check). When `Some`, every governed read of the database — the ones
     /// [`WasmQueryOperationKind`] lists — consults it before touching the
-    /// store. Held as `Rc<dyn WasmObserver>` — deliberately non-`Send` to
+    /// store; a collection handle consults the one it was obtained under.
+    /// Held as `Rc<dyn WasmObserver>` — deliberately non-`Send` to
     /// match the single-threaded `Rc<RefCell<VectorStore>>` store graph.
     observer: Option<Rc<dyn WasmObserver>>,
 }
