@@ -96,262 +96,187 @@ pub fn print_table(rows: &[HashMap<String, serde_json::Value>]) {
     println!("{table}");
 }
 
+/// One `.help` row: the command, then the padding and description printed
+/// after it.
+type HelpRow = (&'static str, &'static str);
+
+/// The commands `.help` lists first, under its title.
+const GENERAL_COMMANDS: &[HelpRow] = &[
+    (".help", "           Show this help"),
+    (".quit", "           Exit the REPL"),
+    (".collections", "     List all collections"),
+    (".schema <name>", "     Show collection schema"),
+    (".describe <name>", "   Detailed collection stats"),
+    (".count <name>", "      Count records in collection"),
+    (".sample <name> [n]", "  Show N sample records"),
+    (".browse <name> [page]", " Browse with pagination"),
+    (".export <name> [file]", " Export to JSON file"),
+    (".diagnostics <name>", " Collection health snapshot"),
+    (".timing on|off", "       Toggle timing display"),
+    (".format table|json", "        Set output format"),
+    (".clear", "          Clear screen"),
+];
+
+/// `.help`'s "Data & Index Commands" section.
+const DATA_INDEX_COMMANDS: &[HelpRow] = &[
+    (".explain <query>", "      Show query execution plan"),
+    (
+        ".scroll <name> [batch_size] [cursor]",
+        " Scroll with cursor pagination",
+    ),
+    (".analyze <name>", "    Analyze collection statistics"),
+    (".indexes <name>", "    List indexes on collection"),
+    (".delete <name> <id> [id2..]", " Delete points by ID"),
+    (
+        ".upsert <col> <id> <vector> [payload]",
+        " Upsert a point (vector + payload)",
+    ),
+    (".flush <name>", "      Flush collection to disk"),
+    (
+        ".create-index <name> <field> [--type secondary|property|range]",
+        " Create index",
+    ),
+    (".drop-index <name> <label> <prop>", "  Drop index"),
+];
+
+/// `.help`'s "Advanced Search" section.
+const ADVANCED_SEARCH_COMMANDS: &[HelpRow] = &[
+    (".sparse-search <name> <idx> <json> [k]", " Sparse-only search"),
+    (".hybrid-sparse <name> <dense> <sparse> [k] [--strategy rrf|average|max|weighted|relative_score]", " Dense+sparse hybrid"),
+    (".guardrails", "        Show query guard-rails"),
+    (".agent <q>", "   ReAct agent (bounded, whitelisted tools)"),
+    (".agent tools|max-iterations [N]|save <file>", " Agent tools / cap / transcript export"),
+];
+
+/// `.help`'s "Graph Commands" section.
+const GRAPH_COMMANDS: &[HelpRow] = &[
+    (
+        ".graph add-edge <col> <id> <src> <tgt> <label>",
+        " Add edge",
+    ),
+    (".graph edges <col> [--label X]", "       List edges"),
+    (".graph degree <col> <node>", "         Node degree"),
+    (
+        ".graph traverse <col> <src> [--algo bfs|dfs]",
+        "   Traverse graph",
+    ),
+    (
+        ".graph neighbors <col> <node> [--direction in|out|both]",
+        " Neighbors",
+    ),
+    (".graph remove-edge <col> <edge_id>", "  Remove edge"),
+    (".graph count <col>", "          Graph stats"),
+    (".graph search <col> <vector> [k]", " Embedding search"),
+    (
+        ".graph store-payload <col> <node> <json> [--vector <json>]",
+        " Store payload",
+    ),
+    (".graph get-payload <col> <node>", "  Get payload"),
+    (".graph nodes <col> [--page N]", "    List nodes"),
+    (".graph help", "           Full graph help"),
+];
+
+/// `.help`'s "Session Commands" section.
+const SESSION_COMMANDS: &[HelpRow] = &[
+    ("\\set <key> <value>", "   Set session parameter"),
+    ("\\show [key]", "       Show session settings"),
+    ("\\reset [key]", "      Reset settings"),
+    ("\\use <collection>", "     Select active collection"),
+    ("\\info", "             Database information"),
+    ("\\bench <col> [n] [k]", " Quick benchmark"),
+];
+
+/// `.help`'s "History & Results" section.
+const HISTORY_RESULTS_COMMANDS: &[HelpRow] = &[
+    ("\\history", "           Command history"),
+    ("\\save <file>", "   Save last query to file"),
+    ("\\save --result <file>", " Save last result as JSON"),
+    ("\\load <file>", "        Run a script file"),
+    ("\\watch [secs] [count]", " Re-run last query N times"),
+    ("\\edit", " Edit last query in $EDITOR"),
+    ("\\copy [query]", " Copy result to clipboard"),
+];
+
+/// `.help`'s "Multiple databases" section.
+const MULTIPLE_DATABASES_COMMANDS: &[HelpRow] = &[
+    ("\\attach <db_path> [alias]", " Attach a second database"),
+    ("\\databases", "  List attached databases"),
+    ("\\connect <alias>", "   Switch active database"),
+    ("\\detach <alias>", "   Detach a database"),
+];
+
+/// The titled sections `.help` prints after [`GENERAL_COMMANDS`], in order.
+const HELP_SECTIONS: &[(&str, &[HelpRow])] = &[
+    ("Data & Index Commands:", DATA_INDEX_COMMANDS),
+    ("Advanced Search:", ADVANCED_SEARCH_COMMANDS),
+    ("Graph Commands:", GRAPH_COMMANDS),
+    ("Session Commands:", SESSION_COMMANDS),
+    ("History & Results:", HISTORY_RESULTS_COMMANDS),
+    ("Multiple databases:", MULTIPLE_DATABASES_COMMANDS),
+];
+
+/// What `.help` says about CLI-style lines.
+const CLI_STYLE_NOTES: &[&str] = &[
+    "CLI-style lines work too: `collection list` → `.collections`,",
+    "`query execute <sql>` runs the SQL; unmappable ones get a hint.",
+];
+
+/// The VelesQL statements `.help` shows as examples.
+const VELESQL_EXAMPLES: &[&str] = &[
+    "SELECT * FROM docs WHERE category = 'tech' LIMIT 10;",
+    "SELECT * FROM docs WHERE vector NEAR [0.1, 0.2, 0.3] LIMIT 5;",
+    "SELECT * FROM docs WHERE similarity(vector, [0.1, 0.2]) > 0.8 LIMIT 10;",
+    "SELECT * FROM docs WHERE content MATCH 'rust' LIMIT 10;",
+    "CREATE COLLECTION test (dimension = 4, metric = 'cosine');",
+    "DROP COLLECTION test;",
+    "SELECT EDGES FROM kg WHERE label = 'KNOWS';",
+    "MATCH (a)-[:KNOWS]->(b) RETURN a, b LIMIT 10;  (needs \\use <col>)",
+    "SELECT category, COUNT(*) FROM docs GROUP BY category;",
+];
+
+/// The notes `.help` closes with.
+const VELESQL_NOTES: &[&str] = &[
+    "Tip: Use '.upsert <col> <id> <vector> [payload]' to insert vectors.",
+    "Note: $parameter vectors require REST API. Use literal [0.1, ...] in REPL.",
+];
+
 /// Print REPL help message
 pub fn print_help() {
     println!("\n{}", "VelesQL REPL Commands".bold().underline());
     println!();
-    println!("  {}           Show this help", ".help".yellow());
-    println!("  {}           Exit the REPL", ".quit".yellow());
-    println!("  {}     List all collections", ".collections".yellow());
-    println!("  {}     Show collection schema", ".schema <name>".yellow());
-    println!(
-        "  {}   Detailed collection stats",
-        ".describe <name>".yellow()
-    );
-    println!(
-        "  {}      Count records in collection",
-        ".count <name>".yellow()
-    );
-    println!("  {}  Show N sample records", ".sample <name> [n]".yellow());
-    println!(
-        "  {} Browse with pagination",
-        ".browse <name> [page]".yellow()
-    );
-    println!("  {} Export to JSON file", ".export <name> [file]".yellow());
-    println!(
-        "  {} Collection health snapshot",
-        ".diagnostics <name>".yellow()
-    );
-    println!(
-        "  {}       Toggle timing display",
-        ".timing on|off".yellow()
-    );
-    println!(
-        "  {}        Set output format",
-        ".format table|json".yellow()
-    );
-    println!("  {}          Clear screen", ".clear".yellow());
+    print_help_rows(GENERAL_COMMANDS);
+    for (title, rows) in HELP_SECTIONS {
+        println!();
+        println!("{}", title.bold().underline());
+        println!();
+        print_help_rows(rows);
+    }
     println!();
-    println!("{}", "Data & Index Commands:".bold().underline());
-    println!();
-    println!(
-        "  {}      Show query execution plan",
-        ".explain <query>".yellow()
-    );
-    println!(
-        "  {} Scroll with cursor pagination",
-        ".scroll <name> [batch_size] [cursor]".yellow()
-    );
-    println!(
-        "  {}    Analyze collection statistics",
-        ".analyze <name>".yellow()
-    );
-    println!(
-        "  {}    List indexes on collection",
-        ".indexes <name>".yellow()
-    );
-    println!(
-        "  {} Delete points by ID",
-        ".delete <name> <id> [id2..]".yellow()
-    );
-    println!(
-        "  {} Upsert a point (vector + payload)",
-        ".upsert <col> <id> <vector> [payload]".yellow()
-    );
-    println!(
-        "  {}      Flush collection to disk",
-        ".flush <name>".yellow()
-    );
-    println!(
-        "  {} Create index",
-        ".create-index <name> <field> [--type secondary|property|range]".yellow()
-    );
-    println!(
-        "  {}  Drop index",
-        ".drop-index <name> <label> <prop>".yellow()
-    );
-    println!();
-    println!("{}", "Advanced Search:".bold().underline());
-    println!();
-    println!(
-        "  {} Sparse-only search",
-        ".sparse-search <name> <idx> <json> [k]".yellow()
-    );
-    println!(
-        "  {} Dense+sparse hybrid",
-        ".hybrid-sparse <name> <dense> <sparse> [k] [--strategy rrf|average|max|weighted|relative_score]"
-            .yellow()
-    );
-    println!("  {}        Show query guard-rails", ".guardrails".yellow());
-    println!(
-        "  {}   ReAct agent (bounded, whitelisted tools)",
-        ".agent <q>".yellow()
-    );
-    println!(
-        "  {} Agent tools / cap / transcript export",
-        ".agent tools|max-iterations [N]|save <file>".yellow()
-    );
-    println!();
-    println!("{}", "Graph Commands:".bold().underline());
-    println!();
-    println!(
-        "  {} Add edge",
-        ".graph add-edge <col> <id> <src> <tgt> <label>".yellow()
-    );
-    println!(
-        "  {}       List edges",
-        ".graph edges <col> [--label X]".yellow()
-    );
-    println!(
-        "  {}         Node degree",
-        ".graph degree <col> <node>".yellow()
-    );
-    println!(
-        "  {}   Traverse graph",
-        ".graph traverse <col> <src> [--algo bfs|dfs]".yellow()
-    );
-    println!(
-        "  {} Neighbors",
-        ".graph neighbors <col> <node> [--direction in|out|both]".yellow()
-    );
-    println!(
-        "  {}  Remove edge",
-        ".graph remove-edge <col> <edge_id>".yellow()
-    );
-    println!("  {}          Graph stats", ".graph count <col>".yellow());
-    println!(
-        "  {} Embedding search",
-        ".graph search <col> <vector> [k]".yellow()
-    );
-    println!(
-        "  {} Store payload",
-        ".graph store-payload <col> <node> <json> [--vector <json>]".yellow()
-    );
-    println!(
-        "  {}  Get payload",
-        ".graph get-payload <col> <node>".yellow()
-    );
-    println!(
-        "  {}    List nodes",
-        ".graph nodes <col> [--page N]".yellow()
-    );
-    println!("  {}           Full graph help", ".graph help".yellow());
-    println!();
-    println!("{}", "Session Commands:".bold().underline());
-    println!();
-    println!(
-        "  {}   Set session parameter",
-        "\\set <key> <value>".yellow()
-    );
-    println!("  {}       Show session settings", "\\show [key]".yellow());
-    println!("  {}      Reset settings", "\\reset [key]".yellow());
-    println!(
-        "  {}     Select active collection",
-        "\\use <collection>".yellow()
-    );
-    println!("  {}             Database information", "\\info".yellow());
-    println!("  {} Quick benchmark", "\\bench <col> [n] [k]".yellow());
-    println!();
-    println!("{}", "History & Results:".bold().underline());
-    println!();
-    println!("  {}           Command history", "\\history".yellow());
-    println!("  {}   Save last query to file", "\\save <file>".yellow());
-    println!(
-        "  {} Save last result as JSON",
-        "\\save --result <file>".yellow()
-    );
-    println!("  {}        Run a script file", "\\load <file>".yellow());
-    println!(
-        "  {} Re-run last query N times",
-        "\\watch [secs] [count]".yellow()
-    );
-    println!("  {} Edit last query in $EDITOR", "\\edit".yellow());
-    println!("  {} Copy result to clipboard", "\\copy [query]".yellow());
-    println!();
-    println!("{}", "Multiple databases:".bold().underline());
-    println!();
-    println!(
-        "  {} Attach a second database",
-        "\\attach <db_path> [alias]".yellow()
-    );
-    println!("  {}  List attached databases", "\\databases".yellow());
-    println!(
-        "  {}   Switch active database",
-        "\\connect <alias>".yellow()
-    );
-    println!("  {}   Detach a database", "\\detach <alias>".yellow());
-    println!();
-    println!(
-        "  {}",
-        "CLI-style lines work too: `collection list` → `.collections`,".dimmed()
-    );
-    println!(
-        "  {}",
-        "`query execute <sql>` runs the SQL; unmappable ones get a hint.".dimmed()
-    );
+    print_dimmed(CLI_STYLE_NOTES);
     println!();
     print_session_settings_help();
     println!("{}", "VelesQL (type any SQL directly):".bold().underline());
     println!();
-    println!(
-        "  {}",
-        "SELECT * FROM docs WHERE category = 'tech' LIMIT 10;"
-            .italic()
-            .white()
-    );
-    println!(
-        "  {}",
-        "SELECT * FROM docs WHERE vector NEAR [0.1, 0.2, 0.3] LIMIT 5;"
-            .italic()
-            .white()
-    );
-    println!(
-        "  {}",
-        "SELECT * FROM docs WHERE similarity(vector, [0.1, 0.2]) > 0.8 LIMIT 10;"
-            .italic()
-            .white()
-    );
-    println!(
-        "  {}",
-        "SELECT * FROM docs WHERE content MATCH 'rust' LIMIT 10;"
-            .italic()
-            .white()
-    );
-    println!(
-        "  {}",
-        "CREATE COLLECTION test (dimension = 4, metric = 'cosine');"
-            .italic()
-            .white()
-    );
-    println!("  {}", "DROP COLLECTION test;".italic().white());
-    println!(
-        "  {}",
-        "SELECT EDGES FROM kg WHERE label = 'KNOWS';"
-            .italic()
-            .white()
-    );
-    println!(
-        "  {}",
-        "MATCH (a)-[:KNOWS]->(b) RETURN a, b LIMIT 10;  (needs \\use <col>)"
-            .italic()
-            .white()
-    );
-    println!(
-        "  {}",
-        "SELECT category, COUNT(*) FROM docs GROUP BY category;"
-            .italic()
-            .white()
-    );
+    for example in VELESQL_EXAMPLES {
+        println!("  {}", example.italic().white());
+    }
     println!();
-    println!(
-        "  {}",
-        "Tip: Use '.upsert <col> <id> <vector> [payload]' to insert vectors.".dimmed()
-    );
-    println!(
-        "  {}",
-        "Note: $parameter vectors require REST API. Use literal [0.1, ...] in REPL.".dimmed()
-    );
+    print_dimmed(VELESQL_NOTES);
     println!();
+}
+
+/// One line per row: the command in yellow, then its description.
+fn print_help_rows(rows: &[HelpRow]) {
+    for (command, description) in rows {
+        println!("  {}{description}", command.yellow());
+    }
+}
+
+/// One dimmed, indented line per note.
+fn print_dimmed(notes: &[&str]) {
+    for note in notes {
+        println!("  {}", note.dimmed());
+    }
 }
 
 /// The `\set` settings, as `.help` lists them.
