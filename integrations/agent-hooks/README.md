@@ -16,8 +16,10 @@ automates load/save, recall-before-edit, pre-compaction advice, tool-result
 compression and evidence for feedback for [Claude Code](claude-code/) (six
 tested hooks); load/save, recall-before-edit and part of that evidence for
 [Codex CLI](codex/) (four tested hooks; tool-result replacement and check
-outcomes remain unavailable); and a partial reminder for
-[Windsurf](windsurf/) (one tested hook, with a delivery caveat). The parity
+outcomes remain unavailable); load/save, recall-before-edit, that evidence
+and a reload nudge after compaction for [Devin CLI](devin/) (five tested
+hooks; tool-result replacement remains unavailable); and a partial reminder
+for [Windsurf](windsurf/) (one tested hook, with a delivery caveat). The parity
 table below says exactly what exists where, and why each gap is a gap.
 
 ## Parity across harnesses

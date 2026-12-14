@@ -1807,6 +1807,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Integrations: the tables and test commands say what the packages do**
+  (integrations, 2026-12-14). `integrations/README.md` described payloads
+  the connectors no longer write and limits they no longer have: LangChain
+  stores the document id under `_doc_id`, the three connectors store
+  metadata whole beside their own fields, LlamaIndex similarities are
+  higher-is-closer on every path and it deletes by `ref_doc_id`, by
+  `delete_nodes` and by `clear`, and named sparse indexes and RSF /
+  Weighted fusion are surfaced — only `@collection` MATCH is not. The
+  `velesdb-common` README has a row for every helper a connector imports
+  (`MATCH_OPTIONS`, `refuse_unknown_kwargs`, `require_one_per_item`,
+  `validate_score_threshold`, `merge_metadata`, `is_aggregate_row`,
+  `scroll_one_batch`, `ORDERINGS`), and a test keeps it so. The five
+  package `AGENTS.md` gave `python3 -m unittest discover` as the test
+  command, which collects none of these pytest suites and reports no
+  failure; they give the `pytest` command. `ECOSYSTEM_PARITY.md` no longer
+  says LangGraph waits for a `velesdb` release past 3.12.0: its floor is
+  `velesdb>=8.2.0` and its ten tools work on it. The agent-hooks README's
+  opening paragraph names Devin CLI and its five hooks.
+
 - **Haystack: the README's examples run** (integrations, 2026-12-14). The
   quick start wrote `embedding=[0.1, 0.2, ...]` — a list holding a literal
   `...` — into a 768-dimension store, so it could not run as written. It

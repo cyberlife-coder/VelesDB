@@ -1116,9 +1116,6 @@ def test_is_metadata_only_delegates_to_collection() -> None:
 
     class _MockCollection:
         def is_metadata_only(self) -> bool:
-            return False
-
-        def is_metadata_only(self) -> bool:
             return True
 
     store._collection = _MockCollection()

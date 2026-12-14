@@ -20,8 +20,8 @@ def scroll_one_batch(
 ) -> tuple:
     """Pull one batch from a velesdb Collection by cursor.
 
-    Delegates to ``Collection.scroll_batch(cursor, batch_size, filter)`` (native
-    since velesdb 3.8.0, this package's minimum), which seeks directly to the
+    Delegates to ``Collection.scroll_batch(cursor, batch_size, filter)`` (in
+    every ``velesdb`` the floor admits), which seeks directly to the
     page after *cursor* — an O(1) seek rather than re-scanning from the start.
 
     Args:

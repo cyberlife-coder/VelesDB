@@ -17,7 +17,9 @@ Shared utilities for [VelesDB](https://github.com/cyberlife-coder/VelesDB) Pytho
 - **Score direction** — whether a metric's score is a similarity or a distance, from core
 - **Filter conditions** — comparison conditions that select the same points on every `velesdb` the floor admits
 - **Graph helpers** — REST payload builders and native graph bindings
-- **Memory formatting** — procedural memory result formatting
+- **Memory helpers** — procedural memory result formatting, and the clock episodic events are stamped with
+- **Argument contracts** — a method refuses the keyword arguments it does not read, and per-item lists of the wrong length
+- **Payloads** — one rule for merging caller metadata with the fields a store writes itself
 
 ## Public Exports
 
@@ -36,7 +38,24 @@ direct use by end users.
 | Export | Type | Description |
 |--------|------|-------------|
 | `CollectionAdminMixin` | class | Mixin providing shared admin operations (`enable_streaming`, `create_metadata_collection`, `is_metadata_only`, `train_pq`, `analyze_collection`, `get_collection_stats`) |
-| `GraphOpsBase` | class | Base class for graph query helpers used by both integrations |
+| `GraphOpsBase` | class | Base class for graph query helpers used by both integrations. Owns the rule for a store with no collection: a VelesQL statement (`query`, `match_query`, `explain`) raises a `ValueError` naming the collection, and refuses a keyword it does not read |
+| `MATCH_OPTIONS` | tuple | The keyword arguments an adapter's `match_query` forwards to the engine (`vector`, `threshold`); any other is refused |
+
+**Argument contracts** (`velesdb_common.arguments`)
+
+| Export | Type | Description |
+|--------|------|-------------|
+| `refuse_unknown_kwargs` | function | Raises a `TypeError` naming every keyword argument a method received and does not read, and the ones it does read |
+| `require_one_per_item` | function | Raises a `ValueError` when a per-item list (`metadatas`, `ids`, `sparse_vectors`) is not as long as the items written; `None` — not given — is not counted |
+| `validate_score_threshold` | function | A threshold a score can be compared with: a number, not a `bool`, not NaN or an infinity; `None` means no threshold |
+
+**Payloads and rows**
+
+| Export | Type | Description |
+|--------|------|-------------|
+| `merge_metadata` | function | The payload of a point: the fields the store writes itself plus the caller's metadata, stored whole. A metadata key that is one of the store's fields, or a non-string key, is refused |
+| `is_aggregate_row` | function | Whether a row `Collection.query` returned is an aggregate's row of values and not a point |
+| `scroll_one_batch` | function | One batch of a collection by cursor, through `Collection.scroll_batch`, with an optional filter |
 
 **ID helpers**
 
@@ -125,6 +144,7 @@ wheel and on the tree binding.
 | `is_null` / `is_not_null` | function | The field is absent or null / holds a value |
 | `never` / `always` | function | A condition no point / every point holds |
 | `all_of` / `any_of` / `negate` | function | `and` / `or` / `not`; what goes under `negate` is built with `exact=True` |
+| `ORDERINGS` | tuple | The ordering comparisons (`gt`, `gte`, `lt`, `lte`), which `compare` refuses against a `bool` value |
 | `as_filter` | function | Wraps a condition as the filter object the binding takes; `None` stays "no filter" |
 
 **Search dispatch** (`velesdb_common.search`)

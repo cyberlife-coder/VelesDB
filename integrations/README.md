@@ -22,9 +22,9 @@ its **own payload schema** — a collection populated through one framework is
 
 | Connector | Text key | ID key(s) in payload | Metadata |
 |-----------|----------|----------------------|----------|
-| LangChain | `text` | none (numeric point id only) | flattened into payload |
-| LlamaIndex | `text` | `node_id`, `ref_doc_id` | scalar fields flattened |
-| Haystack | `content` | `_doc_id` | flattened (reserved keys stripped) |
+| LangChain | `text` | `_doc_id` | stored whole beside them; `text` and `_doc_id` are the store's and refused as metadata keys |
+| LlamaIndex | `text` | `node_id`, `ref_doc_id` (a node with a source document) | stored whole beside them; `text`, `node_id` and `ref_doc_id` are the store's and refused as metadata keys |
+| Haystack | `content` | `_doc_id` | stored whole beside them; `_doc_id` and `content` are the store's and refused as `meta` keys |
 
 For example, a Haystack-written collection opened from LangChain yields
 documents with empty `page_content` (LangChain reads the `text` key, Haystack
@@ -47,10 +47,11 @@ core package that lacked the API surface the connectors call into.
 
 ## Shared building blocks
 
-- [`common/`](common) — `velesdb-common` Python package: payload validation,
-  filter normalisation, security helpers (`validate_path`,
-  `validate_collection_name`, `validate_metric`) used by all three
-  connectors. Published as `velesdb-common` on PyPI.
+- [`common/`](common) — `velesdb-common` Python package: the rules the three
+  connectors share and none of them restates — point ids, the filter
+  vocabulary, score direction, payload merging, argument contracts, security
+  helpers (`validate_path`, `validate_collection_name`, `validate_metric`).
+  Published as `velesdb-common` on PyPI.
 
 ## Cross-framework parity matrix
 
@@ -59,18 +60,20 @@ core package that lacked the API surface the connectors call into.
 | Add documents (with embedding) | ✅ | ✅ | ✅ |
 | Vector similarity search | ✅ | ✅ | ✅ |
 | Metadata filtering | ✅ | ✅ | ✅ |
-| Score normalisation (cosine → [0,1]) | ✅ `similarity_search_with_score` | ❌ raw cosine scores | ✅ `scale_score=True` (default) |
+| Scores, higher is closer | ✅ `similarity_search_with_score` | ✅ `similarities` on every search path (a distance `d` becomes `1 / (1 + d)`) | ✅ `scale_score=True` (default) maps to [0,1] |
 | Hybrid search (vector + BM25) | ✅ `hybrid_search` | ✅ `hybrid_query` | ❌ not surfaced (dense `embedding_retrieval` only) |
-| Delete | ✅ by document ID | ✅ by `ref_doc_id` (removes all chunks) | ✅ by document ID |
+| Delete | ✅ by document ID | ✅ by `ref_doc_id` (removes all chunks), `delete_nodes` (ids and/or filters), `clear` | ✅ by document ID |
 | `DuplicatePolicy.FAIL` enforcement | N/A | N/A | ✅ |
 | Pipeline serialisation (`to_dict`/`from_dict`) | ❌ no such protocol in LangChain | ✅ | ✅ |
 | Persistence path support | ✅ | ✅ | ✅ |
 | MMR search | ✅ `max_marginal_relevance_search` | ❌ | ❌ |
 
-**Pass-through limitations** (apply to all three integrations): named sparse
-indexes, RSF / Weighted fusion, and `@collection` cross-collection MATCH are
-not surfaced in the connector APIs yet. Drop down to the raw `velesdb`
-Python wrapper if you need them — see [`docs/reference/ECOSYSTEM_PARITY.md`](../docs/reference/ECOSYSTEM_PARITY.md)
+**Pass-through limitation** (applies to all three integrations):
+`@collection` cross-collection MATCH is not surfaced in the connector APIs —
+a store is bound to one collection. Drop down to the raw `velesdb` Python
+wrapper for it. Named sparse indexes and RSF / Weighted fusion *are*
+surfaced: see each connector's README, and
+[`docs/reference/ECOSYSTEM_PARITY.md`](../docs/reference/ECOSYSTEM_PARITY.md)
 for the full feature matrix.
 
 Before writing integration code, read the
@@ -102,7 +105,7 @@ Each connector persists into the same kind of `./data` directory, but use
 one framework per collection — payload schemas differ across connectors
 (see the table above).
 
-## Agent hooks (Claude Code, Codex)
+## Agent hooks (Claude Code, Codex, Devin, Windsurf)
 
 [`agent-hooks/`](agent-hooks) is a different kind of integration: not a
 vector-store connector, but the wiring that makes a coding agent actually
