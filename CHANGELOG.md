@@ -9,6 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — LangChain: an argument a method accepts is honoured or
+  refused** (integrations, 2026-12-14). `similarity_search`,
+  `similarity_search_with_score` and
+  `similarity_search_with_relevance_scores` took `filter=` — the call
+  LangChain's retriever makes for `as_retriever(search_kwargs={"filter":
+  ...})` — and dropped it in `**kwargs`: the answer was unfiltered, with no
+  error. `batch_search` and `batch_search_with_score` had no way to filter
+  at all, and every public method swallowed any keyword it did not read,
+  the constructor included. A `metadatas`, `ids` or `sparse_vectors` list
+  shorter than the texts left the last texts without metadata, or under
+  generated ids. `score_threshold` was compared as given, so `"0.5"`
+  raised deep in a comparison and NaN dropped every result. After: the
+  three searches forward `filter` to the engine, the two batch searches
+  take `filter` and apply it to every query, and the checks live once in
+  `velesdb_common.arguments` — `refuse_unknown_kwargs` (a `TypeError`
+  naming the keyword; `add_texts` still accepts the `batch_size`
+  LangChain's indexing API passes), `require_one_per_item` (a `ValueError`
+  before anything is embedded or written) and `validate_score_threshold`.
+  **What to change:** pass filters in the VelesDB shape
+  (`{"condition": {...}}`) — a filter that was ignored is now applied, and
+  a malformed one is the engine's `ValueError`; remove keyword arguments
+  the method does not document; pass one metadata dict and one id per
+  text.
+
 - **BREAKING — Python integrations: a read never creates a collection, a
   reopened store reads what is stored, and a store refuses another metric
   than its collection's** (integrations, 2026-12-14). In the LangChain,

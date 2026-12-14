@@ -333,7 +333,7 @@ class TestHybridSearchE2E:
             results = temp_vectorstore.hybrid_search(
                 query="machine learning",
                 k=2,
-                alpha=0.5  # Balance between vector and text
+                vector_weight=0.5,  # Balance between vector and text
             )
             assert len(results) > 0
         except AttributeError:

@@ -89,15 +89,15 @@ VelesDBVectorStore(
 - `flush()` - Flush pending changes to disk
 
 **Search:**
-- `similarity_search(query, k=4)` - Search for similar documents
-- `similarity_search_with_score(query, k=4)` - Search with raw scores (cosine scores normalized to [0, 1]; a raw distance, lower is closer, under `euclidean` and `hamming`)
-- `similarity_search_with_relevance_scores(query, k=4, score_threshold=None)` - Search with relevance scores, higher-is-closer under every metric: a `euclidean`/`hamming` distance `d` becomes `1 / (1 + d)`, so `score_threshold` (and `as_retriever(search_type="similarity_score_threshold")`) keeps the closest documents
+- `similarity_search(query, k=4, filter=None)` - Search for similar documents; `filter` is the VelesDB filter dict, the one `as_retriever(search_kwargs={"filter": ...})` passes
+- `similarity_search_with_score(query, k=4, filter=None)` - Search with raw scores (cosine scores normalized to [0, 1]; a raw distance, lower is closer, under `euclidean` and `hamming`)
+- `similarity_search_with_relevance_scores(query, k=4, score_threshold=None, filter=None)` - Search with relevance scores, higher-is-closer under every metric: a `euclidean`/`hamming` distance `d` becomes `1 / (1 + d)`, so `score_threshold` (and `as_retriever(search_type="similarity_score_threshold")`) keeps the closest documents
 - `similarity_search_by_vector(embedding, k=4, filter=None)` - Search with a pre-computed query vector
-- `max_marginal_relevance_search(query, k=4, fetch_k=20, lambda_mult=0.5)` - MMR search balancing relevance and diversity
-- `max_marginal_relevance_search_by_vector(embedding, k=4, fetch_k=20, lambda_mult=0.5)` - MMR search with a pre-computed query vector
+- `max_marginal_relevance_search(query, k=4, fetch_k=20, lambda_mult=0.5, filter=None)` - MMR search balancing relevance and diversity
+- `max_marginal_relevance_search_by_vector(embedding, k=4, fetch_k=20, lambda_mult=0.5, filter=None)` - MMR search with a pre-computed query vector
 - `similarity_search_with_filter(query, k=4, filter=None)` - Search with metadata filtering
-- `batch_search(queries, k=4)` - Batch search multiple queries in parallel
-- `batch_search_with_score(queries, k=4)` - Batch search with scores
+- `batch_search(queries, k=4, filter=None)` - Batch search multiple queries in parallel; `filter` applies to every query
+- `batch_search_with_score(queries, k=4, filter=None)` - Batch search with scores
 - `multi_query_search(queries, k=4, fusion="rrf", ...)` - **Multi-query fusion search**
 - `multi_query_search_with_score(queries, k=4, ...)` - Multi-query search with fused scores
 - `hybrid_search(query, k=4, vector_weight=0.5, filter=None)` - Hybrid vector+BM25 search
@@ -106,6 +106,8 @@ VelesDBVectorStore(
 - `similarity_search_ids(query, k=4, filter=None)` - Vector search returning only `{id, score}` pairs (core parity surface)
 - `query(query_str, params=None)` - Execute VelesQL query
 - `match_query(query_str, params=None)` - Execute a VelesQL `MATCH` query, results converted to LangChain `Document`s
+
+A keyword argument a method does not read is a `TypeError`, not a silent no-op: a misspelt `filter=` cannot return an unfiltered answer. `metadatas`, `ids` and `sparse_vectors` take exactly one entry per text.
 
 **Utilities:**
 - `as_retriever(**kwargs)` - Convert to LangChain retriever

@@ -14,6 +14,7 @@ from typing import Any, List, Optional, Tuple
 
 from langchain_core.documents import Document
 from langchain_core.runnables.config import run_in_executor
+from velesdb_common.arguments import refuse_unknown_kwargs, validate_score_threshold
 from velesdb_common.scores import metric_higher_is_better, to_similarity
 
 from langchain_velesdb._common import (
@@ -38,6 +39,10 @@ from velesdb import SearchOptions as _SearchOptions
 from velesdb import VelesDBError as _VelesDBError
 
 logger = logging.getLogger(__name__)
+
+# What the scored similarity searches read from ``**kwargs``. ``filter`` is
+# there because it is how LangChain's retriever passes ``search_kwargs``.
+_SEARCH_OPTIONS = ("filter", "sparse_vector", "sparse_index_name", "search_quality")
 
 
 class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
@@ -265,17 +270,18 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
         Args:
             query: Query string to search for.
             k: Number of results to return. Defaults to 4.
-            **kwargs: Additional arguments.
+            **kwargs: ``filter`` (a VelesDB filter dict), ``sparse_vector``,
+                ``sparse_index_name`` and ``search_quality``, as for
+                :meth:`similarity_search_with_score`.
 
         Returns:
             List of Documents most similar to the query.
 
         Raises:
             SecurityError: If parameters fail validation.
+            TypeError: For any other keyword argument.
         """
-        validate_text(query)
-        validate_k(k)
-        results = self.similarity_search_with_score(query, k=k, **kwargs)
+        results, _fused = self._scored_search_with_score("similarity_search", query, k, kwargs)
         return [doc for doc, _ in results]
 
     def similarity_search_with_score(
@@ -298,8 +304,9 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
         Args:
             query: Query string to search for.
             k: Number of results to return. Defaults to 4.
-            **kwargs: Additional arguments. Accepts ``sparse_vector``,
-                ``sparse_index_name``, and ``search_quality``.
+            **kwargs: Accepts ``filter`` (a VelesDB filter dict),
+                ``sparse_vector``, ``sparse_index_name`` and
+                ``search_quality``; any other keyword is a ``TypeError``.
 
         Returns:
             List of (Document, score) tuples. For the cosine metric, dense
@@ -311,16 +318,24 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
             are higher-is-closer under every metric. Hybrid dense+sparse
             results keep their raw fused scores.
         """
-        docs_with_scores, _fused = self._scored_search_with_score(query, k, **kwargs)
+        docs_with_scores, _fused = self._scored_search_with_score(
+            "similarity_search_with_score", query, k, kwargs
+        )
         return docs_with_scores
 
     def _scored_search_with_score(
         self,
+        method: str,
         query: str,
         k: int,
-        **kwargs: Any,
+        kwargs: dict,
     ) -> Tuple[List[Tuple[Document, float]], bool]:
-        """:meth:`similarity_search_with_score`'s results, and whether they are fused."""
+        """:meth:`similarity_search_with_score`'s results, and whether they are fused.
+
+        ``method`` is the public method the caller used and ``kwargs`` what
+        it received: an option none of them reads is refused under its name.
+        """
+        refuse_unknown_kwargs(method, kwargs, _SEARCH_OPTIONS)
         validate_text(query)
         validate_k(k)
         sparse_vector = kwargs.get("sparse_vector")
@@ -336,6 +351,7 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
             sparse_vector=sparse_vector,
             sparse_index_name=sparse_index_name,
             search_quality=quality,
+            filter=kwargs.get("filter"),
         )
         docs_with_scores = _results_to_docs_with_score(results)
         # Cosine similarity is in [-1, 1]; normalise to [0, 1] so scores are
@@ -376,7 +392,10 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
         Returns:
             List of (Document, relevance) tuples above threshold.
         """
-        docs_with_scores, fused = self._scored_search_with_score(query, k, **kwargs)
+        score_threshold = validate_score_threshold(score_threshold)
+        docs_with_scores, fused = self._scored_search_with_score(
+            "similarity_search_with_relevance_scores", query, k, kwargs
+        )
         higher_is_better = fused or metric_higher_is_better(self._metric)
         results = [
             (doc, to_similarity(score, higher_is_better)) for doc, score in docs_with_scores
@@ -419,11 +438,12 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
             k: Number of results to return. Defaults to 4.
             metadata_filter: Metadata filter dict (VelesDB filter format).
             filter: Alias for metadata_filter (backward compatibility).
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             List of Documents matching the query and filter.
         """
+        refuse_unknown_kwargs("similarity_search_with_filter", kwargs)
         effective_filter = metadata_filter or filter
         query_embedding = self._embedding.embed_query(query)
         results = self._run_vector_search(query_embedding, k, filter=effective_filter)
@@ -446,11 +466,12 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
             filter: Optional metadata filter dict; combined with
                 ``ef_search`` through the binding's
                 ``search_with_quality_and_filter`` (#2302).
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             List of Documents.
         """
+        refuse_unknown_kwargs("similarity_search_with_ef", kwargs)
         validate_text(query)
         validate_k(k)
         query_embedding = self._embedding.embed_query(query)
@@ -467,6 +488,7 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
         **kwargs: Any,
     ) -> List[dict]:
         """Search returning only {id, score} for parity with velesdb-core."""
+        refuse_unknown_kwargs("similarity_search_ids", kwargs)
         validate_text(query)
         validate_k(k)
         query_embedding = self._embedding.embed_query(query)
@@ -489,7 +511,7 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
             k: Number of results to return. Defaults to 4.
             vector_weight: Weight for vector results (0.0-1.0). Defaults to 0.5.
             filter: Optional metadata filter dict.
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             List of (Document, score) tuples.
@@ -497,6 +519,7 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
         Raises:
             SecurityError: If parameters fail validation.
         """
+        refuse_unknown_kwargs("hybrid_search", kwargs)
         validate_text(query)
         validate_k(k)
         validate_weight(vector_weight, "vector_weight")
@@ -531,7 +554,7 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
             query: Text query string.
             k: Number of results to return. Defaults to 4.
             filter: Optional metadata filter dict.
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             List of (Document, score) tuples.
@@ -539,6 +562,7 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
         Raises:
             SecurityError: If parameters fail validation.
         """
+        refuse_unknown_kwargs("text_search", kwargs)
         validate_text(query)
         validate_k(k)
 

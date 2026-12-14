@@ -36,6 +36,7 @@ from langchain_velesdb.security import (
     validate_collection_name,
     validate_named_sparse_vector,
 )
+from velesdb_common.arguments import refuse_unknown_kwargs, require_one_per_item
 from velesdb_common.collection_admin import CollectionAdminMixin
 from velesdb_common.ids import point_id as _point_id
 from velesdb_common.ids import stable_hash_id as _stable_hash_id
@@ -127,7 +128,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 configuration, forwarded verbatim to ``velesdb.Database``
                 when the connection is opened. ``None`` (default) keeps the
                 engine defaults — the database is opened exactly as before.
-            **kwargs: Additional arguments passed to the database.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Raises:
             SecurityError: If any parameter fails validation.
@@ -140,6 +141,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 "files); to talk to a remote velesdb-server use its REST "
                 "API instead."
             )
+        refuse_unknown_kwargs("VelesDBVectorStore", kwargs)
         self._path = validate_path(path)
         self._collection_name = validate_collection_name(collection_name)
         self._metric = validate_metric(metric)
@@ -215,14 +217,22 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         self,
         texts_list: List[str],
         sparse_vectors: Optional[List[dict]] = None,
+        **per_text: Optional[list],
     ) -> None:
-        """Validate batch size, text content, and optional sparse vectors."""
+        """Validate a write before anything is embedded or stored.
+
+        Batch size, text content, sparse vectors, and that every per-text
+        list (``sparse_vectors`` and the ``per_text`` ones: ``metadatas``,
+        ``ids``, ``embeddings``) has one entry per text.
+        """
         validate_batch_size(len(texts_list))
+        require_one_per_item(
+            "text", len(texts_list), sparse_vectors=sparse_vectors, **per_text
+        )
         for text in texts_list:
             validate_text(text)
-        if sparse_vectors is not None:
-            for sv in sparse_vectors:
-                validate_named_sparse_vector(sv)
+        for sv in sparse_vectors or ():
+            validate_named_sparse_vector(sv)
 
     def _texts_to_points(
         self,
@@ -238,8 +248,8 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         for i, (text, embedding) in enumerate(zip(texts_list, embeddings)):
             doc_id, int_id = self._resolve_point_id(ids, i)
             result_ids.append(doc_id)
-            sv = sparse_vectors[i] if sparse_vectors is not None and i < len(sparse_vectors) else None
-            meta = metadatas[i] if metadatas and i < len(metadatas) else None
+            sv = sparse_vectors[i] if sparse_vectors is not None else None
+            meta = metadatas[i] if metadatas is not None else None
             points.append(_build_point(int_id, text, embedding, metadata=meta, sparse_vector=sv))
         return result_ids, points
 
@@ -247,7 +257,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         self, ids: Optional[List[str]], index: int
     ) -> tuple[str, int]:
         """Return (doc_id, int_id) from explicit ids or auto-generate."""
-        if ids and index < len(ids):
+        if ids is not None:
             doc_id = ids[index]
             return doc_id, self._to_point_id(doc_id)
         return self._generate_auto_id()
@@ -277,16 +287,25 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 ``{"bge_m3": {0: 1.5}}`` creates the named sparse index
                 ``bge_m3`` so it can later be queried with
                 ``sparse_index_name="bge_m3"``.
-            **kwargs: Additional arguments.
+            **kwargs: ``batch_size`` is accepted, because LangChain's
+                indexing API passes it to ``add_documents``; the engine
+                does its own batching. Any other keyword is a ``TypeError``.
 
         Returns:
             List of IDs for the added texts.
+
+        Raises:
+            ValueError: If ``metadatas``, ``ids`` or ``sparse_vectors`` does
+                not have exactly one entry per text.
         """
+        refuse_unknown_kwargs("add_texts", kwargs, ("batch_size",))
         texts_list = list(texts)
         if not texts_list:
             return []
 
-        self._validate_texts_and_sparse(texts_list, sparse_vectors)
+        self._validate_texts_and_sparse(
+            texts_list, sparse_vectors, metadatas=metadatas, ids=ids
+        )
 
         embeddings = self._embedding.embed_documents(texts_list)
         collection = self._get_collection(len(embeddings[0]))
@@ -303,12 +322,13 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
 
         Args:
             ids: List of document IDs to delete.
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             True if deletion was successful, False if no collection exists,
             None if no IDs were provided.
         """
+        refuse_unknown_kwargs("delete", kwargs)
         if not ids:
             return None
 
@@ -397,16 +417,17 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             texts: Iterable of strings to add.
             metadatas: Optional list of metadata dicts.
             ids: Optional list of IDs.
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             List of IDs for the added texts.
         """
+        refuse_unknown_kwargs("add_texts_bulk", kwargs)
         texts_list = list(texts)
         if not texts_list:
             return []
 
-        self._validate_texts_and_sparse(texts_list)
+        self._validate_texts_and_sparse(texts_list, metadatas=metadatas, ids=ids)
         embeddings = self._embedding.embed_documents(texts_list)
         collection = self._get_collection(len(embeddings[0]))
         result_ids, points = self._texts_to_points(texts_list, embeddings, metadatas, ids)
@@ -418,11 +439,12 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
 
         Args:
             ids: List of document IDs to retrieve.
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             List of Documents (or empty for missing IDs).
         """
+        refuse_unknown_kwargs("get_by_ids", kwargs)
         collection = self._open_existing_collection() if ids else None
         if collection is None:
             return []
@@ -482,16 +504,19 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             metadatas: Optional metadata dicts.
             sparse_vectors: Optional sparse vector dicts.
             ids: Optional string IDs.
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             Number of points inserted.
         """
+        refuse_unknown_kwargs("stream_insert", kwargs)
         texts_list = list(texts)
         if not texts_list:
             return 0
 
-        self._validate_texts_and_sparse(texts_list, sparse_vectors)
+        self._validate_texts_and_sparse(
+            texts_list, sparse_vectors, metadatas=metadatas, ids=ids
+        )
 
         embeddings = self._embedding.embed_documents(texts_list)
         collection = self._get_collection(len(embeddings[0]))
@@ -525,7 +550,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 embeddings are generated via the configured embedding model.
             ids: Optional list of IDs for each text.
             batch_size: Number of points per streaming batch. Defaults to 100.
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             List of IDs for the added texts.
@@ -533,19 +558,17 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         Raises:
             SecurityError: If parameters fail validation.
         """
+        refuse_unknown_kwargs("add_texts_streaming", kwargs)
         texts_list = list(texts)
         if not texts_list:
             return []
 
-        validate_batch_size(len(texts_list))
-        for text in texts_list:
-            validate_text(text)
+        self._validate_texts_and_sparse(
+            texts_list, metadatas=metadatas, ids=ids, embeddings=embeddings
+        )
 
         if embeddings is None:
             embeddings = self._embedding.embed_documents(texts_list)
-
-        if not embeddings:
-            return []
 
         collection = self._get_collection(len(embeddings[0]))
         result_ids, points = self._texts_to_points(texts_list, embeddings, metadatas, ids)

@@ -14,6 +14,8 @@ from typing import Any, List, Optional, Sequence
 
 from langchain_core.documents import Document  # nosemgrep: ai.python.detect-langchain.detect-langchain  # this package IS the LangChain connector
 
+from velesdb_common.arguments import refuse_unknown_kwargs
+
 from langchain_velesdb.security import validate_k, validate_text
 
 
@@ -108,11 +110,12 @@ class MMRSearchMixin:
             embedding: Dense query vector.
             k: Number of results to return. Defaults to 4.
             filter: Optional metadata filter dict (VelesDB filter format).
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             List of Documents most similar to the embedding.
         """
+        refuse_unknown_kwargs("similarity_search_by_vector", kwargs)
         validate_k(k)
         results = self._run_vector_search(list(embedding), k, filter=filter)
         return [self._to_document(result) for result in results]
@@ -139,16 +142,17 @@ class MMRSearchMixin:
             lambda_mult: Diversity factor in ``[0, 1]`` — 1 means pure
                 relevance, 0 means maximum diversity. Defaults to 0.5.
             filter: Optional metadata filter dict (VelesDB filter format).
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             List of Documents selected by maximal marginal relevance.
         """
+        refuse_unknown_kwargs("max_marginal_relevance_search", kwargs)
         validate_text(query)
         query_embedding = self._embedding.embed_query(query)
         return self.max_marginal_relevance_search_by_vector(
             query_embedding, k=k, fetch_k=fetch_k,
-            lambda_mult=lambda_mult, filter=filter, **kwargs,
+            lambda_mult=lambda_mult, filter=filter,
         )
 
     def max_marginal_relevance_search_by_vector(
@@ -168,6 +172,7 @@ class MMRSearchMixin:
         Returns:
             List of Documents selected by maximal marginal relevance.
         """
+        refuse_unknown_kwargs("max_marginal_relevance_search_by_vector", kwargs)
         validate_k(k)
         validate_k(fetch_k, "fetch_k")
         results = self._run_vector_search(list(embedding), fetch_k, filter=filter)
