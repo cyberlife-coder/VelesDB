@@ -11,6 +11,7 @@ from typing import Any, List, Optional
 from langchain_core.documents import Document
 
 from velesdb_common.arguments import refuse_unknown_kwargs
+from velesdb_common.statements import refuse_collection_param
 from velesdb_common.graph_ops_base import MATCH_OPTIONS, GraphOpsBase
 from langchain_velesdb._common import query_row_to_doc
 from langchain_velesdb.security import validate_query
@@ -80,10 +81,13 @@ class GraphOpsMixin(GraphOpsBase):
 
         Raises:
             SecurityError: If query fails validation.
-            ValueError: If the store's collection does not exist yet.
+            ValueError: If the store's collection does not exist yet, or
+                ``params`` holds ``_collection``, which would run the
+                statement on another collection.
         """
         refuse_unknown_kwargs("match_query", kwargs, MATCH_OPTIONS)
         validate_query(query_str)
+        refuse_collection_param("match_query", params, self.collection_name)
         collection = self._statement_collection()
         results = collection.match_query(query_str, params=params, **kwargs)
         documents: List[Document] = []

@@ -17,7 +17,12 @@ from typing import Any, List, Optional, Tuple
 
 from velesdb_common.arguments import refuse_unknown_kwargs
 from velesdb_common.security import validate_query
-from velesdb_common.statements import AGGREGATE, admit_read_statement, run_read_statement
+from velesdb_common.statements import (
+    AGGREGATE,
+    admit_collections,
+    admit_read_statement,
+    run_read_statement,
+)
 
 # What an adapter's ``match_query`` forwards to the engine from ``**kwargs``.
 MATCH_OPTIONS = ("vector", "threshold")
@@ -93,7 +98,7 @@ class GraphOpsBase:
         refuse_unknown_kwargs("aggregate", kwargs)
         validate_query(query_str)
         name = self.collection_name  # type: ignore[attr-defined]
-        if admit_read_statement("aggregate", query_str, name).kind != AGGREGATE:
+        if admit_read_statement("aggregate", query_str, name, params).kind != AGGREGATE:
             raise ValueError(
                 "aggregate() runs COUNT, SUM, AVG, MIN, MAX and GROUP BY "
                 "statements, and this one returns points"
@@ -116,10 +121,13 @@ class GraphOpsBase:
 
         Raises:
             SecurityError: If query fails validation.
-            ValueError: If the store's collection does not exist yet.
+            ValueError: If the store's collection does not exist yet, or the
+                statement may read another collection
+                (:func:`velesdb_common.statements.admit_collections`).
         """
         refuse_unknown_kwargs("explain", kwargs)
         validate_query(query_str)
+        admit_collections("explain", query_str, self.collection_name)  # type: ignore[attr-defined]
         return self._statement_collection().explain(query_str)
 
     def explain_query(self, query_str: str, **kwargs: Any) -> dict:

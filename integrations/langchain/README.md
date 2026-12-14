@@ -406,8 +406,13 @@ raise a `RuntimeError` that says so, because those points are not the answer.
 `query()` runs `SELECT` and `MATCH` statements on the store's own collection.
 A statement that writes or changes the schema (`INSERT`, `UPDATE`, `DELETE`,
 `DROP COLLECTION`, ...), one that is neither (`SHOW`, `FLUSH`, ...) and a
-`FROM` that names another collection are refused with a `ValueError` before
+statement that may read another collection are refused with a `ValueError` before
 anything runs; DDL and DML go through `velesdb.Database.execute_query`.
+A statement may read another collection when its `FROM` names one, and
+whenever it has a `JOIN`, `UNION`, `INTERSECT` or `EXCEPT`: the parse does not
+name those collections, so they are refused whatever they name and run through
+`Database.execute_query`. A `_collection` parameter is refused too (by
+`match_query` as well); `explain()` refuses the same collections.
 
 > **Cross-collection `@collection` MATCH is not available through the LangChain
 > integration.** `vectorstore.query()` delegates to a single `velesdb.Collection`,

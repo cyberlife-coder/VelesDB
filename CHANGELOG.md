@@ -212,16 +212,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   After: the statement is parsed first, by the engine's grammar
   (`velesdb_common.statements`, one owner for both adapters). A statement
   that writes or changes the schema, one that is neither a `SELECT` nor a
-  `MATCH` (`SHOW`, `DESCRIBE`, `EXPLAIN`, `FLUSH`, `TRAIN`), and a name
-  that is not the store's collection are refused with a `ValueError` before
-  anything runs. An aggregate returns its rows — as `Document`s from
+  `MATCH` (`SHOW`, `DESCRIBE`, `EXPLAIN`, `FLUSH`, `TRAIN`), and a
+  statement that may read another collection than the store's are refused
+  with a `ValueError` before anything runs: a `FROM` naming another
+  collection; a `JOIN`, `UNION`, `INTERSECT` or `EXCEPT`, whose other
+  collections the parse does not name on any binding, whatever they name;
+  and a `_collection` parameter (also refused by `match_query`).
+  `explain()` refuses the same collections. An aggregate returns its rows — as `Document`s from
   LangChain's `query()`, as dicts from the new `aggregate()` of both
   stores — and where the installed wheel answers it with points, a
   `RuntimeError` says so instead of returning them; LlamaIndex's
   `velesql()` refuses an aggregate on every binding and names
   `store.aggregate`.
-  **What to change:** run DDL and DML through
-  `velesdb.Database.execute_query`; read a plan with `explain()`; put the
+  **What to change:** run DDL and DML, a `JOIN` and a compound query
+  through `velesdb.Database.execute_query`; drop a `_collection`
+  parameter; read a plan with `explain()`; put the
   store's own collection name in `FROM` (and in
   `contains_text_search(collection, ...)`); read a LlamaIndex aggregate with
   `store.aggregate(query, params)` instead of `store.client.execute_query`.

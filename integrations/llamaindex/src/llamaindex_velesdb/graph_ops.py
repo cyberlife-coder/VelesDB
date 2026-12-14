@@ -11,7 +11,7 @@ from typing import Any, List, Optional
 from llama_index.core.schema import TextNode
 from llama_index.core.vector_stores.types import VectorStoreQueryResult
 
-from velesdb_common.statements import AGGREGATE, admit_read_statement
+from velesdb_common.statements import AGGREGATE, admit_read_statement, refuse_collection_param
 from velesdb_common.arguments import refuse_unknown_kwargs
 from velesdb_common.graph_ops_base import MATCH_OPTIONS, GraphOpsBase
 from llamaindex_velesdb.security import validate_query
@@ -57,7 +57,7 @@ class GraphOpsMixin(GraphOpsBase):
         """
         refuse_unknown_kwargs("velesql", kwargs)
         validate_query(query_str)
-        if admit_read_statement("velesql", query_str, self.collection_name).kind == AGGREGATE:
+        if admit_read_statement("velesql", query_str, self.collection_name, params).kind == AGGREGATE:
             raise ValueError(
                 "velesql() returns nodes, and an aggregate (COUNT, SUM, AVG, MIN, "
                 "MAX or GROUP BY) returns rows of values: read them with "
@@ -88,10 +88,13 @@ class GraphOpsMixin(GraphOpsBase):
 
         Raises:
             SecurityError: If query fails validation.
-            ValueError: If the store's collection does not exist yet.
+            ValueError: If the store's collection does not exist yet, or
+                ``params`` holds ``_collection``, which would run the
+                statement on another collection.
         """
         refuse_unknown_kwargs("match_query", kwargs, MATCH_OPTIONS)
         validate_query(query_str)
+        refuse_collection_param("match_query", params, self.collection_name)
         collection = self._statement_collection()
         results = collection.match_query(query_str, params=params, **kwargs)
         nodes: List[TextNode] = []

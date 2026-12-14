@@ -59,7 +59,9 @@ direct use by end users.
 | Export | Type | Description |
 |--------|------|-------------|
 | `classify` | function | Parses a statement with the engine's grammar and returns a `Statement`: its `kind` (`READ`, `AGGREGATE`, `WRITE`, `DDL`, `OTHER`) and the collection it names |
-| `admit_read_statement` | function | Classifies a statement for a method that returns documents or rows and refuses a write, a schema change, a statement that is neither a `SELECT` nor a `MATCH`, and another collection's name |
+| `admit_read_statement` | function | Classifies a statement for a method that returns documents or rows and refuses a write, a schema change, a statement that is neither a `SELECT` nor a `MATCH`, and any statement that may read another collection than the store's (`admit_collections`) or carries a `_collection` parameter |
+| `admit_collections` | function | Fails closed on the collections a statement reads: its `FROM` must be the store's, and a `JOIN` or a `UNION` / `INTERSECT` / `EXCEPT`, whose other collections the parse does not name on any binding, is refused — such a statement runs through `Database.execute_query` |
+| `refuse_collection_param` | function | Refuses a `_collection` query parameter, which runs a statement on another collection (`match_query`) |
 | `run_read_statement` | function | The one path of the adapters' `query()` / `velesql()` / `aggregate()`: admits, runs, and raises a `RuntimeError` when the wheel answers an aggregate with points |
 | `require_own_collection` | function | Refuses a collection name — a statement's `FROM`, a `collection=` argument — that is not the store's own |
 | `quote_identifier` | function | Renders a collection or field name as one VelesQL identifier — double-quoted, its quotes doubled — so a name the engine admits and the grammar does not admit bare (`my-docs`, a leading digit, a VelesQL word) works in a statement an adapter writes |

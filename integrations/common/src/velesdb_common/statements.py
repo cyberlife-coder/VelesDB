@@ -29,6 +29,13 @@ OTHER = "other"
 _AGGREGATE_COLUMNS = frozenset({"Count", "Sum", "Avg", "Min", "Max"})
 _SELECT_LIST = re.compile(r"\bselect\b(.*?)\bfrom\b", re.IGNORECASE | re.DOTALL)
 
+# A compound query's set operators: the parse names the first FROM only.
+_SET_OPERATOR = re.compile(r"\b(UNION|INTERSECT|EXCEPT)\b", re.IGNORECASE)
+# What a set operator inside a literal or a quoted name is not.
+_QUOTED = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"")
+#: The query parameter that points a statement at another collection.
+COLLECTION_PARAM = "_collection"
+
 _NOT_A_READ = {
     WRITE: "writes",
     DDL: "changes the schema",
@@ -96,23 +103,73 @@ def classify(query_str: str) -> Statement:
     return Statement(kind=_kind(query_str, parsed), collection=parsed.collection_name)
 
 
-def admit_read_statement(method: str, query_str: str, collection_name: str) -> Statement:
+def admit_read_statement(
+    method: str, query_str: str, collection_name: str, params: Optional[dict] = None
+) -> Statement:
     """Classify ``query_str`` and refuse what ``method`` must not run.
 
     Raises:
         ValueError: the statement writes, changes the schema, is neither a
-            ``SELECT`` nor a ``MATCH``, or names another collection than
-            ``collection_name``.
+            ``SELECT`` nor a ``MATCH``, or may read another collection than
+            ``collection_name`` (:func:`admit_collections`).
     """
-    statement = classify(query_str)
+    parsed = _parse(query_str)
+    statement = Statement(kind=_kind(query_str, parsed), collection=parsed.collection_name)
     reason = _NOT_A_READ.get(statement.kind)
     if reason is not None:
         raise ValueError(
             f"{method}() runs SELECT and MATCH statements only, and this one "
             f"{reason}: run it through Database.execute_query"
         )
-    require_own_collection(method, statement.collection, collection_name, "the statement")
+    _admit_parsed_collections(method, query_str, parsed, collection_name)
+    refuse_collection_param(method, params, collection_name)
     return statement
+
+
+def admit_collections(method: str, query_str: str, collection_name: str) -> None:
+    """Refuse a statement that may read another collection than ``collection_name``.
+
+    Fails closed: the parse names a statement's first ``FROM`` only, on
+    every binding, so a ``JOIN`` and a compound query (``UNION``,
+    ``INTERSECT``, ``EXCEPT``), whose other collections it does not name,
+    are refused whatever they name — they run through
+    ``Database.execute_query``.
+
+    Raises:
+        ValueError: naming the store's collection and what was refused.
+    """
+    _admit_parsed_collections(method, query_str, _parse(query_str), collection_name)
+
+
+def _admit_parsed_collections(method: str, query_str: str, parsed: Any, collection_name: str) -> None:
+    require_own_collection(method, parsed.collection_name, collection_name, "the statement")
+    clause = "JOIN" if parsed.has_joins() else _set_operator(query_str)
+    if clause is not None:
+        raise ValueError(
+            f"{method}() runs on this store's collection {collection_name!r}, and a "
+            f"{clause} reads a collection the statement's parse does not name, so "
+            "it cannot be checked: run it through Database.execute_query"
+        )
+
+
+def _set_operator(query_str: str) -> Optional[str]:
+    """The first set operator outside a literal or a quoted name, upper-cased."""
+    found = _SET_OPERATOR.search(_QUOTED.sub(" ", query_str))
+    return found.group(1).upper() if found else None
+
+
+def refuse_collection_param(method: str, params: Optional[dict], collection_name: str) -> None:
+    """Refuse the ``_collection`` parameter, which points a statement elsewhere.
+
+    Raises:
+        ValueError: ``params`` holds ``_collection``, whatever it names.
+    """
+    if params and COLLECTION_PARAM in params:
+        raise ValueError(
+            f"{method}() runs on this store's collection {collection_name!r}, and the "
+            f"parameters hold {COLLECTION_PARAM!r}, which runs a statement on another "
+            "one: drop it, or open a store on that collection"
+        )
 
 
 def require_own_collection(
@@ -164,7 +221,7 @@ def run_read_statement(
             aggregate routing of ``Collection.query``. The points are not
             the answer, so they are not returned.
     """
-    statement = admit_read_statement(method, query_str, collection_name)
+    statement = admit_read_statement(method, query_str, collection_name, params)
     rows = collection.query(query_str, params)
     if statement.kind == AGGREGATE and not all(is_aggregate_row(row) for row in rows):
         version = getattr(load_binding(), "__version__", "unknown")
@@ -198,11 +255,14 @@ __all__ = [
     "OTHER",
     "READ",
     "WRITE",
+    "COLLECTION_PARAM",
     "Statement",
+    "admit_collections",
     "admit_read_statement",
     "classify",
     "quote_column",
     "quote_identifier",
+    "refuse_collection_param",
     "require_own_collection",
     "run_read_statement",
 ]
