@@ -27,9 +27,9 @@ In a block read as POSIX shell a back-tick or a caret right before a line
 break also continues the command, because an unlabelled block is often one of
 the other two.
 
-A word keeps what it expands as written (`$BODY`, `$(cat f)`, `%BODY%`) and
-says so in `hidden` when it is nothing else: the lexer expands nothing and runs
-nothing. Control flow is not interpreted either: `then`, `do` and `{` are words.
+A word keeps what it expands as written (`$BODY`, `$(cat f)`, `%BODY%`), says
+so in `hidden` when it is nothing else and in `expands` whenever part of it is
+one: the lexer expands nothing and runs nothing. Control flow is not interpreted either: `then`, `do` and `{` are words.
 
 When a quote, a substitution or a here-document is never closed, reading stops
 there. `Lexed.unread` then says what was opened, on which line, the words of
@@ -59,6 +59,10 @@ class Word:
     quoted: bool = False
     #: What the word stands for when it is one expansion and nothing else.
     hidden: str = ""
+    #: True when a shell would expand part of it: a variable, a substitution
+    #: or an arithmetic expansion, alone or among other text. A `$` kept
+    #: literal by single quotes or by an escape is not one.
+    expands: bool = False
 
 
 @dataclass
@@ -135,7 +139,7 @@ class _Parts:
 
     def word(self) -> Word:
         hidden = self.kinds[0] if len(self.kinds) == 1 else ""
-        return Word("".join(self.chunks), self.line, self.quoted, hidden)
+        return Word("".join(self.chunks), self.line, self.quoted, hidden, any(self.kinds))
 
 
 class ShLexer:

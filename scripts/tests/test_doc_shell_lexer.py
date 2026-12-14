@@ -132,6 +132,14 @@ class ShellTests(unittest.TestCase):
         words = lexer.lex('curl "$BODY" ${HOST}/p pre$X', "sh").commands[0].words
         self.assertEqual([(word.text, word.hidden) for word in words[1:]], [("$BODY", "a variable"), ("${HOST}/p", ""), ("pre$X", "")])
 
+    def test_a_word_says_whether_a_shell_would_expand_part_of_it(self) -> None:
+        text = "curl \"$BODY\" ${HOST}/p pre$X `id` 'a $v b' \"cost \\$5\" plain $(( 1 << 2 ))"
+        words = next(command.words for command in lexer.lex(text, "sh").commands if command.words[0].text == "curl")
+        self.assertEqual(
+            [(word.text, word.expands) for word in words[1:]],
+            [("$BODY", True), ("${HOST}/p", True), ("pre$X", True), ("`id`", True), ("a $v b", False), ("cost $5", False), ("plain", False), ("$(( 1 << 2 ))", True)],
+        )
+
     def test_a_substitution_is_one_word_and_its_commands_are_read(self) -> None:
         lexed = lexer.lex("R=$(curl a -d 'x y') ; echo \"$(date +%s)\"", "sh")
         self.assertEqual(
