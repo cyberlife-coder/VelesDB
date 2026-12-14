@@ -45,8 +45,8 @@ collection on the Euclidean or Cosine metric, the HNSW graph is traversed on
 those codes and the final top-k is re-ranked with exact f32 distances.
 
 - Codes 4x smaller than the f32. The f32 vectors are kept for the re-ranking,
-  in a file-backed arena the kernel can reclaim, so the collection is not 4x
-  smaller: see [Quantization](QUANTIZATION.md#what-each-storage-mode-actually-does)
+  in a file-backed arena the kernel can reclaim, so the collection as a whole
+  does not shrink by that factor: see [Quantization](QUANTIZATION.md#what-each-storage-mode-actually-does)
 - No training call required: the quantizer learns its per-dimension ranges
   after 1000 inserts, or on `TRAIN QUANTIZER` with `type=sq8`
 - Int8 traversal engages from 10 000 vectors; below that, and on the
