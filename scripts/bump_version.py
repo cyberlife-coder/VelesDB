@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Bump the workspace version across every policed manifest.
 
-The canonical version bumper (it replaced the former `bump-version.ps1`, which
-required pwsh). The set of files and the per-format patterns are kept in
-lock-step with `check-version-sync.py`, which is the authoritative gate: run
-this script, then run `check-version-sync.py` to prove every location landed on
-the new version.
+The only version bumper (it replaced `bump-version.ps1`, which required pwsh
+and is no longer in the tree). The set of files and the per-format patterns
+are kept in lock-step with `check-version-sync.py`, which is the authoritative
+gate: run this script, then run `check-version-sync.py` to prove every location
+landed on the new version.
 
 `docs/openapi.{json,yaml}` are intentionally NOT rewritten here — they are
 generated from the crate version. Regenerate them after bumping Cargo.toml with:

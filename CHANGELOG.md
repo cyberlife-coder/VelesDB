@@ -1380,6 +1380,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   persisted index is the recovered state), so the next append starts at a
   frame boundary. A legacy WAL is therefore no longer preserved on disk.
 
+- **`scripts/bump-version.ps1` is removed; `scripts/bump_version.py` is the
+  only version bumper** (tooling, 2026-12-14). The PowerShell script stayed
+  in the tree after the Python one replaced it and was no longer kept up:
+  it knew 43 locations where `bump_version.py` writes its list plus every
+  page the freshness guard sweeps — no crate README footer, no lockfile
+  outside the workspace, no LangGraph package — so a release bumped with it
+  left a tree `check-version-sync.py` refuses. The comments that still
+  credited it (`check-version-sync.py`, `benchmarks/Dockerfile.nightly`,
+  the WASM browser demo) name the script that does the work, and
+  `test_bump_version.py` fails if it comes back or is cited again.
+
 - **CI guard: the version-stamp guard reads the two stamps written with a
   `v`** (tooling, 2026-12-14). `scripts/check-version-stamps.py` took a
   version for a stamp only when it stood bare after a crate name. The two

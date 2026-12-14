@@ -92,14 +92,14 @@ TARGETS: "list[tuple[str, str]]" = [
     # Doc snippets that mirror the /health and /ready REST responses. The
     # server echoes the workspace version, so the example in the docs has
     # to track it. v1.13.0 -> v1.13.7 drift was caught manually before
-    # v1.13.8 because no tooling policed it; bump-version.ps1 now patches
+    # v1.13.8 because no tooling policed it; bump_version.py now patches
     # them and this checker fails fast on any future drift.
     ("docs/getting-started.md", "doc_health_snippet"),
     ("docs/reference/api-reference.md", "doc_health_snippet"),
     ("docs/guides/SERVER_SECURITY.md", "doc_health_snippet"),
     # Dockerfile `LABEL version="X.Y.Z"` lines were not policed before
     # v1.14.0 — the root Dockerfile shipped a stale `1.12.0` label across
-    # seven patch releases. bump-version.ps1 now rewrites them on every
+    # seven patch releases. bump_version.py now rewrites them on every
     # release; this checker fails fast if any drift sneaks in.
     ("Dockerfile", "dockerfile_label"),
     ("benchmarks/Dockerfile.optimized", "dockerfile_label"),
@@ -144,13 +144,13 @@ TARGETS: "list[tuple[str, str]]" = [
     ("docs/reference/ARCHITECTURE_DIAGRAMS.md", "md_title_version"),
     # DX timing scripts pin the crates.io release the harness measures
     # against. Per the comment inside `scenario_rust.sh`, the pin must
-    # track the most recent published version — bump-version.ps1 now
+    # track the most recent published version — bump_version.py now
     # rewrites them on every release.
     ("scripts/dx-timing/scenario_rust.sh", "cargo_pin"),
     ("scripts/dx-timing/scenario_server.sh", "cargo_pin"),
     # Install guide pins the pre-built multi-arch GHCR image (added v1.16.0).
     # The `docker pull ...:X.Y.Z` example must track the workspace version so
-    # readers copy a tag that actually exists; bump-version.ps1 rewrites it.
+    # readers copy a tag that actually exists; bump_version.py rewrites it.
     ("docs/guides/INSTALLATION.md", "ghcr_image"),
     # rag-pdf-demo source carries TWO runtime version strings that the bump
     # script never touched (it only rewrote the demo's pyproject.toml). Both

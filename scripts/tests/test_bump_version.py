@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime
 import importlib.util
+import subprocess
 import sys
 import tempfile
 import types
@@ -39,6 +40,35 @@ freshness = _load("check_doc_freshness", "check-doc-freshness.py")
 # The memory crate versions on its own train (`velesdb-memory-v*` tags), so the
 # workspace bump must leave its footer alone.
 INDEPENDENT_TRAIN = {"crates/velesdb-memory/README.md"}
+
+
+class OneBumperTests(unittest.TestCase):
+    """`bump_version.py` is the only bumper.
+
+    `bump-version.ps1` stayed in the tree after the Python script replaced it,
+    with 43 targets where this one has its list and a sweep: run by someone
+    who found it first, it left a tree `check-version-sync.py` refuses.
+    """
+
+    #: Where the removed script is still named: release history, a dated
+    #: narrative, and the docstring that says it is gone.
+    HISTORY = {
+        "CHANGELOG.md",
+        "docs/quickstart/timing-results.md",
+        "scripts/bump_version.py",
+        "scripts/tests/test_bump_version.py",
+    }
+
+    def test_the_powershell_bumper_is_not_in_the_tree(self) -> None:
+        self.assertFalse((SCRIPTS / "bump-version.ps1").exists())
+
+    def test_no_page_or_script_sends_a_reader_to_it(self) -> None:
+        listed = subprocess.run(
+            ["git", "grep", "-lF", "bump-version.ps1"],
+            cwd=SCRIPTS.parent, capture_output=True, text=True, check=False,
+        )
+        self.assertIn(listed.returncode, (0, 1), listed.stderr)
+        self.assertEqual(set(listed.stdout.split()) - self.HISTORY, set())
 
 
 class CrateFooterStampParityTests(unittest.TestCase):
