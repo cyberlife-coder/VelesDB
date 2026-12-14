@@ -206,6 +206,11 @@ jobs:
           while IFS= read -r f; do
             case "$f" in
               docs/reference/*) relevant=true ;;   # push paths treat these as CI-relevant
+              # A page the `server` leg of `test` replays against the binary it
+              # builds (scripts/replay-doc-commands.py, PAGES) is not docs-only:
+              # the change that breaks it would be the one that skips its replay.
+              # Held to PAGES by scripts/tests/test_replay_doc_commands.py.
+              docs/guides/SERVER_REST_TOUR.md) relevant=true ;;
               docs/*) ;;                            # other docs are docs-only
               AGENTS.md|*/AGENTS.md) ;;             # agent instructions are never compiled — docs-only anywhere
               *.md|*.txt)
@@ -999,6 +1004,35 @@ jobs:
         run: |
           cargo build -p velesdb-memory
           python3 crates/velesdb-memory/examples/context_savings/real_measures/mcp_e2e.py
+
+      # The REST tour, run top to bottom: every curl command of the pages
+      # listed in scripts/replay-doc-commands.py, in page order, against the
+      # server this leg has just compiled and tested, on an empty data
+      # directory. A command that does not answer the status its page
+      # announces fails the leg. `cargo build` with the leg's own features
+      # reuses the test compile above; the update check is off so the step
+      # makes no outbound request.
+      - name: Replay the REST tour against this checkout's server
+        if: needs.code-changed.outputs.relevant == 'true' && (matrix.leg == 'server')
+        env:
+          VELESDB_NO_UPDATE_CHECK: "1"
+        run: |
+          cargo build -p velesdb-server --features ${{ matrix.feat }}
+          data="$(mktemp -d)"
+          target/debug/velesdb-server --host 127.0.0.1 --port 18080 --data-dir "$data" > "$data/server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 60); do
+            if curl --silent --fail --output /dev/null http://127.0.0.1:18080/v1/health; then break; fi
+            if ! kill -0 "$server" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          if ! curl --silent --fail --output /dev/null http://127.0.0.1:18080/v1/health; then
+            echo "::error::velesdb-server did not answer /v1/health within 60 s; its log follows"
+            cat "$data/server.log"
+            exit 1
+          fi
+          python3 scripts/replay-doc-commands.py --server http://127.0.0.1:18080
 
       # The fast hook harness also runs in mcp-doc-contract without a Rust
       # toolchain. This second invocation owns the real wire check: it points

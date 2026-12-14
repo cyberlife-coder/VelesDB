@@ -1141,6 +1141,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **CI: the REST tour is replayed against the server the build compiles**
+  (docs + tooling, 2026-12-14). `docs/guides/SERVER_REST_TOUR.md` was a list
+  of recipes each written on its own, and run top to bottom on an empty data
+  directory fourteen of its commands did not answer `2xx`: nine addressed
+  `documents` after section 1 had deleted it (four searches, a query, an
+  aggregate and the three index routes), an edge was added to a graph with
+  no node and then deleted, `/graph/search` and a `MATCH` with a vector ran
+  on a graph created without a dimension, and `/api-docs/openapi.json` is
+  not served by a default build. The page is
+  rewritten as one program: nodes are stored before edges, a `MATCH` finds
+  the labels it asks for, a vector is used where a collection holds
+  vectors, nothing addresses a deleted collection, and the sample
+  response under a command is the body a run returned. The four commands that are meant to
+  fail carry `# expects HTTP <status>` on the line above them. The OpenAPI
+  block says what a default build answers (`404`) and that the route is
+  compiled in by the `swagger-ui` feature; the `200` of such a build was
+  not measured here, its build script downloads the UI. The tour also says
+  that no REST route stores a node embedding, so `/graph/search` returns an
+  empty list over REST.
+  `scripts/replay-doc-commands.py` runs every `curl` command of the pages
+  of its `PAGES` list (the tour, for now), in page order, against a server
+  URL, reading the page with the shell lexer the curl guard uses. A command
+  must answer `2xx` or the status announced above it; a command it cannot
+  run as a shell would is a finding, and each command is printed with its
+  status. The `server` leg of the `test` job starts the debug binary it has
+  just tested on an empty directory and replays the tour; the path filter
+  of `ci.yml` counts the page as a change that starts the leg. The replay
+  compares statuses, not bodies: what it does not see is declared in
+  `scripts/guards.json`.
+
 - **CI guard: documented `curl` bodies against the OpenAPI request schemas.**
   `scripts/check-curl-openapi.py` compares the body of the `curl` commands in
   `README.md` and `docs/` with the request schema of their operation in
