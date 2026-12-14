@@ -478,6 +478,12 @@ See `langchain_velesdb/memory.py` for the full per-class API (chat history
 buffer with optional embedding, semantic recall with score, procedural
 reinforcement). Tests under `integrations/langchain/tests/` exercise each.
 
+`VelesDBChatMemory.save_context` reads a turn as LangChain's own chat
+memories do: the input under `input_key` (unset: the one input that is not a
+memory variable or `stop`), the output under `output_key` (unset: the only
+output, else `output`). A turn it cannot resolve raises `ValueError` and
+nothing is stored.
+
 ### Chat memory timestamps
 
 `VelesDBChatMemory` stamps each message in Unix seconds, the unit the

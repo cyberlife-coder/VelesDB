@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — Chat memories read the turn they are given, or refuse it**
+  (integrations, 2026-12-14). `VelesDBChatMemory.save_context` read only
+  `input`/`human_input` and `output`/`response`, and a missing key read as
+  `""`: in LangChain, `input_key` and `output_key` were ignored, so a chain
+  whose input is `question` stored `'Human: \nAI: '`; in LlamaIndex,
+  `save_context({"question": "q"}, {"answer": "a"})` stored two empty
+  messages. After: the LangChain memory resolves the turn as LangChain's
+  chat memories do (`input_key`, else the one input that is not a memory
+  variable or `stop`; `output_key`, else the only output, else `output`);
+  the LlamaIndex memory takes each dict with exactly one of its two keys.
+  A turn that cannot be resolved raises `ValueError` and nothing is stored.
+  **What to change:** in LangChain, set `input_key`/`output_key` when a
+  chain passes several inputs or outputs; in LlamaIndex, pass the message
+  under `input` (or `human_input`) and the reply under `output` (or
+  `response`), with no other key.
+
 - **BREAKING — LangChain: `lambda_mult` is a number in [0, 1], or refused**
   (integrations, 2026-12-14). `max_marginal_relevance_search`, its
   `_by_vector` variant and `langchain_velesdb.mmr.mmr_select` documented

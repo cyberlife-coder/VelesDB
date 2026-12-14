@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import velesdb
 
@@ -285,6 +285,20 @@ class VelesDBEpisodicMemory(_EventClock, _VelesDBMemoryBase):
         self._restart_clock()
 
 
+def _turn_text(side: str, mapping: Dict[str, Any], keys: Tuple[str, ...]) -> Any:
+    """The one value of ``mapping``, which must sit under one of ``keys``.
+
+    A turn under another key, or with keys this memory would not read, is
+    refused rather than stored empty or in part.
+    """
+    if len(mapping) == 1 and next(iter(mapping)) in keys:
+        return next(iter(mapping.values()))
+    raise ValueError(
+        f"save_context: {side} must carry exactly one of "
+        f"{', '.join(repr(key) for key in keys)}; got keys {sorted(mapping)}"
+    )
+
+
 def _role_label(role: str, human_prefix: str, ai_prefix: str) -> str:
     """Map a stored event role to its display prefix."""
     return human_prefix if role == "human" else ai_prefix
@@ -356,12 +370,16 @@ class VelesDBChatMemory(_EventClock, _VelesDBMemoryBase):
 
         Args:
             inputs: Dict carrying the user message under ``"input"`` (or
-                ``"human_input"``).
+                ``"human_input"``), and nothing else.
             outputs: Dict carrying the AI reply under ``"output"`` (or
-                ``"response"``).
+                ``"response"``), and nothing else.
+
+        Raises:
+            ValueError: If either dict does not carry exactly one of its
+                keys — nothing is stored then.
         """
-        human = inputs.get("input", inputs.get("human_input", ""))
-        ai = outputs.get("output", outputs.get("response", ""))
+        human = _turn_text("inputs", inputs, ("input", "human_input"))
+        ai = _turn_text("outputs", outputs, ("output", "response"))
         self._record_turn("human", human)
         self._record_turn("ai", ai)
 

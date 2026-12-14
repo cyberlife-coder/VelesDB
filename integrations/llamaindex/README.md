@@ -671,6 +671,11 @@ from llamaindex_velesdb import (
 )
 ```
 
+`VelesDBChatMemory.save_context(inputs, outputs)` reads the user message
+from `inputs` under `input` or `human_input` and the reply from `outputs`
+under `output` or `response`; each dict carries exactly one of its keys,
+else `ValueError` and nothing is stored.
+
 See `llamaindex_velesdb/memory.py` for the full per-class API. The
 companion `GraphLoader`, `GraphRetriever`, and `GraphQARetriever` exports
 (top of the public namespace) are documented in the Graph Retrieval

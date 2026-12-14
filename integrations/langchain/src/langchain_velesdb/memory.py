@@ -173,17 +173,36 @@ class VelesDBChatMemory(BaseChatMemory):
     def save_context(self, inputs: Dict[str, Any], outputs: Dict[str, str]) -> None:
         """Save conversation turn to VelesDB.
 
+        The turn is read as LangChain's chat memories read it: the input
+        under ``input_key`` (when unset, the one input that is not a memory
+        variable or ``stop``), the output under ``output_key`` (when unset,
+        the only output, else ``output``).
+
         Args:
             inputs: Input dict with user message
             outputs: Output dict with AI response
+
+        Raises:
+            ValueError: If the input or the output cannot be resolved —
+                nothing is stored then.
         """
-        input_str = inputs.get("input", inputs.get("human_input", ""))
-        output_str = outputs.get("output", outputs.get("response", ""))
+        input_str, output_str = self._turn(inputs, outputs)
 
         # Each message gets its own timestamp, so the prompt of a turn
         # always sorts before its reply and after the previous turn.
         self._record("human", input_str)
         self._record("ai", output_str)
+
+    def _turn(self, inputs: Dict[str, Any], outputs: Dict[str, str]) -> tuple:
+        """The human and AI text of a turn, resolved by the framework."""
+        try:
+            return self._get_input_output(inputs, outputs)
+        except KeyError as missing:
+            raise ValueError(
+                f"save_context: the turn has no {missing.args[0]!r} key "
+                f"(input_key={self.input_key!r}, output_key={self.output_key!r}); "
+                f"inputs carry {sorted(inputs)}, outputs carry {sorted(outputs)}"
+            ) from None
 
     def _next_timestamp(self) -> int:
         """Return the stamp of the next message and advance the clock."""
