@@ -142,8 +142,11 @@ A document's `sparse_embedding` (from a sparse embedder such as
 `FastembedSparseDocumentEmbedder`) is written to the collection's sparse
 index. `VelesDBSparseEmbeddingRetriever` reads that index alone, and
 `VelesDBHybridRetriever` ranks by the dense and the sparse query at once,
-the engine fusing the two rankings (reciprocal rank fusion): a document
-close by both comes first. Sparse vectors are given here by hand so the
+the engine fusing the two rankings by reciprocal rank fusion: a document
+close by both comes first. The fusion is always reciprocal rank fusion: the
+hybrid retriever and `hybrid_retrieval` take no fusion parameter, and no
+other strategy can be chosen for a dense-and-sparse search (the `fusion` of
+`embedding_retrieval` scores a dense query alone). Sparse vectors are given here by hand so the
 example runs without a model.
 
 ```python
@@ -219,7 +222,7 @@ processes from one `velesdb-server` instead.
 | `filter_documents(filters)` | Scroll the documents a Haystack filter selects, up to `scroll_limit`, each with its `embedding` and `blob`. See "Note on filters" below |
 | `embedding_retrieval(query_embedding, top_k, filters, scale_score, fusion=None, fusion_params=None, return_embedding=False)` | Vector similarity search; `return_embedding=True` returns each document with its `embedding` (off by default, as in Haystack's own stores; `VelesDBEmbeddingRetriever` takes it too). `fusion` selects a `velesdb.FusionStrategy` (`"average"`, `"maximum"`, `"rrf"`, `"weighted_rrf"`, `"weighted"`, `"relative_score"` / `"rsf"`) applied via `Collection.multi_query_search`, changing the ranking; `fusion_params` configures it (e.g. `{"dense_weight": 0.7, "sparse_weight": 0.3}` for `"rsf"`, `{"weights": [...]}` for `"weighted_rrf"`). `filters` restrict a fused search as they do a dense one. A `fusion_params` key the strategy does not read, or `fusion_params` without `fusion`, is refused with a `ValueError` |
 | `sparse_embedding_retrieval(query_sparse_embedding, top_k=10, filters=None, scale_score=False, return_embedding=False, sparse_index_name=None)` | Sparse search: the score is the sparse inner product, `scale_score=True` maps it to `[0, 1]` (`expit(sim / 100)`). See "Sparse and hybrid retrieval" above |
-| `hybrid_retrieval(query_embedding, query_sparse_embedding, top_k=10, filters=None, return_embedding=False, sparse_index_name=None)` | Dense and sparse search in one, fused by the engine (reciprocal rank fusion); the score is the fused one, higher for a closer document |
+| `hybrid_retrieval(query_embedding, query_sparse_embedding, top_k=10, filters=None, return_embedding=False, sparse_index_name=None)` | Dense and sparse search in one, fused by the engine, always by reciprocal rank fusion (no fusion parameter); the score is the fused one, higher for a closer document |
 | `count_documents()` | Total document count |
 | `delete_documents(document_ids)` | Delete by Haystack string IDs |
 | `delete_collection()` | Drop the collection and every document in it; the next write creates it again with the store's settings. Returns whether a collection was dropped |

@@ -601,7 +601,9 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         One engine search over both vectors: the engine ranks the documents
         by *query_embedding* and by *query_sparse_embedding* (the sparse
         index of :meth:`sparse_embedding_retrieval`) and fuses the two
-        rankings (reciprocal rank fusion). The score is the fused one,
+        rankings, always by reciprocal rank fusion: no fusion parameter is
+        taken, and no other strategy can be chosen for a dense-and-sparse
+        search. The score is the fused one,
         higher for a closer document; it is not scaled. *filters* restrict
         both rankings; *return_embedding* as in :meth:`embedding_retrieval`.
 
