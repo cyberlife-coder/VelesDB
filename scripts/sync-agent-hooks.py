@@ -817,23 +817,40 @@ def run_uninstall(dry_run: bool, client: str = "claude") -> int:
     return 0
 
 
-def stage_refusal(target: Path) -> "str | None":
-    """Why the host trees cannot be built under `target`, or None.
-
-    Decided before anything is written, so a refused run leaves `target` as
-    it found it: a path that is, or sits below, something other than a
-    directory, and a directory that already holds one of the host trees.
-    """
-    nearest = next(path for path in (target, *target.parents) if path.exists())
+def unusable_path(target: Path) -> "str | None":
+    """Why nothing can be created at `target`, read off the path alone."""
+    chain = (target, *target.parents)
+    for path in chain:
+        if path.is_symlink() and not path.exists():
+            return f"{path} is a symbolic link to a path that does not exist"
+    nearest = next(path for path in chain if path.exists())
     if not nearest.is_dir():
         return f"{nearest} is not a directory"
+    return None
+
+
+def stage_refusal(raw: str) -> "str | None":
+    """Why the host trees cannot be built under the path `raw`, or None.
+
+    Decided before anything is written, so a refused run leaves the target
+    as it found it: no path at all (what `--stage "$(mktemp -d)"` passes when
+    `mktemp` failed), a path that is or sits below a symbolic link to
+    nothing or anything else that is not a directory, and a directory that
+    already holds one of the host trees.
+    """
+    if not raw.strip():
+        return "--stage was given an empty path"
+    target = Path(raw)
+    unusable = unusable_path(target)
+    if unusable is not None:
+        return unusable
     present = [host_dir for host_dir in HOST_DIRS.values() if (target / host_dir).exists()]
     if present:
         return f"{target} already holds {', '.join(present)}"
     return None
 
 
-def run_stage(target: Path) -> int:
+def run_stage(raw: str) -> int:
     """Build every host's installable hooks tree under `target/<host>/`.
 
     What `--install` would lay down, written nowhere near HOME: the harness
@@ -843,7 +860,7 @@ def run_stage(target: Path) -> int:
     A new tree every time: a staged tree is copied from or inspected, and one
     replaced in part would mix two versions of the hooks.
     """
-    refusal = stage_refusal(target)
+    refusal = stage_refusal(raw)
     if refusal is not None:
         print(
             f"{refusal}: --stage builds a new tree and replaces nothing. "
@@ -851,6 +868,7 @@ def run_stage(target: Path) -> int:
             file=sys.stderr,
         )
         return 1
+    target = Path(raw)
     for client, host_dir in HOST_DIRS.items():
         try:
             stage_source(client, target / host_dir)
@@ -881,8 +899,10 @@ def main(argv: "list[str] | None" = None) -> int:
         help="client to reconcile (default: claude)",
     )
     args = parser.parse_args(argv)
-    if args.stage:
-        return run_stage(Path(args.stage))
+    # `--stage` given is `--stage` honoured: an empty DIR is a refusal of
+    # this mode, never a reason to fall through to the install below.
+    if args.stage is not None:
+        return run_stage(args.stage)
     clients = (
         ("claude", "codex", "windsurf", "devin")
         if args.client == "all"

@@ -1139,7 +1139,7 @@ class ManualInstructionsAgree(unittest.TestCase):
         copies = [
             line
             for line in body.splitlines()
-            if line.startswith("cp ") and "hooks/velesdb-memory" in line
+            if line.strip().startswith("cp ") and "hooks/velesdb-memory" in line
         ]
         self.assertEqual(len(copies), 2, "the global and the per-project copy")
         for line in copies:
@@ -1599,6 +1599,101 @@ class StageBuildsANewTree(unittest.TestCase):
             result = self.stage(blocker / "staged", Path(tmp))
 
             self.assert_refused(result)
+
+    def test_an_empty_path_is_refused_and_installs_nothing(self) -> None:
+        """`--stage ""` is what a by-hand block passes when `mktemp -d`
+        failed. `--stage` given is `--stage` honoured: it must never be read
+        as "no mode", which fell through to a real `--install` into HOME."""
+        for empty in ("", "   "):
+            with self.subTest(path=empty), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp) / "home"
+                home.mkdir()
+
+                result = run("--stage", empty, home=home)
+
+                self.assert_refused(result)
+                self.assertIn("empty path", result.stderr)
+                self.assertEqual(tree_of(home), [], "nothing may be installed")
+
+    def test_a_dangling_symlink_is_refused_in_one_sentence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            link = Path(tmp) / "dangling"
+            link.symlink_to(Path(tmp) / "nowhere")
+
+            result = self.stage(link, Path(tmp))
+
+            self.assert_refused(result)
+            self.assertIn("does not exist", result.stderr)
+            self.assertTrue(link.is_symlink())
+            self.assertFalse((Path(tmp) / "nowhere").exists())
+
+    def test_a_path_below_a_dangling_symlink_is_refused_in_one_sentence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            link = Path(tmp) / "dangling"
+            link.symlink_to(Path(tmp) / "nowhere")
+
+            result = self.stage(link / "staged", Path(tmp))
+
+            self.assert_refused(result)
+            self.assertFalse((Path(tmp) / "nowhere").exists())
+
+
+README_BLOCK = re.compile(r"```bash\n(STAGED=.*?)```", re.DOTALL)
+
+
+class ByHandBlocksStopAtTheFirstFailure(unittest.TestCase):
+    """The README's by-hand blocks are pasted into a shell. A step that
+    fails must end the block: with `mktemp -d` failing, `$STAGED` is empty,
+    and the lines after it would copy from `/claude-code/.` into the user's
+    hooks directory — or, before `--stage ""` was refused, install."""
+
+    README = REPO / "integrations" / "agent-hooks" / "README.md"
+
+    def blocks(self) -> "list[str]":
+        found = README_BLOCK.findall(self.README.read_text(encoding="utf-8"))
+        self.assertEqual(len(found), 2, "the global and the per-project block")
+        return [block.replace("/path/to/velesdb", str(REPO)) for block in found]
+
+    def run_block(self, block: str, tmp: Path, path: str) -> "subprocess.CompletedProcess[str]":
+        home, project = tmp / "home", tmp / "project"
+        home.mkdir()
+        project.mkdir()
+        env = dict(os.environ, HOME=str(home), PATH=path)
+        env.pop("CODEX_HOME", None)
+        return subprocess.run(
+            ["bash", "-c", block],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=project,
+            check=False,
+        )
+
+    def test_a_failed_mktemp_ends_the_block_with_nothing_written(self) -> None:
+        for block in self.blocks():
+            with self.subTest(block=block.splitlines()[2]), tempfile.TemporaryDirectory() as tmp:
+                stubs = Path(tmp) / "stubs"
+                stubs.mkdir()
+                (stubs / "mktemp").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+                (stubs / "mktemp").chmod(0o755)
+
+                result = self.run_block(
+                    block, Path(tmp), f"{stubs}{os.pathsep}{os.environ['PATH']}"
+                )
+
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(tree_of(Path(tmp) / "home"), [])
+                self.assertEqual(tree_of(Path(tmp) / "project"), [])
+
+    def test_the_block_as_written_lays_the_hooks_down(self) -> None:
+        """The same block, nothing failing: the control for the test above."""
+        for block in self.blocks():
+            with self.subTest(block=block.splitlines()[2]), tempfile.TemporaryDirectory() as tmp:
+                result = self.run_block(block, Path(tmp), os.environ["PATH"])
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                laid = tree_of(Path(tmp) / "home") + tree_of(Path(tmp) / "project")
+                self.assertIn(".claude/hooks/velesdb-memory/lib/common.sh", laid)
 
 
 @unittest.skipUnless(

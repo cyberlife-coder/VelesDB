@@ -1887,6 +1887,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Agent hooks: `--stage` with an empty path no longer installs** (tooling,
+  2026-12-14). `python3 scripts/sync-agent-hooks.py --stage ""` — what the
+  README's by-hand blocks pass when `mktemp -d` failed — was read as "no
+  `--stage`" and went on to the default mode: a full install into
+  `~/.claude`, `settings.json` edited, exit 0. `--stage` given is now
+  `--stage` honoured: an empty path is refused in one sentence, exit 1,
+  nothing written. A path that is, or sits below, a symbolic link to nothing
+  is refused the same way instead of ending in a Python traceback. The two
+  by-hand blocks chain their steps with `&&`, so a step that fails ends the
+  block instead of being followed by a copy into the hooks directory; a test
+  replays both blocks with a failing `mktemp` and finds nothing written.
+
 - **Integrations: the tables and test commands say what the packages do**
   (integrations, 2026-12-14). `integrations/README.md` described payloads
   the connectors no longer write and limits they no longer have: LangChain

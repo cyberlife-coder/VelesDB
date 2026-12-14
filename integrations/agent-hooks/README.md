@@ -177,14 +177,16 @@ into.
 
 The hooks are copied from a **staged** tree, never from
 `claude-code/hooks/` itself: that directory holds no `lib/common.sh` (see
-above), and every hook sources it.
+above), and every hook sources it. The steps are chained with `&&`: one that
+fails ends the block, so a `mktemp` or a staging that did not work is never
+followed by a copy.
 
 ```bash
-STAGED="$(mktemp -d)"
-python3 /path/to/velesdb/scripts/sync-agent-hooks.py --stage "$STAGED"
-mkdir -p ~/.claude/hooks/velesdb-memory
-cp -R "$STAGED/claude-code/." ~/.claude/hooks/velesdb-memory/
-chmod +x ~/.claude/hooks/velesdb-memory/*.sh
+STAGED="$(mktemp -d)" &&
+  python3 /path/to/velesdb/scripts/sync-agent-hooks.py --stage "$STAGED" &&
+  mkdir -p ~/.claude/hooks/velesdb-memory &&
+  cp -R "$STAGED/claude-code/." ~/.claude/hooks/velesdb-memory/ &&
+  chmod +x ~/.claude/hooks/velesdb-memory/*.sh
 ```
 
 Then merge this into `~/.claude/settings.json`'s `"hooks"` key — note the
@@ -244,11 +246,11 @@ recall-before-edit guard is stricter: it stays disabled unless that file sets
 teammates):
 
 ```bash
-STAGED="$(mktemp -d)"
-python3 /path/to/velesdb/scripts/sync-agent-hooks.py --stage "$STAGED"
-mkdir -p .claude/hooks/velesdb-memory
-cp -R "$STAGED/claude-code/." .claude/hooks/velesdb-memory/
-chmod +x .claude/hooks/velesdb-memory/*.sh
+STAGED="$(mktemp -d)" &&
+  python3 /path/to/velesdb/scripts/sync-agent-hooks.py --stage "$STAGED" &&
+  mkdir -p .claude/hooks/velesdb-memory &&
+  cp -R "$STAGED/claude-code/." .claude/hooks/velesdb-memory/ &&
+  chmod +x .claude/hooks/velesdb-memory/*.sh
 ```
 
 As for the global install, the copy comes from a staged tree, which is the
