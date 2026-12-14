@@ -295,3 +295,9 @@ fn test_concurrent_inserts_and_search_keep_store_aligned() {
 fn test_sq8_recall_survives_locality_reorder() {
     suite::check_recall_survives_reorder::<Sq8Codec>();
 }
+
+/// An engaged int8 walk returns the scores of the f32 vectors.
+#[test]
+fn test_sq8_engaged_walk_scores_as_the_f32_walk() {
+    suite::check_engaged_walk_scores_as_the_f32_walk::<Sq8Codec>(32);
+}

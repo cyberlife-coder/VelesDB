@@ -157,3 +157,9 @@ fn test_rabitq_cosine_unnormalized_query_matches_normalized() {
 fn test_rabitq_recall_survives_locality_reorder() {
     suite::check_recall_survives_reorder::<RaBitQCodec>();
 }
+
+/// An engaged `RaBitQ` walk returns the scores of the f32 vectors.
+#[test]
+fn test_rabitq_engaged_walk_scores_as_the_f32_walk() {
+    suite::check_engaged_walk_scores_as_the_f32_walk::<RaBitQCodec>(64);
+}

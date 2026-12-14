@@ -362,3 +362,47 @@ fn a_row_scored_from_storage_carries_the_score_the_index_gives_it() {
         assert_eq!(bits(&from_storage), bits(&indexed), "{metric:?}");
     }
 }
+
+/// `rerank = false` asks the index for the graph's scores. A row the graph
+/// does not hold yet has none: it carries the score of its stored vector.
+#[test]
+fn an_unindexed_row_carries_its_stored_score_under_rerank_false() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let coll = Collection::create(dir.path().join("c"), DIM, DistanceMetric::Cosine)
+        .expect("test: create");
+    coll.upsert_bulk(&linked_points()).expect("test: linked");
+    let deferred = DeferredIndexerConfig {
+        enabled: true,
+        merge_threshold: 100_000,
+        ..DeferredIndexerConfig::default()
+    };
+    coll.apply_advanced_config(None, Some(Some(deferred)), None)
+        .expect("test: install the deferred indexer");
+    coll.upsert_bulk(&pending_points()).expect("test: deferred");
+
+    let opts = crate::collection::search::query::QuerySearchOptions {
+        force_rerank: Some(false),
+        ..Default::default()
+    };
+    let query = query();
+    let rows = coll
+        .search_with_opts(&query, K, &opts)
+        .expect("test: search");
+    assert_eq!(rows.len(), K);
+    for row in rows {
+        assert!(
+            row.point.id >= BATCH,
+            "premise: the pending rows are nearest"
+        );
+        let stored = coll
+            .storage
+            .index
+            .score_as_stored(&query, &row.point.vector);
+        assert_eq!(
+            row.score.to_bits(),
+            stored.to_bits(),
+            "row {}",
+            row.point.id
+        );
+    }
+}

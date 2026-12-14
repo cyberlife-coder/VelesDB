@@ -534,3 +534,26 @@ fn mean_score_recall<C: TraversalCodec>(
         .sum();
     total / queries.len() as f64
 }
+
+/// A walk that reads the codes scores the rows it returns on their f32
+/// vectors: the codes choose the candidates, the vectors score them. A row
+/// carries the score the exact walk of the same graph gives it, bit for
+/// bit, so a search's scores do not depend on whether the quantized
+/// traversal is engaged.
+pub(super) fn check_engaged_walk_scores_as_the_f32_walk<C: TraversalCodec>(dim: usize) {
+    let (hnsw, vectors) = trained_planted_backend::<C>(DistanceMetric::Cosine, dim);
+    let query = &vectors[PLANTED_QUERY_ID];
+    // A floor no index reaches routes the search to the exact f32 walk.
+    let exact: std::collections::HashMap<usize, u32> = hnsw
+        .search_bounded(query, 100, 400, C::DEFAULT_OVERSAMPLING, usize::MAX)
+        .into_iter()
+        .map(|(id, score)| (id, score.to_bits()))
+        .collect();
+    assert_eq!(exact.len(), 100, "premise: the exact walk reads every row");
+
+    let engaged = hnsw.search_bounded(query, 20, 100, C::DEFAULT_OVERSAMPLING, 0);
+    assert_eq!(engaged.len(), 20);
+    for (id, score) in engaged {
+        assert_eq!(exact[&id], score.to_bits(), "row {id}");
+    }
+}

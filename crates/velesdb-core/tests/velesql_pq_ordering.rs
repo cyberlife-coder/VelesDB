@@ -204,3 +204,53 @@ fn pending_vectors_keep_the_same_exact_score_as_the_native_search() {
     assert_eq!(rows.iter().map(|r| r.point.id).collect::<Vec<_>>(), [10, 1]);
     assert!((rows[0].score - 0.2).abs() < 1e-5);
 }
+
+/// A product-quantized row carries one score — its code's — at every depth
+/// of the bare key and in the ordered scan of a compound key.
+#[test]
+fn a_product_quantized_row_carries_the_same_score_at_every_limit() {
+    let spread = |id: u64| -> Vec<f32> {
+        (0..8_u64)
+            .map(|axis| {
+                let mixed = (id * 31 + axis * 17).wrapping_mul(2_654_435_761) % 1_000;
+                f32::from(u16::try_from(mixed).expect("below 1000")) / 1_000.0 + 0.001
+            })
+            .collect()
+    };
+    let dir = tempfile::tempdir().expect("temporary database");
+    {
+        let db = Database::open(dir.path()).expect("create database");
+        db.create_vector_collection("rows", 8, DistanceMetric::Cosine)
+            .expect("create collection");
+        let rows = db.get_vector_collection("rows").expect("rows");
+        rows.upsert((1..=300).map(|id| Point::new(id, spread(id), None)))
+            .expect("rows");
+        run(
+            &db,
+            "TRAIN QUANTIZER ON rows WITH (m=4, k=16, oversampling=4, type=pq)",
+        );
+        rows.flush().expect("flush");
+    }
+    let db = Database::open(dir.path()).expect("restore trained quantizer");
+    let page = |tail: &str| -> Vec<(u64, u32)> {
+        let sql = format!("SELECT * FROM rows WHERE vector NEAR $q {tail}");
+        let query = Parser::parse(&sql).unwrap_or_else(|e| panic!("parse {sql}: {e}"));
+        let params = HashMap::from([("q".to_owned(), json!(spread(1_000)))]);
+        db.execute_query(&query, &params)
+            .unwrap_or_else(|e| panic!("execute {sql}: {e}"))
+            .into_iter()
+            .map(|r| (r.point.id, r.score.to_bits()))
+            .collect()
+    };
+    let whole: HashMap<u64, u32> = page("ORDER BY similarity() DESC, id ASC LIMIT 300")
+        .into_iter()
+        .collect();
+    assert_eq!(whole.len(), 300);
+    for limit in [5, 100, 200, 300] {
+        let bare = page(&format!("ORDER BY similarity() DESC LIMIT {limit}"));
+        assert_eq!(bare.len(), limit, "LIMIT {limit}");
+        for (id, score) in bare {
+            assert_eq!(whole[&id], score, "LIMIT {limit}: row {id}");
+        }
+    }
+}

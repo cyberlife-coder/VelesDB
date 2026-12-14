@@ -145,3 +145,143 @@ fn a_filtered_near_honours_its_rerank_option() {
         }
     }
 }
+
+/// Under Euclidean, DotProduct and Hamming the graph's score is the stored
+/// vector's: a row carries one score whatever the depth and the sort key,
+/// as under the rounded metrics.
+#[test]
+fn a_row_of_an_unrounded_metric_carries_the_same_score_at_every_limit() {
+    let q = spread(1_000);
+    for metric in [
+        DistanceMetric::Euclidean,
+        DistanceMetric::DotProduct,
+        DistanceMetric::Hamming,
+    ] {
+        let (_dir, db) = filterable(metric);
+        let whole: HashMap<u64, u32> =
+            page(&db, &q, "ORDER BY similarity() DESC, id ASC LIMIT 300")
+                .into_iter()
+                .collect();
+        assert_eq!(whole.len(), 300, "{metric:?}");
+        for limit in [5, 100, 200, 300] {
+            let bare = page(
+                &db,
+                &q,
+                &format!("ORDER BY similarity() DESC LIMIT {limit}"),
+            );
+            assert_eq!(bare.len(), limit, "{metric:?} LIMIT {limit}");
+            for (id, score) in bare {
+                assert_eq!(whole[&id], score, "{metric:?} LIMIT {limit}: row {id}");
+            }
+        }
+    }
+}
+
+/// `OFFSET` under the bare key cuts a window out of the page the same
+/// statement returns without it.
+#[test]
+fn an_offset_page_under_a_bare_key_is_a_window_of_the_whole_page() {
+    let (_dir, db) = filterable(DistanceMetric::Cosine);
+    let q = spread(1_000);
+    let whole = page(&db, &q, "ORDER BY similarity() DESC, id ASC LIMIT 300");
+    assert_eq!(whole.len(), 300);
+    for (limit, offset) in [(10, 0), (10, 25), (50, 100), (120, 170), (20, 280)] {
+        let tail = format!("ORDER BY similarity() DESC LIMIT {limit} OFFSET {offset}");
+        assert_eq!(
+            page(&db, &q, &tail),
+            whole[offset..offset + limit],
+            "{tail}"
+        );
+    }
+}
+
+/// A `LIMIT` above the number of rows returns every row, each with its
+/// stored vector's score.
+#[test]
+fn a_limit_above_the_index_returns_every_row() {
+    let (_dir, db) = filterable(DistanceMetric::Cosine);
+    let q = spread(1_000);
+    let whole = page(&db, &q, "ORDER BY similarity() DESC, id ASC LIMIT 300");
+    for limit in [301, 600, 1_000] {
+        let tail = format!("ORDER BY similarity() DESC LIMIT {limit}");
+        assert_eq!(page(&db, &q, &tail), whole, "{tail}");
+    }
+}
+
+/// `rerank=true` returns the stored vectors' scores at every depth and
+/// under both keys: the scores of the statement without the option.
+#[test]
+fn a_forced_rerank_returns_stored_scores_at_every_limit_and_key() {
+    let (_dir, db) = filterable(DistanceMetric::Cosine);
+    let q = spread(1_000);
+    let whole: HashMap<u64, u32> = page(&db, &q, "ORDER BY similarity() DESC, id ASC LIMIT 300")
+        .into_iter()
+        .collect();
+    for key in ["similarity() DESC", "similarity() DESC, id ASC"] {
+        for limit in [5, 100, 200, 300] {
+            let tail = format!("ORDER BY {key} LIMIT {limit} WITH (rerank=true)");
+            let rows = page(&db, &q, &tail);
+            assert_eq!(rows.len(), limit, "{tail}");
+            for (id, score) in rows {
+                assert_eq!(whole[&id], score, "row {id}: {tail}");
+            }
+        }
+    }
+}
+
+/// Rows whose stored vectors are the same have the same stored score: a cut
+/// among them is read through and broken by ascending id, as the ordered
+/// scan breaks it.
+#[test]
+fn a_cut_among_rows_the_stored_score_ties_is_broken_by_id() {
+    let points = (1..=200_u64)
+        .map(|id| Point::new(id, spread(id % 4), None))
+        .collect();
+    let (_dir, db) = database(DistanceMetric::Cosine, points);
+    let q = spread(1_000);
+    let whole = page(&db, &q, "ORDER BY similarity() DESC, id ASC LIMIT 200");
+    let scores: HashSet<u32> = whole.iter().map(|&(_, score)| score).collect();
+    assert_eq!(scores.len(), 4, "four vectors, four scores");
+    for limit in [1, 10, 75, 120] {
+        let tail = format!("ORDER BY similarity() DESC LIMIT {limit}");
+        assert_eq!(page(&db, &q, &tail), whole[..limit], "{tail}");
+    }
+}
+
+/// A quantized storage mode keeps the vector the index scores a row on: a
+/// row carries the score it has in a collection that stores it in full, at
+/// a short page and at a deep one. (The fixture is below the size at which
+/// a quantized graph walk engages; the engaged walk is pinned on the graph
+/// itself.)
+#[test]
+fn a_storage_mode_scores_a_row_as_full_storage_does() {
+    let q = spread(1_000);
+    let rows = || {
+        (1..=ROWS)
+            .map(|id| Point::new(id, spread(id), None))
+            .collect()
+    };
+    let (_dir, full) = database(DistanceMetric::Cosine, rows());
+    let reference: HashMap<u64, u32> =
+        page(&full, &q, "ORDER BY similarity() DESC, id ASC LIMIT 300")
+            .into_iter()
+            .collect();
+    for mode in [StorageMode::SQ8, StorageMode::Binary, StorageMode::RaBitQ] {
+        let dir = tempfile::tempdir().expect("temporary database");
+        let db = Database::open(dir.path()).expect("open");
+        db.create_vector_collection_with_options("rows", 8, DistanceMetric::Cosine, mode)
+            .expect("create");
+        db.get_vector_collection("rows")
+            .expect("collection")
+            .upsert(rows())
+            .expect("upsert");
+        for limit in [5, 200] {
+            let tail = format!("ORDER BY similarity() DESC LIMIT {limit}");
+            let got = page(&db, &q, &tail);
+            assert_eq!(got.len(), limit, "{mode:?} {tail}");
+            for (id, score) in got {
+                assert_eq!(reference[&id], score, "{mode:?} row {id}: {tail}");
+            }
+        }
+    }
+}

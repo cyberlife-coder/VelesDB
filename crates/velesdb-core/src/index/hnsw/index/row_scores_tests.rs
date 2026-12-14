@@ -374,3 +374,27 @@ fn a_candidate_search_leaves_the_rows_it_read_to_its_caller() {
         .expect("test: candidates");
     assert!(!owed, "the graph's score is what such an index returns");
 }
+
+/// A row the index stops mapping between the walk and the rescoring has no
+/// stored vector left to score: every rescoring drops it.
+#[test]
+fn a_row_unmapped_before_the_rescoring_is_dropped() {
+    let query = query();
+    let ids = |rows: &[ScoredResult]| -> Vec<u64> { rows.iter().map(|row| row.id).collect() };
+    for metric in [DistanceMetric::Cosine, DistanceMetric::Jaccard] {
+        let exact = index(metric);
+        let walked = exact.search_hnsw_only(&query, 20, 64);
+        assert_eq!(walked.len(), 20, "{metric:?}");
+        let gone = walked[3].id;
+        assert!(exact.remove(gone), "{metric:?}: premise");
+        let kept: Vec<u64> = ids(&walked).into_iter().filter(|&id| id != gone).collect();
+
+        let stored = exact.rerank_candidates_simd(&query, &walked);
+        assert_eq!(ids(&stored), kept, "{metric:?}: stored scores");
+        let graph = exact.graph_scored(&query, &walked);
+        assert_eq!(ids(&graph), kept, "{metric:?}: graph scores");
+        let (page, _) = exact.rerank_sort_and_truncate_timed(&query, &walked, 20);
+        assert_eq!(page.len(), 19, "{metric:?}");
+        assert!(!ids(&page).contains(&gone), "{metric:?}: the page");
+    }
+}
