@@ -2598,6 +2598,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tree and writes nothing; `--client` names the one host staged, and without
   it (or with `--client all`) every host is staged as before. `--install`,
   `--uninstall` and `--check` still default to `claude`.
+  The host checks (no committed `lib/common.sh` under a host, a shared
+  library that composes) ran only inside the writer. A dry run therefore
+  reported success where the real run refused, and a real run that refused
+  the third host left the first two staged under `DIR`. Every selected host
+  is now validated before anything is written, in both modes: a dry run
+  refuses exactly what a real run refuses, and a refused real run leaves
+  `DIR` as it found it. The `--stage` help says `--client` chooses the hosts.
 
 - **Agent hooks: `--stage` with an empty path no longer installs** (tooling,
   2026-12-14). `python3 scripts/sync-agent-hooks.py --stage ""` — what the

@@ -430,22 +430,39 @@ def _region_hosts(hosts: "list[str]", lineno: int, region: "bool | None") -> "li
     return hosts
 
 
-def stage_source(client: str, staging: Path) -> None:
-    """Build CLIENT's installable hooks tree at `staging`.
+def host_refusal(client: str) -> "str | None":
+    """Why CLIENT's tree cannot be built, read without writing anything, or None.
 
-    The host's own scripts are copied; `lib/common.sh` is composed from the
-    shared source so the staged tree is standalone. A committed
-    `lib/common.sh` under the host would mean two sources of truth, so it
-    refuses rather than silently shadowing it.
+    The one check of a host, for `stage_source` and for `--stage` (whose
+    dry run must refuse what its real run refuses): a committed
+    `lib/common.sh` under the host would mean two sources of truth, and a
+    malformed shared library cannot be composed.
     """
-    source = source_for(client)
-    committed = source / "lib" / "common.sh"
+    committed = source_for(client) / "lib" / "common.sh"
     if committed.exists():
-        raise SystemExit(
+        return (
             f"{committed} must not exist — lib/common.sh is composed from "
             f"{SHARED_LIB.relative_to(REPO)}; a committed copy is the duplication "
             "this composition removes"
         )
+    try:
+        compose_library(HOST_DIRS[client])
+    except SystemExit as exc:
+        return str(exc)
+    return None
+
+
+def stage_source(client: str, staging: Path) -> None:
+    """Build CLIENT's installable hooks tree at `staging`.
+
+    The host's own scripts are copied; `lib/common.sh` is composed from the
+    shared source so the staged tree is standalone. A host `host_refusal`
+    refuses is refused before anything is copied.
+    """
+    refusal = host_refusal(client)
+    if refusal is not None:
+        raise SystemExit(refusal)
+    source = source_for(client)
     shutil.copytree(source, staging)
     (staging / "lib").mkdir(parents=True, exist_ok=True)
     # Bytes, not text: a native Windows Python (the packaged install wizard)
@@ -910,25 +927,37 @@ def stage_refusal(raw: str) -> "str | None":
     return None
 
 
+def stage_refusals(raw: str, clients: "tuple[str, ...]") -> "list[str]":
+    """Everything that refuses `--stage raw` for `clients`, decided before
+    anything is written: the target first, then every host (each message
+    once — a malformed shared library refuses every host alike)."""
+    refusal = stage_refusal(raw)
+    if refusal is not None:
+        return [
+            f"{refusal}: --stage builds a new tree and replaces nothing. "
+            'Give it a directory of its own, e.g. --stage "$(mktemp -d)".'
+        ]
+    found = (host_refusal(client) for client in clients)
+    return list(dict.fromkeys(message for message in found if message is not None))
+
+
 def run_stage(raw: str, clients: "tuple[str, ...]" = tuple(HOST_DIRS), dry_run: bool = False) -> int:
     """Build the installable hooks tree of each of `clients` under `target/<host>/`.
 
     What `--install` would lay down, written nowhere near HOME: the harness
     runs hooks from these staged trees, which is also how the composed
-    library gets exercised with `shared/` absent. A dry run refuses what a
-    real run refuses, then says which trees it would build and writes
-    nothing.
+    library gets exercised with `shared/` absent. Every selected host is
+    validated before anything is written, in both modes: a dry run refuses
+    what a real run refuses, and a refused real run leaves no host staged.
+    A dry run then says which trees it would build and writes nothing.
 
     A new tree every time: a staged tree is copied from or inspected, and one
     replaced in part would mix two versions of the hooks.
     """
-    refusal = stage_refusal(raw)
-    if refusal is not None:
-        print(
-            f"{refusal}: --stage builds a new tree and replaces nothing. "
-            'Give it a directory of its own, e.g. --stage "$(mktemp -d)".',
-            file=sys.stderr,
-        )
+    refusals = stage_refusals(raw, clients)
+    for message in refusals:
+        print(message, file=sys.stderr)
+    if refusals:
         return 1
     target = Path(raw)
     for client in clients:
@@ -936,11 +965,7 @@ def run_stage(raw: str, clients: "tuple[str, ...]" = tuple(HOST_DIRS), dry_run: 
         if dry_run:
             print(f"  would stage {host_dir} under {target}")
             continue
-        try:
-            stage_source(client, target / host_dir)
-        except SystemExit as exc:
-            print(exc, file=sys.stderr)
-            return 1
+        stage_source(client, target / host_dir)
         print(f"  staged {host_dir}")
     return 0
 
@@ -961,7 +986,8 @@ def main(argv: "list[str] | None" = None) -> int:
     mode.add_argument(
         "--stage",
         metavar="DIR",
-        help="build every host's installable tree under DIR, nothing installed",
+        help="build the installable tree of each host --client names (every host "
+        "when it is not given) under DIR, nothing installed",
     )
     parser.add_argument("--strict", action="store_true", help="with --check: absent fails too")
     parser.add_argument("--dry-run", action="store_true", help="report, write nothing")
