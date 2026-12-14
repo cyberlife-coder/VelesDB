@@ -9,6 +9,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (TypeScript SDK): `getNodeDegree` refuses an answer that carries no
+  degree** (sdk, 2026-12-14). The REST backend read `in_degree` and
+  `out_degree` with a `?? 0`, so an empty body, a proxy's page, a renamed
+  field or a count of the wrong type came back as `{ inDegree: 0,
+  outDegree: 0 }` — the answer for a node with no edge. After: both counts
+  must be non-negative integers; anything else throws a `VelesDBError` with
+  code `INVALID_RESPONSE` naming the node and the collection. A node the
+  server says is isolated still reads `0`/`0`.
+  What to change: catch the `VelesDBError` coded `INVALID_RESPONSE` where
+  `{ inDegree: 0, outDegree: 0 }` was read for an answer that was not a
+  degree; a node the server reports as isolated needs no change.
+
+- **BREAKING (TypeScript SDK): a node-keyed graph method takes the ids `listNodes`
+  returns** (sdk, 2026-12-14). `listNodes` hands a node id back as the
+  server writes it, a decimal string that stays exact past 2^53, but
+  `getNodeDegree`, `getNodeEdges`, `getNodePayload` and `upsertNodePayload`
+  were typed `nodeId: number` and wrote what they got into the path:
+  `getNodeDegree` refused every string (`Node ID must be a number`), the
+  three others sent `'abc'`, `1.5` or `-1` to the server, and none could
+  name a node above `Number.MAX_SAFE_INTEGER` without rounding it to
+  another node's id. After: the four take a `GraphNodeId` (`number |
+  string`) and read it through the id gate, like every other graph method —
+  a decimal string reaches the server as the integer it names, anything
+  that is not a u64 is a `ValidationError` before a request is sent.
+  What to change: nothing for an id that names a node. Code that sent
+  `getNodeEdges`, `getNodePayload` or `upsertNodePayload` an id that is not
+  a u64 and handled the server's refusal now catches `ValidationError`.
+
+- **BREAKING — LangChain: MMR ranks by the collection's metric** (integrations,
+  2026-12-14). `max_marginal_relevance_search` and its `_by_vector`
+  variant recomputed the relevance of each candidate as the cosine of the
+  query and the stored vector, whatever the collection's metric: on a
+  `euclidean`, `dot` or `hamming` collection MMR ranked by angle, and
+  `lambda_mult=1.0` — pure relevance — did not return the documents
+  `similarity_search` returns. After: the relevance is the score the
+  engine ranked the candidate with, read higher-is-closer through
+  `velesdb_common.scores`; only the redundancy between two candidates is
+  computed here (cosine of their stored vectors).
+  `langchain_velesdb.mmr.mmr_select` takes those relevances as its first
+  argument instead of the query vector — a caller of that helper passes
+  `relevances`, one per candidate.
+  **What to change:** nothing on a `cosine` collection. On another metric
+  the order MMR returns changes: it is the metric's now. A caller of
+  `mmr_select` passes the relevances, not the query vector.
+
 - **Agent hooks are MIT, and say so** (integrations, 2026-12-14).
   `integrations/agent-hooks` had no licence file, while the licensing map
   (`docs/LICENSING.md`) gives `integrations/*` as MIT and names only the
@@ -282,7 +327,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `traverse_bfs` / `traverse_dfs` natively and the request's `strategy`
   over REST; an unknown name is a `ValueError` at construction. The REST
   call lives once, in `velesdb_common.graph.traverse_graph_rest`: the
-  collection name is validated and quoted as one path segment, a non-200
+  collection name is validated and quoted as one path segment (a name core
+  would refuse is a `SecurityError`, and no request is sent), a non-200
   answer is a `RuntimeError` carrying the status, and `requests` is the
   `rest` extra of `velesdb-common` (the `ImportError` names it).
   `parse_graph_traverse_results` / `parse_graph_traverse_response` raise
@@ -1933,20 +1979,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by the two stores: a filtered query runs at the preset asked for, and a
   dense + sparse query keeps its filter.
 
-- **LangChain: MMR ranks by the collection's metric** (integrations,
-  2026-12-14). `max_marginal_relevance_search` and its `_by_vector`
-  variant recomputed the relevance of each candidate as the cosine of the
-  query and the stored vector, whatever the collection's metric: on a
-  `euclidean`, `dot` or `hamming` collection MMR ranked by angle, and
-  `lambda_mult=1.0` — pure relevance — did not return the documents
-  `similarity_search` returns. After: the relevance is the score the
-  engine ranked the candidate with, read higher-is-closer through
-  `velesdb_common.scores`; only the redundancy between two candidates is
-  computed here (cosine of their stored vectors).
-  `langchain_velesdb.mmr.mmr_select` takes those relevances as its first
-  argument instead of the query vector — a caller of that helper passes
-  `relevances`, one per candidate.
-
 - **Python integrations: a metric name is read by core's alias table, and a
   name is the whole string** (integrations, 2026-12-14).
   `velesdb_common.security.validate_metric` compared the lowercased name
@@ -1960,28 +1992,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DistanceMetric::parse_alias`), the validator returns the canonical name
   the store then uses for its score direction, and lists no alias itself;
   the two name validators use `re.fullmatch`.
-
-- **TypeScript SDK: `getNodeDegree` refuses an answer that carries no
-  degree** (sdk, 2026-12-14). The REST backend read `in_degree` and
-  `out_degree` with a `?? 0`, so an empty body, a proxy's page, a renamed
-  field or a count of the wrong type came back as `{ inDegree: 0,
-  outDegree: 0 }` — the answer for a node with no edge. After: both counts
-  must be non-negative integers; anything else throws a `VelesDBError` with
-  code `INVALID_RESPONSE` naming the node and the collection. A node the
-  server says is isolated still reads `0`/`0`.
-
-- **TypeScript SDK: a node-keyed graph method takes the ids `listNodes`
-  returns** (sdk, 2026-12-14). `listNodes` hands a node id back as the
-  server writes it, a decimal string that stays exact past 2^53, but
-  `getNodeDegree`, `getNodeEdges`, `getNodePayload` and `upsertNodePayload`
-  were typed `nodeId: number` and wrote what they got into the path:
-  `getNodeDegree` refused every string (`Node ID must be a number`), the
-  three others sent `'abc'`, `1.5` or `-1` to the server, and none could
-  name a node above `Number.MAX_SAFE_INTEGER` without rounding it to
-  another node's id. After: the four take a `GraphNodeId` (`number |
-  string`) and read it through the id gate, like every other graph method —
-  a decimal string reaches the server as the integer it names, anything
-  that is not a u64 is a `ValidationError` before a request is sent.
 
 - **A vector write behind an unreplayable WAL survives the next open** (core,
   2026-12-13). A `vectors.wal` in which the scan from its first byte
