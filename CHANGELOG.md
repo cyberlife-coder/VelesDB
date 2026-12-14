@@ -1379,6 +1379,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **One owner for the traversal defaults and two REST error codes** (core,
+  server, Tauri, 2026-12-14). The REST server and the Tauri plugin each
+  restated the default depth and limit of a traversal (`3`, `100`), and two
+  REST handlers spelled the codes `VELES-004` and `VELES-027` as text. Core
+  exports `DEFAULT_TRAVERSAL_LIMIT` beside `DEFAULT_MAX_DEPTH`;
+  `TraversalConfig::default()`, the REST traverse request and the Tauri
+  traverse request read the same two constants, and the two handlers read
+  the code from the core error they report. No value changes.
+
 - **CLI: `data export --help` names the flag it means, and no help text
   restates a partial list of storage modes** (cli, 2026-12-14). The
   `--format` help said the format was inferred from `--output`, which is the

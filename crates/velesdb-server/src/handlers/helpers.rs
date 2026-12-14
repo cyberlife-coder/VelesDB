@@ -268,7 +268,7 @@ pub(crate) fn apply_pre_check(
     client_id: &str,
 ) -> Result<(), axum::response::Response> {
     if let Err(violation) = guard_rails.pre_check(client_id) {
-        let (status, msg) = match violation {
+        let (status, msg) = match &violation {
             velesdb_core::guardrails::GuardRailViolation::RateLimitExceeded { .. } => (
                 StatusCode::TOO_MANY_REQUESTS,
                 format!("Rate limit exceeded for client '{client_id}'"),
@@ -286,10 +286,10 @@ pub(crate) fn apply_pre_check(
             status,
             Json(ErrorResponse {
                 error: msg,
-                // Guard-rail violations map to VELES-027 (the core
-                // `Error::GuardRail` code) so SDK clients can discriminate
-                // rate-limit / circuit-breaker rejections by code.
-                code: Some("VELES-027".to_string()),
+                // The code core gives a guard-rail violation (`VELES-027`),
+                // read from core so SDK clients discriminate rate-limit /
+                // circuit-breaker rejections by the code the engine uses.
+                code: Some(velesdb_core::Error::from(violation).code().to_string()),
             }),
         )
             .into_response());
