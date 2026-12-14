@@ -96,7 +96,7 @@ velesdb-rustdoc-guard = { path = "../velesdb-rustdoc-guard" }
 tempfile = { workspace = true }
 tower = { workspace = true }
 toml = { workspace = true }
-serde-saphyr = { version = "2.0", default-features = false, features = [
+serde-saphyr = { version = "3.0", default-features = false, features = [
     "serialize",
 ] }
 
