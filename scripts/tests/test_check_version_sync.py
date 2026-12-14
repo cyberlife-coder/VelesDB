@@ -182,6 +182,35 @@ class RoadmapMemoryLineTests(unittest.TestCase):
         self.assertEqual(cvs._read_roadmap_memory_line(root / "ROADMAP.md"), cvs._read_memory_crate_version(root))
 
 
+class ReleaseChannelMemoryCadenceTests(unittest.TestCase):
+    """The channel table of the release guide names the `velesdb-memory`
+    version its crates.io row publishes. It was written at 0.1.0 and still
+    said 0.1.0 in a tree whose memory crate declares 0.18.0."""
+
+    ROW = "| **crates.io (independent `velesdb-memory-v*` tag)** | velesdb-memory ({version} cadence, via `release-memory.yml`) |\n"
+
+    def test_reads_the_version_of_the_row(self):
+        path = _readme("| Channel | Artifacts |\n|---|---|\n" + self.ROW.format(version="0.18.0"))
+        self.addCleanup(path.unlink)
+        self.assertEqual(cvs._read_release_memory_cadence(path), "0.18.0")
+
+    def test_a_page_without_the_row_is_an_error_not_a_silent_skip(self):
+        path = _readme("| Channel | Artifacts |\n|---|---|\n| **crates.io** | velesdb-core |\n")
+        self.addCleanup(path.unlink)
+        with self.assertRaises(RuntimeError):
+            cvs._read_release_memory_cadence(path)
+
+    def test_the_row_is_a_memory_target(self):
+        self.assertIn(("docs/contributing/RELEASE.md", "release_memory_cadence"), cvs.MEMORY_TARGETS)
+        self.assertIs(cvs._READERS["release_memory_cadence"], cvs._read_release_memory_cadence)
+
+    def test_the_row_of_this_tree_is_the_version_the_memory_crate_declares(self):
+        root = SCRIPT_PATH.parent.parent
+        self.assertEqual(
+            cvs._read_release_memory_cadence(root / "docs/contributing/RELEASE.md"), cvs._read_memory_crate_version(root)
+        )
+
+
 class NodeReadmeIsActuallyPolicedTests(unittest.TestCase):
     """A reader nothing invokes protects nothing.
 

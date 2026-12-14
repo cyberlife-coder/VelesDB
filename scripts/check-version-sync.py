@@ -266,6 +266,11 @@ MEMORY_TARGETS: "list[tuple[str, str]]" = [
     # cadence"). The release to 0.18.0 left it at 0.17.1, and no later
     # release rewrites it: held here, the memory release writes it too.
     ("ROADMAP.md", "roadmap_memory_line"),
+    # The channel table of the release guide names the memory version its
+    # crates.io row publishes ("velesdb-memory (X.Y.Z cadence, via
+    # `release-memory.yml`)"). Written at 0.1.0, it still said 0.1.0 at
+    # 0.18.0: every memory release since left it behind.
+    ("docs/contributing/RELEASE.md", "release_memory_cadence"),
 ]
 
 
@@ -420,6 +425,15 @@ def _read_roadmap_memory_line(path: Path) -> str:
     match = re.search(r"(?m)^`velesdb-memory` \((\d+\.\d+\.\d+)\) versions and releases on its own", text)
     if not match:
         raise RuntimeError(f"No `velesdb-memory` (X.Y.Z) line opening the memory section in {path}")
+    return match.group(1)
+
+
+def _read_release_memory_cadence(path: Path) -> str:
+    """The `X.Y.Z` of the `velesdb-memory` row of the release guide's channel table."""
+    text = path.read_text(encoding="utf-8")
+    match = re.search(r"(?m)^\|[^\n]*\|\s*velesdb-memory \((\d+\.\d+\.\d+) cadence, via", text)
+    if not match:
+        raise RuntimeError(f"No `velesdb-memory (X.Y.Z cadence, via ...)` row in {path}")
     return match.group(1)
 
 
@@ -724,6 +738,7 @@ _READERS = {
     "doc_last_updated_memory_version": _read_doc_last_updated_memory_version,
     "memory_cadence": _read_memory_cadence,
     "roadmap_memory_line": _read_roadmap_memory_line,
+    "release_memory_cadence": _read_release_memory_cadence,
     "dockerfile_label": _read_dockerfile_label,
     "py_init_version": _read_py_init_version,
     "wasm_cdn_url": _read_wasm_cdn_url,

@@ -1530,7 +1530,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   line follows. The line that opens the memory section of `ROADMAP.md` had
   the same fault, `velesdb-memory` (0.17.1): it says 0.18.0, a catch-up the
   stamp guard accepts, and is read the same way (reader
-  `roadmap_memory_line`).
+  `roadmap_memory_line`). So did the crates.io row of the channel table in
+  `docs/contributing/RELEASE.md`, `velesdb-memory (0.1.0 cadence, ...)`,
+  written at 0.1.0 and left there by every memory release since: it says
+  0.18.0, and is read the same way (reader `release_memory_cadence`). The
+  other memory versions the pages name are history (the release a change
+  came in, the version a benchmark measured) and stay as they are.
 - **The API reference no longer shows an upsert a metadata-only collection
   refuses** (docs, 2026-12-14). `docs/reference/api-reference.md` told the
   reader to fill a `metadata_only` collection through
