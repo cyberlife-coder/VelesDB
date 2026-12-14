@@ -5,7 +5,8 @@ The REST tour was a list of commands nobody had run top to bottom: an edge
 added before its nodes, a search on a collection deleted three sections
 earlier. The replay runs them. These tests hand it pages of their own and a
 stand-in for `curl` that records what it was given and answers by URL
-(`/missing` 404, `/boom` 500, `/refused` cannot connect, anything else 200),
+(`/missing` 404, `/boom` 500, `/refused` cannot connect, `/quiet` a body with
+no status, anything else 200),
 so each rule is seen to refuse; one test runs the real `curl` against a
 listener of its own, to hold the options the replay passes to it.
 """
@@ -26,6 +27,8 @@ import threading
 import unittest
 from pathlib import Path
 
+from scripts.tests import test_ci_gate_reachability as gates
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPT_PATH = REPO_ROOT / "scripts" / "replay-doc-commands.py"
 _SPEC = importlib.util.spec_from_file_location("replay_doc_commands", SCRIPT_PATH)
@@ -45,6 +48,9 @@ with open(os.environ["REPLAY_DOUBLE_LOG"], "a", encoding="utf-8") as log:
 if "/refused" in url:
     sys.stderr.write("curl: (7) Failed to connect\\n")
     sys.exit(7)
+if "/quiet" in url:
+    sys.stdout.write("a body, and no status after it")
+    sys.exit(0)
 status = "404" if "/missing" in url else "500" if "/boom" in url else "200"
 sys.stdout.write('{{"seen": true}}\\n' + status)
 """
@@ -144,11 +150,22 @@ class StatusTests(unittest.TestCase):
                 self.assertIn("no curl command starts on the next line", run.out)
 
     def test_an_announcement_written_another_way_fails(self) -> None:
+        """On a command that answers 200: the comment alone is what fails the page."""
         for comment in ("# expect HTTP 404", "# expects HTTP 4xx", "# Expects http 404 here"):
             with self.subTest(comment=comment):
-                run = Replay(self, fence(comment, f"curl {HOST}/v1/missing"))
+                run = Replay(self, fence(comment, f"curl {HOST}/v1/there"))
                 self.assertEqual(run.code, 1, run.out + run.err)
-                self.assertIn("`# expects HTTP <three digits>`", run.out)
+                self.assertIn("looks like an announced status; the one form read is `# expects HTTP <three digits>`", run.out)
+
+    def test_an_announcement_inside_a_longer_comment_is_not_one(self) -> None:
+        run = Replay(self, fence("# note: this expects HTTP 404 on a fresh server", f"curl {HOST}/v1/missing"))
+        self.assertEqual(run.code, 1, run.out + run.err)
+        self.assertIn("the page announces a 2xx", run.out)
+
+    def test_an_announcement_above_a_command_that_is_not_curl_fails(self) -> None:
+        run = Replay(self, fence("# expects HTTP 404", "velesdb-server --port 8080", f"curl {HOST}/v1/a"))
+        self.assertEqual(run.code, 1, run.out + run.err)
+        self.assertIn("no curl command starts on the next line", run.out)
 
 
 class RefusedCommandTests(unittest.TestCase):
@@ -160,6 +177,7 @@ class RefusedCommandTests(unittest.TestCase):
         self.assertEqual(run.code, 1, run.out + run.err)
         self.assertEqual(run.urls(), [f"{SERVER}/v1/ok"])
         self.assertIn("not replayable", run.out)
+        self.assertIn("1 command run", run.out)
         return run
 
     def test_a_command_a_shell_would_expand(self) -> None:
@@ -204,6 +222,18 @@ class NotRunTests(unittest.TestCase):
         self.assertEqual((run.code, run.urls()), (0, [f"{SERVER}/v1/a"]))
         self.assertEqual(run.out.count("not run: a curl command outside a block labelled"), 2)
 
+    def test_what_is_left_aside_is_printed_where_the_page_has_it(self) -> None:
+        run = Replay(self, fence("velesdb-server --port 8080", f"curl {HOST}/v1/a", "jq . out.json", f"curl {HOST}/v1/b"))
+        lines = [line.split(": ", 1)[0] for line in run.out.splitlines() if line.startswith(PAGE)]
+        self.assertEqual(lines, [f"{PAGE}:{number}" for number in (2, 3, 4, 5)])
+
+    def test_a_console_block_is_replayed_and_a_prompt_is_not_curl(self) -> None:
+        run = Replay(self, fence(f"curl {HOST}/v1/a", language="console"))
+        self.assertEqual((run.code, run.urls()), (0, [f"{SERVER}/v1/a"]))
+        prompted = Replay(self, fence(f"curl {HOST}/v1/a", f"$ curl {HOST}/v1/b", language="console"))
+        self.assertEqual((prompted.code, prompted.urls()), (1, [f"{SERVER}/v1/a"]))
+        self.assertIn("`curl` is not its first word (`$` is)", prompted.out)
+
     def test_a_sample_response_is_not_a_command(self) -> None:
         run = Replay(self, fence(f"curl {HOST}/v1/a") + fence('{"results": []}', language="json"))
         self.assertEqual(run.code, 0, run.out + run.err)
@@ -216,6 +246,16 @@ class CannotRunTests(unittest.TestCase):
         run = Replay(self, "# Tour\n\nNothing to paste.\n\n" + fence('{"a": 1}', language="json"))
         self.assertEqual(run.code, 1, run.out + run.err)
         self.assertIn("no curl command to run", run.out)
+
+    def test_a_block_left_open_fails_where_it_opens(self) -> None:
+        run = Replay(self, fence(f"curl {HOST}/v1/a", "echo 'never closed", f"curl {HOST}/v1/b"))
+        self.assertEqual((run.code, run.urls()), (1, [f"{SERVER}/v1/a"]))
+        self.assertIn(f"{PAGE}:3: a quote opened here is never closed: the rest of the block was not read", run.out)
+
+    def test_a_curl_that_prints_no_status_cannot_run(self) -> None:
+        run = Replay(self, fence(f"curl {HOST}/v1/quiet"))
+        self.assertEqual(run.code, 2, run.out + run.err)
+        self.assertIn("curl printed no status", run.err)
 
     def test_a_listed_page_that_is_missing_cannot_run(self) -> None:
         run = Replay(self, None)
@@ -327,6 +367,16 @@ class WiringTests(unittest.TestCase):
                 self.assertIn(page, patterns, "ci.yml treats the page as docs only: the replay would be skipped")
                 self.assertLess(patterns.index(page), patterns.index("docs/*"), "the docs-only arm is tried first")
                 self.assertTrue(dict(arms)[page].startswith("relevant=true ;;"))
+
+    def test_the_replay_is_a_step_of_the_leg_that_builds_the_server_and_can_fail_it(self) -> None:
+        workflow = gates.strip_comments(gates.CI_WORKFLOW.read_text(encoding="utf-8"))
+        steps = [step for step in gates.step_blocks(gates.job_block(workflow, "test")) if SCRIPT_PATH.name in step]
+        self.assertEqual(len(steps), 1, "one step of the `test` job runs the replay")
+        self.assertIn("matrix.leg == 'server'", gates.step_condition(steps[0]))
+        self.assertIn("cargo build -p velesdb-server", steps[0])
+        self.assertNotIn("continue-on-error", steps[0])
+        last = [line.strip() for line in steps[0].splitlines() if line.strip()][-1]
+        self.assertEqual(last, f"python3 scripts/{SCRIPT_PATH.name} --server http://127.0.0.1:18080", "the replay's exit is the step's")
 
 
 if __name__ == "__main__":

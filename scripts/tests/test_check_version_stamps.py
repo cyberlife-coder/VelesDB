@@ -407,6 +407,46 @@ class DiffModeTests(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("docs/MY GUIDE.md", out)
 
+    def test_a_rename_adds_nothing_where_git_is_told_not_to_detect_renames(self):
+        repo = self.repo({"docs/GUIDE.md": self.PAGE + self.FOOTER.format("8.2.0")})
+        repo.git("config", "diff.renames", "false")
+        repo.move("docs/GUIDE.md", "docs/guides/MANUAL.md")
+        self.assertEqual(repo.verdict(), (0, "PASSED: version stamps are single-sourced.\n"))
+
+    def test_a_page_whose_name_reads_as_a_stamp_is_judged_on_its_lines(self):
+        # The header of its diff names the file on a line that opens with `+++`.
+        name = "docs/velesdb-core 8.2.0 notes.md"
+        repo = self.repo({name: self.PAGE})
+        repo.write({name: self.PAGE + "One more paragraph.\n"})
+        self.assertEqual(repo.verdict(), (0, "PASSED: version stamps are single-sourced.\n"))
+
+    def test_an_added_line_with_no_stamp_is_not_judged(self):
+        repo = self.repo({"docs/GUIDE.md": self.PAGE})
+        repo.write({"docs/GUIDE.md": self.PAGE + "A third paragraph: the image ships tokio 1.40.0.\n"})
+        self.assertEqual(repo.verdict(), (0, "PASSED: version stamps are single-sourced.\n"))
+
+    def test_a_memory_stamp_is_not_covered_by_a_workspace_release_to_the_same_number(self):
+        repo = self.repo({"crates/velesdb-memory/Cargo.toml": 'version = "8.3.0"\n', "docs/GUIDE.md": self.PAGE})
+        repo.write({"Cargo.toml": 'version = "8.3.0"\n', "docs/GUIDE.md": self.PAGE + "velesdb-memory 8.3.0 ships it.\n"})
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        self.assertIn("docs/GUIDE.md", out)
+
+    def test_the_roadmap_clause_is_held_to_the_workspace(self):
+        header = "> Status of the roadmap: covers v{} (current).\n"
+        repo = self.repo({"ROADMAP.md": header.format("8.2.0")})
+        repo.write({"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', "ROADMAP.md": header.format("0.19.0")})
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        self.assertIn("0.19.0 where the workspace declares 8.2.0", out)
+
+    def test_a_base_git_does_not_know_is_not_a_verdict(self):
+        repo = self.repo({"docs/GUIDE.md": self.PAGE})
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            code = mod.main(["--root", str(repo.root), "--base", "no-such-ref"])
+        self.assertEqual(code, 2, err.getvalue())
+        self.assertIn("cannot diff against base no-such-ref", err.getvalue())
+
     def test_the_changelog_is_left_to_its_own_guard(self):
         repo = self.repo({"CHANGELOG.md": "# Changelog\n", "crates/velesdb-memory/CHANGELOG.md": "# Changelog\n"})
         repo.write({"CHANGELOG.md": "# Changelog\n\n- velesdb-core 8.2.1 fixed it.\n", "crates/velesdb-memory/CHANGELOG.md": "# Changelog\n\n- velesdb-memory 0.17.0 did.\n"})

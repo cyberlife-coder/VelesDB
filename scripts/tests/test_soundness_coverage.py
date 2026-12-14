@@ -127,13 +127,14 @@ class DetectionTests(unittest.TestCase):
 
 
 class InventoryTests(unittest.TestCase):
-    """A tree of three files, and a page that names them rightly or not."""
+    """A tree of four files, and a page that names them rightly or not."""
 
     def setUp(self) -> None:
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
-        for name, source in (("simd/dot.rs", "unsafe { k() }"), ("simd/mod.rs", "fn f() {}"), ("plain.rs", "fn g() {}")):
+        sources = (("simd/dot.rs", "unsafe { k() }"), ("simd/mod.rs", "fn f() {}"), ("sim/none.rs", "fn h() {}"), ("plain.rs", "fn g() {}"))
+        for name, source in sources:
             path = self.root / CORE / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(source + "\n", encoding="utf-8")
@@ -152,6 +153,9 @@ class InventoryTests(unittest.TestCase):
 
     def test_a_file_without_unsafe_is_refused(self) -> None:
         self.assertEqual(self.stale("`simd/mod.rs`, `plain.rs`")["no unsafe"], ["simd/mod.rs", "plain.rs"])
+
+    def test_a_directory_is_not_credited_with_the_files_of_a_longer_name(self) -> None:
+        self.assertEqual(self.stale("`sim` and `sim/`")["no unsafe"], ["sim", "sim/"])
 
     def test_the_overview_files_column_is_read_too(self) -> None:
         page = "## Overview\n\n| Category | Usage | Files |\n|---|---|---|\n| **K** | `kernel` | `simd/gone.rs` |\n\n## Next\n"

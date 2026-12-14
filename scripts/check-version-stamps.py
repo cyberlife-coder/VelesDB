@@ -67,7 +67,7 @@ PACKAGES = {
     "velesdb-memory-node": MEMORY,
     "velesdb-node": MEMORY,
 }
-_NAME = r"\b(?:" + "|".join(sorted(PACKAGES, key=len, reverse=True)) + r")(?![\w-])"
+_NAME = r"\b(?:" + "|".join(PACKAGES) + r")(?![\w-])"
 
 #: A stamp is a version one of our own names introduces: the name, then the
 #: version, with nothing between them but what a page puts there (a closing
@@ -91,7 +91,7 @@ _NAME = r"\b(?:" + "|".join(sorted(PACKAGES, key=len, reverse=True)) + r")(?![\w
 #: a sample is added and reworded on develop like any other text.
 STAMP_RE = re.compile(
     r"(?im)(?:"
-    + _NAME + r"(?:`?(?:[ \t]*\|)?[ \t]*\(?|@)(?<![\w.])(" + _TRIPLE + r")|"
+    + _NAME + r"(?:`?(?:[ \t]*\|)?[ \t]*\(?|@)(" + _TRIPLE + r")|"
     r"\bapplies to:[ \t]*[\w-]+[ \t]+(" + _TRIPLE + r")|"
     r"\bcurrently[ \t]+`?(" + _TRIPLE + r")|"
     r"\bcovers\s+v?(" + _TRIPLE + r")|"

@@ -419,7 +419,7 @@ def bump_file(path: Path, fmt: str, ver: str, date: "datetime.date") -> int:
     """Apply the format-specific rewrite. Returns number of replacements."""
     text0 = path.read_text(encoding="utf-8")
     text, n = _rewrite(text0, fmt, _Bump(path, ver, date))
-    if n and text != text0:
+    if text != text0:
         path.write_text(text, encoding="utf-8")
     return n
 

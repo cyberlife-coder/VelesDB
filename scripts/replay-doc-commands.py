@@ -167,7 +167,7 @@ def _read_shell_block(page: Page, region: shell.Region) -> None:
     commands = [command for command in lexed.commands if command.words]
     starts = {command.line for command in commands if shell.is_curl(command.words[0].text)}
     announced = _read_markers(page, lexed.comments, starts)
-    for command in sorted(commands, key=lambda command: command.line):
+    for command in commands:
         _read_command(page, command, announced.get(command.line, ""))
     if lexed.unread is not None:
         page.findings.append((lexed.unread.line, f"a {lexed.unread.what} opened here is never closed: the rest of the block was not read"))
