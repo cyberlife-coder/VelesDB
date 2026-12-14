@@ -14,11 +14,19 @@ normalised (relative score) fusions are higher-is-better under every metric;
 average, maximum and weighted keep a distance metric's units.
 
 Neither is restated here: this package keeps no table of directions.
+
+What core does not expose is the score of one stored vector against another,
+which MMR needs for the redundancy between two candidates.
+:func:`pair_score` computes it with the formula core ranks with, metric by
+metric, and the tests pin each formula against the score a real collection
+returns for the same pair, so MMR's relevance and redundancy are one
+similarity on one scale.
 """
 
 from __future__ import annotations
 
-from typing import Any
+import math
+from typing import Any, Callable, Dict, Sequence
 
 from velesdb_common._binding import binding_names
 
@@ -77,9 +85,66 @@ def score_to_similarity(metric: str, score: float) -> float:
     return to_similarity(score, metric_higher_is_better(metric))
 
 
+def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    norms = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
+    return _dot(a, b) / norms if norms else 0.0
+
+
+def _dot(a: Sequence[float], b: Sequence[float]) -> float:
+    return sum(x * y for x, y in zip(a, b))
+
+
+def _euclidean(a: Sequence[float], b: Sequence[float]) -> float:
+    return math.sqrt(sum((x - y) ** 2 for x, y in zip(a, b)))
+
+
+def _hamming(a: Sequence[float], b: Sequence[float]) -> float:
+    # Core reads a component as a set bit above 0.5.
+    return float(sum((x > 0.5) != (y > 0.5) for x, y in zip(a, b)))
+
+
+def _jaccard(a: Sequence[float], b: Sequence[float]) -> float:
+    union = sum(max(x, y) for x, y in zip(a, b))
+    return sum(min(x, y) for x, y in zip(a, b)) / union if union else 1.0
+
+
+_PAIR_SCORES: Dict[str, Callable[[Sequence[float], Sequence[float]], float]] = {
+    "cosine": _cosine,
+    "dot": _dot,
+    "euclidean": _euclidean,
+    "hamming": _hamming,
+    "jaccard": _jaccard,
+}
+
+
+def pair_score(metric: str, a: Sequence[float], b: Sequence[float]) -> float:
+    """The score a ``metric`` search for ``a`` gives the stored vector ``b``.
+
+    The raw score, in the metric's own direction: read it higher-is-closer
+    with :func:`score_to_similarity`, or use :func:`pair_similarity`.
+
+    Raises:
+        ValueError: for a metric this module has no formula for.
+    """
+    formula = _PAIR_SCORES.get(metric)
+    if formula is None:
+        raise ValueError(
+            f"No pair score for metric {metric!r}: known metrics are "
+            f"{sorted(_PAIR_SCORES)}"
+        )
+    return formula(a, b)
+
+
+def pair_similarity(metric: str, a: Sequence[float], b: Sequence[float]) -> float:
+    """:func:`pair_score` read higher-is-closer, like a search score."""
+    return score_to_similarity(metric, pair_score(metric, a, b))
+
+
 __all__ = [
     "fused_higher_is_better",
     "metric_higher_is_better",
+    "pair_score",
+    "pair_similarity",
     "score_to_similarity",
     "to_similarity",
 ]

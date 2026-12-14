@@ -181,22 +181,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `getNodeEdges`, `getNodePayload` or `upsertNodePayload` an id that is not
   a u64 and handled the server's refusal now catches `ValidationError`.
 
-- **BREAKING — LangChain: MMR ranks by the collection's metric** (integrations,
-  2026-12-14). `max_marginal_relevance_search` and its `_by_vector`
-  variant recomputed the relevance of each candidate as the cosine of the
-  query and the stored vector, whatever the collection's metric: on a
-  `euclidean`, `dot` or `hamming` collection MMR ranked by angle, and
-  `lambda_mult=1.0` — pure relevance — did not return the documents
-  `similarity_search` returns. After: the relevance is the score the
-  engine ranked the candidate with, read higher-is-closer through
-  `velesdb_common.scores`; only the redundancy between two candidates is
-  computed here (cosine of their stored vectors).
-  `langchain_velesdb.mmr.mmr_select` takes those relevances as its first
-  argument instead of the query vector — a caller of that helper passes
-  `relevances`, one per candidate.
+- **BREAKING — LangChain: MMR ranks by the collection's metric, for both
+  of its terms** (integrations, 2026-12-14). `max_marginal_relevance_search`
+  and its `_by_vector` variant computed the relevance of each candidate as
+  the cosine of the query and the stored vector, whatever the collection's
+  metric: on a `euclidean`, `dot`, `hamming` or `jaccard` collection MMR
+  ranked by angle, and `lambda_mult=1.0` — pure relevance — did not return
+  the documents `similarity_search` returns. After: relevance and
+  redundancy are one similarity — the collection's metric, read
+  higher-is-closer through the same transform (`velesdb_common.scores`) —
+  for query↔candidate (the score the engine ranked the candidate with) and
+  for candidate↔candidate (`velesdb_common.scores.pair_similarity` of their
+  stored vectors, whose formulas are pinned against a real collection's
+  scores for all five metrics). `lambda_mult=1.0` returns the
+  `similarity_search` order, and a lower `lambda_mult` diversifies under
+  every metric, unnormalised `dot` and `euclidean` data included.
+  `langchain_velesdb.mmr.mmr_select` takes the relevances as its first
+  argument instead of the query vector, and a `metric` keyword (default
+  `cosine`) that names what the redundancy is computed with.
   **What to change:** nothing on a `cosine` collection. On another metric
-  the order MMR returns changes: it is the metric's now. A caller of
-  `mmr_select` passes the relevances, not the query vector.
+  the documents MMR returns change: they are the metric's now. A caller of
+  `mmr_select` passes the relevances, not the query vector, and
+  `metric=` for a collection that is not `cosine`.
 
 - **Agent hooks are MIT, and say so** (integrations, 2026-12-14).
   `integrations/agent-hooks` had no licence file, while the licensing map

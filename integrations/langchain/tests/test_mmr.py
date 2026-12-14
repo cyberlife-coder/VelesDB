@@ -207,3 +207,118 @@ class TestMMRWithFilter:
         nothing = {"condition": {"type": "eq", "field": "lang", "value": "de"}}
 
         assert store.max_marginal_relevance_search("anything", filter=nothing) == []
+
+
+class TableEmbeddings(Embeddings):
+    """Embeddings read from a table: the text is the key, ``q`` the query."""
+
+    def __init__(self, table):
+        self.table = table
+
+    def embed_documents(self, texts: List[str]) -> List[List[float]]:
+        return [list(self.table[text]) for text in texts]
+
+    def embed_query(self, text: str) -> List[float]:
+        return list(self.table["q"])
+
+
+# The reviewer's data: vectors of norm 10, one an exact duplicate of another.
+_DUPLICATE_TABLE = {
+    name: [10.0 * x for x in vector]
+    for name, vector in {
+        "q": [1, 0, 0, 0],
+        "d1": [1, 0, 0, 0],
+        "d1dup": [1, 0, 0, 0],
+        "d2": [0.9, 0.3, 0, 0],
+        "d3": [0.8, 0, 0.5, 0],
+        "d4": [0.7, 0.2, 0.2, 0.4],
+    }.items()
+}
+_DUPLICATE_DOCS = ["d1", "d1dup", "d2", "d3", "d4"]
+
+# Bit vectors for hamming: d1dup duplicates d1, which equals the query.
+_BIT_TABLE = {
+    "q": [1, 0, 0, 0, 0, 0],
+    "d1": [1, 0, 0, 0, 0, 0],
+    "d1dup": [1, 0, 0, 0, 0, 0],
+    "d2": [1, 1, 0, 0, 0, 0],
+    "d3": [0, 0, 1, 1, 0, 0],
+}
+
+
+def _random_table():
+    import random
+
+    rnd = random.Random(7)
+    table = {
+        f"t{i}": [rnd.gauss(0, 1) * (1 + i % 5) for _ in range(6)] for i in range(40)
+    }
+    table["q"] = [rnd.gauss(0, 1) for _ in range(6)]
+    return table
+
+
+def _store(path, metric, table, docs, name):
+    store = VelesDBVectorStore(
+        embedding=TableEmbeddings(table), path=path, collection_name=name, metric=metric,
+    )
+    store.add_texts(docs, ids=docs)
+    return store
+
+
+def _mmr(store, k, fetch_k, lambda_mult):
+    return [
+        d.page_content
+        for d in store.max_marginal_relevance_search(
+            "q", k=k, fetch_k=fetch_k, lambda_mult=lambda_mult
+        )
+    ]
+
+
+class TestRedundancyIsOnTheRelevanceScale:
+    """Relevance and redundancy are the same similarity: the metric's.
+
+    The redundancy between two candidates was the cosine of their vectors
+    while the relevance was the engine's score: a raw dot product, or
+    ``1 / (1 + d)`` for a distance. On unnormalised data one term drowned
+    the other, and ``lambda_mult`` balanced nothing: under ``dot`` the exact
+    duplicate stayed in the top results at every lambda.
+    """
+
+    METRICS = ["cosine", "dot", "euclidean", "jaccard"]
+
+    @pytest.mark.parametrize("metric", METRICS)
+    def test_pure_relevance_is_the_similarity_search(self, temp_db_path, metric):
+        store = _store(temp_db_path, metric, _DUPLICATE_TABLE, _DUPLICATE_DOCS, "dup")
+        nearest = [d.page_content for d in store.similarity_search("q", k=3)]
+
+        assert _mmr(store, 3, 5, 1.0) == nearest
+
+    @pytest.mark.parametrize("metric", METRICS)
+    def test_a_lower_lambda_drops_the_duplicate(self, temp_db_path, metric):
+        store = _store(temp_db_path, metric, _DUPLICATE_TABLE, _DUPLICATE_DOCS, "dup")
+
+        picked = _mmr(store, 3, 5, 0.3)
+
+        assert picked[0] == "d1"
+        assert "d1dup" not in picked, picked
+
+    def test_hamming_drops_the_duplicate_too(self, temp_db_path):
+        docs = ["d1", "d1dup", "d2", "d3"]
+        store = _store(temp_db_path, "hamming", _BIT_TABLE, docs, "bits")
+        nearest = [d.page_content for d in store.similarity_search("q", k=2)]
+
+        assert _mmr(store, 2, 4, 1.0) == nearest
+        assert "d1dup" not in _mmr(store, 2, 4, 0.3)
+
+    @pytest.mark.parametrize("metric", ["cosine", "dot", "euclidean"])
+    def test_lambda_changes_the_selection_on_unnormalised_data(self, temp_db_path, metric):
+        table = _random_table()
+        docs = [name for name in table if name != "q"]
+        store = _store(temp_db_path, metric, table, docs, "random")
+        nearest = [d.page_content for d in store.similarity_search("q", k=6)]
+
+        lists = {lam: _mmr(store, 6, 25, lam) for lam in (1.0, 0.8, 0.5, 0.25)}
+
+        assert lists[1.0] == nearest
+        assert len({tuple(picked) for picked in lists.values()}) > 1, lists
+

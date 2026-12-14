@@ -122,6 +122,9 @@ Every document a search, `get_by_ids` or `scroll` returns carries that id as `Do
 - `similarity_search_with_relevance_scores(query, k=4, score_threshold=None, filter=None)` - Search with relevance scores, higher-is-closer under every metric: a `euclidean`/`hamming` distance `d` becomes `1 / (1 + d)`, so `score_threshold` (and `as_retriever(search_type="similarity_score_threshold")`) keeps the closest documents
 - `similarity_search_by_vector(embedding, k=4, filter=None)` - Search with a pre-computed query vector
 - `max_marginal_relevance_search(query, k=4, fetch_k=20, lambda_mult=0.5, filter=None)` - MMR search balancing relevance and diversity
+  (relevance and redundancy are both the collection's metric, read
+  higher-is-closer, so `lambda_mult` weighs two terms on one scale whatever
+  the metric)
 - `max_marginal_relevance_search_by_vector(embedding, k=4, fetch_k=20, lambda_mult=0.5, filter=None)` - MMR search with a pre-computed query vector
 - `similarity_search_with_filter(query, k=4, filter=None)` - Search with metadata filtering
 - `batch_search(queries, k=4, filter=None)` - Batch search multiple queries in parallel; `filter` applies to every query

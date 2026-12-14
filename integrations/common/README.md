@@ -101,6 +101,8 @@ direct use by end users.
 | `score_to_similarity` | function | A raw single-metric score as a higher-is-closer similarity: similarities pass through, a distance `d` becomes `1 / (1 + d)` |
 | `fused_higher_is_better` | function | Whether a `multi_query_search` score fused by a strategy is higher-is-closer under a metric (RRF, relative score: always; average, maximum, weighted: only under a similarity metric), read from `FusionStrategy.fused_higher_is_better` |
 | `to_similarity` | function | A score of known direction as a higher-is-closer similarity: a higher-is-better score passes through, a lower-is-better `d` becomes `1 / (1 + d)` |
+| `pair_score` | function | The score a search under a metric gives one stored vector for another (cosine, dot, euclidean, hamming, jaccard), with core's formula; tests pin each against a real collection's score. Raises `ValueError` for another metric |
+| `pair_similarity` | function | `pair_score` read higher-is-closer through `score_to_similarity`: the redundancy MMR weighs on the same scale as a search score |
 
 **Memory helpers**
 

@@ -8,9 +8,10 @@ are selected.
 The relevance of a candidate is the score the engine ranked it with, read
 higher-is-closer through :mod:`velesdb_common.scores` — never recomputed
 here, so MMR ranks by the collection's metric and ``lambda_mult=1`` is the
-plain similarity search. The redundancy between two candidates is the
-cosine of their stored vectors, fetched via ``collection.get`` after the
-initial dense search.
+plain similarity search. The redundancy between two candidates is the same
+similarity: the collection's metric applied to their stored vectors (fetched
+via ``collection.get`` after the initial dense search), read through the same
+transform, so the two terms ``lambda_mult`` weighs are on one scale.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from typing import Any, List, Optional, Sequence
 from langchain_core.documents import Document  # nosemgrep: ai.python.detect-langchain.detect-langchain  # this package IS the LangChain connector
 
 from velesdb_common.arguments import refuse_unknown_kwargs, require_one_per_item
-from velesdb_common.scores import metric_higher_is_better, to_similarity
+from velesdb_common.scores import metric_higher_is_better, pair_similarity, to_similarity
 
 from langchain_velesdb.security import validate_k, validate_text
 
@@ -45,6 +46,7 @@ def _best_mmr_candidate(
     query_sims: List[float],
     selected: List[int],
     lambda_mult: float,
+    metric: str,
 ) -> Optional[int]:
     """Return the index of the unselected candidate with the best MMR score."""
     best_idx: Optional[int] = None
@@ -53,7 +55,7 @@ def _best_mmr_candidate(
         if i in selected:
             continue
         redundancy = max(
-            (cosine_similarity(candidate, candidates[j]) for j in selected),
+            (pair_similarity(metric, candidate, candidates[j]) for j in selected),
             default=0.0,
         )
         score = lambda_mult * query_sims[i] - (1.0 - lambda_mult) * redundancy
@@ -68,6 +70,7 @@ def mmr_select(
     candidate_embeddings: List[Sequence[float]],
     k: int,
     lambda_mult: float = 0.5,
+    metric: str = "cosine",
 ) -> List[int]:
     """Return candidate indices selected by maximal marginal relevance.
 
@@ -78,6 +81,10 @@ def mmr_select(
         k: Maximum number of candidates to select.
         lambda_mult: Diversity factor in ``[0, 1]`` — 1 means pure
             relevance, 0 means maximum diversity.
+        metric: The collection's metric. The redundancy between two
+            candidates is this metric's score of their vectors, read
+            higher-is-closer like the relevances, which must come from a
+            search under the same metric.
 
     Returns:
         List of selected indices into *candidate_embeddings*, in
@@ -93,7 +100,7 @@ def mmr_select(
     selected: List[int] = []
     while len(selected) < min(k, len(candidate_embeddings)):
         best_idx = _best_mmr_candidate(
-            candidate_embeddings, query_sims, selected, lambda_mult
+            candidate_embeddings, query_sims, selected, lambda_mult, metric
         )
         if best_idx is None:
             break
@@ -195,6 +202,7 @@ class MMRSearchMixin:
             [vector for _, vector in candidates],
             k,
             lambda_mult,
+            metric=self._metric,
         )
         return [self._to_document(candidates[i][0]) for i in selected]
 
