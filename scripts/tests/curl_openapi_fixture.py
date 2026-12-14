@@ -47,12 +47,15 @@ SPEC = {
         "/collections/{name}": {"get": {}, "delete": {}},
         "/collections/{name}/flush": {"post": {}},
         "/collections/{name}/points": {"post": _body("Upsert")},
-        "/collections/{name}/points/raw": {"post": {"requestBody": {"content": {"application/octet-stream": {}}}}},
+        # The parameter before the literal: a reader that takes the first
+        # route that fits would send `/points/raw` to `/points/{id}`.
         "/collections/{name}/points/{id}": {"get": {}},
+        "/collections/{name}/points/raw": {"post": {"requestBody": {"content": {"application/octet-stream": {}}}}},
         "/collections/{name}/search": {"post": _body("Search")},
         "/collections/{name}/search/hybrid": {"post": _body("Hybrid")},
         "/guardrails": {"put": _body("Open")},
         "/limits": {"put": _body("Strict"), "patch": _body("Loose")},
+        "/shapes": {"post": _body("OneOf"), "put": _body("AnyOf"), "patch": _body("Mixed")},
         "/query": {"post": _body("Query")},
     },
     "components": {
@@ -64,6 +67,9 @@ SPEC = {
             "Open": {"type": "object", "additionalProperties": {}},
             "Strict": _object(("rate",), additionalProperties=False),
             "Loose": _object(("rate",), additionalProperties=True),
+            "OneOf": _object(("kind",), oneOf=[{"required": ["circle"]}, {"required": ["square"]}]),
+            "AnyOf": _object(("kind",), anyOf=[{"required": ["circle"]}, {"required": ["square"]}]),
+            "Mixed": {"allOf": [{"$ref": "#/components/schemas/Search"}, {"$ref": "#/components/schemas/Open"}]},
             "Query": _object(("query", "params"), ("query",)),
         }
     },

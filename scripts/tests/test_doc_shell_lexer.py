@@ -119,6 +119,9 @@ class ShellTests(unittest.TestCase):
     def test_a_backslash_newline_continues_the_command(self) -> None:
         self.assertEqual(commands("curl a \\\n  -d x\n"), [["curl", "a", "-d", "x"]])
 
+    def test_a_page_saved_with_windows_line_ends_is_read_alike(self) -> None:
+        self.assertEqual(commands("curl a \\\r\n  -d 'x\r\ny'\r\ncurl b\r\n"), [["curl", "a", "-d", "x\ny"], ["curl", "b"]])
+
     def test_a_backslash_newline_glued_to_a_word_joins_it(self) -> None:
         self.assertEqual(commands("curl\\\n -d x\ncu\\\nrl y"), [["curl", "-d", "x"], ["curl", "y"]])
 
@@ -130,6 +133,13 @@ class ShellTests(unittest.TestCase):
 
     def test_a_double_quote_keeps_a_backslash_before_any_other_character(self) -> None:
         self.assertEqual(commands('curl -d "{\\"a\\": \\"x\\ny\\"}"'), [["curl", "-d", '{"a": "x\\ny"}']])
+
+    def test_a_backslash_newline_inside_a_double_quote_joins_the_two_lines(self) -> None:
+        self.assertEqual(commands('curl -d "{\\\n}" a\n'), [["curl", "-d", "{}", "a"]])
+
+    def test_a_dollar_before_a_quote_is_not_part_of_the_word(self) -> None:
+        """`$'…'` and `$"…"` are quotes: the `$` announces them."""
+        self.assertEqual(commands("echo $'x y' $\"z\" a$\n"), [["echo", "x y", "z", "a$"]])
 
     def test_adjacent_quotes_make_one_word(self) -> None:
         self.assertEqual(commands("curl -d '{\"a\": '\"1\"'}'"), [["curl", "-d", '{"a": 1}']])
@@ -215,8 +225,11 @@ class ShellTests(unittest.TestCase):
     def test_an_arithmetic_expansion_does_not_hide_a_curl(self) -> None:
         self.assertEqual(commands("X=$((curl a -d b))\n")[0], ["curl", "a", "-d", "b"])
 
-    def test_the_other_shells_have_no_arithmetic_expansion(self) -> None:
-        self.assertEqual(commands("$x = $((Get-Date).Year)\n", "powershell")[0], ["Get-Date"])
+    def test_a_semicolon_between_two_parentheses_makes_them_a_substitution(self) -> None:
+        self.assertEqual(commands("X=$((cd d; pwd))\n"), [["cd", "d"], ["pwd"], ["X=$((cd d; pwd))"]])
+
+    def test_powershell_has_no_arithmetic_expansion(self) -> None:
+        self.assertEqual(commands("$x = $((Get-Date))\n", "powershell")[0], ["Get-Date"])
 
     def test_two_parentheses_around_a_curl_are_two_subshells(self) -> None:
         self.assertEqual(commands("((curl a))\n"), [["curl", "a"]])
@@ -236,6 +249,19 @@ class ShellTests(unittest.TestCase):
         lexed = lexer.lex("cat <<-END\n\tbody\n\tEND\ncurl a\n", "sh")
         self.assertEqual(lexed.commands[0].stdin.text, "\tbody\n")
         self.assertEqual(commands("cat <<-END\n\tbody\n\tEND\ncurl a\n"), [["cat"], ["curl", "a"]])
+
+    def test_a_delimiter_followed_by_blanks_still_closes_its_here_document(self) -> None:
+        """A shell would not close it. A page does not show a trailing blank,
+        and the lexer reads what the writer sees: the commands after the
+        delimiter are commands, not more body."""
+        lexed = lexer.lex("cat <<EOF\nbody\nEOF  \ncurl a\n", "sh")
+        self.assertIsNone(lexed.unread)
+        self.assertEqual(lexed.commands[0].stdin.text, "body\n")
+        self.assertEqual([word.text for word in lexed.commands[1].words], ["curl", "a"])
+
+    def test_a_here_string_says_what_holds_it_when_it_is_one_expansion(self) -> None:
+        kinds = [lexer.lex(f"curl -d @- <<< {word}\n", "sh").commands[-1].stdin.kind for word in ('"$BODY"', "$(cat f)", "'{}'", '"a $B"')]
+        self.assertEqual(kinds, ["a variable", "the output of a command", "a here-document", "a here-document"])
 
     def test_a_here_string_is_standard_input(self) -> None:
         stdin = lexer.lex("curl a -d @- <<< '{\"k\": 1}'", "sh").commands[0].stdin

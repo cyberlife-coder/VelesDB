@@ -377,13 +377,14 @@ def _unclosed(region: shell.Region, unread: shell.Unread) -> Request:
 
 
 def _swallowed(region: shell.Region, word: shell.Word) -> Iterator[Request]:
-    """The finding for a quoted word that holds a curl command after a line break.
+    """The finding for a word that holds a curl command after a line break.
 
-    What follows the first line break of the word is read as a region of its
-    own: a request in it is a command the shell never runs.
+    Only a quote carries a blank over a line break, so only a quoted string
+    can hold one. What follows the first line break of the word is read as a
+    region of its own: a request in it is a command the shell never runs.
     """
     _, line_break, rest = word.source.partition("\n")
-    if not (word.quoted and line_break and CURL_IN_TEXT.search(rest)):
+    if not (line_break and CURL_IN_TEXT.search(rest)):
         return
     if next(_region_requests(shell.Region(word.line + 1, region.language, rest)), None) is None:
         return

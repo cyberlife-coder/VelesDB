@@ -180,7 +180,8 @@ class ShLexer:
     PARTS: tuple[tuple[str, str], ...] = (("'", "_single"), ('"', "_double"), ("$", "_expansion"), ("`", "_back_tick"))
     INSIDE: tuple[tuple[str, str], ...] = (("\\", "_quoted_escape"), ("$", "_expansion"), ("`", "_back_tick"))
     #: What an arithmetic command `(( … ))` cannot hold, and so marks two
-    #: parentheses that are something else. Empty in a shell that has none.
+    #: parentheses that are something else. Empty where `$((` opens a
+    #: subexpression: PowerShell. cmd reads no `$` and no `((` at all.
     NOT_ARITHMETIC = "'\"`"
     EXPANSIONS: tuple[tuple[re.Pattern[str], str], ...] = (
         (re.compile(r"\$\{[^}\n]*\}"), "a variable"),
@@ -582,7 +583,6 @@ class CmdLexer(ShLexer):
     ESCAPE = "^"
     JOINS = False
     CONTINUATIONS = ()
-    NOT_ARITHMETIC = ""
     ENDS = " \t\r\n|&()<>"
     TOKENS = (
         ("\n", "_newline"), ("::", "_label"), ("||", "_separator"), ("&&", "_separator"), ("|", "_pipe"),

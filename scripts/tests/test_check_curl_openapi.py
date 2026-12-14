@@ -95,11 +95,27 @@ class SchemaTests(Verdicts):
         self.assertRefused(post("/collections/docs/search/hybrid", '{"vector": [0.1], "rrf": 60}'), "unknown field `rrf`")
         self.assertRefused(post("/collections/docs/search/hybrid", '{"rrf_k": 60}'), "required field `vector` is missing")
 
+    def test_a_schema_with_alternatives_names_only_some_of_its_fields(self) -> None:
+        """`oneOf` and `anyOf` add fields the guard does not follow: such a
+        schema is open, whatever `properties` it also declares."""
+        for method in ("POST", "PUT"):
+            with self.subTest(method=method):
+                self.assertAccepted(fence(f"curl -X {method} {HOST}/shapes -d '{{\"kind\": \"a\", \"circle\": 1}}'"))
+
+    def test_an_all_of_schema_with_an_open_member_is_open_and_keeps_what_is_required(self) -> None:
+        self.assertAccepted(fence(f"curl -X PATCH {HOST}/shapes -d '{{\"vector\": [0.1], \"anything\": 1}}'"))
+        self.assertRefused(fence(f"curl -X PATCH {HOST}/shapes -d '{{\"anything\": 1}}'"), "required field `vector` is missing")
+
     def test_a_route_that_does_not_exist_is_refused(self) -> None:
         self.assertRefused(post("/collections/docs/search/sparse", '{"vector": [0.1]}'), "no route of docs/openapi.json matches `/collections/docs/search/sparse`")
 
     def test_a_literal_segment_wins_over_a_parameter(self) -> None:
+        """Whatever the order of the two routes in the spec: the fixture lists
+        the parameter first, the tree of this repository the literal."""
+        paths = list(SPEC["paths"])
+        self.assertLess(paths.index("/collections/{name}/points/{id}"), paths.index("/collections/{name}/points/raw"))
         self.assertNotJudged(post("/collections/docs/points/raw", "x"), "is not JSON (application/octet-stream)")
+        self.assertRefused(post("/collections/docs/points/7", "x"), "`POST /collections/{name}/points/{id}` is not an operation")
 
     def test_a_method_the_route_does_not_have_is_refused(self) -> None:
         page = fence(f"curl -X PUT {URL} -d '{GOOD}'")
@@ -146,6 +162,12 @@ class NotReadTests(Verdicts):
 
     def test_a_comment_that_does_not_start_with_the_command_is_not_read(self) -> None:
         self.assertUnseen(fence(f"# e.g. curl -X POST {URL} -d {self.BODY}"))
+
+    def test_a_commented_out_command_ends_at_the_first_line_that_is_not_a_comment(self) -> None:
+        """The run of comment lines is the command: a comment further down,
+        after a line of code, is not its continuation."""
+        self.assertUnseen(fence(f"# curl -X POST {URL} \\", "echo between", f"#   -d {self.BODY}"))
+        self.assertUnseen(fence(f"# curl -X POST {URL} \\", "", f"#   -d {self.BODY}"))
 
     def test_html_other_than_a_pre_block_is_not_read(self) -> None:
         self.assertUnseen(f"<code>curl -X POST {URL} -d {self.BODY}</code>\n")
