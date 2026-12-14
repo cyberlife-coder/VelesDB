@@ -31,17 +31,26 @@ No recorded run measures these modes' recall or training time at 768D, so the
 table gives neither; the measured PQ and SQ8 figures (5K × 128D, 2K × 64D) are
 in [BENCHMARKS §2](../BENCHMARKS.md#2-pq-recall-and-latency).
 
-> Search-path wiring differs per mode: in the collection query path only RaBitQ
-> and PQ are wired up today, while SQ8/Binary are capacity modes at the
-> collection level. See the status callouts in
-> [Quantization — capacity vs search-path](QUANTIZATION.md#what-each-storage-mode-actually-does).
+> The compression column is the size of the codes, and the collection query
+> path does not use every mode. RaBitQ and PQ are wired into it, and so is SQ8
+> on the Euclidean and Cosine metrics, where the graph is traversed on int8
+> codes and the top-k re-ranked on the f32 vectors, which are kept. `Binary` is
+> accepted and persisted and behaves as `Full` today. See
+> [Quantization — what each storage mode actually does](QUANTIZATION.md#what-each-storage-mode-actually-does).
 
 ### SQ8 (Scalar Quantization 8-bit)
 
-Quantizes each `f32` (4 bytes) to a `u8` (1 byte) using min/max scaling per vector.
+Quantizes each `f32` (4 bytes) to a `u8` (1 byte) by min/max scaling. In a
+collection on the Euclidean or Cosine metric, the HNSW graph is traversed on
+those codes and the final top-k is re-ranked with exact f32 distances.
 
-- 4x memory reduction with minimal recall loss
-- No training step required -- quantization is computed per-vector
+- Codes 4x smaller than the f32. The f32 vectors are kept for the re-ranking,
+  in a file-backed arena the kernel can reclaim, so the collection is not 4x
+  smaller: see [Quantization](QUANTIZATION.md#what-each-storage-mode-actually-does)
+- No training call required: the quantizer learns its per-dimension ranges
+  after 1000 inserts, or on `TRAIN QUANTIZER` with `type=sq8`
+- Int8 traversal engages from 10 000 vectors; below that, and on the
+  DotProduct, Hamming and Jaccard metrics, search stays exact f32
 - Recommended as the default for production workloads above 100K vectors
 
 ```
@@ -51,9 +60,12 @@ After:   [31, 116, 201, ...]          -> 768 x 1 = 768 bytes + metadata
 
 ### Binary Quantization
 
-Quantizes each `f32` to a single bit (positive = 1, negative = 0).
+Quantizes each `f32` to a single bit (positive = 1, negative = 0). The figures
+below are those of the codec (`BinaryQuantizedVector`): a collection created
+with `storage_mode: binary` stores f32 and searches as `Full` today. For a
+1-bit query path, use RaBitQ.
 
-- 32x memory reduction
+- 32x smaller codes
 - Best with high-dimensional embeddings (>=768 dimensions)
 - Distance computed via Hamming distance (extremely fast with POPCNT)
 - Accuracy degrades significantly for low-dimensional spaces

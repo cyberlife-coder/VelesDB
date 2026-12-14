@@ -1395,6 +1395,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/tests/test_crate_contract_pages.py` now holds the eleven crate
   pages to the links, lints, CI legs and dependents they name.
 
+- **The tuning guide says what an SQ8 collection does** (docs, 2026-12-14).
+  `docs/guides/TUNING_GUIDE.md` said only RaBitQ and PQ are wired into the
+  collection query path and called SQ8 a capacity mode, the opposite of
+  `docs/guides/QUANTIZATION.md`. The code agrees with the latter: on the
+  Euclidean and Cosine metrics an SQ8 collection traverses its graph on int8
+  codes and re-ranks the top-k on the f32 vectors it keeps. The callout and
+  the SQ8 section now say so, with the two thresholds the code holds (the
+  quantizer trains after 1000 inserts or on `TRAIN QUANTIZER`, the int8
+  traversal engages from 10 000 vectors) and the metrics that stay exact.
+  The Binary section says its figures are the codec's: a `binary` collection
+  stores f32 and searches as `Full`.
 - **`docs/SOUNDNESS.md` covers the production files that hold `unsafe`, and
   a test holds it there** (docs, 2026-12-14). Three files were absent from
   the page (`contiguous_file_arena.rs`, `storage/log_payload_io.rs`,
