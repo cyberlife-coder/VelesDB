@@ -17,7 +17,7 @@ from haystack.document_stores.types import DuplicatePolicy
 import velesdb
 from haystack_velesdb.filters import translate_filters
 from velesdb_common.arguments import in_batches, require_count, require_one_per_item
-from velesdb_common.collection_admin import CollectionAdminMixin
+from velesdb_common.collection_admin import CollectionAdminMixin, Setting
 from velesdb_common.database import open_database
 from velesdb_common.payload import merge_metadata
 from velesdb_common.fusion import build_fusion_strategy
@@ -408,9 +408,9 @@ class VelesDBDocumentStore(CollectionAdminMixin):
             self._db = open_database(self._path)
         return self._db
 
-    def _configured_metric(self) -> str:
-        """The canonical metric this store was built with."""
-        return self._metric
+    def _persisted_settings(self) -> List[Setting]:
+        """The settings a stored collection must have for this store."""
+        return [("metric", "metric", self._metric), ("dimension", "embedding_dim", self._embedding_dim)]
 
     def _get_collection(self) -> Any:
         """The collection a write goes to: the stored one, or a new one.

@@ -37,7 +37,9 @@ direct use by end users.
 
 | Export | Type | Description |
 |--------|------|-------------|
-| `CollectionAdminMixin` | class | Mixin providing shared admin operations (`enable_streaming`, `create_metadata_collection`, `is_metadata_only`, `train_pq`, `analyze_collection`, `get_collection_stats`) |
+| `CollectionAdminMixin` | class | Mixin providing shared admin operations (`enable_streaming`, `create_metadata_collection`, `is_metadata_only`, `train_pq`, `analyze_collection`, `get_collection_stats`). Its reads bind the stored collection without creating one, and on that first use compare it with the store's settings (`check_persisted_config`) |
+| `Setting` | type | One setting a store keeps, as `(info field, constructor argument, value)`: what a host's `_persisted_settings()` returns |
+| `check_persisted_config` | function | Refuses a store whose metric, storage mode or dimension is not its stored collection's, naming each differing setting, both values and the argument that fixes it; a collection that stores no vector has nothing to differ from |
 | `GraphOpsBase` | class | Base class for graph query helpers used by both integrations. Owns the rule for a store with no collection: a VelesQL statement (`query`, `match_query`, `explain`) raises a `ValueError` naming the collection, and refuses a keyword it does not read |
 | `MATCH_OPTIONS` | tuple | The keyword arguments an adapter's `match_query` forwards to the engine (`vector`, `threshold`); any other is refused |
 

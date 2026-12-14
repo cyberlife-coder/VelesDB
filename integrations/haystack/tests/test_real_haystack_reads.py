@@ -93,3 +93,16 @@ def test_the_stored_metric_under_any_of_its_names_is_accepted(make_store, euclid
 
     assert found[0].content == "alpha"
     assert [d.score for d in found] == sorted((d.score for d in found), reverse=True)
+
+
+@pytest.mark.parametrize("name", sorted(OPENERS))
+def test_another_embedding_dim_than_the_stored_one_is_refused(make_store, euclidean_database, name):
+    """Before: ``embedding_dim=99`` on a collection of dimension 8 was accepted (review p10)."""
+    store = make_store(metric="euclidean", embedding_dim=99)
+
+    with pytest.raises(ValueError) as refusal:
+        OPENERS[name](store)
+
+    message = str(refusal.value)
+    assert "'docs'" in message and "99" in message
+    assert "embedding_dim=8" in message

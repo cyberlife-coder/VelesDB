@@ -387,7 +387,7 @@ class TestDimensionMismatch:
 
         class _MockCollectionWithDim:
             def info(self):
-                return {"dimension": 4, "metric": "cosine", "name": "dim-mismatch", "point_count": 1}
+                return {"dimension": 4, "metric": "cosine", "storage_mode": "full", "name": "dim-mismatch", "point_count": 1}
 
         class _MockDbExisting:
             def __init__(self):

@@ -32,7 +32,7 @@ from llamaindex_velesdb.security import (
     validate_named_sparse_vector,
 )
 from velesdb_common.arguments import refuse_unknown_kwargs
-from velesdb_common.collection_admin import CollectionAdminMixin
+from velesdb_common.collection_admin import CollectionAdminMixin, Setting
 from velesdb_common.scores import metric_higher_is_better, to_similarity
 from velesdb_common.statements import quote_identifier
 from llamaindex_velesdb._common import open_database as _open_database, point_id
@@ -327,9 +327,9 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             self._db = _open_database(self.path, self._config)
         return self._db
 
-    def _configured_metric(self) -> str:
-        """The canonical metric this store was built with."""
-        return self.metric
+    def _persisted_settings(self) -> List[Setting]:
+        """The settings a stored collection must have for this store."""
+        return [("metric", "metric", self.metric), ("storage_mode", "storage_mode", self.storage_mode)]
 
     def _stored_collection(self, dimension: int) -> Optional[velesdb.Collection]:
         """The stored collection for vectors of ``dimension``, or ``None``.

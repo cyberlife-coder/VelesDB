@@ -119,6 +119,11 @@ print(result["retriever"]["documents"])
 | `metric` | `"cosine"` | Distance metric: `"cosine"`, `"euclidean"`, `"dot"`, `"hamming"`, or `"jaccard"` |
 | `scroll_limit` | `10_000` | Max documents returned by `filter_documents()`; raise for collections bigger than this |
 
+`embedding_dim` and `metric` create the collection. On a collection that
+already exists they must be its own (any alias of the metric is accepted):
+a store built with another value raises a `ValueError` on first use, naming
+the stored value and the argument to pass.
+
 **One database directory, one process.** Within a process, every store
 on the same `path` shares one database handle (`velesdb_common.database`):
 an indexing pipeline and a query pipeline that each load their own store, or one store per collection, work side by side. Across processes the engine's lock

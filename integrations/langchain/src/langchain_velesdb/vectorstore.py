@@ -37,7 +37,7 @@ from langchain_velesdb.security import (
     validate_named_sparse_vector,
 )
 from velesdb_common.arguments import refuse_unknown_kwargs, require_one_per_item
-from velesdb_common.collection_admin import CollectionAdminMixin
+from velesdb_common.collection_admin import CollectionAdminMixin, Setting
 from velesdb_common.ids import point_id as _point_id
 from velesdb_common.ids import stable_hash_id as _stable_hash_id
 from langchain_velesdb._common import (
@@ -206,9 +206,9 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             self._collection = collection
         return collection
 
-    def _configured_metric(self) -> str:
-        """The canonical metric this store was built with."""
-        return self._metric
+    def _persisted_settings(self) -> List[Setting]:
+        """The settings a stored collection must have for this store."""
+        return [("metric", "metric", self._metric), ("storage_mode", "storage_mode", self._storage_mode)]
 
     @staticmethod
     def _to_point_id(id_str: str) -> int:

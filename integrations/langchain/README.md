@@ -95,6 +95,11 @@ VelesDBVectorStore(
 )
 ```
 
+`metric` and `storage_mode` create the collection. On a collection that
+already exists they must be its own (any alias of it is accepted): a store
+built with another value raises a `ValueError` on first use, naming the
+stored value and the argument to pass.
+
 #### Methods
 
 **Core Operations:**

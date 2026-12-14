@@ -473,8 +473,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   text.
 
 - **BREAKING — Python integrations: a read never creates a collection, a
-  reopened store reads what is stored, and a store refuses another metric
-  than its collection's** (integrations, 2026-12-14). In the LangChain,
+  reopened store reads what is stored, and a store refuses another metric,
+  storage mode or dimension than its collection's** (integrations, 2026-12-14). In the LangChain,
   LlamaIndex and Haystack stores every vector search (and, in Haystack,
   `count_documents`, `filter_documents` and `delete_documents`) went
   through the create-on-write path: asking a fresh store a question left
@@ -491,12 +491,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CollectionAdminMixin._open_existing_collection` in `velesdb-common`,
   binds the stored collection on first use for every read and creates
   nothing — a read on a store with no collection returns its empty answer;
-  only a write creates. On that first use the stored metric is compared
-  with the store's (`check_persisted_metric`), and a mismatch is a
-  `ValueError` naming both and the argument to pass. **What to change:**
-  build the store with the metric the collection was created with
-  (`metric="euclidean"`, or any alias core reads for it); code that
-  relied on a search to create the collection must write first.
+  only a write creates. On that first use the stored settings are compared
+  with the store's (`check_persisted_config`): the metric and the storage
+  mode (LangChain, LlamaIndex), the metric and `embedding_dim` (Haystack).
+  A `storage_mode` or an `embedding_dim` the collection does not have was
+  accepted silently too — the store searched and wrote, and
+  `get_collection_info()` still reported the stored mode. A mismatch is a
+  `ValueError` naming each differing setting, both values and the argument
+  to pass. **What to change:** build the store with the settings the
+  collection was created with (`metric="euclidean"`, `storage_mode="full"`,
+  `embedding_dim=4`, or any alias core reads for them); code that relied on
+  a search to create the collection must write first.
 
 - **BREAKING (Python integrations): one rule for the point a document id is
   stored under** (integrations, 2026-12-14). Three rules were in use.
