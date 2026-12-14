@@ -206,6 +206,17 @@ TARGETS: "list[tuple[str, str]]" = [
 # Found unpoliced during the v3.9.1 release audit (server.json agreed with
 # 0.6.0 by luck, not by gate). smithery.yaml / glama.json carry no version
 # field, so there is nothing to police in them.
+# Compared with the workspace `major.minor`, not with the full version: a
+# statement about a release line moves at a minor, and a patch leaves it true.
+#
+# SECURITY.md opens its supported-versions table on the line that gets full
+# support. No bumper writes it — which rows follow is a support decision —
+# and nothing read it either: the tree released as 8.2.0 still opened on
+# `8.1.x`. The first row is held here so the hand edit cannot be skipped.
+MINOR_TARGETS: "list[tuple[str, str]]" = [
+    ("SECURITY.md", "supported_minor"),
+]
+
 MEMORY_TARGETS: "list[tuple[str, str]]" = [
     ("server.json", "mcp_server_json"),
     # The napi-rs node binding of velesdb-memory versions in lock-step with
@@ -607,6 +618,14 @@ def _read_roadmap_current(path: Path) -> str:
     return match.group(1)
 
 
+def _read_supported_minor(path: Path) -> str:
+    """The first `X.Y.x` row of the supported-versions table of SECURITY.md."""
+    match = re.search(r"(?m)^\|\s*(\d+\.\d+)\.x\s*\|", path.read_text(encoding="utf-8"))
+    if not match:
+        raise RuntimeError(f"No `X.Y.x` row in the supported-versions table of {path}")
+    return match.group(1)
+
+
 def _read_ts_sdk_banner(path: Path) -> str:
     """Pull the version out of a `**vX.Y.Z**` markdown bold banner."""
     text = path.read_text(encoding="utf-8")
@@ -698,6 +717,7 @@ _READERS = {
     "deb_download_path": _read_deb_download_path,
     "md_version_label": _read_md_version_label,
     "mcp_server_json": _read_mcp_server_json_versions,
+    "supported_minor": _read_supported_minor,
 }
 
 
@@ -742,6 +762,10 @@ def run(root: Path, check_memory_registries: bool = False) -> int:
 
     mismatches: list[str] = []
     _compare_targets(root, TARGETS, expected, mismatches)
+
+    minor = ".".join(expected.split(".")[:2])
+    print(f"\nWorkspace release line: {minor}")
+    _compare_targets(root, MINOR_TARGETS, minor, mismatches)
 
     memory_expected = _read_memory_crate_version(root)
     print(f"\nvelesdb-memory version (crates/velesdb-memory/Cargo.toml): {memory_expected}")

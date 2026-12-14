@@ -1380,6 +1380,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   persisted index is the recovered state), so the next append starts at a
   frame boundary. A legacy WAL is therefore no longer preserved on disk.
 
+- **`SECURITY.md` names the current release line as the supported one, and
+  a guard holds it** (docs + tooling, 2026-12-14). The supported-versions
+  table still opened on `8.1.x` in the tree released as 8.2.0: no script
+  writes it and nothing read it. The table now follows the rule printed
+  under it (`8.2.x` supported, `8.1.x` and `8.0.x` security fixes only,
+  older lines not supported), and `scripts/check-version-sync.py` refuses a
+  tree whose first `X.Y.x` row is not the workspace `major.minor`, naming
+  both (`expected 8.3, found 8.2`). The rows after the first stay a support
+  decision made by hand; `docs/contributing/RELEASE.md` says so at the bump
+  step.
+
 - **The version bump no longer carries a stale clause in the `ROADMAP.md`
   header** (tooling, 2026-12-14). The header written for 8.0.0 names the
   packages published before that release. `scripts/bump_version.py`, the

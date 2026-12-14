@@ -16,7 +16,9 @@ each other even when neither is compared to the manifest yet.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import sys
 import tempfile
 import types
@@ -291,3 +293,89 @@ class CargoLockMemoryAndNodeVersionTests(unittest.TestCase):
 
     def test_the_root_lockfile_is_a_node_target(self) -> None:
         self.assertIn(("Cargo.lock", "cargo_lock_node"), cvs.MEMORY_TARGETS)
+
+
+class SupportedVersionsTableTests(unittest.TestCase):
+    """The first row of SECURITY.md's table is the workspace minor.
+
+    The table says which release lines get fixes. Nothing read it: the tree
+    released as 8.2.0 still opened on `8.1.x`, so the page told the reader of
+    the current release that it was not the supported one.
+    """
+
+    TABLE = (
+        "# Security Policy\n\n## Supported Versions\n\n"
+        "| Version | Supported |\n|---------|-----------|\n"
+        "| {first}   | Yes       |\n| 8.0.x   | Security fixes only |\n| < 8.0   | No        |\n"
+    )
+
+    def _tree(self, tmp: str, workspace: str, first: "str | None") -> Path:
+        root = Path(tmp)
+        (root / "Cargo.toml").write_text(
+            f'[workspace.package]\nversion = "{workspace}"\n\n[workspace.dependencies]\n'
+            f'velesdb-core = {{ path = "crates/velesdb-core", version = "{workspace}" }}\n',
+            encoding="utf-8",
+        )
+        memory = root / "crates" / "velesdb-memory"
+        memory.mkdir(parents=True)
+        (memory / "Cargo.toml").write_text('[package]\nversion = "0.18.0"\n', encoding="utf-8")
+        if first is not None:
+            (root / "SECURITY.md").write_text(self.TABLE.format(first=first), encoding="utf-8")
+        return root
+
+    def _run(self, workspace: str, first: "str | None") -> "tuple[int, str]":
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._tree(tmp, workspace, first)
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                code = cvs.main(["--root", str(root)])
+        return code, out.getvalue()
+
+    def test_reads_the_first_minor_row_and_not_the_range_row(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._tree(tmp, "8.2.0", "8.2.x")
+            self.assertEqual(cvs._read_supported_minor(root / "SECURITY.md"), "8.2")
+
+    def test_the_table_of_the_current_minor_is_accepted(self) -> None:
+        code, out = self._run("8.2.3", "8.2.x")
+        self.assertEqual(code, 0, out)
+        self.assertIn("SECURITY.md [supported_minor]: 8.2", out)
+
+    def test_a_table_one_minor_behind_is_refused_and_says_both(self) -> None:
+        code, out = self._run("8.3.0", "8.2.x")
+        self.assertEqual(code, 1, out)
+        self.assertIn("SECURITY.md [supported_minor]: expected 8.3, found 8.2", out)
+
+    def test_a_table_ahead_of_the_workspace_is_refused_too(self) -> None:
+        code, out = self._run("8.2.0", "8.3.x")
+        self.assertEqual(code, 1, out)
+
+    def test_a_major_is_compared_with_its_minor(self) -> None:
+        code, out = self._run("9.0.0", "8.0.x")
+        self.assertEqual(code, 1, out)
+        self.assertIn("expected 9.0, found 8.0", out)
+
+    def test_a_page_without_a_minor_row_cannot_be_read(self) -> None:
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._tree(tmp, "8.2.0", None)
+            (root / "SECURITY.md").write_text("| latest | Yes |\n| < 8.0 | No |\n", encoding="utf-8")
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                code = cvs.main(["--root", str(root)])
+        self.assertEqual(code, 2, out.getvalue())
+        self.assertIn("No `X.Y.x` row in the supported-versions table", out.getvalue())
+
+    def test_the_row_read_is_the_first_one(self) -> None:
+        code, out = self._run("8.0.0", "7.9.x")
+        self.assertEqual(code, 1, out)
+        self.assertIn("expected 8.0, found 7.9", out)
+
+    def test_a_tree_without_the_page_is_skipped_like_any_missing_target(self) -> None:
+        code, out = self._run("8.2.0", None)
+        self.assertEqual(code, 0, out)
+        self.assertIn("SKIP  SECURITY.md", out)
+
+    def test_the_table_of_this_tree_is_read(self) -> None:
+        root = SCRIPT_PATH.parent.parent
+        minor = ".".join(cvs._read_cargo_version(root).split(".")[:2])
+        self.assertEqual(cvs._read_supported_minor(root / "SECURITY.md"), minor)

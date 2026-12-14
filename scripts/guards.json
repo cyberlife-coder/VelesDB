@@ -384,6 +384,23 @@
             "--root",
             "{root}"
           ]
+        },
+        {
+          "vector": "SECURITY.md opening its supported-versions table one minor behind the workspace — the page a release forgot",
+          "files": {
+            "Cargo.toml": "[workspace.package]\nversion = \"8.3.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"8.3.0\" }\n",
+            "crates/velesdb-memory/Cargo.toml": "version = \"1.0.0\"\n",
+            "SECURITY.md": "## Supported Versions\n\n| Version | Supported |\n|---------|-----------|\n| 8.2.x   | Yes       |\n| < 8.0   | No        |\n"
+          },
+          "accepts": {
+            "Cargo.toml": "[workspace.package]\nversion = \"8.3.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"8.3.0\" }\n",
+            "crates/velesdb-memory/Cargo.toml": "version = \"1.0.0\"\n",
+            "SECURITY.md": "## Supported Versions\n\n| Version | Supported |\n|---------|-----------|\n| 8.3.x   | Yes       |\n| < 8.0   | No        |\n"
+          },
+          "argv": [
+            "--root",
+            "{root}"
+          ]
         }
       ]
     },

@@ -50,6 +50,12 @@ The `bump_version.py` script automatically updates:
 - `integrations/langgraph/pyproject.toml`
 - `demos/rag-pdf-demo/pyproject.toml`
 
+One file it does not write is the supported-versions table of
+[`SECURITY.md`](../../SECURITY.md): which rows follow the first one is a support
+decision. At a minor or major release, edit the table by hand, new minor first.
+`check-version-sync.py` refuses a tree whose first `X.Y.x` row is not the
+workspace `major.minor`, so the step cannot be forgotten.
+
 ### 2. Update CHANGELOG.md
 
 Add a section for the new version with its changes.
