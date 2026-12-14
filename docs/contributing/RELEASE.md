@@ -53,7 +53,10 @@ the number of places it changed:
   sweeps. The script loads the guard and asks it for the pages
   (`scanned_doc_files` in
   [`scripts/check-doc-freshness.py`](../../scripts/check-doc-freshness.py)), so
-  the two cannot disagree on the set.
+  the two cannot disagree on the set. It asks the guard which claims are
+  current, too: a version the sentence frames as history (`since`, `fixed in`)
+  or states as a minimum (`X or later`, `at least X`, `>= X`) is true at every
+  later release, and the script leaves it as it is.
 
 An existing file whose pattern matches nothing is printed as `MISS` and the
 script exits 1. It does not write `docs/openapi.{json,yaml}`, which the next

@@ -1660,6 +1660,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fixes a line a release left stale by running the bumper at the current
   version, history left as it is; it no longer says the memory train has no
   bumper or that no later release rewrites such a line.
+- **A minimum version is a floor, not the version a page describes**
+  (tooling, 2026-12-14). `Requires velesdb-wasm 8.1.0 or later` was a current
+  claim to the docs freshness guard: the guard called it stale once the
+  workspace moved on, and `scripts/bump_version.py`, which asks the guard,
+  rewrote it at each release into a floor the page never meant. A version
+  the phrase right around it states as a minimum (`X or later`, `or newer`,
+  `or above`, `or higher`, `at least X`, `>= X`, within its sentence, a
+  wrapped line included) is now read like a historical reference: the guard
+  does not check it, the release leaves it as it is, and the stamp guard
+  reads its line as prose. A floor word elsewhere in the sentence (`at least
+  two nodes run velesdb-core X.Y.Z`) still leaves the version a current
+  claim. One list, in `scripts/check-doc-freshness.py`, serves both; no line
+  of the tree changes reading.
 - **A stamp line is accepted only as the line a bumper writes, on both
   trains** (tooling, 2026-12-14). `scripts/check-version-stamps.py --base`
   refused every edit of a stamp line outside a release, so a line a release

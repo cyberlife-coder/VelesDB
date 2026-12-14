@@ -308,6 +308,18 @@ class GuardedClaimParityTests(unittest.TestCase):
         self.assertIn("Fixed in velesdb-core 5.2.1", out)
         self.assertIn("Current build: VelesDB 7.0.0.", out)
 
+    def test_a_minimum_is_not_rewritten(self) -> None:
+        # Round 10: the floor a page states stays true at every release.
+        text = (
+            "Requires velesdb-wasm 6.0.0 or later.\n\n"
+            "The loader needs at least VelesDB 5.0.0 on the page.\n\n"
+            "Current build: VelesDB 6.0.0.\n"
+        )
+        out = self._bump_swept("docs/guides/SOMETHING.md", text)
+        self.assertIn("Requires velesdb-wasm 6.0.0 or later.", out)
+        self.assertIn("at least VelesDB 5.0.0", out)
+        self.assertIn("Current build: VelesDB 7.0.0.", out)
+
     def test_a_file_with_only_historical_references_is_not_a_bump_target(self) -> None:
         text = "Available since VelesDB 6.0.0.\n"
         with tempfile.TemporaryDirectory() as tmp:

@@ -106,13 +106,19 @@ class BumperLineTests(unittest.TestCase):
                 out = self.refused({rel: "# Page\n\n" + old}, {rel: "# Page\n\n" + new})
                 self.assertIn(rel, out)
 
-    def test_a_minimum_the_workspace_release_writes_follows_the_release(self):
-        # A swept page's `Requires velesdb-wasm X.Y.Z` is a current claim for
-        # the docs guard and the release alike: the stamp guard accepts what
-        # the release writes there, and nothing else.
-        page = {"docs/WASM.md": "Requires velesdb-wasm 8.1.0 or later.\n"}
-        self.assertEqual(self.verdict(page, {"docs/WASM.md": "Requires velesdb-wasm 8.2.0 or later.\n"}), self.PASSED)
-        self.refused(page, {"docs/WASM.md": "Requires velesdb-wasm 8.1.1 or later.\n"})
+    def test_a_minimum_is_a_floor_the_release_leaves_alone(self):
+        # Round 10: `Requires velesdb-wasm X.Y.Z or later` names the oldest
+        # version that works, true at every later release. No bumper writes
+        # it, so the stamp guard reads it as prose, and the docs guard does
+        # not call it stale.
+        rel = "docs/WASM.md"
+        floor = "Requires velesdb-wasm 8.1.0 or later.\n"
+        formats = bump.page_formats((rel,), {rel})
+        self.assertEqual(bump.release_rewrite(floor, ROOT / rel, formats, "8.3.0", SOME_DAY), floor)
+        page = {rel: "# Wasm\n\n" + floor}
+        for edit in ("Requires velesdb-wasm 8.2.0 or later.\n", "Requires velesdb-wasm 8.1.1 or later.\n"):
+            with self.subTest(edit=edit):
+                self.assertEqual(self.verdict(page, {rel: "# Wasm\n\n" + edit}), self.PASSED)
 
     def test_a_stamp_line_moved_is_refused(self):
         # r4 L1: caught up and moved, in one hunk or two.
@@ -144,7 +150,7 @@ class BumperLineTests(unittest.TestCase):
 
     def test_a_stamp_current_at_the_base_is_not_moved_when_its_owner_goes_back(self):
         out = self.refused(
-            {"docs/WASM.md": "Requires velesdb-wasm 8.2.0 or later.\n"},
-            {"Cargo.toml": 'version = "8.1.0"\n', "docs/WASM.md": "Requires velesdb-wasm 8.1.0 or later.\n"},
+            {"docs/WASM.md": "The velesdb-wasm 8.2.0 package loads it.\n"},
+            {"Cargo.toml": 'version = "8.1.0"\n', "docs/WASM.md": "The velesdb-wasm 8.1.0 package loads it.\n"},
         )
         self.assertIn("no owning version changes", out)

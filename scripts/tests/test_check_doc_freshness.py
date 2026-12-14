@@ -378,6 +378,26 @@ class VersionGuardTests(FreshnessGuardTestCase):
         self.write("docs/ALPHA.md", ALPHA_CLEAN + historical)
         self.assertGuardPasses("versions")
 
+    def test_a_minimum_version_is_a_floor_not_a_current_claim(self) -> None:
+        # The oldest version that works stays true at every later release:
+        # a floor is not the version the page describes.
+        floors = (
+            "\nRequires velesdb-wasm 3.12.0 or later.\n"
+            "Any velesdb-core 3.0.0 or newer reads the file.\n"
+            "The loader needs at least VelesDB 2.1.0 on the page.\n"
+            "Install velesdb-memory 0.9.0 or above.\n"
+            "\nWrapped: the page runs on velesdb-core 3.1.0\nor later, and needs at least\nVelesDB 3.0.0.\n"
+        )
+        self.write("docs/ALPHA.md", ALPHA_CLEAN + floors)
+        self.assertGuardPasses("versions")
+
+    def test_a_floor_word_elsewhere_in_the_sentence_hides_no_current_claim(self) -> None:
+        # The floor is the phrase around the version, not a word anywhere in
+        # its sentence: `at least two` says nothing of the version after it.
+        loose = "\nAt least two nodes run velesdb-core 3.12.0 or another build.\n"
+        self.write("docs/ALPHA.md", ALPHA_CLEAN + loose)
+        self.assertGuardFails("versions", "[prose-core-version]", "says 3.12.0")
+
     def test_a_wrapped_sentence_keeps_its_historical_qualifier(self) -> None:
         # `since` and the version it frames land on different lines. A
         # line-scoped window reads the second line alone and calls the

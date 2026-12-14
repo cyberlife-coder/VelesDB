@@ -133,12 +133,13 @@ SWEPT_SAMPLES = {
     "cargo_dep_pin": 'velesdb-core = { version = "8.2.0", features = ["persistence"] }',
     "workspace_stamp": "> **Last updated:** 2026-11-09 — applies to v8.x (workspace 8.2.0).",
     "published_packages_core": "The published v8.2.0 packages carry it.",
-    "prose_core_version": "Requires velesdb-wasm 8.2.0 or later.",
+    "prose_core_version": "The velesdb-wasm 8.2.0 package loads it.",
 }
 #: Lines no rule of the release rewrites, on a page it sweeps.
 PROSE = (
     "The release is currently 8.2.0 here.",
     "velesdb-core requires tokio 1.40.0 or later.",
+    "Requires velesdb-wasm 8.1.0 or later.",
     "The workspace MSRV is Rust 1.89.0.",
     "`velesdb-core` is pinned by git tag `v3.9.0` in the old note.",
     "The `velesdb-wasm` loader changed in v7.0.0; see the migration guide.",
@@ -374,8 +375,8 @@ class DiffModeTests(unittest.TestCase):
 
     def test_a_workspace_stamp_does_not_take_the_version_of_the_memory_train(self):
         out = self.refused(
-            {"docs/WASM.md": "Requires velesdb-wasm 8.2.0 or later.\n"},
-            {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', "docs/WASM.md": "Requires velesdb-wasm 0.19.0 or later.\n"},
+            {"docs/WASM.md": "The velesdb-wasm 8.2.0 package loads it.\n"},
+            {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', "docs/WASM.md": "The velesdb-wasm 0.19.0 package loads it.\n"},
         )
         self.assertIn("0.19.0 where the workspace declares 8.2.0", out)
 
