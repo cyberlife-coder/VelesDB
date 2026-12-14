@@ -1,13 +1,26 @@
 """Unit tests for VelesDBDocumentStore.
 
-All external dependencies (haystack, velesdb) are replaced with lightweight
-stubs so no server or framework install is required to run the suite.
+``document_store.py`` is loaded here against lightweight stand-ins for
+Haystack and for the ``velesdb`` binding, so the store's own logic is
+exercised without the framework and without touching a disk.
+
+The stand-ins exist only while the module under test is being loaded:
+``_load_module`` puts ``sys.modules`` back exactly as it found it. This file
+used to leave its stubs of ``haystack``, ``velesdb`` and ``velesdb_common``
+installed for the rest of the session, so every test file collected after
+it imported fakes, and the real-Haystack suite had to purge them first.
+``velesdb_common`` is the real package, read from the real binding; only its
+``security`` validators and its fusion builder are replaced, because the
+fake collection takes the fake's own strategies.
 """
 from __future__ import annotations
 
+import importlib
 import importlib.util
+import pkgutil
 import sys
 import types
+from unittest import mock
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -54,6 +67,13 @@ class _FakeFusionStrategy:
     def __init__(self, name: str, params: Optional[dict] = None) -> None:
         self.name = name
         self.params = params or {}
+
+    def fused_higher_is_better(self, metric: str) -> bool:
+        """The direction the real strategy of that name answers."""
+        import velesdb
+
+        real = velesdb.FusionStrategy.from_name(self.name)
+        return real.fused_higher_is_better(metric)
 
     @staticmethod
     def average() -> "_FakeFusionStrategy":
@@ -258,9 +278,12 @@ class _FakeDatabase:
 # ---------------------------------------------------------------------------
 
 
-def _load_module() -> types.ModuleType:
-    root = Path(__file__).resolve().parents[1] / "src" / "haystack_velesdb"
+def _passthrough(value: Any, *args: Any, **kwargs: Any) -> Any:
+    return value
 
+
+def _haystack_stubs() -> Dict[str, Any]:
+    """The part of Haystack 2.x that ``document_store.py`` imports."""
     haystack_pkg = types.ModuleType("haystack")
     haystack_pkg.default_to_dict = lambda obj, **kw: {  # type: ignore[attr-defined]
         "type": type(obj).__name__,
@@ -269,107 +292,92 @@ def _load_module() -> types.ModuleType:
     haystack_pkg.default_from_dict = lambda cls, d: cls(  # type: ignore[attr-defined]
         **d.get("init_parameters", {})
     )
-    sys.modules["haystack"] = haystack_pkg
-
     dc_mod = types.ModuleType("haystack.dataclasses")
     dc_mod.Document = Document  # type: ignore[attr-defined]
-    sys.modules["haystack.dataclasses"] = dc_mod
-
-    ds_pkg = types.ModuleType("haystack.document_stores")
-    sys.modules["haystack.document_stores"] = ds_pkg
     types_mod = types.ModuleType("haystack.document_stores.types")
     types_mod.DuplicatePolicy = DuplicatePolicy  # type: ignore[attr-defined]
-    sys.modules["haystack.document_stores.types"] = types_mod
     errors_mod = types.ModuleType("haystack.document_stores.errors")
     errors_mod.DuplicateDocumentError = DuplicateDocumentError  # type: ignore[attr-defined]
-    sys.modules["haystack.document_stores.errors"] = errors_mod
+    return {
+        "haystack": haystack_pkg,
+        "haystack.dataclasses": dc_mod,
+        "haystack.document_stores": types.ModuleType("haystack.document_stores"),
+        "haystack.document_stores.types": types_mod,
+        "haystack.document_stores.errors": errors_mod,
+    }
 
-    sys.modules["velesdb"] = types.SimpleNamespace(  # type: ignore
-        Database=_FakeDatabase,
-        SearchOptions=_FakeSearchOptions,
-        FusionStrategy=_FakeFusionStrategy,
-    )
 
-    # Stub velesdb_common.security with no-op validators (real package has its own tests).
-    def _passthrough(value: Any, *args: Any, **kwargs: Any) -> Any:
-        return value
-
-    vc_mod = types.ModuleType("velesdb_common")
-    sys.modules["velesdb_common"] = vc_mod
-
-    # Load the REAL velesdb_common.ids (pure stdlib) so the store exercises the
-    # canonical stable_hash_id rather than a forked copy (single-source-of-truth
-    # + license hygiene — see docs/planning/CORE_PARITY_REMEDIATION.md T3).
-    _ids_path = Path(__file__).resolve().parents[2] / "common" / "src" / "velesdb_common" / "ids.py"
-    _ids_spec = importlib.util.spec_from_file_location("velesdb_common.ids", _ids_path)
-    assert _ids_spec and _ids_spec.loader
-    vc_ids = importlib.util.module_from_spec(_ids_spec)
-    sys.modules["velesdb_common.ids"] = vc_ids
-    _ids_spec.loader.exec_module(vc_ids)
-
-    # Load the REAL velesdb_common.collection_admin (pure stdlib, same reasoning
-    # as ids.py above) so the store exercises the canonical CollectionAdminMixin
-    # rather than a forked copy — single-source-of-truth + license hygiene.
-    _admin_path = (
-        Path(__file__).resolve().parents[2] / "common" / "src" / "velesdb_common" / "collection_admin.py"
-    )
-    _admin_spec = importlib.util.spec_from_file_location(
-        "velesdb_common.collection_admin", _admin_path
-    )
-    assert _admin_spec and _admin_spec.loader
-    vc_admin = importlib.util.module_from_spec(_admin_spec)
-    sys.modules["velesdb_common.collection_admin"] = vc_admin
-    _admin_spec.loader.exec_module(vc_admin)
-
-    # The REAL velesdb_common.scores too: it imports velesdb lazily-guarded
-    # and, against this fake binding, uses its literal fallbacks, so the
-    # store's score direction is the canonical one.
-    _scores_path = (
-        Path(__file__).resolve().parents[2] / "common" / "src" / "velesdb_common" / "scores.py"
-    )
-    _scores_spec = importlib.util.spec_from_file_location("velesdb_common.scores", _scores_path)
-    assert _scores_spec and _scores_spec.loader
-    vc_scores = importlib.util.module_from_spec(_scores_spec)
-    sys.modules["velesdb_common.scores"] = vc_scores
-    _scores_spec.loader.exec_module(vc_scores)
-
+def _binding_stubs() -> Dict[str, Any]:
+    """The fake binding, and the two ``velesdb_common`` modules that must
+    speak its language: validators that let the fake's values through, and
+    a fusion builder that returns the fake's strategies."""
+    real_security = importlib.import_module("velesdb_common.security")
     vc_sec = types.ModuleType("velesdb_common.security")
-    vc_sec.validate_path = _passthrough  # type: ignore[attr-defined]
-    vc_sec.validate_collection_name = _passthrough  # type: ignore[attr-defined]
-    vc_sec.validate_metric = _passthrough  # type: ignore[attr-defined]
-    vc_sec.validate_named_sparse_vector = _passthrough  # type: ignore[attr-defined]
-    vc_sec.SecurityError = ValueError  # type: ignore[attr-defined]
-    # Mirrors velesdb_common.security._FALLBACK_CONDITION_TYPES: the store's
-    # import-time drift guard reads this set.
-    vc_sec.ALLOWED_CONDITION_TYPES = frozenset(  # type: ignore[attr-defined]
-        {
-            "eq", "neq", "gt", "gte", "lt", "lte", "in", "contains",
-            "is_null", "is_not_null", "and", "or", "not", "like", "ilike",
-            "array_contains", "array_contains_any", "array_contains_all",
-            "geo_distance", "geo_bbox",
-        }
+    vc_sec.__dict__.update(
+        {name: value for name, value in vars(real_security).items() if not name.startswith("__")}
     )
-    sys.modules["velesdb_common.security"] = vc_sec
+    for validator in (
+        "validate_path",
+        "validate_collection_name",
+        "validate_metric",
+        "validate_named_sparse_vector",
+    ):
+        setattr(vc_sec, validator, _passthrough)
+    vc_sec.SecurityError = ValueError  # type: ignore[attr-defined]
 
     vc_fusion = types.ModuleType("velesdb_common.fusion")
     vc_fusion.build_fusion_strategy = _build_fake_fusion  # type: ignore[attr-defined]
-    sys.modules["velesdb_common.fusion"] = vc_fusion
+    return {
+        "velesdb": types.SimpleNamespace(
+            Database=_FakeDatabase,
+            SearchOptions=_FakeSearchOptions,
+            FusionStrategy=_FakeFusionStrategy,
+        ),
+        "velesdb_common.security": vc_sec,
+        "velesdb_common.fusion": vc_fusion,
+    }
 
+
+def _import_real_common() -> None:
+    """Import every real ``velesdb_common`` module before the stand-ins go
+    in, so none is first imported — against the fake binding — while they
+    are there, then dropped when ``sys.modules`` is put back."""
+    package = importlib.import_module("velesdb_common")
+    for module in pkgutil.iter_modules(package.__path__, "velesdb_common."):
+        importlib.import_module(module.name)
+
+
+def _load_module() -> types.ModuleType:
+    """Load ``document_store.py`` against the stand-ins, then restore
+    ``sys.modules``: nothing this file fakes outlives the load."""
+    root = Path(__file__).resolve().parents[1] / "src" / "haystack_velesdb"
+    _import_real_common()
     pkg = types.ModuleType("haystack_velesdb")
     pkg.__path__ = [str(root)]  # type: ignore[attr-defined]
-    sys.modules["haystack_velesdb"] = pkg
-
     spec = importlib.util.spec_from_file_location(
         "haystack_velesdb.document_store", root / "document_store.py"
     )
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
-    sys.modules["haystack_velesdb.document_store"] = mod
-    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    _STAND_INS.update(
+        {**_haystack_stubs(), **_binding_stubs(), "haystack_velesdb": pkg, spec.name: mod}
+    )
+    with mock.patch.dict(sys.modules, _STAND_INS):
+        spec.loader.exec_module(mod)
     return mod
 
 
+#: What ``_load_module`` put in ``sys.modules`` for the time of the load.
+_STAND_INS: Dict[str, Any] = {}
 _MOD = _load_module()
+
+
+def test_loading_the_store_against_stand_ins_leaves_sys_modules_alone() -> None:
+    """Whatever is collected after this file imports the real packages."""
+    assert {"haystack", "velesdb", "velesdb_common.security", "haystack_velesdb"} <= set(_STAND_INS)
+    leaked = {name for name, stand_in in _STAND_INS.items() if sys.modules.get(name) is stand_in}
+    assert leaked == set()
+    assert _MOD.velesdb is _STAND_INS["velesdb"]
 
 
 # ---------------------------------------------------------------------------

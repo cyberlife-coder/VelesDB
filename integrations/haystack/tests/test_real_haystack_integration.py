@@ -16,104 +16,19 @@ the suite is self-contained and parallelizable.
 """
 from __future__ import annotations
 
-import importlib
 import sys
 import time
 from typing import List
 
 import pytest
 
-# ---------------------------------------------------------------------------
-# Skip the whole file unless the *real* haystack-ai package is installed.
-#
-# The unit-test file (test_document_store.py) injects lightweight stubs into
-# sys.modules under the names 'haystack', 'haystack.dataclasses', etc.
-# Those stubs are sufficient for the unit suite but obviously cannot stand
-# in for haystack-ai here. Detect a stub vs a real install by looking for
-# the 'haystack.components' subpackage, which the stub never provides.
-# ---------------------------------------------------------------------------
-
-
-def _purge_stub(name: str) -> None:
-    """Remove any *stub* of ``name`` (and sub-modules) from ``sys.modules``.
-
-    The unit-test file (``test_document_store.py``) injects lightweight
-    stubs such as ``SimpleNamespace(Database=_FakeDatabase)`` into
-    ``sys.modules`` so its offline suite runs without the heavy real
-    distributions. Those stubs lack a real ``__file__`` (and often
-    ``__spec__``); identify them by that absence so the real package
-    underneath (if installed) is preserved.
-    """
-    for mod_name in [
-        m for m in list(sys.modules)
-        if m == name or m.startswith(f"{name}.")
-    ]:
-        if getattr(sys.modules[mod_name], "__file__", None) is None:
-            del sys.modules[mod_name]
-
-
-def _purge_module_tree(name: str) -> None:
-    """Unconditionally remove ``name`` and every sub-module from
-    ``sys.modules``, regardless of ``__file__`` presence.
-
-    Used to force a complete re-import of a package whose internal
-    ``import x`` references may have been bound to a stub at the
-    original load time. The stub-loaded ``haystack_velesdb.document_store``
-    is a real-file module (so ``_purge_stub`` would skip it), but its
-    module-level ``import velesdb`` was resolved against the test stub
-    of velesdb, freezing that reference in the module object. The only
-    way to re-bind ``velesdb`` to the real wheel is to drop the entire
-    ``haystack_velesdb`` tree and let the real ``__init__.py`` reload it
-    against the now-real ``sys.modules['velesdb']``.
-    """
-    for mod_name in [
-        m for m in list(sys.modules)
-        if m == name or m.startswith(f"{name}.")
-    ]:
-        del sys.modules[mod_name]
-
-
-def _is_real_install(name: str, *, probe_submodule: str | None = None) -> bool:
-    """Return True only when *name* resolves to a genuine installed package.
-
-    Detects stubs (no ``__file__``) and missing installs robustly:
-    any stub is purged from ``sys.modules`` before the probe so the
-    decision is made against the real environment, never against the
-    leaked test stub. ``probe_submodule`` lets callers force resolution
-    of a sub-package the stub never defines (e.g. ``haystack.components``).
-    """
-    _purge_stub(name)
-    try:
-        importlib.import_module(name)
-    except ImportError:
-        return False
-    if probe_submodule:
-        try:
-            importlib.import_module(f"{name}.{probe_submodule}")
-        except ImportError:
-            return False
-    return True
-
-
-if not _is_real_install("haystack", probe_submodule="components"):
-    pytest.skip(
-        "haystack-ai not installed; install with `pip install haystack-ai` "
-        "to exercise the real integration tests",
-        allow_module_level=True,
-    )
-if not _is_real_install("velesdb"):
-    pytest.skip(
-        "velesdb wheel not installed; required for real integration tests",
-        allow_module_level=True,
-    )
-
-# Force a full re-import of haystack_velesdb so document_store.py's
-# module-level ``import velesdb`` re-resolves against the *real* velesdb
-# now in sys.modules. ``_purge_stub`` is not enough here: the stub-loaded
-# document_store is a real-file module (has __file__) and would survive
-# stub-purging, even though its velesdb reference was frozen against the
-# test stub at original load time.
-_purge_module_tree("haystack_velesdb")
+# The whole file needs the real haystack-ai; the stubbed unit tests in
+# ``test_document_store.py`` leave nothing of theirs in ``sys.modules``, so a
+# plain import here is the real package whatever was collected first.
+pytest.importorskip(
+    "haystack.components",
+    reason="haystack-ai not installed; install it to exercise the real integration tests",
+)
 
 from haystack import Pipeline, component  # noqa: E402
 from haystack.dataclasses import Document  # noqa: E402
