@@ -71,20 +71,37 @@ job runs [`scripts/check-version-stamps.py`](../../scripts/check-version-stamps.
 on every pull request into `main` or `develop`, a docs-only one included, and
 on every push to either branch that starts CI. What it reads is one diff: the
 whole pull request against its base, or the whole push against the commit the
-branch was on, however many commits that is. A changed line that carries a
-version stamp (`Applies to: velesdb-core X.Y.Z`, one of our package names
-directly followed by a version, the `covers vX.Y.Z` of the roadmap) is
-accepted when three things hold in that diff: an owning version moves forward
-— the workspace version of the root `Cargo.toml`, or the version
-`crates/velesdb-memory/Cargo.toml` declares for the memory train; every
-version on the line that one of our package names introduces is the one its
-train declares, a workspace crate being held to the workspace version and
-`velesdb-memory` with its Node addon to theirs; and the line carries the new
-value. That is what the script above writes, so the release passes. Any other
-edit of a stamp line is refused, on `main` and on `develop` alike: a stamp
-corrected by hand, a date changed on a stamped line, a stamp set to the other
-train's version, stamps that arrive in a diff where no owning version moves.
-So the manifest and the stamps go in the same pull request or push.
+branch was on, however many commits that is.
+
+A stamp line of the workspace is a line of a Markdown page that the script
+above rewrites. The guard does not keep its own description of one: it loads
+`bump_version.py`, applies to each changed page the rules a release applies
+there (the page's `TARGETS` entries, and the sweep's rules when the docs
+freshness guard reads the page), and keeps the lines they change. A rule added
+to the script is a line the guard holds, with nothing else to edit. The
+`velesdb-memory` train has no bumper, so its stamps are read by name: one of
+its package names directly followed by a version, or the `` `velesdb-memory
+vX.Y.Z` · Last updated: `` footer of its README. A line no rule rewrites and no
+memory name stamps is prose, edited like any other.
+
+A changed stamp line, on either side of the diff, is accepted when four things
+hold in that diff: an owning version moves forward — the workspace version of
+the root `Cargo.toml`, or the version `crates/velesdb-memory/Cargo.toml`
+declares for the memory train; the line is the one the script writes for the
+workspace version the tree now declares (its date aside, which a release sets
+to the day it runs); every version on the line that one of our package names
+introduces is the one its train declares, a workspace crate being held to the
+workspace version and `velesdb-memory` with its Node addon to theirs; and the
+line carries the new value. That is what the script above writes, so the
+release passes. Any other edit of a stamp line is refused, on `main` and on
+`develop` alike: a stamp corrected by hand, a date changed on a stamped line
+(the `*Version X.Y.Z -- Last updated: …*` header of a guide included), a stamp
+line removed or reworded until no rule matches it, a stamp set to the other
+train's version, stamps that arrive in a diff where no owning version moves —
+a new sample pinning `velesdb-core = "X.Y.Z"` or a new sentence naming the
+current `VelesDB X.Y.Z` on a page the sweep reads among them, since the release
+rewrites both. So the manifest and the stamps go in the same pull request or
+push.
 
 A stamp the bump leaves on the previous version sits on a line the diff does
 not touch, so it is caught where it stands, by the guards that read the whole

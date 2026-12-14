@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import datetime
 import importlib.util
 import io
 import re
@@ -112,77 +113,22 @@ class HardcodedAssertTests(unittest.TestCase):
 
 
 class StampPatternTests(unittest.TestCase):
-    """What the --base diff mode calls a version stamp."""
+    """What the memory train calls a stamp: no script writes it, so the guard reads it by name."""
 
-    def test_a_crate_name_beside_a_version_is_a_stamp(self):
-        for line in ("Applies to: velesdb-core 8.2.0", "velesdb-memory 0.18.0.", "currently velesdb-node 0.18.0"):
-            self.assertIsNotNone(mod.STAMP_RE.search(line), line)
+    def test_a_memory_name_beside_a_version_is_a_stamp(self):
+        for line in ("velesdb-memory 0.18.0.", "currently velesdb-node 0.18.0", "npm `@wiscale/velesdb-memory-node@0.18.0`",
+                     "`velesdb-memory v0.18.0` · Last updated: 2026-11-02 · [Report a docs error](https://example.test)"):
+            self.assertIsNotNone(mod.MEMORY_STAMP_RE.search(line), line)
 
     def test_an_ipv4_address_is_not_a_version(self):
         # README.md names `velesdb-memory` and https://127.0.0.1:18090 on one line;
         # the dotted quad held `127.0.0` and `0.0.1` as two fake versions.
         line = "A missing `velesdb-memory` is installed, then `https://127.0.0.1:18090/health` answers."
-        self.assertIsNone(mod.STAMP_RE.search(line))
+        self.assertIsNone(mod.MEMORY_STAMP_RE.search(line))
 
-    def test_the_clause_the_release_script_writes_in_the_roadmap_is_a_stamp(self):
-        # ROADMAP.md: `bump_version.py` (`roadmap_current`) is its only writer.
-        for line in ("> **Last updated:** 2026-10-30 — covers v8.2.0 (current) — the release this file ships with.", "covers 8.2.0 (current)"):
-            self.assertIsNotNone(mod.STAMP_RE.search(line), line)
-
-    def test_a_v_prefixed_version_is_a_stamp_in_the_footer_the_release_script_writes(self):
-        # The `` `<crate> vX.Y.Z` `` half of a crate README footer, which
-        # `crate_footer_stamp` writes; crates/velesdb-memory/README.md carries
-        # that half alone.
-        for line in ("`velesdb-memory v0.18.0` · Last updated: 2026-11-02 · [Report a docs error](https://example.test)", "  `tauri-plugin-velesdb v8.2.0` · Last updated: 2026-09-02"):
-            self.assertIsNotNone(mod.STAMP_RE.search(line), line)
-
-    def test_a_release_named_in_prose_is_not_a_stamp(self):
-        # Three lines of the tree and a fourth of the same kind: each names a
-        # crate, and a past release by its tag. Editing one is not a bump.
-        for line in (
-            "`velesdb-private/Cargo.toml` pins `velesdb-core` by git tag `v3.9.0` (the old note",
-            '### 2. `Cargo.toml` advertised `rust-version = "1.83"` but `velesdb-core` actually requires Rust ≥ 1.89 — **resolved in v1.14.0**',
-            "Up to and including v1.13.8 the workspace `Cargo.toml` declared an older toolchain.",
-            "The `velesdb-wasm` loader changed in v7.0.0; see the migration guide.",
-            "`velesdb-node v0.18.0` is the first release with the batch API.",
-        ):
-            self.assertIsNone(mod.STAMP_RE.search(line), line)
-
-    def test_a_version_the_name_does_not_introduce_is_not_a_stamp(self):
-        # Each line names one of our packages or keywords, and a version that
-        # is somebody else's: a dependency, the CI image, the toolchain.
-        for line in (
-            "velesdb-core requires tokio 1.40.0 or later.",
-            "The CI image is currently Ubuntu 24.04.1 based.",
-            "The workspace MSRV is Rust 1.89.0.",
-            "`velesdb-wasm` builds with wasm-bindgen 0.2.100.",
-            "Applies to the build cache: sccache 0.8.1",
-        ):
-            self.assertIsNone(mod.STAMP_RE.search(line), line)
-
-    def test_a_dependency_line_of_a_sample_is_not_a_stamp(self):
-        # `check-doc-freshness.py --guard versions` holds its value
-        # (`cargo-pin-core`): a sample may be added or reworded on develop.
-        for line in ('velesdb-core = "8.2.0"', 'velesdb-core = { version = "8.2.0", features = ["gpu"] }', 'tauri-plugin-velesdb = "8.2.0"  # Add VelesDB plugin'):
-            self.assertIsNone(mod.STAMP_RE.search(line), line)
-
-    def test_the_stamps_of_the_tree_are_stamps(self):
-        # One line of each shape a release writes in a page, as the tree has it.
-        for line, version in (
-            ("`velesdb-cli v8.2.0` · Last updated: 2026-09-02 · Applies to: velesdb-core 8.2.0 · [Report a docs error](https://example.test)", "8.2.0"),
-            ("*Last updated: 2026-11-11 · Applies to: velesdb-core 8.2.0*", "8.2.0"),
-            ("Last updated: 2026-09-02 · Applies to: VelesDB 8.2.0", "8.2.0"),
-            ("> **Last updated:** 2026-11-09 — applies to v8.x (workspace 8.2.0).", "8.2.0"),
-            ("| VelesDB database format | velesdb-core 8.2.0 | Same-version core is assumed |", "8.2.0"),
-            ("| VelesDB destination format | 8.0.0 | Written through `velesdb-core` 8.2.0 |", "8.2.0"),
-            ("| `velesdb-core` | 8.2.0 | Same workspace version |", "8.2.0"),
-            ("`velesdb-memory` (0.18.0) versions and releases on its own 0.x cadence.", "0.18.0"),
-            ("Last updated: 2026-11-09 (v8.2.0; velesdb-memory 0.18.0)", "0.18.0"),
-            ("<script src=\"https://unpkg.com/@wiscale/velesdb-wasm@8.2.0/velesdb_wasm.js\">", "8.2.0"),
-            ("`velesdb-node v0.18.0` (npm `@wiscale/velesdb-memory-node@0.18.0`) · Last updated: 2026-11-02", "0.18.0"),
-            ("> a newer release (currently `3.12.0`) so it keeps installing cleanly", "3.12.0"),
-        ):
-            self.assertEqual(mod.stamp_values(line)[:1], [version], line)
+    def test_a_release_named_by_its_tag_is_not_a_memory_stamp(self):
+        for line in ("`velesdb-node v0.18.0` is the first release with the batch API.", "velesdb-memory-v0.18.0 is the tag"):
+            self.assertIsNone(mod.MEMORY_STAMP_RE.search(line), line)
 
     def test_every_crate_of_the_workspace_is_a_name_a_stamp_may_carry(self):
         # A crate that takes the workspace version belongs to the workspace
@@ -194,9 +140,148 @@ class StampPatternTests(unittest.TestCase):
             owner = mod.WORKSPACE if inherited else mod.MEMORY
             self.assertEqual(mod.PACKAGES.get(manifest.parent.name), owner, manifest.parent.name)
 
-    def test_a_version_glued_to_a_word_or_a_longer_dotted_run_is_not_one(self):
-        for line in ("velesdb-core build x8.2.0", "workspace layout 1.2.3.4", "velesdb-core 10.8.2.0-rc"):
-            self.assertIsNone(mod.STAMP_RE.search(line), line)
+
+ROOT = SCRIPT_PATH.parent.parent
+
+
+def _load_bump() -> types.ModuleType:
+    spec = importlib.util.spec_from_file_location("bump_version_for_stamp_tests", SCRIPT_PATH.with_name("bump_version.py"))
+    if spec is None or spec.loader is None:
+        raise RuntimeError("cannot load bump_version.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+bump = _load_bump()
+#: Two releases no line carries both of, as the oracle of "a line the release writes".
+PROBES = (("0.0.0", datetime.date(1970, 1, 1)), ("1.1.1", datetime.date(2000, 2, 2)))
+#: One line each format of the sweep rewrites, on a page the docs freshness guard sweeps.
+SWEPT_SAMPLES = {
+    "applies_to_stamp": "Last updated: 2026-11-11 · Applies to: velesdb-core 8.2.0",
+    "cargo_dep_pin": 'velesdb-core = { version = "8.2.0", features = ["persistence"] }',
+    "workspace_stamp": "> **Last updated:** 2026-11-09 — applies to v8.x (workspace 8.2.0).",
+    "published_packages_core": "The published v8.2.0 packages carry it.",
+    "prose_core_version": "Requires velesdb-wasm 8.2.0 or later.",
+}
+#: Lines no rule of the release rewrites, on a page it sweeps.
+PROSE = (
+    "The release is currently 8.2.0 here.",
+    "velesdb-core requires tokio 1.40.0 or later.",
+    "The workspace MSRV is Rust 1.89.0.",
+    "`velesdb-core` is pinned by git tag `v3.9.0` in the old note.",
+    "The `velesdb-wasm` loader changed in v7.0.0; see the migration guide.",
+)
+
+
+def rewritten(text: str, path: Path, formats: "list[str]") -> "set[int]":
+    """The 1-based lines of `text` a release rewrites, as bump_version.py does it."""
+    lines = text.split("\n")
+    found: "set[int]" = set()
+    for version, date in PROBES:
+        written = bump.release_rewrite(text, path, formats, version, date).split("\n")
+        found |= {n for n, (old, new) in enumerate(zip(lines, written), start=1) if old != new}
+    return found
+
+
+def hand_edit(line: str) -> str:
+    """The line edited by hand: its date moved when it has one, a word added otherwise."""
+    moved = bump._stamp_date(line, datetime.date(2031, 1, 2))
+    return moved if moved != line else line + " Edited."
+
+
+def markdown_targets() -> "list[tuple[str, str]]":
+    """The Markdown pages of TARGETS the stamp guard reads, with their format."""
+    return [(rel, fmt) for rel, fmt in bump.TARGETS if rel.endswith(".md") and not mod.VERSIONED_MD_EXCLUDE.search(rel)]
+
+
+class ReleaseLineTests(unittest.TestCase):
+    """M1, round 6: a line is a stamp exactly when the release rewrites it."""
+
+    def repo(self, files: "dict[str, str]") -> "_Repo":
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return _Repo(directory.name, files)
+
+    def assert_hand_edit_refused(self, rel: str, text: str, number: int) -> None:
+        lines = text.split("\n")
+        repo = self.repo({rel: text})
+        lines[number - 1] = hand_edit(lines[number - 1])
+        repo.write({rel: "\n".join(lines)})
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, f"{rel}:{number} {lines[number - 1]!r}: {out}")
+        self.assertIn(rel, out)
+
+    def test_every_markdown_target_marks_a_line_of_its_page(self):
+        # bump_version.py fails a release on a target whose rule matches nothing.
+        for rel, fmt in markdown_targets():
+            with self.subTest(target=rel, fmt=fmt):
+                self.assertTrue(rewritten((ROOT / rel).read_text(encoding="utf-8"), ROOT / rel, [fmt]))
+
+    def test_a_hand_edit_of_a_line_each_target_rule_rewrites_is_refused(self):
+        for rel, fmt in markdown_targets():
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            for number in sorted(rewritten(text, ROOT / rel, [fmt])):
+                with self.subTest(target=rel, fmt=fmt, line=number):
+                    self.assert_hand_edit_refused(rel, text, number)
+
+    def test_a_hand_edit_of_a_line_each_swept_rule_rewrites_is_refused(self):
+        self.assertEqual(set(bump.SWEPT_FORMATS), set(SWEPT_SAMPLES))
+        for fmt, line in SWEPT_SAMPLES.items():
+            text = f"# Guide\n\n{line}\n"
+            with self.subTest(fmt=fmt):
+                self.assertEqual({3}, rewritten(text, ROOT / "docs/GUIDE.md", [fmt]))
+                self.assert_hand_edit_refused("docs/GUIDE.md", text, 3)
+
+    def test_the_date_of_a_guide_header_is_a_stamp(self):
+        # The review's probe: only the date of `*Version X -- Last updated: D*` edited.
+        header = "# Search modes\n\n*Version {} -- Last updated: {}*\n"
+        repo = self.repo({"docs/guides/SEARCH_MODES.md": header.format("8.2.0", "2026-09-10")})
+        repo.write({"docs/guides/SEARCH_MODES.md": header.format("8.2.0", "2026-12-14")})
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        self.assertIn("no owning version changes", out)
+
+    def test_a_release_writes_the_guide_header_and_nothing_else_there(self):
+        header = "# Search modes\n\n*Version {} -- Last updated: 2026-09-10*\n"
+        repo = self.repo({"docs/guides/SEARCH_MODES.md": header.format("8.2.0")})
+        repo.write({"Cargo.toml": 'version = "8.3.0"\n', "docs/guides/SEARCH_MODES.md": header.format("8.3.0")})
+        self.assertEqual(repo.verdict()[0], 0)
+        repo.write({"docs/guides/SEARCH_MODES.md": header.format("8.3.1")})
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        self.assertIn("8.3.1 where the workspace declares 8.3.0", out)
+
+    def test_an_edit_that_unmakes_the_stamp_is_refused(self):
+        # The edited line is no longer one a rule rewrites; the line it replaced was.
+        repo = self.repo({"ROADMAP.md": "> Status: covers v8.2.0 (current).\n"})
+        repo.write({"ROADMAP.md": "> Status: covers version 8.2.0 (current).\n"})
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        self.assertIn("covers v8.2.0", out)
+
+    def test_a_stamp_line_removed_is_refused_and_a_prose_line_removed_is_not(self):
+        page = "# Guide\n\nA paragraph.\n\nLast updated: 2026-11-11 · Applies to: velesdb-core 8.2.0\n"
+        repo = self.repo({"docs/GUIDE.md": page})
+        repo.write({"docs/GUIDE.md": page.replace("A paragraph.\n\n", "")})
+        self.assertEqual(repo.verdict()[0], 0)
+        repo.write({"docs/GUIDE.md": page.replace("Last updated: 2026-11-11 · Applies to: velesdb-core 8.2.0\n", "")})
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.count("edits a version stamp"), 1, out)
+
+    def test_a_prose_line_no_rule_rewrites_is_accepted(self):
+        page = "# Guide\n\n" + "\n".join(PROSE) + "\n"
+        self.assertEqual(set(), rewritten(page, ROOT / "docs/GUIDE.md", list(bump.SWEPT_FORMATS)))
+        repo = self.repo({"docs/GUIDE.md": page})
+        repo.write({"docs/GUIDE.md": "# Guide\n\n" + "\n".join(hand_edit(line) for line in PROSE) + "\n"})
+        self.assertEqual(repo.verdict(), (0, "PASSED: version stamps are single-sourced.\n"))
+
+    def test_a_version_line_on_a_page_no_rule_reads_is_accepted(self):
+        # examples/ is neither a target nor swept: the release writes nothing there.
+        repo = self.repo({"examples/demo/README.md": "Built on velesdb-core 8.2.0.\n"})
+        repo.write({"examples/demo/README.md": "Built on velesdb-core 8.1.0, then 8.2.0.\n"})
+        self.assertEqual(repo.verdict()[0], 0)
 
 
 class _Repo:
@@ -349,15 +434,12 @@ class DiffModeTests(unittest.TestCase):
         )
         self.assertIn("8.3.0 where the memory train declares 0.18.0", out)
 
-    def test_a_stamp_no_name_introduces_is_held_to_either_owner(self):
-        # `currently X.Y.Z` names no package: the version of either train is
-        # accepted, any other is refused.
-        base = {"docs/NOTE.md": "The release is currently 8.2.0 here.\n"}
-        repo = self.repo(base)
-        repo.write({"Cargo.toml": 'version = "8.3.0"\n', "docs/NOTE.md": "The release is currently 8.3.0 here.\n"})
+    def test_a_version_no_rule_writes_is_no_stamp_on_either_train(self):
+        # `currently X.Y.Z` names no package, and no rule of the release writes
+        # it: the line is prose, edited like any other.
+        repo = self.repo({"docs/NOTE.md": "The release is currently 8.2.0 here.\n"})
+        repo.write({"docs/NOTE.md": "The release is currently 8.3.1 here, 8.3.0 soon.\n"})
         self.assertEqual(repo.verdict()[0], 0)
-        out = self.refused(base, {"Cargo.toml": 'version = "8.3.0"\n', "docs/NOTE.md": "The release is currently 8.3.1 here, 8.3.0 soon.\n"})
-        self.assertIn("8.3.1, which no owning version declares", out)
 
     def test_a_release_named_by_its_tag_on_a_stamped_line_is_left_alone(self):
         # docs/GPU_ACCELERATION.md: the release moves the stamp, and the tag
@@ -485,8 +567,9 @@ class DiffModeTests(unittest.TestCase):
         # `doc_last_updated_version` writes the workspace version as `(vX.Y.Z`,
         # beside a memory stamp it leaves alone.
         line = "Last updated: {} (v{}; velesdb-memory 0.18.0)\n"
-        repo = self.repo({"docs/PARITY.md": line.format("2026-11-09", "8.2.0")})
-        repo.write({"Cargo.toml": 'version = "8.3.0"\n', "docs/PARITY.md": line.format("2026-12-14", "8.3.0")})
+        page = "docs/reference/ECOSYSTEM_PARITY.md"
+        repo = self.repo({page: line.format("2026-11-09", "8.2.0")})
+        repo.write({"Cargo.toml": 'version = "8.3.0"\n', page: line.format("2026-12-14", "8.3.0")})
         self.assertEqual(repo.verdict()[0], 0)
 
 

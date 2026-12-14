@@ -415,6 +415,34 @@ def _rewrite(text: str, fmt: str, bump: _Bump) -> "tuple[str, int]":
     return text, n
 
 
+#: The formats the sweep adds to every page the docs freshness guard reads.
+SWEPT_FORMATS: "tuple[str, ...]" = tuple(dict.fromkeys(RULE_FOR_CLAIM.values()))
+
+
+def swept_pages(root: Path) -> "set[str]":
+    """The pages under `root`, as relative paths, that the docs freshness guard sweeps."""
+    return {path.relative_to(root).as_posix() for path in load_guard().scanned_doc_files(root)}
+
+
+def page_formats(names: "tuple[str, ...]", swept: "set[str]") -> "list[str]":
+    """Every format a release applies to the page known by any of `names`.
+
+    Its `TARGETS` entries, and the formats of the sweep when the guard sweeps
+    it. `check-version-stamps.py` reads a page through this function, so a
+    rule added here is a line that guard holds, with nothing else to edit.
+    """
+    listed = [fmt for rel, fmt in TARGETS if rel in names]
+    return listed + (list(SWEPT_FORMATS) if swept.intersection(names) else [])
+
+
+def release_rewrite(text: str, path: Path, formats: "list[str]", ver: str, date: "datetime.date") -> str:
+    """The page at `path` as a release to `ver`, dated `date`, writes it."""
+    bump = _Bump(path, ver, date)
+    for fmt in formats:
+        text, _ = _rewrite(text, fmt, bump)
+    return text
+
+
 def bump_file(path: Path, fmt: str, ver: str, date: "datetime.date") -> int:
     """Apply the format-specific rewrite. Returns number of replacements."""
     text0 = path.read_text(encoding="utf-8")

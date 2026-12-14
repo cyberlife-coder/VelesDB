@@ -1576,9 +1576,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   told by the name that introduces the version (a crate of the workspace,
   or the memory crate and its Node addon), every version one of those names
   introduces on the line is read, and the new version counts for the line
-  only where it does not stand under the other train's name. A stamp no
-  package introduces (`currently X.Y.Z`) may carry either train's version;
-  a version nothing introduces is not read.
+  only where it does not stand under the other train's name. A version no
+  name of ours introduces is not held to a train.
 - **Renaming a stamped page is no longer refused as a hand-edited stamp**
   (tooling, 2026-12-14). `scripts/check-version-stamps.py --base` asked git
   for the diff of each page by its new name, and a renamed page then reads
@@ -1586,17 +1585,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read against the name the page had, so a rename adds nothing and an edit
   inside a renamed page is still seen. A page line that opens with `++`
   was skipped as a diff header; it is read.
-- **The version-stamp guard reads a stamp where one of our names introduces
-  the version** (tooling, 2026-12-14). `scripts/check-version-stamps.py
-  --base` took for a stamp any version that followed a crate name, the word
-  `workspace` or `currently` anywhere on the line, so it refused a sentence
-  such as `velesdb-core requires tokio 1.40.0`, the version of the CI image
-  after `currently`, the toolchain after `workspace`, and the dependency
-  line of a code sample. A stamp is now a version that one of our packages
-  (every crate of the workspace, the memory crate and its Node addon), the
-  word `workspace`, `Applies to: <product>`, `currently` or `covers`
-  introduces directly. A dependency line of a sample is no longer one:
-  `check-doc-freshness.py --guard versions` holds its value.
+- **A version stamp is a line the release rewrites, as the release script
+  says** (tooling, 2026-12-14). `scripts/check-version-stamps.py --base`
+  kept a regular expression of its own for "a stamp line", four shapes wide,
+  while `scripts/bump_version.py` rewrites many more: the
+  `*Version X.Y.Z -- Last updated: …*` header of three guides, the
+  `"version"` of the health snippets, the `# Version:` of a TOML sample, a
+  title's `— vX.Y.Z`, the `**VelesDB version:**` label, the image tag and
+  the `.deb` release URL of the installation guide, the TypeScript SDK
+  banner, and the `Last updated … (vX.Y.Z` lines. A hand edit of any of
+  those, the date of a guide header alone for instance, passed. The guard
+  now asks the release: it loads `bump_version.py`, applies to each changed
+  page the rules a release applies there (its `TARGETS` entries, and the
+  sweep's when the docs freshness guard reads the page), and a line those
+  rules change is a stamp line. A rule added to the bumper is a line the
+  guard holds, with nothing else to edit. Both sides of the diff are read,
+  so a stamp line removed, or reworded until no rule matches it, is refused
+  too. In a release, the line must be the one the bumper writes for the
+  version the tree declares, its date aside. The memory train has no
+  bumper: its stamps are still read by name, a memory package name followed
+  by its version or the footer of its README. What no rule rewrites is no
+  longer a stamp (`currently X.Y.Z`, a version on a page the release does
+  not read), and what the sweep rewrites now is one: a new sample pinning
+  `velesdb-core = "X.Y.Z"` or a new sentence naming `VelesDB X.Y.Z` on a
+  swept page arrives only with a release.
 - **The curl guard answers 2, on one line, when it cannot read its input**
   (tooling, 2026-12-14). `scripts/check-curl-openapi.py` documents exit 2
   for input it cannot read and exit 1 for findings. A page that is not
