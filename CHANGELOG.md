@@ -1408,6 +1408,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/check-curl-openapi.py` refuses a curl command with a data option
   in what an open quote, substitution or here-document cuts, wherever in it,
   and one that stands inside a quoted string running over a line break.
+- **Renaming a stamped page is no longer refused as a hand-edited stamp**
+  (tooling, 2026-12-14). `scripts/check-version-stamps.py --base` asked git
+  for the diff of each page by its new name, and a renamed page then reads
+  as a new one: every line added, its footer among them. The diff is now
+  read against the name the page had, so a rename adds nothing and an edit
+  inside a renamed page is still seen. A page line that opens with `++`
+  was skipped as a diff header; it is read.
 - **The version-stamp guard reads a stamp where one of our names introduces
   the version** (tooling, 2026-12-14). `scripts/check-version-stamps.py
   --base` took for a stamp any version that followed a crate name, the word

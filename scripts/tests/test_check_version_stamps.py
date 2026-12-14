@@ -207,11 +207,18 @@ class _Repo:
         self.write({"Cargo.toml": 'version = "8.2.0"\n', "crates/velesdb-memory/Cargo.toml": 'version = "0.18.0"\n'})
         self.write(files)
         self.git("init", "-q")
-        self.git("add", "-A")
-        self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "base")
+        self.commit("base")
 
     def git(self, *args: str) -> None:
         subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True)
+
+    def commit(self, message: str) -> None:
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", message)
+
+    def move(self, old: str, new: str) -> None:
+        (self.root / new).parent.mkdir(parents=True, exist_ok=True)
+        self.git("mv", old, new)
 
     def write(self, files: "dict[str, str]") -> None:
         for name, text in files.items():
@@ -306,6 +313,63 @@ class DiffModeTests(unittest.TestCase):
         code, out = repo.verdict()
         self.assertEqual(code, 1, out)
         self.assertIn("0.19.0", out)
+
+    PAGE = "# Guide\n\nA first paragraph.\n\nA second one, longer than the first.\n\n"
+
+    def test_a_page_that_is_renamed_adds_no_stamp(self):
+        repo = self.repo({"docs/GUIDE.md": self.PAGE + self.FOOTER.format("8.2.0")})
+        repo.move("docs/GUIDE.md", "docs/guides/MANUAL.md")
+        self.assertEqual(repo.verdict(), (0, "PASSED: version stamps are single-sourced.\n"))
+
+    def test_a_stamp_edited_in_a_renamed_page_is_refused(self):
+        repo = self.repo({"docs/GUIDE.md": self.PAGE + self.FOOTER.format("8.2.0")})
+        repo.move("docs/GUIDE.md", "docs/guides/MANUAL.md")
+        repo.write({"docs/guides/MANUAL.md": self.PAGE + self.FOOTER.format("8.2.0").replace("2026-11-11", "2026-12-14")})
+        repo.git("add", "-A")
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        self.assertIn("docs/guides/MANUAL.md", out)
+        self.assertEqual(out.count("edits a version stamp"), 1, out)
+
+    def test_a_line_that_opens_with_two_plus_signs_is_read(self):
+        # In a diff such a line reads `+++ …`, as the header naming the file does.
+        repo = self.repo({"docs/GUIDE.md": self.PAGE})
+        repo.write({"docs/GUIDE.md": self.PAGE + "++ velesdb-core 8.2.1 is out\n"})
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        self.assertIn("8.2.1", out)
+
+    def test_a_page_whose_name_holds_a_blank_is_read(self):
+        repo = self.repo({"docs/MY GUIDE.md": self.PAGE + self.FOOTER.format("8.2.0")})
+        repo.write({"docs/MY GUIDE.md": self.PAGE + self.FOOTER.format("8.2.0").replace("2026-11-11", "2026-12-14")})
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        self.assertIn("docs/MY GUIDE.md", out)
+
+    def test_the_changelog_is_left_to_its_own_guard(self):
+        repo = self.repo({"CHANGELOG.md": "# Changelog\n", "crates/velesdb-memory/CHANGELOG.md": "# Changelog\n"})
+        repo.write({"CHANGELOG.md": "# Changelog\n\n- velesdb-core 8.2.1 fixed it.\n", "crates/velesdb-memory/CHANGELOG.md": "# Changelog\n\n- velesdb-memory 0.17.0 did.\n"})
+        self.assertEqual(repo.verdict()[0], 0)
+
+    def test_a_minor_past_nine_is_a_later_release(self):
+        # 8.10.0 follows 8.9.0: the parts are numbers, not text.
+        repo = self.repo({"Cargo.toml": 'version = "8.9.0"\n', "docs/GUIDE.md": self.FOOTER.format("8.9.0")})
+        repo.write({"Cargo.toml": 'version = "8.10.0"\n', "docs/GUIDE.md": self.FOOTER.format("8.10.0")})
+        self.assertEqual(repo.verdict()[0], 0)
+        repo.commit("8.10.0")
+        repo.write({"Cargo.toml": 'version = "8.9.0"\n', "docs/GUIDE.md": self.FOOTER.format("8.9.0")})
+        self.assertIn("no owning version changes", repo.verdict()[1])
+
+    def test_a_manifest_that_appears_is_not_a_release(self):
+        # Nothing was released before it: there is no earlier version to move from.
+        repo = self.repo({"docs/GUIDE.md": self.PAGE})
+        repo.git("rm", "-q", "crates/velesdb-memory/Cargo.toml")
+        repo.commit("no memory crate")
+        repo.write({"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', "docs/GUIDE.md": self.PAGE + "velesdb-memory 0.19.0 ships it.\n"})
+        repo.git("add", "-A")
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        self.assertIn("no owning version changes", out)
 
     def test_a_version_that_goes_back_is_not_a_release(self):
         # A branch cut before a release, diffed against the released base:

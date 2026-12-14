@@ -269,19 +269,39 @@ def stamp_refusal(line: str, current: "set[str]", released: "set[str]") -> str:
     return ""
 
 
-def added_lines(root: Path, base: str, rel: str) -> "list[str]":
-    diff = _git(root, "diff", "--unified=0", base, "--", rel)
-    return [line[1:] for line in diff.splitlines() if line.startswith("+") and not line.startswith("+++")]
+def changed_pages(root: Path, base: str) -> "list[tuple[str, ...]]":
+    """The Markdown pages the diff changes; a renamed one comes with the name it had."""
+    listed = _git(root, "diff", "--name-status", "-z", "-M", "--diff-filter=d", base, "--", "*.md", "**/*.md")
+    fields = listed.split("\0")
+    pages: "list[tuple[str, ...]]" = []
+    at = 0
+    while at < len(fields) and fields[at]:
+        names = 2 if fields[at].startswith("R") else 1
+        pages.append(tuple(fields[at + 1 : at + 1 + names]))
+        at += 1 + names
+    return pages
+
+
+def added_lines(root: Path, base: str, *names: str) -> "list[str]":
+    """The lines the diff adds to a page, read against the name it had at `base`.
+
+    Asked for the new name alone, git shows a renamed page as a new one, with
+    every line added. Lines are read after the first hunk header: what stands
+    before it names the files, and a page line may open with `++` as well.
+    """
+    diff = _git(root, "diff", "--unified=0", "-M", base, "--", *names)
+    _, _, hunks = diff.partition("\n@@")
+    return [line[1:] for line in hunks.splitlines() if line.startswith("+")]
 
 
 def diff_violations(root: Path, base: str) -> list[str]:
     violations: list[str] = []
     current, released = owning_versions(root, base)
-    paths = _git(root, "diff", "--name-only", "--diff-filter=d", base, "--", "*.md", "**/*.md")
-    for rel in paths.splitlines():
-        if not rel.strip() or VERSIONED_MD_EXCLUDE.search(rel):
+    for names in changed_pages(root, base):
+        rel = names[-1]
+        if VERSIONED_MD_EXCLUDE.search(rel):
             continue
-        for line in added_lines(root, base, rel):
+        for line in added_lines(root, base, *names):
             refusal = stamp_refusal(line, current, released) if STAMP_RE.search(line) else ""
             if refusal:
                 violations.append(
