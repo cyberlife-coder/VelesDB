@@ -148,6 +148,20 @@ jobs:
         run: python scripts/run-integration-suite.py haystack --envs "$RUNNER_TEMP/integration-envs" --binding floor -- -q
       - name: LangGraph suite on the floor, in its own environment
         run: python scripts/run-integration-suite.py langgraph --envs "$RUNNER_TEMP/integration-envs" --binding floor -- -q
+      # The floor legs: each adapter's whole suite with its framework
+      # requirements pinned at the lower bounds its pyproject.toml declares
+      # (scripts/run-integration-suite.py --lowest derives the pins), on the
+      # floor wheel. A declared lower bound is one the suite passed on:
+      # `langchain-core>=0.1.0` was declared while the adapter needed
+      # Document.id, and no job installed it.
+      - name: LangChain suite at its lowest declared versions
+        run: python scripts/run-integration-suite.py langchain --envs "$RUNNER_TEMP/integration-envs" --binding floor --lowest -- -q
+      - name: LlamaIndex suite at its lowest declared versions
+        run: python scripts/run-integration-suite.py llamaindex --envs "$RUNNER_TEMP/integration-envs" --binding floor --lowest -- -q
+      - name: Haystack suite at its lowest declared versions
+        run: python scripts/run-integration-suite.py haystack --envs "$RUNNER_TEMP/integration-envs" --binding floor --lowest -- -q
+      - name: LangGraph suite at its lowest declared versions
+        run: python scripts/run-integration-suite.py langgraph --envs "$RUNNER_TEMP/integration-envs" --binding floor --lowest -- -q
       # What a user who combines the adapters gets: the five packages in one
       # environment, without the `dev` extras, resolved together and checked.
       # A conflict here is in the ranges the packages declare, and is fixed

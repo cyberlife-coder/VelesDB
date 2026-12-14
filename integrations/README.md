@@ -39,6 +39,20 @@ target connector or re-map the payload keys with the raw `velesdb` API.
 | 3.11 (CI) | ✅ | ✅ | ✅ |
 | 3.12 | ✅ | ✅ | ✅ |
 
+### Lowest supported framework versions
+
+Each adapter declares the lowest version of its framework that its whole
+suite passes on, and CI runs the suite at exactly those versions (the
+"lowest declared versions" legs of the propagation guard,
+`scripts/run-integration-suite.py --lowest`):
+
+| Package | Framework floor |
+|---------|-----------------|
+| `langchain-velesdb` | `langchain-core>=0.2.30` (the first whose `add_documents` passes `Document.id` on); `langchain>=0.2.0` for the chat memory |
+| `llama-index-vector-stores-velesdb` | `llama-index-core>=0.14.23` (the first whose in-memory filter treats `!=` on a missing key as the store does) |
+| `haystack-velesdb` | `haystack-ai>=2.0.0` |
+| `langgraph-velesdb` | `langchain-core>=0.3.0`; `langgraph>=0.2.17` (the first that installs beside that `langchain-core`) |
+
 Python 3.9 is **not supported** since v1.14.4 — the underlying core packages
 (`langchain-core`, `llama-index-core`, `haystack-ai`) all require ≥3.10 in
 their current major versions, and the integration CI only exercises 3.11.

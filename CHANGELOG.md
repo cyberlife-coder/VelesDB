@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — Python integrations: the declared framework floors are the
+  versions the suites pass on, and CI runs them** (integrations,
+  2026-12-14). No job installed the lower bounds the packages declare, and
+  they did not hold: `langchain-velesdb` declared `langchain-core>=0.1.0`
+  and `langchain>=0.1.0`, which pip cannot even install together, while
+  the adapter needs a `langchain-core` whose `add_documents` passes
+  `Document.id` on (0.2.30); `llama-index-vector-stores-velesdb` declared
+  `llama-index-core>=0.10.0`, while the store's filters follow the
+  in-memory filter of 0.14.23 and later (`!=` selects a node without the
+  key); `langgraph-velesdb` declared `langgraph>=0.2.0`, which does not
+  install beside its own `langchain-core>=0.3.0`. After:
+  `langchain-core>=0.2.30` and `langchain>=0.2.0` (dev/chat memory),
+  `llama-index-core>=0.14.23`, `langgraph>=0.2.17` (dev); `haystack-ai>=2.0.0`
+  holds as declared. The propagation guard's "Python Integrations Check"
+  runs each adapter's whole suite at its lowest declared versions on the
+  floor wheel (`scripts/run-integration-suite.py --lowest`), and
+  `integrations/README.md` lists the floors.
+  **What to change:** on an older framework, upgrade it to the floor
+  (`pip install -U "langchain-core>=0.2.30"`, `"llama-index-core>=0.14.23"`)
+  before upgrading the adapter.
+
 - **BREAKING — LlamaIndex: `record_event(metadata=...)` is stored**
   (integrations, 2026-12-14). `VelesDBEpisodicMemory.record_event` accepted
   `metadata` and dropped it (its docstring said "Unused"). After: the dict

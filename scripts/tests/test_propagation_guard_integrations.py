@@ -26,6 +26,8 @@ WORKFLOWS = REPO / ".github" / "workflows"
 GUARD = WORKFLOWS / "propagation-guard.yml"
 CI = WORKFLOWS / "ci.yml"
 PACKAGES = ("common", "langchain", "llamaindex", "haystack", "langgraph")
+#: The packages that declare a framework, and so a floor of their own to test.
+ADAPTERS = PACKAGES[1:]
 RUNNER = "python scripts/run-integration-suite.py"
 JOB_KEY = re.compile(r"^  [A-Za-z0-9_-]+:\n", re.M)
 #: job -> (workflow, the binding its suites run on)
@@ -117,6 +119,20 @@ class EverySuiteRunsInItsOwnEnvironment(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith(f"{RUNNER} haystack "))
         self.assertIn("--only 'test_real_haystack_*.py'", lines[0])
+
+    def test_every_adapter_runs_its_suite_at_its_lowest_declared_versions(self) -> None:
+        """The floor leg: a declared lower bound is one the suite passed on.
+
+        `langchain-core>=0.1.0` was declared while the adapter needed
+        `Document.id`, and no job installed the lower bounds; the leg runs
+        the whole suite with every framework pinned at its floor, on the
+        floor wheel, through the owner script's `--lowest`."""
+        lines = runner_lines(job("integrations-python"))
+        for package in ADAPTERS:
+            with self.subTest(package=package):
+                legs = [line for line in lines if line.startswith(f"{RUNNER} {package} ") and "--lowest" in line]
+                self.assertEqual(len(legs), 1, lines)
+                self.assertNotIn("--only", legs[0])
 
     def test_the_tree_wheel_is_built_once_and_handed_to_every_environment(self) -> None:
         block = job("python-integrations")

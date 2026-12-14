@@ -36,7 +36,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0,<9.0",
-    "langgraph>=0.2.0",
+    "langgraph>=0.2.17",
 ]
 
 [project.urls]
