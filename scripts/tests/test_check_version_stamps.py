@@ -270,6 +270,17 @@ class ReleaseLineTests(unittest.TestCase):
         repo.write({"Cargo.toml": 'version = "8.3.0"\n', rel: page.format("2027-03-04", "8.3.0")})
         self.assertEqual(repo.verdict(), (0, "PASSED: version stamps are single-sourced.\n"))
 
+    def test_a_release_that_removes_the_line_it_writes_is_refused(self):
+        # R3-L2: inside a release diff, a stamp line taken out and not put back.
+        page = "# Guide\n\nA paragraph.\n\nLast updated: 2026-11-11 · Applies to: velesdb-core 8.2.0\n"
+        repo = self.repo({"docs/GUIDE.md": page})
+        repo.write({"Cargo.toml": 'version = "8.3.0"\n', "docs/GUIDE.md": "# Guide\n\nA paragraph.\n"})
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        self.assertIn("the line the release writes is gone", out)
+        repo.write({"docs/GUIDE.md": page.replace("8.2.0", "8.3.0")})
+        self.assertEqual(repo.verdict()[0], 0)
+
     def test_an_edit_that_unmakes_the_stamp_is_refused(self):
         # The edited line is no longer one a rule rewrites; the line it replaced was.
         repo = self.repo({"ROADMAP.md": "> Status: covers v8.2.0 (current).\n"})
