@@ -1348,6 +1348,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A scalar subquery in a `UNION` / `INTERSECT` / `EXCEPT` operand is
+  resolved** (core, 2026-12-14). Subquery resolution walked the first
+  SELECT and the DML statement only. In `SELECT * FROM orders EXCEPT SELECT
+  * FROM orders WHERE amount > (SELECT AVG(amount) FROM orders)` the
+  right-hand subquery stayed in the tree, was lowered to `NULL` at filter
+  time, and the operand matched nothing: the statement returned all five
+  rows of a 10/20/30/40/50 collection instead of the three at or below the
+  average, and a `UNION` lost the operand's rows, with no error. After:
+  every operand's WHERE and HAVING are resolved, each against its own FROM
+  scope, by `Database::execute_query`. `Collection::execute_query` and the
+  WASM executor resolve no subquery at all, as before.
+
 - **`(SELECT id FROM …)` as a scalar subquery reads the point id** (core,
   2026-12-14). The subquery read its one column from the payload alone, so
   `SELECT * FROM docs WHERE parent = (SELECT id FROM docs WHERE slug =
