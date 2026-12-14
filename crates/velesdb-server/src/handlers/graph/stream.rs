@@ -67,7 +67,7 @@ const STATS_INTERVAL: usize = 100;
         (status = 200, description = "SSE stream of traversal events (node, stats, done, error)"),
         (status = 400, description = "Invalid algorithm (use 'bfs' or 'dfs'), a scope narrowing graph reads cannot apply (VELES-009), or a read the access gate denied with a client error (its own code)", body = ErrorResponse),
         (status = 404, description = "Collection not found", body = ErrorResponse),
-        (status = 409, description = "Collection exists but is not a graph collection", body = ErrorResponse)
+        (status = 409, response = crate::types::NotAGraphCollection)
     )
 )]
 pub async fn stream_traverse(

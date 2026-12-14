@@ -124,7 +124,7 @@ pub use handlers::metrics::{health_metrics, prometheus_metrics};
     ),
     modifiers(&SecurityAddon),
     servers(
-        (url = "/", description = "Local server")
+        (url = "/v1", description = "Local server, versioned API (the unversioned routes are deprecated)")
     ),
     tags(
         (name = "health", description = "Health check endpoints"),
@@ -279,7 +279,11 @@ pub use handlers::metrics::{health_metrics, prometheus_metrics};
             handlers::points::relations::RelationsResponse,
             handlers::points::relations::SetTtlRequest
         ),
-        responses(crate::types::MalformedBody)
+        responses(
+            crate::types::MalformedBody,
+            crate::types::NotAGraphCollection,
+            crate::types::GraphEdgeConflict
+        )
     )
 )]
 struct ApiDocBase;

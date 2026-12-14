@@ -1418,6 +1418,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pins it (`ORDER BY vector_score DESC` on a `SPARSE_NEAR` query sorts as
   `ORDER BY sparse_score DESC`). No behaviour changes.
 
+- **REST: the OpenAPI document declares the `409`s the server answers, and
+  its base path is `/v1`** (server, 2026-12-14). Every graph operation
+  answers `409` for a collection that exists but is not a graph collection;
+  one of the fourteen documented it, so a client generated from the document
+  had no type for the response of the other thirteen. `POST /collections`
+  answers `409` (`VELES-001`) for a name already taken and documented none.
+  The `servers` entry was `/`, the unversioned routes that answer with a
+  deprecation header. After: two shared `components/responses` entries —
+  `NotAGraphCollection`, and `GraphEdgeConflict` for the two operations that
+  add edges (not a graph collection, or `VELES-019` `EdgeExists`) — are
+  referenced by every graph operation, each carrying the one `ErrorResponse`
+  schema by reference; `POST /collections` documents its `409`; the base
+  path is `/v1`. `docs/openapi.json` and `docs/openapi.yaml` are
+  regenerated. No route or status changes: a generated client gains the
+  types and the versioned base.
+
 - **One owner for the traversal defaults and two REST error codes** (core,
   server, Tauri, 2026-12-14). The REST server and the Tauri plugin each
   restated the default depth and limit of a traversal (`3`, `100`), and two

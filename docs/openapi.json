@@ -15,8 +15,8 @@
   },
   "servers": [
     {
-      "url": "/",
-      "description": "Local server"
+      "url": "/v1",
+      "description": "Local server, versioned API (the unversioned routes are deprecated)"
     }
   ],
   "paths": {
@@ -151,6 +151,16 @@
           },
           "400": {
             "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A collection of this name already exists (VELES-001 CollectionExists)",
             "content": {
               "application/json": {
                 "schema": {
@@ -602,6 +612,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/NotAGraphCollection"
+          },
           "500": {
             "description": "An engine fault, or a read the access gate denied with an engine error (its own code)",
             "content": {
@@ -663,6 +676,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "$ref": "#/components/responses/GraphEdgeConflict"
           },
           "422": {
             "$ref": "#/components/responses/MalformedBody"
@@ -738,6 +754,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/GraphEdgeConflict"
+          },
           "422": {
             "$ref": "#/components/responses/MalformedBody"
           },
@@ -803,6 +822,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/NotAGraphCollection"
+          },
           "500": {
             "description": "An engine fault, or a read the access gate denied with an engine error (its own code)",
             "content": {
@@ -857,6 +879,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "$ref": "#/components/responses/NotAGraphCollection"
           },
           "500": {
             "description": "Internal server error",
@@ -919,6 +944,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "$ref": "#/components/responses/NotAGraphCollection"
           },
           "500": {
             "description": "An engine fault, or a read the access gate denied with an engine error (its own code)",
@@ -991,6 +1019,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "$ref": "#/components/responses/NotAGraphCollection"
           },
           "500": {
             "description": "An engine fault, or a read the access gate denied with an engine error (its own code)",
@@ -1087,6 +1118,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/NotAGraphCollection"
+          },
           "500": {
             "description": "An engine fault, or a read the access gate denied with an engine error (its own code)",
             "content": {
@@ -1159,6 +1193,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/NotAGraphCollection"
+          },
           "500": {
             "description": "An engine fault, or a read the access gate denied with an engine error (its own code)",
             "content": {
@@ -1221,6 +1258,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "$ref": "#/components/responses/NotAGraphCollection"
           },
           "422": {
             "$ref": "#/components/responses/MalformedBody"
@@ -1296,6 +1336,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/NotAGraphCollection"
+          },
           "422": {
             "$ref": "#/components/responses/MalformedBody"
           },
@@ -1370,6 +1413,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/NotAGraphCollection"
+          },
           "422": {
             "$ref": "#/components/responses/MalformedBody"
           },
@@ -1443,6 +1489,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "$ref": "#/components/responses/NotAGraphCollection"
           },
           "422": {
             "$ref": "#/components/responses/MalformedBody"
@@ -1561,14 +1610,7 @@
             }
           },
           "409": {
-            "description": "Collection exists but is not a graph collection",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "$ref": "#/components/responses/NotAGraphCollection"
           }
         }
       }
@@ -6799,12 +6841,32 @@
       }
     },
     "responses": {
+      "GraphEdgeConflict": {
+        "description": "A collection of this name exists but is not a graph collection, or an edge of this id is already stored (VELES-019 EdgeExists).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
       "MalformedBody": {
         "description": "A body the server cannot deserialise: a field of the wrong type, or JSON that does not match the request schema.",
         "content": {
           "text/plain": {
             "schema": {
               "type": "string"
+            }
+          }
+        }
+      },
+      "NotAGraphCollection": {
+        "description": "A collection of this name exists but is not a graph collection: graph operations run on a collection created with `collection_type = \"graph\"`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
             }
           }
         }

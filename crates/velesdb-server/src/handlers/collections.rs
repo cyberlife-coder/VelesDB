@@ -41,6 +41,7 @@ pub async fn list_collections(State(state): State<Arc<AppState>>) -> impl IntoRe
     responses(
         (status = 201, description = "Collection created", body = Object),
         (status = 400, description = "Invalid request", body = ErrorResponse),
+        (status = 409, description = "A collection of this name already exists (VELES-001 CollectionExists)", body = ErrorResponse),
         (status = 422, response = crate::types::MalformedBody)
     )
 )]

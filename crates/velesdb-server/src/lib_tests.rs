@@ -183,6 +183,89 @@ fn test_openapi_paths_taking_a_json_body_document_422() {
     );
 }
 
+/// Every graph operation answers `409` for a collection that is not a graph
+/// collection (`get_graph_collection_or_404`), and one of them documented
+/// it: a generated client had no type for the response the other thirteen
+/// return. Each references a shared `components/responses` entry.
+#[test]
+fn test_openapi_every_graph_operation_documents_its_409() {
+    let spec = openapi_json();
+    let mut graph_ops = 0;
+    for (path, ops) in spec["paths"].as_object().expect("paths") {
+        if !path.contains("/graph/") {
+            continue;
+        }
+        for (method, op) in ops.as_object().expect("operations") {
+            graph_ops += 1;
+            let reference = op["responses"]["409"]["$ref"].as_str();
+            assert!(
+                reference.is_some_and(|r| r.starts_with("#/components/responses/")),
+                "{method} {path} documents no shared 409: {}",
+                op["responses"]["409"]
+            );
+        }
+    }
+    assert!(graph_ops >= 14, "only {graph_ops} graph operations found");
+}
+
+/// The two operations that add edges answer `409` for an edge already stored
+/// as well, so they reference the entry that says both.
+#[test]
+fn test_openapi_edge_writes_document_the_edge_conflict() {
+    let spec = openapi_json();
+    for path in [
+        "/collections/{name}/graph/edges",
+        "/collections/{name}/graph/edges/batch",
+    ] {
+        assert_eq!(
+            spec["paths"][path]["post"]["responses"]["409"]["$ref"],
+            "#/components/responses/GraphEdgeConflict",
+            "POST {path}"
+        );
+    }
+    assert_eq!(
+        spec["paths"]["/collections/{name}/graph/edges"]["get"]["responses"]["409"]["$ref"],
+        "#/components/responses/NotAGraphCollection"
+    );
+}
+
+/// The shared `409` entries carry the one `ErrorResponse` schema by
+/// reference, not an inline copy of it.
+#[test]
+fn test_openapi_graph_409_components_reference_error_response() {
+    let spec = openapi_json();
+    for name in ["NotAGraphCollection", "GraphEdgeConflict"] {
+        let component = &spec["components"]["responses"][name];
+        assert_eq!(
+            component["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/ErrorResponse",
+            "{name}: {component}"
+        );
+        assert!(
+            component["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("not a graph collection")),
+            "{name}: {component}"
+        );
+    }
+}
+
+/// `POST /collections` answers `409` for a name already taken, and the
+/// document's base path is the versioned API the server serves without a
+/// deprecation header.
+#[test]
+fn test_openapi_documents_create_conflict_and_the_versioned_base() {
+    let spec = openapi_json();
+    let conflict = &spec["paths"]["/collections"]["post"]["responses"]["409"];
+    assert!(
+        conflict["description"]
+            .as_str()
+            .is_some_and(|d| d.contains("VELES-001")),
+        "POST /collections 409: {conflict}"
+    );
+    assert_eq!(spec["servers"][0]["url"], "/v1");
+}
+
 /// Regenerates `docs/openapi.{json,yaml}` in place instead of only
 /// comparing against them. Opt-in via `UPDATE_OPENAPI_SNAPSHOT=1` so that
 /// a plain `cargo test` — including the default parallel test threads —
