@@ -94,10 +94,13 @@ class GraphRetriever(BaseRetriever):
         max_depth: Maximum graph traversal depth (default: 2).
         rel_types: Relationship types to follow (default: all).
         score_threshold: Minimum relevance score for seed documents
-            (default: 0.0), compared to the vector store's
+            (default: ``None``, no threshold: every seed the search returns
+            is kept), compared to the vector store's
             ``similarity_search_with_relevance_scores``, which is
-            higher-is-closer under every metric. The seeds'
-            ``relevance_score`` metadata carries the same value.
+            higher-is-closer under every metric. Under ``dot`` a relevance
+            is the raw product, which can be negative, so ``0.0`` is a real
+            threshold there. The seeds' ``relevance_score`` metadata
+            carries the same value.
         low_latency: If True, skip graph expansion for minimal latency (default: False).
         timeout_ms: Timeout for REST graph operations in milliseconds
             (default: 1000; REST mode only).
@@ -140,7 +143,7 @@ class GraphRetriever(BaseRetriever):
     expand_k: int = 10
     max_depth: int = 2
     rel_types: Optional[List[str]] = None
-    score_threshold: float = 0.0
+    score_threshold: Optional[float] = None
     low_latency: bool = False
     timeout_ms: int = 1000
     fallback_on_timeout: bool = True

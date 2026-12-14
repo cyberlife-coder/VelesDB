@@ -464,6 +464,11 @@ store cannot return, is skipped and takes no slot. Seeds carry
 `graph_depth`, and no `relevance_score`: it was reached through the graph,
 not scored. `low_latency=True` returns the seeds only.
 
+`score_threshold` keeps only the seeds whose relevance score — the one
+`similarity_search_with_relevance_scores` returns, higher-is-closer under
+every metric — reaches it. Its default is `None`: no threshold, every seed is
+kept. Under `dot` the relevance is the raw product, which can be negative.
+
 `expansion_strategy` is `"breadth_first"` (default) or `"depth_first"`: the
 traversal the engine runs from each seed; any other name is refused.
 

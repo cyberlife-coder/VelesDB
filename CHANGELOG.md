@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — LangChain `GraphRetriever`: no seed threshold by default**
+  (integrations, 2026-12-14). `score_threshold` defaulted to `0.0`. Under
+  `dot`, a relevance score is the raw product and can be negative, so a
+  query whose products were all negative got no seed and the retriever
+  returned nothing. After: the default is `None`, meaning no threshold, and
+  every seed the search returns is kept. An explicit threshold applies as
+  before. To keep the 8.2.0 behaviour, pass `score_threshold=0.0`.
+
 - **BREAKING — LangChain, LlamaIndex: a graph retriever refuses the
   arguments of the mode it does not run** (integrations, 2026-12-14).
   `GraphRetriever` (and `GraphQARetriever`) in `mode="native"` accepted
