@@ -13,6 +13,11 @@
 //!
 //! When the engine changes what a variable reads, the case here and the row
 //! of the page change together.
+//!
+//! The page also has two "Variable | Reads" tables, one per variable: the
+//! full one under Score Variables and its summary further down. Each of their
+//! cells is held here beside the fact it states, and the fact is checked
+//! against the measured cases, or measured itself for `similarity()`.
 
 use std::collections::HashMap;
 
@@ -353,5 +358,214 @@ fn the_page_prints_the_row_of_every_case() {
             page.lines().any(|line| line == row),
             "docs/VELESQL_SPEC.md has no line `{row}`: the page and the engine disagree on that case"
         );
+    }
+}
+
+const VARIABLE_HEADER: &str = "| Variable | Reads |";
+
+/// One row of the two "Variable | Reads" tables: the cell of the full table,
+/// the cell of the summary, and the check of what they state.
+struct Claim {
+    variable: &'static str,
+    cells: [&'static str; 2],
+    holds: fn(&Database),
+}
+
+const CLAIMS: [Claim; 6] = [
+    Claim {
+        variable: "vector_score",
+        cells: [
+            "The dense similarity, on a row the engine tagged with one: a `NEAR` row (with or without a metadata filter or a text `MATCH`), a row a `similarity()` threshold scored, `ORDER BY similarity(field, $v)` on a row no search scored",
+            "The dense similarity, on a row a dense search scored",
+        ],
+        holds: vector_score_is_the_dense_score_of_a_dense_search,
+    },
+    Claim {
+        variable: "bm25_score",
+        cells: [
+            "The BM25 score, on a row a text `MATCH` scored",
+            "The BM25 score, on a row a text `MATCH` scored",
+        ],
+        holds: bm25_score_is_the_score_of_a_text_match,
+    },
+    Claim {
+        variable: "sparse_score",
+        cells: [
+            "Never recorded as a component. On a `SPARSE_NEAR` row it reads the row's primary score, which is the sparse score",
+            "Never recorded as a component; on a `SPARSE_NEAR` row it reads the primary (sparse) score",
+        ],
+        holds: sparse_score_is_the_primary_score_of_a_sparse_row,
+    },
+    Claim {
+        variable: "graph_score",
+        cells: [
+            "Reserved: no execution path computes a graph relevance score, and none is ever recorded",
+            "Reserved, never recorded",
+        ],
+        holds: graph_score_reads_no_score_of_its_own,
+    },
+    Claim {
+        variable: "fused_score",
+        cells: [
+            "The row's primary score, fused or not",
+            "The row's primary score, fused or not",
+        ],
+        holds: fused_score_is_the_fused_score_of_a_fused_row,
+    },
+    Claim {
+        variable: "similarity()",
+        cells: [
+            "The row's primary score. Refused with `V006` in a statement that runs no vector search (a text `MATCH` alone, a metadata filter alone)",
+            "The row's primary score; refused (`V006`) where no vector search runs",
+        ],
+        holds: similarity_is_the_primary_score_where_a_vector_search_runs,
+    },
+];
+
+const DENSE_ROWS: [&str; 3] = [
+    "`NEAR`",
+    "`similarity()` threshold",
+    "`NEAR` + text `MATCH`",
+];
+const TEXT_ROWS: [&str; 2] = ["Text `MATCH`", "`NEAR` + text `MATCH`"];
+const FUSED_ROWS: [&str; 3] = [
+    "`NEAR` + text `MATCH`",
+    "`NEAR` + `SPARSE_NEAR`",
+    "`NEAR_FUSED`",
+];
+
+fn every_case() -> impl Iterator<Item = &'static Case> {
+    SELECT_CASES.iter().chain(MATCH_CASES.iter())
+}
+
+/// The rows of the statement table on which the variable of `column` reads
+/// what `test` accepts.
+fn rows_where(column: usize, test: impl Fn(Reads) -> bool) -> Vec<&'static str> {
+    every_case()
+        .filter(|case| test(case.reads[column]))
+        .map(|case| case.row)
+        .collect()
+}
+
+/// The rows on which the variable of `column` reads a score that is neither
+/// `0` nor the row's primary score (`fused_score`).
+fn rows_apart_from_the_primary(column: usize) -> Vec<&'static str> {
+    every_case()
+        .filter(|case| case.reads[column] != Reads::Zero && case.reads[column] != case.reads[4])
+        .map(|case| case.row)
+        .collect()
+}
+
+fn vector_score_is_the_dense_score_of_a_dense_search(_: &Database) {
+    assert_eq!(rows_where(0, |reads| reads == Reads::Dense), DENSE_ROWS);
+}
+
+fn bm25_score_is_the_score_of_a_text_match(_: &Database) {
+    assert_eq!(rows_where(1, |reads| reads == Reads::Bm25), TEXT_ROWS);
+}
+
+fn sparse_score_is_the_primary_score_of_a_sparse_row(_: &Database) {
+    assert_eq!(
+        rows_where(2, |reads| reads == Reads::Sparse),
+        ["`SPARSE_NEAR`"]
+    );
+    assert_eq!(rows_apart_from_the_primary(2), Vec::<&str>::new());
+}
+
+fn graph_score_reads_no_score_of_its_own(_: &Database) {
+    assert_eq!(rows_apart_from_the_primary(3), Vec::<&str>::new());
+}
+
+fn fused_score_is_the_fused_score_of_a_fused_row(_: &Database) {
+    assert_eq!(
+        rows_where(4, |reads| matches!(reads, Reads::Fused(_))),
+        FUSED_ROWS
+    );
+}
+
+/// What `similarity()` reads on the rows of `case`: the primary score, a
+/// refusal, or what it reads instead.
+fn similarity_reads(db: &Database, case: &Case) -> String {
+    let ordered = format!(
+        "{} ORDER BY similarity() * 100000 + rank DESC LIMIT 10",
+        case.statement
+    );
+    match ids(db, &ordered) {
+        Ok(returned) if returned == within(case.reads[4].order(), &returned) => {
+            "the primary score".to_string()
+        }
+        Ok(returned) => format!("the order {returned:?}"),
+        Err(refusal) if refusal.contains("V006") => "refused with V006".to_string(),
+        Err(refusal) => format!("an error: {refusal}"),
+    }
+}
+
+fn similarity_is_the_primary_score_where_a_vector_search_runs(db: &Database) {
+    let measured: Vec<(&str, String)> = every_case()
+        .map(|case| (case.row, similarity_reads(db, case)))
+        .collect();
+    let stated: Vec<(&str, String)> = every_case()
+        .map(|case| {
+            let reads = match case.row {
+                "Text `MATCH`" | "No search clause" => "refused with V006",
+                _ => "the primary score",
+            };
+            (case.row, reads.to_string())
+        })
+        .collect();
+    assert_eq!(measured, stated);
+}
+
+/// The `(variable, reads)` rows of every "| Variable | Reads |" table.
+fn variable_tables(page: &str) -> Vec<Vec<(String, String)>> {
+    page.split(VARIABLE_HEADER)
+        .skip(1)
+        .map(|table| {
+            table
+                .lines()
+                .skip(2)
+                .take_while(|line| line.starts_with('|'))
+                .map(|line| {
+                    let (variable, reads) = line
+                        .trim_matches('|')
+                        .split_once('|')
+                        .expect("test: a row has two cells");
+                    let variable = variable.trim().trim_matches('`');
+                    (variable.to_string(), reads.trim().to_string())
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn both_variable_tables_print_what_the_engine_bears_out() {
+    let path =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/VELESQL_SPEC.md");
+    let page = std::fs::read_to_string(path).expect("test: the spec is readable");
+    let tables = variable_tables(&page);
+    let (_dir, db) = database();
+
+    assert_eq!(
+        tables.len(),
+        2,
+        "docs/VELESQL_SPEC.md has two Variable | Reads tables"
+    );
+    for (index, table) in tables.iter().enumerate() {
+        let printed: Vec<(&str, &str)> = table
+            .iter()
+            .map(|(variable, reads)| (variable.as_str(), reads.as_str()))
+            .collect();
+        let held: Vec<(&str, &str)> = CLAIMS
+            .iter()
+            .map(|claim| (claim.variable, claim.cells[index]))
+            .collect();
+        assert_eq!(
+            printed, held,
+            "Variable | Reads table {index} of docs/VELESQL_SPEC.md"
+        );
+    }
+    for claim in &CLAIMS {
+        (claim.holds)(&db);
     }
 }

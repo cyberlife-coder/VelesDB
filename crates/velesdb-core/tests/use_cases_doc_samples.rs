@@ -8,9 +8,13 @@
 //! ran either one.
 //!
 //! The Rust sample now lives here, between two `doc-sample` markers, and the
-//! page must show it line for line. The Python sample cannot be compiled from
-//! this crate; what is held here is the row it reads: the binding returns the
-//! payload of the row `execute_query` returns, under `bindings`.
+//! page must show it line for line. The Python and TypeScript samples cannot
+//! be run from this crate. What is held here is the row each one reads: the
+//! query is taken from the page's block and run on a fixture, and every key
+//! the block reads from a row must be on that row. The Python binding returns
+//! the payload of the row `execute_query` returns, under `bindings`; the
+//! TypeScript SDK's `matchQuery` returns the server's `POST
+//! /collections/{name}/match` item, built from the row `match_query` returns.
 
 use std::path::PathBuf;
 
@@ -143,10 +147,80 @@ fn the_page_shows_the_expert_finder_sample_that_runs() {
     );
 }
 
+/// The fenced `language` block of the use-case guide that contains `marker`.
+fn page_block(language: &str, marker: &str) -> String {
+    let page = repo_file("docs/guides/USE_CASES.md");
+    let fence = format!("```{language}\n");
+    page.split(&fence)
+        .skip(1)
+        .filter_map(|rest| rest.split("```").next())
+        .find(|block| block.contains(marker))
+        .unwrap_or_else(|| panic!("test: the page has a {language} block with {marker}"))
+        .to_string()
+}
+
+/// The text between the first two `delimiter`s of `block`: the query a
+/// sample sends.
+fn quoted(block: &str, delimiter: &str) -> String {
+    block
+        .split(delimiter)
+        .nth(1)
+        .expect("test: the block quotes a query")
+        .to_string()
+}
+
+/// The keys one access reads, from the text that follows the variable:
+/// `.field` and `['key']` alike, until neither follows.
+fn keys_read(mut rest: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    loop {
+        if let Some(tail) = rest.strip_prefix("['") {
+            let (key, after) = tail.split_once("']").expect("test: a closed subscript");
+            keys.push(key.to_string());
+            rest = after;
+        } else if let Some(tail) = rest.strip_prefix('.') {
+            let end = tail
+                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .unwrap_or(tail.len());
+            keys.push(tail[..end].to_string());
+            rest = &tail[end..];
+        } else {
+            return keys;
+        }
+    }
+}
+
+/// Every access of the row variable `row` in `block`, as the keys it reads.
+fn accesses(block: &str, row: &str) -> Vec<Vec<String>> {
+    block
+        .match_indices(row)
+        .filter(|(at, _)| !block[..*at].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+        .map(|(at, _)| keys_read(&block[at + row.len()..]))
+        .filter(|keys| !keys.is_empty())
+        .collect()
+}
+
+/// Requires every row of `rows` to hold a value under every access of the
+/// sample.
+fn assert_reads_hold(sample: &str, rows: &[serde_json::Value], reads: &[Vec<String>]) {
+    assert!(!rows.is_empty(), "{sample}: the query returns rows");
+    assert!(!reads.is_empty(), "{sample}: the block reads the row");
+    for row in rows {
+        for keys in reads {
+            let value = keys.iter().fold(row, |value, key| &value[key.as_str()]);
+            assert!(
+                !value.is_null(),
+                "{sample} reads {keys:?}, absent from {row}"
+            );
+        }
+    }
+}
+
 /// The row the Python sample of use case 1 reads: `docs.query(...)` returns
-/// this payload under `bindings`.
+/// the payload of the row under `bindings`.
 #[test]
-fn a_match_row_holds_each_property_under_its_alias_and_ids_under_bindings() {
+fn the_python_sample_reads_keys_its_row_holds() {
+    let block = page_block("python", "docs.query(");
     let (_dir, db) = seeded(
         "documents",
         vec![
@@ -155,23 +229,67 @@ fn a_match_row_holds_each_property_under_its_alias_and_ids_under_bindings() {
         ],
     );
     link(&db, "documents", 1, 1, 2, "REFERENCES");
-    let query = Parser::parse(
-        "MATCH (d:Document)-[:REFERENCES]->(ref:Document) \
-         WHERE similarity(d.embedding, $q) > 0.75 \
-         RETURN d, ref LIMIT 20",
-    )
-    .expect("test: the query parses");
+    let query = Parser::parse(&quoted(&block, "\"\"\"")).expect("test: the query parses");
     let params = HashMap::from([("q".to_string(), json!(QUESTION))]);
 
-    let rows = db
+    let rows: Vec<serde_json::Value> = db
         .get_vector_collection("documents")
         .expect("test: the collection exists")
         .execute_query(&query, &params)
-        .expect("test: the query runs");
+        .expect("test: the query runs")
+        .into_iter()
+        .map(|row| json!({"bindings": row.point.payload}))
+        .collect();
 
     assert_eq!(rows.len(), 1);
-    let payload = rows[0].point.payload.clone().expect("test: a payload");
-    assert_eq!(payload["d.title"], json!("Qubits"));
-    assert_eq!(payload["ref.title"], json!("Error correction"));
-    assert_eq!(payload["_bindings"], json!({"d": 1, "ref": 2}));
+    assert_eq!(rows[0]["bindings"]["d.title"], json!("Qubits"));
+    assert_eq!(rows[0]["bindings"]["_bindings"], json!({"d": 1, "ref": 2}));
+    assert_reads_hold("The Python sample", &rows, &accesses(&block, "r"));
+}
+
+/// The item the TypeScript sample of use case 2 reads: the server builds it
+/// from the row `match_query` returns, under these four keys.
+#[test]
+fn the_typescript_sample_reads_keys_its_row_holds() {
+    let block = page_block("typescript", "matchQuery(");
+    let (_dir, db) = seeded(
+        "knowledge_graph",
+        vec![
+            node(1, QUESTION, "Concept", "name", "Qubit"),
+            node(2, OFF_TOPIC, "Concept", "name", "Superposition"),
+            node(3, OFF_TOPIC, "Concept", "name", "Interference"),
+        ],
+    );
+    link(&db, "knowledge_graph", 1, 1, 2, "RELATED_TO");
+    link(&db, "knowledge_graph", 2, 2, 3, "PART_OF");
+    let query = Parser::parse(&quoted(&block, "`")).expect("test: the query parses");
+    let clause = query.match_clause.expect("test: a MATCH query");
+    let params = HashMap::from([("q".to_string(), json!(QUESTION))]);
+
+    let rows: Vec<serde_json::Value> = db
+        .match_query("knowledge_graph", &clause, &params, None)
+        .expect("test: the query runs")
+        .into_iter()
+        .map(|row| {
+            json!({
+                "bindings": row.bindings,
+                "score": row.score,
+                "depth": row.depth,
+                "projected": row.projected,
+            })
+        })
+        .collect();
+
+    let discovered: Vec<(&serde_json::Value, &serde_json::Value)> = rows
+        .iter()
+        .map(|row| (&row["projected"]["discovered.name"], &row["depth"]))
+        .collect();
+    assert_eq!(
+        discovered,
+        [
+            (&json!("Superposition"), &json!(1)),
+            (&json!("Interference"), &json!(2)),
+        ]
+    );
+    assert_reads_hold("The TypeScript sample", &rows, &accesses(&block, "result"));
 }
