@@ -91,12 +91,14 @@ impl Collection {
             .collect();
 
         // The raw buffer carries no sparse vectors.
-        let (_, sparse) =
+        let (_, indexed) =
             self.store_vectors_and_payloads(&vector_refs, &payload_entries, &BTreeMap::new())?;
-        sparse?;
 
+        // The rows are stored: they are indexed, and the generation moves,
+        // whatever BM25 answered; its refusal is returned after.
         let inserted = self.bulk_index_or_defer(&vector_refs);
         self.invalidate_caches_and_bump_generation();
+        indexed?;
 
         self.report_upsert(inserted);
         Ok(inserted)

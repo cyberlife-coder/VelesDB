@@ -1585,7 +1585,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused its sparse vectors likewise left the mirror and the generation
   behind. After: the vector index, the sparse indexes, the mirror and the
   generation follow the stored rows, and the first error is returned once
-  they have.
+  they have. The rule holds for every row write: a payload row write — a
+  metadata collection's rows, a graph's nodes without an embedding —
+  applied its rows' sparse vectors only when BM25 had taken the batch, so a
+  BM25 refusal left them stored with no sparse posting and a row replaced
+  without sparse vectors with the postings of the row it replaced; a bulk
+  write skipped its sparse batch on a BM25 refusal the same way; and a
+  graph batch mixing nodes with and without an embedding stopped at the
+  first half's error with the other half unwritten. Every row a write
+  stored is now indexed, BM25 and sparse vectors, whatever the other index
+  answered; only a store's own error is returned at once.
 
 - **A create, a delete and a first use of one collection name no longer
   run into each other** (core, 2026-12-14). What a name stands for was

@@ -295,9 +295,10 @@ struct NodeBatchWrite<'v> {
 }
 
 impl NodePayloads<'_> {
-    /// Whether the store wrote its batch and BM25 followed it.
-    pub(super) fn stored_and_indexed(&self) -> bool {
-        self.write.stored.is_ok() && self.text.is_ok()
+    /// Whether the store wrote its batch: its rows are stored, so every
+    /// index of a row follows them, whatever BM25 answered.
+    pub(super) fn stored(&self) -> bool {
+        self.write.stored.is_ok()
     }
 }
 

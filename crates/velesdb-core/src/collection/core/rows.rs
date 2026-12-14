@@ -87,6 +87,9 @@ impl Collection {
     /// rows with a vector through the vector pipeline, the rest through
     /// [`Self::write_payload_rows`]. A repeated id is folded first
     /// ([`split_graph_rows`]), and the observer hears of the batch once.
+    /// Both halves are written whatever the other answered, so a refusal in
+    /// one leaves no row of the other unwritten; the first error is
+    /// returned at the end.
     ///
     /// The caller has checked the batch
     /// ([`validate_points_for_upsert`](Self::validate_points_for_upsert)).
@@ -98,10 +101,14 @@ impl Collection {
     ) -> Result<()> {
         let count = points.len();
         let (embedded, payload_only) = split_graph_rows(points, absent);
-        if !embedded.is_empty() {
-            self.write_vector_rows(&embedded, storage_mode, absent)?;
-        }
-        self.write_payload_rows(&payload_only, absent)?;
+        let embedded = if embedded.is_empty() {
+            Ok(())
+        } else {
+            self.write_vector_rows(&embedded, storage_mode, absent)
+        };
+        let payload_only = self.write_payload_rows(&payload_only, absent);
+        embedded?;
+        payload_only?;
         self.report_upsert(count);
         Ok(())
     }
@@ -112,16 +119,19 @@ impl Collection {
     /// [`Self::write_payload_rows`] — under the bulk contract that a row
     /// without a payload or without sparse vectors leaves the stored ones.
     /// Returns how many rows it wrote, the count the observer hears: a row
-    /// that leaves a stored node as it was is not one.
+    /// that leaves a stored node as it was is not one. Both halves are
+    /// written whatever the other answered; the first error is returned at
+    /// the end.
     pub(super) fn upsert_bulk_graph_rows(&self, points: Vec<Point>) -> Result<usize> {
         self.validate_graph_rows(&points)?;
         let (embedded, payload_only) = split_graph_rows(points, AbsentFields::Keep);
         let inserted = if embedded.is_empty() {
-            0
+            Ok(0)
         } else {
-            self.write_bulk_vector_rows(&embedded)?
+            self.write_bulk_vector_rows(&embedded)
         };
-        let count = inserted + self.write_payload_rows(&payload_only, AbsentFields::Keep)?;
+        let written = self.write_payload_rows(&payload_only, AbsentFields::Keep);
+        let count = inserted? + written?;
         self.report_upsert(count);
         Ok(count)
     }
@@ -136,7 +146,10 @@ impl Collection {
     /// another write of one of the ids lands wholly before or after them. A
     /// graph's payload-only rows and every row of a metadata collection are
     /// written by this rule, so the two kinds store a row the same way,
-    /// sparse vectors included.
+    /// sparse vectors included. The rule is a vector row's
+    /// ([`Self::write_vector_rows`]): every row stored is indexed — BM25
+    /// and sparse vectors — whatever the other index answered, and the
+    /// first error is returned once the write has finished.
     ///
     /// A row carrying no payload keeps the stored one (`Keep`; under the
     /// other rules every row carries one, [`AbsentFields::normalize`]); where
@@ -154,7 +167,7 @@ impl Collection {
         let (written, sparse) = self.write_rows(self.row_universe(), &ids, |stores| {
             let written = self.store_node_payloads_in(stores, &entries, &bare, &empty);
             let sparse = written
-                .stored_and_indexed()
+                .stored()
                 .then(|| self.write_row_sparse(rows, absent));
             (written, sparse)
         });
