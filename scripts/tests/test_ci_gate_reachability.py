@@ -389,11 +389,26 @@ def step_condition(step_block: str) -> str:
     return match.group(1).strip() if match else ""
 
 
+def runs_only_with(condition: str, guard: str) -> bool:
+    """True when a step under ``condition`` cannot run where ``guard`` is false.
+
+    That is the guard itself, or the guard and-ed with more: one leg of a
+    matrix (`<guard> && (matrix.leg == 'server')`) runs on fewer events than
+    the checkout, never on more. The expression is not parsed: an `||`
+    anywhere in it is refused, inside a group too, and the guard must come
+    first.
+    """
+    if condition == guard:
+        return True
+    narrowed = condition.startswith(f"{guard} && ") and condition[len(guard) + 4 :].strip()
+    return bool(narrowed) and "||" not in condition
+
+
 def first_other_guard(condition: str, checkouts: "list[str]") -> str:
-    """The condition of the first conditioned checkout a step does not share, or ""."""
+    """The condition of the first conditioned checkout a step can run without, or ""."""
     for checkout in checkouts:
         guard = step_condition(checkout)
-        if guard and guard != condition:
+        if guard and not runs_only_with(condition, guard):
             return guard
     return ""
 
@@ -404,9 +419,10 @@ def steps_running_scripts_without_checkout(
     """Steps of ``job`` that can run a scripts/ path with no repository present.
 
     Reported as (step name, step condition, checkout condition). A step is
-    reported when the checkout is conditioned and the step is not conditioned
-    identically: the step then has at least one event on which it runs and the
-    checkout does not.
+    reported when the checkout is conditioned and the step is neither
+    conditioned identically nor by that condition and-ed with more
+    (`runs_only_with`): it then has at least one event on which it runs and
+    the checkout does not.
     """
     block = strip_comments(job_block(workflow_text, job))
     steps = step_blocks(block)
@@ -2432,6 +2448,31 @@ class CheckoutReachabilityParserTests(unittest.TestCase):
         self.assertEqual(
             steps_running_scripts_without_checkout(text, "governance"), []
         )
+
+    def conditioned(self, checkout: str, step: str) -> str:
+        """SHIPPED with these two `if:` expressions, written bare."""
+        text = self.SHIPPED.replace("${{ github.event_name == 'pull_request' }}", checkout)
+        return text.replace(
+            "      - name: Reject AI attribution in tracked content\n        run: |",
+            f"      - name: Reject AI attribution in tracked content\n        if: {step}\n        run: |",
+        )
+
+    def test_a_step_that_narrows_the_checkout_condition_is_not_flagged(self) -> None:
+        """One leg of a matrix: the step runs on fewer events than the checkout."""
+        text = self.conditioned("needs.x.outputs.relevant == 'true'", "needs.x.outputs.relevant == 'true' && (matrix.leg == 'server')")
+        self.assertEqual(steps_running_scripts_without_checkout(text, "governance"), [])
+
+    def test_a_step_that_widens_the_checkout_condition_is_flagged(self) -> None:
+        for step in (
+            "needs.x.outputs.relevant == 'true' || always()",
+            "needs.x.outputs.relevant == 'true' && (matrix.leg == 'server') || always()",
+            "needs.x.outputs.relevant == 'true' && (matrix.leg == 'server' || always())",
+            "(matrix.leg == 'server') && needs.x.outputs.relevant == 'true'",
+            "needs.x.outputs.relevant == 'true' &&",
+        ):
+            with self.subTest(step=step):
+                text = self.conditioned("needs.x.outputs.relevant == 'true'", step)
+                self.assertEqual(len(steps_running_scripts_without_checkout(text, "governance")), 1)
 
     def test_a_step_running_no_script_is_not_flagged(self) -> None:
         text = self.SHIPPED.replace(
