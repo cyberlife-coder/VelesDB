@@ -1517,6 +1517,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Database::create_vector_collection_with_hnsw` and the constructors given
   no factor write `null` beside `hnsw_params`, and `null`, unlike a missing
   key, turns the rescoring pass off. A table lists the five cases.
+  `create_vector_collection_with_overrides` given no override and no factor
+  is not among the `null` writers: it falls back to
+  `create_vector_collection_with_options` and writes `4` with no
+  `hnsw_params`, and an `[hnsw]` section adds `hnsw_params` only when it
+  sets `m` or `ef_construction`; the table now says both.
+  `crates/velesdb-core/tests/storage_format_doc_table.rs` creates a
+  collection through each core path a row names and requires that row to
+  name the path and print what its `config.json` holds; the REST rows are
+  not run by it.
 - **The sparse vector format of the search modes guide is the one the
   server reads** (docs, 2026-12-14). `docs/guides/SEARCH_MODES.md` showed a
   block labelled `json` that is not JSON (integer keys), nested under a

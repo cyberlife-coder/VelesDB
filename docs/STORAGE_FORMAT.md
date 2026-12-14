@@ -77,10 +77,10 @@ constructors that take HNSW parameters and nothing else write
 
 | Created through | `pq_rescore_oversampling` | `hnsw_params` |
 |-----------------|---------------------------|---------------|
-| `Database::create_vector_collection`, `create_vector_collection_with_options`; REST `POST /collections` with no `hnsw_*` field and no `pq_rescore_oversampling` | `4` | absent |
-| The same calls on a database whose configuration has an `[hnsw]` section; `VectorCollection::create_with_hnsw_params` | `4` | present |
-| REST `POST /collections` with `hnsw_m`, `hnsw_ef_construction`, `hnsw_max_elements` or `hnsw_alpha`; `Database::create_vector_collection_with_hnsw` and `VectorCollection::create_with_hnsw`; `create_vector_collection_with_overrides`, `create_vector_collection_with_params` and `VectorCollection::create_with_params` given `None` for the factor | `null` | present |
-| REST `POST /collections` with `pq_rescore_oversampling: N` | `N` | present when the request also carries an `hnsw_*` field, absent otherwise |
+| `Database::create_vector_collection`, `create_vector_collection_with_options`, and `create_vector_collection_with_overrides` given no override and `None` for the factor (it falls back to `create_vector_collection_with_options`); REST `POST /collections` with no `hnsw_*` field and no `pq_rescore_oversampling` | `4` | absent |
+| The same calls on a database whose configuration has an `[hnsw]` section that sets `m` or `ef_construction`; `VectorCollection::create_with_hnsw_params` | `4` | present |
+| REST `POST /collections` with `hnsw_m`, `hnsw_ef_construction`, `hnsw_max_elements` or `hnsw_alpha`; `Database::create_vector_collection_with_hnsw` and `VectorCollection::create_with_hnsw`; `create_vector_collection_with_overrides` given at least one override and `None` for the factor; `create_vector_collection_with_params` and `VectorCollection::create_with_params` given `None` for the factor | `null` | present |
+| REST `POST /collections` with `pq_rescore_oversampling: N` | `N` | present when the request also carries an `hnsw_*` field or the server's `[hnsw]` section sets `m` or `ef_construction`, absent otherwise |
 | `create_vector_collection_with_overrides`, `create_vector_collection_with_params` and `VectorCollection::create_with_params` given `Some(n)` | `n` | present |
 
 `null` is a value, not a missing key: the serde default of `4` applies only to a
