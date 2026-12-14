@@ -88,6 +88,8 @@ VelesDBVectorStore(
 - `get_by_ids(ids)` - Retrieve documents by their IDs
 - `flush()` - Flush pending changes to disk
 
+Metadata is stored whole next to the document's text, in one flat payload: lists, nested dicts and `None` included. The store writes the `text` field itself, so a metadata key named `text` is refused with a `ValueError` — it would replace the document's text.
+
 **Search:**
 - `similarity_search(query, k=4, filter=None)` - Search for similar documents; `filter` is the VelesDB filter dict, the one `as_retriever(search_kwargs={"filter": ...})` passes
 - `similarity_search_with_score(query, k=4, filter=None)` - Search with raw scores (cosine scores normalized to [0, 1]; a raw distance, lower is closer, under `euclidean` and `hamming`)

@@ -118,6 +118,8 @@ VelesDBVectorStore(
 | `is_empty()` | Check if collection is empty |
 | `scroll(batch_size)` | Iterate all points in stable batches without a query vector |
 
+A node's metadata is stored whole next to its text, in one flat payload: lists, nested dicts and `None` included. The store writes `text`, `node_id` and `ref_doc_id` itself, so a metadata key with one of those names is refused with a `ValueError`; `ref_doc_id` comes back as the node's source relationship, not as metadata. Every node of a write must carry an embedding.
+
 ## Advanced Features
 
 ### Multi-Query Fusion (MQG)

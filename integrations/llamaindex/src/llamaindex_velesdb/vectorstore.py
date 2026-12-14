@@ -4,7 +4,7 @@ This module provides a LlamaIndex-compatible VectorStore that uses VelesDB
 as the underlying vector database for storing and retrieving embeddings.
 
 Node construction and streaming helpers live in a dedicated module:
-- :mod:`llamaindex_velesdb.node_builder` — build_points_with_ids, flush_in_batches, etc.
+- :mod:`llamaindex_velesdb.node_builder` — build_points, flush_in_batches, etc.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from typing import Any, List, Optional
 
-from llama_index.core.schema import BaseNode, TextNode
+from llama_index.core.schema import BaseNode, NodeRelationship, RelatedNodeInfo, TextNode
 from llama_index.core.vector_stores.types import (
     BasePydanticVectorStore,
     VectorStoreQueryResult,
@@ -35,10 +35,9 @@ from velesdb_common.scores import metric_higher_is_better, to_similarity
 from llamaindex_velesdb._common import open_database as _open_database, point_id
 from llamaindex_velesdb.filter_ops import metadata_filters_to_core_filter
 from llamaindex_velesdb.node_builder import (
-    validate_all_embeddings as _validate_all_embeddings,
-    build_points_with_ids as _build_points_with_ids,
+    PAYLOAD_FIELDS as _PAYLOAD_FIELDS,
+    build_points as _build_points,
     flush_in_batches as _flush_in_batches,
-    build_stream_points as _build_stream_points,
 )
 from llamaindex_velesdb.search_ops import SearchOpsMixin
 from llamaindex_velesdb.graph_ops import GraphOpsMixin
@@ -219,17 +218,26 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
 
     @staticmethod
     def _metadata_from_payload(payload: dict) -> dict:
-        """Extract metadata from a VelesDB payload."""
-        return {k: v for k, v in payload.items() if k not in ("text", "node_id")}
+        """The node's metadata: the payload without the store's own fields."""
+        return {k: v for k, v in payload.items() if k not in _PAYLOAD_FIELDS}
 
     @classmethod
     def _node_from_result(cls, result: dict) -> TextNode:
-        """Convert a VelesDB search result to a TextNode."""
+        """Convert a VelesDB search result to a TextNode.
+
+        The inverse of the write: ``text`` and ``node_id`` are the node's
+        own, ``ref_doc_id`` is its source relationship again, and the rest
+        of the payload is its metadata — so a node read back can be
+        written again.
+        """
         payload = result.get("payload", {})
         text = payload.get("text", "")
         node_id = payload.get("node_id", str(result.get("id", "")))
-        metadata = cls._metadata_from_payload(payload)
-        return TextNode(text=text, id_=node_id, metadata=metadata)
+        node = TextNode(text=text, id_=node_id, metadata=cls._metadata_from_payload(payload))
+        ref_doc_id = payload.get("ref_doc_id")
+        if ref_doc_id is not None:
+            node.relationships[NodeRelationship.SOURCE] = RelatedNodeInfo(node_id=ref_doc_id)
+        return node
 
     @classmethod
     def _result_to_parts(cls, result: dict) -> tuple[TextNode, float, str]:
@@ -369,32 +377,25 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
 
         Raises:
             SecurityError: If parameters fail validation.
+            ValueError: If a node has no embedding, if ``sparse_vectors`` is
+                not one per node, or if a metadata key is a payload field
+                the store writes itself.
         """
         if not nodes:
             return []
 
+        points = self._points_to_write(nodes, add_kwargs.get("sparse_vectors"))
+        self._get_collection(len(points[0]["vector"])).upsert(points)
+        return [node.node_id for node in nodes]
+
+    def _points_to_write(
+        self, nodes: List[BaseNode], sparse_vectors: Optional[list] = None
+    ) -> list:
+        """Validate a write and build its points, before anything is stored."""
         validate_batch_size(len(nodes))
-
-        sparse_vectors = add_kwargs.get("sparse_vectors")
-        if sparse_vectors is not None:
-            for sv in sparse_vectors:
-                validate_named_sparse_vector(sv)
-
-        first_embedding = nodes[0].get_embedding()
-        if first_embedding is None:
-            raise ValueError("Nodes must have embeddings")
-        dimension = len(first_embedding)
-
-        if sparse_vectors is not None:
-            _validate_all_embeddings(nodes)
-
-        collection = self._get_collection(dimension)
-        points, ids = _build_points_with_ids(nodes, sparse_vectors)
-
-        if points:
-            collection.upsert(points)
-
-        return ids
+        for sv in sparse_vectors or ():
+            validate_named_sparse_vector(sv)
+        return _build_points(nodes, sparse_vectors)
 
     def delete(self, ref_doc_id: str, **delete_kwargs: Any) -> None:
         """Delete all nodes that belong to a reference document.
@@ -444,17 +445,9 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         if not nodes:
             return []
 
-        validate_batch_size(len(nodes))
-
-        first_emb = nodes[0].get_embedding()
-        if first_emb is None:
-            raise ValueError("Nodes must have embeddings")
-        collection = self._get_collection(len(first_emb))
-
-        points, result_ids = _build_points_with_ids(nodes)
-        if points:
-            collection.upsert_bulk(points)
-        return result_ids
+        points = self._points_to_write(nodes)
+        self._get_collection(len(points[0]["vector"])).upsert_bulk(points)
+        return [node.node_id for node in nodes]
 
     def stream_insert(
         self,
@@ -476,23 +469,8 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         if not nodes:
             return 0
 
-        validate_batch_size(len(nodes))
-
-        sparse_vectors = kwargs.get("sparse_vectors")
-        if sparse_vectors is not None:
-            for sv in sparse_vectors:
-                validate_named_sparse_vector(sv)
-
-        first_embedding = nodes[0].get_embedding()
-        if first_embedding is None:
-            raise ValueError("Nodes must have embeddings")
-
-        collection = self._get_collection(len(first_embedding))
-        points = _build_stream_points(nodes, sparse_vectors)
-
-        if points:
-            collection.stream_insert(points)
-
+        points = self._points_to_write(nodes, kwargs.get("sparse_vectors"))
+        self._get_collection(len(points[0]["vector"])).stream_insert(points)
         return len(points)
 
     def add_streaming(
@@ -522,18 +500,10 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         if not nodes:
             return []
 
-        validate_batch_size(len(nodes))
-
-        first_embedding = nodes[0].get_embedding()
-        if first_embedding is None:
-            raise ValueError("Nodes must have embeddings")
-
-        collection = self._get_collection(len(first_embedding))
-        points, result_ids = _build_points_with_ids(nodes)
-
+        points = self._points_to_write(nodes)
+        collection = self._get_collection(len(points[0]["vector"]))
         _flush_in_batches(collection, points, batch_size)
-
-        return result_ids
+        return [node.node_id for node in nodes]
 
     # ------------------------------------------------------------------
     # Read / utility operations

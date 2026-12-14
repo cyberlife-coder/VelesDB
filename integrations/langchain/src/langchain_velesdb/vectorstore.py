@@ -308,13 +308,11 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         )
 
         embeddings = self._embedding.embed_documents(texts_list)
-        collection = self._get_collection(len(embeddings[0]))
-
         result_ids, points = self._texts_to_points(
             texts_list, embeddings, metadatas, ids, sparse_vectors,
         )
 
-        collection.upsert(points)
+        self._get_collection(len(embeddings[0])).upsert(points)
         return result_ids
 
     def delete(self, ids: Optional[List[str]] = None, **kwargs: Any) -> Optional[bool]:
@@ -429,9 +427,8 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
 
         self._validate_texts_and_sparse(texts_list, metadatas=metadatas, ids=ids)
         embeddings = self._embedding.embed_documents(texts_list)
-        collection = self._get_collection(len(embeddings[0]))
         result_ids, points = self._texts_to_points(texts_list, embeddings, metadatas, ids)
-        collection.upsert_bulk(points)
+        self._get_collection(len(embeddings[0])).upsert_bulk(points)
         return result_ids
 
     def get_by_ids(self, ids: List[str], **kwargs: Any) -> List[Document]:
@@ -519,13 +516,11 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         )
 
         embeddings = self._embedding.embed_documents(texts_list)
-        collection = self._get_collection(len(embeddings[0]))
-
         _result_ids, points = self._texts_to_points(
             texts_list, embeddings, metadatas, ids, sparse_vectors,
         )
 
-        collection.stream_insert(points)
+        self._get_collection(len(embeddings[0])).stream_insert(points)
         return len(points)
 
     def add_texts_streaming(
@@ -570,9 +565,9 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         if embeddings is None:
             embeddings = self._embedding.embed_documents(texts_list)
 
-        collection = self._get_collection(len(embeddings[0]))
         result_ids, points = self._texts_to_points(texts_list, embeddings, metadatas, ids)
 
+        collection = self._get_collection(len(embeddings[0]))
         _flush_stream_batches(collection, points, batch_size)
 
         return result_ids

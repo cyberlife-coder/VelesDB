@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — Python integrations: metadata is stored whole, and cannot
+  overwrite a field the store writes itself** (integrations, 2026-12-14).
+  Each store put its own fields and the caller's metadata in one flat
+  payload and decided alone what happened when they met. LangChain let the
+  metadata win: `metadatas=[{"text": ...}]` replaced the document's text.
+  LlamaIndex let it win too (`text`, `node_id`) and stored only `str`,
+  `int`, `float` and `bool` values — a list of tags, a nested dict or a
+  `None` vanished without a word. Haystack dropped a `meta` key named
+  `content` or `_doc_id`. After: one rule,
+  `velesdb_common.payload.merge_metadata`, in the three stores — the
+  metadata is stored as given, and a key that is one of the store's own
+  payload fields (LangChain `text`; LlamaIndex `text`, `node_id`,
+  `ref_doc_id`; Haystack `_doc_id`, `content`) is a `ValueError` naming the
+  key and the fields, raised before anything is written. A LlamaIndex node
+  read back carries `ref_doc_id` as its source relationship instead of a
+  metadata entry, so it can be written again; and every node of a write
+  must have an embedding (`sparse_vectors`: one per node). **What to
+  change:** rename a metadata key that collides with one of those fields;
+  read `node.ref_doc_id` rather than `node.metadata["ref_doc_id"]`; filters
+  on non-scalar LlamaIndex metadata now have something to match.
+
 - **BREAKING — LangChain / LlamaIndex graph retrievers: a failure is not
   "no neighbour"** (integrations, 2026-12-14). `GraphRetriever` and
   `GraphQARetriever` logged a failed traversal at debug level and returned

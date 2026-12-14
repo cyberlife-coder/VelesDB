@@ -142,6 +142,12 @@ is detected, in the batch or against a stored document. A point written
 without this store (no `_doc_id` in its payload) is read back as the
 document whose ID is the decimal of its point id.
 
+**Note on `meta`:** A document's `meta` is stored whole next to its content,
+flat in the point's payload. The store writes `_doc_id` and `content` itself,
+so a `meta` key with one of those names is refused with a `ValueError` at
+write time, before anything is written — the same rule as the LangChain and
+LlamaIndex stores (`velesdb_common.payload.merge_metadata`).
+
 **Note on `scale_score`:** When `True` (default), scores are higher-is-closer,
 as Haystack's `DocumentJoiner` and rankers expect: cosine similarities are
 normalised from `[-1, 1]` to `[0, 1]`, a `euclidean` or `hamming` distance `d`

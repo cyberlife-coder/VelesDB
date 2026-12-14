@@ -15,6 +15,7 @@ from haystack.document_stores.types import DuplicatePolicy
 
 import velesdb
 from velesdb_common.collection_admin import CollectionAdminMixin
+from velesdb_common.payload import merge_metadata
 from velesdb_common.fusion import build_fusion_strategy
 from velesdb_common.ids import point_id
 from velesdb_common.scores import (
@@ -216,29 +217,32 @@ def _translate_haystack_filter(
     return {"condition": _translate_condition(filters)}
 
 
+def _doc_payload(doc: Document) -> dict:
+    """The payload of *doc*: the store's own fields, and the meta whole.
+
+    Raises:
+        ValueError: If a ``meta`` key is one of the store's payload fields
+            (``_doc_id``, ``content``) — the one rule of
+            :func:`velesdb_common.payload.merge_metadata`, shared with the
+            LangChain and LlamaIndex stores. It used to be dropped.
+    """
+    fields: dict = {"_doc_id": doc.id}
+    if doc.content is not None:
+        fields["content"] = doc.content
+    return merge_metadata(fields, doc.meta, reserved=_RESERVED_PAYLOAD_KEYS)
+
+
 def _doc_to_point(doc: Document, sparse_vector: Optional[dict] = None) -> dict:
     """Convert a Haystack Document to a VelesDB point dict.
 
-    Reserved payload keys (``_doc_id``, ``content``) are always written from
-    the document's canonical fields, not from ``doc.meta``.  Any meta entry
-    that shares a reserved name is silently dropped from the payload to
-    prevent round-trip corruption.
+    The payload is :func:`_doc_payload`: ``_doc_id`` and ``content`` from
+    the document's own fields, and its ``meta`` whole.
 
     When *sparse_vector* is given (a flat ``dict[int, float]`` or a named
     ``dict[str, dict[int, float]]`` mapping) it is attached so the upsert
     creates the matching sparse index for hybrid retrieval.
     """
-    payload: dict = {}
-    # Merge meta first; reserved keys are excluded so they cannot
-    # clobber the canonical doc identity written below.
-    if doc.meta:
-        for k, v in doc.meta.items():
-            if k not in _RESERVED_PAYLOAD_KEYS:
-                payload[k] = v
-    payload["_doc_id"] = doc.id
-    if doc.content is not None:
-        payload["content"] = doc.content
-    point: dict = {"id": point_id(doc.id), "payload": payload}
+    point: dict = {"id": point_id(doc.id), "payload": _doc_payload(doc)}
     if doc.embedding is not None:
         point["vector"] = list(doc.embedding)
     if sparse_vector is not None:
@@ -301,6 +305,12 @@ def _result_to_doc(
         higher_is_better=higher_is_better,
     )
     return Document(id=doc_id, content=content, meta=meta, score=score)
+
+
+def _refuse_reserved_meta(documents: List[Document]) -> None:
+    """Refuse a write whose meta shadows a payload field, before it starts."""
+    for doc in documents:
+        _doc_payload(doc)
 
 
 def _build_int_id_map(documents: List[Document]) -> Dict[int, str]:
@@ -645,13 +655,15 @@ class VelesDBDocumentStore(CollectionAdminMixin):
             DuplicateDocumentError: When *policy* is ``FAIL`` and at least
                 one document already exists in the store.
             ValueError: When a point id collision is detected — two
-                distinct string IDs that map to the same point id — or
-                when a document has no embedding and the collection stores
-                vectors (nothing is written then).
+                distinct string IDs that map to the same point id — when a
+                document has no embedding and the collection stores
+                vectors, or when a ``meta`` key is a payload field the
+                store writes itself (nothing is written then).
         """
         if not documents:
             return 0
         sparse_by_id = _build_sparse_by_id(documents, sparse_vectors)
+        _refuse_reserved_meta(documents)
         int_id_map = _build_int_id_map(documents)
         col = self._get_collection()
         survivors = _resolve_survivors_for_policy(col, documents, int_id_map, policy)
@@ -697,6 +709,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         """
         if not documents:
             return 0
+        _refuse_reserved_meta(documents)
         sparse_by_id = _build_sparse_by_id(documents, sparse_vectors)
         col = self._get_collection()
         points = _documents_to_points(
@@ -741,6 +754,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         if not documents:
             return 0
         sparse_by_id = _build_sparse_by_id(documents, sparse_vectors)
+        _refuse_reserved_meta(documents)
         int_id_map = _build_int_id_map(documents)
         col = self._get_collection()
         survivors = _resolve_survivors_for_policy(col, documents, int_id_map, policy)

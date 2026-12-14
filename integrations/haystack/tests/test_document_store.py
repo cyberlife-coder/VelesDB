@@ -26,6 +26,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import pytest
+
 # ---------------------------------------------------------------------------
 # Haystack 2.x stubs — mirror the public API surface used by document_store.py
 # ---------------------------------------------------------------------------
@@ -488,24 +490,17 @@ def test_document_metadata_round_trips() -> None:
     assert docs[0].meta.get("source") == "wiki"
 
 
-def test_reserved_meta_keys_do_not_corrupt_payload() -> None:
-    """doc.meta containing reserved keys must not overwrite canonical fields."""
+@pytest.mark.parametrize("key", ["_doc_id", "content"])
+def test_a_meta_key_named_like_a_payload_field_is_refused(key: str) -> None:
+    """Such a key used to be dropped from the payload without a word."""
     store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_reserved")
-    # A user accidentally sets meta keys that clash with our reserved names.
-    store.write_documents([
-        Document(
-            id="safe",
-            content="real content",
-            embedding=[0.1],
-            meta={"_doc_id": "evil_id", "content": "evil content"},
-        )
-    ])
-    docs = store.filter_documents()
-    assert docs[0].id == "safe", "_doc_id must come from doc.id, not meta"
-    assert docs[0].content == "real content", "content must come from doc.content, not meta"
-    # Reserved keys should not leak back into meta on retrieval.
-    assert "_doc_id" not in docs[0].meta
-    assert "content" not in docs[0].meta
+
+    with pytest.raises(ValueError, match=f"Metadata key '{key}' is a payload field"):
+        store.write_documents([
+            Document(id="safe", content="real content", embedding=[0.1], meta={key: "evil"})
+        ])
+
+    assert store._collection is None
 
 
 def test_a_read_on_a_store_with_no_collection_creates_none() -> None:
