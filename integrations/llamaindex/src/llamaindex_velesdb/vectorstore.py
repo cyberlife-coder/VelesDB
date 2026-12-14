@@ -196,11 +196,17 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 - "rabitq": RaBitQ with scalar correction (32x compression, good recall).
 
                 Examples: ``storage_mode="int8"`` is equivalent to ``storage_mode="sq8"``.
-            search_quality: Optional default quality preset for all queries:
+            search_quality: Optional default quality preset of the dense
+                searches the engine tunes with one — :meth:`query` in the
+                default mode (and what runs through it) and :meth:`query_ids`:
                 ``"fast"``, ``"balanced"``, ``"accurate"``, ``"perfect"``,
                 ``"autotune"``, ``"custom:N"``, ``"adaptive:MIN:MAX"``.
                 ``None`` uses the built-in search. Per-call override:
-                pass ``search_quality=`` to :meth:`query`.
+                pass ``search_quality=`` to :meth:`query`. Not applied
+                where the engine takes no preset: a dense + sparse search,
+                :meth:`batch_query`, :meth:`multi_query_search`,
+                :meth:`query_with_ef` (its own ``ef_search``), the text and
+                hybrid modes.
             config: Optional :class:`velesdb.VelesConfigOptions` engine
                 configuration, forwarded verbatim to ``velesdb.Database``
                 when the connection is opened. ``None`` (default) keeps the

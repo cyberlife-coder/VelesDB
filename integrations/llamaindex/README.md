@@ -220,13 +220,13 @@ the metric's direction, the direction of a `NEAR` score.
 
 #### `search_quality` — Quality Presets
 
-Control the recall/latency trade-off for all queries with a single parameter set
-at construction time or overridden per-call via `query()` kwargs.
+Control the recall/latency trade-off of the dense searches with a single
+parameter set at construction time or overridden per-call via `query()` kwargs.
 
 ```python
 from llama_index.core.vector_stores.types import VectorStoreQuery
 
-# Set once on the store — applies to every query() call
+# Set once on the store — applies to every dense query() and to query_ids()
 tuned = VelesDBVectorStore(
     path="./tuned_data",
     search_quality="accurate",   # higher recall at the cost of latency
@@ -252,10 +252,15 @@ Accepted values:
 | `"custom:N"` | Explicit ef_search (e.g. `"custom:256"`) |
 | `"adaptive:MIN:MAX"` | Adaptive ef range (e.g. `"adaptive:32:512"`) |
 
-The preset applies next to a filter too. A dense + sparse search
-(`sparse_vector=...`) takes no preset: the store's default is not applied to
-it, and a `search_quality` passed in the same call is refused with a
-`ValueError`.
+The preset applies next to a filter too. It applies where the engine tunes a
+search with one: `query()` in the default mode (and the retrievers and
+`query_with_score_threshold`, which run through it) and `query_ids()`. The
+engine takes no preset for the others, and the store's default is not
+applied to them: `batch_query()` (one engine batch), `multi_query_search()`
+(fused queries), `query_with_ef()` (its `ef_search` is the setting), the
+`TEXT_SEARCH` and `HYBRID` modes, `hybrid_query()` and `text_query()` (BM25),
+and a dense + sparse search (`sparse_vector=...`), where a `search_quality`
+passed in the same call is refused with a `ValueError`.
 
 #### Dense + sparse search
 

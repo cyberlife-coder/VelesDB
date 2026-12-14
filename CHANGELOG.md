@@ -2189,6 +2189,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **LlamaIndex: the store's `search_quality` applies to `query_ids()`,
+  and the docs say where it applies** (integrations, 2026-12-14). Only
+  `query()` in the default mode read the store-level preset, while the
+  README and the constructor said "for all queries" / "every query()
+  call": `query_ids()`, a dense search through the same engine call, ran
+  without it. After: `query_ids()` applies it; the README and the
+  docstring list where the engine takes no preset and the default is not
+  applied — `batch_query()`, `multi_query_search()`, `query_with_ef()`
+  (its `ef_search` is the setting), the text and hybrid modes, and a dense
+  + sparse search.
+
 - **LlamaIndex: `delete(ref_doc_id)` deletes the nodes of that document
   only** (integrations, 2026-12-14). It deleted every node whose
   `ref_doc_id` matched and then the point the document id names, whatever

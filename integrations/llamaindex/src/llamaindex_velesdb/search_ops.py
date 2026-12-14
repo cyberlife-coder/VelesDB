@@ -520,7 +520,8 @@ class SearchOpsMixin:
         """Query returning only node ids.
 
         The ids are the nodes' own — the ones :meth:`query` returns and
-        :meth:`get_nodes` takes — not the engine's point ids.
+        :meth:`get_nodes` takes — not the engine's point ids. The store's
+        ``search_quality`` applies, as in :meth:`query`.
 
         Args:
             query_embedding: Dense query vector.
@@ -538,5 +539,8 @@ class SearchOpsMixin:
         collection = self._stored_collection(len(query_embedding))
         if collection is None:
             return []
-        results, _fused = vector_search(collection, query_embedding, top_k)
+        quality = resolve_search_quality(None, getattr(self, "_search_quality", None), None)
+        results, _fused = vector_search(
+            collection, query_embedding, top_k, search_quality=quality
+        )
         return [self._node_from_result(result).node_id for result in results]
