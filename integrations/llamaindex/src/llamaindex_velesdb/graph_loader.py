@@ -24,15 +24,12 @@ import logging
 
 from velesdb_common.ids import stable_hash_id
 
+from velesdb import EdgeExistsError as _EdgeExistsError
+from velesdb import GraphStore as _GraphStore
+
 from llamaindex_velesdb._common import open_database as _open_database, point_id
 
 logger = logging.getLogger(__name__)
-
-try:
-    from velesdb import EdgeExistsError as _EdgeExistsError
-except (ImportError, AttributeError):  # pragma: no cover — no binding, no graph store to raise it
-    class _EdgeExistsError(Exception):  # type: ignore[no-redef]
-        """Stand-in when ``velesdb`` is absent: nothing raises it then."""
 
 if TYPE_CHECKING:
     from llamaindex_velesdb.vectorstore import VelesDBVectorStore
@@ -255,12 +252,7 @@ class GraphLoader:
         # Legacy in-memory graph store fallback.
         self._graph_store = getattr(vector_store, "_graph_store", None)
         if self._graph_store is None and self._native_graph is None:
-            try:
-                import velesdb
-
-                self._graph_store = velesdb.GraphStore()
-            except Exception:
-                self._graph_store = None
+            self._graph_store = _GraphStore()
 
     def add_node(
         self,

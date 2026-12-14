@@ -13,7 +13,7 @@ authors = [
 ]
 requires-python = ">=3.10"
 dependencies = [
-    "velesdb>=3.8.0",
+    "velesdb>=8.2.0",
 ]
 
 [tool.setuptools.packages.find]

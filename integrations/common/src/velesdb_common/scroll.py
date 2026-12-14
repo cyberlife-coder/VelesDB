@@ -37,8 +37,8 @@ def scroll_one_batch(
         the last point ID (``int``) or ``None`` when the collection is
         exhausted.
     """
-    # O(1) cursor seek via the native binding (velesdb >= 3.8.0, this package's
-    # minimum). Returns ``(points, next_cursor)`` directly — no re-scan.
+    # O(1) cursor seek via the native binding. Returns
+    # ``(points, next_cursor)`` directly — no re-scan.
     return collection.scroll_batch(cursor, batch_size, filter)
 
 

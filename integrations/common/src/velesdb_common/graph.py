@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, List, Tuple
 
+from velesdb_common._binding import load_binding
+
 
 def parse_graph_traverse_results(response: Any) -> List[Tuple[int, int]]:
     """Parse a VelesDB REST graph traversal response into ``(target_id, depth)`` pairs.
@@ -122,17 +124,11 @@ def open_native_graph(
         PyGraphCollection instance.
 
     Raises:
-        ImportError: If the *velesdb* package is not installed.
+        ImportError: If the *velesdb* package is not installed; a binding
+            that is installed and fails to load raises its own error.
         ValueError: If the graph collection cannot be found.
     """
-    try:
-        import velesdb  # type: ignore[import]
-    except ImportError as exc:
-        raise ImportError(
-            "The 'velesdb' package is required for native mode. "
-            "Install it with: pip install velesdb"
-        ) from exc
-
+    velesdb = load_binding()
     if config is not None:
         db = velesdb.Database(db_path, config=config)
     else:

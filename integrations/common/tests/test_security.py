@@ -298,13 +298,6 @@ def test_validate_named_sparse_vector_empty_dict_is_flat():
     assert validate_named_sparse_vector({}) == {}
 
 
-_requires_core_quality_parser = pytest.mark.skipif(
-    security._core_validate_search_quality is None,
-    reason="installed velesdb predates velesdb.validate_search_quality",
-)
-
-
-@_requires_core_quality_parser
 class TestSearchQualityIsCoresGrammar:
     """search_quality is checked by velesdb-core's parser, through the
     binding, so it accepts and refuses exactly what a search does (#2275)."""
@@ -337,12 +330,7 @@ class TestSearchQualityIsCoresGrammar:
         assert "5000" in str(ours.value)
 
 
-def test_search_quality_without_the_core_parser_is_left_to_the_binding(monkeypatch):
-    """A wheel older than velesdb.validate_search_quality: no local grammar
-    stands in for core's, the type is still checked, and the binding refuses
-    a bad mode at search time."""
-    monkeypatch.setattr(security, "_core_validate_search_quality", None)
-    assert validate_search_quality("Custom:8") == "custom:8"
+def test_search_quality_type_is_checked_before_core_reads_it():
     with pytest.raises(SecurityError, match="must be a string"):
         validate_search_quality(42)
 

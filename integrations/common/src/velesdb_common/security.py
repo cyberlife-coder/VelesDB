@@ -13,6 +13,8 @@ import os
 import re
 from typing import Any
 
+from velesdb_common._binding import binding_names
+
 # ---------------------------------------------------------------------------
 # Security constants
 # ---------------------------------------------------------------------------
@@ -25,43 +27,21 @@ MAX_DIMENSION = 65_536           # Max vector dimension (reasonable for any mode
 MIN_DIMENSION = 1
 MAX_PATH_LENGTH = 4096           # Max path length
 
-# Canonical metric / storage-mode name sets. Single-sourced from the compiled
-# ``velesdb`` binding (``DISTANCE_METRICS`` / ``STORAGE_MODES``), themselves
-# generated from velesdb-core's ``DistanceMetric`` / ``StorageMode`` variants.
-# Fall back to the historical literals when the wheel is unavailable so this
-# package still imports without the native extension (e.g. docs-only checkouts).
-# The drift guard in ``tests/test_security.py`` asserts exact equality with the
-# binding lists whenever the wheel is present.
-_FALLBACK_METRICS = frozenset({"cosine", "euclidean", "dot", "hamming", "jaccard"})
-_FALLBACK_STORAGE_MODES = frozenset({"full", "sq8", "binary", "pq", "rabitq"})
-# Canonical filter condition-type tags (velesdb-core ``Condition`` serde tags),
-# single-sourced from the binding (``velesdb.CONDITION_TYPES``). The literal here
-# is only the offline fallback used when the native wheel is unavailable. This is
-# the SINGLE MIT-side definition; ``filter_ops`` imports it instead of re-listing
-# the vocabulary.
-_FALLBACK_CONDITION_TYPES = frozenset({
-    "eq", "neq", "gt", "gte", "lt", "lte", "in", "contains",
-    "is_null", "is_not_null", "and", "or", "not", "like", "ilike",
-    "array_contains", "array_contains_any", "array_contains_all",
-    "geo_distance", "geo_bbox",
-})
-
-try:
-    import velesdb as _velesdb
-
-    ALLOWED_METRICS = frozenset(_velesdb.DISTANCE_METRICS)
-    ALLOWED_STORAGE_MODES = frozenset(_velesdb.STORAGE_MODES)
-    ALLOWED_CONDITION_TYPES = frozenset(_velesdb.CONDITION_TYPES)
-except (ImportError, AttributeError):
-    ALLOWED_METRICS = _FALLBACK_METRICS
-    ALLOWED_STORAGE_MODES = _FALLBACK_STORAGE_MODES
-    ALLOWED_CONDITION_TYPES = _FALLBACK_CONDITION_TYPES
-# velesdb-core's search quality parser, through the binding (velesdb >= 8.0.0).
-# There is no literal fallback: this package keeps no copy of the grammar.
-try:
-    from velesdb import validate_search_quality as _core_validate_search_quality
-except ImportError:
-    _core_validate_search_quality = None
+# Canonical metric / storage-mode / filter condition names, and the search
+# quality grammar: velesdb-core's, read through the binding
+# (``DISTANCE_METRICS`` / ``STORAGE_MODES`` / ``CONDITION_TYPES`` /
+# ``validate_search_quality``). This package keeps no copy of any of them.
+(
+    _DISTANCE_METRICS,
+    _STORAGE_MODES,
+    _CONDITION_TYPES,
+    _core_validate_search_quality,
+) = binding_names(
+    "DISTANCE_METRICS", "STORAGE_MODES", "CONDITION_TYPES", "validate_search_quality"
+)
+ALLOWED_METRICS = frozenset(_DISTANCE_METRICS)
+ALLOWED_STORAGE_MODES = frozenset(_STORAGE_MODES)
+ALLOWED_CONDITION_TYPES = frozenset(_CONDITION_TYPES)
 # Aliases accepted by the Rust core via ``from_str_with_aliases()``.
 # Maps alias → canonical name (same set of aliases as Rust).
 STORAGE_MODE_ALIASES: dict[str, str] = {
@@ -483,9 +463,6 @@ def validate_search_quality(quality: str) -> str:
     ``ef_search`` range (16-4096) and ``MIN <= MAX``. A mode refused here is one
     every search would refuse, with the same message.
 
-    With a ``velesdb`` older than that function (< 8.0.0) only the type is
-    checked here; the binding still refuses an invalid mode, at search time.
-
     Args:
         quality: Search quality preset or custom/adaptive string.
 
@@ -499,11 +476,10 @@ def validate_search_quality(quality: str) -> str:
         raise SecurityError(
             f"search_quality must be a string, got {type(quality).__name__}"
         )
-    if _core_validate_search_quality is not None:
-        try:
-            _core_validate_search_quality(quality)
-        except ValueError as exc:
-            raise SecurityError(f"Invalid search_quality: {exc}") from exc
+    try:
+        _core_validate_search_quality(quality)
+    except ValueError as exc:
+        raise SecurityError(f"Invalid search_quality: {exc}") from exc
     return quality.lower()
 
 

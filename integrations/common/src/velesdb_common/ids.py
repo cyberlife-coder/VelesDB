@@ -25,12 +25,11 @@ import hashlib
 import secrets
 import time
 
-try:
-    # velesdb-core's canonical string -> u64 derivation, through the binding
-    # (velesdb >= 8.0.0). This package keeps no copy of it.
-    from velesdb import hash_id as _core_hash_id
-except ImportError:
-    _core_hash_id = None
+from velesdb_common._binding import binding_names
+
+# velesdb-core's canonical string -> u64 derivation, through the binding.
+# This package keeps no copy of it.
+(_core_hash_id,) = binding_names("hash_id")
 
 
 def make_initial_id_counter() -> int:
@@ -73,7 +72,7 @@ def stable_hash_id(value: str, *, algorithm: str = "sha256") -> int:
               must agree with the ID core or ``velesdb-migrate`` would derive
               for the same string — e.g. correlating a document ingested via
               LangChain/LlamaIndex/Haystack with the same document migrated
-              via ``velesdb-migrate``. Needs velesdb >= 8.0.0.
+              via ``velesdb-migrate``.
 
     Returns:
         A deterministic non-negative integer ID; see `algorithm` above for
@@ -81,18 +80,11 @@ def stable_hash_id(value: str, *, algorithm: str = "sha256") -> int:
 
     Raises:
         ValueError: if `algorithm` is not ``"sha256"`` or ``"fnv1a"``.
-        ImportError: for ``"fnv1a"``, when the installed ``velesdb`` predates
-            ``velesdb.hash_id`` (or is not installed).
     """
     if algorithm == "sha256":
         hash_bytes = hashlib.sha256(value.encode("utf-8")).digest()
         # Use 8 bytes (64 bits) and clear the sign bit to stay in positive i64 range.
         return int.from_bytes(hash_bytes[:8], byteorder="big") & 0x7FFFFFFFFFFFFFFF
     if algorithm == "fnv1a":
-        if _core_hash_id is None:
-            raise ImportError(
-                "stable_hash_id(algorithm='fnv1a') is velesdb.hash_id, which needs "
-                "velesdb >= 8.0.0; the installed velesdb does not provide it"
-            )
         return _core_hash_id(value)
     raise ValueError(f"Unknown stable_hash_id algorithm: {algorithm!r} (expected 'sha256' or 'fnv1a')")

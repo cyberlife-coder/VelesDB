@@ -13,27 +13,16 @@ well as the metric: core's ``FusionStrategy::fused_direction``, read through
 normalised (relative score) fusions are higher-is-better under every metric;
 average, maximum and weighted keep a distance metric's units.
 
-A wheel older than the binding exports (velesdb < 8.0.0) falls back to the
-literal sets below so this package still imports and ranks correctly; the
-drift guards in ``tests/test_scores.py`` assert they equal the binding
-whenever the binding provides the functions.
+Neither is restated here: this package keeps no table of directions.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-_FALLBACK_HIGHER_IS_BETTER = frozenset({"cosine", "dot", "jaccard"})
+from velesdb_common._binding import binding_names
 
-# The strategies whose fused scores stay in the branches' units, by the names
-# the literal fusion dispatch of an older wheel accepts
-# (``velesdb_common.fusion._literal_fusion_strategy``).
-_FALLBACK_SCORE_SPACE_FUSIONS = frozenset({"average", "maximum", "weighted"})
-
-try:
-    from velesdb import metric_higher_is_better as _core_higher_is_better
-except ImportError:
-    _core_higher_is_better = None
+(_core_higher_is_better,) = binding_names("metric_higher_is_better")
 
 
 def metric_higher_is_better(metric: str) -> bool:
@@ -42,9 +31,7 @@ def metric_higher_is_better(metric: str) -> bool:
     Raises:
         ValueError: from the binding, for a metric core does not know.
     """
-    if _core_higher_is_better is not None:
-        return _core_higher_is_better(metric)
-    return metric.lower() in _FALLBACK_HIGHER_IS_BETTER
+    return _core_higher_is_better(metric)
 
 
 def fused_higher_is_better(strategy: Any, fusion: str, metric: str) -> bool:
@@ -55,17 +42,13 @@ def fused_higher_is_better(strategy: Any, fusion: str, metric: str) -> bool:
 
     Args:
         strategy: The ``velesdb.FusionStrategy`` the search ran with.
-        fusion: The name it was built from; read only by the fallback for a
-            wheel whose ``FusionStrategy`` cannot answer.
+        fusion: The name it was built from. Not read: the strategy answers.
         metric: The collection's distance metric.
 
     Raises:
         ValueError: from the binding, for a metric core does not know.
     """
-    from_core = getattr(strategy, "fused_higher_is_better", None)
-    if from_core is not None:
-        return from_core(metric)
-    return fusion not in _FALLBACK_SCORE_SPACE_FUSIONS or metric_higher_is_better(metric)
+    return strategy.fused_higher_is_better(metric)
 
 
 def to_similarity(score: float, higher_is_better: bool) -> float:

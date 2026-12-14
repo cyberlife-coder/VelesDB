@@ -9,6 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (Python integrations): one `velesdb` floor, and no degraded
+  mode behind it** (integrations, 2026-12-14). `velesdb-common` declared
+  `velesdb>=3.8.0`, `langgraph-velesdb` `>=5.0.0`, the three others
+  `>=5.1.0`, while their code called names only 8.x exports. Behind those
+  floors sat code for wheels the packages could not work with: literal
+  copies of core's metric directions, fusion names and default weights,
+  used when the binding lacked the function; `try: import velesdb / except
+  ImportError` blocks that turned a binding installed but failing to load
+  (a missing shared library, a dependency of its own) into "pip install
+  velesdb", or into a store with a feature quietly switched off; LangGraph
+  tools that answered `{"error": "feedback requires velesdb > 3.12.0"}`.
+  After: the five packages declare `velesdb>=8.2.0`
+  (`velesdb_common._binding.FLOOR`); `load_binding()` is the one place that
+  decides the binding is absent — a `ModuleNotFoundError` whose `name` is
+  `velesdb` — and every other import error reaches the caller as it is; a
+  binding that lacks a name the floor exports fails the import naming its
+  version and the floor. `velesdb_common.fusion` no longer exports
+  `resolve_weighted_params` or the `DEFAULT_WEIGHTED_*` literals (an unset
+  weight is core's default because core fills it in), `llamaindex_velesdb`
+  always exports its memory classes, and the LangGraph tools call the
+  `MemoryService` method of their name.
+  What to change: install `velesdb>=8.2.0`; pip now refuses an older wheel
+  next to these packages. Code that read `resolve_weighted_params` /
+  `DEFAULT_WEIGHTED_*` passes the weights it wants to
+  `build_fusion_strategy`, or none. Code that tested
+  `llamaindex_velesdb.VelesDBChatMemory is None`, or matched the LangGraph
+  `{"error": "... requires velesdb ..."}` payload, can drop that branch.
+
 - **BREAKING (TypeScript SDK): one id gate for both backends, every id
   through it** (sdk, 2026-12-14). Before, an id was read by three different
   rules. REST refused a point id that was not a u64 (`ValidationError`),

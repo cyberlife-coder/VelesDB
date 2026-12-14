@@ -40,18 +40,7 @@ from llamaindex_velesdb._common import (
     point_id,
 )
 
-# Lazy VelesDBError resolution. `velesdb` is a runtime dependency for
-# every user of this integration (they pass a `velesdb.Collection`
-# instance to the retriever), but the integration package itself is
-# importable without it (e.g. for documentation, type-stubs, or smoke
-# tests running without the compiled Rust extension). When the typed
-# exception hierarchy is available we catch it alongside the built-in
-# errors; otherwise we fall back to `Exception` which never breaks the
-# defensive `try`/`except` logic below.
-try:
-    from velesdb import VelesDBError as _VelesDBError
-except (ImportError, AttributeError):  # pragma: no cover — optional dependency fallback
-    _VelesDBError = Exception  # type: ignore[misc,assignment]
+from velesdb import VelesDBError as _VelesDBError
 
 logger = logging.getLogger(__name__)
 

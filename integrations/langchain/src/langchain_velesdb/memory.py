@@ -46,13 +46,7 @@ except ImportError:
         "Install with: pip install langchain"
     )
 
-try:
-    import velesdb
-except ImportError:
-    raise ImportError(
-        "velesdb is required for VelesDBChatMemory. "
-        "Install with: pip install velesdb"
-    )
+import velesdb
 
 
 # Map a stored episodic role to its LangChain message class.  Roles that are

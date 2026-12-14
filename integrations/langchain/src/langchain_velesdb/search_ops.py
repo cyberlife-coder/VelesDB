@@ -34,17 +34,8 @@ from langchain_velesdb.security import (
     validate_column_name,
 )
 
-# Lazy VelesDBError resolution. See `graph_retriever.py` for the full
-# rationale — in short, the integration is importable without the
-# compiled `velesdb` extension, so we fall back to `Exception` when
-# the typed class is unavailable, ensuring the defensive try/except
-# blocks below still catch the fallback path regardless of runtime.
-try:
-    from velesdb import VelesDBError as _VelesDBError
-    from velesdb import SearchOptions as _SearchOptions
-except (ImportError, AttributeError):  # pragma: no cover — optional dependency fallback
-    _VelesDBError = Exception  # type: ignore[misc,assignment]
-    _SearchOptions = None  # type: ignore[assignment]
+from velesdb import SearchOptions as _SearchOptions
+from velesdb import VelesDBError as _VelesDBError
 
 logger = logging.getLogger(__name__)
 

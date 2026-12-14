@@ -41,16 +41,16 @@ direct use by end users.
 
 | Export | Type | Description |
 |--------|------|-------------|
-| `stable_hash_id` | function | Deterministic 64-bit hash of an input string (used as collection-stable ID). SHA-256 by default; pass `algorithm="fnv1a"` to get VelesDB core's/`velesdb-migrate`'s FNV-1a IDs, which calls `velesdb.hash_id` (velesdb >= 8.0.0; `ImportError` with an older wheel) — see [KNOWN_LIMITATIONS #12](../../docs/reference/KNOWN_LIMITATIONS.md#12-string--u64-point-id-hashing-differs-across-components) before switching |
+| `stable_hash_id` | function | Deterministic 64-bit hash of an input string (used as collection-stable ID). SHA-256 by default; pass `algorithm="fnv1a"` to get VelesDB core's/`velesdb-migrate`'s FNV-1a IDs, which calls `velesdb.hash_id` — see [KNOWN_LIMITATIONS #12](../../docs/reference/KNOWN_LIMITATIONS.md#12-string--u64-point-id-hashing-differs-across-components) before switching |
 | `make_initial_id_counter` | function | Builds a thread-safe sequential ID counter seeded from existing collection state |
 
 **Score helpers**
 
 | Export | Type | Description |
 |--------|------|-------------|
-| `metric_higher_is_better` | function | Whether a higher score is a closer match under a metric (cosine, dot, jaccard: yes; euclidean, hamming: no), read from `velesdb.metric_higher_is_better`, with a literal fallback for a wheel older than 8.0.0 |
+| `metric_higher_is_better` | function | Whether a higher score is a closer match under a metric (cosine, dot, jaccard: yes; euclidean, hamming: no), read from `velesdb.metric_higher_is_better` |
 | `score_to_similarity` | function | A raw single-metric score as a higher-is-closer similarity: similarities pass through, a distance `d` becomes `1 / (1 + d)` |
-| `fused_higher_is_better` | function | Whether a `multi_query_search` score fused by a strategy is higher-is-closer under a metric (RRF, relative score: always; average, maximum, weighted: only under a similarity metric), read from `FusionStrategy.fused_higher_is_better`, with a literal fallback for a wheel older than 8.0.0 |
+| `fused_higher_is_better` | function | Whether a `multi_query_search` score fused by a strategy is higher-is-closer under a metric (RRF, relative score: always; average, maximum, weighted: only under a similarity metric), read from `FusionStrategy.fused_higher_is_better` |
 | `to_similarity` | function | A score of known direction as a higher-is-closer similarity: a higher-is-better score passes through, a lower-is-better `d` becomes `1 / (1 + d)` |
 
 **Memory helpers**
@@ -83,15 +83,15 @@ direct use by end users.
 | `validate_weight` | function | Fusion weight in `[0.0, 1.0]` |
 | `validate_sparse_vector` | function | Sparse pair list bounds |
 | `validate_named_sparse_vector` | function | Named sparse-index mapping (`{"bge_m3": {0: 1.5}}`) — index names and pair bounds |
-| `validate_search_quality` | function | A search quality mode, checked by velesdb-core's parser through `velesdb.validate_search_quality` (velesdb >= 8.0.0; an older wheel checks only the type and refuses a bad mode at search time) |
+| `validate_search_quality` | function | A search quality mode, checked by velesdb-core's parser through `velesdb.validate_search_quality` |
 
 **Security: constants**
 
 | Export | Type | Description |
 |--------|------|-------------|
-| `ALLOWED_METRICS` | set | Canonical metric strings (cosine, euclidean, dot, …); single-sourced from `velesdb.DISTANCE_METRICS`, with a literal fallback when the wheel is absent |
-| `ALLOWED_STORAGE_MODES` | set | Canonical storage modes (full, sq8, binary, pq, rabitq); single-sourced from `velesdb.STORAGE_MODES`, with a literal fallback when the wheel is absent |
-| `ALLOWED_CONDITION_TYPES` | set | Canonical procedural condition types; single-sourced from `velesdb.CONDITION_TYPES`, with a literal fallback when the wheel is absent |
+| `ALLOWED_METRICS` | set | Canonical metric strings (cosine, euclidean, dot, …); single-sourced from `velesdb.DISTANCE_METRICS` |
+| `ALLOWED_STORAGE_MODES` | set | Canonical storage modes (full, sq8, binary, pq, rabitq); single-sourced from `velesdb.STORAGE_MODES` |
+| `ALLOWED_CONDITION_TYPES` | set | Canonical procedural condition types; single-sourced from `velesdb.CONDITION_TYPES` |
 | `STORAGE_MODE_ALIASES` | dict | Alias → canonical mapping (e.g. `int8` → `sq8`) |
 | `DEFAULT_TIMEOUT_MS` | int | Default timeout used when callers don't specify one |
 | `MIN_DIMENSION` / `MAX_DIMENSION` | int | Vector dimension bounds |

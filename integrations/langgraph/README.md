@@ -98,40 +98,12 @@ tools["recall_fused"].invoke({"query": "what changed this week", "date_field": "
 
 ## Compatibility
 
-This package declares a floor of `velesdb>=5.0.0` — the release that
-carries the `load_working_context` `{found, working, other_sessions}`
-envelope this toolkit relays, plus `feedback`, `save_working_context` and
-the automatic `_veles_date` metadata stamp. The floor moved from 3.12.0
-with the 5.0.0 train, exactly as the changelog mandated: it could not be
-raised in advance because the version that carries the envelope did not
-exist yet. The call-time detection below remains as a net for an
-environment that pins an older wheel by hand, e.g.:
-
-```json
-{"error": "feedback requires velesdb > 3.12.0 — upgrade with `pip install -U velesdb`"}
-```
-
-so a single unsupported call surfaces to the agent as a normal tool result it
-can react to, instead of an uncaught `AttributeError` killing the whole graph
-run. `recall_where`/`recall_fused` still work, but their `metadata` stays
-empty for auto-dating until you upgrade. `forget` works on 3.12.0 too, but
-returns `None` instead of a `True`/`False` existed-or-not signal. Upgrading
-past 3.12.0 (`pip install -U velesdb`) removes all of these degradations.
-
-**A second failure mode, which no version floor can express.**
-`load_working_context` returns `{found, working, other_sessions}` — the
-envelope this toolkit's docstring describes to the model. Wheels published
-*before* that change have the method and return the **bare** working context
-(or `None`), so the presence check above passes and the description becomes
-false: the model reads `found` as `None`, treats a resumable session as a
-fresh start, and restarts on top of live work. The tool therefore inspects
-what it got back and reports the drift as a normal error payload:
-
-```json
-{"error": "load_working_context returned the pre-envelope shape: the installed velesdb has the method but predates the {found, working, other_sessions} envelope this package documents. ..."}
-```
-
-Presence is not shape, and `hasattr` only ever proved presence.
+This package declares `velesdb>=8.2.0`, the floor of every VelesDB Python
+integration. Each tool calls the `MemoryService` method of its name and
+relays what it returns: `load_working_context` its
+`{found, working, other_sessions}` envelope, `forget` a `True`/`False`
+existed-or-not signal. Nothing stands in for a method an older wheel lacks —
+that wheel is below the floor, and pip refuses to install the two together.
 
 `list_working_contexts` (browse saved sessions for a project) is deliberately
 not exposed here, though the `velesdb` Python binding does provide it
