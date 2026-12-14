@@ -18,6 +18,7 @@ import velesdb
 from haystack_velesdb.filters import translate_filters
 from velesdb_common.arguments import in_batches, require_count, require_one_per_item
 from velesdb_common.collection_admin import CollectionAdminMixin
+from velesdb_common.database import open_database
 from velesdb_common.payload import merge_metadata
 from velesdb_common.fusion import build_fusion_strategy
 from velesdb_common.ids import point_id
@@ -395,11 +396,16 @@ class VelesDBDocumentStore(CollectionAdminMixin):
     def _get_db(self) -> Any:
         """Return the VelesDB database handle, opening it as needed.
 
+        The handle is the process's one handle on the path
+        (:func:`velesdb_common.database.open_database`): two stores on one
+        path — an indexing and a query pipeline, a store per collection —
+        share it.
+
         Required by ``CollectionAdminMixin`` (``get_stats``/``analyze``/
         ``train_pq``/``create_metadata_collection`` all go through this).
         """
         if self._db is None:
-            self._db = velesdb.Database(self._path)
+            self._db = open_database(self._path)
         return self._db
 
     def _configured_metric(self) -> str:

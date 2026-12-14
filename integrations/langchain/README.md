@@ -140,6 +140,13 @@ A keyword argument a method does not read is a `TypeError`, not a silent no-op: 
 - `is_empty()` - Check if collection is empty
 - `scroll(batch_size=100, filter=None)` - Iterate over all points in stable batches without a query vector
 
+**One database directory, one process.** Within a process, every store, graph retriever and memory
+on the same `path` shares one database handle (`velesdb_common.database`):
+one store per collection, or a memory beside a store, work side by side. Across processes the engine's lock
+remains — a second process that opens the directory gets
+`[VELES-031] Database is already opened by another process`; serve several
+processes from one `velesdb-server` instead.
+
 ## Advanced Features
 
 ### Multi-Query Fusion (MQG)

@@ -95,8 +95,8 @@ class GraphRetriever(BaseRetriever):
     Args:
         vector_store: VelesDBVectorStore instance.
         mode: Operation mode, either ``"native"`` or ``"rest"`` (default: ``"native"``).
-        db_path: Filesystem path to VelesDB data directory (native mode).
-            If omitted, inferred from ``vector_store._db_path`` / ``_path``.
+        db_path: The database directory that holds the graph collection
+            (native mode). Defaults to the vector store's own database.
         graph_collection_name: Name of the graph collection (native mode).
         server_url: URL of VelesDB server (REST mode only).
         seed_k: Number of vector search hits the graph is expanded from
@@ -184,21 +184,18 @@ class GraphRetriever(BaseRetriever):
     def _init_native_graph(self) -> Any:
         """Resolve the shared Database and open the native graph collection.
 
-        Reuses the vector store's lazy Database instance (via ``_get_db()``)
-        instead of opening a second ``velesdb.Database`` on the same path,
-        which would trigger VELES-031 (exclusive write-lock error).
-
-        If the vector store does not expose ``_get_db``, falls back to the
-        shared ``open_native_graph`` helper which opens its own Database.
-        In that case the caller must ensure the vector store's Database is
-        not already open on the same path.
+        ``db_path`` names the database that holds the graph; without it the
+        graph is read from the vector store's own database (its
+        ``_get_db()``, or its path). Either way the handle is the
+        process's one handle on that path
+        (:func:`velesdb_common.database.open_database`).
         """
         if not self.graph_collection_name:
             raise ValueError(
                 "Native mode requires 'graph_collection_name'."
             )
         get_db = getattr(self.vector_store, "_get_db", None)
-        if get_db is not None:
+        if self.db_path is None and get_db is not None:
             return self._open_graph_from_shared_db(get_db)
         return self._open_graph_from_path()
 

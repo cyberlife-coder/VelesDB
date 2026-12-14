@@ -131,6 +131,13 @@ A method reads the keyword arguments named above and refuses any other with a `T
 
 A node's metadata is stored whole next to its text, in one flat payload: lists, nested dicts and `None` included. The store writes `text`, `node_id` and `ref_doc_id` itself, so a metadata key with one of those names is refused with a `ValueError`; `ref_doc_id` comes back as the node's source relationship, not as metadata. Every node of a write must carry an embedding.
 
+**One database directory, one process.** Within a process, every store, graph loader, graph retriever and memory
+on the same `path` shares one database handle (`velesdb_common.database`):
+`VelesDBVectorStore.from_dict(store.to_dict())` beside the first store, or one store per collection, work side by side. Across processes the engine's lock
+remains — a second process that opens the directory gets
+`[VELES-031] Database is already opened by another process`; serve several
+processes from one `velesdb-server` instead.
+
 ## Advanced Features
 
 ### Multi-Query Fusion (MQG)

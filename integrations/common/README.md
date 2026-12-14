@@ -41,6 +41,15 @@ direct use by end users.
 | `GraphOpsBase` | class | Base class for graph query helpers used by both integrations. Owns the rule for a store with no collection: a VelesQL statement (`query`, `match_query`, `explain`) raises a `ValueError` naming the collection, and refuses a keyword it does not read |
 | `MATCH_OPTIONS` | tuple | The keyword arguments an adapter's `match_query` forwards to the engine (`vector`, `threshold`); any other is refused |
 
+**Database handles** (`velesdb_common.database`)
+
+| Export | Type | Description |
+|--------|------|-------------|
+| `open_database` | function | The process's one `velesdb.Database` on a path, opened on first use and shared by every store, memory and graph helper that asks for it; released when its last user goes. A second, different `config` for an open database is refused |
+| `open_memory_service` | function | The same for `velesdb.MemoryService` (the LangGraph tools) |
+| `keep_database_for` | function | Holds a database handle for as long as one of its collections lives |
+| `database_key` | function | The registry's key for a path: resolved, so two spellings are one database |
+
 **VelesQL statements** (`velesdb_common.statements`)
 
 | Export | Type | Description |

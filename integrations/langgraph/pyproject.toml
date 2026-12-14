@@ -28,6 +28,9 @@ dependencies = [
     # The one floor of every VelesDB Python integration (see
     # velesdb_common._binding.FLOOR); README.md, "Compatibility".
     "velesdb>=8.2.0",
+    # The per-process handle registry (velesdb_common.database): two sets of
+    # tools on one path share one MemoryService.
+    "velesdb-common>=8.2.0",
 ]
 
 [project.optional-dependencies]

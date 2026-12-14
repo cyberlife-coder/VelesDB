@@ -119,6 +119,13 @@ print(result["retriever"]["documents"])
 | `metric` | `"cosine"` | Distance metric: `"cosine"`, `"euclidean"`, `"dot"`, `"hamming"`, or `"jaccard"` |
 | `scroll_limit` | `10_000` | Max documents returned by `filter_documents()`; raise for collections bigger than this |
 
+**One database directory, one process.** Within a process, every store
+on the same `path` shares one database handle (`velesdb_common.database`):
+an indexing pipeline and a query pipeline that each load their own store, or one store per collection, work side by side. Across processes the engine's lock
+remains — a second process that opens the directory gets
+`[VELES-031] Database is already opened by another process`; serve several
+processes from one `velesdb-server` instead.
+
 ### Methods
 
 | Method | Description |

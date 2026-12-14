@@ -15,6 +15,7 @@ from typing import Any, Optional
 from langchain_core.tools import BaseTool, StructuredTool  # nosemgrep: ai.python.detect-langchain.detect-langchain  # this package IS the LangChain connector
 
 from velesdb import MemoryService
+from velesdb_common.database import open_memory_service
 
 
 def make_memory_tools(
@@ -210,7 +211,7 @@ def _resolve_service(
         return service
     if path is None:
         raise ValueError("make_memory_tools requires either `path` or `service`")
-    return MemoryService(path)
+    return open_memory_service(path)
 
 
 def _as_tuples(pairs: Optional[list[list[Any]]]) -> Optional[list[tuple[Any, ...]]]:

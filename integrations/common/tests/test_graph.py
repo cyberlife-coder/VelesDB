@@ -47,6 +47,10 @@ def test_is_timeout_exception_with_other():
     assert is_timeout_exception(exc) is False
 
 
+class _RecordingGraphCollection:
+    """Stand-in for the binding's graph collection."""
+
+
 class _RecordingDatabase:
     """Recording fake for ``velesdb.Database`` capturing constructor calls."""
 
@@ -56,7 +60,9 @@ class _RecordingDatabase:
         type(self).calls.append((args, kwargs))
 
     def get_graph_collection(self, name):
-        return object()
+        # Weak-referenceable, as the binding's graph collection is: the
+        # database handle is kept for as long as the graph lives.
+        return _RecordingGraphCollection()
 
 
 @pytest.fixture

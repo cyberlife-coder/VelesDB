@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import Any, List, Optional, Tuple
 from urllib.parse import quote
 
-from velesdb_common._binding import load_binding
 from velesdb_common.arguments import require_count
+from velesdb_common.database import keep_database_for, open_database
 from velesdb_common.security import validate_collection_name, validate_k
 
 # The retrievers' ``expansion_strategy`` names, and the traversal each one
@@ -251,11 +251,11 @@ def open_native_graph(
     Shared implementation for both integrations.
 
     Note:
-        The returned graph collection holds an internal reference to the
-        ``Database`` object created here.  The database remains open and
-        alive as long as the returned collection is reachable (Python
-        reference counting keeps it alive).  Callers do not need to
-        retain a separate ``Database`` handle.
+        The database is opened through :func:`velesdb_common.database.open_database`:
+        a store already open on ``db_path`` in this process shares its
+        handle, and the handle stays open for as long as the returned
+        collection is reachable. Callers do not need to retain a separate
+        ``Database`` handle.
 
     Args:
         db_path: Filesystem path to the VelesDB database directory.
@@ -273,15 +273,11 @@ def open_native_graph(
             that is installed and fails to load raises its own error.
         ValueError: If the graph collection cannot be found.
     """
-    velesdb = load_binding()
-    if config is not None:
-        db = velesdb.Database(db_path, config=config)
-    else:
-        db = velesdb.Database(db_path)
+    db = open_database(db_path, config)
     graph = db.get_graph_collection(collection_name)
     if graph is None:
         raise ValueError(
             f"Graph collection '{collection_name}' not found in database "
             f"at '{db_path}'"
         )
-    return graph
+    return keep_database_for(graph, db)

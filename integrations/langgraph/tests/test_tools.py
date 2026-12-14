@@ -233,3 +233,16 @@ def test_recall_returns_each_memory_metadata_and_says_so():
     assert "always ``None``" not in description
     assert "``metadata``" in description
     assert "Unlike plain ``recall``" not in " ".join(tools["recall_where"].description.split())
+
+
+def test_two_tool_sets_on_one_path_share_one_memory():
+    """Before: the second ``make_memory_tools(path)`` in a process raised
+    ``[VELES-031] Database is already opened by another process``."""
+    path = tempfile.mkdtemp()
+    first = {t.name: t for t in make_memory_tools(path)}
+    second = {t.name: t for t in make_memory_tools(path)}
+
+    first["remember"].invoke({"fact": "the deploy key rotates every Monday"})
+    hits = second["recall"].invoke({"query": "the deploy key rotates every Monday", "k": 1})
+
+    assert [hit["content"] for hit in hits] == ["the deploy key rotates every Monday"]

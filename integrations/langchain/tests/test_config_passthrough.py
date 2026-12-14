@@ -64,7 +64,9 @@ class _RecordingDatabase:
         return _FakeAgentMemory()
 
     def get_graph_collection(self, name: str) -> Any:
-        return object()
+        # Weak-referenceable, as the binding's graph collection is: the
+        # database handle is kept for as long as the graph lives.
+        return _FakeAgentMemory()
 
 
 @pytest.fixture

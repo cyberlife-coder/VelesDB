@@ -1964,6 +1964,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Integrations: two stores on one path in one process share one database
+  handle** (integrations, 2026-12-14). Every store, memory and graph helper
+  opened its own `velesdb.Database`, and the engine admits one handle per
+  directory — so a second store on the same path failed with
+  `[VELES-031] Database is already opened by another process` inside one
+  process: a Haystack indexing pipeline and a query pipeline each loaded
+  from their own serialised store, a store aimed at the collection
+  `create_metadata_collection()` had just created, LlamaIndex's
+  `VelesDBVectorStore.from_dict(store.to_dict())` beside the first store, a
+  LangChain memory beside a store, a second `make_memory_tools(path)`. After:
+  one per-process registry (`velesdb_common.database.open_database` /
+  `open_memory_service`), keyed by the resolved path, used by every adapter;
+  a handle is released when its last user goes. A second, different engine
+  `config` for a database that is already open is refused with a
+  `ValueError`. `GraphRetriever(db_path=...)` (LangChain, LlamaIndex) is now
+  honoured when the vector store opens its own database — it names the
+  database the graph is read from, and was ignored; without it the graph is
+  read from the store's database as before. `langgraph-velesdb` now depends
+  on `velesdb-common`. Across processes the engine's lock remains; each
+  README says so.
+
 - **LlamaIndex, LangChain: a collection name the engine admits works in the
   statements the store writes** (integrations, 2026-12-14). The engine
   admits a hyphen or a leading digit in a collection name; VelesQL does not

@@ -98,7 +98,8 @@ class GraphRetriever(BaseRetriever):
     Args:
         index: VectorStoreIndex with VelesDBVectorStore.
         mode: Operation mode, ``"native"`` or ``"rest"`` (default: ``"native"``).
-        db_path: Filesystem path to VelesDB data directory (native mode).
+        db_path: The database directory that holds the graph collection
+            (native mode). Defaults to the vector store's own database.
         graph_collection_name: Name of the graph collection (native mode).
         server_url: URL of VelesDB server (REST mode only).
         seed_k: Number of vector search hits the graph is expanded from
@@ -196,12 +197,11 @@ class GraphRetriever(BaseRetriever):
     ) -> Any:
         """Resolve the shared Database and open the native graph collection.
 
-        Reuses the index's vector store lazy Database instance (via
-        ``_get_db()``) instead of opening a second ``velesdb.Database`` on
-        the same path, which would trigger VELES-031 (exclusive write-lock).
-
-        Falls back to path-based open when the vector store does not expose
-        ``_get_db`` (e.g. REST-only stores or custom implementations).
+        ``db_path`` names the database that holds the graph; without it the
+        graph is read from the vector store's own database (its
+        ``_get_db()``, or its path). Either way the handle is the
+        process's one handle on that path
+        (:func:`velesdb_common.database.open_database`).
         """
         if not collection_name:
             raise ValueError(
@@ -213,7 +213,7 @@ class GraphRetriever(BaseRetriever):
         except AttributeError:
             get_db = None
 
-        if get_db is not None:
+        if db_path is None and get_db is not None:
             return self._open_graph_from_shared_db(get_db, collection_name)
         return self._open_graph_from_path(db_path, collection_name)
 

@@ -47,10 +47,12 @@ core package that lacked the API surface the connectors call into.
 
 ## Shared building blocks
 
-- [`common/`](common) — `velesdb-common` Python package: the rules the three
+- [`common/`](common) — `velesdb-common` Python package: the rules the
   connectors share and none of them restates — point ids, the filter
-  vocabulary, score direction, payload merging, argument contracts, security
-  helpers (`validate_path`, `validate_collection_name`, `validate_metric`).
+  vocabulary, score direction, payload merging, argument contracts, what a
+  VelesQL statement may do, the one database handle per path per process
+  (which the LangGraph tools use too), security helpers (`validate_path`,
+  `validate_collection_name`, `validate_metric`).
   Published as `velesdb-common` on PyPI.
 
 ## Cross-framework parity matrix

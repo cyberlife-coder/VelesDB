@@ -378,6 +378,19 @@ _STAND_INS: Dict[str, Any] = {}
 _MOD = _load_module()
 
 
+@pytest.fixture(autouse=True)
+def _the_registry_opens_the_stand_in(monkeypatch):
+    """The store opens its database through ``velesdb_common.database``, which
+    loads the real binding. Here the binding is the stand-in the store was
+    loaded against, and each test starts with no handle open."""
+    import weakref
+
+    from velesdb_common import database
+
+    monkeypatch.setattr(database, "load_binding", lambda: _MOD.velesdb)
+    monkeypatch.setattr(database, "_DATABASES", weakref.WeakValueDictionary())
+
+
 def test_loading_the_store_against_stand_ins_leaves_sys_modules_alone() -> None:
     """Whatever is collected after this file imports the real packages."""
     assert {"haystack", "velesdb", "velesdb_common.security", "haystack_velesdb"} <= set(_STAND_INS)
