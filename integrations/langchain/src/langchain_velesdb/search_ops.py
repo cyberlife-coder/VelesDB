@@ -182,8 +182,8 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
         Returns:
             List of (Document, score) tuples. For the cosine metric, dense
             scores are normalised from ``[-1, 1]`` to ``[0, 1]`` (higher is
-            more similar); a hybrid search that fell back to dense-only is
-            normalised too. Under ``euclidean`` and ``hamming`` the score is
+            more similar). A dense+sparse search that cannot run raises; it
+            never falls back to dense-only. Under ``euclidean`` and ``hamming`` the score is
             the raw distance (lower is closer); use
             :meth:`similarity_search_with_relevance_scores` for scores that
             are higher-is-closer under every metric. Hybrid dense+sparse
