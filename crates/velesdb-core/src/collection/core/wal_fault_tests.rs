@@ -138,6 +138,62 @@ fn an_edge_added_while_a_flush_writes_its_snapshot_is_added_at_once_and_kept() {
     );
 }
 
+/// Rows 1 and 2 hold the sparse term 7 in the default index. A delete of
+/// row 1 and a write of row 3 (term 9) made once a flush published its
+/// sparse snapshot, before the flush drops from the sparse WAL the entries
+/// the snapshot holds, complete at once — the flush holds no sparse index
+/// lock while it writes the snapshot — and are kept: the flush drops only
+/// what its snapshot holds, and the next open replays the rest.
+#[test]
+fn a_delete_completes_while_a_flush_writes_a_sparse_snapshot() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let collection = vectors(dir.path());
+    collection
+        .upsert([term_row(1, 7), term_row(2, 7)])
+        .expect("test: rows");
+    let other = collection.clone();
+
+    let published = super::flush::flush_hooks::on_sparse_snapshot_published(move || {
+        assert!(
+            other.sparse_indexes().try_read().is_some(),
+            "the flush holds the sparse indexes across its snapshot write"
+        );
+        other.delete(&[1]).expect("test: delete");
+        other.upsert([term_row(3, 9)]).expect("test: row 3");
+    });
+    collection.flush().expect("test: flush");
+    drop(published);
+    assert_eq!(posted(&collection, 7), vec![2], "row 1 is deleted");
+    assert_eq!(posted(&collection, 9), vec![3], "row 3 is written");
+    drop(collection);
+
+    let reopened = Collection::open(dir.path().to_path_buf()).expect("test: reopen");
+    assert_eq!(posted(&reopened, 7), vec![2], "the delete is read back");
+    assert_eq!(posted(&reopened, 9), vec![3], "row 3 is read back");
+}
+
+fn term_row(id: u64, term: u32) -> Point {
+    let sparse: BTreeMap<String, SparseVector> =
+        [(String::new(), SparseVector::new(vec![(term, 1.0)]))].into();
+    Point::with_sparse(id, vec![0.1, 0.2, 0.3, 0.4], None, Some(sparse))
+}
+
+/// The ids the default sparse index posts under `term`.
+fn posted(collection: &Collection, term: u32) -> Vec<u64> {
+    let postings = collection
+        .sparse_indexes()
+        .read()
+        .get("")
+        .map(|index| index.get_all_postings(term));
+    let mut ids: Vec<u64> = postings
+        .unwrap_or_default()
+        .iter()
+        .map(|posting| posting.doc_id)
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
 /// A BM25 change whose WAL append fails leaves nothing in `bm25.wal`: the
 /// index was not changed, and the next open replays nothing of it.
 #[test]

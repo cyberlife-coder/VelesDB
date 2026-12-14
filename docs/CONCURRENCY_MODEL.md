@@ -477,6 +477,24 @@ removed after it, and of two writes the row keeps the payload and the
 sparse vectors of the same one, the last (`delete_cascade_tests`,
 `row_sparse_span_tests`).
 
+**Residual latency of a sparse change during a flush**: a flush compacts a
+sparse index whose WAL holds a change in three steps
+(`Collection::compact_sparse_index`). It copies the index's postings, and
+reads the point the WAL's acknowledged entries end at, under
+`sparse_indexes` (9) held exclusively and `sparse_wal` (9a); writes and
+publishes the snapshot — its files' writes, fsyncs and renames — with both
+released; and takes them again only to rewrite the WAL behind the snapshot:
+the new generation's header and the entries appended since, written beside
+the WAL, fsynced, renamed over it, the directory synced. A delete or a row
+write, which takes `sparse_indexes` exclusively under its storage guards
+and node locks, waits — with the readers queued behind those guards — for
+the in-memory copy or for that rewrite, never for the snapshot's write. Two
+flushes do not interleave their compactions: a flush claims them
+(`sparse_snapshot`, a flag, not a lock — nothing waits on it), and one that
+finds them claimed leaves them to the other, the WALs holding every
+acknowledged change durably
+(`a_delete_completes_while_a_flush_writes_a_sparse_snapshot`).
+
 An edge endpoint is a **stored node**: an id under which the collection
 stores a vector, a payload or both, whether or not its TTL has passed
 (`Collection::node_is_stored`). The check reads both stores, which is why

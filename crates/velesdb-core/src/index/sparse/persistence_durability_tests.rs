@@ -3,7 +3,11 @@
 use tempfile::TempDir;
 
 use super::inverted_index::SparseInvertedIndex;
-use super::persistence::{compact, load_from_disk, wal_append_upsert, wal_replay};
+use super::persistence::{
+    capture_named, compact, keep_wal_after, load_from_disk, wal_append_upsert, wal_replay,
+    write_captured,
+};
+use super::persistence_wal::shared;
 use super::types::SparseVector;
 use crate::storage::atomic_write::{AtomicWriteBoundary, FaultGuard};
 
@@ -241,4 +245,41 @@ fn two_appends_through_the_path_functions_go_one_after_the_other() {
     let index = SparseInvertedIndex::new();
     assert_eq!(wal_replay(&wal, &index).unwrap(), 2, "two whole entries");
     assert_eq!(index.doc_count(), 2);
+}
+
+/// Every id of `ids` is read back by an open, and no other.
+fn assert_recovers(dir: &TempDir, ids: &[u64]) {
+    let recovered = load_from_disk(dir.path())
+        .expect("recovery must succeed")
+        .expect("snapshot must exist");
+    assert_eq!(recovered.doc_count(), ids.len() as u64);
+    for &id in ids {
+        let term = u32::try_from(id).expect("test: small id");
+        assert_eq!(recovered.get_all_postings(term)[0].doc_id, id);
+    }
+}
+
+/// A compaction in the three steps a flush runs with the locks released in
+/// between — the copy, the snapshot's write and publication, the WAL's
+/// rewrite — and appends between them. An open after the publication and
+/// before the rewrite replays the WAL from the point the copy holds the
+/// entries up to, which the manifest records; one after the rewrite reads
+/// its new header. Every acknowledged entry is read back either way.
+#[test]
+fn a_compaction_in_steps_keeps_the_entries_appended_between_them() {
+    let (dir, index, _) = recoverable_case();
+    let wal_path = dir.path().join("sparse.wal");
+    let captured =
+        capture_named(&mut shared().lock(), dir.path(), "", &index).expect("test: the copy");
+
+    wal_append_upsert(&wal_path, 3, &vector(3, 3.0)).expect("test: during the write");
+    let generation = write_captured(dir.path(), &captured).expect("test: published");
+    wal_append_upsert(&wal_path, 4, &vector(4, 4.0)).expect("test: before the rewrite");
+    assert_recovers(&dir, &[1, 2, 3, 4]);
+
+    keep_wal_after(&mut shared().lock(), dir.path(), &captured, generation)
+        .expect("test: the WAL rewritten");
+    assert_recovers(&dir, &[1, 2, 3, 4]);
+    wal_append_upsert(&wal_path, 5, &vector(5, 5.0)).expect("test: after the rewrite");
+    assert_recovers(&dir, &[1, 2, 3, 4, 5]);
 }

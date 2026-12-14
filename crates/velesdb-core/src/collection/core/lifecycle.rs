@@ -112,6 +112,7 @@ impl Collection {
             query: crate::collection::types::QueryState {
                 sparse_indexes: Arc::new(RwLock::new(parts.sparse_indexes)),
                 sparse_wal: Arc::new(WalAppender::new()),
+                sparse_snapshot: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 secondary_indexes: Arc::new(RwLock::new(HashMap::new())),
                 order_by_advisor: Arc::new(RwLock::new(
                     crate::collection::order_by_advisor::OrderByIndexAdvisor::default(),

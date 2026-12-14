@@ -406,6 +406,13 @@ pub(crate) struct QueryState {
     /// Lock order position: **9**.
     pub(super) sparse_indexes: Arc<RwLock<BTreeMap<String, SparseInvertedIndex>>>,
 
+    /// Claimed by a flush while it compacts the sparse indexes, so two
+    /// flushes never interleave their snapshots and their WAL rewrites: one
+    /// that finds it claimed leaves the compaction to the other — the WALs
+    /// hold every acknowledged change durably. A flag, not a lock: nothing
+    /// waits on it.
+    pub(super) sparse_snapshot: Arc<std::sync::atomic::AtomicBool>,
+
     /// The append lock of the WALs of this collection's sparse indexes
     /// (`index/wal_appender.rs`): an append that fails is cut back off its
     /// file under it, and a batch that one index's WAL refuses is taken

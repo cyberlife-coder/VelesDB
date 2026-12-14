@@ -286,6 +286,21 @@ the now-stale WAL until the durable reset completes. Before a later mutation
 is appended, the writer verifies the WAL header and durably realigns any stale
 WAL to the committed generation.
 
+A flush writes the snapshot without holding the index. It copies the index,
+and reads the point its WAL's acknowledged entries end at, under the locks
+every sparse change holds; writes and publishes the snapshot with them
+released, while changes keep appending to the WAL; then rewrites the WAL,
+atomically, as the new generation's header followed by the entries appended
+since. The manifest (version 2) records that point — the generation of the
+WAL's header then (none for a headerless WAL) and the byte offset its
+acknowledged entries ended at — so until the rewrite is durable, a WAL still
+of that generation is replayed from that offset: the entries before it are
+in the snapshot, the ones after it were appended while the snapshot was
+written. A writer appending to such a WAL leaves it as it is. A version-1
+manifest records no point and is read as before; a build that reads only
+version 1 does not read a version-2 manifest, and fails the collection's
+open with no file changed (the table below).
+
 Collections without a `.snapshot` manifest remain backward compatible: the
 unprefixed or named `idx`/`terms`/`meta` files are loaded as the legacy slot,
 and the headerless WAL is replayed as before. The first manifested compaction

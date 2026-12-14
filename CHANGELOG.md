@@ -1540,6 +1540,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the same locks, so a delete or another write of one of its ids lands
   wholly before or after it.
 
+- **A flush no longer holds sparse changes across a sparse snapshot write**
+  (core, 2026-12-14). A flush held `sparse_indexes` exclusively while it
+  wrote each changed sparse index's snapshot files and fsynced them: every
+  delete, and every write of a point with sparse vectors — under its
+  storage guards, so with the reads queued behind them — waited for the
+  disk. After: the index is copied under the lock, the snapshot written
+  with it released, and the lock taken again only to rewrite the sparse
+  WAL behind the snapshot, keeping the entries appended meanwhile. Format:
+  the snapshot manifest (`sparse[-name].snapshot`) is now version 2, which
+  records the point of the WAL the snapshot holds the entries up to; this
+  build reads version 1, and a build that reads only version 1 refuses a
+  collection whose manifest is version 2 (its open fails, no file is
+  changed).
+
 - **A flush no longer holds edge changes across its edge snapshot write**
   (core, 2026-12-14). `flush` held the edge WAL's append lock from the copy
   of the edge store to the truncation of `edges.wal`, across the snapshot's

@@ -27,10 +27,10 @@ use serde::{Deserialize, Serialize};
 use super::inverted_index::{FrozenSegment, SparseInvertedIndex};
 use super::load_fault::LoadFault;
 use super::persistence_generation::{
-    active_snapshot, prepare_snapshot, publish_snapshot, SnapshotPaths,
+    active_snapshot, prepare_snapshot, publish_snapshot, SnapshotPaths, WalBase,
 };
 use super::persistence_wal::{
-    holds_an_entry, read_le_f32, read_le_u64, reset_wal, shared, sync_wal,
+    holds_an_entry, read_le_f32, read_le_u64, read_wal_generation, shared, sync_wal, wal_header,
     wal_replay_for_generation,
 };
 use super::types::PostingEntry;
@@ -319,10 +319,9 @@ pub fn compact(dir: &Path, index: &SparseInvertedIndex) -> Result<()> {
     compact_with_prefix(&mut shared().lock(), dir, "sparse", index)
 }
 
-/// Compacts the in-memory index to disk using the given file prefix.
-///
-/// Writes the inactive snapshot slot, commits it through `{prefix}.snapshot`,
-/// then durably resets `{prefix}.wal` to the committed generation.
+/// Compacts the in-memory index to disk using the given file prefix, under
+/// the append lock the caller holds throughout: the three steps of
+/// [`capture_named`], [`write_captured`] and [`keep_wal_after`] in one go.
 ///
 /// # Errors
 ///
@@ -334,29 +333,122 @@ fn compact_with_prefix(
     prefix: &str,
     index: &SparseInvertedIndex,
 ) -> Result<()> {
-    let wal = dir.join(format!("{prefix}.wal"));
-    sync_wal(&wal)?;
-    let pending = prepare_snapshot(dir, prefix)?;
-    write_snapshot_slot(&pending.paths, index)?;
-    check_publication_boundary(PublicationBoundary::CommitPoint)?;
-    publish_snapshot(dir, prefix, &pending)?;
-    check_publication_boundary(PublicationBoundary::WalTruncation)?;
-    reset_wal(tail, &wal, pending.generation())
+    let captured = capture_with_prefix(tail, dir, prefix, index)?;
+    let generation = write_captured(dir, &captured)?;
+    keep_wal_after(tail, dir, &captured, generation)
 }
 
-/// Writes the three files of the snapshot slot `paths` from `index`: the
-/// postings, the term dictionary that points into them, then the metadata.
-fn write_snapshot_slot(paths: &SnapshotPaths, index: &SparseInvertedIndex) -> Result<()> {
-    let merged = index.get_merged_postings_for_compaction();
+/// A copy of a sparse index taken for its snapshot, and the point of its
+/// WAL the copy holds the entries up to ([`capture_named`]).
+pub(crate) struct CapturedSnapshot {
+    prefix: String,
+    merged: FxHashMap<u32, (Vec<PostingEntry>, f32)>,
+    doc_count: u64,
+    base: WalBase,
+}
+
+/// Copies the index `name` for its snapshot, with the point of its WAL the
+/// copy holds the entries up to: the generation of the WAL's header and the
+/// length of its acknowledged entries, read under `tail`. The caller holds
+/// whatever keeps the index and its WAL from changing meanwhile — a
+/// collection, `sparse_indexes` exclusively and the append lock — and may
+/// release it before [`write_captured`]: what is appended since is kept by
+/// [`keep_wal_after`].
+///
+/// # Errors
+///
+/// Returns an error for an invalid `name`, or if the WAL's header or
+/// length cannot be read.
+pub(crate) fn capture_named(
+    tail: &mut WalTail<'_>,
+    dir: &Path,
+    name: &str,
+    index: &SparseInvertedIndex,
+) -> Result<CapturedSnapshot> {
+    crate::validation::validate_sparse_index_name(name)?;
+    capture_with_prefix(tail, dir, &sparse_file_prefix(name), index)
+}
+
+fn capture_with_prefix(
+    tail: &mut WalTail<'_>,
+    dir: &Path,
+    prefix: &str,
+    index: &SparseInvertedIndex,
+) -> Result<CapturedSnapshot> {
+    let wal = dir.join(format!("{prefix}.wal"));
+    let base = WalBase {
+        generation: read_wal_generation(&wal)?,
+        offset: tail.acknowledged_len(&wal, "sparse WAL")?,
+    };
+    Ok(CapturedSnapshot {
+        prefix: prefix.to_owned(),
+        merged: index.get_merged_postings_for_compaction(),
+        doc_count: index.doc_count(),
+        base,
+    })
+}
+
+/// Writes `captured` to the inactive snapshot slot and publishes it through
+/// `{prefix}.snapshot`, the WAL's entries up to its base made durable
+/// first; returns the generation it published. Needs no lock: the
+/// manifest records the base, so an open until [`keep_wal_after`] replays
+/// the WAL from there.
+///
+/// # Errors
+///
+/// Returns an error if disk writes fail or the copy is inconsistent.
+pub(crate) fn write_captured(dir: &Path, captured: &CapturedSnapshot) -> Result<u64> {
+    let prefix = &captured.prefix;
+    sync_wal(&dir.join(format!("{prefix}.wal")))?;
+    let pending = prepare_snapshot(dir, prefix, captured.base)?;
+    write_snapshot_slot(&pending.paths, &captured.merged, captured.doc_count)?;
+    check_publication_boundary(PublicationBoundary::CommitPoint)?;
+    publish_snapshot(dir, prefix, &pending)?;
+    Ok(pending.generation())
+}
+
+/// Rewrites the WAL behind the snapshot of `generation` written from
+/// `captured`: the header of `generation`, then the entries appended since
+/// the capture (`WalTail::keep_after`), under the append lock `tail` the
+/// caller holds.
+///
+/// # Errors
+///
+/// Returns an error if the WAL cannot be read or replaced.
+pub(crate) fn keep_wal_after(
+    tail: &mut WalTail<'_>,
+    dir: &Path,
+    captured: &CapturedSnapshot,
+    generation: u64,
+) -> Result<()> {
+    check_publication_boundary(PublicationBoundary::WalTruncation)?;
+    let wal = dir.join(format!("{}.wal", captured.prefix));
+    tail.keep_after(
+        &wal,
+        captured.base.offset,
+        &wal_header(generation),
+        "sparse WAL",
+    )
+    .map_err(|error| Error::SparseIndexError(format!("sparse WAL durable reset: {error}")))
+}
+
+/// Writes the three files of the snapshot slot `paths` from the merged
+/// postings of an index holding `doc_count` documents: the postings, the
+/// term dictionary that points into them, then the metadata.
+fn write_snapshot_slot(
+    paths: &SnapshotPaths,
+    merged: &FxHashMap<u32, (Vec<PostingEntry>, f32)>,
+    doc_count: u64,
+) -> Result<()> {
     let mut term_ids: Vec<u32> = merged.keys().copied().collect();
     term_ids.sort_unstable();
 
     check_publication_boundary(PublicationBoundary::IndexPromotion)?;
-    let term_entries = write_idx_snapshot(&paths.idx, &term_ids, &merged)?;
+    let term_entries = write_idx_snapshot(&paths.idx, &term_ids, merged)?;
     check_publication_boundary(PublicationBoundary::TermsPromotion)?;
     write_terms_snapshot(&paths.terms, &term_entries)?;
     check_publication_boundary(PublicationBoundary::MetaPromotion)?;
-    write_meta_snapshot(&paths.meta, index.doc_count(), &term_ids)
+    write_meta_snapshot(&paths.meta, doc_count, &term_ids)
 }
 
 /// Writes the posting index file and returns the term dictionary entries.
@@ -531,7 +623,13 @@ fn load_from_disk_with_prefix(
     let index = load_compacted_index(&snapshot.paths, &meta)?;
 
     let wal_path = dir.join(format!("{prefix}.wal"));
-    let replayed = wal_replay_for_generation(tail, &wal_path, &index, snapshot.wal_generation)?;
+    let replayed = wal_replay_for_generation(
+        tail,
+        &wal_path,
+        &index,
+        snapshot.wal_generation,
+        snapshot.base,
+    )?;
     if replayed >= COMPACTION_REPLAY_THRESHOLD {
         compact_with_prefix(tail, dir, prefix, &index).map_err(LoadFault::Failed)?;
     }
@@ -553,7 +651,7 @@ fn load_wal_only(
     // No snapshot is expected: a WAL that carries the generation of one
     // was written behind a manifest that is no longer there, and the
     // entries it holds are the index's changes since, not the index.
-    let replayed = wal_replay_for_generation(tail, &wal_path, &index, None)?;
+    let replayed = wal_replay_for_generation(tail, &wal_path, &index, None, None)?;
     if replayed == 0 {
         return Ok(None);
     }

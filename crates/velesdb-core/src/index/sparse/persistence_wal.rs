@@ -4,7 +4,7 @@
 
 use super::inverted_index::SparseInvertedIndex;
 use super::load_fault::LoadFault;
-use super::persistence_generation::committed_generation_for_wal;
+use super::persistence_generation::{committed_generation_for_wal, WalBase};
 use super::types::SparseVector;
 use crate::error::{Error, Result};
 use crate::index::wal_appender::{WalAppender, WalTail};
@@ -339,8 +339,8 @@ fn compute_upsert_entry_len(nnz: u32) -> Result<u32> {
 /// is in its directory, durably, before the open returns
 /// (`WalTail::open_for_append`).
 fn open_wal_writer(tail: &mut WalTail<'_>, wal_path: &Path) -> Result<BufWriter<std::fs::File>> {
-    if let Some(generation) = committed_generation_for_wal(wal_path)? {
-        align_wal_generation(tail, wal_path, generation)?;
+    if let Some((generation, base)) = committed_generation_for_wal(wal_path)? {
+        align_wal_generation(tail, wal_path, generation, base)?;
     }
     let file = tail
         .open_for_append(wal_path, APPEND_CTX)
@@ -348,15 +348,26 @@ fn open_wal_writer(tail: &mut WalTail<'_>, wal_path: &Path) -> Result<BufWriter<
     Ok(BufWriter::new(file))
 }
 
-/// Prevents post-compaction writes from extending a stale WAL generation.
-fn align_wal_generation(tail: &mut WalTail<'_>, wal_path: &Path, expected: u64) -> Result<()> {
-    if read_wal_generation(wal_path)? != Some(expected) {
+/// Prevents post-compaction writes from extending a stale WAL generation:
+/// one the published snapshot neither names nor replays from its `base` —
+/// a WAL still of the generation a compaction copied the index at, which
+/// the flush rewrites once its snapshot is published, takes appends: they
+/// are replayed from the base (`wal_replay_for_generation`).
+fn align_wal_generation(
+    tail: &mut WalTail<'_>,
+    wal_path: &Path,
+    expected: u64,
+    base: Option<WalBase>,
+) -> Result<()> {
+    let current = read_wal_generation(wal_path)?;
+    let behind_base = base.is_some_and(|base| base.generation == current);
+    if current != Some(expected) && !behind_base {
         reset_wal(tail, wal_path, expected)?;
     }
     Ok(())
 }
 
-fn read_wal_generation(wal_path: &Path) -> Result<Option<u64>> {
+pub(super) fn read_wal_generation(wal_path: &Path) -> Result<Option<u64>> {
     let file = match std::fs::File::open(wal_path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -421,11 +432,17 @@ fn wal_replay_in(
     replay_and_cut(tail, wal_path, &data, start, index)
 }
 
+/// Replays the WAL at `wal_path` over `index`, loaded from the snapshot
+/// of `expected_generation` (`None`: no snapshot) that holds the entries up
+/// to `base`: a WAL of that generation from its header on, one still of
+/// the generation of `base` from its offset on, any other not at all — the
+/// snapshot holds every entry it has.
 pub(super) fn wal_replay_for_generation(
     tail: &mut WalTail<'_>,
     wal_path: &Path,
     index: &SparseInvertedIndex,
     expected_generation: Option<u64>,
+    base: Option<WalBase>,
 ) -> std::result::Result<u64, LoadFault> {
     let Some(data) = read_wal_file(wal_path)? else {
         return Ok(0);
@@ -441,11 +458,15 @@ pub(super) fn wal_replay_for_generation(
         }
         return replay_and_cut(tail, wal_path, &data, 0, index);
     };
-    match header {
-        Some((generation, offset)) if generation == expected => {
+    match (header, base) {
+        (Some((generation, offset)), _) if generation == expected => {
             replay_and_cut(tail, wal_path, &data, offset, index)
         }
-        Some(_) | None => Ok(0),
+        (header, Some(base)) if base.generation == header.map(|(generation, _)| generation) => {
+            let start = usize::try_from(base.offset).map_or(data.len(), |o| o.min(data.len()));
+            replay_and_cut(tail, wal_path, &data, start, index)
+        }
+        _ => Ok(0),
     }
 }
 
@@ -565,7 +586,7 @@ fn whole_entry(data: &[u8], pos: usize) -> Option<(usize, usize)> {
     Some((body_start, total_len))
 }
 
-fn wal_header(generation: u64) -> [u8; WAL_HEADER_LEN] {
+pub(super) fn wal_header(generation: u64) -> [u8; WAL_HEADER_LEN] {
     let mut header = [0_u8; WAL_HEADER_LEN];
     header[..4].copy_from_slice(&WAL_HEADER_MAGIC);
     header[4] = WAL_HEADER_VERSION;

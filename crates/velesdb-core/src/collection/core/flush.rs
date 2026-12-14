@@ -472,30 +472,77 @@ impl Collection {
         Ok(Some((snapshot, covered)))
     }
 
-    /// Compacts all named sparse indexes to disk (EPIC-062 / SPARSE-04).
-    // Deliberately exclusive for the whole loop, as the comment below
-    // records: mutation paths hold this same guard from WAL append through
-    // in-memory application, so releasing it mid-compaction would let a write
-    // land between a snapshot publication and its WAL reset.
-    #[expect(clippy::significant_drop_tightening)]
+    /// Compacts to disk every named sparse index whose WAL holds a change
+    /// (EPIC-062 / SPARSE-04), one after the other ([`Self::compact_sparse_index`]).
+    /// The flush claims `sparse_snapshot` throughout, so two flushes never
+    /// interleave; one that finds it claimed leaves the compaction to the
+    /// other ([`SnapshotClaim`]).
     fn flush_sparse_indexes(&self) -> Result<()> {
-        // Exclusive across snapshot publication and WAL reset. Mutation paths
-        // hold the same guard from WAL append through in-memory application.
-        let indexes = self.query.sparse_indexes.write();
-        for (name, idx) in indexes.iter() {
+        let Some(_claim) = SnapshotClaim::take(&self.query.sparse_snapshot) else {
+            return Ok(());
+        };
+        let names: Vec<String> = self.query.sparse_indexes.read().keys().cloned().collect();
+        for name in names {
             // WAL-before-apply means a clean index (empty WAL + published
             // snapshot) is byte-equal to its snapshot: skip the full
             // postings rewrite the unconditional compaction paid per flush.
-            if crate::index::sparse::persistence::needs_compaction(&self.storage.path, name) {
-                crate::index::sparse::persistence::compact_named_in(
-                    &mut self.query.sparse_wal.lock(),
-                    &self.storage.path,
-                    name,
-                    idx,
-                )?;
+            if crate::index::sparse::persistence::needs_compaction(&self.storage.path, &name) {
+                self.compact_sparse_index(&name)?;
             }
         }
         Ok(())
+    }
+
+    /// Compacts the sparse index `name`: copies it, and reads the point of
+    /// its WAL the copy holds the entries up to, under `sparse_indexes`
+    /// held exclusively and the sparse WAL's append lock — every change
+    /// holds both across its WAL append and its apply, so the copy holds
+    /// exactly the entries before that point; writes and publishes the
+    /// snapshot with both released — a sparse change or a delete waits for
+    /// the in-memory copy, not for the write and its fsyncs; then takes
+    /// them again only to rewrite the WAL behind the snapshot, keeping the
+    /// entries appended since. The manifest records the point, so an open
+    /// before the rewrite replays the WAL from there
+    /// (`index::sparse::persistence`, STORAGE_FORMAT).
+    ///
+    /// LOCK ORDER: sparse_indexes(9, exclusive) → sparse_wal(9a), released;
+    /// then taken again.
+    fn compact_sparse_index(&self, name: &str) -> Result<()> {
+        use crate::index::sparse::persistence;
+        let Some(captured) = self.capture_sparse_index(name)? else {
+            return Ok(());
+        };
+        let generation = persistence::write_captured(&self.storage.path, &captured)?;
+        #[cfg(test)]
+        flush_hooks::sparse_snapshot_published();
+        let _indexes = self.query.sparse_indexes.write();
+        let mut tail = self.query.sparse_wal.lock();
+        persistence::keep_wal_after(&mut tail, &self.storage.path, &captured, generation)
+    }
+
+    /// The copy of the sparse index `name` a compaction writes, with the
+    /// point of its WAL it holds the entries up to, taken under
+    /// `sparse_indexes` held exclusively and the sparse WAL's append lock;
+    /// `None` when there is no such index.
+    ///
+    /// LOCK ORDER: sparse_indexes(9, exclusive) → sparse_wal(9a).
+    fn capture_sparse_index(
+        &self,
+        name: &str,
+    ) -> Result<Option<crate::index::sparse::persistence::CapturedSnapshot>> {
+        let indexes = self.query.sparse_indexes.write();
+        let mut tail = self.query.sparse_wal.lock();
+        indexes
+            .get(name)
+            .map(|index| {
+                crate::index::sparse::persistence::capture_named(
+                    &mut tail,
+                    &self.storage.path,
+                    name,
+                    index,
+                )
+            })
+            .transpose()
     }
 }
 
