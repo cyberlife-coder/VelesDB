@@ -89,9 +89,11 @@ describe('VelesQL contract fixtures (TypeScript runtime)', () => {
         Promise.resolve({
           results: [],
           timing_ms: 0.3,
+          took_ms: 0,
           rows_returned: 0,
           meta: {
             velesql_contract_version: fixture.contract_version,
+            count: 0,
           },
         }),
     });

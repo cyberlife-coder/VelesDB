@@ -24,7 +24,7 @@ import {
 } from './shared';
 import { PointNotFoundError } from '../errors';
 import { parsePointId } from './point-id';
-import { answerOf, arrayField, booleanField, countField } from './response-fields';
+import { answerOf, arrayField, booleanField, countField, notAnAnswer } from './response-fields';
 
 /** Minimal transport interface for CRUD operations. */
 export type CrudTransport = BaseTransport;
@@ -180,6 +180,22 @@ export async function getCollection(
   );
 }
 
+/**
+ * The name of one entry of `GET /collections`: a string, or an object's
+ * `name`. Anything else refuses the answer (`INVALID_RESPONSE`) rather than
+ * being dropped, which read a body that is no list of names as "no
+ * collections".
+ */
+function collectionName(entry: unknown): string {
+  const name = typeof entry === 'string'
+    ? entry
+    : (entry as { name?: unknown } | null | undefined)?.name;
+  if (typeof name !== 'string') {
+    notAnAnswer('the list of collections', `carries an entry that is no collection name: ${JSON.stringify(entry)}`);
+  }
+  return name;
+}
+
 export async function listCollections(
   transport: CrudTransport
 ): Promise<Collection[]> {
@@ -195,9 +211,7 @@ export async function listCollections(
   );
   throwOnError(response);
   const entries = arrayField<unknown>(response.data, 'collections', 'the list of collections');
-  const names = entries
-    .map((e) => (typeof e === 'string' ? e : (e as { name?: unknown })?.name))
-    .filter((n): n is string => typeof n === 'string');
+  const names = entries.map(collectionName);
   const collections = await Promise.all(
     names.map((n) => getCollection(transport, n))
   );

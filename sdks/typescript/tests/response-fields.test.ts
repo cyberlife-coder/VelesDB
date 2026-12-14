@@ -86,19 +86,70 @@ describe.each(ANSWERS)('%s', (_name, call, good, expected) => {
 });
 
 describe('a VelesQL answer', () => {
-  const answer = { results: [], timing_ms: 0.4, took_ms: 0, rows_returned: 0 };
+  // The server's `QueryResponse` always carries `took_ms` and `meta`. They
+  // were cast as read (`took_ms as number`, `meta.count as number`), so an
+  // answer without them, or with a `took_ms` of `"1"`, came back as one
+  // whose `tookMs` and `meta` were whatever the body held (review r3 L-2).
+  const answer = {
+    results: [],
+    timing_ms: 0.4,
+    took_ms: 0,
+    rows_returned: 0,
+    meta: { velesql_contract_version: '3.0.0', count: 0 },
+  };
+  const run = (data: unknown) => query(transportAnswering(data), 'c', 'SELECT * FROM c LIMIT 1');
 
-  it('reads its rows and its counters', async () => {
-    const out = await query(transportAnswering(answer), 'c', 'SELECT * FROM c LIMIT 1');
-    expect(out).toMatchObject({ results: [], stats: { executionTimeMs: 0.4, scannedNodes: 0 } });
+  it('reads its rows, its counters, its duration and its meta', async () => {
+    expect(await run(answer)).toEqual({
+      results: [],
+      stats: { executionTimeMs: 0.4, strategy: 'select', scannedNodes: 0 },
+      tookMs: 0,
+      meta: { velesqlContractVersion: '3.0.0', count: 0 },
+    });
   });
 
-  it.each(['results', 'timing_ms', 'rows_returned'])('refuses an answer without %s', async (field) => {
-    const broken: Record<string, unknown> = { ...answer };
-    delete broken[field];
-    await expect(query(transportAnswering(broken), 'c', 'SELECT * FROM c LIMIT 1')).rejects.toMatchObject({
+  it.each(['results', 'timing_ms', 'rows_returned', 'took_ms', 'meta', 'meta.velesql_contract_version', 'meta.count'])(
+    'refuses an answer without %s',
+    async (field) => {
+      const broken = structuredClone(answer) as Record<string, unknown>;
+      const [head = field, leaf] = field.split('.');
+      if (leaf === undefined) delete broken[head];
+      else delete (broken[head] as Record<string, unknown>)[leaf];
+      await expect(run(broken)).rejects.toMatchObject({
+        code: 'INVALID_RESPONSE',
+        message: expect.stringContaining(leaf === undefined ? field : `${head}.`),
+      });
+    }
+  );
+
+  it.each([
+    ['took_ms', { ...answer, took_ms: '0' }],
+    ['took_ms', { ...answer, took_ms: -1 }],
+    ['took_ms', { ...answer, took_ms: 0.5 }],
+    ['meta.count', { ...answer, meta: { ...answer.meta, count: '0' } }],
+    ['meta.velesql_contract_version', { ...answer, meta: { ...answer.meta, velesql_contract_version: 3 } }],
+  ])('refuses an answer whose %s is not of its wire kind', async (field, data) => {
+    await expect(run(data)).rejects.toMatchObject({
       code: 'INVALID_RESPONSE',
       message: expect.stringContaining(field),
+    });
+  });
+});
+
+describe('a list of collections', () => {
+  // Each entry is a collection name (core's `list_collections()` is a
+  // `Vec<String>`). An entry that was not one was dropped, so a body of
+  // `[42]` read as "there are no collections" (review r3 L-3).
+  it.each([
+    ['a number', [42]],
+    ['null', [null]],
+    ['an object without a name', [{}]],
+    ['a name beside a number', ['c', 7]],
+  ])('refuses an entry that is %s', async (_what, collections) => {
+    const transport = transportAnswering({ collections });
+    await expect(listCollections(transport)).rejects.toMatchObject({
+      code: 'INVALID_RESPONSE',
+      message: expect.stringContaining('collections'),
     });
   });
 });

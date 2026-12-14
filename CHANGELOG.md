@@ -466,6 +466,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   event at the end of a traversal stream, `{ "status": "ok" }` from
   `/health`, ...), and code that relied on the default catches
   `INVALID_RESPONSE`.
+  Two fields still bypassed the reader (review r3). `query` returned the
+  SELECT answer's `took_ms` and `meta` as the body held them, cast but
+  unread: an answer without them came back with `tookMs` and `meta`
+  undefined, and a `took_ms` of `"1"` came back as a string. They are now
+  read like `aggregate` and `matchQuery` read theirs: `took_ms` and
+  `meta.count` as counts, `meta.velesql_contract_version` as text, and an
+  answer without them is `INVALID_RESPONSE`. `listCollections` dropped
+  every entry of `collections` that was not a name, so `[42]` read as "no
+  collections". An entry that is neither a name nor an object with a
+  `name` is now `INVALID_RESPONSE`. A test double that answers `/query`
+  must send the server's whole `QueryResponse`: `results`, `timing_ms`,
+  `took_ms`, `rows_returned` and `meta` with `velesql_contract_version` and
+  `count`.
 
 - **BREAKING (TypeScript SDK): the `scroll` cursor is read by the id gate**
   (sdk, 2026-12-14). `ScrollRequest.cursor` is the id of the point to

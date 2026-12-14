@@ -796,7 +796,9 @@ describe('RestBackend', () => {
         json: () => Promise.resolve({
           results: [],
           timing_ms: 0.1,
+          took_ms: 0,
           rows_returned: 0,
+          meta: { velesql_contract_version: '3.0.0', count: 0 },
         }),
       });
 

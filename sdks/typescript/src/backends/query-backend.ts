@@ -18,7 +18,7 @@ import type {
 } from '../types';
 import type { BaseTransport, TransportResponse } from './shared';
 import { throwOnError, collectionPath } from './shared';
-import { answerOf, arrayField, countField, numberField, type WireKind } from './response-fields';
+import { answerOf, numberField, type WireKind } from './response-fields';
 
 /** REST API shape for EXPLAIN responses. */
 export interface QueryExplainApiResponse {
@@ -128,28 +128,37 @@ function aggregationResponse(rawData: Record<string, unknown>): QueryApiResponse
   };
 }
 
-/** Map the `meta` section of a `/query` response (`QueryResponseMeta`), when present. */
-function queryMeta(rawData: Record<string, unknown> | undefined): QueryResponseMeta | undefined {
-  const meta = rawData?.meta;
-  if (meta == null) return undefined;
-  const m = meta as Record<string, unknown>;
-  return {
-    velesqlContractVersion: m.velesql_contract_version as string,
-    count: m.count as number,
-  };
+/** The server's `QueryResponse` (`velesdb_core::api_types`): every field is always written. */
+interface SelectWire {
+  results: Record<string, unknown>[];
+  timing_ms: number;
+  rows_returned: number;
+  took_ms: number;
+  meta: { velesql_contract_version: string; count: number };
 }
+
+/** Each field of a `/query` answer `query()` returns, with its wire kind. */
+const SELECT_FIELDS: Readonly<Record<string, WireKind>> = {
+  results: 'list',
+  timing_ms: 'number',
+  rows_returned: 'count',
+  took_ms: 'count',
+  'meta.velesql_contract_version': 'text',
+  'meta.count': 'count',
+};
 
 /** Project the rows of a `/query` answer — shape depends on the SELECT clause. */
 function selectResponse(rawData: Record<string, unknown> | undefined): QueryApiResponse {
+  const data = answerOf<SelectWire>(rawData, 'the query', SELECT_FIELDS);
+  const meta: QueryResponseMeta = {
+    velesqlContractVersion: data.meta.velesql_contract_version,
+    count: data.meta.count,
+  };
   return {
-    results: arrayField<Record<string, unknown>>(rawData, 'results', 'the query'),
-    stats: {
-      executionTimeMs: numberField(rawData, 'timing_ms', 'the query'),
-      strategy: 'select',
-      scannedNodes: countField(rawData, 'rows_returned', 'the query'),
-    },
-    tookMs: (rawData?.took_ms as number | undefined) ?? undefined,
-    meta: queryMeta(rawData),
+    results: data.results,
+    stats: { executionTimeMs: data.timing_ms, strategy: 'select', scannedNodes: data.rows_returned },
+    tookMs: data.took_ms,
+    meta,
   };
 }
 
@@ -209,9 +218,9 @@ export async function query(
   if (rawData != null && Object.prototype.hasOwnProperty.call(rawData, 'result')) {
     return aggregationResponse(rawData);
   }
-  // v3.0.0: Results are projected rows — `took_ms` (whole-ms compat helper)
-  // and `meta` are forwarded too — they are part of the server's
-  // QueryResponse and were previously dropped.
+  // v3.0.0: Results are projected rows. `took_ms` (whole-ms compat helper)
+  // and `meta` are read too, by the same answer spec as the rows: the
+  // server's QueryResponse always writes them.
   return selectResponse(rawData);
 }
 
