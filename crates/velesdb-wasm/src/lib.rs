@@ -94,7 +94,6 @@ mod velesql_delete;
 mod velesql_exec;
 mod velesql_explain;
 mod velesql_fused;
-mod velesql_fusion;
 mod velesql_graph;
 mod velesql_helpers;
 mod velesql_insert;

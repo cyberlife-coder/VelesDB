@@ -32,6 +32,9 @@ pub const METADATA_MATCH_SCORE: f32 = 1.0;
 ///   with — a `SPARSE_NEAR`, a `NEAR_FUSED`, a `NEAR` beside a
 ///   `similarity()` threshold — or a second one that would rank.
 ///
+/// A second `vector NEAR`, and one under `NOT`, are refused before this
+/// runs, by the validator (`V023`, `validation_near.rs`).
+///
 /// # Errors
 ///
 /// [`Error::Query`] naming the refused shape.

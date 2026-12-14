@@ -982,6 +982,26 @@ threshold under `OR`, which is a real predicate: `similarity(...) > 0.8 OR
 category = 'other'` returns the rows either side holds for, each scored by its
 real similarity and ranked by it (see `similarity()` semantics below).
 
+**One `NEAR` per statement, never negated.** A statement has one ranking, so
+a `WHERE` holds at most one `vector NEAR`, and never under `NOT`. Both shapes
+are refused at validation with `V023` (`UnrankableNear`), before any row is
+read, by `EXPLAIN` as by the statement itself, in core and in the browser
+engine alike:
+
+```sql
+-- V023: a second NEAR. Several query vectors are one fused predicate
+-- (RRF unless it names another strategy): WHERE vector NEAR_FUSED [$a, $b]
+SELECT * FROM docs WHERE vector NEAR $a AND vector NEAR $b LIMIT 5
+
+-- V023: a ranking has no truth value to negate. Negate the conditions
+-- beside it, or bound the score: NOT similarity(vector, $v) > 0.8
+SELECT * FROM docs WHERE NOT (vector NEAR $v) LIMIT 5
+```
+
+Two `NEAR` joined by `OR` keep the code they always had, `V001`, with the
+same `NEAR_FUSED` hint. A `NEAR` beside a `similarity()` threshold is not a
+second ranking and stays valid: the `NEAR` ranks, the threshold filters.
+
 ### Sparse Vector Search (SPARSE_NEAR, v2.2+)
 
 Use `SPARSE_NEAR` for sparse vector similarity search (SPLADE, BM42, or custom
@@ -2119,7 +2139,9 @@ USING FUSION(strategy = 'rrf', k = 60)
 > **USING FUSION requires at least two fusable branches** (e.g. `vector NEAR`
 > + `MATCH`, or `vector NEAR` + `vector SPARSE_NEAR`) or a single `NEAR_FUSED`
 > predicate. Applied to a single-branch query it is rejected at validation with
-> error code `V012` (`FusionMisconfigured`). The same code covers RSF weights
+> error code `V012` (`FusionMisconfigured`). Two `vector NEAR` are not two
+> branches: a second `NEAR` is refused with `V023` whatever follows it — write
+> `vector NEAR_FUSED [$a, $b]`. The same `V012` code covers RSF weights
 > that do not sum to 1.0, negative weights, and `weighted`/`rsf` on a
 > `NEAR_FUSED` predicate.
 > `dense_w`/`sparse_w` are accepted as short aliases of `dense_weight`/`sparse_weight`.

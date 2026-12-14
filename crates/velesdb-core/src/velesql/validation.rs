@@ -5,7 +5,10 @@
 //! rule in `validation_anchor.rs` and the V015 MATCH `ORDER BY` rule in
 //! `validation_match_order.rs`, to keep each file under the 500 NLOC limit.
 
-use super::ast::{ArithmeticExpr, Condition, DmlStatement, OrderByExpr, Query, SelectColumns};
+use super::ast::{
+    ArithmeticExpr, Condition, DmlStatement, IntrospectionStatement, OrderByExpr, Query,
+    SelectColumns,
+};
 use super::error::{ParseError, ParseErrorKind};
 
 // Re-export types so that existing `use crate::velesql::validation::*` paths
@@ -44,6 +47,13 @@ impl QueryValidator {
         query: &Query,
         config: &ValidationConfig,
     ) -> Result<(), ValidationError> {
+        // The statement an EXPLAIN carries is a statement: it is held to
+        // the rules it would be held to when run, so a plan is never shown
+        // for a statement that is refused.
+        if let Some(IntrospectionStatement::Explain(explained)) = &query.introspection {
+            Self::validate_with_config(explained, config)?;
+        }
+
         // Subqueries parse but are not executable; reject them in any WHERE
         // clause (SELECT, compound operands, or DML) before further validation.
         reject_subqueries(query)?;
@@ -121,10 +131,7 @@ impl QueryValidator {
         stmt: &super::ast::SelectStatement,
         config: &ValidationConfig,
     ) -> Result<(), ValidationError> {
-        if let Some(ref condition) = stmt.where_clause {
-            Self::validate_condition(condition, stmt.limit, config)?;
-        }
-        Self::validate_similarity_context(stmt)?;
+        Self::validate_vector_predicates(stmt, config)?;
         Self::validate_qualified_wildcards(stmt)?;
         Self::validate_aggregation(stmt)?;
         super::validation_fusion::validate_fusion(stmt)?;
@@ -134,6 +141,22 @@ impl QueryValidator {
             // G1/G2/G3) lives in `validation_anchor.rs`.
             super::validation_anchor::walk_graph_match_anchors(condition, &stmt.from_alias)
         })
+    }
+
+    /// The rules on what ranks and scores a SELECT, in the order their
+    /// codes are reported: several `similarity()` or `NEAR` under one `OR`
+    /// (`V001`), a second `NEAR` or one under `NOT` (`V023`,
+    /// `validation_near.rs`), then a `similarity()` with nothing to score
+    /// it (`V006`).
+    fn validate_vector_predicates(
+        stmt: &super::ast::SelectStatement,
+        config: &ValidationConfig,
+    ) -> Result<(), ValidationError> {
+        if let Some(ref condition) = stmt.where_clause {
+            Self::validate_condition(condition, stmt.limit, config)?;
+        }
+        super::validation_near::validate_near(stmt)?;
+        Self::validate_similarity_context(stmt)
     }
 
     /// Validates that `similarity()` in SELECT or ORDER BY has a score context.
@@ -381,6 +404,9 @@ impl QueryValidator {
     ) -> Result<(), ValidationError> {
         let similarity_count = Self::count_similarity_conditions(condition);
         if similarity_count > 1 && Self::has_multiple_similarity_in_or(condition) {
+            if super::validation_near::joins_two_near_by_or(condition) {
+                return Err(ValidationError::several_near_in_or());
+            }
             return Err(ValidationError::multiple_similarity(
                 "Multiple similarity() in OR are not supported. Use AND instead.",
             ));

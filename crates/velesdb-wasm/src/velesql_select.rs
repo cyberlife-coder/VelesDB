@@ -29,14 +29,12 @@ use crate::exec_error::ExecError;
 use crate::observer::WasmQueryOperationKind;
 use crate::vector_ops;
 use crate::velesql_aggregate;
-use crate::velesql_fusion;
 use crate::velesql_orderby;
 use crate::velesql_project;
 use crate::velesql_result::QueryResultRow;
 use crate::velesql_scan::OwnedScanRow;
 use crate::velesql_similarity::{self, SimilarityEvaluator};
 use crate::velesql_value::Params;
-use crate::velesql_where;
 
 /// Executes a SELECT query and returns its row set.
 pub(crate) fn execute(
@@ -307,20 +305,15 @@ fn rank_by_score(
 /// pipeline. Keeps `execute_plain` and `execute_vector_search` readable
 /// without duplicating the row-check boilerplate.
 ///
-/// Two condition views are kept:
-///
-/// - `normalized`: the full WHERE clause after [`push_not_inward`](crate::velesql_logic::push_not_inward). Still
-///   contains `Similarity(_)` leaves; evaluated row-wise via
-///   [`velesql_similarity::evaluate_where_with_similarity`] so boolean
-///   composition (AND / OR / NOT) around similarity stays correct —
-///   notably for De-Morgan-rewritten compounds like
-///   `NOT (sim > t AND x = 1)` ⇒ `sim <= t OR x != 1`.
-/// - `residual`: the normalized clause with every `Similarity(_)` leaf
-///   stripped out. Used by the fusion path's "payload branch" where we
-///   only want rows matching the non-vector, non-similarity predicates.
+/// `normalized` is the full WHERE clause after
+/// [`push_not_inward`](crate::velesql_logic::push_not_inward). It still
+/// contains its `Similarity(_)` leaves; it is evaluated row-wise via
+/// [`velesql_similarity::evaluate_where_with_similarity`] so boolean
+/// composition (AND / OR / NOT) around similarity stays correct —
+/// notably for De-Morgan-rewritten compounds like
+/// `NOT (sim > t AND x = 1)` ⇒ `sim <= t OR x != 1`.
 struct WhereFilters {
     normalized: Option<Condition>,
-    residual: Option<Condition>,
     eval: Option<SimilarityEvaluator>,
 }
 
@@ -341,13 +334,8 @@ impl WhereFilters {
             None => stmt.where_clause.clone(),
         };
         let normalized = base.map(crate::velesql_logic::push_not_inward);
-        let residual = velesql_similarity::strip_similarity(normalized.as_ref());
         let eval = SimilarityEvaluator::for_condition(db, &stmt.from, normalized.as_ref(), params)?;
-        Ok(Self {
-            normalized,
-            residual,
-            eval,
-        })
+        Ok(Self { normalized, eval })
     }
 
     fn passes(
@@ -406,61 +394,32 @@ fn execute_vector_search(
     vector_search: &VectorSearch,
     params: &Params,
 ) -> Result<Vec<OwnedScanRow>, ExecError> {
+    refuse_fusion_beside_a_near(stmt)?;
     let store = db.get_shared_store(&stmt.from)?;
     let borrowed = store.borrow();
     let query_vec = resolve_query_vector(vector_search, params)?;
-    let mut scored = score_all(&query_vec, &borrowed);
+    let scored = score_all(&query_vec, &borrowed);
 
     let residual_without_vector = strip_vector_search(stmt.where_clause.as_ref());
-    let filters = WhereFilters::build(db, stmt, params, Some(residual_without_vector.clone()))?;
-
-    // A FUSION clause reaches this point only when core's validator counted a
-    // second fusable branch beside the NEAR — a text MATCH, which the WHERE
-    // filter refuses in WASM, or a second NEAR; over a lone NEAR it is refused
-    // before dispatch (V012, `velesql_exec::execute`), and a SPARSE_NEAR runs
-    // its own fusion (`velesql_sparse`).
-    if let Some(clause) = &stmt.fusion_clause {
-        reject_single_branch_weighted_fusion(clause)?;
-        scored = apply_fusion(
-            &scored,
-            clause,
-            &borrowed,
-            filters.residual.as_ref(),
-            params,
-        )?;
-    }
-
-    // #9(b): ALWAYS enforce the metadata residual as a final filter. The old
-    // `fusion_residual_already_applied` short-circuit returned the fused UNION
-    // verbatim, leaking rows that fail the WHERE predicate (the synthetic
-    // payload branch scored them 1.0). `collect_vector_rows` re-applies
-    // `filters.passes()`, so WHERE-failing rows are dropped — matching core's
-    // hard-filter semantics. A NEAR row's score is its vector similarity; a
-    // fused row's is the fusion's, which core does not tag.
-    let vector_scored = stmt.fusion_clause.is_none();
-    collect_vector_rows(&scored, &borrowed, &filters, params, vector_scored)
+    let filters = WhereFilters::build(db, stmt, params, Some(residual_without_vector))?;
+    collect_vector_rows(&scored, &borrowed, &filters, params)
 }
 
-/// Rejects weight-sensitive fusion strategies (`weighted` / `weighted_rrf` /
-/// `rsf`) on a single-vector NEAR. WASM has no BM25/graph branch to fuse
-/// against, so these strategies would otherwise fuse the real vector ranking
-/// against a synthetic constant-1.0 branch — meaningless rankings. `rrf` /
-/// `maximum` / `average` preserve the vector order under a constant second
-/// branch and are left as a (now hard-filtered) no-op for demo parity (#9a).
-fn reject_single_branch_weighted_fusion(
-    clause: &velesdb_core::velesql::FusionClause,
-) -> Result<(), ExecError> {
-    use velesdb_core::velesql::FusionStrategyType;
-    match clause.strategy {
-        FusionStrategyType::Weighted
-        | FusionStrategyType::WeightedRrf
-        | FusionStrategyType::Rsf => Err(ExecError::refused(
-            "USING FUSION(strategy='weighted'|'weighted_rrf'|'rsf') requires two scored \
-             branches; a single-vector NEAR has none in WASM (no BM25/graph scoring). Use a \
-             metadata filter without FUSION, or 'rrf'.",
-        )),
-        _ => Ok(()),
+/// Refuses the one `USING FUSION` that core's validator lets through to a
+/// single `NEAR`: the one whose second branch is a text `MATCH`. A lone
+/// `NEAR` is refused before (V012), a second `NEAR` too (V023), and a
+/// `SPARSE_NEAR` runs its own fusion (`velesql_sparse`). This engine has no
+/// text search to fuse with, and says so whether or not a row would have
+/// reached the `MATCH`.
+fn refuse_fusion_beside_a_near(stmt: &SelectStatement) -> Result<(), ExecError> {
+    if stmt.fusion_clause.is_none() {
+        return Ok(());
     }
+    Err(ExecError::refused(
+        "USING FUSION over a vector NEAR and a text MATCH is not available in the browser \
+         engine: it runs no BM25 text search to fuse with. Remove the MATCH and the USING \
+         FUSION clause, or fuse a NEAR with a SPARSE_NEAR",
+    ))
 }
 
 /// The `NEAR` query vector, bound, with only finite components as core's
@@ -492,24 +451,6 @@ pub(crate) fn score_all(query: &[f32], store: &crate::store_state::StoreState) -
     scored
 }
 
-fn apply_fusion(
-    scored: &[(u64, f32)],
-    clause: &velesdb_core::velesql::FusionClause,
-    store: &crate::store_state::StoreState,
-    residual: Option<&Condition>,
-    params: &Params,
-) -> Result<Vec<(u64, f32)>, ExecError> {
-    let rrf_branch = scored.to_vec();
-    let payload_branch = fusion_branch_from_residual(store, residual, params)?;
-    // The vector branch carries the metric's scores (distances for
-    // Euclidean/Hamming); the metadata branch's 1.0 is a match, higher-is-better.
-    let directions = [
-        store.metric.score_direction(),
-        velesdb_core::fusion::ScoreDirection::HigherIsBetter,
-    ];
-    velesql_fusion::apply(clause, vec![rrf_branch, payload_branch], &directions)
-}
-
 /// Builds an `id -> index` lookup map so the vector-row collectors can
 /// resolve ids in O(1) instead of O(n) per row (Devin Review Finding F10).
 ///
@@ -524,11 +465,10 @@ pub(crate) fn build_id_to_idx(store: &crate::store_state::StoreState) -> HashMap
         .collect()
 }
 
-/// Fusion-path collector: returns every scored row verbatim, skipping
-/// the residual WHERE re-check because [`fusion_branch_from_residual`]
-/// already applied it (Devin Review Finding Q). Only used when there is
-/// no similarity predicate to re-evaluate row-wise. Shared with the
-/// `NEAR_FUSED` path (`velesql_fused`) so both hydrate rows identically.
+/// Fused-ranking collector: returns every scored row verbatim, for the
+/// callers that applied the WHERE residual before fusing — the `NEAR_FUSED`
+/// path (`velesql_fused`) and the `SPARSE_NEAR` path (`velesql_sparse`) —
+/// so both hydrate rows identically.
 pub(crate) fn collect_vector_rows_unfiltered(
     scored: &[(u64, f32)],
     store: &crate::store_state::StoreState,
@@ -553,14 +493,13 @@ pub(crate) fn collect_vector_rows_unfiltered(
     Ok(out)
 }
 
-/// The scored rows `filters` keeps, each `vector_scored` when its score is
-/// its vector similarity.
+/// The scored rows `filters` keeps: a `NEAR` row's score is its vector
+/// similarity.
 fn collect_vector_rows(
     scored: &[(u64, f32)],
     store: &crate::store_state::StoreState,
     filters: &WhereFilters,
     params: &Params,
-    vector_scored: bool,
 ) -> Result<Vec<OwnedScanRow>, ExecError> {
     // Finding F10: same O(n) → O(1) lookup as
     // `collect_vector_rows_unfiltered` but on the filtered path. The
@@ -582,29 +521,7 @@ fn collect_vector_rows(
         if !filters.passes(id, payload, idx, store, params)? {
             continue;
         }
-        out.push(OwnedScanRow {
-            vector_scored,
-            ..OwnedScanRow::new(id, score, payload.cloned())
-        });
-    }
-    Ok(out)
-}
-
-fn fusion_branch_from_residual(
-    store: &crate::store_state::StoreState,
-    cond: Option<&Condition>,
-    params: &Params,
-) -> Result<Vec<(u64, f32)>, ExecError> {
-    let Some(cond) = cond else {
-        return Ok(Vec::new());
-    };
-    let filter = velesql_where::WhereFilter::compile(cond, params)?;
-    let mut out = Vec::new();
-    for (idx, &id) in store.ids.iter().enumerate() {
-        let payload = store.payloads.get(idx).and_then(|p| p.as_ref());
-        if filter.matches(id, payload) {
-            out.push((id, 1.0));
-        }
+        out.push(OwnedScanRow::vector_scored(id, score, payload.cloned()));
     }
     Ok(out)
 }
@@ -711,16 +628,10 @@ pub(crate) fn find_vector_search(cond: Option<&Condition>) -> Option<&VectorSear
 /// `SparseVectorSearch` subtree removed.
 ///
 /// The input is first passed through [`crate::velesql_logic::push_not_inward`]
-/// so NOT is De-Morgan-distributed before stripping — symmetric with
-/// [`velesql_similarity::strip_similarity`]. Without this normalization, a
-/// query like `NOT (vector NEAR $q OR cat = 'a')` would recurse into the
-/// NOT wrapper, collapse the stripped VectorSearch under OR to `None`
-/// (via `combine_after_strip`, finding G), then wrap `None` back up
-/// through Not → None, leaving `WhereFilters.normalized` empty and
-/// `passes()` true for every row. Instead, `push_not_inward` rewrites to
-/// `NOT VectorSearch AND NOT cat='a'`; the strip pass removes only the
-/// bare VectorSearch leaf (logically `true` via the external NEAR path),
-/// and `true AND NOT cat='a'` correctly reduces to `NOT cat='a'`.
+/// so a `NOT` is De-Morgan-distributed before stripping, as the row filter
+/// reads it: the residual of `NEAR AND NOT (cat = 'a' OR x = 1)` is
+/// `cat != 'a' AND x != 1`. A `NOT` over the `NEAR` itself does not reach
+/// here — the validator refuses it (V023).
 fn strip_vector_search(cond: Option<&Condition>) -> Option<Condition> {
     let normalized = cond.cloned().map(crate::velesql_logic::push_not_inward);
     velesql_similarity::strip_condition_if(normalized.as_ref(), &|c| {

@@ -1,5 +1,5 @@
 {
-  "version": "2.10.0",
+  "version": "2.11.0",
   "description": "Executor-level VelesQL conformance: asserts result ROWS / COUNTS / ORDERING, not just that a query parses. Golden ids are derived from velesdb-core (the source of truth); other executors (WASM, CLI) must reproduce the same result set for the same dataset+query. Shared read-only dataset; ordering is on unique payload fields so results are deterministic. `cases` must pass; `known_bugs` carry the expected result for a former core bug that is now FIXED — the regression-lock test (test_velesql_executor_known_bugs) runs un-ignored and must keep passing. Since v2.0.0 (issue #1544) the fixture also carries `extra_collections` + `join_cases` (JOIN ON/USING, core+WASM only — the CLI harness is intentionally untouched, see below), `aggregate_cases` (GROUP BY/HAVING via `execute_aggregate`, core+WASM only), `setops_cases` (UNION/INTERSECT/EXCEPT, core+WASM only, ids in order since D003 was resolved), `match_cases` (1-2 hop MATCH, core+WASM only, per-executor query text — see D004 for why), and `documented_divergences` (informational: known, accepted core/WASM behavioural gaps, not pass/fail cases). `cases`/`dataset`/`known_bugs` are byte-for-byte compatible with v1.0.0 so the existing CLI conformance suite (which only reads those three keys) keeps running unmodified against the original 10 cases plus the new scalar-expression cases X011-X014, which use the same single-collection `docs` dataset and are safe for CLI's strict-order comparison. v2.1.0 adds LIKE/ILIKE/OFFSET (X015-X020) and NEAR under OR, alone and inside an AND (X021-X022), to `cases`, so the CLI runs them too, and, core+WASM only, the statement families the WASM executor implements on its own: `query_params` (the vectors every case below may bind), `near_cases` (NEAR ranking, hybrid NEAR + metadata, similarity() thresholds; ids in order plus `expect_scores`, compared within 1e-5), `fusion_cases` (NEAR_FUSED rrf/average/maximum and a trailing USING FUSION), `rejected_cases` (queries both engines must refuse), `dml_cases` (UPDATE/DELETE `statements` run on a fresh copy of the dataset, then `query` is asserted) and `projection_cases` (DISTINCT and named-column projection, compared as projected JSON rows). Also core+WASM only: `vector_group_cases` run a vector GROUP BY (NEAR + GROUP BY) and compare the order of its groups by `group_column`, and every `rejected_cases` entry names the `expected_code` both engines must refuse it with. v2.8.0 adds R033 (V020, a vector GROUP BY with a RIGHT or FULL JOIN). v2.7.0 adds R032 (V019, an aggregation as a compound operand). v2.6.0 adds the `nums` extra collection and `number_cases` (plain SELECT, core+WASM, ids in order): numbers compare by exact value, `-0.0` equal to `0`, `0.3` not `0.30000000000000004`, an integer past 2^53 not the float it rounds to, an IN list the same at any length; core also runs them through a secondary index and the payload mirror. It adds G022-G025 (GROUP BY, MIN/MAX and HAVING over those numbers) and P006-P007 (DISTINCT `id`, PARTITION BY a number), and runs `projection_cases` over the extra collections too. v2.5.0 adds the `tickets` extra collection, whose payloads carry an `id` of their own, with O003 and G021 (`id` is the point id in WHERE, ORDER BY and aggregates). v2.4.0 adds G016-G020 (FIRST and tie order independent of scan order, `score` as a SQL GROUP BY alias, HAVING precedence) and R014-R015 (V018). v2.3.0 adds `null_order_cases` (plain SELECT over the extra collections, ids in order) and runs `aggregate_cases` over the extra collections too, pinning where a NULL sort key lands. v2.2.0 adds the Euclidean `docs_l2` extra collection and the `e` query vector for vector GROUP BY cases, which may also pin each group's row (`expect_rows`), id (`expect_ids`) and score (`expect_scores`, within 1e-5).",
   "dataset": {
     "collection": "docs",
@@ -1419,6 +1419,30 @@
       "note": "no MATCH runs a sparse search"
     },
     {
+      "id": "R041",
+      "expected_code": "V023",
+      "query": "SELECT * FROM docs WHERE vector NEAR $a AND vector NEAR $b LIMIT 3",
+      "note": "a statement ranks by one NEAR: the second was read as TRUE and the rows answered for $a alone. Several vectors are one NEAR_FUSED"
+    },
+    {
+      "id": "R042",
+      "expected_code": "V023",
+      "query": "SELECT * FROM docs WHERE vector NEAR $a AND vector NEAR $b LIMIT 3 USING FUSION (strategy = 'rrf')",
+      "note": "two NEAR do not make a fusion: the refusal is the second NEAR's (V023), not the fusion clause's (V012). Core used to rank by $a and ignore the clause, the browser engine fused the two"
+    },
+    {
+      "id": "R044",
+      "expected_code": "V023",
+      "query": "SELECT * FROM docs WHERE NOT (vector NEAR $a) LIMIT 3",
+      "note": "a NEAR ranks rows and has no truth value to negate: core returned no row, the browser engine every row"
+    },
+    {
+      "id": "R045",
+      "expected_code": "V023",
+      "query": "EXPLAIN SELECT * FROM docs WHERE vector NEAR $a AND vector NEAR $b LIMIT 3",
+      "note": "the statement an EXPLAIN carries is validated as the statement it is: a plan used to be shown for a statement that is refused when run"
+    },
+    {
       "id": "R043",
       "expected_code": "V022",
       "query": "SELECT * FROM docs WHERE vector NEAR $a LIMIT 3 WITH (quantization = 'dual')",
@@ -2390,11 +2414,11 @@
     },
     {
       "id": "D013",
-      "area": "USING FUSION weight-sensitive strategies (WASM only)",
-      "core_behavior": "`USING FUSION (strategy='weighted'|'weighted_rrf'|'rsf')` executes over real scored branches (BM25 text MATCH, SPARSE_NEAR, graph) once core's QueryValidator counts two fusable branches",
-      "wasm_behavior": "NEAR + SPARSE_NEAR runs core's dense + sparse fusion (velesql_sparse.rs), every strategy included, with core's strategy mapping (FusionClause::dense_sparse_strategy) and branch directions; velesql_sparse_parity_tests.rs pins ids and scores against a core Database. Beside a NEAR without a SPARSE_NEAR, a weight-sensitive strategy is refused outright by reject_single_branch_weighted_fusion (velesql_select.rs): WASM's only second branch there is a synthetic constant-1.0 id-equality hit set, so a weight-sensitive fusion would rank noise; 'rrf'/'average'/'maximum' still execute over that synthetic branch as a hard-filtered no-op (demo parity). No core-answer/wasm-refuse pair is reachable in practice: the one other branch type that would make the strategies meaningful (MATCH BM25) is unsupported in WASM WHERE evaluation and fails earlier. `multi_query_search` (the JS API, store_search.rs) DOES accept weighted_rrf via its `weights` argument — this refusal is VelesQL-surface only",
-      "status": "accepted — the refusal is the designed guard, not a missing feature (#2095 A3 residual audit, 2026-11-07)",
-      "evidence": "crates/velesdb-wasm/src/velesql_sparse.rs (NEAR + SPARSE_NEAR fusion); crates/velesdb-wasm/src/velesql_select.rs: reject_single_branch_weighted_fusion(); crates/velesdb-wasm/src/velesql_fusion.rs (synthetic payload branch); crates/velesdb-wasm/src/velesql_where.rs (MATCH BM25 unsupported); crates/velesdb-wasm/src/store_search.rs (weighted_rrf accepted on multi_query_search)"
+      "area": "USING FUSION beside a single NEAR (WASM only)",
+      "core_behavior": "`USING FUSION` beside one `NEAR` executes once core's QueryValidator counts a second fusable branch: a SPARSE_NEAR, or a BM25 text MATCH. A lone NEAR is refused (V012), a second NEAR too (V023, rejected_cases R041/R042)",
+      "wasm_behavior": "NEAR + SPARSE_NEAR runs core's dense + sparse fusion (velesql_sparse.rs), every strategy included, with core's strategy mapping (FusionClause::dense_sparse_strategy) and branch directions; velesql_sparse_parity_tests.rs pins ids and scores against a core Database. NEAR + text MATCH under USING FUSION is refused by name (refuse_fusion_beside_a_near, velesql_select.rs): the browser engine runs no BM25 text search, with or without the clause. It no longer fuses a NEAR with a synthetic constant-1.0 metadata branch, nor two NEAR with each other: the validator both engines run refuses those statements. `multi_query_search` (the JS API, store_search.rs) fuses several query vectors, weighted_rrf included — as `vector NEAR_FUSED` does in VelesQL",
+      "status": "accepted — the refusal is the missing BM25 branch (D-series text MATCH), not a fusion rule of its own",
+      "evidence": "crates/velesdb-wasm/src/velesql_sparse.rs (NEAR + SPARSE_NEAR fusion); crates/velesdb-wasm/src/velesql_select.rs: refuse_fusion_beside_a_near(); crates/velesdb-wasm/src/velesql_where.rs (MATCH BM25 unsupported); crates/velesdb-core/src/velesql/validation_near.rs (V023); crates/velesdb-wasm/src/store_search.rs (weighted_rrf accepted on multi_query_search)"
     },
     {
       "id": "D014",

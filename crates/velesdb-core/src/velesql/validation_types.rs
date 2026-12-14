@@ -50,6 +50,19 @@ impl ValidationError {
         )
     }
 
+    /// Two `vector NEAR` joined by `OR`: `V001` as before, with the form that
+    /// searches with several vectors. `AND` is no way out — a second `NEAR`
+    /// is refused wherever it sits (`V023`).
+    pub(crate) fn several_near_in_or() -> Self {
+        Self::new(
+            ValidationErrorKind::MultipleSimilarity,
+            None,
+            "vector NEAR ... OR vector NEAR ...",
+            "a statement ranks its rows by one vector NEAR; to search with several vectors \
+             write one fused predicate: vector NEAR_FUSED [$a, $b]",
+        )
+    }
+
     #[must_use]
     /// Builds an error for OR usage with similarity in strict modes.
     pub fn similarity_with_or(fragment: impl Into<String>) -> Self {
@@ -174,6 +187,10 @@ pub enum ValidationErrorKind {
     /// option cannot take. `mode` and `ef_search` values keep `V013` and
     /// `V014`.
     InvalidWithOption,
+    /// A `vector NEAR` of a SELECT `WHERE` that cannot rank the rows: a
+    /// second `NEAR` (several vectors are one `NEAR_FUSED`), or a `NEAR`
+    /// under `NOT` (a ranking has no truth value to negate).
+    UnrankableNear,
 }
 
 /// What a kind says about itself: its stable code and its default message.
@@ -197,7 +214,7 @@ use ValidationErrorKind as Kind;
 /// discriminant, so a new kind is one variant and one row, and no branch
 /// anywhere. The build checks every row sits at the index of the kind it
 /// names; `validation_types_tests` checks the codes are `V001..` without a gap.
-const KIND_TEXTS: [KindText; 22] = [
+const KIND_TEXTS: [KindText; 23] = [
     text(
         Kind::MultipleSimilarity,
         "V001",
@@ -291,6 +308,11 @@ const KIND_TEXTS: [KindText; 22] = [
         Kind::InvalidWithOption,
         "V022",
         "WITH option the statement does not read, or a value it cannot take",
+    ),
+    text(
+        Kind::UnrankableNear,
+        "V023",
+        "vector NEAR that cannot rank the rows",
     ),
 ];
 

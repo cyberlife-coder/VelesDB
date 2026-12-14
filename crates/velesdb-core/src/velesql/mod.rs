@@ -167,6 +167,9 @@ mod validation_match_order_tests;
 mod validation_match_where;
 #[cfg(test)]
 mod validation_match_where_tests;
+mod validation_near;
+#[cfg(test)]
+mod validation_near_tests;
 #[cfg(test)]
 mod validation_parity_tests;
 #[cfg(test)]

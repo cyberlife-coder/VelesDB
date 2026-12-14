@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (VelesQL): a `SELECT` ranks by one `vector NEAR`; a second
+  `NEAR`, or a `NEAR` under `NOT`, is refused (`V023`)** (core, WASM,
+  2026-12-14). `WHERE vector NEAR $a AND vector NEAR $b` ranked by `$a` and
+  read the second `NEAR` as TRUE; under `USING FUSION` core still answered
+  for `$a` alone while the WASM executor fused the two. `WHERE NOT (vector
+  NEAR $v)` returned no row in core and every row in WASM. After: both are
+  refused at validation with the new code `V023` (`UnrankableNear`), before
+  any row is read, on both executors — the refusal is the `NEAR`'s, with or
+  without a `USING FUSION` clause. Two `NEAR` joined by `OR` keep `V001`;
+  its hint said "use AND" and now names the fused form. `EXPLAIN
+  <statement>` validates the statement it carries, so it no longer shows a
+  plan for a statement that is refused when run (any validation code, not
+  only `V023`). The WASM executor no longer fuses a single `NEAR` with a
+  made-up metadata branch: the one `USING FUSION` that reaches it beside a
+  `NEAR` without a `SPARSE_NEAR` needs a text `MATCH`, and is refused by
+  name. Migration from 8.2.0: to search with several query vectors write
+  one predicate, `vector NEAR_FUSED [$a, $b]`; replace
+  `NOT (vector NEAR $v)` by the condition meant — a negated metadata
+  predicate beside the `NEAR`, or `NOT similarity(vector, $v) > t` to keep
+  the rows under a score.
+
 - **BREAKING (CLI REPL): `\set timeout_ms` and `\set rerank` reach the
   query, and `\set <unknown key>` is refused** (cli, 2026-12-14). The REPL
   stored `timeout_ms` and `rerank`, printed them in `\show` and noted that

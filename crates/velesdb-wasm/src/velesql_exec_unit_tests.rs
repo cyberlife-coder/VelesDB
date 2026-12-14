@@ -47,6 +47,7 @@ fn test_execute_refuses_a_time_budget_it_cannot_keep() {
     for sql in [
         "SELECT * FROM docs WITH (timeout_ms = 500)",
         "SELECT * FROM docs UNION SELECT * FROM docs WITH (TIMEOUT_MS = 500)",
+        "EXPLAIN SELECT * FROM docs WITH (timeout_ms = 500)",
     ] {
         let err = execute(&mut db, sql, None).expect_err(sql);
         assert!(err.to_string().contains("timeout_ms"), "{sql}: {err}");

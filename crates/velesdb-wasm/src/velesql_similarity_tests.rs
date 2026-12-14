@@ -14,6 +14,12 @@ fn normalized(sql: &str) -> Condition {
     push_not_inward(parse_cond(sql))
 }
 
+/// `cond` without its `similarity()` leaves: the strip pass on the leaf the
+/// SELECT path used to take out for its fused branch.
+fn strip_similarity(cond: Option<&Condition>) -> Option<Condition> {
+    strip_condition_if(cond, &|c| matches!(c, Condition::Similarity(_)))
+}
+
 fn params(json: &str) -> Params {
     parse_params(Some(json)).expect("test: params")
 }

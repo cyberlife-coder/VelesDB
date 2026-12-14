@@ -236,8 +236,9 @@ What WASM does **not** run, refused by name (the next section lists the
 messages): multi-pattern and variable-length `MATCH`, scalar subqueries, `LET`,
 BM25 `MATCH` / `CONTAINS` / geospatial predicates in `WHERE`,
 `ALTER COLLECTION`, graph collections in DDL and `TRAIN QUANTIZER`. A
-weight-sensitive `USING FUSION` beside a single `NEAR` is refused too (D013):
-its only second branch in WASM would be synthetic.
+`USING FUSION` over a `NEAR` and a text `MATCH` is refused by name (D013):
+there is no text search to fuse with. A `NEAR` fuses with a `SPARSE_NEAR`,
+and several query vectors are one `NEAR_FUSED`, as in core.
 
 `WITH` options follow core's rule — an option on a statement that does not
 read it, or an unknown key, is refused with `V022` — with two differences

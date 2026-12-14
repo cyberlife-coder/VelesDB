@@ -147,36 +147,41 @@ fn test_weighted_fusion_single_branch_does_not_leak_filtered_rows() {
     }
 }
 
-/// A score-level FUSION reads a distance branch in its direction: on a
-/// Euclidean collection the nearest point is the best, not the farthest.
+/// Two `NEAR` do not make a fusion: the browser engine used to fuse them
+/// while core ranked by the first and read the second as TRUE. Both refuse
+/// the statement (V023) and name the predicate that takes several vectors.
 #[test]
-fn test_score_level_fusion_reads_a_distance_branch_in_its_direction() {
+fn test_two_near_are_refused_with_or_without_fusion() {
+    let mut db = db_with_vectors();
+    for tail in ["", " USING FUSION (strategy = 'maximum')"] {
+        let err = execute(
+            &mut db,
+            &format!("SELECT * FROM vecs WHERE vector NEAR $q AND vector NEAR $q LIMIT 3{tail}"),
+            Some(r#"{"q": [1.0, 0.0, 0.0, 0.0]}"#),
+        )
+        .expect_err("test: a second NEAR is refused");
+        let message = err.to_string();
+        assert!(message.contains("V023"), "{tail}: {message}");
+        assert!(message.contains("NEAR_FUSED"), "{tail}: {message}");
+    }
+}
+
+/// A FUSION that core's validator accepts beside one `NEAR` needs a text
+/// `MATCH` branch, which this engine does not run: it is refused by name,
+/// rows or no rows, never run as the `NEAR` alone.
+#[test]
+fn test_fusion_of_a_near_and_a_text_match_is_refused_on_an_empty_collection() {
     let mut db = DatabaseInner::new();
-    db.create_collection("l2", 2, "euclidean")
+    db.create_collection("empty", 4, "cosine")
         .expect("test: create");
-    for (id, v) in [(1u64, "[0.0, 0.0]"), (2, "[1.0, 0.0]"), (3, "[3.0, 0.0]")] {
-        execute(
-            &mut db,
-            &format!("INSERT INTO l2 (id, vector) VALUES ({id}, $v)"),
-            Some(&format!("{{\"v\": {v}}}")),
-        )
-        .expect("test: seed");
-    }
-    for strategy in ["maximum", "average"] {
-        let r = execute(
-            &mut db,
-            &format!(
-                "SELECT * FROM l2 WHERE vector NEAR $q AND vector NEAR $q LIMIT 3 \
-                 USING FUSION (strategy = '{strategy}')"
-            ),
-            Some(r#"{"q": [0.0, 0.0]}"#),
-        )
-        .expect("test: fused");
-        let ids: Vec<u64> = (0..r.row_count() as usize)
-            .map(|i| r.row(i).expect("test: row").id())
-            .collect();
-        assert_eq!(ids, vec![1, 2, 3], "{strategy}: nearest first");
-    }
+    let err = execute(
+        &mut db,
+        "SELECT * FROM empty WHERE vector NEAR $q AND body MATCH 'x' LIMIT 3 \
+         USING FUSION (strategy = 'rrf')",
+        Some(r#"{"q": [1.0, 0.0, 0.0, 0.0]}"#),
+    )
+    .expect_err("test: no text branch to fuse with");
+    assert!(err.to_string().contains("USING FUSION"), "{err}");
 }
 
 // =========================================================================
@@ -576,7 +581,7 @@ fn test_or_similarity_with_predicate_does_not_filter_out_rows_below_threshold() 
     // Expected: ids 1 and 2 (both match via similarity or cat=a).
     // This exercises evaluate_where_with_similarity's OR arm, not the
     // strip path — but it guards against a regression should the
-    // similarity branch ever route through strip_similarity's residual.
+    // similarity branch ever route through a stripped residual.
     let mut db = db_with_vectors();
     let r = execute(
         &mut db,
@@ -725,108 +730,40 @@ fn test_multiple_similarity_different_literals_filter_in_cascade() {
 }
 
 // =========================================================================
-// NOT over compound VectorSearch (finding I) — strip_vector_search
-// De-Morgan-normalization symmetry with strip_similarity
+// NOT over a vector NEAR — refused (V023)
 // =========================================================================
 //
-// `strip_similarity` normalizes with `push_not_inward` BEFORE stripping so
-// a compound `NOT (sim > 0.5 OR cat = 'a')` residual becomes
-// `sim <= 0.5 AND cat != 'a'` — the similarity leaf is stripped out and
-// the cat predicate survives with its negation preserved.
-//
-// `strip_vector_search` now applies the same normalization. Without it,
-// `NOT (vector NEAR $q OR cat = 'a')` recursed directly under the NOT →
-// under the OR → stripped the VectorSearch → `combine_after_strip` collapsed
-// the OR to `None` (finding G: `true OR x = true`) → the NOT arm mapped
-// `None` to `None` → `WhereFilters.normalized` was `None` → every scanned
-// row silently passed the post-filter. Symmetric fix: normalize first,
-// rewrite `Not(Or(VS, pred))` to `And(Not(VS), flip(pred))`, then strip
-// only bare `VectorSearch` leaves so the surviving `flip(pred)` side
-// correctly post-filters.
-//
-// Semantic convention: a branch stripped out is logically `true` (the
-// external NEAR path accepts every row with a score). This applies to
-// bare `VectorSearch` AND to `Not(VectorSearch)` sub-branches — the latter
-// collapses to `None` via the `Not` arm of `strip_condition_if` since
-// `strip(VS)` is `None` and `.map(|c| Not(c))` on `None` stays `None`.
-// That keeps the fix symmetric with `strip_similarity` and produces an
-// internally consistent `¬VS = true` model across every NOT compound.
-//
-// Fixture: 4 rows from `db_with_vectors()` (2 cat='a', 2 cat='b').
+// A `NEAR` ranks the rows; it has no truth value to negate. This engine
+// used to read a negated `NEAR` as TRUE and return every row, core read it
+// as TRUE and returned none. The validator both engines run refuses it.
 
 #[test]
-fn test_not_or_vector_near_and_predicate_returns_correct_rows() {
-    // `NOT (vector NEAR $q OR cat = 'a')` — the bug finding I targets.
-    // Pre-fix: None residual, every row passes → 4 rows (WRONG).
-    // Post-fix: push_not_inward rewrites to `Not(VS) AND cat != 'a'`;
-    // strip removes the `Not(VS)` branch (externally true), leaving
-    // `cat != 'a'` as residual. Rows with cat='b' (ids 3, 4) survive.
+fn test_a_negated_near_is_refused() {
+    let mut db = db_with_vectors();
+    for sql in [
+        "SELECT * FROM vecs WHERE NOT (vector NEAR $q) LIMIT 10",
+        "SELECT * FROM vecs WHERE NOT (vector NEAR $q OR cat = 'a') LIMIT 10",
+        "SELECT * FROM vecs WHERE NOT (vector NEAR $q AND cat = 'a') LIMIT 10",
+    ] {
+        let err = execute(&mut db, sql, Some(r#"{"q": [1.0, 0.0, 0.0, 0.0]}"#))
+            .expect_err("test: a negated NEAR is refused");
+        assert!(err.to_string().contains("V023"), "{sql}: {err}");
+    }
+}
+
+/// The negation beside a `NEAR` still filters its ranking.
+#[test]
+fn test_a_negated_predicate_beside_a_near_filters_the_ranking() {
     let mut db = db_with_vectors();
     let r = execute(
         &mut db,
-        "SELECT * FROM vecs WHERE NOT (vector NEAR $q OR cat = 'a') LIMIT 10",
+        "SELECT * FROM vecs WHERE vector NEAR $q AND NOT (cat = 'a') LIMIT 10",
         Some(r#"{"q": [1.0, 0.0, 0.0, 0.0]}"#),
     )
-    .expect("test: NOT (NEAR OR pred)");
-    assert_eq!(
-        r.row_count(),
-        2,
-        "residual must be `cat != 'a'` after De Morgan + strip"
-    );
-    let ids: Vec<u64> = (0..r.row_count() as usize)
+    .expect("test: NEAR AND NOT pred");
+    let mut ids: Vec<u64> = (0..r.row_count() as usize)
         .map(|i| r.row(i).expect("test: row").id())
         .collect();
-    assert!(ids.contains(&3));
-    assert!(ids.contains(&4));
-}
-
-#[test]
-fn test_not_and_vector_near_and_predicate_returns_all_rows() {
-    // `NOT (vector NEAR $q AND cat = 'a')` — symmetric case. Under the
-    // `¬VS = true` convention (stripped branches are externally true):
-    //   push_not_inward → `Not(VS) OR cat != 'a'`
-    //   strip           → `None OR cat != 'a'` (None side)
-    //   combine Or      → `None` (finding G: `true OR x = true`)
-    // Residual is `None`, no post-filter, all 4 scored rows survive.
-    //
-    // This is an intentional semantic shift from the pre-fix behaviour
-    // (which accidentally returned 2 rows via an asymmetric strip path
-    // that skipped push_not_inward). Post-fix is internally consistent
-    // with case 1 above and with `strip_similarity`'s Or-collapse rule.
-    let mut db = db_with_vectors();
-    let r = execute(
-        &mut db,
-        "SELECT * FROM vecs WHERE NOT (vector NEAR $q AND cat = 'a') LIMIT 10",
-        Some(r#"{"q": [1.0, 0.0, 0.0, 0.0]}"#),
-    )
-    .expect("test: NOT (NEAR AND pred)");
-    assert_eq!(
-        r.row_count(),
-        4,
-        "NOT (VS AND pred) under ¬VS=true collapses to true → all rows"
-    );
-}
-
-#[test]
-fn test_not_vector_near_bare_returns_all_rows() {
-    // `NOT (vector NEAR $q)` — bare NOT over a single VectorSearch leaf.
-    // `push_not_inward` keeps `Not(VS)` unchanged (VS has no negation
-    // flag in the logic module). `strip_vector_search` then sees
-    // `Not(VS)`: recurses into VS (stripped → None), `.map(|c| Not(c))`
-    // on None stays None. Residual is None; every scored row passes.
-    //
-    // This pins the `¬VS = true` convention at the leaf level and
-    // guards against a future refactor silently switching to `¬VS = false`.
-    let mut db = db_with_vectors();
-    let r = execute(
-        &mut db,
-        "SELECT * FROM vecs WHERE NOT (vector NEAR $q) LIMIT 10",
-        Some(r#"{"q": [1.0, 0.0, 0.0, 0.0]}"#),
-    )
-    .expect("test: NOT (NEAR)");
-    assert_eq!(
-        r.row_count(),
-        4,
-        "bare NOT (VS) collapses residual to None under ¬VS=true"
-    );
+    ids.sort_unstable();
+    assert_eq!(ids, vec![3, 4]);
 }
