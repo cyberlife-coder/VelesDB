@@ -8,7 +8,6 @@ existing SDK consumers.
 from __future__ import annotations
 
 import operator
-import re
 import threading
 from typing import Any, Iterable
 
@@ -951,47 +950,12 @@ class VelesQL:
         pass
 
     @staticmethod
-    def _normalize_legacy_query(query: str) -> str:
-        normalized = query
-        normalized = re.sub(
-            r"USING\s+FUSION\s+([a-z_][a-z0-9_]*)\b",
-            r"USING FUSION (strategy='\1')",
-            normalized,
-            flags=re.IGNORECASE,
-        )
-        # The FROM/JOIN look-aheads enumerate VelesQL clause keywords
-        # (JOIN/WHERE/GROUP/ORDER/LIMIT/OFFSET) to mark where an alias ends. That
-        # alternation is grammar-driven and cannot be simplified without changing
-        # what the patterns match (the common `\s+` prefix is already factored
-        # out). The resulting regex-complexity rule (python:S5843) is suppressed
-        # for this file in sonar-project.properties with that justification.
-        normalized = re.sub(
-            r"\bFROM\s+([a-z_][a-z0-9_]*)\s+([a-z_][a-z0-9_]*)\b(?=\s+(?:JOIN|WHERE|GROUP|ORDER|LIMIT|OFFSET)|$)",
-            r"FROM \1 AS \2",
-            normalized,
-            flags=re.IGNORECASE,
-        )
-        normalized = re.sub(
-            r"\bJOIN\s+([a-z_][a-z0-9_]*)\s+([a-z_][a-z0-9_]*)\b(?=\s+(?:ON|WHERE|GROUP|ORDER|LIMIT|OFFSET)|$)",
-            r"JOIN \1 AS \2",
-            normalized,
-            flags=re.IGNORECASE,
-        )
-        return normalized
-
-    @staticmethod
     def parse(query: str) -> ParsedStatement:
-        try:
-            return _RawVelesQL.parse(query)
-        except (VelesQLSyntaxError, VelesQLParameterError):
-            normalized = VelesQL._normalize_legacy_query(query)
-            if normalized == query:
-                raise
-            return _RawVelesQL.parse(normalized)
+        return _RawVelesQL.parse(query)
 
     @staticmethod
     def is_valid(query: str) -> bool:
-        return _RawVelesQL.is_valid(VelesQL._normalize_legacy_query(query))
+        return _RawVelesQL.is_valid(query)
 
 
 __all__ = [

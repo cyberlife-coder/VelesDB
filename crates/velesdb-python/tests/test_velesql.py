@@ -165,11 +165,29 @@ def test_velesql_parse_fusion():
     from velesdb import VelesQL
     
     parsed = VelesQL.parse(
-        "SELECT * FROM docs WHERE vector NEAR $v LIMIT 10 USING FUSION rrf"
+        "SELECT * FROM docs WHERE vector NEAR $v LIMIT 10 USING FUSION (strategy = 'rrf')"
     )
     
     assert parsed.has_fusion()
     assert parsed.has_vector_search()
+
+
+def test_velesql_is_valid_is_the_engine_parser():
+    """``VelesQL`` answers what the engine's parser answers, nothing more.
+
+    The facade used to rewrite a query before parsing it (a bare
+    ``USING FUSION rrf``, an alias without ``AS``), so ``is_valid`` said yes
+    to a statement ``execute_query`` then refused as a syntax error.
+    """
+    from velesdb import VelesQL, VelesQLSyntaxError
+
+    bare_fusion = "SELECT * FROM docs WHERE vector NEAR $v LIMIT 10 USING FUSION rrf"
+    assert not VelesQL.is_valid(bare_fusion)
+    with pytest.raises(VelesQLSyntaxError):
+        VelesQL.parse(bare_fusion)
+
+    # What the grammar itself accepts needs no rewrite.
+    assert VelesQL.is_valid("SELECT * FROM docs d JOIN tags t ON d.id = t.doc_id")
 
 
 def test_velesql_table_alias():

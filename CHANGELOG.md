@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (Python): `VelesQL.parse` and `VelesQL.is_valid` are the
+  engine's parser** (python, 2026-12-14). The facade rewrote a query with
+  three regular expressions before parsing it — a bare `USING FUSION rrf`
+  into the parenthesised form, `FROM t a` into `FROM t AS a` — so
+  `VelesQL.is_valid` answered `True` for a statement `execute_query`, the
+  REST server and every other binding refuse as a syntax error. After: both
+  methods hand the text to the engine's parser unchanged (which reads a
+  bare alias itself). Migration from 8.2.0: write the fusion clause as the
+  grammar has it, `USING FUSION (strategy = 'rrf')`; a bare strategy name
+  after `USING FUSION` is a syntax error, as it is everywhere else.
+
 - **BREAKING (`velesdb-migrate`): a run flag is read by the command it is
   given to, or refused** (migrate, 2026-12-14). `--dry-run`, `--verbose` and
   `--batch-size` were root-only options: `velesdb-migrate run --config
