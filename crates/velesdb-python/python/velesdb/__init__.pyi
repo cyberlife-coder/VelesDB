@@ -1085,7 +1085,16 @@ class Collection:
     def query(self, query_str: str, params: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
         """Execute a read-only VelesQL query against this collection.
 
-        A SELECT's ``FROM`` is rewritten to this collection. An aggregate
+        The statement reads this collection, whatever its ``FROM`` names:
+        the top-level ``FROM`` and every ``UNION`` / ``INTERSECT`` /
+        ``EXCEPT`` operand's (the written name stays usable as an alias, so
+        ``other.price`` still resolves), a ``JOIN`` or scalar subquery on that
+        same written name, ``SELECT EDGES``, a ``MATCH`` (whatever a
+        ``_collection`` key in ``params`` says) and the statement an
+        ``EXPLAIN`` carries. Read as written: a ``JOIN`` or scalar subquery on
+        another collection, ``SHOW`` / ``DESCRIBE``, and the ``@collection``
+        annotation of a MATCH node, which names the collection that node's
+        properties are read from. An aggregate
         (``COUNT``, ``SUM``, ``AVG``, ``MIN``, ``MAX``, or a ``GROUP BY``)
         returns its rows: one dict of its values without ``GROUP BY``, one
         per group with it.
@@ -2344,11 +2353,16 @@ class _GraphCollectionMembers:
     ) -> List[SearchResultDict]:
         """Execute a VelesQL query (SELECT or MATCH).
 
-        The statement always runs on this collection: its ``FROM`` is
-        rewritten to this collection's name, and a ``_collection`` key in
-        ``params`` (which picks a bare MATCH's target in
-        ``Database.execute_query``) does not retarget it. A MATCH node
-        annotated ``@collection`` reads its properties from that collection.
+        The statement reads this collection, whatever its ``FROM`` names:
+        the top-level ``FROM`` and every ``UNION`` / ``INTERSECT`` /
+        ``EXCEPT`` operand's (the written name stays usable as an alias, so
+        ``other.price`` still resolves), a ``JOIN`` or scalar subquery on that
+        same written name, ``SELECT EDGES``, a ``MATCH`` (whatever a
+        ``_collection`` key in ``params`` says) and the statement an
+        ``EXPLAIN`` carries. Read as written: a ``JOIN`` or scalar subquery on
+        another collection, ``SHOW`` / ``DESCRIBE``, and the ``@collection``
+        annotation of a MATCH node, which names the collection that node's
+        properties are read from.
 
         Args:
             query_str: VelesQL query string

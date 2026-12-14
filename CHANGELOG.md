@@ -9,6 +9,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (mobile, Python): a collection handle's `query` is one core
+  rule — read-only, scoped to its collection at every level, an aggregation
+  returned as one** (core, mobile, Python, Tauri, 2026-12-14). Mobile
+  `VelesCollection.query` parsed the statement and ran it as written:
+  `docs.query("DROP COLLECTION other")` dropped `other`, and
+  `docs.query("SELECT * FROM other")` read `other`. Python had the gate and
+  a private rewrite of the top-level `FROM`, which left a qualified column
+  matching nothing (`FROM other WHERE other.price > 0` returned `[]`), a
+  subquery or self-join on the same name reading the other collection or
+  failing, and `SELECT EDGES FROM kg2` and the statement under an `EXPLAIN`
+  read as written. After: core owns `velesql::ensure_read_only`,
+  `velesql::read_on_collection` and `Database::execute_handle_read`
+  (additive), and Python, mobile and Tauri's `read_query` gate call them;
+  Python's private rewrite is removed. Retargeted to the handle's
+  collection: the top-level `FROM` and every `UNION` / `INTERSECT` /
+  `EXCEPT` operand's (the written name stays usable as an alias, so
+  `other.price` still resolves), a `JOIN` or scalar subquery on that same
+  written name, `SELECT EDGES`, a `MATCH` (whatever a `_collection`
+  parameter says) and the statement an `EXPLAIN` carries. Read as written: a
+  `JOIN` or scalar subquery on another collection, `SHOW` / `DESCRIBE`, and
+  the `@collection` annotation of a `MATCH` node. An aggregation through a
+  handle is routed as one on both bindings: Python `collection.query`
+  returns its dicts (unchanged), and mobile `query` and Python `query_ids`
+  return one row per group — one without `GROUP BY` — instead of the rows
+  the aggregate read (mobile: its `payload` is the aggregate's JSON object,
+  id `0`, score `0`). Migration from 8.2.0: on mobile, run DDL and DML
+  through `VelesDatabase.executeQuery`, and name the collection you mean to
+  read through its own handle; in Python, a `collection.query` that relied
+  on a subquery, a self-join, `SELECT EDGES` or `EXPLAIN` reaching another
+  collection through the handle addresses that collection's handle, or
+  `Database.execute_query`.
+
 - **BREAKING (VelesQL): a `vector NEAR` in a MATCH `WHERE` ranks the rows,
   and every other vector predicate there is refused (`V021`)** (core, WASM,
   2026-12-14). A MATCH `WHERE` read each `vector NEAR`, `NEAR_FUSED`,

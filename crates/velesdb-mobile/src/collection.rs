@@ -510,7 +510,19 @@ impl VelesCollection {
         Ok(to_mobile_results(results))
     }
 
-    /// Executes a VelesQL query.
+    /// Executes a read-only VelesQL query on this collection.
+    ///
+    /// The statement reads this collection, whatever its `FROM` names — the
+    /// rule core owns for every collection handle
+    /// ([`velesdb_core::Database::execute_handle_read`]): the top-level
+    /// `FROM` and every `UNION` / `INTERSECT` / `EXCEPT` operand's (the
+    /// written name stays usable as an alias, so `other.price` still
+    /// resolves), a `JOIN` or scalar subquery on that same written name,
+    /// `SELECT EDGES`, a `MATCH` (whatever a `_collection` parameter says)
+    /// and the statement an `EXPLAIN` carries. Read as written: a `JOIN` or
+    /// scalar subquery on another collection, `SHOW` / `DESCRIBE`, and the
+    /// `@collection` annotation of a MATCH node, which names the collection
+    /// that node's properties are read from.
     ///
     /// # Arguments
     ///
@@ -519,7 +531,16 @@ impl VelesCollection {
     ///
     /// # Returns
     ///
-    /// Vector of search results.
+    /// Vector of search results. An aggregation (`COUNT`, `SUM`, `AVG`,
+    /// `MIN`, `MAX`, or a `GROUP BY`) returns one result per group — one
+    /// without `GROUP BY` — whose `payload` is the aggregate's JSON object,
+    /// with id `0` and score `0`.
+    ///
+    /// # Errors
+    ///
+    /// A statement that writes (DDL, DML, `TRAIN`, `FLUSH`) is refused: it
+    /// names its own target, so it runs through
+    /// `VelesDatabase.execute_query`.
     ///
     /// # Example
     ///
@@ -548,11 +569,13 @@ impl VelesCollection {
         // Execute through the owning database (not the detached collection
         // leaf) so the VelesQL read path passes the control-plane observer gate
         // — the detached `VectorCollection::execute_query` has no observer
-        // reference and would bypass governance (audit F-5.4, #1392).
+        // reference and would bypass governance (audit F-5.4, #1392). Core's
+        // handle read refuses a write and scopes the read to this collection.
         let results = self
             .db
-            .execute_query(&parsed, &params)
-            .map_err(|e| VelesError::from_core("Query execution failed", e))?;
+            .execute_handle_read(&self.name, &parsed, &params)
+            .map_err(|e| VelesError::from_core("Query execution failed", e))?
+            .into_rows();
 
         Ok(results
             .into_iter()
@@ -855,3 +878,7 @@ fn parse_point(p: VelesPoint) -> Result<velesdb_core::Point, VelesError> {
 }
 
 // Sparse vector operations are in collection_sparse.rs
+
+#[cfg(test)]
+#[path = "collection_query_tests.rs"]
+mod query_tests;

@@ -29,6 +29,7 @@ mod ddl_executor;
 mod dml_executor;
 mod gated_search;
 mod graph_ops;
+mod handle_read;
 mod introspection_executor;
 mod join_pushdown;
 mod match_query;
@@ -82,6 +83,7 @@ mod stats_tests;
 mod training_tests;
 
 pub use gated_search::GatedRead;
+pub use handle_read::HandleRead;
 pub use match_query::MatchScoring;
 
 /// Database instance managing collections and storage.

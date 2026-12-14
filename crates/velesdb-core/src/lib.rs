@@ -309,7 +309,7 @@ mod database;
 pub mod observer;
 
 #[cfg(feature = "persistence")]
-pub use database::{Database, GatedRead, MatchScoring};
+pub use database::{Database, GatedRead, HandleRead, MatchScoring};
 #[cfg(feature = "persistence")]
 pub use observer::DatabaseObserver;
 #[cfg(feature = "persistence")]

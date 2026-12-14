@@ -8,8 +8,8 @@ use std::collections::HashMap;
 
 use crate::collection::query::{
     build_explain_analyze_dict, build_explain_dict, convert_params, parse_read_only_velesql,
-    parse_velesql, retarget_to_collection, run_match_on, run_velesql_match, run_velesql_select,
-    run_velesql_select_ids, validate_query,
+    parse_velesql, run_match_on, run_velesql_match, run_velesql_select, run_velesql_select_ids,
+    validate_query,
 };
 use crate::collection_helpers::core_err;
 use crate::graph_collection::PyGraphCollection;
@@ -34,10 +34,16 @@ impl PyGraphCollection {
     ///         write names its own target, so it goes through
     ///         ``Database.execute_query``.
     ///
-    /// The statement always runs on this collection: its ``FROM`` is
-    /// rewritten to this collection's name, and a ``_collection`` key in
-    /// ``params`` (which picks a bare MATCH's target in
-    /// ``Database.execute_query``) does not retarget it.
+    /// The statement reads this collection, whatever its ``FROM`` names:
+    /// the top-level ``FROM`` and every ``UNION`` / ``INTERSECT`` /
+    /// ``EXCEPT`` operand's (the written name stays usable as an alias, so
+    /// ``other.price`` still resolves), a ``JOIN`` or scalar subquery on that
+    /// same written name, ``SELECT EDGES``, a ``MATCH`` (whatever a
+    /// ``_collection`` key in ``params`` says) and the statement an
+    /// ``EXPLAIN`` carries. Read as written: a ``JOIN`` or scalar subquery on
+    /// another collection, ``SHOW`` / ``DESCRIBE``, and the ``@collection``
+    /// annotation of a MATCH node, which names the collection that node's
+    /// properties are read from.
     ///
     /// # Cross-Collection MATCH
     ///
@@ -169,8 +175,8 @@ impl PyGraphCollection {
         // the plan step's calibrated statistics cannot be row-narrowed,
         // VELES-009), mirroring `Collection.explain_analyze`.
         let output = py.detach(move || {
-            self.db
-                .explain_analyze_query(&retarget_to_collection(&parsed, &self.name), &rust_params)
+            velesdb_core::velesql::read_on_collection(&parsed, &self.name)
+                .and_then(|scoped| self.db.explain_analyze_query(&scoped, &rust_params))
                 .map_err(core_err)
         })?;
         build_explain_analyze_dict(py, &output)
@@ -201,7 +207,8 @@ impl PyGraphCollection {
         // AND-composed into the AST in core, so projected ids are pre-narrowed.
         run_velesql_select_ids(py, velesql, params, |q, p| {
             self.db
-                .execute_query(&retarget_to_collection(q, &self.name), p)
+                .execute_handle_read(&self.name, q, p)
+                .map(velesdb_core::HandleRead::into_rows)
         })
     }
 }

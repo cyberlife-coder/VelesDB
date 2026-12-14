@@ -125,10 +125,30 @@ env vars layer on top): [configuration guide](./CONFIGURATION.md).
 | `multiQuerySearchWithFilter(vectors, limit, strategy, filterJson)` | Multi-query fusion with filter |
 | `sparseSearch(sparseVector, limit, indexName)` | Sparse-only search over an inverted index (`indexName` optional) |
 | `hybridSparseSearch(vector, sparseVector, limit, indexName)` | Dense + sparse fused with RRF (k=60) |
-| `query(queryStr, paramsJson)` | VelesQL query scoped to this collection; returns `SearchResult`s |
+| `query(queryStr, paramsJson)` | Read-only VelesQL query scoped to this collection; returns `SearchResult`s |
 
 An empty `vectors` list on any multi-query method is an error
 (`multi_query_search requires at least one vector`), never an empty result.
+
+`query` is a collection handle's read, by the rule core owns for every
+binding (`Database::execute_handle_read`):
+
+- **Read-only.** A statement that writes (DDL, DML, `TRAIN`, `FLUSH`) is
+  refused: it names its own target, so run it through
+  `VelesDatabase.executeQuery`.
+- **Scoped to this collection, whatever the `FROM` names.** Retargeted: the
+  top-level `FROM` and every `UNION` / `INTERSECT` / `EXCEPT` operand's (the
+  written name stays usable as an alias, so `other.price` still resolves), a
+  `JOIN` or scalar subquery on that same written name, `SELECT EDGES`, a
+  `MATCH` (whatever a `_collection` parameter says) and the statement an
+  `EXPLAIN` carries. Read as written: a `JOIN` or scalar subquery on another
+  collection, `SHOW` / `DESCRIBE`, and the `@collection` annotation of a
+  `MATCH` node, which names the collection that node's properties are read
+  from.
+- **An aggregation is an aggregate.** `COUNT`, `SUM`, `AVG`, `MIN`, `MAX` or
+  a `GROUP BY` returns one result per group (one without `GROUP BY`) whose
+  `payload` is the aggregate's JSON object, with id `0` and score `0` — the
+  values the Python binding's `collection.query` returns as dicts.
 
 ### Write
 

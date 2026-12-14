@@ -62,17 +62,18 @@ pub async fn read_query<R: Runtime>(
     })
 }
 
-/// Refuses a statement that would change the database
-/// ([`Query::is_read_only`](velesdb_core::velesql::Query::is_read_only)).
+/// Refuses a statement that would change the database. Core decides which
+/// statements those are ([`velesdb_core::velesql::ensure_read_only`], the
+/// rule every read-only surface shares); the message names this plugin's own
+/// two commands.
 pub(crate) fn ensure_read_only(query: &velesdb_core::velesql::Query) -> crate::error::Result<()> {
-    if query.is_read_only() {
-        return Ok(());
-    }
-    Err(Error::Database(velesdb_core::Error::Query(
-        "read_query runs only statements that change nothing (SELECT, MATCH, SELECT EDGES, \
-         SHOW, DESCRIBE, EXPLAIN); use query for DDL and DML"
-            .to_string(),
-    )))
+    velesdb_core::velesql::ensure_read_only(query).map_err(|_| {
+        Error::Database(velesdb_core::Error::Query(
+            "read_query runs only statements that change nothing (SELECT, MATCH, SELECT EDGES, \
+             SHOW, DESCRIBE, EXPLAIN); use query for DDL and DML"
+                .to_string(),
+        ))
+    })
 }
 
 /// Dispatches a tauri query to aggregation or standard execution path.

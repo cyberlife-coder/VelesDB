@@ -150,6 +150,9 @@ mod planner_tests;
 mod projection_item;
 pub(crate) mod row_projection;
 pub use row_projection::project_vector_group;
+mod handle_read;
+#[cfg(test)]
+mod handle_read_tests;
 #[cfg(test)]
 mod projection_parser_tests;
 mod query_stats;
@@ -372,6 +375,7 @@ pub use explain::{
     EXACT_POST_FILTER_MIN_SELECTIVITY,
 };
 pub use grouping::{row_field, GroupInput, GroupOutput, Grouper};
+pub use handle_read::{ensure_read_only, read_on_collection};
 #[cfg(feature = "persistence")]
 pub(crate) use json_order::compare_number_literal;
 pub(crate) use json_order::compare_numbers;

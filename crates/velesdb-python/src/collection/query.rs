@@ -40,41 +40,6 @@ pub(crate) fn match_result_to_dict(
     Ok(dict.into_any().unbind())
 }
 
-/// Returns `query` retargeted so its FROM (top-level select and every UNION /
-/// INTERSECT / EXCEPT operand) is `collection_name`.
-///
-/// The collection-level VelesQL methods historically executed on the detached
-/// collection leaf, which always ran against itself: the FROM name was purely
-/// nominal (the LangChain / LlamaIndex adapters rely on this, issuing e.g.
-/// ``SELECT * FROM vectors`` against a collection with another name). Routing
-/// through the gated `Database` facade (audit F-5.4, #1392) resolves the
-/// collection from the FROM clause instead, so the FROM must be rewritten to
-/// the wrapping collection's name — this preserves the leaf contract exactly
-/// (with and without an observer) and keys the control-plane read gate on the
-/// collection actually read, so gate and data plane can never disagree.
-/// Borrowed (zero clone) when the query already targets `collection_name`.
-pub(crate) fn retarget_to_collection<'q>(
-    query: &'q velesdb_core::velesql::Query,
-    collection_name: &str,
-) -> std::borrow::Cow<'q, velesdb_core::velesql::Query> {
-    let compound_retargeted = |q: &velesdb_core::velesql::Query| {
-        q.compound
-            .as_ref()
-            .is_none_or(|c| c.operations.iter().all(|(_, s)| s.from == collection_name))
-    };
-    if query.select.from == collection_name && compound_retargeted(query) {
-        return std::borrow::Cow::Borrowed(query);
-    }
-    let mut owned = query.clone();
-    owned.select.from = collection_name.to_string();
-    if let Some(compound) = owned.compound.as_mut() {
-        for (_, operand) in &mut compound.operations {
-            operand.from = collection_name.to_string();
-        }
-    }
-    std::borrow::Cow::Owned(owned)
-}
-
 /// Parses a VelesQL string into an AST, mapping parse errors to `PyValueError`.
 pub(crate) fn parse_velesql(query_str: &str) -> PyResult<velesdb_core::velesql::Query> {
     velesdb_core::velesql::Parser::parse(query_str).map_err(|e| {
@@ -317,8 +282,9 @@ impl<F> VelesqlReadExecutor for F where
 ///
 /// The collection-scoped methods that execute a statement (`query`,
 /// `query_ids` and `explain_analyze` on `Collection` and `GraphCollection`)
-/// retarget a SELECT's `FROM` to their
-/// own collection, but a DDL or DML statement names its own target: run as
+/// scope a read to their own collection
+/// ([`velesdb_core::velesql::read_on_collection`]), but a DDL or DML
+/// statement names its own target: run as
 /// is, `docs.query("DROP COLLECTION other")` would drop `other`. Those belong
 /// to `Database.execute_query`, so only what core's
 /// [`Query::is_read_only`](velesdb_core::velesql::Query::is_read_only) admits
@@ -349,9 +315,11 @@ fn run_velesql_read(
     py.detach(move || execute(&parsed, &rust_params).map_err(core_err))
 }
 
-/// Executes a read-only VelesQL query on the collection `name` of `db` (its
-/// FROM retargeted there, the read gate keyed on it) and converts what it
-/// returns ([`run_parsed_on_db`]).
+/// Executes a read-only VelesQL query as the handle of the collection `name`
+/// of `db` reads it — core's one entry point for a handle's read
+/// ([`velesdb_core::Database::execute_handle_read`]: scoped to `name`, the
+/// read gate keyed on it, an aggregation routed as one) — and converts what
+/// it returns, as [`run_parsed_on_db`] does.
 pub(crate) fn run_velesql_select(
     py: Python<'_>,
     query_str: &str,
@@ -359,8 +327,16 @@ pub(crate) fn run_velesql_select(
     db: &Arc<velesdb_core::Database>,
     name: &str,
 ) -> PyResult<Vec<Py<PyAny>>> {
-    let parsed = retarget_to_collection(&parse_read_only_velesql(query_str)?, name).into_owned();
-    run_parsed_on_db(py, parsed, params, db)
+    let parsed = parse_read_only_velesql(query_str)?;
+    let rust_params = convert_params(py, params)?;
+    let (db, name) = (Arc::clone(db), name.to_string());
+    let read = py
+        .detach(move || db.execute_handle_read(&name, &parsed, &rust_params))
+        .map_err(core_err)?;
+    match read {
+        velesdb_core::HandleRead::Aggregate(aggregate) => aggregate_rows_to_python(py, aggregate),
+        rows => crate::collection_helpers::search_results_to_multimodel_dicts(py, rows.into_rows()),
+    }
 }
 
 /// Runs `parsed` on `db` off the GIL and converts what it returns, routed as
@@ -493,6 +469,17 @@ impl Collection {
     ///         write names its own target, so it goes through
     ///         ``Database.execute_query``.
     ///
+    /// The statement reads this collection, whatever its ``FROM`` names:
+    /// the top-level ``FROM`` and every ``UNION`` / ``INTERSECT`` /
+    /// ``EXCEPT`` operand's (the written name stays usable as an alias, so
+    /// ``other.price`` still resolves), a ``JOIN`` or scalar subquery on that
+    /// same written name, ``SELECT EDGES``, a ``MATCH`` (whatever a
+    /// ``_collection`` key in ``params`` says) and the statement an
+    /// ``EXPLAIN`` carries. Read as written: a ``JOIN`` or scalar subquery on
+    /// another collection, ``SHOW`` / ``DESCRIBE``, and the ``@collection``
+    /// annotation of a MATCH node, which names the collection that node's
+    /// properties are read from.
+    ///
     /// Example:
     ///     >>> results = collection.query(
     ///     ...     "SELECT * FROM docs WHERE vector NEAR $q LIMIT 20",
@@ -509,9 +496,10 @@ impl Collection {
         // leaf) so the VelesQL read path passes the control-plane observer
         // gate — the detached leaf has no observer reference and would bypass
         // governance (audit F-5.4, #1392; mirrors the mobile fix, PR #1404).
-        // The query is retargeted to this collection first: the leaf always
-        // executed against itself (FROM was nominal — adapters rely on it),
-        // and the retarget keys the gate on the collection actually read.
+        // Core scopes the statement to this collection first
+        // (`velesql::read_on_collection`): the leaf always executed against
+        // itself (FROM was nominal — adapters rely on it), and the scoping
+        // keys the gate on the collection actually read.
         run_velesql_select(py, query_str, params, &self.db, &self.name)
     }
 
@@ -619,8 +607,8 @@ impl Collection {
         // row-narrowed (VELES-009), unlike the detached leaf method used
         // before (#1392).
         let output = py.detach(move || {
-            self.db
-                .explain_analyze_query(&retarget_to_collection(&parsed, &self.name), &rust_params)
+            velesdb_core::velesql::read_on_collection(&parsed, &self.name)
+                .and_then(|scoped| self.db.explain_analyze_query(&scoped, &rust_params))
                 .map_err(core_err)
         })?;
         build_explain_analyze_dict(py, &output)
@@ -657,7 +645,8 @@ impl Collection {
         // ids projected here are already narrowed — no unscoped id can leak.
         run_velesql_select_ids(py, velesql, params, |q, p| {
             self.db
-                .execute_query(&retarget_to_collection(q, &self.name), p)
+                .execute_handle_read(&self.name, q, p)
+                .map(velesdb_core::HandleRead::into_rows)
         })
     }
 }

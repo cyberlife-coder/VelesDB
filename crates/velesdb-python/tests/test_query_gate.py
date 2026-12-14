@@ -599,3 +599,86 @@ def test_collection_query_still_runs_reads():
         assert len(collection.query_ids("SELECT * FROM docs LIMIT 10")) == 2
         stats = collection.explain_analyze("SELECT * FROM docs LIMIT 10")["actual_stats"]
         assert stats["actual_rows"] == 2
+
+
+# ---------------------------------------------------------------------------
+# The scoping holds at every level of the statement. Core owns the rule
+# (`velesql::read_on_collection`) for every binding that hands out collection
+# handles: the top-level FROM was retargeted, but a qualified column, a
+# subquery, a self-join, SELECT EDGES and the statement under an EXPLAIN were
+# read as written, so the handle read past its own collection or matched
+# nothing.
+# ---------------------------------------------------------------------------
+
+
+def _seed_docs_and_other(db):
+    """``docs`` holds ids 1 and 2 (n = 1, 2); ``other`` holds id 9 (n = 99)."""
+    docs = db.create_collection("docs", dimension=DIM)
+    docs.upsert(
+        [
+            {"id": 1, "vector": [1.0, 0.0, 0.0, 0.0], "payload": {"n": 1}},
+            {"id": 2, "vector": [0.9, 0.1, 0.0, 0.0], "payload": {"n": 2}},
+        ]
+    )
+    other = db.create_collection("other", dimension=DIM)
+    other.upsert([{"id": 9, "vector": [1.0, 0.0, 0.0, 0.0], "payload": {"n": 99}}])
+    return docs
+
+
+def test_query_keeps_the_written_from_name_as_an_alias():
+    with _Db() as db:
+        docs = _seed_docs_and_other(db)
+        rows = docs.query_ids("SELECT * FROM other WHERE other.n > 1 LIMIT 10")
+        placeholder = docs.query_ids("SELECT * FROM vectors WHERE vectors.n > 1 LIMIT 10")
+    assert _ids(rows) == {2}
+    assert _ids(placeholder) == {2}
+
+
+def test_query_subquery_on_the_written_name_reads_the_handle():
+    with _Db() as db:
+        docs = _seed_docs_and_other(db)
+        rows = docs.query_ids(
+            "SELECT * FROM other WHERE n < (SELECT MAX(n) FROM other) LIMIT 10"
+        )
+        placeholder = docs.query_ids(
+            "SELECT * FROM vectors WHERE n < (SELECT MAX(n) FROM vectors) LIMIT 10"
+        )
+    # MAX is read on docs (2), not on the collection named `other` (99).
+    assert _ids(rows) == {1}
+    assert _ids(placeholder) == {1}
+
+
+def test_query_self_join_on_the_written_name_reads_the_handle():
+    with _Db() as db:
+        docs = _seed_docs_and_other(db)
+        rows = docs.query("SELECT * FROM vectors v JOIN vectors w ON v.id = w.id LIMIT 10")
+    assert len(rows) == 2
+
+
+def test_query_explain_describes_the_read_the_handle_runs():
+    with _Db() as db:
+        docs = _seed_docs_and_other(db)
+        plan = str(docs.query("EXPLAIN SELECT * FROM other WHERE n > 5 LIMIT 3"))
+    assert "docs" in plan
+    assert "other" not in plan
+
+
+def test_graph_query_select_edges_reads_the_handle():
+    with _Db() as db:
+        graph = _seed_graph(db)  # kg: edge 1
+        elsewhere = db.create_graph_collection("kg2", dimension=DIM)
+        elsewhere.upsert_node(7, {"_labels": ["Doc"]}, [1.0, 0.0, 0.0, 0.0])
+        elsewhere.upsert_node(8, {"_labels": ["Doc"]}, [0.9, 0.1, 0.0, 0.0])
+        elsewhere.add_edge({"id": 5, "source": 7, "target": 8, "label": "REL"})
+        rows = graph.query_ids("SELECT EDGES FROM kg2")
+    assert _ids(rows) == {1}
+
+
+def test_query_ids_returns_an_aggregation_as_one_row():
+    """`query` and `query_ids` run the same read: an aggregation is one row,
+    not the points it counted."""
+    with _Db() as db:
+        docs = _seed_docs_and_other(db)
+        assert docs.query("SELECT COUNT(*) FROM other") == [{"count": 2}]
+        rows = docs.query_ids("SELECT COUNT(*) FROM other")
+    assert len(rows) == 1
