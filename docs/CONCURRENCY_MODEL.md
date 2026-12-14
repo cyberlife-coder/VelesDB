@@ -512,9 +512,13 @@ flush ever acquires `vector_storage` or `payload_storage` while holding
 
 **Residual latency of a delete**: a delete of a node that has edges waits
 for `edge_wal_lock` while it holds the storage write guards, so it — and
-the readers queued behind it — can wait for a flush that is writing the
-edge snapshot under that lock. A delete of ids without edges never takes
-the lock.
+the readers queued behind it — can wait for a flush holding that lock: for
+the in-memory copy of the edge store the flush takes under it, or for the
+flush's drop of the WAL entries its snapshot holds — an in-place truncate
+and its fsync, or, when edges were changed while the snapshot was written,
+a rewrite of the entries appended since and its fsync and directory sync.
+Never for the snapshot's write and fsync, which run with the lock
+released. A delete of ids without edges never takes the lock.
 
 **Residual latency**: writers to `vector_storage` or `payload_storage`
 (upserts, deletes) can
@@ -545,9 +549,17 @@ Three rules follow from it:
   `add_edges_batch` check the edge's id under `edge_wal_lock`, which
   every change of the store's edges holds; what the WAL holds is what the
   store applied.
-- **A flush holds `edge_wal_lock` from before the edge snapshot reads the
-  store until `edges.wal` is emptied.** An edge added in between would be
-  acknowledged, cut out of the WAL and in no snapshot.
+- **A flush drops from `edges.wal` only the entries its edge snapshot
+  holds.** It copies the store and reads the length of the WAL's
+  acknowledged entries under `edge_wal_lock`, writes the snapshot with the
+  lock released, and takes the lock again to drop the entries before that
+  length, keeping the ones appended since (`edge_wal::wal_keep_after`). An
+  edge changed while the snapshot is written is acknowledged at once and
+  replayed by the next open. Two flushes do not interleave: a flush claims
+  the edge snapshot (`edge_snapshot`, a flag, not a lock — nothing waits on
+  it) from the copy to the drop, and one that finds it claimed leaves the
+  snapshot to the other, the WAL holding every acknowledged change durably
+  (`an_edge_added_while_a_flush_writes_its_snapshot_is_added_at_once_and_kept`).
 - **A WAL with something unsettled refuses appends.** The guard remembers,
   per file, a tail that could not be cut back after a failed append and a
   directory entry that could not be synced (a file just created, or a WAL

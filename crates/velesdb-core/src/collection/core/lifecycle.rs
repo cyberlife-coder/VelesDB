@@ -191,6 +191,7 @@ impl Collection {
             graph_range_indexes: Arc::new(RwLock::new(graph_range_indexes)),
             edge_store: Arc::new(edge_store),
             edge_wal_lock: Arc::new(WalAppender::new()),
+            edge_snapshot: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 

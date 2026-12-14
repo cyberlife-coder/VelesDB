@@ -53,8 +53,10 @@ impl ConcurrentEdgeStore {
         Ok(Self::from_edge_store(&store))
     }
 
-    /// Merges all shards into a single `EdgeStore` for serialization.
-    fn to_merged_edge_store(&self) -> EdgeStore {
+    /// Merges all shards into a single `EdgeStore` for serialization: the
+    /// copy a flush takes under the edge WAL's append lock and writes once
+    /// it released it (`Collection::flush_edge_store`).
+    pub(crate) fn to_merged_edge_store(&self) -> EdgeStore {
         let ids = self.edge_ids.read();
         let mut merged = EdgeStore::with_capacity(ids.len(), ids.len());
 

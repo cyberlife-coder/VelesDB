@@ -336,8 +336,13 @@ Every edge of the collection, written whole by `flush()` as a postcard
 encoding of the edge store, atomically (fsynced `*.tmp` renamed over the
 file). The edge WAL (`edges.wal`) records each mutation before it is applied
 (an added edge as its JSON object, a removal as an 8-byte little-endian id);
-`flush()` writes the snapshot, then truncates the WAL, and `open()` loads the
-snapshot and replays the WAL on top of it. The snapshot carries no checksum:
+`flush()` writes the snapshot of the store as it was when the WAL's
+acknowledged entries ended at some length, then drops the entries before
+that length from the WAL — truncating it when nothing was appended since,
+else replacing it, atomically, by the entries appended since — and
+`open()` loads the snapshot and replays the WAL on top of it. A stop between
+the snapshot and the drop replays entries the snapshot already holds: an
+edge replay applies them idempotently. The snapshot carries no checksum:
 a damaged byte makes the whole file undecodable (see below).
 
 The snapshot holds the `edges`, `outgoing` and `incoming` maps, in that

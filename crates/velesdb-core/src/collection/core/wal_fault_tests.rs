@@ -105,40 +105,36 @@ fn an_edge_wal_that_could_not_be_cut_back_takes_edges_again_after_a_flush() {
     assert_eq!(reopened.edge_count(), 2);
 }
 
-/// An edge added while a flush is between writing its edge snapshot and
-/// emptying the edge WAL is in neither: the flush holds the WAL's append
-/// lock across both, so the edge is appended after the WAL is emptied.
+/// An edge added once a flush wrote its edge snapshot, before the flush
+/// drops from the edge WAL the entries the snapshot holds, is added at
+/// once — the flush holds no lock an edge change takes while it writes the
+/// snapshot — and is kept: the flush drops only the entries its snapshot
+/// holds, and the next open replays the edge. The add runs on the flush's
+/// thread, in its hook: an edge change that had to wait for the flush
+/// would find the edge WAL's append lock taken, and fail the test there.
 #[test]
-fn a_flush_does_not_lose_an_edge_added_while_it_writes_its_snapshot() {
+fn an_edge_added_while_a_flush_writes_its_snapshot_is_added_at_once_and_kept() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let graph = graph(dir.path());
     graph.add_edge(edge(1, 1, 2)).expect("test: edge 1");
     let writer = graph.clone();
-    let (added_tx, added_rx) = std::sync::mpsc::channel();
 
     let saved = super::flush::flush_hooks::on_edge_snapshot_saved(move || {
-        let adding = std::thread::spawn(move || {
-            writer.add_edge(edge(2, 2, 3)).expect("test: edge 2");
-            added_tx.send(()).expect("test: added");
+        let _waits = fault::on_contended(|| {
+            panic!("the edge change waited for the flush's snapshot write");
         });
-        // Long enough for an edge the flush does not hold off to land.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
-        while !adding.is_finished() && std::time::Instant::now() < deadline {
-            std::thread::yield_now();
-        }
+        writer.add_edge(edge(2, 2, 3)).expect("test: edge 2");
     });
     graph.flush().expect("test: flush");
     drop(saved);
-    added_rx
-        .recv_timeout(std::time::Duration::from_secs(10))
-        .expect("the edge was added once the flush let go");
+    assert_eq!(graph.edge_count(), 2, "premise: both edges are stored");
     drop(graph);
 
     let reopened = Collection::open(dir.path().to_path_buf()).expect("test: reopen");
     assert_eq!(
         reopened.edge_count(),
         2,
-        "the acknowledged edge is read back"
+        "the edge added during the flush is read back"
     );
 }
 

@@ -28,8 +28,9 @@
 //! Callers MUST invoke `wal_append_*` BEFORE applying the corresponding
 //! in-memory mutation. If the process crashes between the two, replay
 //! reconstructs the mutation on next open. The WAL is fsynced on every
-//! append. After a successful snapshot the WAL is truncated via
-//! [`wal_truncate`] so the next open replays zero entries.
+//! append. After a successful snapshot the WAL drops the entries the
+//! snapshot holds ([`wal_keep_after`]), so the next open replays only those
+//! appended since.
 //!
 //! ## One append at a time, and all of it or none
 //!
@@ -187,20 +188,18 @@ fn append_id_entry(tail: &mut WalTail<'_>, wal_path: &Path, op: u8, id: u64) -> 
     .map(|_| ())
 }
 
-/// Truncates the edge WAL file to zero length.
-///
-/// Called after a successful snapshot to guarantee that the next open
-/// replays zero WAL entries. A missing WAL file is a no-op. A file that
-/// was emptied holds nothing a failed append left: it takes appends again
-/// (`WalTail::emptied`).
+/// Drops from the edge WAL the entries before `covered` — the length of
+/// its acknowledged entries read under `tail` when the edge snapshot that
+/// now holds them was copied — and keeps those appended since: what a
+/// flush does once it wrote that snapshot without holding the lock
+/// (`WalTail::keep_after`). A WAL with nothing past `covered` is emptied in
+/// place (`wal_framing::wal_truncate`).
 ///
 /// # Errors
 ///
-/// Returns [`Error::Index`] if the WAL file exists but cannot be truncated.
-pub(crate) fn wal_truncate(tail: &mut WalTail<'_>, wal_path: &Path) -> Result<()> {
-    wal_framing::wal_truncate(wal_path, CTX)?;
-    tail.emptied(wal_path);
-    Ok(())
+/// Returns [`Error::Index`] if the WAL cannot be read, emptied or replaced.
+pub(crate) fn wal_keep_after(tail: &mut WalTail<'_>, wal_path: &Path, covered: u64) -> Result<()> {
+    tail.keep_after(wal_path, covered, &[], CTX)
 }
 
 // ---------------------------------------------------------------------------

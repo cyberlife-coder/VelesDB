@@ -338,6 +338,76 @@ impl WalTail<'_> {
         false
     }
 
+    /// The length the acknowledged entries of the WAL at `wal_path` end at:
+    /// its length, or less when a failed append may have left bytes behind
+    /// them that could not be cut ([`Self::take_back`]). A missing file
+    /// holds none. Read under this lock, nothing is appended to the file
+    /// until it is released: what a snapshot taken now holds is exactly the
+    /// entries before this length ([`Self::keep_after`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Index`] if the file's length cannot be read.
+    pub(crate) fn acknowledged_len(&self, wal_path: &Path, context: &str) -> Result<u64> {
+        let len = match std::fs::metadata(wal_path) {
+            Ok(metadata) => metadata.len(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(Error::Index(format!("{context} length: {e}"))),
+        };
+        let cut_to = self.tail.unsettled.get(wal_path).and_then(|u| u.cut_to);
+        Ok(cut_to.map_or(len, |acknowledged| acknowledged.min(len)))
+    }
+
+    /// Drops from the WAL at `wal_path` the entries before `covered` — an
+    /// [`Self::acknowledged_len`] read when a snapshot that now holds them
+    /// was taken — and keeps those appended since, behind `head`: what a
+    /// flush does once it wrote that snapshot without holding this lock.
+    ///
+    /// With nothing to keep and no `head`, the file is emptied in place
+    /// ([`wal_truncate`]). Otherwise it is replaced whole — `head`, then the
+    /// acknowledged entries from `covered` on, written beside it, renamed
+    /// over it, the directory synced — so a stop at any point leaves either
+    /// the old file or the new one. Either way it then holds nothing a
+    /// failed append left ([`Self::emptied`], [`Self::replaced`]). A
+    /// replacement that fails may have failed at the directory sync, with
+    /// the new file in place: the directory is remembered as not synced, as
+    /// a reset's is.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Index`] if the file cannot be read, emptied or
+    /// replaced.
+    pub(crate) fn keep_after(
+        &mut self,
+        wal_path: &Path,
+        covered: u64,
+        head: &[u8],
+        context: &str,
+    ) -> Result<()> {
+        let end = self.acknowledged_len(wal_path, context)?;
+        if end <= covered && head.is_empty() {
+            wal_truncate(wal_path, context)?;
+            self.emptied(wal_path);
+            return Ok(());
+        }
+        let data = std::fs::read(wal_path)
+            .or_else(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => Ok(Vec::new()),
+                _ => Err(e),
+            })
+            .map_err(|e| Error::Index(format!("{context} read: {e}")))?;
+        let kept = kept_range(data.len(), covered, end);
+        let mut bytes = Vec::with_capacity(head.len() + kept.len());
+        bytes.extend_from_slice(head);
+        bytes.extend_from_slice(&data[kept]);
+        if let Err(e) = crate::storage::atomic_write::atomic_write(wal_path, &bytes) {
+            self.directory_not_synced(wal_path);
+            return Err(Error::Index(format!("{context} replace: {e}")));
+        }
+        self.replaced(wal_path);
+        Ok(())
+    }
+
     /// Records that the WAL at `wal_path` holds nothing a failed append
     /// left: it was just emptied behind a snapshot, replaced whole, or cut
     /// by an open where its replay stopped. The length remembered for it —
@@ -364,6 +434,14 @@ impl WalTail<'_> {
     pub(crate) fn replaced(&mut self, wal_path: &Path) {
         self.tail.unsettled.remove(wal_path);
     }
+}
+
+/// The bytes of a WAL `len` long that a flush keeps: from `covered` to the
+/// end of its acknowledged entries `end`, both clamped to the file.
+fn kept_range(len: usize, covered: u64, end: u64) -> std::ops::Range<usize> {
+    let end = usize::try_from(end).map_or(len, |end| end.min(len));
+    let start = usize::try_from(covered).map_or(end, |covered| covered.min(end));
+    start..end
 }
 
 /// Flushes the `BufWriter` and fsyncs the underlying file.

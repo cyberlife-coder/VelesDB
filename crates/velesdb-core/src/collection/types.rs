@@ -375,10 +375,17 @@ pub(crate) struct GraphStore {
     /// chain is acquired while holding it in both cases.
     ///
     /// It is the append lock of `edges.wal` (`index/wal_appender.rs`): an
-    /// append that fails is cut back off the file under it, and a flush
-    /// holds it from the edge snapshot it writes to the truncation of the
-    /// WAL behind it, so no change lands in the WAL between the two.
+    /// append that fails is cut back off the file under it. A flush holds
+    /// it while it copies the edge store and reads the length of the WAL's
+    /// acknowledged entries, releases it to write the snapshot, and takes
+    /// it again to drop those entries (`Collection::flush_edge_store`).
     pub(super) edge_wal_lock: Arc<WalAppender>,
+    /// Claimed by a flush from its copy of the edge store to the drop of
+    /// the WAL entries the snapshot holds, so two flushes never interleave
+    /// their snapshots and their drops: one that finds it claimed leaves
+    /// the snapshot to the other — the WAL holds every acknowledged change
+    /// durably. A flag, not a lock: nothing waits on it.
+    pub(super) edge_snapshot: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// One TTL-stamped, `Arc`-shared snapshot of the collection's CBO

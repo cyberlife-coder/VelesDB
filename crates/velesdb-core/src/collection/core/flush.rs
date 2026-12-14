@@ -403,50 +403,73 @@ impl Collection {
         self.flush_edge_store()
     }
 
-    /// Writes the edge snapshot when the edge WAL holds a change, and
-    /// empties the WAL behind it.
+    /// Writes the edge snapshot when the edge WAL holds a change, and drops
+    /// from the WAL the entries the snapshot holds.
     ///
-    /// The edge WAL's append lock is held from before the snapshot reads
-    /// the store to after the WAL is emptied. Every change of the store's
-    /// edges holds that lock across its WAL append and its apply, so the
-    /// snapshot holds exactly the changes the WAL does, and none lands in
-    /// the WAL between the snapshot and the truncation — one that did
-    /// would be acknowledged, in no snapshot, and cut out of the WAL.
+    /// The store is copied, and the length of the WAL's acknowledged
+    /// entries read, under the edge WAL's append lock: every change of the
+    /// store's edges holds that lock across its WAL append and its apply,
+    /// so the copy holds exactly the entries before that length. The
+    /// snapshot is written and fsynced with the lock released — an edge
+    /// change waits for the in-memory copy, not for the write — and the lock
+    /// is taken again only to drop those entries, keeping the ones appended
+    /// since (`edge_wal::wal_keep_after`): a change acknowledged while the
+    /// snapshot was written is in the WAL the next open replays. A stop
+    /// between the snapshot and the drop leaves the whole WAL to replay over
+    /// the snapshot, which an edge replay applies idempotently
+    /// (`edge_wal::wal_replay`).
     ///
-    /// LOCK ORDER: edge_wal_lock(3b) alone, then the edge store's own
-    /// locks under it, as every edge change takes them.
+    /// The flush claims `edge_snapshot` throughout, so two flushes never
+    /// interleave; one that finds it claimed leaves the snapshot to the
+    /// other ([`SnapshotClaim`]).
+    ///
+    /// LOCK ORDER: edge_wal_lock(3b), released, then taken again; the edge
+    /// store's own locks under it, as every edge change takes them.
     fn flush_edge_store(&self) -> Result<()> {
-        let edge_store_path = self.storage.path.join("edge_store.bin");
-        let mut edge_changes = self.graph.edge_wal_lock.lock();
-        if !self.graph.edge_store.is_empty() || edge_store_path.exists() {
-            // Skip the full-store clone + serialize when nothing changed:
-            // every edge mutation WAL-appends before applying and the WAL is
-            // truncated only after a durable snapshot, so a zero-length WAL
-            // proves store == snapshot.
-            let wal_path =
-                crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path);
-            let edges_dirty = !edge_store_path.exists()
-                || std::fs::metadata(&wal_path)
-                    .map(|m| m.len() > 0)
-                    .unwrap_or(false);
-
-            if edges_dirty {
-                self.graph.edge_store.save_to_file(&edge_store_path)?;
-                // The snapshot now contains every edge, so the edge WAL delta is
-                // redundant — truncate it AFTER the snapshot is durably written so
-                // a crash between the two still replays the edges (never loses
-                // them). Mirrors the BM25 snapshot → wal_truncate contract.
-                #[cfg(test)]
-                flush_hooks::edge_snapshot_saved();
-                crate::collection::graph::edge_wal::wal_truncate(&mut edge_changes, &wal_path)?;
-                drop(edge_changes);
-                // Rebuild CSR read snapshot after flush so that subsequent reads
-                // benefit from zero-copy neighbor lookups (EPIC-020 US-004).
-                self.graph.edge_store.build_read_snapshot();
-            }
-        }
-
+        let Some(_claim) = SnapshotClaim::take(&self.graph.edge_snapshot) else {
+            return Ok(());
+        };
+        let Some((snapshot, covered)) = self.capture_edge_snapshot()? else {
+            return Ok(());
+        };
+        snapshot.save_to_file(&self.storage.path.join("edge_store.bin"))?;
+        #[cfg(test)]
+        flush_hooks::edge_snapshot_saved();
+        let wal_path = crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path);
+        crate::collection::graph::edge_wal::wal_keep_after(
+            &mut self.graph.edge_wal_lock.lock(),
+            &wal_path,
+            covered,
+        )?;
+        // Rebuild CSR read snapshot after flush so that subsequent reads
+        // benefit from zero-copy neighbor lookups (EPIC-020 US-004).
+        self.graph.edge_store.build_read_snapshot();
         Ok(())
+    }
+
+    /// The edge store's copy and the length of the edge WAL's acknowledged
+    /// entries the copy holds, both read under the WAL's append lock; `None`
+    /// when no snapshot is needed: a collection that never had an edge, or
+    /// a snapshot beside an empty WAL — every edge change WAL-appends
+    /// before applying and the WAL is cut only behind a durable snapshot,
+    /// so the snapshot then holds every edge.
+    ///
+    /// LOCK ORDER: edge_wal_lock(3b) → the edge store's own locks.
+    fn capture_edge_snapshot(&self) -> Result<Option<(crate::collection::graph::EdgeStore, u64)>> {
+        let snapshot_exists = self.storage.path.join("edge_store.bin").exists();
+        let wal_path = crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path);
+        let edge_changes = self.graph.edge_wal_lock.lock();
+        if self.graph.edge_store.is_empty() && !snapshot_exists {
+            return Ok(None);
+        }
+        let wal_holds_bytes = std::fs::metadata(&wal_path).is_ok_and(|m| m.len() > 0);
+        if snapshot_exists && !wal_holds_bytes {
+            return Ok(None);
+        }
+        let covered = edge_changes.acknowledged_len(&wal_path, "Edge WAL")?;
+        let snapshot = self.graph.edge_store.to_merged_edge_store();
+        drop(edge_changes);
+        Ok(Some((snapshot, covered)))
     }
 
     /// Compacts all named sparse indexes to disk (EPIC-062 / SPARSE-04).
@@ -564,6 +587,31 @@ impl Collection {
             .inserts_since_last_hnsw_save
             .store(0, std::sync::atomic::Ordering::Relaxed);
         Ok(reclaimed)
+    }
+}
+
+/// A flush's claim on the snapshot of an index whose WAL holds every
+/// acknowledged change durably — the edge store's, a sparse index's — for
+/// as long as it lives: from the copy of the index to the drop of the WAL
+/// entries the snapshot holds. A flush that finds the claim taken leaves
+/// the snapshot to the one holding it, which nothing it acknowledged
+/// depends on: the snapshot only shortens the WAL a later open replays.
+/// A flag, not a lock, so nothing waits on it.
+struct SnapshotClaim<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl<'a> SnapshotClaim<'a> {
+    /// Claims `flag`, or `None` when another flush holds it.
+    fn take(flag: &'a std::sync::atomic::AtomicBool) -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self(flag))
+    }
+}
+
+impl Drop for SnapshotClaim<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
     }
 }
 
