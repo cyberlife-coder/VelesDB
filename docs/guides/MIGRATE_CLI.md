@@ -23,7 +23,13 @@ velesdb-migrate --dry-run run --config migration.yaml
 `velesdb-migrate --config migration.yaml` with no subcommand runs the migration
 directly, so `--config ... --dry-run` also works in that form. The root
 `--config` belongs to that form only: a subcommand takes its own `--config`
-after its name.
+after its name, and a root `--config` given beside a subcommand is refused
+rather than ignored:
+
+```text
+$ velesdb-migrate --config a.yaml validate --config b.yaml
+error: the `--config` before the subcommand belongs to the form without one; `validate` does not read it (give `run`, `validate` or `schema` their own `--config` after the name)
+```
 
 `--dry-run` and `--batch-size` describe a migration run. `run`, `wizard` and the
 bare `--config` form honour them; `validate`, `schema`, `init` and `detect` run

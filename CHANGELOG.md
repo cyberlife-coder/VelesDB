@@ -213,12 +213,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the bare `--config` form honour `--dry-run` and `--batch-size` (one
   `RunOverrides::apply`, used by both); `validate`, `schema`, `init` and
   `detect` run no migration and refuse either flag with an error that names
-  the command. `--batch-size 0` is refused when the command line is parsed,
-  on every form that reads it (`run` refused it only once its file loaded,
-  the wizard never), and the wizard validates the configuration it builds
-  as `run` validates the one it loads. Migration from 8.2.0: drop
-  `--dry-run` / `--batch-size` from a `validate`, `schema`, `init` or
-  `detect` invocation, where they never did anything. Library: `Transformer::quantize_sq8` and
+  the command. A root `--config` given beside a subcommand (`velesdb-migrate
+  --config a.yaml validate --config b.yaml`) was ignored the same way and is
+  refused the same way: it belongs to the form without a subcommand.
+  `--batch-size 0` is refused when the command line is parsed, on every form
+  that reads it (`run` refused it only once its file loaded, the wizard
+  never), and the wizard validates the configuration it builds as `run`
+  validates the one it loads. Migration from 8.2.0: drop `--dry-run` /
+  `--batch-size` from a `validate`, `schema`, `init` or `detect` invocation,
+  where they never did anything, and move a root `--config` after the
+  subcommand's name. Library: `Transformer::quantize_sq8` and
   `Transformer::quantize_binary` are removed — a second, private quantizer
   no command, flag or pipeline step called, whose bytes were not the ones
   `velesdb-core` stores; a caller that wants quantized storage sets

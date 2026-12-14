@@ -200,3 +200,22 @@ fn test_a_batch_size_of_zero_is_refused_at_parse_time() {
     }
 }
 
+/// The root `--config` is the bare form's: given with a subcommand, which
+/// reads its own `--config` or none, it is refused rather than ignored.
+#[test]
+fn test_a_root_config_beside_a_subcommand_is_refused() {
+    for (name, command) in [
+        ("run", &["run", "--config", "b.yaml"][..]),
+        ("validate", &["validate", "--config", "b.yaml"][..]),
+        ("wizard", &["wizard"][..]),
+        ("init", &["init", "--source", "qdrant"][..]),
+    ] {
+        let args = [&["velesdb-migrate", "--config", "a.yaml"][..], command].concat();
+        let message = match parsed(&args).refuse_unread_flags() {
+            Err(message) => message,
+            Ok(()) => panic!("{args:?} accepts a root --config `{name}` never reads"),
+        };
+        assert!(message.contains("--config"), "{message}");
+        assert!(message.contains(&format!("`{name}`")), "{message}");
+    }
+}

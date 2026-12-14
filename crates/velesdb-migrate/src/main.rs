@@ -26,7 +26,8 @@ struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
 
-    /// Configuration file path
+    /// Configuration file of the form without a subcommand, which runs it; a
+    /// subcommand takes its own `--config` after its name
     #[arg(short, long, value_name = "FILE")]
     config: Option<PathBuf>,
 
@@ -54,15 +55,24 @@ impl Cli {
         }
     }
 
-    /// Refuses `--dry-run` / `--batch-size` on a command that runs no
-    /// migration: a flag is honoured or refused, never accepted and ignored
-    /// (`init --dry-run` used to write its file all the same).
+    /// Refuses a flag the command does not read: a root `--config` beside a
+    /// subcommand, which reads its own or none, and `--dry-run` /
+    /// `--batch-size` on a command that runs no migration. A flag is honoured
+    /// or refused, never accepted and ignored (`init --dry-run` used to write
+    /// its file all the same).
     fn refuse_unread_flags(&self) -> Result<(), String> {
-        let Some(command) = self
-            .command
-            .as_ref()
-            .and_then(Commands::name_if_no_migration)
-        else {
+        let Some(command) = self.command.as_ref() else {
+            return Ok(());
+        };
+        if self.config.is_some() {
+            return Err(format!(
+                "the `--config` before the subcommand belongs to the form without one; \
+                 `{}` does not read it (give `run`, `validate` or `schema` their own \
+                 `--config` after the name)",
+                command.name()
+            ));
+        }
+        let Some(command) = command.name_if_no_migration() else {
             return Ok(());
         };
         let flag = if self.dry_run {
@@ -80,15 +90,24 @@ impl Cli {
 }
 
 impl Commands {
+    /// The command's name, as typed.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Wizard => "wizard",
+            Self::Run { .. } => "run",
+            Self::Validate { .. } => "validate",
+            Self::Schema { .. } => "schema",
+            Self::Init { .. } => "init",
+            Self::Detect { .. } => "detect",
+        }
+    }
+
     /// The command's name when it runs no migration, hence reads neither
     /// `--dry-run` nor `--batch-size`.
     fn name_if_no_migration(&self) -> Option<&'static str> {
         match self {
             Self::Wizard | Self::Run { .. } => None,
-            Self::Validate { .. } => Some("validate"),
-            Self::Schema { .. } => Some("schema"),
-            Self::Init { .. } => Some("init"),
-            Self::Detect { .. } => Some("detect"),
+            other => Some(other.name()),
         }
     }
 }
