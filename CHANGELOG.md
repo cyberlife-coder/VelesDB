@@ -1141,6 +1141,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The getting-started REST tutorial runs as pasted** (docs, 2026-12-14).
+  `docs/getting-started.md` created `my_documents` with dimension 384 and
+  then wrote, searched and ordered by vectors written `[0.1, 0.2, 0.3, ...]`,
+  which the server refuses as a body (`400`), as it refuses
+  `similarity([0.1, 0.2, ...])` in VelesQL; and it added an edge to
+  `my_documents` and traversed it, two graph routes a vector collection
+  answers with `409`. Replayed on a fresh server, six of its thirteen REST
+  commands failed. The tutorial now uses dimension 4 with whole vectors,
+  orders by `similarity(vector, $v)` with the vector in `params`, stores its
+  edges in a graph collection created with its nodes, and shows the search
+  and traversal responses a run returned (a traversal `path` lists edge ids).
+  All eighteen REST commands answer `2xx`. The page is not on the replay's
+  list: its first section downloads two example scripts from
+  raw.githubusercontent.com, a request the replay refuses to send.
+
 - **CI: the REST tour is replayed against the server the build compiles**
   (docs + tooling, 2026-12-14). `docs/guides/SERVER_REST_TOUR.md` was a list
   of recipes each written on its own, and run top to bottom on an empty data
