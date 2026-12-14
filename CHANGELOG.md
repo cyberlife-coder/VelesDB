@@ -1428,6 +1428,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/tests/test_crate_contract_pages.py` now holds the eleven crate
   pages to the links, lints, CI legs and dependents they name.
 
+- **The API reference no longer shows an upsert a metadata-only collection
+  refuses** (docs, 2026-12-14). `docs/reference/api-reference.md` told the
+  reader to fill a `metadata_only` collection through
+  `POST /collections/{name}/points` with an empty `vector`. The points
+  routes serve vector collections: that request answers `404`. The page now
+  says so and shows the statement that writes a row (`INSERT INTO` through
+  `POST /query`), and no longer credits such a collection with "CRUD".
 - **The storage format page says which creation path writes which PQ
   rescore factor** (docs, 2026-12-14). `docs/STORAGE_FORMAT.md` showed
   `"pq_rescore_oversampling": 4` beside an `hnsw_params` object as what a
