@@ -20,7 +20,7 @@ from velesdb_common.arguments import in_batches, require_count, require_one_per_
 from velesdb_common.collection_admin import CollectionAdminMixin, Setting
 from velesdb_common.database import open_database
 from velesdb_common.payload import merge_metadata
-from velesdb_common.fusion import build_fusion_strategy
+from velesdb_common.fusion import optional_fusion_strategy
 from velesdb_common.ids import point_id
 from velesdb_common.scores import (
     fused_higher_is_better,
@@ -683,21 +683,23 @@ class VelesDBDocumentStore(CollectionAdminMixin):
                 :class:`velesdb.FusionStrategy`, which changes the result
                 ordering relative to the default dense ranking. ``filters``
                 restrict a fused search as they do a dense one.
-            fusion_params: Optional parameters for *fusion* (see
-                :func:`velesdb_common.fusion.build_fusion_strategy`).
+            fusion_params: Optional parameters for *fusion*, only the keys
+                that strategy reads (see
+                :func:`velesdb_common.fusion.build_fusion_strategy`); refused
+                without *fusion*.
 
         Raises:
             NotImplementedError: When *filters* uses an operator VelesDB
                 does not support.
-            ValueError: When *filters* is structurally malformed, or
-                *top_k* is negative.
+            ValueError: When *filters* is structurally malformed, *top_k*
+                is negative, or *fusion_params* holds a key the strategy does
+                not read or comes without *fusion*.
         """
         require_count("top_k", top_k, minimum=0)
         veles_filter = translate_filters(filters)
-        if fusion is not None:
-            return self._fusion_retrieval(
-                query_embedding, top_k, veles_filter, fusion, fusion_params
-            )
+        strategy = optional_fusion_strategy(fusion, fusion_params)
+        if strategy is not None:
+            return self._fusion_retrieval(query_embedding, top_k, veles_filter, fusion, strategy)
         collection = self._open_existing_collection()
         if collection is None:
             return []
@@ -716,17 +718,16 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         top_k: int,
         veles_filter: Optional[Dict[str, Any]],
         fusion: str,
-        fusion_params: Optional[dict],
+        strategy: Any,
     ) -> List[Document]:
-        """Rank a single query through a :class:`velesdb.FusionStrategy`.
+        """Rank a single query through *strategy*, the strategy *fusion* names.
 
         Delegates to ``Collection.multi_query_search`` with a one-element
         query list so the chosen strategy decides the fused scores. The
-        shared :func:`velesdb_common.fusion.build_fusion_strategy` builder is
-        reused (same as the LangChain and LlamaIndex integrations).
+        strategy comes from :func:`velesdb_common.fusion.optional_fusion_strategy`
+        (the builder the LangChain and LlamaIndex integrations use).
         *veles_filter* is the translated filter, or ``None``.
         """
-        strategy = build_fusion_strategy(fusion, fusion_params)
         collection = self._open_existing_collection()
         if collection is None:
             return []

@@ -137,3 +137,24 @@ def test_a_negative_top_k_is_refused_by_name(store):
 
 def test_top_k_zero_returns_nothing(store):
     assert store.embedding_retrieval(embed("a"), top_k=0) == []
+
+
+# ---------------------------------------------------------------------------
+# fusion_params
+# ---------------------------------------------------------------------------
+
+
+def test_fusion_params_without_a_fusion_are_refused(store):
+    """Before: ignored, and a dense search ran (review L16)."""
+    with pytest.raises(ValueError, match="fusion_params is read only with a fusion strategy"):
+        store.embedding_retrieval(embed("a"), fusion_params={"k": 10})
+
+
+@pytest.mark.parametrize(
+    "fusion, params", [("rrf", {"dense_weight": 0.9}), ("weighted", {"bogus": 1})]
+)
+def test_a_fusion_key_the_strategy_does_not_read_is_refused(store, fusion, params):
+    """Before: dropped, and the strategy built with its defaults."""
+    key = next(iter(params))
+    with pytest.raises(ValueError, match=f"fusion_params key '{key}'"):
+        store.embedding_retrieval(embed("a"), fusion=fusion, fusion_params=params)

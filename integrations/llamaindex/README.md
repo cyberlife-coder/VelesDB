@@ -189,6 +189,13 @@ for node in results.nodes:
 - `"weighted"` - Custom combination of avg, max, and hit ratio
 - `"relative_score"` - Linear blend of dense and sparse scores
 
+`fusion_params` holds only the keys the named strategy reads — `k` for `rrf`;
+`weights` and `k` for `weighted_rrf`; none for `average` and `maximum`;
+`avg_weight`, `max_weight`, `hit_weight` for `weighted`; `dense_weight`,
+`sparse_weight` for `relative_score`. Any other key is refused with a
+`ValueError` naming it, where the engine would ignore it and build the
+strategy's defaults.
+
 ```python
 # Relative Score Fusion
 results = vector_store.multi_query_search(

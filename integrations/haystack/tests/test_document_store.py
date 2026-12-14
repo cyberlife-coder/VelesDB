@@ -115,6 +115,13 @@ class _FakeFusionStrategy:
         )
 
 
+def _optional_fake_fusion(
+    fusion: Optional[str], fusion_params: Optional[dict] = None
+) -> Optional[_FakeFusionStrategy]:
+    """Stand-in for velesdb_common.fusion.optional_fusion_strategy."""
+    return None if fusion is None else _build_fake_fusion(fusion, fusion_params)
+
+
 def _build_fake_fusion(
     fusion: str, fusion_params: Optional[dict] = None
 ) -> _FakeFusionStrategy:
@@ -333,6 +340,7 @@ def _binding_stubs() -> Dict[str, Any]:
 
     vc_fusion = types.ModuleType("velesdb_common.fusion")
     vc_fusion.build_fusion_strategy = _build_fake_fusion  # type: ignore[attr-defined]
+    vc_fusion.optional_fusion_strategy = _optional_fake_fusion  # type: ignore[attr-defined]
     return {
         "velesdb": types.SimpleNamespace(
             Database=_FakeDatabase,

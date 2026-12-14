@@ -31,7 +31,8 @@ direct use by end users.
 
 | Export | Type | Description |
 |--------|------|-------------|
-| `build_fusion_strategy` | function | Converts a strategy name + params dict into the native `FusionStrategy` object |
+| `build_fusion_strategy` | function | Converts a strategy name + params dict into the native `FusionStrategy` object. A key the named strategy does not read (the signature of the binding's constructor of that strategy) is refused by name, as are `relative_score` weights given both as `weights` and as `dense_weight` / `sparse_weight` |
+| `optional_fusion_strategy` | function | The same for a method where fusion is optional: `None` without a strategy name, and `fusion_params` without one is refused |
 
 **Shared mixins / bases**
 

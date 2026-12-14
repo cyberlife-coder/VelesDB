@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — Python integrations: a fusion parameter the strategy does not
+  read is refused by name** (integrations, 2026-12-14). `fusion_params`
+  went to `velesdb.FusionStrategy.from_name`, which ignores a key the named
+  strategy does not read: `rrf` with `{"K": 10}`, `{"rrf_k": 10}` or
+  `{"weights": [...]}` built `rrf(k=60)`, `rsf` with `{"vector_weight": 0.9}`
+  and `weighted` with `{"dense_weight": 0.9}` built their defaults, and a
+  misspelt key anywhere was dropped — in LangChain's and LlamaIndex's
+  `multi_query_search` and Haystack's `embedding_retrieval`. Haystack also
+  ran a plain dense search when `fusion_params` came without `fusion`.
+  After: `velesdb_common.fusion.build_fusion_strategy` refuses, with a
+  `ValueError` naming it, any key the strategy does not read (read from the
+  signature of the binding's constructor of that strategy), and
+  `relative_score` weights given both as `weights` and as
+  `dense_weight` / `sparse_weight`; Haystack refuses `fusion_params`
+  without `fusion` (`optional_fusion_strategy`). **What to change:** pass
+  only the keys of the strategy you name (`k` for `rrf`; `weights`, `k` for
+  `weighted_rrf`; `avg_weight`, `max_weight`, `hit_weight` for `weighted`;
+  `dense_weight`, `sparse_weight` for `relative_score`), and name the
+  strategy when you pass its parameters.
+
 - **BREAKING — LangChain, LlamaIndex: a VelesQL method runs read statements
   on the store's own collection, and says so on every `velesdb`**
   (integrations, 2026-12-14). `query()` (LangChain) and `velesql()`
