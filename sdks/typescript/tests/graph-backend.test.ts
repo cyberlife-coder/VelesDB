@@ -214,14 +214,13 @@ describe('getEdges', () => {
     expect(edges[0]!.properties).toBeUndefined();
   });
 
-  it('returns [] when edges field is missing', async () => {
+  it('refuses an answer that carries no edges', async () => {
     const transport = buildTransport();
     (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       data: { count: 0 },
     });
 
-    const edges = await getEdges(transport, 'kg');
-    expect(edges).toEqual([]);
+    await expect(getEdges(transport, 'kg')).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
   });
 
   it('throws CollectionNotFoundError on VELES-002', async () => {

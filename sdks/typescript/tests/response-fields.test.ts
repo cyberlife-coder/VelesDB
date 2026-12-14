@@ -1,0 +1,124 @@
+/**
+ * A server answer that lacks the field it promises is not an answer.
+ *
+ * `getNodeDegree` used to read a missing degree as `0`/`0`. The same default
+ * sat on every other field the REST backend returns as an answer of its own:
+ * a missing count was `0`, a missing list was `[]`, a missing `is_empty` was
+ * `true`. An empty body, a proxy's page or a renamed field then read as "no
+ * edge was added", "the search found nothing", "the collection is empty".
+ * One reader owns the rule now (`src/backends/response-fields.ts`): the field
+ * is there with the type it has on the wire, or the call throws
+ * `INVALID_RESPONSE`.
+ */
+
+import { describe, it, expect, vi } from 'vitest';
+import { addEdgesBatch, getEdges } from '../src/backends/graph-backend';
+import { getEdgeCount, getNodeEdges, graphSearch } from '../src/backends/missing-endpoints';
+import { bulkDeletePoints, isEmpty, listCollections } from '../src/backends/crud-backend';
+import { listIndexes } from '../src/backends/index-backend';
+import {
+  search,
+  searchBatch,
+  textSearch,
+  hybridSearch,
+  multiQuerySearch,
+  multiQuerySearchIds,
+  sparseSearchNamed,
+  searchIds,
+} from '../src/backends/search-backend';
+import { query } from '../src/backends/query-backend';
+import { countField, booleanField, arrayField } from '../src/backends/response-fields';
+import { VelesDBError } from '../src/types';
+
+type AnyTransport = never;
+type Call = (transport: AnyTransport) => Promise<unknown>;
+
+const transportAnswering = (data: unknown) =>
+  ({
+    requestJson: vi.fn().mockResolvedValue({ data }),
+    sparseToRest: (sv: Record<number, number>) => sv,
+  }) as unknown as AnyTransport;
+
+const edge = { id: 1, source: 2, target: 3, label: 'L' } as never;
+const v = [0.1, 0.2];
+
+/** Call, the answer that carries nothing, and what the call returns for it. */
+const ANSWERS: ReadonlyArray<[string, Call, Record<string, unknown>, unknown]> = [
+  ['addEdgesBatch', (t) => addEdgesBatch(t, 'kg', [edge]), { added: 0 }, { added: 0 }],
+  ['getEdgeCount', (t) => getEdgeCount(t, 'kg'), { count: 0 }, 0],
+  ['bulkDeletePoints', (t) => bulkDeletePoints(t, 'c', [1]), { deleted_count: 0 }, 0],
+  ['isEmpty', (t) => isEmpty(t, 'c'), { is_empty: false }, false],
+  ['listCollections', (t) => listCollections(t), { collections: [] }, []],
+  ['getEdges', (t) => getEdges(t, 'kg'), { edges: [], count: 0 }, []],
+  ['getNodeEdges', (t) => getNodeEdges(t, 'kg', 1), { edges: [], count: 0 }, []],
+  ['listIndexes', (t) => listIndexes(t, 'c'), { indexes: [], total: 0 }, []],
+  ['graphSearch', (t) => graphSearch(t, 'kg', { vector: v }), { results: [] }, { results: [] }],
+  ['search', (t) => search(t, 'c', v), { results: [] }, []],
+  ['searchBatch', (t) => searchBatch(t, 'c', [{ vector: v }]), { results: [] }, []],
+  ['textSearch', (t) => textSearch(t, 'c', 'q'), { results: [] }, []],
+  ['hybridSearch', (t) => hybridSearch(t, 'c', v, 'q'), { results: [] }, []],
+  ['multiQuerySearch', (t) => multiQuerySearch(t, 'c', [v, v]), { results: [] }, []],
+  ['multiQuerySearchIds', (t) => multiQuerySearchIds(t, 'c', [v, v]), { results: [] }, []],
+  ['sparseSearchNamed', (t) => sparseSearchNamed(t, 'c', { 1: 0.5 }, 'idx'), { results: [] }, []],
+  ['searchIds', (t) => searchIds(t, 'c', v), { results: [] }, []],
+];
+
+/** What a proxy, a renamed field or a truncated body leaves of an answer. */
+const NOT_AN_ANSWER: ReadonlyArray<[string, (good: Record<string, unknown>) => unknown]> = [
+  ['an empty object', () => ({})],
+  ['no body', () => undefined],
+  ['null', () => null],
+  ['a page of text', () => '<html>502</html>'],
+  ['the field under another type', (good) =>
+    Object.fromEntries(Object.keys(good).map((k) => [k, 'x']))],
+];
+
+describe.each(ANSWERS)('%s', (_name, call, good, expected) => {
+  it('returns the answer that says "nothing" when the server says nothing', async () => {
+    expect(await call(transportAnswering(good))).toEqual(expected);
+  });
+
+  it.each(NOT_AN_ANSWER)('refuses %s with INVALID_RESPONSE', async (_what, broken) => {
+    const error = await call(transportAnswering(broken(good))).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(VelesDBError);
+    expect(error).toMatchObject({ code: 'INVALID_RESPONSE' });
+  });
+});
+
+describe('a VelesQL answer', () => {
+  const answer = { results: [], timing_ms: 0.4, took_ms: 0, rows_returned: 0 };
+
+  it('reads its rows and its counters', async () => {
+    const out = await query(transportAnswering(answer), 'c', 'SELECT * FROM c LIMIT 1');
+    expect(out).toMatchObject({ results: [], stats: { executionTimeMs: 0.4, scannedNodes: 0 } });
+  });
+
+  it.each(['results', 'timing_ms', 'rows_returned'])('refuses an answer without %s', async (field) => {
+    const broken: Record<string, unknown> = { ...answer };
+    delete broken[field];
+    await expect(query(transportAnswering(broken), 'c', 'SELECT * FROM c LIMIT 1')).rejects.toMatchObject({
+      code: 'INVALID_RESPONSE',
+      message: expect.stringContaining(field),
+    });
+  });
+});
+
+describe('the readers', () => {
+  it('name the field and what was asked', () => {
+    expect(() => countField({}, 'added', "the edges added to 'kg'")).toThrow(
+      "The server's answer for the edges added to 'kg' carries no added count"
+    );
+    expect(() => booleanField({ is_empty: 1 }, 'is_empty', 'x')).toThrow(/carries no is_empty flag/);
+    expect(() => arrayField({ results: {} }, 'results', 'x')).toThrow(/carries no results list/);
+  });
+
+  it.each([-1, 1.5, '3', null, Number.NaN, 2 ** 53])('a count is a non-negative safe integer, not %s', (value) => {
+    expect(() => countField({ n: value }, 'n', 'x')).toThrow(VelesDBError);
+  });
+
+  it('reads what is there', () => {
+    expect(countField({ n: 0 }, 'n', 'x')).toBe(0);
+    expect(booleanField({ b: false }, 'b', 'x')).toBe(false);
+    expect(arrayField({ a: [] }, 'a', 'x')).toEqual([]);
+  });
+});

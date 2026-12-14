@@ -44,6 +44,7 @@ import type {
 import type { BaseTransport } from './shared';
 import { throwOnError, collectionPath, toNumberArray, isAddressedResourceAbsent } from './shared';
 import { parsePointId } from './point-id';
+import { arrayField, countField } from './response-fields';
 import { EdgeNotFoundError } from '../errors';
 
 // ============================================================================
@@ -307,7 +308,7 @@ export async function getEdgeCount(
     `${collectionPath(collection)}/graph/edges/count`
   );
   throwOnError(response, `Collection '${collection}'`);
-  return response.data?.count ?? 0;
+  return countField(response.data, 'count', `the edge count of collection '${collection}'`);
 }
 
 /** List all node IDs in the graph collection. */
@@ -370,7 +371,8 @@ export async function getNodeEdges(
   }>('GET', url);
   throwOnError(response, `Collection '${collection}'`);
 
-  return (response.data?.edges ?? []).map((e) => ({
+  const what = `the edges of node ${String(nodeId)} of collection '${collection}'`;
+  return arrayField<EdgeWire>(response.data, 'edges', what).map((e) => ({
     id: e.id,
     source: e.source,
     target: e.target,
@@ -439,7 +441,12 @@ export async function graphSearch(
     }
   );
   throwOnError(response, `Collection '${collection}'`);
-  const items: GraphSearchResultItem[] = (response.data?.results ?? []).map(
+  const found = arrayField<{ id: number | string; score: number; payload?: Record<string, unknown> | null }>(
+    response.data,
+    'results',
+    `the graph search of collection '${collection}'`
+  );
+  const items: GraphSearchResultItem[] = found.map(
     (r) => ({
       id: idToGraphId(r.id),
       score: r.score,

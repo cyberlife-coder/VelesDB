@@ -24,6 +24,7 @@ import {
 } from './shared';
 import { PointNotFoundError } from '../errors';
 import { parsePointId } from './point-id';
+import { arrayField, booleanField, countField } from './response-fields';
 
 /** Minimal transport interface for CRUD operations. */
 export type CrudTransport = BaseTransport;
@@ -186,7 +187,7 @@ export async function listCollections(
     '/collections'
   );
   throwOnError(response);
-  const entries = response.data?.collections ?? [];
+  const entries = arrayField<unknown>(response.data, 'collections', 'the list of collections');
   const names = entries
     .map((e) => (typeof e === 'string' ? e : (e as { name?: unknown })?.name))
     .filter((n): n is string => typeof n === 'string');
@@ -284,7 +285,7 @@ export async function bulkDeletePoints(
     { ids: restIds }
   );
   throwOnError(response, `Collection '${collection}'`);
-  return response.data?.deleted_count ?? 0;
+  return countField(response.data, 'deleted_count', `the points deleted from collection '${collection}'`);
 }
 
 export async function get(
@@ -314,7 +315,7 @@ export async function isEmpty(
     `${collectionPath(collection)}/empty`
   );
   throwOnError(response, `Collection '${collection}'`);
-  return response.data?.is_empty ?? true;
+  return booleanField(response.data, 'is_empty', `whether collection '${collection}' is empty`);
 }
 
 export async function flush(

@@ -12,6 +12,7 @@ import type { StreamTraverseRequest, TraverseStreamEvent } from '../types';
 import { VelesDBError, ConnectionError } from '../types';
 import { collectionPath, safeJsonParse } from './shared';
 import { parsePointId } from './point-id';
+import { arrayField, countField, idField, numberField } from './response-fields';
 import { extractErrorPayload, mapStatusToErrorCode } from './rest-http';
 
 /** Transport fields needed to open an SSE stream via `fetch`. */
@@ -35,10 +36,6 @@ function streamTraverseQuery(request: StreamTraverseRequest): string {
 }
 
 /** Coerce a wire value to number when it is one, else keep the raw value. */
-function asNumber(value: unknown): number {
-  return typeof value === 'number' ? value : Number(value);
-}
-
 /** Tolerant JSON parse that returns the raw string's fields or a stub. */
 function safeJsonParseLike(data: string): Record<string, unknown> {
   try {
@@ -55,23 +52,25 @@ function safeJsonParseLike(data: string): Record<string, unknown> {
 /** One SSE event name → how to build its typed payload from the `data:` JSON. */
 type EventBuilder = (payload: Record<string, unknown>, data: string) => TraverseStreamEvent;
 
+// Each event is read field by field (`response-fields.ts`): one that does not
+// carry what it reports is refused, never yielded with a default in its place.
 const EVENT_BUILDERS: Record<string, EventBuilder> = {
   node: (p) => ({
     type: 'node',
-    id: (p.id as string | number) ?? 0,
-    depth: asNumber(p.depth),
-    path: Array.isArray(p.path) ? (p.path as Array<string | number>) : [],
+    id: idField(p, 'id', 'a traversal node event'),
+    depth: countField(p, 'depth', 'a traversal node event'),
+    path: arrayField<string | number>(p, 'path', 'a traversal node event'),
   }),
   stats: (p) => ({
     type: 'stats',
-    nodesVisited: asNumber(p.nodes_visited),
-    elapsedMs: asNumber(p.elapsed_ms),
+    nodesVisited: countField(p, 'nodes_visited', 'a traversal stats event'),
+    elapsedMs: numberField(p, 'elapsed_ms', 'a traversal stats event'),
   }),
   done: (p) => ({
     type: 'done',
-    totalNodes: asNumber(p.total_nodes),
-    maxDepthReached: asNumber(p.max_depth_reached),
-    elapsedMs: asNumber(p.elapsed_ms),
+    totalNodes: countField(p, 'total_nodes', 'the end of a traversal'),
+    maxDepthReached: countField(p, 'max_depth_reached', 'the end of a traversal'),
+    elapsedMs: numberField(p, 'elapsed_ms', 'the end of a traversal'),
   }),
   error: (p, data) => ({ type: 'error', message: String(p.error ?? data) }),
 };

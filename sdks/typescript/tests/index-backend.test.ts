@@ -146,14 +146,13 @@ describe('listIndexes', () => {
     });
   });
 
-  it('returns [] when data.indexes is missing', async () => {
+  it('refuses an answer that carries no indexes', async () => {
     const transport = buildTransport();
     (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       data: { total: 0 },
     });
 
-    const result = await listIndexes(transport, 'docs');
-    expect(result).toEqual([]);
+    await expect(listIndexes(transport, 'docs')).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
   });
 
   it('throws CollectionNotFoundError on VELES-002', async () => {

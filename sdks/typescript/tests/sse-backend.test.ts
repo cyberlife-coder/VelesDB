@@ -95,6 +95,29 @@ describe('streamTraverse (SSE)', () => {
     expect(events).toEqual([{ type: 'error', message: 'boom' }]);
   });
 
+  // A node event without its id used to be yielded as node 0, a stats or
+  // done event without its counters as NaN: an event that does not say what
+  // it reports is not that event.
+  it.each([
+    ['a node without an id', 'event: node\ndata: {"depth":0,"path":[]}\n\n', 'id'],
+    ['a node without a depth', 'event: node\ndata: {"id":"7","path":[]}\n\n', 'depth'],
+    ['a node without a path', 'event: node\ndata: {"id":"7","depth":0}\n\n', 'path'],
+    ['a node whose data is not JSON', 'event: node\ndata: <html>\n\n', 'id'],
+    ['stats without a count', 'event: stats\ndata: {"elapsed_ms":3}\n\n', 'nodes_visited'],
+    ['done without a total', 'event: done\ndata: {"max_depth_reached":1,"elapsed_ms":4}\n\n', 'total_nodes'],
+  ])('refuses %s with INVALID_RESPONSE', async (_what, body, field) => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'text/event-stream' },
+      body: sseBody(body),
+    });
+    await expect(collect(transport, 'kg', { startNode: 7 })).rejects.toMatchObject({
+      code: 'INVALID_RESPONSE',
+      message: expect.stringContaining(field),
+    });
+  });
+
   it('throws the typed error on a non-200 status', async () => {
     mockFetch.mockResolvedValueOnce({
       ok: false,

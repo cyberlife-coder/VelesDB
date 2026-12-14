@@ -24,8 +24,9 @@ import type {
 import type { BaseTransport } from './shared';
 import { throwOnError, collectionPath, isAddressedResourceAbsent } from './shared';
 import { EdgeNotFoundError } from '../errors';
-import { ValidationError, VelesDBError } from '../types';
+import { ValidationError } from '../types';
 import { parsePointId } from './point-id';
+import { arrayField, countField } from './response-fields';
 
 /** Minimal transport interface for graph operations. */
 export type GraphTransport = BaseTransport;
@@ -74,7 +75,7 @@ export async function addEdgesBatch(
   );
 
   throwOnError(response, `Collection '${collection}'`);
-  return { added: response.data?.added ?? 0 };
+  return { added: countField(response.data, 'added', `the edges added to collection '${collection}'`) };
 }
 
 /**
@@ -146,7 +147,7 @@ export async function getEdges(
 
   throwOnError(response, `Collection '${collection}'`);
 
-  return (response.data?.edges ?? []).map(toGraphEdge);
+  return arrayField<EdgeWire>(response.data, 'edges', `the edges of collection '${collection}'`).map(toGraphEdge);
 }
 
 export async function traverseGraph(
@@ -171,11 +172,6 @@ export async function traverseGraph(
   return toTraverseResponse(response.data!);
 }
 
-/** A degree is a count of edges: a non-negative safe integer. */
-function isCount(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-}
-
 /**
  * The degree of a node. A node with no edge answers `0`/`0`, so a response
  * that does not carry both counts is refused (`INVALID_RESPONSE`) rather
@@ -194,16 +190,11 @@ export async function getNodeDegree(
 
   throwOnError(response, `Collection '${collection}'`);
 
-  const inDegree = response.data?.in_degree;
-  const outDegree = response.data?.out_degree;
-  if (!isCount(inDegree) || !isCount(outDegree)) {
-    throw new VelesDBError(
-      `The server's answer for the degree of node ${node} of collection '${collection}' ` +
-        'carries no in_degree / out_degree count',
-      'INVALID_RESPONSE'
-    );
-  }
-  return { inDegree, outDegree };
+  const what = `the degree of node ${node} of collection '${collection}'`;
+  return {
+    inDegree: countField(response.data, 'in_degree', what),
+    outDegree: countField(response.data, 'out_degree', what),
+  };
 }
 
 /**

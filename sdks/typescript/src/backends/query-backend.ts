@@ -18,6 +18,7 @@ import type {
 } from '../types';
 import type { BaseTransport, TransportResponse } from './shared';
 import { throwOnError, collectionPath } from './shared';
+import { arrayField, countField, numberField } from './response-fields';
 
 /** REST API shape for EXPLAIN responses. */
 export interface QueryExplainApiResponse {
@@ -120,7 +121,7 @@ function aggregationResponse(rawData: Record<string, unknown>): QueryApiResponse
   return {
     result: rawData.result as Record<string, unknown> | unknown[],
     stats: {
-      executionTimeMs: (rawData.timing_ms as number | undefined) ?? 0,
+      executionTimeMs: numberField(rawData, 'timing_ms', 'the aggregation'),
       strategy: 'aggregation',
       scannedNodes: 0,
     },
@@ -141,11 +142,11 @@ function queryMeta(rawData: Record<string, unknown> | undefined): QueryResponseM
 /** Project the rows of a `/query` answer — shape depends on the SELECT clause. */
 function selectResponse(rawData: Record<string, unknown> | undefined): QueryApiResponse {
   return {
-    results: (rawData?.results ?? []) as Record<string, unknown>[],
+    results: arrayField<Record<string, unknown>>(rawData, 'results', 'the query'),
     stats: {
-      executionTimeMs: (rawData?.timing_ms as number | undefined) ?? 0,
+      executionTimeMs: numberField(rawData, 'timing_ms', 'the query'),
       strategy: 'select',
-      scannedNodes: (rawData?.rows_returned as number | undefined) ?? 0,
+      scannedNodes: countField(rawData, 'rows_returned', 'the query'),
     },
     tookMs: (rawData?.took_ms as number | undefined) ?? undefined,
     meta: queryMeta(rawData),

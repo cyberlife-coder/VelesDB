@@ -1308,6 +1308,14 @@ try {
 }
 ```
 
+**An answer that is not one** (REST backend): when the server's body lacks a
+field it promises — the `results` of a search or a query, the `edges` of a
+graph read, a count (`added`, `count`, `deleted_count`, a node's degree),
+`is_empty`, the `collections` or `indexes` list, a field of a
+`streamTraverse` event — the call throws a `VelesDBError` with
+`error.code === 'INVALID_RESPONSE'` naming the field. An empty body, a proxy's
+error page or a renamed field is never read as `0`, `[]` or "empty".
+
 ## Exports
 
 Everything is importable from the package root:

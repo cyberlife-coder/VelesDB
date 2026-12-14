@@ -60,14 +60,13 @@ describe('RestBackend maintenance routes', () => {
     );
   });
 
-  it('addEdgesBatch defaults added to 0 when the body is empty', async () => {
+  it('addEdgesBatch refuses a body that says nothing of what was added', async () => {
     await initBackend(backend);
     mockFetch.mockResolvedValueOnce({
       ok: true,
       json: () => Promise.resolve({}),
     });
-    const res = await backend.addEdgesBatch('kg', []);
-    expect(res).toEqual({ added: 0 });
+    await expect(backend.addEdgesBatch('kg', [])).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
   });
 
   it('vacuumCollection maps compacted_entries', async () => {

@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (TypeScript SDK): a server answer without the field it promises
+  is `INVALID_RESPONSE`, on every REST method** (sdk, 2026-12-14). The
+  default `getNodeDegree` lost sat on every other field the REST backend
+  returns as an answer: `addEdgesBatch` read a missing `added` as `0`,
+  `getEdgeCount` a missing `count` as `0`, `bulkDelete` a missing
+  `deleted_count` as `0`, `isEmpty` a missing `is_empty` as `true`; the
+  eight search methods, `graphSearch`, `query`, `getEdges`, `getNodeEdges`,
+  `listIndexes` and `listCollections` read a missing list as `[]`; and
+  `streamTraverse` yielded a node event without its id as node `0`. An
+  empty body, a proxy's error page or a renamed field therefore read as "no
+  edge added", "nothing found", "the collection is empty". After: one
+  reader (`src/backends/response-fields.ts`) reads each of those fields with
+  the type it has on the wire and throws a `VelesDBError` coded
+  `INVALID_RESPONSE`, naming the field, when it is not there. A server that
+  answers `0`, `[]` or `false` is read as before.
+  What to change: nothing against a velesdb-server. A test double or a
+  gateway that answered these routes with `{}` must answer with the route's
+  fields (`{ "results": [] }`, `{ "added": 0 }`, ...), and code that relied on
+  the default catches `INVALID_RESPONSE`.
+
 - **BREAKING (TypeScript SDK): the `scroll` cursor is read by the id gate**
   (sdk, 2026-12-14). `ScrollRequest.cursor` is the id of the point to
   resume after — the server reads it as a u64 — and it was the one id the

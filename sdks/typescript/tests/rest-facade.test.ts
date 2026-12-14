@@ -115,7 +115,7 @@ describe('RestBackend — CRUD facade delegation', () => {
   });
 
   it('isEmpty delegates to crud-backend', async () => {
-    mockOk({ count: 0 });
+    mockOk({ is_empty: true });
     const result = await backend.isEmpty('docs');
     expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(mockFetch.mock.calls[0]![0]).toContain('/collections/docs');
