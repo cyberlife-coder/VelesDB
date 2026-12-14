@@ -12,17 +12,17 @@ These gates are not aspirational. They are enforced via CI workflows, scripts, a
 
 | # | Gate | Threshold | Enforced by |
 |---|------|-----------|-------------|
-| 1 | **Recall@10** | ≥ 0.95 (10K, CI on search-path PRs) ; ≥ 0.90 (100K, manual `#[ignore]` test) | `cargo test test_recall` + the `perf-gate-e2e` job in `CI Success`; 100K floor run manually (see Gate 1) |
+| 1 | **Recall@10** | ≥ 0.95 (10K, CI on search-path PRs) ; ≥ 0.90 (100K, manual `#[ignore]` test) | the `test_recall` suites (command under Gate 1) + the `perf-gate-e2e` job in `CI Success`; 100K floor run manually (see Gate 1) |
 | 2 | **End-to-end search latency p50** | ≤ 450 µs (10K/384D, WAL ON, recall ≥ 96%) | `python benchmarks/velesdb_benchmark.py --recall` + perf-smoke CI gate |
 | 3 | **No `.unwrap()` in production code** | Zero | `scripts/check_prod_unwraps.py` in CI |
 | 4 | **No `unsafe` without `// SAFETY:` comment** | Zero | `scripts/verify_unsafe_safety_template.py` in CI |
-| 5 | **Cyclomatic complexity** | ≤ 8 per function | Codacy Cloud (blocking) |
-| 6 | **Function NLOC** | ≤ 50 | Codacy Cloud (blocking) |
-| 7 | **Code duplication** | < 2% per language | jscpd in `scripts/local-ci.ps1` + Codacy |
+| 5 | **Cyclomatic complexity** | ≤ 8 per function | Codacy Cloud, outside `CI Success`: held by review |
+| 6 | **Function NLOC** | ≤ 50 | Codacy Cloud, outside `CI Success`: held by review |
+| 7 | **Code duplication** | < 2% per language | jscpd in `scripts/local-ci.ps1` + Codacy Cloud, outside `CI Success`: held by review |
 
-A pull request that breaks any of these gates **cannot be merged**. There are no waivers without a documented exception added to this file.
+A pull request that breaks gate 1, 2, 3 or 4 **cannot be merged**. Gates 5, 6 and 7 are measured outside it and held by review: a pull request breaking one is not stopped by a check. There are no waivers without a documented exception added to this file.
 
-**How "cannot be merged" is enforced:** both `develop` and `main` carry GitHub branch protection requiring the **`CI Success`** status check; force pushes are disabled on both branches. `CI Success` is a summary job, and the authoritative list of what it gates is its own `needs:` in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) — read it there rather than trusting a copy. It currently stands at **29 entries, of which 28 are blocking** — `sonarcloud` is listed in `needs:` but deliberately not read by the chain, so it reports without gating: the build-and-test layer (lint, tests, security/cargo-deny, semver checks, hygiene, WASM, the memory feature matrix, the internal-bench and drop-tightening checks, OpenAPI drift, VelesQL conformance, perf-smoke, the SIFT1M bench and fuzz compile checks, the public trait API surface, the `perf-gate-e2e` run, the Python SDK and integrations, both Node binding suites) *and* the governance layer that polices this contract itself (`gate-contracts`, `doc-contract`, `promise-contract`, `mcp-doc-contract`, `production-gates`, `propagation-guard`, `binary-size`, `pr-governance`). This sentence used to enumerate eight of them, which read as the whole set and was not: the thirteen it omitted were, almost exactly, the guards. Gates 5–6 are enforced by Codacy Cloud; the official register of per-file complexity exceptions (each with a written rationale) is [`.codacy.yml`](.codacy.yml) — the bar is ≤ 8 / ≤ 50 everywhere outside that explicit whitelist. Gate 7 runs in `scripts/local-ci.ps1` and Codacy rather than as a GitHub Actions job.
+**How "cannot be merged" is enforced:** both `develop` and `main` carry GitHub branch protection requiring the **`CI Success`** status check; force pushes are disabled on both branches. `CI Success` is a summary job, and the authoritative list of what it gates is its own `needs:` in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) — read it there rather than trusting a copy. Every entry is blocking but one — `sonarcloud` is listed in `needs:` but deliberately not read by the chain, so it reports without gating. No count is given here: the one this sentence carried fell behind the list when a job was added. The entries are the build-and-test layer (lint, tests, security/cargo-deny, semver checks, hygiene, WASM, the mobile cross-build, the memory feature matrix, the internal-bench and drop-tightening checks, OpenAPI drift, VelesQL conformance, perf-smoke, the SIFT1M bench and fuzz compile checks, the public trait API surface, the `perf-gate-e2e` run, the Python SDK and integrations, both Node binding suites) *and* the governance layer that polices this contract itself (`gate-contracts`, `doc-contract`, `promise-contract`, `mcp-doc-contract`, `production-gates`, `propagation-guard`, `binary-size`, `pr-governance`). This sentence used to enumerate eight of them, which read as the whole set and was not: the thirteen it omitted were, almost exactly, the guards. Gates 5–7 are not among them: no job of the workflows measures complexity, function length or duplication. Codacy Cloud reports gates 5–6 on each pull request, and gate 7 runs in `scripts/local-ci.ps1` and Codacy; none of the three is an input of `CI Success`, which `ci.yml` records as the only required check, so they sit in [`AGENTS.md`](AGENTS.md#held-by-review-no-ci-job-checks-these)'s review-held list. The official register of per-file complexity exceptions (each with a written rationale) is [`.codacy.yml`](.codacy.yml) — the bar is ≤ 8 / ≤ 50 everywhere outside that explicit whitelist.
 
 ---
 
@@ -143,7 +143,7 @@ These are **not the same number** as the canonical 450 µs. The README explicitl
 
 **Enforcement:**
 
-- **Codacy Cloud (authoritative, blocking):** any PR introducing a function with CC > 8 fails the Codacy gate, blocks merge.
+- **Codacy Cloud (the measure of record):** reports any PR introducing a function with CC > 8. Its verdict is not an input of `CI Success`, so the finding is held by review, not by a check.
 - **Local CLI (lizard, threshold > 15):** advisory, used during development.
 - **Refactoring pattern:** Extract Function (Fowler #106) is the primary tool — if a fragment can be named, extract it.
 
@@ -157,7 +157,7 @@ These are **not the same number** as the canonical 450 µs. The README explicitl
 
 **Enforcement:**
 
-- **Codacy Cloud (authoritative, blocking):** PR fails if any new function exceeds 50 NLOC.
+- **Codacy Cloud (the measure of record):** reports any new function over 50 NLOC. Its verdict is not an input of `CI Success`, so the finding is held by review, not by a check.
 - **Exception:** Codacy `.codacy.yml` excludes test files (`_tests.rs`, `tests/`) from this rule because Arrange-Act-Assert blocks legitimately span more lines.
 
 **Known violations (file NLOC > 500, file-level limit):**
@@ -179,9 +179,9 @@ It is tracked but does not block release because it is a SIMD intrinsics block (
 **Enforcement:**
 
 - **Local:** `npx jscpd --min-tokens 50 --reporters console --format rust crates/` — integrated in `scripts/local-ci.ps1`.
-- **Codacy Cloud:** server-side check, blocking.
+- **Codacy Cloud:** server-side measure, reported on the pull request.
 
-**Status:** enforced by Codacy Cloud on every PR; falling below the threshold blocks merge.
+**Status:** measured by Codacy Cloud on every PR and held by review; no check stops a merge over it.
 
 ---
 

@@ -1380,6 +1380,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   persisted index is the recovered state), so the next append starts at a
   frame boundary. A legacy WAL is therefore no longer preserved on disk.
 
+- **The contributor contract says which rules a CI job holds, and a test
+  keeps it to that** (docs + tooling, 2026-12-14). The list of `AGENTS.md`
+  titled "CI-enforced — a PR breaking any cannot merge" held rules no job
+  checks: cyclomatic complexity and function length (measured by Codacy
+  Cloud, whose verdict is not an input of `CI Success`, the one required
+  check of `develop` and `main`), duplication, file NLOC, the lock crate,
+  and a std clock in wasm-reachable code. Each remaining rule now names the
+  job of `CI Success` that fails on a breach, the others are listed under
+  "Held by review" with what does report on them, and `CONTRIBUTING.md` and
+  `QUALITY_BAR.md` make the same split: the quality bar no longer says a
+  pull request breaking gates 5 to 7 cannot be merged, and no longer counts
+  the jobs of `CI Success` (the count was one behind). The table of jobs
+  the local replay does not cover named fewer than half of the
+  twenty-eight it leaves out; it now has a row for each. No enforcement is added or
+  removed. `scripts/tests/test_local_command_contract.py` derives all three
+  from `ci.yml`: a listed rule must cite a job `CI Success` reads, a cited
+  guard script must be run by a cited job, every needed job is replayed by
+  `scripts/local-ci.sh` or named in the table, and every `cargo test`
+  command the three pages print carries `--test-threads=1`.
+
 - **`SECURITY.md` names the current release line as the supported one, and
   a guard holds it** (docs + tooling, 2026-12-14). The supported-versions
   table still opened on `8.1.x` in the tree released as 8.2.0: no script

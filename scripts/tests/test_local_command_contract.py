@@ -1,0 +1,201 @@
+"""AGENTS.md's account of CI, held to the workflows it describes.
+
+Three statements of the contributor contract are copies of facts owned by
+`.github/workflows/ci.yml`, and each had drifted from it:
+
+  * the list titled "CI-enforced — a PR breaking any cannot merge" held rules
+    no job checks (complexity, function length, duplication, the lock crate,
+    a std clock in wasm-reachable code);
+  * the table of jobs the local replay does not cover named fewer than half
+    of the jobs `CI Success` needs beyond the two replayed, and one of them
+    under an id no job has;
+  * the rule "tests run single-threaded" sat beside local commands that did
+    not pass the flag.
+
+So the copies are derived here instead of trusted: every rule of the list
+cites a job `CI Success` needs, a guard script a rule cites is run by a job it
+cites, every needed job is either replayed by `scripts/local-ci.sh` or named
+in the table, and every `cargo test` command the three contract pages print
+carries `--test-threads=1`.
+
+Regex over the workflow text, not PyYAML, for the reason
+`test_ci_gate_reachability.py` gives: a suite about the gates stays buildable
+from the standard library alone.
+"""
+
+from __future__ import annotations
+
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+WORKFLOWS = ROOT / ".github" / "workflows"
+CONTRACT_PAGES = ("AGENTS.md", "CONTRIBUTING.md", "QUALITY_BAR.md")
+
+ENFORCED_HEADING = "## Non-negotiable constraints (CI-enforced"
+REVIEW_HEADING = "### Held by review"
+TABLE_HEADING = "## What the local replay does not cover"
+
+JOB_ID = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$", re.M)
+JOB_CITATION = re.compile(r"`([\w-]+)` job")
+SCRIPT_CITATION = re.compile(r"`(scripts/[\w./-]+\.(?:py|sh))`")
+CALLED_WORKFLOW = re.compile(r"uses: \./\.github/workflows/([\w.-]+\.yml)")
+FIRST_CELL_JOB = re.compile(r"`([\w-]+)`")
+
+#: `CI Success` lists it and does not read its result (`CHAIN_EXEMPT` in
+#: `test_ci_gate_reachability.py`), so no rule may rest on it.
+REPORTS_ONLY = {"sonarcloud"}
+
+
+def _read(relative: str) -> str:
+    return (ROOT / relative).read_text(encoding="utf-8")
+
+
+def job_blocks() -> "dict[str, str]":
+    """Each job of `ci.yml`, by id, with the text of its block."""
+    text = _read(".github/workflows/ci.yml")
+    text = text[text.index("\njobs:") :]
+    marks = [(m.group(1), m.start()) for m in JOB_ID.finditer(text)]
+    ends = [start for _, start in marks[1:]] + [len(text)]
+    return {name: text[start:end] for (name, start), end in zip(marks, ends)}
+
+
+def needed_jobs() -> "list[str]":
+    """The `needs:` of the job named `CI Success`."""
+    match = re.search(r"^    needs: \[([^\]]+)\]", job_blocks()["ci-success"], re.M)
+    if match is None:
+        raise AssertionError("`ci-success` has no inline `needs:` list")
+    return [name.strip() for name in match.group(1).split(",")]
+
+
+def job_source(name: str) -> str:
+    """What a job runs: its block, and the workflow it calls when it calls one."""
+    block = job_blocks()[name]
+    called = CALLED_WORKFLOW.search(block)
+    if called is None:
+        return block
+    return block + (WORKFLOWS / called.group(1)).read_text(encoding="utf-8")
+
+
+def replayed_jobs() -> "list[str]":
+    """The jobs `scripts/local-ci.sh` replays when no `JOBS` is given."""
+    match = re.search(r'^JOBS="\$\{JOBS:-([\w,-]+)\}"', _read("scripts/local-ci.sh"), re.M)
+    if match is None:
+        raise AssertionError("scripts/local-ci.sh no longer sets a default `JOBS`")
+    return match.group(1).split(",")
+
+
+def _between(text: str, start: str, stop: "re.Pattern[str]") -> str:
+    body = text[text.index(start) + len(start) :]
+    end = stop.search(body)
+    return body if end is None else body[: end.start()]
+
+
+def enforced_rules() -> "list[str]":
+    """The bullets of the CI-enforced list, each with its continuation lines."""
+    body = _between(_read("AGENTS.md"), ENFORCED_HEADING, re.compile(r"^(?:###? |---$)", re.M))
+    return ["- " + rule.strip() for rule in re.split(r"^- ", body, flags=re.M)[1:]]
+
+
+def table_jobs() -> "list[str]":
+    """The jobs named in the first column of the local-replay table."""
+    body = _between(_read("AGENTS.md"), TABLE_HEADING, re.compile(r"^(?:## |---$)", re.M))
+    rows = [line for line in body.splitlines() if line.startswith("| `")]
+    return [job for row in rows for job in FIRST_CELL_JOB.findall(row.split("|")[1])]
+
+
+def test_commands(page: str) -> "list[str]":
+    """Every `cargo test` command a page prints, continuation lines joined.
+
+    A command has arguments: `cargo test` alone in a sentence names the tool.
+    """
+    text = re.sub(r"\\\n\s*", " ", _read(page))
+    return [m.group(0).strip() for m in re.finditer(r"cargo test(?= +[^\s`])[^`\n]*", text)]
+
+
+class WorkflowReaderTests(unittest.TestCase):
+    def test_the_jobs_were_read(self) -> None:
+        blocks = job_blocks()
+        self.assertIn("lint", blocks)
+        self.assertIn("ci-success", blocks)
+        self.assertNotIn("push", blocks)
+
+    def test_ci_success_needs_only_jobs_that_exist(self) -> None:
+        self.assertEqual(set(needed_jobs()) - set(job_blocks()), set())
+
+    def test_a_calling_job_is_read_through_the_workflow_it_calls(self) -> None:
+        self.assertIn("check-pr-governance.py", job_source("pr-governance"))
+        self.assertNotIn("check-pr-governance.py", job_blocks()["pr-governance"])
+
+
+class EnforcedListTests(unittest.TestCase):
+    """The list keeps the promise of its title: a job fails on each rule."""
+
+    def test_the_list_was_read(self) -> None:
+        rules = enforced_rules()
+        self.assertGreaterEqual(len(rules), 8, rules)
+        self.assertTrue(rules[0].startswith("- **No `.unwrap()`"), rules[0])
+
+    def test_the_review_held_rules_are_not_in_the_list(self) -> None:
+        text = _read("AGENTS.md")
+        self.assertLess(text.index(ENFORCED_HEADING), text.index(REVIEW_HEADING))
+        self.assertFalse([rule for rule in enforced_rules() if "Codacy" in rule or "jscpd" in rule])
+
+    def test_every_rule_cites_a_job_that_can_hold_a_merge(self) -> None:
+        holding = set(needed_jobs()) - REPORTS_ONLY
+        for rule in enforced_rules():
+            cited = set(JOB_CITATION.findall(rule))
+            with self.subTest(rule=rule[:70]):
+                self.assertTrue(cited, "no `<job>` job is cited")
+                self.assertEqual(cited - holding, set(), "not a job `CI Success` reads")
+
+    def test_a_cited_guard_script_is_run_by_a_cited_job(self) -> None:
+        for rule in enforced_rules():
+            sources = "".join(job_source(job) for job in JOB_CITATION.findall(rule) if job in job_blocks())
+            for script in SCRIPT_CITATION.findall(rule):
+                with self.subTest(rule=rule[:70], script=script):
+                    self.assertTrue((ROOT / script).is_file(), "no such script")
+                    self.assertIn(script, sources)
+
+
+class LocalReplayTableTests(unittest.TestCase):
+    """Every job `CI Success` needs is replayed locally or named in the table."""
+
+    def test_the_replay_runs_jobs_ci_success_needs(self) -> None:
+        self.assertEqual(set(replayed_jobs()) - set(needed_jobs()), set())
+
+    def test_the_table_was_read(self) -> None:
+        self.assertGreaterEqual(len(table_jobs()), 10, table_jobs())
+
+    def test_every_needed_job_is_replayed_or_named(self) -> None:
+        missing = set(needed_jobs()) - set(replayed_jobs()) - set(table_jobs())
+        self.assertEqual(missing, set())
+
+    def test_the_table_names_only_jobs_ci_success_needs(self) -> None:
+        self.assertEqual(set(table_jobs()) - set(needed_jobs()), set())
+
+    def test_a_replayed_job_has_no_row(self) -> None:
+        self.assertEqual(set(table_jobs()) & set(replayed_jobs()), set())
+
+
+class SingleThreadedTests(unittest.TestCase):
+    """The rule and the commands printed beside it say the same thing."""
+
+    def test_the_test_job_runs_single_threaded(self) -> None:
+        self.assertIn("--test-threads=1", job_source("test"))
+
+    def test_the_pages_print_test_commands(self) -> None:
+        self.assertTrue(test_commands("CONTRIBUTING.md"))
+
+    def test_every_local_test_command_passes_the_flag(self) -> None:
+        for page in CONTRACT_PAGES:
+            for command in test_commands(page):
+                if "--doc" in command:
+                    continue  # doctests: CI runs them without the flag too
+                with self.subTest(page=page, command=command):
+                    self.assertIn("--test-threads=1", command)
+
+
+if __name__ == "__main__":
+    unittest.main()

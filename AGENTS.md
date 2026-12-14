@@ -44,26 +44,39 @@ Bias toward caution over speed. For trivial tasks, use judgment.
 
 ## Non-negotiable constraints (CI-enforced — a PR breaking any cannot merge)
 
-- **No `.unwrap()` / `.expect()` in production code.** Return `Result`, propagate with `?`. (`scripts/check_prod_unwraps.py`)
-- **Every `unsafe` block needs a `// SAFETY:` comment** stating the upheld invariant. (`scripts/verify_unsafe_safety_template.py`)
-- **Cyclomatic complexity ≤ 8** and **function NLOC ≤ 50**; file NLOC ≤ 500. (Codacy, blocking)
-- **Code duplication < 2%.** (jscpd via `scripts/local-ci.ps1` + Codacy — not a GitHub Actions job)
-- **Locks: `parking_lot` only**, never `std::sync` (no poisoning). Follow lock ordering in [CONCURRENCY_MODEL.md](docs/CONCURRENCY_MODEL.md).
-- **Tests run single-threaded** (`--test-threads=1`) — they share filesystem state.
-- **Recall@10 ≥ 0.95** if you touch the search path (`index/hnsw/`, `simd_native/`, `quantization/`, `fusion/`, or Python result conversion). See [QUALITY_BAR.md](QUALITY_BAR.md) Gate 1.
-- **TODOs:** every `TODO`/`FIXME`/`HACK` carries a tracker tag — `TODO(EPIC-XXX)`, `[EPIC-XXX/US-YYY]`, `(PREFIX-NNN)` or `#123`; bare markers fail. (`scripts/check-todo-annotations.py`)
-- **Git Flow:** branch off and target `develop`, never `main`. Release/hotfix branches target `main`.
+Each rule names, in its closing parenthesis, the job of `CI Success` in [`ci.yml`](.github/workflows/ci.yml) that fails on a breach. `scripts/tests/test_local_command_contract.py` holds every rule of this list to a job `CI Success` needs, and a guard script it cites to that job.
+
+- **No `.unwrap()` / `.expect()` in production code.** Return `Result`, propagate with `?`. (`lint` job: `scripts/check_prod_unwraps.py`)
+- **Every `unsafe` block needs a `// SAFETY:` comment** stating the upheld invariant. (`lint` job: `scripts/verify_unsafe_safety_template.py`)
+- **File size.** A production file may not cross 1000 lines, and one already over may not grow. (`lint` job: `scripts/check-file-budgets.py`, frozen baseline)
+- **Tests run single-threaded** (`--test-threads=1`) — they share filesystem state. (`test` job: the workspace suite runs that way there, and the same test module holds every local test command to the flag)
+- **Recall@10 ≥ 0.95** if you touch the search path (`index/hnsw/`, `simd_native/`, `quantization/`, `fusion/`, or Python result conversion). See [QUALITY_BAR.md](QUALITY_BAR.md) Gate 1. (`perf-gate-e2e` job)
+- **TODOs:** every `TODO`/`FIXME`/`HACK` carries a tracker tag — `TODO(EPIC-XXX)`, `[EPIC-XXX/US-YYY]`, `(PREFIX-NNN)` or `#123`; bare markers fail. (`propagation-guard` job over the tree and `lint` job over the changed engine files: `scripts/check-todo-annotations.py`)
+- **Git Flow:** branch off and target `develop`, never `main`. Release/hotfix branches target `main`. (`pr-governance` job: `scripts/check-pr-governance.py`)
 - **No stacked PRs.** The Git Flow gate accepts only `main` and `develop` as bases, and `ci.yml`
   is filtered to those two — so a PR opened against another branch never runs it and its required
   `CI Success` check ends up *absent*, not red, which blocks the merge with no way out but an
   unrelated push (#1465, and again on #2118). If your work depends on unmerged work, wait for the
-  merge. Retargeting afterwards now re-runs the gates (#2124) but starts from a clean slate.
-- **Crate quirks that `ls` won't tell you:** `velesdb-python` is excluded from the strict clippy
-  line above (N-API/PyO3 link); `velesdb-node` builds with the `release-node` profile
-  and mobile device builds with `release-mobile` (both `panic = "unwind"`); `velesdb-wasm` has no `persistence` feature.
-- **Node binding surface is contract-tested:** any method added to `MemoryService` requires updating the allowlist in `crates/velesdb-node/__test__/index.spec.mjs` plus a behavior test, or CI fails.
-- **No std clock in wasm-reachable code:** `SystemTime::now()`/`Instant` abort on `wasm32-unknown-unknown`; cfg-gate them (pattern: `now_nanos()` in `velesdb-memory/src/context/memory_bridge.rs`).
+  merge. Retargeting afterwards now re-runs the gates (#2124) but starts from a clean slate. (`pr-governance` job)
+- **Node binding surface is contract-tested:** any method added to `MemoryService` requires updating the allowlist in `crates/velesdb-node/__test__/index.spec.mjs` plus a behavior test, or CI fails. (`node-binding-tests` job)
 - **Versioning the independent 0.x crates (`velesdb-memory`, `velesdb-node`):** Cargo's 0.x rule applies — the MINOR is the breaking component. Bump minor for any change that breaks an *implementor or caller* out of tree (a trait method added without a default, a signature change, a renamed export); bump patch for everything else. A caller-compatible change that breaks only trait *implementors* (e.g. the 0.14.0 facet split) is still a minor, and its crate CHANGELOG entry leads with **BREAKING** plus the migration path. Workspace crates share `[workspace.package].version` and follow plain SemVer. `scripts/check-version-sync.py` must stay green either way.
+  (`semver-checks` job on the Rust API of the engine and of the memory crate, `lint` job for the version sync; the bump of the Node addon and the wording of a CHANGELOG entry are held by review)
+
+### Held by review (no CI job checks these)
+
+Rules of the same standing for a reviewer, which no job of the workflows measures: `CI Success` goes green on a PR breaking one. They are listed apart so the list above stays what its title says. Codacy Cloud, a service outside GitHub Actions, reports on the first two on each pull request; its verdict is not an input of `CI Success`.
+
+- **Cyclomatic complexity ≤ 8** and **function NLOC ≤ 50.** Measured by Codacy Cloud; the per-file exceptions, each with its reason, are in [`.codacy.yml`](.codacy.yml).
+- **Code duplication < 2%.** Measured by jscpd in `scripts/local-ci.ps1` and by Codacy Cloud.
+- **No std clock in wasm-reachable code:** `SystemTime::now()`/`Instant` abort on `wasm32-unknown-unknown`; cfg-gate them (pattern: `now_nanos()` in `velesdb-memory/src/context/memory_bridge.rs`). The wasm-bindgen suites of the `wasm-check` job abort on such a call only on a path they execute.
+- **File NLOC ≤ 500.** The target every new production file is written to. No job measures it and files of the tree are over it; what CI does hold at file level is the coarser 1000-line budget above.
+- **Locks: `parking_lot` only** in production code, never `std::sync` (no poisoning). Follow lock ordering in [CONCURRENCY_MODEL.md](docs/CONCURRENCY_MODEL.md). Test modules are outside the rule and some use `std::sync::Mutex`.
+
+### Crate quirks that `ls` won't tell you
+
+Not rules: what the build does, for whoever reads a failure in it. `velesdb-python` is excluded from the workspace clippy
+passes of `ci.yml` and linted by its own step (PyO3 link); `velesdb-node` builds with the `release-node` profile
+and mobile device builds with `release-mobile` (both `panic = "unwind"`); `velesdb-wasm` has no `persistence` feature.
 
 ---
 
@@ -82,28 +95,50 @@ Benchmarks: `cargo bench -p velesdb-core --bench hnsw_benchmark` (also `simd_ben
 
 ---
 
-## What the pre-push block does not catch
+## What the local replay does not cover
 
-The block above is not the whole of `CI Success`. These jobs block a PR too, but
-need a toolchain, a build, or a state a local run does not have. When one of them
-goes red, the cause is not in what you just ran — go read that job.
+The replay above runs two jobs, `lint` and `hygiene`. Every other job in the
+`needs:` of `CI Success` is in this table: `scripts/tests/test_local_command_contract.py`
+fails when one of them is neither replayed nor named here. Most need a toolchain,
+a build, a matrix or a state a local run does not have; a few are cheap, and
+their row says how to run them. When one of them goes red, the cause is not in
+what you just ran — go read that job.
 
-| CI job | Why it is not in the block above |
+| CI job | Why the local replay does not cover it |
 |---|---|
-| `python-integrations` | installs the wheel plus the four integration packages |
+| `test` | the test matrix: one `cargo test` leg per crate group, then the `velesdb-python` Rust unit tests, the MCP stdio e2e and the agent-hook contract. [CONTRIBUTING.md](CONTRIBUTING.md#pre-push-validation) says how to run a leg |
+| `security` | `cargo deny` on the workspace (advisories, licences, bans, sources), then advisories on every other tracked lockfile |
+| `semver-checks` | `cargo-semver-checks` of `velesdb-core` and `velesdb-memory` against the last published release |
+| `wasm-check` | the `wasm32-unknown-unknown` build of `velesdb-wasm`, wasm-bindgen tests under Node, the TypeScript SDK over that build and a browser suite. Its first command is step 5 of CONTRIBUTING.md's sequence |
+| `mobile-cross-build` | Android link, iOS type-check and UniFFI binding generation, on the mobile targets |
+| `memory-feature-matrix` | `cargo check` of `velesdb-memory` under four feature sets, one at a time |
+| `internal-bench-check` | `cargo check` of the `velesdb-core` benches and tests under `persistence,internal-bench`, and of the `velesdb-memory` benches under `persistence,context` |
+| `drop-tightening-check` | `scripts/check-drop-tightening.py`: the backlog against its frozen baseline |
+| `openapi-drift` | regenerates the OpenAPI snapshots from the server crate and diffs the committed copies |
+| `mcp-doc-contract` | the MCP return contract against `docs/reference/mcp-tools.json`, the bundled skill copies, the agent-hook harness |
+| `velesql-conformance` | seven cargo conformance suites (parser and executor, per crate) plus the TypeScript SDK's |
+| `perf-smoke` | a criterion bench compared with the stored baseline |
+| `fuzz-compile` | clippy over every fuzz target, `--locked`, from `fuzz/Cargo.toml` |
+| `public-trait-api` | `scripts/check-public-trait-api.py`: the public trait surface against the recorded one, through `cargo-public-api` |
+| `bench-sift1m-compile` | clippy over the SIFT1M bench harness and its loader tests; nothing is run |
+| `perf-gate-e2e` | release wheel build plus the 10K recall and latency benchmark; no-ops green unless the search hot path changed |
 | `python-sdk-tests` | maturin build of `velesdb-python` |
-| `node-binding-tests` | `napi build` plus npm install; the Windows job runs only when `crates/velesdb-node/` changed |
-| `velesql-conformance` | seven cargo suites plus an npm contract fixture |
-| `openapi-drift` | regenerates the spec and diffs the committed copy |
-| `perf-smoke` | criterion bench plus a 15% regression comparison |
-| `binary-size` | release build of three binaries |
-| `run-production-gates`, `propagation-guard` | cross-crate sweeps over every SDK, demo and example |
-| `bench-sift1m-compile` | compile-only check of the SIFT1M bench harness |
-| `perf-gate-e2e` | release wheel build + 10K recall/latency benchmark; no-ops green unless the search hot path changed |
-| `compat-matrix` | Windows, wasm32 and a loom check — runs on PRs but is *not* in `CI Success`'s `needs:`, so it cannot hold a merge |
-| node licence boundary | `cargo tree` assertion that `velesdb-node` never pulls `velesdb-core` |
-| `memory-upgrade-guard` | builds the last published `velesdb-memory` and this tree, replays upgrade, rollback and a kill mid-write on a 3 000-fact store (`scripts/memory_upgrade_guard.py`); runs on PRs touching the memory crate or core, and gates `publish-crate` in `release-memory.yml` |
-| `pr-governance` | branch prefix, and "not behind base" — properties of the PR, not of the tree |
+| `python-integrations` | installs the wheel plus the four integration packages |
+| `node-binding-tests`, `node-binding-tests-windows` | `napi build` plus npm install, and the `cargo tree` assertion that `velesdb-node` never pulls `velesdb-core`; the Windows job runs only when `crates/velesdb-node/` changed |
+| `gate-contracts` | a reusable workflow, so it has no step in `ci.yml` to replay: every suite under `scripts/tests` (`python -m unittest discover -s scripts/tests -p "test_*.py" -t .`, with the packages of `scripts/requirements-guards.txt`) and an npm advisory audit per lockfile |
+| `doc-contract` | a reusable workflow: the README runtime contract and the docs freshness guards, the documented `curl` bodies among them |
+| `promise-contract` | a reusable workflow: `scripts/check-promise-contract.py` over the promise registry |
+| `production-gates`, `propagation-guard` | reusable workflows: cross-crate sweeps over every SDK, demo and example |
+| `binary-size` | a reusable workflow: release build of the shipped binaries, each against its size ceiling |
+| `pr-governance` | a reusable workflow: branch prefix, and "not behind base" — properties of the PR, not of the tree |
+| `sonarcloud` | runs only on a push to `main` or `develop`; `CI Success` lists it and does not read its result |
+
+Two workflows run on pull requests outside `CI Success`, so neither can hold a
+merge: `compat-matrix.yml` (Windows, wasm32 and a loom check) and
+`memory-upgrade-guard.yml`, which builds the last published `velesdb-memory` and
+this tree and replays upgrade, rollback and a kill mid-write on a 3 000-fact
+store (`scripts/memory_upgrade_guard.py`); it runs on PRs touching the memory
+crate or core, and gates `publish-crate` in `release-memory.yml`.
 
 ---
 
