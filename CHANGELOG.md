@@ -1425,6 +1425,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/tests/test_crate_contract_pages.py` now holds the eleven crate
   pages to the links, lints, CI legs and dependents they name.
 
+- **The sparse vector format of the search modes guide is the one the
+  server reads** (docs, 2026-12-14). `docs/guides/SEARCH_MODES.md` showed a
+  block labelled `json` that is not JSON (integer keys), nested under a
+  `"default"` name, and called the parallel-array form a backward
+  compatibility. The block is now a point's two fields as the server reads
+  them, `sparse_vector` for the default index and `sparse_vectors` for named
+  ones, each in one of the two forms it accepts (parallel arrays, or a dict
+  whose keys are term indexes written as strings). The default index has no
+  name: a key `"default"` in `sparse_vectors` is an index called `default`,
+  and a query on it answers `400` until an upsert has written it.
 - **The graph patterns guide creates every collection its REST examples
   use** (docs, 2026-12-14). `docs/guides/GRAPH_PATTERNS.md` said its REST
   examples use the collection `knowledge`, and two of them did not: the

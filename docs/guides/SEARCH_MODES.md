@@ -288,19 +288,29 @@ Sparse vector: {42: 0.8, 156: 0.3, 891: 0.5}         (a few dimensions)
 
 ### Sparse Vector Format
 
-VelesDB stores sparse vectors as `(index, value)` pairs:
+A point, like a search request, carries a sparse vector in `sparse_vector` for
+the default index and in `sparse_vectors`, a map from index name to vector, for
+named ones (for example `"bm25"`, `"splade"`). Each vector is written in one
+of two forms:
 
 ```json
 {
-  "sparse_vector": {
-    "default": {42: 0.8, 156: 0.3, 891: 0.5, 2048: 0.1}
+  "sparse_vector": {"indices": [42, 156, 891, 2048], "values": [0.8, 0.3, 0.5, 0.1]},
+  "sparse_vectors": {
+    "splade": {"42": 0.8, "156": 0.3, "891": 0.5, "2048": 0.1}
   }
 }
 ```
 
-> **Note**: The REST API also accepts the parallel-array format (`{indices: [...], values: [...]}`) for backward compatibility.
+- the parallel-array form, `indices` (unsigned 32-bit integers) and `values` of
+  the same length;
+- the dict form, from each term index to its weight. The index is written as a
+  string, as a JSON key must be, and has to parse as an unsigned 32-bit
+  integer.
 
-Sparse vectors support **named vectors**: a point can have several named sparse vectors (for example `"bm25"`, `"splade"`).
+The default index has no name: it is the empty string, and an error shows it
+as `<default>`. A key named `"default"` in `sparse_vectors` is an index called
+`default`, not that one.
 
 ### Scoring
 
