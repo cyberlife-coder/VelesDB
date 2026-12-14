@@ -50,11 +50,11 @@ class OneBumperTests(unittest.TestCase):
     who found it first, it left a tree `check-version-sync.py` refuses.
     """
 
-    #: Where the removed script is still named: release history, a dated
-    #: narrative, and the docstring that says it is gone.
+    #: Where the removed script is still named: release history and the
+    #: docstrings that say it is gone. A dated narrative that needs the old
+    #: bumper says what it was without sending a reader to its file.
     HISTORY = {
         "CHANGELOG.md",
-        "docs/quickstart/timing-results.md",
         "scripts/bump_version.py",
         "scripts/tests/test_bump_version.py",
     }

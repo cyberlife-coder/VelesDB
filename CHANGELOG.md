@@ -1797,7 +1797,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   left a tree `check-version-sync.py` refuses. The comments that still
   credited it (`check-version-sync.py`, `benchmarks/Dockerfile.nightly`,
   the WASM browser demo) name the script that does the work, and
-  `test_bump_version.py` fails if it comes back or is cited again.
+  `test_bump_version.py` fails if it comes back or is cited again outside
+  this changelog and the two scripts that record its removal. The dated
+  narrative `docs/quickstart/timing-results.md` said in the present tense
+  that the removed script rewrites the Dockerfile labels; it now says the
+  old bumper did, and that `bump_version.py` does today.
 
 - **CI guard: the version-stamp guard reads the two stamps written with a
   `v`** (tooling, 2026-12-14). `scripts/check-version-stamps.py` took a
