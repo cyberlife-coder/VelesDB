@@ -1324,6 +1324,10 @@ in the Points section.
 
 ## Property Indexes
 
+The three `/indexes` routes serve vector collections only. On a graph or a
+metadata-only collection they answer `404` (`VELES-002`), as they do on a name
+no collection has.
+
 ### GET /collections/:name/indexes
 
 List every index on a collection: secondary payload indexes (`label`
@@ -1334,7 +1338,7 @@ distinct values indexed, and `memory_bytes`, an estimate of its heap size
 
 ### POST /collections/:name/indexes
 
-Create a property index on a graph collection.
+Create a property index on a vector collection.
 
 **Request Body:**
 
