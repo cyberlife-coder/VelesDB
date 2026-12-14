@@ -1379,6 +1379,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Specification: the score variables say what a row without a breakdown
+  reads** (docs, 2026-12-14). The score-variable tables promised `0` for
+  the components a `SPARSE_NEAR` query does not produce and a populated
+  `graph_score` on a graph `MATCH`. Neither is what the engine does: a row
+  carries a per-component breakdown only when a dense or BM25 search scored
+  it, and any other row — metadata match, `SPARSE_NEAR`, `NEAR_FUSED`,
+  graph `MATCH` without `similarity()` — reads its primary score for every
+  component variable; `graph_score` is reserved and never populated. Both
+  tables and the paragraph between them state that rule, and a core test
+  pins it (`ORDER BY vector_score DESC` on a `SPARSE_NEAR` query sorts as
+  `ORDER BY sparse_score DESC`). No behaviour changes.
+
 - **One owner for the traversal defaults and two REST error codes** (core,
   server, Tauri, 2026-12-14). The REST server and the Tauri plugin each
   restated the default depth and limit of a traversal (`3`, `100`), and two

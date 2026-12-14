@@ -359,6 +359,31 @@ fn test_sparse_near_order_by_bare_sparse_score_sorts_desc() {
     );
 }
 
+/// A `SPARSE_NEAR` row carries no component breakdown, so every component
+/// variable reads its primary score: `ORDER BY vector_score DESC` sorts as
+/// `ORDER BY sparse_score DESC` does. The specification's score-variable
+/// table says so; it used to promise `0` for the three other components.
+#[test]
+fn test_sparse_near_rows_read_their_sparse_score_for_every_component() {
+    let (_dir, col) = setup_hybrid_collection();
+    let ranked_by = |variable: &str| {
+        let query = format!(
+            "SELECT * FROM docs WHERE vector SPARSE_NEAR {{1: 1.0}} ORDER BY {variable} DESC LIMIT 6"
+        );
+        col.execute_query_str(&query, &HashMap::new())
+            .expect("test: a SPARSE_NEAR query ordered by a score variable runs")
+    };
+
+    let by_sparse = ranked_by("sparse_score");
+    assert!(by_sparse.iter().all(|r| r.component_scores.is_none()));
+    let ids =
+        |rows: &[crate::point::SearchResult]| rows.iter().map(|r| r.point.id).collect::<Vec<u64>>();
+    assert_eq!(ids(&by_sparse), vec![11, 10, 5, 4, 3, 2]);
+    for variable in ["vector_score", "bm25_score", "graph_score"] {
+        assert_eq!(ids(&ranked_by(variable)), ids(&by_sparse), "{variable}");
+    }
+}
+
 /// A LET clause on the same SPARSE_NEAR query is rejected with an explicit
 /// error (not silently dropped) — the counterpart to the positive test above.
 #[test]
