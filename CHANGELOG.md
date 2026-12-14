@@ -1807,6 +1807,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **LangChain: the README's `MATCH` example prints what `query()` returns**
+  (integrations, 2026-12-14). The example subscripted each result as a row
+  (`row["p.name"]`); `query()` returns `Document`s, so it failed on the
+  first match — and matched nothing on the page's own data, which is why
+  it appeared to run. It now matches the session's documents and reads the
+  projected column from `doc.metadata`, where `query()` puts it; the README
+  test asserts the rows it returns.
+
 - **LlamaIndex: the README's examples run** (integrations, 2026-12-14).
   Read as one session, seventeen of the page's examples could not run:
   most used names nothing defined (`emb1`, `embedding`, `nodes`,

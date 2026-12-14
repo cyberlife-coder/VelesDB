@@ -330,12 +330,15 @@ The `query()` method runs single-collection VelesQL/MATCH queries against the
 vector store's own collection:
 
 ```python
-results = vectorstore.query(
-    "MATCH (p:Product)-[:STORED_IN]->(w:Warehouse) RETURN p.name, w.city LIMIT 20"
+matched = vectorstore.query(
+    "MATCH (d) WHERE d.category = 'tech' RETURN d.category LIMIT 20"
 )
-for row in results:
-    print(row["p.name"], row["w.city"])
+for doc in matched:
+    print(doc.page_content, doc.metadata["d.category"])
 ```
+
+Each match is a `Document`, and a projected column is in its metadata under
+the name it was returned as (`d.category`).
 
 An aggregate (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX` or `GROUP BY`) returns one
 `Document` per row of values — one without `GROUP BY`, one per group with

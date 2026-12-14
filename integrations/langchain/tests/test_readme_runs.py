@@ -25,7 +25,10 @@ from langchain_core.embeddings import DeterministicFakeEmbedding
 from langchain_core.language_models import FakeListChatModel
 
 README = Path(__file__).resolve().parents[1] / "README.md"
-BLOCK = re.compile(r"(?:<!-- not run: (?P<reason>[^\n]*?) -->\n)?```python\n(?P<source>.*?)```", re.S)
+BLOCK = re.compile(
+    r"^(?:<!-- not run: (?P<reason>[^\n]*?) -->\n)?(?P<quote>> )?```python\n(?P<source>.*?)^(?:> )?```$",
+    re.S | re.M,
+)
 
 
 class Block(NamedTuple):
@@ -34,12 +37,17 @@ class Block(NamedTuple):
     not_run: Optional[str]
 
 
+def _unquoted(source: str) -> str:
+    """The source of a block that sits inside a Markdown blockquote."""
+    return "".join(line[2:] if line.startswith("> ") else line.lstrip(">") for line in source.splitlines(True))
+
+
 def readme_blocks() -> List[Block]:
     text = README.read_text(encoding="utf-8")
     return [
         Block(
             text.count("\n", 0, match.start("source")),
-            match.group("source"),
+            _unquoted(match.group("source")) if match.group("quote") else match.group("source"),
             match.group("reason"),
         )
         for match in BLOCK.finditer(text)
@@ -142,6 +150,12 @@ def test_the_filtered_search_returns_only_the_category(session):
     tech_docs = session.names["tech_docs"]
     assert len(tech_docs) == 2
     assert {doc.metadata["category"] for doc in tech_docs} == {"tech"}
+
+
+def test_the_match_block_returns_documents_carrying_the_projection(session):
+    matched = session.names["matched"]
+    assert len(matched) == 2
+    assert {doc.metadata["d.category"] for doc in matched} == {"tech"}
 
 
 def test_the_aggregate_block_returns_one_document_per_group(session):
