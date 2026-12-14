@@ -256,6 +256,11 @@ MEMORY_TARGETS: "list[tuple[str, str]]" = [
     # would not have caught it because the core entry was already correct.
     ("Cargo.lock", "cargo_lock_memory"),
     ("Cargo.lock", "cargo_lock_node"),
+    # The component table of the root ARCHITECTURE.md names the current
+    # memory version ("Independent `0.x` cadence (currently X.Y.Z)"). Nothing
+    # read it, and it said 0.17.1 in a tree at 0.18.0: held here, the memory
+    # release has one more line to write and cannot leave it behind.
+    ("ARCHITECTURE.md", "memory_cadence"),
 ]
 
 
@@ -392,6 +397,15 @@ def _read_doc_last_updated_memory_version(path: Path) -> str:
         raise RuntimeError(
             f"No `Last updated: ... (v...; velesdb-memory X.Y.Z)` header in {path}"
         )
+    return match.group(1)
+
+
+def _read_memory_cadence(path: Path) -> str:
+    """The `currently X.Y.Z` of the `velesdb-memory` row of a component table."""
+    text = path.read_text(encoding="utf-8")
+    match = re.search(r"(?m)^\|\s*\*\*`velesdb-memory`\*\*[^\n]*?cadence \(currently (\d+\.\d+\.\d+)\)", text)
+    if not match:
+        raise RuntimeError(f"No `velesdb-memory` row with `cadence (currently X.Y.Z)` in {path}")
     return match.group(1)
 
 
@@ -694,6 +708,7 @@ _READERS = {
     "crate_footer_stamp": _read_crate_footer_stamp,
     "node_readme_stamp": _read_node_readme_stamp,
     "doc_last_updated_memory_version": _read_doc_last_updated_memory_version,
+    "memory_cadence": _read_memory_cadence,
     "dockerfile_label": _read_dockerfile_label,
     "py_init_version": _read_py_init_version,
     "wasm_cdn_url": _read_wasm_cdn_url,

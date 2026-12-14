@@ -1520,6 +1520,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Python, `result.projected[...]` and `result.depth` in TypeScript) to be
   on every row returned, as the Python binding and the server's `match`
   route build that row.
+- **The architecture page names the current `velesdb-memory` version, and a
+  check holds it there** (docs + tooling, 2026-12-14). The component table
+  of `ARCHITECTURE.md` gave the memory crate as "currently 0.17.1" in a tree
+  whose `crates/velesdb-memory/Cargo.toml` declares 0.18.0: no script wrote
+  that line and none read it. It says 0.18.0, and `check-version-sync.py`
+  now reads it among the memory train's lines (`MEMORY_TARGETS`, reader
+  `memory_cadence`), so the next memory release fails its check until the
+  line follows. `ROADMAP.md` still says `velesdb-memory` (0.17.1): that line
+  is a memory stamp, and the stamp guard lets it move only in the diff of a
+  memory release.
 - **The API reference no longer shows an upsert a metadata-only collection
   refuses** (docs, 2026-12-14). `docs/reference/api-reference.md` told the
   reader to fill a `metadata_only` collection through

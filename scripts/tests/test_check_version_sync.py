@@ -125,6 +125,36 @@ class LastUpdatedMemoryVersionTests(unittest.TestCase):
         )
 
 
+class MemoryCadenceTests(unittest.TestCase):
+    """R3-L6: the component table of ARCHITECTURE.md says which version of
+    `velesdb-memory` is current, and nothing read it: it said 0.17.1 in a
+    tree whose memory crate declares 0.18.0."""
+
+    ROW = (
+        "| **`velesdb-memory`** | Local-first MCP agent-memory server. | MCP server | "
+        "Independent `0.x` cadence (currently {version}). Depends on `velesdb-core` via the workspace version. |\n"
+    )
+
+    def test_reads_the_current_version_of_the_row(self):
+        path = _readme("# Architecture\n\n" + self.ROW.format(version="0.18.0"))
+        self.addCleanup(path.unlink)
+        self.assertEqual(cvs._read_memory_cadence(path), "0.18.0")
+
+    def test_a_page_without_the_row_is_an_error_not_a_silent_skip(self):
+        path = _readme("# Architecture\n\nNo memory row.\n")
+        self.addCleanup(path.unlink)
+        with self.assertRaises(RuntimeError):
+            cvs._read_memory_cadence(path)
+
+    def test_the_row_is_a_memory_target(self):
+        self.assertIn(("ARCHITECTURE.md", "memory_cadence"), cvs.MEMORY_TARGETS)
+        self.assertIn("memory_cadence", cvs._READERS)
+
+    def test_the_row_of_this_tree_is_the_version_the_memory_crate_declares(self):
+        root = SCRIPT_PATH.parent.parent
+        self.assertEqual(cvs._read_memory_cadence(root / "ARCHITECTURE.md"), cvs._read_memory_crate_version(root))
+
+
 class NodeReadmeIsActuallyPolicedTests(unittest.TestCase):
     """A reader nothing invokes protects nothing.
 
