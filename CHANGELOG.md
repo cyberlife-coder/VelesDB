@@ -390,7 +390,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   consolidation — start a new store to get seconds. Two limits are stated
   in both READMEs: a burst runs ahead of the wall clock by one second per
   message, and the clock is the database's, since the engine cannot scope
-  `recent` to one conversation — one `path` per conversation.
+  `recent` to one conversation — one database per conversation (`path`
+  for LangChain, `db_path` for LlamaIndex).
 
 - **BREAKING — LlamaIndex `GraphLoader`: a refused edge, an unreadable
   graph and a graph collection that does not exist raise** (integrations,
