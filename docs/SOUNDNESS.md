@@ -1142,7 +1142,7 @@ behavior or data inconsistency can occur:
   training: the function re-checks `rabitq_index` under a write lock after
   initially observing `None` under a read lock. This ensures exactly-once
   training semantics even under concurrent calls.
-- Store-before-index ordering (see [CONCURRENCY_MODEL.md](CONCURRENCY_MODEL.md#rabitq-interior-mutability))
+- Store-before-index ordering (see [CONCURRENCY_MODEL.md](CONCURRENCY_MODEL.md#quantized-precision-backend-interior-mutability-rabitq-sq8))
   prevents search threads from observing a trained index with an empty store.
 
 **Why It's Sound**:

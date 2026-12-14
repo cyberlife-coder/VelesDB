@@ -1408,6 +1408,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "44 of the 48 declared gates run on a developer machine"; the local
   replay declares other counts today, so the sentence names the command
   that prints them (`bash scripts/local-ci.sh --list`) instead of a number.
+- **Five links pointed at headings that no longer exist** (docs,
+  2026-12-14): the shared-daemon link of `README.md` (the section moved to
+  `docs/guides/MCP_SERVER_SETUP.md`), and one anchor each in
+  `docs/SOUNDNESS.md`, `docs/guides/CLI_VELESQL_COOKBOOK.md`,
+  `docs/guides/INSTALLATION.md` and `docs/guides/TUNING_GUIDE.md`.
 - **The version-stamp guard accepts the release it exists to protect**
   (tooling, 2026-12-14). `scripts/check-version-stamps.py --base` refused
   every added line that carries a version stamp, and the `lint` job runs it

@@ -34,7 +34,7 @@ in [BENCHMARKS §2](../BENCHMARKS.md#2-pq-recall-and-latency).
 > Search-path wiring differs per mode: in the collection query path only RaBitQ
 > and PQ are wired up today, while SQ8/Binary are capacity modes at the
 > collection level. See the status callouts in
-> [Quantization — capacity vs search-path](QUANTIZATION.md#capacity-mode-vs-search-path-mode).
+> [Quantization — capacity vs search-path](QUANTIZATION.md#what-each-storage-mode-actually-does).
 
 ### SQ8 (Scalar Quantization 8-bit)
 
