@@ -110,6 +110,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Jaccard a rounded `1 - distance`; drop the option to keep the stored
   vector's score.
 
+- **BREAKING (core, REST server, CLI, Tauri, Python, mobile): a
+  product-quantized row carries the score of its full-precision vector**
+  (core, 2026-12-14). On a collection created with
+  `StorageMode::ProductQuantization` and a trained quantizer (PQ or OPQ), a
+  row's score depended on the path the statement took: the score of its
+  code (an ADC approximation) on an unfiltered `NEAR`, the score of its
+  stored vector under a metadata filter or a `WITH` option. The same row
+  and query vector gave two scores, and a page could rank a row by its
+  code above rows whose vectors are nearer. After: the codes choose the
+  candidates and rank them for the cut; each row returned carries the
+  score of the vector the collection keeps at full precision, on every
+  path — with or without a filter, under one sort key or several, under
+  every `mode` and `rerank` — and the page is ordered by that score. Only
+  an index that keeps no full-precision vectors still returns a code's
+  score. Cost: the rows a search returns are scored once more, on their
+  stored vectors. Migration: a caller that kept a product-quantized
+  collection's scores and compares them with new ones re-reads them.
+
 - **BREAKING (core, REST server, CLI, Tauri, Python, WASM): a compound one
   of whose operands is an aggregation is refused** (core, 2026-11-20).
   `SELECT COUNT(*) FROM a UNION ALL SELECT COUNT(*) FROM b` — or a `UNION`

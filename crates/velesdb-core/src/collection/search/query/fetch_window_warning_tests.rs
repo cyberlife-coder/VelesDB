@@ -87,7 +87,7 @@ fn main_window_warnings(col: &Collection, sql: &str, winner: u64) -> usize {
     ) {
         FetchWindow::Bounded(rows) => rows,
         FetchWindow::Exhaustive => CEILING,
-        FetchWindow::OrderedScan { .. } => {
+        FetchWindow::OrderedScan => {
             panic!("test: expected ranked dispatch")
         }
     };

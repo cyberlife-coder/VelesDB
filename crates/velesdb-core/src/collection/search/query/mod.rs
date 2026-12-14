@@ -395,9 +395,9 @@ impl Collection {
         args.fetch_limit = match window {
             fetch_window::FetchWindow::Bounded(rows) => rows,
             fetch_window::FetchWindow::Exhaustive => MAX_LIMIT,
-            fetch_window::FetchWindow::OrderedScan { pq_scores } => {
+            fetch_window::FetchWindow::OrderedScan => {
                 let context = args.finalization(stmt, params, &query.let_bindings);
-                return self.execute_ordered_scan(&context, args.search_opts, pq_scores);
+                return self.execute_ordered_scan(&context, args.search_opts);
             }
         };
 

@@ -97,9 +97,9 @@ struct NativeScanScores<'a> {
     anchors: Option<&'a OrderedAnchors>,
     query: &'a [f32],
     pending: super::super::pending::PendingSnapshot,
+    #[cfg(feature = "gpu")]
     metric: crate::DistanceMetric,
     index: Option<crate::index::hnsw::index::IndexRowScores>,
-    pq: bool,
     #[cfg(any(feature = "gpu", test))]
     emitted: Option<std::iter::Peekable<std::vec::IntoIter<crate::scored_result::ScoredResult>>>,
 }
@@ -157,7 +157,6 @@ impl Collection {
         &self,
         finalization: &QueryFinalizationContext<'_>,
         search_opts: &QuerySearchOptions,
-        pq_scores: bool,
     ) -> Result<Vec<SearchResult>> {
         if finalization.extracted.requests_dense_search() {
             let quality = search_opts.resolved_quality(self.runtime_search_quality());
@@ -167,7 +166,7 @@ impl Collection {
             Self::validate_let_binding_support(finalization.extracted)?;
         }
         let mut results = self
-            .ordered_scan_rows(finalization, search_opts, pq_scores)
+            .ordered_scan_rows(finalization, search_opts)
             .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e))?;
         self.finalize_query_results(&mut results, finalization)?;
         Ok(results)
@@ -179,7 +178,6 @@ impl Collection {
         &self,
         context: &QueryFinalizationContext<'_>,
         opts: &QuerySearchOptions,
-        pq_scores: bool,
     ) -> Result<Vec<SearchResult>> {
         let stmt = context.stmt;
         let offset = stmt
@@ -201,8 +199,7 @@ impl Collection {
             &mut graph_cache,
             window.leading,
         )?;
-        let mut native =
-            self.native_scan_scores(&plan, context.extracted, pq_scores, window.leading);
+        let mut native = self.native_scan_scores(&plan, context.extracted, window.leading);
         #[cfg(feature = "gpu")]
         if let Some(scores) = &mut native {
             self.load_ordered_graph_hits(scores, &plan, context, opts)?;
@@ -224,21 +221,20 @@ impl Collection {
         &self,
         plan: &'q ScanPlan,
         extracted: &ExtractedComponents,
-        pq: bool,
         leading: usize,
     ) -> Option<NativeScanScores<'q>> {
         if leading == 0 || plan.ids.is_empty() {
             return None;
         }
         let index = plan.native_index(self, extracted);
-        let query = plan.near.as_deref().filter(|_| pq || index.is_some())?;
+        let query = plan.near.as_deref().filter(|_| index.is_some())?;
         Some(NativeScanScores {
             anchors: plan.anchors.as_ref(),
             query,
             pending: self.snapshot_pending(),
+            #[cfg(feature = "gpu")]
             metric: self.storage.config.read().metric,
             index,
-            pq,
             #[cfg(any(feature = "gpu", test))]
             emitted: None,
         })
@@ -288,11 +284,6 @@ impl Collection {
             self.storage
                 .index
                 .score_admitted_rows(scoring.query, &mut candidates, source);
-        }
-        if scoring.pq {
-            if let Some(rescored) = self.pq_scores(scoring.query, scoring.metric, &candidates) {
-                candidates = rescored;
-            }
         }
         for (row, score) in rows.iter_mut().zip(candidates) {
             if scoring

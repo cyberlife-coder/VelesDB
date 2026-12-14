@@ -19,9 +19,9 @@ fn score_rows(points: Vec<Point>, q: &[f32], hits: &[(u64, f32)]) -> Vec<SearchR
         anchors: None,
         query: q,
         pending: col.snapshot_pending(),
+        #[cfg(feature = "gpu")]
         metric: DistanceMetric::DotProduct,
         index: Some(IndexRowScores::Graph),
-        pq: false,
         emitted: None,
     };
     scores.keep_emitted(

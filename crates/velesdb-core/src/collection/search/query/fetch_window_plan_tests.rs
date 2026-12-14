@@ -32,7 +32,7 @@ fn eligible_device_reranking_keeps_original_keys_off_the_native_prefix() {
             (
                 "similarity(vector, $q)",
                 "rerank=true",
-                FetchWindow::OrderedScan { pq_scores: false },
+                FetchWindow::OrderedScan,
             ),
             ("similarity()", "rerank=true", FetchWindow::Bounded(3)),
             (
@@ -234,9 +234,7 @@ fn bounded_cases(metric: crate::DistanceMetric) -> Vec<(String, FetchWindow)> {
 
     let either = |bounded| if bounded { Bounded(3) } else { Exhaustive };
     let original = match metric {
-        crate::DistanceMetric::Cosine | crate::DistanceMetric::Jaccard => {
-            FetchWindow::OrderedScan { pq_scores: false }
-        }
+        crate::DistanceMetric::Cosine | crate::DistanceMetric::Jaccard => FetchWindow::OrderedScan,
         _ => Bounded(3),
     };
     vec![
@@ -251,7 +249,7 @@ fn bounded_cases(metric: crate::DistanceMetric) -> Vec<(String, FetchWindow)> {
         ),
         (
             format!("{NEAR} ORDER BY similarity() DESC, cat ASC LIMIT 3"),
-            FetchWindow::OrderedScan { pq_scores: false },
+            FetchWindow::OrderedScan,
         ),
         (
             format!("{THRESHOLD} ORDER BY similarity(vector, $q) DESC LIMIT 3"),
@@ -274,7 +272,7 @@ fn bounded_cases(metric: crate::DistanceMetric) -> Vec<(String, FetchWindow)> {
 
 /// The orders the ordered scan reads every admitted row for.
 fn ordered_scan_cases() -> Vec<(String, FetchWindow)> {
-    let scan = FetchWindow::OrderedScan { pq_scores: false };
+    let scan = FetchWindow::OrderedScan;
 
     vec![
         (format!("{NEAR} ORDER BY similarity() ASC LIMIT 3"), scan),

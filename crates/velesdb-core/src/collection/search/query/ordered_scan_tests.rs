@@ -153,7 +153,7 @@ fn planned_ids(col: &Collection, predicate: &str) -> crate::error::Result<Vec<u6
             1,
             &mut QuerySearchOptions::default()
         ),
-        super::super::fetch_window::FetchWindow::OrderedScan { pq_scores: false }
+        super::super::fetch_window::FetchWindow::OrderedScan
     ));
     let plan = col.ordered_scan_plan::<1>(
         &query.select,

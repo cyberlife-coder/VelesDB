@@ -107,21 +107,26 @@ fn pq_rows() -> (tempfile::TempDir, crate::Database) {
     (dir, db)
 }
 
-/// A product-quantized search scores each candidate once: a row with a code
-/// on its code, a row without one on its stored vector when the index
-/// search left that score owed, a row the index no longer maps not at all.
+/// A product-quantized search returns the score of each row's
+/// full-precision vector, not its code's: with the stored score owed, a row
+/// without a code is scored before the ranking and a kept row with a code
+/// after it; a row the index no longer maps is dropped. With nothing owed,
+/// a row keeps the score the search gave it.
 #[test]
-fn a_pq_candidate_without_a_code_is_the_one_scored_on_its_stored_vector() {
+fn a_pq_row_carries_the_score_of_its_full_precision_vector() {
     let (_dir, db) = pq_rows();
     let rows = db.get_vector_collection("rows").expect("test: rows");
+    // Coded to the centroid at -3.0, four from the query; it is 0.5 from it.
+    rows.upsert(vec![crate::Point::without_payload(4, vec![0.5, 0.0])])
+        .expect("test: upsert");
     let collection = &rows.inner;
-    assert_eq!(collection.pq_cache_len(), 3, "premise: every row is coded");
+    assert_eq!(collection.pq_cache_len(), 4, "premise: every row is coded");
     collection.storage.pq_cache.write().remove(&2);
 
     let query = [1.0_f32, 0.0];
     let metric = crate::DistanceMetric::Euclidean;
     // A score no row of the fixture has stands for the graph's.
-    let walked: Vec<ScoredResult> = [1, 2, 3, 99]
+    let walked: Vec<ScoredResult> = [1, 2, 3, 4, 99]
         .iter()
         .map(|&id| ScoredResult::new(id, 0.5))
         .collect();
@@ -129,22 +134,25 @@ fn a_pq_candidate_without_a_code_is_the_one_scored_on_its_stored_vector() {
         let row = rows.iter().find(|row| row.id == id)?;
         Some(row.score.to_bits())
     };
+    let stored = |id: u64| -> u32 {
+        let row = ScoredResult::new(id, 0.0);
+        let scored = collection
+            .storage
+            .index
+            .rerank_candidates_simd(&query, &[row]);
+        scored[0].score.to_bits()
+    };
+    assert_eq!(stored(4), 0.5_f32.to_bits(), "premise: the stored score");
 
-    let (scored, rescored) =
-        collection.rescore_pq_candidates(&query, 4, metric, walked.clone(), true);
-    assert_eq!(rescored, 1, "the row without a code, and it alone");
-    let expected = collection
-        .storage
-        .index
-        .rerank_candidates_simd(&query, &[ScoredResult::new(2, 0.0)]);
-    assert_eq!(score_of(&scored, 2), Some(expected[0].score.to_bits()));
-    assert_ne!(score_of(&scored, 1), Some(0.5_f32.to_bits()));
-    assert_ne!(score_of(&scored, 3), Some(0.5_f32.to_bits()));
-    assert_eq!(score_of(&scored, 99), None, "no stored vector, no row");
+    let page = collection.rescore_pq_candidates(&query, 5, metric, walked.clone(), true);
+    for id in [1, 2, 3, 4] {
+        assert_eq!(score_of(&page, id), Some(stored(id)), "row {id}");
+    }
+    assert_eq!(score_of(&page, 99), None, "no stored vector, no row");
 
     // Nothing owed: the scores the search gave are the rows' scores.
-    let (scored, rescored) = collection.rescore_pq_candidates(&query, 4, metric, walked, false);
-    assert_eq!(rescored, 0);
-    assert_eq!(score_of(&scored, 2), Some(0.5_f32.to_bits()));
-    assert_eq!(score_of(&scored, 99), Some(0.5_f32.to_bits()));
+    let page = collection.rescore_pq_candidates(&query, 5, metric, walked, false);
+    for id in [1, 2, 3, 4, 99] {
+        assert_eq!(score_of(&page, id), Some(0.5_f32.to_bits()), "row {id}");
+    }
 }

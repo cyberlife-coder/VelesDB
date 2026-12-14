@@ -1737,7 +1737,11 @@ under `WITH (rerank = false)`, filtered or not (a row not yet indexed keeps
 its stored vector's score), and by an index built without exact distances
 (Rust: `HnswIndex::new_fast_insert`). Under Euclidean, DotProduct and
 Hamming the two scores are the same bits. On a product-quantized collection
-a row that has a code carries the score of its code.
+the codes choose the candidates and their scores are not returned: a row
+carries the score of the vector the collection keeps at full precision for
+it, on every path — with or without a filter, under one sort key or
+several, under every `mode` and `rerank`. Only an index that keeps no
+full-precision vectors returns the score of a row's code.
 
 Under Cosine and Jaccard the cut of a page can fall inside a tie of the
 graph. The walk then runs again twice as deep, at most twice, and the page
