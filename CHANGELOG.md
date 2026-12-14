@@ -1408,6 +1408,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/check-curl-openapi.py` refuses a curl command with a data option
   in what an open quote, substitution or here-document cuts, wherever in it,
   and one that stands inside a quoted string running over a line break.
+- **Four statements of the contract pages match the workflows** (docs,
+  2026-12-14). `AGENTS.md` said an edit of a pull request's body makes
+  `CI Success` fail after a 40-minute wait; the check waits up to two hours
+  and reports the verdict of the run that did the work on that commit.
+  `QUALITY_BAR.md` said the 100K recall tests run in no CI workflow; the
+  `recall-100k-rust` job of `perf-gate-e2e.yml` runs them every night,
+  outside `CI Success`, and the page now calls the floor a nightly check,
+  not a pull-request gate. Its summary said a pull request that breaks the
+  latency gate cannot be merged and named a `perf-smoke` gate for it; what
+  CI holds on a search-path pull request is the looser sanity bound of
+  `perf-gate-e2e`, and the threshold of the table is measured on the
+  reference machine before a release, as the gate's own section said.
 - **The release page describes the stamp check as CI runs it** (docs,
   2026-12-14). `docs/contributing/RELEASE.md` said the stamp guard runs with
   the previous commit as base and that a commit carrying the stamps alone is
