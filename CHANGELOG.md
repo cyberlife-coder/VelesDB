@@ -1748,6 +1748,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **LangGraph: the `recall` tool says what a hit carries** (integrations,
+  2026-12-14). The tool's description — the text the model reads to choose
+  a tool — said each hit's `metadata` "is always `None` on this path" and
+  sent the model to `recall_where` for it, and the README listed `recall`
+  as "no metadata". Every hit `recall` returns carries its memory's
+  metadata, the automatic `_veles_date` stamp included, on every `velesdb`
+  the package admits. The description now states the hit shape, and
+  `recall_where` is described as the same recall with a metadata filter.
+  The README's compatibility section also names `load_working_context`'s
+  return literal on one line again, which the MCP doc-contract guard
+  requires of that page.
+
 - **LangChain, LlamaIndex: nothing is kept for a dependency below the
   declared floor** (integrations, 2026-12-14). Both `GraphRetriever`s kept
   a second way of calling `velesdb_common.graph.open_native_graph`, for a

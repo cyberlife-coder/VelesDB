@@ -90,9 +90,10 @@ class _MemoryToolkit:
     def recall(self, query: str, k: int = 5) -> list[dict[str, Any]]:
         """Recall memories semantically similar to the query (vector search).
 
-        Each hit's ``metadata`` is always ``None`` on this path — use
-        ``recall_where`` (or ``recall_fused``) when you need each memory's
-        metadata, including the automatic ``_veles_date`` stamp.
+        The result is a list of ``{id, score, content, metadata}`` hits,
+        closest first. ``metadata`` is the memory's own, including the
+        automatic ``_veles_date`` stamp. Use ``recall_where`` to filter on
+        it, or ``recall_fused`` to follow the graph from the top hit.
         """
         return self._mem.recall(query, k)
 
@@ -109,7 +110,7 @@ class _MemoryToolkit:
         ``"eq"``/``"ne"``/``"lt"``/``"le"``/``"gt"``/``"ge"`` — e.g.
         ``[["_veles_date", "ge", 20260101]]`` keeps only facts stamped on or
         after that date. Pass an empty list (the default) for no filtering.
-        Unlike plain ``recall``, every hit's ``metadata`` dict is returned,
+        As with ``recall``, every hit's ``metadata`` dict is returned,
         including the automatic ``_veles_date`` stamp every fact gets at
         write time.
         """

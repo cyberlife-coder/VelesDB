@@ -216,3 +216,20 @@ def test_the_toolkit_carries_no_version_detection():
 
     assert not hasattr(module, "_unsupported")
     assert not hasattr(module, "_shape_drift")
+
+
+def test_recall_returns_each_memory_metadata_and_says_so():
+    """The description is what the model reads: it said a ``recall`` hit's
+    ``metadata`` is always ``None`` and sent the model to ``recall_where``
+    for it, while every hit carries its metadata."""
+    tools = _tools_by_name()
+    tools["remember"].invoke({"fact": "Rotated the signing key", "metadata": {"team": "infra"}})
+
+    hits = tools["recall"].invoke({"query": "signing key"})
+
+    assert hits[0]["metadata"]["team"] == "infra"
+    assert "_veles_date" in hits[0]["metadata"]
+    description = " ".join(tools["recall"].description.split())
+    assert "always ``None``" not in description
+    assert "``metadata``" in description
+    assert "Unlike plain ``recall``" not in " ".join(tools["recall_where"].description.split())

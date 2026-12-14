@@ -32,8 +32,8 @@ agent = create_react_agent(llm, make_memory_tools("./agent_memory"))
 | Tool                   | What it does |
 |------------------------|--------------|
 | `remember`             | store a fact (optionally with `links`, `metadata`, `ttl_seconds`), return its id |
-| `recall`               | semantic (vector) recall — no metadata |
-| `recall_where`         | filtered recall (metadata `[field, op, value]` triples) **with metadata attached**, e.g. the auto `_veles_date` stamp |
+| `recall`               | semantic (vector) recall; each hit carries its metadata, the auto `_veles_date` stamp included |
+| `recall_where`         | the same recall, filtered on metadata (`[field, op, value]` triples) |
 | `recall_fused`         | fused vector + graph recall; pass `date_field="_veles_date"` for a dated timeline |
 | `relate`               | link two memories with a typed edge |
 | `forget`               | delete a memory by id (`True` if it existed, `False` if it was already gone) |
@@ -100,10 +100,11 @@ tools["recall_fused"].invoke({"query": "what changed this week", "date_field": "
 
 This package declares `velesdb>=8.2.0`, the floor of every VelesDB Python
 integration. Each tool calls the `MemoryService` method of its name and
-relays what it returns: `load_working_context` its
-`{found, working, other_sessions}` envelope, `forget` a `True`/`False`
-existed-or-not signal. Nothing stands in for a method an older wheel lacks —
-that wheel is below the floor, and pip refuses to install the two together.
+relays its result unchanged:
+`load_working_context` returns `{found, working, other_sessions}`,
+and `forget` answers `True` or `False`, whether a memory existed under the
+id. Nothing stands in for a method an older wheel lacks — that wheel is
+below the floor, and pip refuses to install the two together.
 
 `list_working_contexts` (browse saved sessions for a project) is deliberately
 not exposed here, though the `velesdb` Python binding does provide it
