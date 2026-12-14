@@ -78,7 +78,10 @@ VelesQL without declaring a `vector` column.
 
 A `MATCH` reads one graph: the `_collection` param, else the default `graph`
 (MATCH has no `FROM`). A `_collection` that is not a non-empty string is core's
-`VELES-038`, and one naming no collection is `VELES-002`. As in core, the points of the collection with that name
+`VELES-038`, and one naming no collection is `VELES-002`. A `MATCH` with no
+`_collection` in a database that has no `graph` is refused as core refuses a
+`MATCH` without a target: `VELES-010`, `MATCH query requires a target
+collection`. As in core, the points of the collection with that name
 are its nodes (payload as properties, `_labels` as labels), and its edges come
 from `INSERT EDGE`. The walk is core's:
 

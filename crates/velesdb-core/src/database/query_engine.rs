@@ -27,11 +27,6 @@ pub(crate) enum RawGateOutcome {
     Scope(AccessScope),
 }
 
-/// The refusal of a MATCH that names no collection to traverse.
-const MATCH_TARGET_MISSING: &str = "MATCH query requires a target collection. Either use \
-     SELECT ... FROM <collection> WHERE MATCH ..., or pass \
-     {\"_collection\": \"name\"} in params.";
-
 /// Statement type classification for dispatch routing.
 enum StatementType<'a> {
     Admin(&'a AdminStatement),
@@ -672,7 +667,7 @@ impl Database {
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<(Vec<SearchResult>, u64, u64)> {
         let query = authorized.query();
-        let coll = self.resolve_read_target(authorized, MATCH_TARGET_MISSING)?;
+        let coll = self.resolve_read_target(authorized, crate::velesql::MATCH_TARGET_MISSING)?;
         let sources = self.match_sources(query.match_clause.as_ref())?;
         let counted = coll.execute_query_counted_reading(query, params, &sources)?;
         let (mut results, nodes_visited, edges_traversed) = (

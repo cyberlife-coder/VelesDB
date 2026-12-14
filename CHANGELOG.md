@@ -1545,6 +1545,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **WASM VelesQL: a joined row carries the score core gives it, and a
+  `MATCH` that names no collection is refused as in core** (WASM,
+  2026-12-14). The base rows of a WASM `JOIN` scored 0, so they tied with
+  the rows a `RIGHT` / `FULL JOIN` supplies from its right side alone;
+  they score 1 — a metadata match, as in core — and `ORDER BY similarity()`
+  or a `RANK() OVER (ORDER BY similarity() DESC)` over a join now orders
+  the two as core does (`join_cases` J019, J020). A `MATCH` sent without a
+  `_collection` to a database with no `graph` store answered `VELES-002`,
+  `Collection 'graph' not found`, for a name the caller never wrote; it
+  answers core's `VELES-010`, `MATCH query requires a target collection`
+  (`rejected_cases` R050). A `_collection` that names no collection is
+  still `VELES-002`. Core exports the message as
+  `velesql::MATCH_TARGET_MISSING` (additive).
+
 - **Docs: the index endpoints name the collections they address, and `k`
   is not bounded by `ef_search`** (server, docs, 2026-12-14). The REST
   reference and the OpenAPI document said `POST /collections/{name}/indexes`

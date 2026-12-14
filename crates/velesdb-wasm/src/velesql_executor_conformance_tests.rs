@@ -409,6 +409,14 @@ fn test_wasm_velesql_executor_join_cases() {
             "WASM join conformance mismatch for case {}: query={:?}",
             case.id, case.query
         );
+        if let Some(expected) = &case.expect_scores {
+            let scores: Vec<f32> = result
+                .rows_ref()
+                .iter()
+                .map(crate::velesql_result::QueryResultRow::score)
+                .collect();
+            assert_eq!(scores, *expected, "join case {}: scores", case.id);
+        }
     }
 }
 

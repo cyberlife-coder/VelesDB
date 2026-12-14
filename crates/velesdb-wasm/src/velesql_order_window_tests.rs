@@ -369,8 +369,13 @@ fn window_rank_follows_the_score_produced_by_the_search() {
     }
 }
 
+/// A metadata scan scores its rows 1 and a row the right side alone supplies
+/// 0, as in core (`outer_join_window_ranks_metadata_scores_above_the_unmatched_right_row`):
+/// a window over `similarity()` ranks the base rows first, tied, and the
+/// unmatched right row last. The scan used to score every row 0, which tied
+/// them all at rank 1.
 #[test]
-fn metadata_outer_join_window_keeps_the_scan_scores_tied() {
+fn metadata_outer_join_window_ranks_the_unmatched_right_row_last() {
     let mut db = DatabaseInner::new();
     for (name, ids) in [("base", [1, 2]), ("side", [2, 3])] {
         db.create_collection(name, 2, "euclidean")
@@ -391,14 +396,18 @@ fn metadata_outer_join_window_keeps_the_scan_scores_tied() {
         assert_eq!(result.row_count(), count);
         let rows: Vec<serde_json::Value> =
             serde_json::from_str(&result.rows_json()).expect("test: rows");
+        let mut unmatched = 0;
         for (index, row) in rows.into_iter().enumerate() {
-            assert_eq!(
-                result.row(index).expect("test: row").score().to_bits(),
-                0,
-                "{sql}"
-            );
-            assert_eq!(row["r"], 1, "{sql}: {row}");
+            let score = result.row(index).expect("test: row").score();
+            if score.to_bits() == 0 {
+                unmatched += 1;
+                assert_eq!(row["r"], count, "{sql}: {row}");
+            } else {
+                assert_eq!(score.to_bits(), 1.0_f32.to_bits(), "{sql}: {row}");
+                assert_eq!(row["r"], 1, "{sql}: {row}");
+            }
         }
+        assert_eq!(unmatched, 1, "{sql}: side's row 3 matches no base row");
     }
 }
 

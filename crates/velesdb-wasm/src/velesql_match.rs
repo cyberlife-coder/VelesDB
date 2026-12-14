@@ -581,9 +581,21 @@ fn inferred_graph_store(
         None if db.contains(&name) => {
             std::rc::Rc::new(std::cell::RefCell::new(WasmGraphStore::new()))
         }
-        None => return Err(velesdb_core::Error::CollectionNotFound(name).into()),
+        None => return Err(no_graph_to_read(name, params)),
     };
     Ok((name, store))
+}
+
+/// Why a MATCH has no graph to read: the collection its `_collection` names
+/// does not exist (`VELES-002`), or it names none and there is no default
+/// `graph` — core's refusal of a MATCH without a target (`VELES-010`), in
+/// core's words, not "collection 'graph' not found" for a name the caller
+/// never wrote.
+fn no_graph_to_read(name: String, params: &Params) -> ExecError {
+    if params.contains_key(velesdb_core::velesql::COLLECTION_PARAM) {
+        return velesdb_core::Error::CollectionNotFound(name).into();
+    }
+    velesdb_core::Error::Query(velesdb_core::velesql::MATCH_TARGET_MISSING.to_string()).into()
 }
 
 /// Graph store a MATCH reads when nothing names one.

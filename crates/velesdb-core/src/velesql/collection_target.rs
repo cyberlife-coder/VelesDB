@@ -19,6 +19,12 @@ type Params = HashMap<String, serde_json::Value>;
 /// The parameter key a top-level `MATCH` names its collection by.
 pub const COLLECTION_PARAM: &str = "_collection";
 
+/// The refusal of a top-level `MATCH` that names no collection to traverse:
+/// one text for every engine (`VELES-010`).
+pub const MATCH_TARGET_MISSING: &str = "MATCH query requires a target collection. Either use \
+     SELECT ... FROM <collection> WHERE MATCH ..., or pass \
+     {\"_collection\": \"name\"} in params.";
+
 /// The collection `params` names under [`COLLECTION_PARAM`]: `None` when the
 /// key is absent.
 ///

@@ -477,20 +477,19 @@ fn test_near_on_metadata_collection_errors() {
     assert_eq!(err.expect_err("test: err").code(), Some("VELES-015"));
 }
 
+/// Collections exist, none is named and none is the default `graph` store:
+/// the MATCH is refused with core's message, whatever else the database
+/// holds.
 #[test]
-fn test_match_query_on_empty_graph_returns_empty() {
-    // After S4-13 extension: MATCH is supported via in-memory graph.
-    // A pattern against an empty graph returns 0 rows, not an error.
+fn test_match_without_a_target_is_refused_beside_other_collections() {
     let mut db = db_with_metadata();
-    let r = execute(&mut db, "MATCH (p:Person) RETURN p LIMIT 10", None);
-    // Empty graph = empty result, no error.
-    match r {
-        Ok(res) => assert_eq!(res.row_count(), 0),
-        Err(e) => assert!(
-            e.to_string().contains("empty") || e.to_string().contains("not found"),
-            "unexpected error: {e}"
-        ),
-    }
+    let err = execute(&mut db, "MATCH (p:Person) RETURN p LIMIT 10", None)
+        .expect_err("no collection is named");
+    assert_eq!(err.code(), Some("VELES-010"));
+    assert!(
+        err.to_string().contains("requires a target collection"),
+        "{err}"
+    );
 }
 
 #[test]

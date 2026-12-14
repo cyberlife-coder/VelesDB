@@ -1558,8 +1558,8 @@ All three functions take no arguments; the `OVER (...)` clause is mandatory.
   of homogeneous distances retains distance units and ranks lowest first.
   An outer join retains the base search's score convention. In a native
   metadata scan a matched base row scores 1, and a row supplied solely by
-  the right side scores 0. The WASM JOIN scan assigns 0 to its base rows
-  as well, so those rows tie with unmatched right rows on this key.
+  the right side scores 0, in core and in the WASM executor alike
+  (`join_cases` J019, J020).
   Infinities retain their numeric order, signed zeros tie, and NaNs tie
   after all numbers in either direction. The statement's outer
   `ORDER BY similarity()` reads the primary score in the collection

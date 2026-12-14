@@ -267,19 +267,23 @@ fn test_match_2_hop_returns_triples() {
 // Edge cases
 // =========================================================================
 
+/// A MATCH that names no collection, on a database without the default
+/// `graph` store, has nothing to read: core's refusal, not "collection
+/// 'graph' not found" for a name the statement never wrote.
 #[test]
-fn test_match_on_empty_graph_returns_zero() {
+fn test_match_without_a_target_collection_is_refused_as_in_core() {
     let mut db = DatabaseInner::new();
-    let r = execute(
+    let err = execute(
         &mut db,
         "MATCH (a:Person)-[:KNOWS]->(b:Person) RETURN a, b LIMIT 10",
         None,
+    )
+    .expect_err("there is no collection to read");
+    assert_eq!(err.code(), Some("VELES-010"));
+    assert!(
+        err.to_string().contains("requires a target collection"),
+        "{err}"
     );
-    // Either 0 rows or a "graph empty" error — both acceptable demo-side.
-    match r {
-        Ok(result) => assert_eq!(result.row_count(), 0),
-        Err(e) => assert!(e.to_string().contains("empty") || e.to_string().contains("not found")),
-    }
 }
 
 #[test]

@@ -91,6 +91,7 @@ pub use ddl_options::{resolve_metric, resolve_storage_mode};
 mod dml_binding;
 pub use collection_target::{
     collection_param, collection_target, with_collection_param, COLLECTION_PARAM,
+    MATCH_TARGET_MISSING,
 };
 pub use dml_binding::{
     bind_insert_row, bind_update_assignments, check_dml_where, BoundAssignments, BoundInsertRow,
