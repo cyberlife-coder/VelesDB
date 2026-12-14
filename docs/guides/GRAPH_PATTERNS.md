@@ -25,6 +25,19 @@ Both `doc` and `author` are points **in the same collection**. Labels are metada
 
 Every point that participates in label-based MATCH patterns needs a `_labels` array in its payload.
 
+The REST examples of this guide use a vector collection named `knowledge`,
+created with the dimension of the vectors its points carry:
+
+```bash
+curl -X POST http://localhost:8080/collections \
+  -H "Content-Type: application/json" \
+  -d '{"name": "knowledge", "dimension": 4, "metric": "cosine"}'
+```
+
+Other guides use the name `knowledge` for a collection of another dimension.
+If one already exists the call answers `409`: use another name here, or delete
+that collection first.
+
 ```bash
 curl -X POST http://localhost:8080/collections/knowledge/points \
   -H "Content-Type: application/json" \
@@ -90,11 +103,19 @@ velesdb graph doctor ./data knowledge --purge
 velesdb graph doctor ./data knowledge --stub
 ```
 
+Over REST, a vector collection takes its edges through `/relations`; the
+server assigns the edge id and returns it as `edge_id`:
+
 ```bash
-curl -X POST http://localhost:8080/collections/knowledge/graph/edges \
+curl -X POST http://localhost:8080/collections/knowledge/relations \
   -H "Content-Type: application/json" \
-  -d '{"id": 1, "source": 1, "target": 2, "label": "AUTHORED_BY", "properties": {"year": 2026}}'
+  -d '{"source": 1, "target": 2, "rel_type": "AUTHORED_BY", "properties": {"year": 2026}}'
 ```
+
+`/collections/{name}/graph/edges` is the route of a graph-typed collection
+(`"collection_type": "graph"`), where the caller chooses the edge `id`. Called
+on a vector collection such as `knowledge` it answers `409`, and on a name no
+collection has, `404`.
 
 ```rust
 use velesdb_core::collection::graph::GraphEdge;
