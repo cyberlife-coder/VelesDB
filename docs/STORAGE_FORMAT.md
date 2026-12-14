@@ -40,27 +40,57 @@ collection_directory/
 
 ## Configuration File (config.json)
 
+The file is the `CollectionConfig` struct of
+`crates/velesdb-core/src/collection/collection_config.rs`, written by
+`serde_json::to_string_pretty` (`save_config` in `collection/core/flush.rs`). This
+is what the engine writes for a new, empty vector collection in a directory named
+`documents`, of dimension 128, cosine, full-precision storage, created with the
+explicit HNSW parameters `HnswParams::custom(64, 400, 50_000)`:
+
 ```json
 {
+  "name": "documents",
   "dimension": 128,
-  "distance_metric": "cosine",
+  "metric": "Cosine",
+  "point_count": 0,
   "schema_version": 2,
-  "hnsw_config": {
-    "m": 16,
-    "ef_construction": 100
+  "storage_mode": "full",
+  "metadata_only": false,
+  "pq_rescore_oversampling": 4,
+  "hnsw_params": {
+    "max_connections": 64,
+    "ef_construction": 400,
+    "max_elements": 50000,
+    "storage_mode": "full",
+    "alpha": 1.2
   }
 }
 ```
 
+A collection created without explicit HNSW parameters has no `hnsw_params` key:
+the engine then derives them from the dimension (`HnswParams::auto`).
+
 ### Fields
 
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `dimension` | u32 | — | Vector dimension |
-| `distance_metric` | string | `"cosine"` | Distance metric |
-| `schema_version` | u32 | `2` (absent reads as `1`) | On-disk format version (see below) |
-| `hnsw_config` | object | — | HNSW index parameters |
-| `indexed_fields` | string[] | `[]` | Payload fields with a secondary index (`CREATE INDEX`); rebuilt from payloads on open (EPIC-081). Omitted when empty |
+"Required" is what `Collection::open()` needs to read the file back: a required
+field has no serde default, and a file without it is rejected.
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `name` | string | yes | Collection name: the name of its directory |
+| `dimension` | integer | yes | Vector dimension (`0` for a metadata-only collection, or a graph collection without embeddings) |
+| `metric` | string | yes | Distance metric, by its variant name: `"Cosine"`, `"Euclidean"`, `"DotProduct"`, `"Hamming"` or `"Jaccard"` |
+| `point_count` | integer | yes | Number of points at the last save |
+| `schema_version` | integer | no (absent reads as `1`) | On-disk format version, written as `2` (see below) |
+| `storage_mode` | string | no (`"full"`) | Vector storage, lowercase: `"full"`, `"sq8"`, `"binary"`, `"productquantization"` or `"rabitq"` |
+| `metadata_only` | boolean | no (`false`) | A collection that holds payloads and no vectors |
+| `pq_rescore_oversampling` | integer or `null` | no (`4`) | Oversampling factor of the rescoring pass under product quantization; `null` turns the pass off |
+| `hnsw_params` | object | no (omitted) | The HNSW parameters the collection was created with: `max_connections`, `ef_construction`, `max_elements` (all three required inside the object), `storage_mode` (`"full"` when absent) and `alpha` (`1.2` when absent) |
+| `indexed_fields` | string[] | no (`[]`) | Payload fields with a secondary index (`CREATE INDEX`); rebuilt from payloads on open (EPIC-081). Omitted when empty |
+
+Six more optional fields are written only when set: `graph_schema` and
+`embedding_dimension` (graph collections), `deferred_indexing`,
+`async_index_builder`, `auto_reindex_config` and `streaming_config`.
 
 ### schema_version
 
