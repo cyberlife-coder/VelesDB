@@ -135,42 +135,57 @@ impl Collection {
             self.delete_vector_core_stores(ids, rows, &text_wal)?
         };
         drop(text_wal);
+        #[cfg(test)]
+        super::write_hooks::after_delete_stores();
+        // The rows are gone. Everything that follows them runs, whatever
+        // fails: a delete that stopped here would leave the rows removed
+        // behind caches, a deferred indexer and statistics that still hold
+        // them. The first error is returned once it has all run.
+        //
         // Sparse postings go with every row, a metadata row's included: a
         // SPARSE_NEAR must never reach a deleted id.
-        self.delete_from_sparse_indexes(ids)?;
+        let sparse = self.delete_from_sparse_indexes(ids);
         self.delete_from_deferred_stores(ids);
 
         // Decrement histogram buckets BEFORE cache invalidation.
         self.update_histograms_on_delete(&old_payloads);
 
-        // Issue #900: deleting a node must cascade to its edges. Otherwise the
-        // edge store retains dangling edges pointing at (or from) a node that
-        // no longer exists, silently corrupting the graph. First-class on
-        // every collection type (agent-memory relations live on vector
-        // collections); collections without edges return immediately.
-        self.cascade_delete_node_edges(ids)?;
-
         self.bump_generation_with_mirror_deletes(ids);
         self.report_delete(ids.len());
-        Ok(removed)
+        sparse.map(|()| removed)
     }
 
-    /// Removes every edge connected to each deleted node id (issue #900).
+    /// Removes every edge connected to each node id a delete is about to
+    /// remove (issue #900): a node that is gone has no edge left pointing at
+    /// it or from it.
     ///
     /// First-class on every collection type: any collection whose edge store
     /// holds edges cascades; empty stores (the common case) return after one
     /// cheap emptiness check.
     ///
+    /// # Before the node, under the delete's guards
+    ///
+    /// The delete calls this with its storage write guards held, **before**
+    /// it removes the rows:
+    ///
+    /// - an edge is added under the read guards of both stores
+    ///   (`add_edge`), so none is added to these ids from here to the end
+    ///   of the delete. Run after the guards were released, the cascade
+    ///   would also remove the edges of a node stored again in between —
+    ///   edges added to a node that exists, and acknowledged;
+    /// - a cascade that fails — the edge WAL refuses the removal — fails the
+    ///   delete with nothing removed, and a stop between the two leaves a
+    ///   node without edges, never an edge without its node.
+    ///
     /// # Lock ordering
     ///
-    /// Runs **after** the storage / cache / label-index write locks acquired
-    /// in [`delete_vector_core_stores`](Self::delete_vector_core_stores) and
-    /// [`delete_metadata_only`](Self::delete_metadata_only) have been released
-    /// (those helpers drop their guards before returning). The edge store uses
-    /// its own internal lock chain (`edge_ids` registry → `shards[*]` in
-    /// ascending order, per `docs/CONCURRENCY_MODEL.md`), acquired here with no
-    /// other collection lock held — so taking them respects the documented
-    /// ascending lock order and cannot deadlock.
+    /// vector_storage(2) and payload_storage(3), write-held by the caller
+    /// (a metadata collection's delete holds the payload store's alone) →
+    /// edge_wal_lock(3b) → the edge store's own chain (`edge_ids` registry →
+    /// `shards[*]` in ascending order, per `docs/CONCURRENCY_MODEL.md`).
+    /// The same order as `add_edge`, which holds the read guards. Nothing
+    /// takes a storage guard while it holds `edge_wal_lock` or a lock of
+    /// the edge store.
     fn cascade_delete_node_edges(&self, ids: &[u64]) -> Result<()> {
         // Cascade whenever edges exist — the graph dimension is first-class
         // on every collection type (agent-memory relations live on vector
@@ -225,10 +240,13 @@ impl Collection {
     /// O(N) (finding C3).
     ///
     /// LOCK ORDER: text_wal(1a, shared, held by the caller) →
-    /// payload_storage(3) → as [`Self::index_payload_writes`].
+    /// payload_storage(3) → edge_wal_lock(3b), released → as
+    /// [`Self::index_payload_writes`].
     fn delete_metadata_only(&self, ids: &[u64], text_wal: &TextWalShared<'_>) -> Result<usize> {
         let rows = RowUniverse::Payloads;
         self.write_payload_store(rows, ids, StoreEffect::StoresOrRemoves, |payload_storage| {
+            // The edges go before the rows (`cascade_delete_node_edges`).
+            self.cascade_delete_node_edges(ids)?;
             // Old payloads must be read before the tombstones land — they feed
             // the secondary-index, label-index and range-index removals below.
             let old_payloads: Vec<Option<serde_json::Value>> = ids
@@ -281,6 +299,9 @@ impl Collection {
     /// * `MmapStorage::delete_batch` syncs every delete frame BEFORE any
     ///   hole-punch, so a punched region is always shadowed by a durable
     ///   delete record — no zero-vector resurrection (#898 invariant).
+    /// * The edges of the deleted nodes are removed first, behind their own
+    ///   barrier in the edge WAL: a crash after it leaves the nodes without
+    ///   edges, and a re-issued delete removes the nodes.
     /// * A crash BETWEEN the barriers (vector → payload → BM25) can leave a
     ///   point deleted in one store but not the next. That window is not
     ///   new — pre-fix it existed per point, between its three fsyncs — and
@@ -291,8 +312,9 @@ impl Collection {
     ///   up.
     ///
     /// LOCK ORDER: text_wal(1a, shared, held by the caller) →
-    /// node_locks(1c) → vector_storage(2) → payload_storage(3) → caches(4),
-    /// released → as [`Self::index_payload_writes`]. The size moves by what
+    /// node_locks(1c) → vector_storage(2) → payload_storage(3) →
+    /// edge_wal_lock(3b), released → caches(4), released → as
+    /// [`Self::index_payload_writes`]. The size moves by what
     /// the batch removed ([`Self::write_both_stores`]).
     fn delete_vector_core_stores(
         &self,
@@ -301,6 +323,9 @@ impl Collection {
         text_wal: &TextWalShared<'_>,
     ) -> Result<usize> {
         self.write_both_stores(rows, ids, |vector_storage, payload_storage| {
+            // The edges go before the rows (`cascade_delete_node_edges`):
+            // edge_wal_lock(3b) under the storage guards, before pq_cache(4).
+            self.cascade_delete_node_edges(ids)?;
             let mut pq_cache = self.storage.pq_cache.write();
 
             // Old payloads must be read before the tombstones land — they feed

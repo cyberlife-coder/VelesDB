@@ -20,6 +20,10 @@
 //!   it released its storage guards and before the work that follows them:
 //!   the window a reader must find every index derived from the payloads
 //!   already in line with what the guards held.
+//! - [`pause_after_delete_stores`]: a delete once it removed its rows and
+//!   released its storage guards — from here on a write may store one of
+//!   its ids again, and what the delete still does must not undo that
+//!   write (`Collection::delete_counted`).
 //! - [`pause_after_index_visible`]: a secondary index a `CREATE INDEX` builds,
 //!   once readers can see it — what they read there must be every row's.
 //!
@@ -38,6 +42,7 @@ thread_local! {
     static BETWEEN_ROW_STORES: Pause = const { Slot::new() };
     static AFTER_ROW_WRITE: Pause = const { Slot::new() };
     static AFTER_INDEX_VISIBLE: Pause = const { Slot::new() };
+    static AFTER_DELETE_STORES: Pause = const { Slot::new() };
 }
 
 fn arm(
@@ -130,6 +135,21 @@ pub(crate) fn pause_after_row_write(pause: impl FnOnce() + 'static) -> Armed {
 /// Runs the closure [`pause_after_row_write`] set on this thread, once.
 pub(crate) fn after_row_write() {
     fire(&AFTER_ROW_WRITE);
+}
+
+/// Runs `pause` in the next delete on this thread, once it removed its rows
+/// and released its storage guards.
+pub(crate) fn pause_after_delete_stores(pause: impl FnOnce() + 'static) -> Armed {
+    arm(
+        &AFTER_DELETE_STORES,
+        "a delete that released its storage guards",
+        pause,
+    )
+}
+
+/// Runs the closure [`pause_after_delete_stores`] set on this thread, once.
+pub(crate) fn after_delete_stores() {
+    fire(&AFTER_DELETE_STORES);
 }
 
 /// Runs `pause` in the next secondary index this thread builds, once readers

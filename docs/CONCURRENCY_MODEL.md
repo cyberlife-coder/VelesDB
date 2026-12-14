@@ -449,11 +449,18 @@ this section only narrates one addition to it: position **3b**,
   the edge write, and acquire `edge_wal_lock` **while those read guards are
   still held** — so the acquisition order for this path is
   `vector_storage(2) → payload_storage(3) → edge_wal_lock(3b)`.
-- `remove_edge` and the delete-cascade path
-  (`collection/core/crud_read_delete.rs`'s `cascade_delete_node_edges`)
-  acquire `edge_wal_lock` **alone**, with no other collection lock held —
-  the delete path has already released its storage write guards by the time
-  it reaches the cascade.
+- `remove_edge` acquires `edge_wal_lock` **alone**, with no other
+  collection lock held.
+- the delete-cascade path (`collection/core/crud_read_delete.rs`'s
+  `cascade_delete_node_edges`) acquires it **under the delete's storage
+  write guards**, before the delete removes the rows — the same order as
+  `add_edge`, `vector_storage(2) → payload_storage(3) → edge_wal_lock(3b)`
+  (a metadata collection's delete holds the payload store's guard alone).
+  No edge can be added to the deleted ids from the cascade to the end of
+  the delete, so the cascade never removes an edge of a node that was
+  stored again in between; a cascade the edge WAL refuses fails the delete
+  with nothing removed; and a stop between the two leaves a node without
+  edges, never an edge without its node.
 
 An edge endpoint is a **stored node**: an id under which the collection
 stores a vector, a payload or both, whether or not its TTL has passed
@@ -484,9 +491,15 @@ no compensation logic, no rollback. The same guards are held once for the
 whole batch in `add_edges_batch`, so "an endpoint disappears mid-batch" is
 impossible by construction.
 
-The order stays acyclic: neither `remove_edge` nor the delete cascade ever
-acquires `vector_storage` or `payload_storage` while holding
+The order stays acyclic: neither `remove_edge`, the delete cascade nor a
+flush ever acquires `vector_storage` or `payload_storage` while holding
 `edge_wal_lock`, so there is no path back from 3b to 2 or 3.
+
+**Residual latency of a delete**: a delete of a node that has edges waits
+for `edge_wal_lock` while it holds the storage write guards, so it — and
+the readers queued behind it — can wait for a flush that is writing the
+edge snapshot under that lock. A delete of ids without edges never takes
+the lock.
 
 **Residual latency**: writers to `vector_storage` or `payload_storage`
 (upserts, deletes) can

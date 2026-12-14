@@ -1502,6 +1502,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after a restart. After: the flush holds the edge WAL's append lock from
   before the snapshot reads the store until the WAL is emptied.
 
+- **A delete removes a node's edges before the node, and runs to its end**
+  (core, 2026-12-14). `Collection::delete` removed the rows, released its
+  storage guards, and only then removed the edges of the deleted ids. A
+  cascade the edge WAL refused failed the delete with the nodes already
+  gone and their edges still in the store; a write that stored one of the
+  ids again in between, and added an edge to it, had that acknowledged edge
+  removed by the delete; and a failure of the sparse WAL, which came before
+  the cascade, returned at once — edges left on a removed node, the plan
+  cache still serving plans over the deleted rows. After: the edges are
+  removed first, under the delete's storage write guards, so a refused
+  cascade fails the delete with nothing removed and no edge can be added to
+  the ids until the delete is over; once the rows are removed every later
+  step runs, and the first error is returned at the end.
+
 - **A create, a delete and a first use of one collection name no longer
   run into each other** (core, 2026-12-14). What a name stands for was
   decided from the registries and the directory with no lock across the
