@@ -1807,6 +1807,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Haystack: the README's examples run** (integrations, 2026-12-14). The
+  quick start wrote `embedding=[0.1, 0.2, ...]` — a list holding a literal
+  `...` — into a 768-dimension store, so it could not run as written. It
+  now writes two four-dimension documents and retrieves them, and a second
+  example runs `VelesDBEmbeddingRetriever` in a `Pipeline`. The PDF
+  pipeline, which needs a file and a sentence-transformers model, is
+  marked "not run" in the page. A test reads every `python` block out of
+  the README and executes the others in order against the engine and the
+  real `haystack-ai`. "Running tests" no longer says the tests use only
+  fake objects.
+
 - **LangChain: the README's `MATCH` example prints what `query()` returns**
   (integrations, 2026-12-14). The example subscripted each result as a row
   (`row["p.name"]`); `query()` returns `Document`s, so it failed on the

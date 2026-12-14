@@ -29,21 +29,35 @@ from haystack.dataclasses import Document
 store = VelesDBDocumentStore(
     path="./my_docs",
     collection_name="knowledge_base",
-    embedding_dim=768,
+    embedding_dim=4,     # the dimension of your embedding model
     metric="cosine",
 )
 
-# Write pre-embedded documents
+# Write pre-embedded documents (four dimensions keep the example readable)
 documents = [
-    Document(id="doc1", content="VelesDB is fast.", embedding=[0.1, 0.2, ...]),
-    Document(id="doc2", content="Local-first AI memory.", embedding=[0.3, 0.4, ...]),
+    Document(id="doc1", content="VelesDB is fast.", embedding=[0.1, 0.2, 0.3, 0.4]),
+    Document(id="doc2", content="Local-first AI memory.", embedding=[0.4, 0.3, 0.2, 0.1]),
 ]
 store.write_documents(documents)
 
 # Retrieve by vector
-results = store.embedding_retrieval(query_embedding=[0.1, 0.2, ...], top_k=5)
+results = store.embedding_retrieval(query_embedding=[0.1, 0.2, 0.3, 0.4], top_k=5)
 for doc in results:
     print(doc.content, doc.score)
+```
+
+In a pipeline the store is read through the shipped `VelesDBEmbeddingRetriever`
+(`InMemoryEmbeddingRetriever` is bound to `InMemoryDocumentStore` and does not
+work against another store):
+
+```python
+from haystack import Pipeline
+from haystack_velesdb import VelesDBEmbeddingRetriever
+
+pipeline = Pipeline()
+pipeline.add_component("retriever", VelesDBEmbeddingRetriever(document_store=store, top_k=1))
+result = pipeline.run({"retriever": {"query_embedding": [0.1, 0.2, 0.3, 0.4]}})
+print(result["retriever"]["documents"])
 ```
 
 ## Full RAG pipeline
@@ -51,6 +65,7 @@ for doc in results:
 See [`examples/rag_pipeline.py`](examples/rag_pipeline.py) for a complete PDF ingestion
 and semantic search example using `SentenceTransformersDocumentEmbedder`.
 
+<!-- not run: needs a PDF file and a sentence-transformers model -->
 ```python
 from haystack import Pipeline
 from haystack.components.converters import PyPDFToDocument
@@ -78,11 +93,10 @@ indexer.connect("splitter", "embedder")
 indexer.connect("embedder", "writer")
 indexer.run({"converter": {"sources": ["paper.pdf"]}})
 
-# Query pipeline. `InMemoryEmbeddingRetriever` is bound to `InMemoryDocumentStore`
-# and would NOT work against a custom DocumentStore — use the shipped
-# `VelesDBEmbeddingRetriever` instead (like `QdrantEmbeddingRetriever` in the
-# Qdrant integration, no hand-rolled `@component` wrapper needed). Full working
-# example in `integrations/haystack/examples/rag_pipeline.py`.
+# Query pipeline, through the shipped `VelesDBEmbeddingRetriever` (like
+# `QdrantEmbeddingRetriever` in the Qdrant integration, no hand-rolled
+# `@component` wrapper needed). Full working example in
+# `integrations/haystack/examples/rag_pipeline.py`.
 from haystack_velesdb import VelesDBEmbeddingRetriever
 
 querier = Pipeline()
@@ -212,4 +226,8 @@ pip install -e ".[dev]"
 pytest tests/ -v
 ```
 
-Tests use lightweight fake VelesDB objects — no running server required.
+No running server is required. `tests/test_document_store.py` and
+`tests/test_filters.py` are unit tests on fake VelesDB objects; every
+`tests/test_real_haystack_*.py` runs the store against the installed
+`velesdb` engine and the real `haystack-ai`, the README's own examples
+included (`tests/test_real_haystack_readme.py`).
