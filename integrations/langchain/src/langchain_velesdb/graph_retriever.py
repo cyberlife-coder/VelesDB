@@ -3,35 +3,15 @@
 Provides a retriever that combines vector search with graph traversal
 for context expansion in RAG applications.
 
-Example:
-    >>> from langchain_velesdb import VelesDBVectorStore, GraphRetriever
-    >>>
-    >>> # Native mode (no server required)
-    >>> vector_store = VelesDBVectorStore(path="./db", collection="docs")
-    >>> retriever = GraphRetriever(
-    ...     vector_store=vector_store,
-    ...     mode="native",
-    ...     graph_collection_name="my_graph",
-    ...     max_depth=2,
-    ...     expand_k=5
-    ... )
-    >>>
-    >>> # REST mode (backward-compatible)
-    >>> retriever = GraphRetriever(
-    ...     vector_store=vector_store,
-    ...     mode="rest",
-    ...     server_url="http://localhost:8080",
-    ...     max_depth=2,
-    ...     expand_k=5
-    ... )
-    >>>
-    >>> docs = retriever.invoke("What is machine learning?")
+The examples are the README's ``GraphRetriever`` blocks, which a test
+(``tests/test_readme_runs.py``) runs against the real binding.
 """
 
 from typing import Any, List, Optional, Tuple
 import hashlib
 import logging
 
+from velesdb_common.arguments import refuse_unknown_kwargs
 from velesdb_common.ids import point_id
 from langchain_core.callbacks import CallbackManagerForRetrieverRun
 from langchain_core.documents import Document
@@ -47,6 +27,12 @@ from velesdb_common.graph import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _field_names(cls: type) -> List[str]:
+    """The keyword arguments a pydantic model (v1 or v2 API) takes."""
+    fields = getattr(cls, "model_fields", None) or getattr(cls, "__fields__", {})
+    return list(fields)
 
 
 def _infer_db_path(vector_store: Any) -> Optional[str]:
@@ -160,6 +146,9 @@ class GraphRetriever(BaseRetriever):
         arbitrary_types_allowed = True
 
     def __init__(self, **kwargs: Any) -> None:
+        # pydantic drops a keyword that is no field: a misspelt one would
+        # build a retriever that does not do what was asked.
+        refuse_unknown_kwargs(type(self).__name__, kwargs, _field_names(type(self)))
         super().__init__(**kwargs)
 
         # Store native graph collection as a plain instance attribute so it

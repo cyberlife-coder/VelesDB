@@ -173,3 +173,25 @@ def test_a_negative_depth_is_refused_by_name(store):
     """Before: the engine's ``OverflowError`` surfaced at the first retrieval."""
     with pytest.raises(ValueError, match="max_depth must be at least 0, got -1"):
         _retriever(store, max_depth=-1)
+
+
+@pytest.mark.parametrize("cls", [GraphRetriever, GraphQARetriever])
+def test_an_unknown_keyword_is_refused_by_name(store, cls):
+    """Before: pydantic dropped it — ``bogus=1`` built a retriever (review C-L5)."""
+    with pytest.raises(TypeError, match="'bogus'"):
+        _retriever(store, cls=cls, bogus=1)
+
+
+def test_a_misspelt_strategy_is_refused(store):
+    with pytest.raises(ValueError, match="expansion_strategy"):
+        _retriever(store, expansion_strategy="breadthfirst")
+
+
+def test_the_module_docstring_names_no_example_that_cannot_run():
+    """Its example built ``VelesDBVectorStore(path=..., collection=...)``: no
+    embedding, and ``collection=`` is refused. The README blocks, which a test
+    runs, are the examples."""
+    import langchain_velesdb.graph_retriever as module
+
+    assert "collection=\"docs\"" not in module.__doc__
+    assert "README" in module.__doc__

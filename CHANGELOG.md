@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — LangChain: `GraphRetriever` refuses a keyword it does not
+  take** (integrations, 2026-12-14). Pydantic dropped an unknown keyword:
+  `GraphRetriever(..., bogus=1)` or a misspelt `seedk=5` built a retriever
+  with the defaults. After: a `TypeError` naming it (`GraphQARetriever`
+  too). The module docstring's example, which no longer ran
+  (`VelesDBVectorStore(path=..., collection=...)`), is replaced by a pointer
+  to the README blocks a test runs. **What to change:** spell the keywords
+  as the class documents them.
+
 - **BREAKING — Python integrations: a fusion parameter the strategy does not
   read is refused by name** (integrations, 2026-12-14). `fusion_params`
   went to `velesdb.FusionStrategy.from_name`, which ignores a key the named
