@@ -75,8 +75,10 @@ Rules of the same standing for a reviewer, which no job of the workflows measure
 ### Crate quirks that `ls` won't tell you
 
 Not rules: what the build does, for whoever reads a failure in it. `velesdb-python` is excluded from the workspace clippy
-passes of `ci.yml` and linted by its own step (PyO3 link); `velesdb-node` builds with the `release-node` profile
-and mobile device builds with `release-mobile` (both `panic = "unwind"`); `velesdb-wasm` has no `persistence` feature.
+passes of `ci.yml` and linted by its own step (PyO3 link); `velesdb-node` is not excluded from them (napi's
+`dyn-symbols` feature resolves Node-API at runtime, so it compiles like any crate), but a workspace test run leaves
+both binding crates out and `node-binding-tests` runs its unit tests; it builds with the `release-node` profile and
+mobile device builds with `release-mobile` (both `panic = "unwind"`); `velesdb-wasm` has no `persistence` feature.
 
 ---
 

@@ -1395,6 +1395,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/tests/test_crate_contract_pages.py` now holds the eleven crate
   pages to the links, lints, CI legs and dependents they name.
 
+- **A local workspace sweep covers what the workflows' sweep of that tool
+  covers** (docs + tooling, 2026-12-14). `.githooks/pre-push` left
+  `velesdb-node` out of its clippy run for "N-API link on --all-targets",
+  and `.githooks/pre-commit` gave a link failure as the reason to leave it
+  out of the tests. Neither holds: napi's `dyn-symbols` feature resolves
+  Node-API at runtime, `cargo check -p velesdb-node --all-targets` builds,
+  and the two workspace clippy sweeps of the `lint` job lint the crate.
+  The pre-push clippy run no longer excludes it. For tests the workflows'
+  own workspace runs (`release.yml`, the coverage job) leave both binding
+  crates out and `node-binding-tests` runs the crate's unit tests; the hooks,
+  `CONTRIBUTING.md`, `QUALITY_BAR.md` and the `README.md` quality-bar line
+  now print that same exclusion, where three of them left only
+  `velesdb-python` out and the README printed a bare
+  `cargo test --workspace`. The pre-commit test step passes
+  `--test-threads=1` like every other test command of the contract, and the
+  first clippy sweep the pages print carries the `serve` feature the `lint`
+  job passes. `scripts/tests/test_local_command_contract.py` derives the two
+  exclusion sets from the workflows and holds every page and hook to them.
 - **The contributor contract says which rules a CI job holds, and a test
   keeps it to that** (docs + tooling, 2026-12-14). The list of `AGENTS.md`
   titled "CI-enforced — a PR breaking any cannot merge" held rules no job

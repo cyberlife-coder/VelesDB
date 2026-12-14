@@ -212,8 +212,8 @@ These signals are tracked but do not block release individually:
 Before tagging any release (patch, minor, major), all of the following must be **green**:
 
 - [ ] Local: `cargo fmt --all -- --check`
-- [ ] Local: both workspace clippy passes CI runs — `cargo clippy --workspace --all-targets --features persistence,gpu,update-check,openapi,test-fault-injection --exclude velesdb-python --exclude velesdb-node -- -D warnings -D clippy::pedantic -A clippy::missing_errors_doc -A clippy::missing_panics_doc` **and** `--features persistence,update-check,internal-bench` with the same flags (then `cargo clippy -p velesdb-node --lib` and `PYO3_PYTHON=python3 cargo clippy -p velesdb-python --lib`, each `-D warnings` — both are excluded above for link reasons)
-- [ ] Local: `cargo test --workspace --features persistence,gpu,update-check --exclude velesdb-python -- --test-threads=1`
+- [ ] Local: both workspace clippy passes CI runs — `cargo clippy --workspace --all-targets --features persistence,gpu,update-check,openapi,test-fault-injection,serve --exclude velesdb-python -- -D warnings -D clippy::pedantic -A clippy::missing_errors_doc -A clippy::missing_panics_doc` **and** the same command with `--features persistence,update-check,internal-bench` (then `PYO3_PYTHON=python3 cargo clippy -p velesdb-python --lib -- -D warnings`: that crate is left out above for a link reason; `velesdb-node` is not, the two sweeps lint it)
+- [ ] Local: `cargo test --workspace --features persistence,gpu,update-check --exclude velesdb-python --exclude velesdb-node -- --test-threads=1`
 - [ ] Local: `python scripts/check_prod_unwraps.py`
 - [ ] Local: `python scripts/check-promise-contract.py`
 - [ ] Local: `codacy-cli analyze` (via WSL on Windows)

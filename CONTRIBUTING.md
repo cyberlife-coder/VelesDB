@@ -166,7 +166,7 @@ Run this sequence **before every push** (CI runs on every PR — running it loca
 cargo fmt --all
 
 # 2. Lint (strict — CI runs both workspace passes; python is linted separately, see AGENTS.md)
-cargo clippy --workspace --all-targets --features persistence,gpu,update-check,openapi,test-fault-injection \
+cargo clippy --workspace --all-targets --features persistence,gpu,update-check,openapi,test-fault-injection,serve \
   --exclude velesdb-python \
   -- -D warnings -D clippy::pedantic -A clippy::missing_errors_doc -A clippy::missing_panics_doc
 cargo clippy --workspace --all-targets --features persistence,update-check,internal-bench \
@@ -187,6 +187,18 @@ cargo check -p velesdb-wasm --no-default-features --target wasm32-unknown-unknow
 codacy-cli analyze
 # Windows: prefix with `wsl -- bash -c "cd $(wslpath -a .) && ..."` if the CLI runs under WSL.
 ```
+
+Both clippy commands are the two workspace sweeps of the `lint` job, word for
+word; `scripts/tests/test_local_command_contract.py` fails when they drift.
+`velesdb-python` is the one crate they leave out (it links against a host
+interpreter; it is linted by its own step). `velesdb-node` is not left out of
+a clippy sweep, there or in the git hooks: napi's `dyn-symbols` feature
+resolves Node-API at runtime, so every target of the crate compiles like any
+other. A workspace *test* run leaves out both binding crates, as the
+workflows' own do (`release.yml`, and the coverage job of `ci.yml`): the
+`test` job runs the `velesdb-python` unit tests in a step that sets an
+interpreter up, and `node-binding-tests` runs
+`cargo test -p velesdb-node --lib -- --test-threads=1`.
 
 Or use the local CI script: `.\scripts\local-ci.ps1` (Full) or `.\scripts\local-ci.ps1 -Quick` (fmt + clippy only).
 
@@ -248,10 +260,10 @@ cargo check --workspace --exclude tauri-plugin-velesdb --exclude tauri-rag-app
 
 # Run tests (single-threaded — required for file system isolation)
 cargo test --workspace --features persistence,gpu,update-check \
-  --exclude velesdb-python -- --test-threads=1
+  --exclude velesdb-python --exclude velesdb-node -- --test-threads=1
 
 # Lint (strict — CI runs both workspace passes; python is linted separately, see AGENTS.md)
-cargo clippy --workspace --all-targets --features persistence,gpu,update-check,openapi,test-fault-injection \
+cargo clippy --workspace --all-targets --features persistence,gpu,update-check,openapi,test-fault-injection,serve \
   --exclude velesdb-python \
   -- -D warnings -D clippy::pedantic -A clippy::missing_errors_doc -A clippy::missing_panics_doc
 cargo clippy --workspace --all-targets --features persistence,update-check,internal-bench \
@@ -342,7 +354,7 @@ test suite uses it to run without touching a real install).
 
 ## Pull Request Process
 
-1. **Ensure all tests pass** - Run `cargo test --workspace --features persistence,gpu,update-check --exclude velesdb-python -- --test-threads=1` before submitting
+1. **Ensure all tests pass** - Run `cargo test --workspace --features persistence,gpu,update-check --exclude velesdb-python --exclude velesdb-node -- --test-threads=1` before submitting
 2. **Update documentation** - If you're adding new features, update the relevant docs
 3. **Follow the style guidelines** - Run `cargo fmt` and `cargo clippy`
 4. **Write meaningful commit messages** - Follow conventional commits format

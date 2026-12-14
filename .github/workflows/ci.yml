@@ -942,7 +942,7 @@ jobs:
         env:
           RUST_TEST_THREADS: 1
 
-      # The workspace run above excludes velesdb-python, and until this step
+      # No leg of the matrix above names velesdb-python, and until this step
       # existed NO workflow ran its Rust tests: they could not even link. The
       # crate is a `cdylib` whose pyo3 carried `extension-module` unconditionally,
       # which tells PyO3 to leave the libpython symbols unresolved — right for a
@@ -1564,9 +1564,9 @@ jobs:
       # (full/sq8/binary/pq/rabitq) and metric, through core's exact and
       # default search entry points. The core side needs core's `persistence`
       # feature, enabled by a native-only dev-dependency of velesdb-wasm.
-      # Already covered transitively by `cargo test --workspace` in the Tests
-      # job; named explicitly here for a dedicated, visible signal on the
-      # WASM-specific job.
+      # Already covered by the `rest` leg of the Tests job, which names
+      # velesdb-wasm; named explicitly here for a dedicated, visible signal on
+      # the WASM-specific job.
       - name: Run WASM↔core quantization parity tests (host)
         if: needs.code-changed.outputs.relevant == 'true'
         run: cargo test -p velesdb-wasm --lib quantization_parity_tests
@@ -2209,7 +2209,7 @@ jobs:
 
   # Builds the napi addon and runs its Node test suite on PRs (gates CI Success)
   # so binding regressions are caught before merge. velesdb-node is a cdylib
-  # excluded from `cargo test --workspace`, so this is its ONLY functional gate.
+  # no leg of the `test` matrix names, so this is its ONLY functional gate.
 
       - name: Skipped — docs-only diff
         if: needs.code-changed.outputs.relevant != 'true'
@@ -2269,9 +2269,10 @@ jobs:
       # including new ones like skills-sync.spec.mjs — is picked up automatically;
       # see package.json's "test" script for the single source of truth on the glob.
       - name: Run the crate's own Rust unit tests (error mapping, task trampoline)
-        # The cdylib is outside `cargo test --workspace`'s default members.
-        # napi's `dyn-symbols` feature lets its test binary link on every
-        # platform (Node-API resolves at runtime), so these run here.
+        # The cdylib is not a default member of the workspace and no leg of
+        # the `test` matrix names it. napi's `dyn-symbols` feature lets its
+        # test binary link on every platform (Node-API resolves at runtime),
+        # so these run here.
         if: needs.code-changed.outputs.relevant == 'true'
         run: cargo test -p velesdb-node --lib -- --test-threads=1
 

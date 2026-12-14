@@ -55,16 +55,18 @@ else
     fi
     echo -e "${GREEN}✅ Undocumented unsafe blocks check OK${NC}"
 
-    # 3. Run tests. Both excluded crates link against a host interpreter that a
-    #    plain `cargo test` binary does not have: velesdb-python against PyO3's,
-    #    velesdb-node against Node's N-API. The latter was missing here, so on
-    #    Linux this step could not pass for ANY commit -- rust-lld refuses
-    #    `undefined symbol: napi_reference_unref` where a macOS link would have
-    #    resolved it lazily. AGENTS.md's pre-push block excludes both for the
-    #    same reason and lints them separately; CI covers node in the dedicated
-    #    `node-binding-tests` job, which builds through `napi build`.
+    # 3. Run the unit tests, single-threaded: the suites share filesystem
+    #    state (AGENTS.md, "Tests run single-threaded"). The two binding crates
+    #    are left out, as the workflows' own workspace test runs leave them out
+    #    (release.yml, and the coverage job of ci.yml). velesdb-python: its
+    #    test binary links against a host interpreter a plain `cargo test` does
+    #    not set up; the `test` job runs it in a step that does. velesdb-node:
+    #    not a link problem (napi's `dyn-symbols` feature resolves Node-API at
+    #    runtime, and clippy above lints the crate with the rest); its unit
+    #    tests run in the `node-binding-tests` job, and locally with
+    #    `cargo test -p velesdb-node --lib -- --test-threads=1`.
     echo -e "\n${YELLOW}🧪 Running tests...${NC}"
-    if ! cargo test --workspace --exclude velesdb-python --exclude velesdb-node --lib; then
+    if ! cargo test --workspace --exclude velesdb-python --exclude velesdb-node --lib -- --test-threads=1; then
         echo -e "${RED}❌ Tests failed. Fix them before committing.${NC}"
         exit 1
     fi

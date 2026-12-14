@@ -15,8 +15,17 @@ Three statements of the contributor contract are copies of facts owned by
 So the copies are derived here instead of trusted: every rule of the list
 cites a job `CI Success` needs, a guard script a rule cites is run by a job it
 cites, every needed job is either replayed by `scripts/local-ci.sh` or named
-in the table, and every `cargo test` command the three contract pages print
-carries `--test-threads=1`.
+in the table, and every `cargo test` command the three contract pages and the
+two git hooks print carries `--test-threads=1`.
+
+A fourth copy is the workspace sweep itself. The pages print the two strict
+clippy passes of the `lint` job, and the hooks run workspace-wide clippy and
+tests; each had its own idea of the features and of the crates to leave out
+(`velesdb-node` was excluded from clippy here and there for a link failure
+napi's `dyn-symbols` feature removed, and kept in test runs elsewhere). A
+printed clippy sweep is one the `lint` job runs; a workspace-wide clippy run
+leaves out the crates those sweeps leave out, and a workspace-wide test run
+the crates the workflows' own workspace test run leaves out.
 
 Regex over the workflow text, not PyYAML, for the reason
 `test_ci_gate_reachability.py` gives: a suite about the gates stays buildable
@@ -46,6 +55,10 @@ FIRST_CELL_JOB = re.compile(r"`([\w-]+)`")
 #: `CI Success` lists it and does not read its result (`CHAIN_EXEMPT` in
 #: `test_ci_gate_reachability.py`), so no rule may rest on it.
 REPORTS_ONLY = {"sonarcloud"}
+HOOKS = (".githooks/pre-commit", ".githooks/pre-push")
+#: Where a workspace sweep is printed or run outside the workflows.
+SWEEP_SOURCES = CONTRACT_PAGES + ("docs/contributing/CODING_RULES.md", "README.md") + HOOKS
+SWEEP = re.compile(r"cargo (clippy|test) --workspace\b[^`\n]*")
 
 
 def _read(relative: str) -> str:
@@ -112,6 +125,51 @@ def test_commands(page: str) -> "list[str]":
     """
     text = re.sub(r"\\\n\s*", " ", _read(page))
     return [m.group(0).strip() for m in re.finditer(r"cargo test(?= +[^\s`])[^`\n]*", text)]
+
+
+def sweeps(text: str, tool: str) -> "list[str]":
+    """Every `cargo <tool> --workspace` command of a text, continuations joined."""
+    joined = re.sub(r"\\\n\s*", " ", text)
+    return [m.group(0) for m in SWEEP.finditer(joined) if m.group(1) == tool]
+
+
+def sweep_shape(command: str) -> "tuple[frozenset[str], frozenset[str], tuple[str, ...]]":
+    """What a sweep covers: its features, the crates it leaves out, its lint flags."""
+    cargo_args, _, tool_args = command.partition(" -- ")
+    features = re.search(r"--features[ =]([\w,-]+)", cargo_args)
+    excluded = re.findall(r"--exclude[ =]([\w-]+)", cargo_args)
+    lints = tuple(re.findall(r"-[DAW] [\w:]+", tool_args))
+    return frozenset(features.group(1).split(",") if features else ()), frozenset(excluded), lints
+
+
+def ci_clippy_sweeps() -> "list[str]":
+    """The workspace clippy passes of the `lint` job."""
+    return sweeps(job_source("lint"), "clippy")
+
+
+def workflow_test_sweeps() -> "list[str]":
+    """Every workspace-wide test run a workflow makes, coverage included.
+
+    A comment is not a run: only the lines a runner executes are read.
+    """
+    lines = [
+        line
+        for path in sorted(WORKFLOWS.glob("*.yml"))
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    ]
+    text = "\n".join(lines)
+    joined = re.sub(r"\\\n\s*", " ", text)
+    covered = re.findall(r"cargo llvm-cov [^\n]*--workspace[^\n]*", joined)
+    return sweeps(text, "test") + covered
+
+
+def left_out(commands: "list[str]") -> "frozenset[str]":
+    """The crates a set of sweeps leaves out, when they all leave out the same."""
+    excluded = {sweep_shape(command)[1] for command in commands}
+    if len(excluded) != 1:
+        raise AssertionError(f"the sweeps do not leave out the same crates: {sorted(map(sorted, excluded))}")
+    return excluded.pop()
 
 
 class WorkflowReaderTests(unittest.TestCase):
@@ -195,6 +253,60 @@ class SingleThreadedTests(unittest.TestCase):
                     continue  # doctests: CI runs them without the flag too
                 with self.subTest(page=page, command=command):
                     self.assertIn("--test-threads=1", command)
+
+    def test_every_hook_test_command_passes_the_flag(self) -> None:
+        found = 0
+        for hook in HOOKS:
+            for command in test_commands(hook):
+                found += 1
+                with self.subTest(hook=hook, command=command):
+                    self.assertIn("--test-threads=1", command)
+        self.assertGreaterEqual(found, 2)
+
+
+class WorkspaceSweepTests(unittest.TestCase):
+    """A local workspace sweep covers what the workflows' sweep of that tool covers."""
+
+    def test_the_lint_job_runs_two_strict_sweeps(self) -> None:
+        shapes = [sweep_shape(command) for command in ci_clippy_sweeps()]
+        self.assertEqual(len(shapes), 2, ci_clippy_sweeps())
+        self.assertIn("gpu", shapes[0][0])
+        self.assertNotIn("gpu", shapes[1][0])
+        self.assertEqual(left_out(ci_clippy_sweeps()), {"velesdb-python"})
+
+    def test_the_workflows_test_sweeps_leave_out_the_binding_crates(self) -> None:
+        self.assertGreaterEqual(len(workflow_test_sweeps()), 2, workflow_test_sweeps())
+        self.assertEqual(left_out(workflow_test_sweeps()), {"velesdb-python", "velesdb-node"})
+
+    def test_a_printed_clippy_sweep_is_one_the_lint_job_runs(self) -> None:
+        ran = {sweep_shape(command) for command in ci_clippy_sweeps()}
+        found = 0
+        for page in CONTRACT_PAGES:
+            for command in sweeps(_read(page), "clippy"):
+                found += 1
+                with self.subTest(page=page, command=command[:90]):
+                    self.assertIn(sweep_shape(command), ran)
+        self.assertGreaterEqual(found, 2)
+
+    def test_a_workspace_sweep_leaves_out_what_the_workflows_leave_out(self) -> None:
+        owners = {"clippy": left_out(ci_clippy_sweeps()), "test": left_out(workflow_test_sweeps())}
+        found = 0
+        for source in SWEEP_SOURCES:
+            for tool, excluded in owners.items():
+                for command in sweeps(_read(source), tool):
+                    found += 1
+                    with self.subTest(source=source, command=command[:90]):
+                        self.assertEqual(sweep_shape(command)[1], excluded)
+        self.assertGreaterEqual(found, 8)
+
+    def test_a_workspace_test_sweep_is_single_threaded(self) -> None:
+        found = 0
+        for source in SWEEP_SOURCES:
+            for command in sweeps(_read(source), "test"):
+                found += 1
+                with self.subTest(source=source, command=command[:90]):
+                    self.assertIn("--test-threads=1", command)
+        self.assertGreaterEqual(found, 6)
 
 
 if __name__ == "__main__":
