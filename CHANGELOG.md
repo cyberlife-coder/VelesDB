@@ -1380,6 +1380,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   persisted index is the recovered state), so the next append starts at a
   frame boundary. A legacy WAL is therefore no longer preserved on disk.
 
+- **The version bump no longer carries a stale clause in the `ROADMAP.md`
+  header** (tooling, 2026-12-14). The header written for 8.0.0 names the
+  packages published before that release. `scripts/bump_version.py`, the
+  only writer of the line, moved `covers vX.Y.Z (current)` and left the
+  clause, so 8.1.0 and 8.2.0 shipped a header naming predecessors that were
+  not theirs, on a line no PR may correct. The bump now drops the clause
+  from the sentence it rewrites; the header in the tree is left as it is
+  and loses the clause at the next release.
+
 - **`scripts/bump-version.ps1` is removed; `scripts/bump_version.py` is the
   only version bumper** (tooling, 2026-12-14). The PowerShell script stayed
   in the tree after the Python one replaced it and was no longer kept up:

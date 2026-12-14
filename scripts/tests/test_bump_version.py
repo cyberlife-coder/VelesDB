@@ -71,6 +71,61 @@ class OneBumperTests(unittest.TestCase):
         self.assertEqual(set(listed.stdout.split()) - self.HISTORY, set())
 
 
+class RoadmapHeaderTests(unittest.TestCase):
+    """The ROADMAP header is one line, and the bump is its only writer.
+
+    The header written for 8.0.0 named the packages published before it. The
+    bump moved the release and left that clause, so 8.1.0 and 8.2.0 shipped a
+    header naming predecessors that were no longer theirs, on a line no PR may
+    correct (`check-version-stamps.py`).
+    """
+
+    HEADER = (
+        "> **Last updated:** 2026-10-30 — covers v8.2.0 (current) — the workspace "
+        "manifest version and the release this file ships with; the packages "
+        "published before it are 7.1.0 and `velesdb-memory` 0.16.0. The v1.x-era "
+        "horizon framing is retired.\n"
+    )
+
+    def _bumped(self, text: str, ver: str = "8.3.0") -> "tuple[str, int]":
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ROADMAP.md"
+            path.write_text(text, encoding="utf-8")
+            n = bump.bump_file(path, "roadmap_current", ver, datetime.date(2026, 12, 14))
+            return path.read_text(encoding="utf-8"), n
+
+    def test_the_header_of_the_tree_is_the_shape_under_test(self) -> None:
+        header = (SCRIPTS.parent / "ROADMAP.md").read_text(encoding="utf-8").splitlines()[6]
+        self.assertTrue(header.startswith(self.HEADER.split(" The v1.x-era")[0]), header)
+
+    def test_moves_the_release_the_file_covers(self) -> None:
+        text, n = self._bumped(self.HEADER)
+        self.assertEqual(n, 1)
+        self.assertIn("covers v8.3.0 (current)", text)
+
+    def test_does_not_carry_the_predecessors_of_another_release(self) -> None:
+        text, _ = self._bumped(self.HEADER)
+        self.assertEqual(
+            text,
+            "> **Last updated:** 2026-10-30 — covers v8.3.0 (current) — the workspace "
+            "manifest version and the release this file ships with. The v1.x-era "
+            "horizon framing is retired.\n",
+        )
+
+    def test_a_header_without_the_clause_only_moves_its_release(self) -> None:
+        text, n = self._bumped("> covers v8.2.0 (current) — the release this file ships with. Next.\n")
+        self.assertEqual((text, n), ("> covers v8.3.0 (current) — the release this file ships with. Next.\n", 1))
+
+    def test_the_same_words_on_another_line_are_left_alone(self) -> None:
+        body = "Note; the packages published before it are 7.1.0 and `velesdb-memory` 0.16.0. End.\n"
+        text, _ = self._bumped(self.HEADER + "\n" + body)
+        self.assertTrue(text.endswith(body), text)
+
+    def test_a_file_without_the_marker_is_a_miss(self) -> None:
+        text, n = self._bumped("# Roadmap\n")
+        self.assertEqual((text, n), ("# Roadmap\n", 0))
+
+
 class CrateFooterStampParityTests(unittest.TestCase):
     def test_every_workspace_footer_the_guard_reads_is_one_the_bumper_writes(self) -> None:
         guarded = {path for path, fmt in guard.TARGETS if fmt == "crate_footer_stamp"}

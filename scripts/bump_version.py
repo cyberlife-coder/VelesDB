@@ -261,6 +261,29 @@ def _bump_guarded_claim(text: str, claim_name: str, ver: str) -> "tuple[str, int
     return "".join(out), n
 
 
+#: The header of ROADMAP.md, cut in three: up to the release it covers, the
+#: rest of that sentence, and the clause naming the packages published before.
+ROADMAP_HEADER_RE = re.compile(
+    r"(covers v)" + VERSION_RE + r"( \(current\)[^\n]*?)"
+    r"(?:; the packages published before it are [^\n]*?)?(?=\.\s|$)",
+    re.M,
+)
+
+
+def _bump_roadmap_current(text: str, ver: str) -> "tuple[str, int]":
+    """Move the release the ROADMAP header covers, and nothing it cannot know.
+
+    This script is the only writer of that line: `check-version-stamps.py`
+    refuses a PR that edits it. So whatever a bump leaves on it ships. The
+    header written for 8.0.0 also named the packages published before it; the
+    bump moved the release and kept the clause, and 8.1.0 and 8.2.0 went out
+    with predecessors that were not theirs. A bump does not know what was
+    published before, so it drops the clause from the sentence it rewrites
+    instead of carrying it to a release it was not written for.
+    """
+    return ROADMAP_HEADER_RE.subn(r"\g<1>" + ver + r"\g<2>", text, count=1)
+
+
 def bump_file(path: Path, fmt: str, ver: str, date: "datetime.date") -> int:
     """Apply the format-specific rewrite. Returns number of replacements."""
     text = text0 = path.read_text(encoding="utf-8")
@@ -311,7 +334,7 @@ def bump_file(path: Path, fmt: str, ver: str, date: "datetime.date") -> int:
     elif fmt == "md_title_version":
         text, n = _sub_first(text, r"(?m)^(#[^\n]*?[—-]\s*v)" + VERSION_RE, r"\g<1>" + ver)
     elif fmt == "roadmap_current":
-        text, n = _sub_first(text, r"(covers v)" + VERSION_RE + r"( \(current\))", r"\g<1>" + ver + r"\g<2>")
+        text, n = _bump_roadmap_current(text, ver)
     elif fmt == "ts_sdk_banner":
         text, n = _sub_first(text, r"(?m)^(\*\*v)" + VERSION_RE + r"(\*\*)", r"\g<1>" + ver + r"\g<2>")
     elif fmt == "cargo_pin":
