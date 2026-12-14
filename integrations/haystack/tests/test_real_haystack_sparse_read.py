@@ -23,6 +23,12 @@ from .conftest import DIMENSION  # noqa: E402
 EMBEDDING = [0.5] * DIMENSION
 
 
+def _fields(sparse):
+    """``SparseEmbedding`` has no ``__eq__`` at the haystack-ai floor (2.0.1):
+    ``==`` compares identity there, so its fields are compared."""
+    return None if sparse is None else sparse.to_dict()
+
+
 def _point(**extra):
     return {"id": point_id("a"), "payload": {"_doc_id": "a", "content": "x"}, "score": 1.0, **extra}
 
@@ -53,7 +59,7 @@ def test_a_scrolled_point_with_a_sparse_vector_gives_the_document_its_sparse_emb
 
     doc = _result_to_doc(_point(sparse_vector={3: 1.0}))
 
-    assert doc.sparse_embedding == SparseEmbedding(indices=[3], values=[1.0])
+    assert _fields(doc.sparse_embedding) == {"indices": [3], "values": [1.0]}
 
 
 def test_a_fetched_point_with_a_sparse_vector_fills_the_sparse_embedding():
@@ -66,7 +72,7 @@ def test_a_fetched_point_with_a_sparse_vector_fills_the_sparse_embedding():
     (doc,) = fill_embeddings(_Collection(), [Document(id="a", content="x")])
 
     assert doc.embedding == EMBEDDING
-    assert doc.sparse_embedding == SparseEmbedding(indices=[3], values=[1.0])
+    assert _fields(doc.sparse_embedding) == {"indices": [3], "values": [1.0]}
 
 
 def test_what_this_binding_returns_is_what_the_document_carries(make_store):
@@ -79,4 +85,4 @@ def test_what_this_binding_returns_is_what_the_document_carries(make_store):
     (back,) = store.filter_documents()
 
     expected = written if stored.get("sparse_vector") else None
-    assert back.sparse_embedding == expected
+    assert _fields(back.sparse_embedding) == _fields(expected)
