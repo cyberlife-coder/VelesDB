@@ -15,6 +15,7 @@ from haystack.document_stores.types import DuplicatePolicy
 
 import velesdb
 from haystack_velesdb.filters import translate_filters
+from velesdb_common.arguments import require_one_per_item
 from velesdb_common.collection_admin import CollectionAdminMixin
 from velesdb_common.payload import merge_metadata
 from velesdb_common.fusion import build_fusion_strategy
@@ -222,15 +223,15 @@ def _build_sparse_by_id(
     vectors aligned with their documents even when ``DuplicatePolicy.SKIP``
     drops a subset before upsert. Each entry is validated as a flat
     ``dict[int, float]`` or a named ``dict[str, dict[int, float]]`` mapping.
+
+    Raises:
+        ValueError: If ``sparse_vectors`` is not one per document.
     """
-    if sparse_vectors is None:
-        return {}
-    sparse_by_id: Dict[str, dict] = {}
-    for idx, doc in enumerate(documents):
-        if idx >= len(sparse_vectors):
-            break
-        sparse_by_id[doc.id] = validate_named_sparse_vector(sparse_vectors[idx])
-    return sparse_by_id
+    require_one_per_item("document", len(documents), sparse_vectors=sparse_vectors)
+    return {
+        doc.id: validate_named_sparse_vector(sparse_vector)
+        for doc, sparse_vector in zip(documents, sparse_vectors or ())
+    }
 
 
 def _documents_to_points(
@@ -649,21 +650,20 @@ class VelesDBDocumentStore(CollectionAdminMixin):
                 the query is ranked through the chosen
                 :class:`velesdb.FusionStrategy`, which changes the result
                 ordering relative to the default dense ranking. ``filters``
-                are not supported together with ``fusion``.
+                restrict a fused search as they do a dense one.
             fusion_params: Optional parameters for *fusion* (see
                 :func:`velesdb_common.fusion.build_fusion_strategy`).
 
         Raises:
             NotImplementedError: When *filters* uses an operator VelesDB
                 does not support.
-            ValueError: When *filters* is structurally malformed, or when
-                *filters* is combined with *fusion*.
+            ValueError: When *filters* is structurally malformed.
         """
+        veles_filter = translate_filters(filters)
         if fusion is not None:
             return self._fusion_retrieval(
-                query_embedding, top_k, filters, fusion, fusion_params
+                query_embedding, top_k, veles_filter, fusion, fusion_params
             )
-        veles_filter = translate_filters(filters)
         collection = self._open_existing_collection()
         if collection is None:
             return []
@@ -680,7 +680,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         self,
         query_embedding: List[float],
         top_k: int,
-        filters: Optional[Dict[str, Any]],
+        veles_filter: Optional[Dict[str, Any]],
         fusion: str,
         fusion_params: Optional[dict],
     ) -> List[Document]:
@@ -690,12 +690,8 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         query list so the chosen strategy decides the fused scores. The
         shared :func:`velesdb_common.fusion.build_fusion_strategy` builder is
         reused (same as the LangChain and LlamaIndex integrations).
+        *veles_filter* is the translated filter, or ``None``.
         """
-        if filters is not None:
-            raise ValueError(
-                "fusion cannot be combined with filters; apply filters in a "
-                "separate dense embedding_retrieval call or omit fusion."
-            )
         strategy = build_fusion_strategy(fusion, fusion_params)
         collection = self._open_existing_collection()
         if collection is None:
@@ -704,6 +700,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
             vectors=[query_embedding],
             top_k=top_k,
             fusion=strategy,
+            filter=veles_filter,
         )
         # Fused scores are strategy-derived, not metric similarities: no
         # cosine rescaling, but a score-space strategy over a distance metric

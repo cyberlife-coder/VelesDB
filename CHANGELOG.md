@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — Haystack: `sparse_vectors` is one per document, or the write
+  is refused** (integrations, 2026-12-14). `write_documents`,
+  `stream_insert` and `write_documents_streaming` paired the list with the
+  documents by position and stopped at the shorter of the two: with fewer
+  sparse vectors than documents the last documents were written without
+  one, with more the extra ones were dropped, and nothing said so. The
+  LangChain and LlamaIndex stores already refused it; the three now call
+  the same check, `velesdb_common.arguments.require_one_per_item`, and
+  raise a `ValueError` naming both lengths before anything is written.
+  **What to change:** pass exactly one sparse vector per document.
+
 - **BREAKING — LlamaIndex: every field of a `VectorStoreQuery` and every
   keyword argument is used, or the call is refused** (integrations,
   2026-12-14). `VelesDBVectorStore.query()` read the embedding, the top-k
@@ -1662,6 +1673,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file. Anything else is now a usage error (exit 2).
 
 ### Fixed
+
+- **Haystack: `embedding_retrieval(filters=..., fusion=...)` runs the
+  filtered fused search** (integrations, 2026-12-14). The call raised
+  "fusion cannot be combined with filters" — for `filters={}` too, which
+  means no filter — although the engine's fused search takes one. The
+  translated filter is now forwarded to it, so a fused retrieval selects
+  what the dense one selects, and a filter the store refuses is refused
+  the same way under `fusion`.
 
 - **LlamaIndex: `search_quality` and `sparse_vector` apply to a filtered
   query** (integrations, 2026-12-14). `query()` had its own dispatch to the
