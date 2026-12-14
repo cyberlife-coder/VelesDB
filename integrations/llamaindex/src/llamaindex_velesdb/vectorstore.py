@@ -32,7 +32,7 @@ from llamaindex_velesdb.security import (
     validate_collection_name,
     validate_named_sparse_vector,
 )
-from velesdb_common.arguments import refuse_unknown_kwargs
+from velesdb_common.arguments import refuse_unknown_kwargs, require_count
 from velesdb_common.collection_admin import CollectionAdminMixin, Setting
 from velesdb_common.scores import metric_higher_is_better, to_similarity
 from velesdb_common.ids import refuse_filtered_ids_without_field, stored_id
@@ -107,6 +107,11 @@ def _check_dimension(info: dict, name: str, dimension: int) -> None:
             f"{stored}, but got vectors of dimension {dimension}. "
             f"Use a different collection name or matching dimension."
         )
+
+
+def _vectors(points: list) -> list:
+    """The dense vectors of a write's points, in order."""
+    return [point["vector"] for point in points]
 
 
 class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, ScrollOpsMixin, BasePydanticVectorStore):
@@ -448,7 +453,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             return []
 
         points = self._points_to_write(nodes, add_kwargs.get("sparse_vectors"))
-        self._get_collection(len(points[0]["vector"])).upsert(points)
+        self._write_points(_vectors(points), lambda collection: collection.upsert(points))
         return [node.node_id for node in nodes]
 
     def _points_to_write(
@@ -570,7 +575,9 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             return []
 
         points = self._points_to_write(nodes)
-        self._get_collection(len(points[0]["vector"])).upsert_bulk(points)
+        self._write_points(
+            _vectors(points), lambda collection: collection.upsert_bulk(points)
+        )
         return [node.node_id for node in nodes]
 
     def stream_insert(
@@ -590,14 +597,20 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
 
         Raises:
             SecurityError: If parameters fail validation.
+            RuntimeError: Streaming is not configured and the collection
+                does not exist yet (call :meth:`enable_streaming` first);
+                nothing is created.
         """
         refuse_unknown_kwargs("stream_insert", kwargs, _SPARSE_VECTORS)
         if not nodes:
             return 0
 
         points = self._points_to_write(nodes, kwargs.get("sparse_vectors"))
-        collection = self._with_streaming(self._get_collection(len(points[0]["vector"])))
-        collection.stream_insert(points)
+        self._refuse_unconfigured_streaming()
+        self._write_points(
+            _vectors(points),
+            lambda collection: self._with_streaming(collection).stream_insert(points),
+        )
         return len(points)
 
     def add_streaming(
@@ -624,14 +637,27 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         Raises:
             SecurityError: If parameters fail validation.
             ValueError: If nodes lack embeddings.
+            TypeError, ValueError: ``batch_size`` is not a whole number of
+                at least 1.
+            RuntimeError: Streaming is not configured and the collection
+                does not exist yet (call :meth:`enable_streaming` first).
+
+        Every check comes before the first side effect: a refused call
+        creates no collection.
         """
         refuse_unknown_kwargs("add_streaming", add_kwargs, _SPARSE_VECTORS)
+        require_count("batch_size", batch_size)
         if not nodes:
             return []
 
         points = self._points_to_write(nodes, add_kwargs.get("sparse_vectors"))
-        collection = self._with_streaming(self._get_collection(len(points[0]["vector"])))
-        _flush_in_batches(collection, points, batch_size)
+        self._refuse_unconfigured_streaming()
+        self._write_points(
+            _vectors(points),
+            lambda collection: _flush_in_batches(
+                self._with_streaming(collection), points, batch_size
+            ),
+        )
         return [node.node_id for node in nodes]
 
     # ------------------------------------------------------------------

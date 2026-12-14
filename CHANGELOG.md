@@ -2022,9 +2022,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `velesdb_common.collection_admin`. It takes an optional
   `velesdb.StreamingIngestConfig`, creates no collection, and on a store
   that has none yet the request is applied when the first streaming insert
-  creates it. Without the call a streaming insert still raises the engine's
-  `RuntimeError` ("streaming is not configured on this collection"); nothing
-  is enabled on the caller's behalf. The READMEs state the call and that a
+  creates it. Without the call a streaming insert raises `RuntimeError`
+  ("streaming is not configured …") — on a store with no collection yet
+  before the collection is created, on a stored one the engine's own;
+  nothing is enabled on the caller's behalf. The READMEs state the call and that a
   streamed item becomes readable shortly after the insert returns.
 
 - **LlamaIndex: `delete_nodes` and `clear`** (integrations, 2026-12-14).
@@ -2256,6 +2257,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file. Anything else is now a usage error (exit 2).
 
 ### Fixed
+
+- **LangChain, LlamaIndex: a refused write leaves the database as it was**
+  (integrations, 2026-12-14). `add_texts_streaming` / `add_streaming`
+  checked `batch_size` only when cutting the batches, after the collection
+  had been created and its streaming enabled (`batch_size=0` raised
+  `range() arg 3 must not be zero` there); a streaming insert on a store
+  without `enable_streaming()` created the collection before the engine
+  refused it; and a vector of another length than the others, or one that
+  is not finite, was refused by the engine after the first write had
+  created the collection — and a streamed vector of another length was
+  accepted by `velesdb` 8.2.0 and never stored. After: `batch_size` is
+  checked first (`TypeError` / `ValueError` naming it, nothing embedded);
+  a streaming insert with no streaming request on a store with no
+  collection raises `RuntimeError` before anything is created; every
+  vector of a write must have the first one's length and the stored
+  collection's (`velesdb.DimensionMismatchError`, nothing sent, on both
+  bindings and for every write method); and when the engine refuses the
+  first write of a collection the call created, the collection is dropped
+  again. A stored collection is never dropped.
 
 - **Integrations: memories on one database read and stamp one store**
   (integrations, 2026-12-14). The engine gives every

@@ -37,7 +37,7 @@ from langchain_velesdb.security import (
     validate_collection_name,
     validate_named_sparse_vector,
 )
-from velesdb_common.arguments import refuse_unknown_kwargs, require_one_per_item
+from velesdb_common.arguments import refuse_unknown_kwargs, require_count, require_one_per_item
 from velesdb_common.collection_admin import CollectionAdminMixin, Setting
 from velesdb_common.ids import point_id as _point_id
 from velesdb_common.ids import stable_hash_id as _stable_hash_id
@@ -336,7 +336,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             texts_list, embeddings, metadatas, ids, sparse_vectors,
         )
 
-        self._get_collection(len(embeddings[0])).upsert(points)
+        self._write_points(embeddings, lambda collection: collection.upsert(points))
         return result_ids
 
     def delete(self, ids: Optional[List[str]] = None, **kwargs: Any) -> Optional[bool]:
@@ -464,7 +464,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         self._validate_texts_and_sparse(texts_list, metadatas=metadatas, ids=ids)
         embeddings = self._embedding.embed_documents(texts_list)
         result_ids, points = self._texts_to_points(texts_list, embeddings, metadatas, ids)
-        self._get_collection(len(embeddings[0])).upsert_bulk(points)
+        self._write_points(embeddings, lambda collection: collection.upsert_bulk(points))
         return result_ids
 
     def get_by_ids(self, ids: List[str], **kwargs: Any) -> List[Document]:
@@ -547,6 +547,11 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
 
         Returns:
             Number of points inserted.
+
+        Raises:
+            RuntimeError: Streaming is not configured and the collection
+                does not exist yet (call :meth:`enable_streaming` first);
+                nothing is embedded or created.
         """
         refuse_unknown_kwargs("stream_insert", kwargs)
         texts_list = list(texts)
@@ -562,8 +567,11 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             texts_list, embeddings, metadatas, ids, sparse_vectors,
         )
 
-        collection = self._with_streaming(self._get_collection(len(embeddings[0])))
-        collection.stream_insert(points)
+        self._refuse_unconfigured_streaming()
+        self._write_points(
+            embeddings,
+            lambda collection: self._with_streaming(collection).stream_insert(points),
+        )
         return len(points)
 
     def add_texts_streaming(
@@ -595,8 +603,16 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
 
         Raises:
             SecurityError: If parameters fail validation.
+            TypeError, ValueError: ``batch_size`` is not a whole number of
+                at least 1.
+            RuntimeError: Streaming is not configured and the collection
+                does not exist yet (call :meth:`enable_streaming` first).
+
+        Every check comes before the first side effect: a refused call
+        embeds nothing and creates no collection.
         """
         refuse_unknown_kwargs("add_texts_streaming", kwargs)
+        require_count("batch_size", batch_size)
         texts_list = list(texts)
         if not texts_list:
             return []
@@ -610,8 +626,13 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
 
         result_ids, points = self._texts_to_points(texts_list, embeddings, metadatas, ids)
 
-        collection = self._with_streaming(self._get_collection(len(embeddings[0])))
-        _flush_stream_batches(collection, points, batch_size)
+        self._refuse_unconfigured_streaming()
+        self._write_points(
+            embeddings,
+            lambda collection: _flush_stream_batches(
+                self._with_streaming(collection), points, batch_size
+            ),
+        )
 
         return result_ids
 

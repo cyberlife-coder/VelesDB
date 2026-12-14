@@ -366,8 +366,17 @@ streamed_ids = vectorstore.add_texts_streaming(["gamma", "delta"])
 `add_texts_streaming` returns the ids as soon as the texts are queued. The
 channel drains in the background, so a streamed text becomes readable shortly
 after the call returns, not before; use `add_texts` when the next line reads
-what was written. Without `enable_streaming()` the insert raises the engine's
-`RuntimeError` ("streaming is not configured on this collection").
+what was written. Without `enable_streaming()` the insert raises
+`RuntimeError` ("streaming is not configured …"): on a store with no
+collection yet before anything is created, on a stored collection the
+engine's own (its streaming may have been enabled without this store).
+
+A write that is refused leaves the database as it was: `batch_size` and the
+streaming check come before anything is embedded or stored, a vector whose
+length is not the others' (or the stored collection's) is refused with
+`velesdb.DimensionMismatchError` before anything is sent, and when the
+engine refuses the first write of a collection the call created (a value
+that is not finite), the collection is dropped again.
 
 ### Cross-Collection MATCH
 

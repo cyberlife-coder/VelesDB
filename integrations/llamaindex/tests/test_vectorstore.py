@@ -780,7 +780,10 @@ class TestV15Features:
             def stream_insert(self, points):
                 inserted_points.extend(points)
 
-        store._get_collection = lambda _dim: _MockCollection()  # type: ignore[method-assign]
+        # A stored collection: whether it streams is the engine's to judge.
+        stored = _MockCollection()
+        store._open_existing_collection = lambda: stored  # type: ignore[method-assign]
+        store._get_collection = lambda _dim: stored  # type: ignore[method-assign]
 
         nodes = [
             TextNode(text="Hello", id_="n1", embedding=[0.1] * 4),

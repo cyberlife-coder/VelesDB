@@ -17,7 +17,11 @@ Host classes must expose:
 
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Sized, Tuple, TypeVar
+
+from velesdb_common._binding import binding_names
+
+T = TypeVar("T")
 
 
 #: Why each setting a store keeps must be its collection's.
@@ -77,6 +81,17 @@ def _mismatch_message(name: str, differences: List[Tuple[str, str, Any, Any]]) -
     ]
     arguments = ", ".join(f"{argument}={stored!r}" for _field, argument, stored, _asked in differences)
     return " ".join(sentences) + f" Build the store with {arguments}, or use another collection name."
+
+
+def _require_dimension(vectors: Sequence[Sized], dimension: int, owner: str) -> None:
+    """Refuse a vector whose length is not ``dimension`` (``owner``'s)."""
+    for index, vector in enumerate(vectors):
+        if len(vector) != dimension:
+            (mismatch,) = binding_names("DimensionMismatchError")
+            raise mismatch(
+                f"Expected {dimension} dimensions ({owner}), got {len(vector)} "
+                f"for vector {index} of the write: nothing was written"
+            )
 
 
 class CollectionAdminMixin:
@@ -160,6 +175,57 @@ class CollectionAdminMixin:
         collection = self._open_existing_collection()
         if collection is not None:
             self._with_streaming(collection)
+
+    def _write_points(self, vectors: Sequence[Sized], write: Callable[[Any], T]) -> T:
+        """Run ``write`` on the collection a write goes to; undo a creation it fails.
+
+        The one way the stores' writes reach their collection. Every vector
+        must have the length of the first, and of the stored collection's
+        vectors: checked here, before anything is created or sent, because
+        a streamed vector of another length is accepted by ``velesdb``
+        8.2.0 and never stored. What only the engine checks (a value that
+        is not finite) is refused once a collection exists; when this call
+        created it and ``write`` raises, the collection is dropped again
+        (:meth:`delete_collection`), so a refused first write leaves the
+        database as it was. A stored collection is kept, with what it held.
+
+        Raises:
+            velesdb.DimensionMismatchError: a vector of another length.
+        """
+        dimension = len(vectors[0])
+        _require_dimension(vectors, dimension, "the write's first vector")
+        created = self._open_existing_collection() is None
+        collection = self._get_collection(dimension)
+        stored = getattr(collection, "dimension", 0)
+        if stored and stored != dimension:
+            _require_dimension(vectors, stored, f"collection '{self.collection_name}'")
+        try:
+            return write(collection)
+        except BaseException:
+            if created:
+                self.delete_collection()
+            raise
+
+    def _refuse_unconfigured_streaming(self) -> None:
+        """Refuse a streaming insert the engine would refuse after creating.
+
+        A collection this store would create has no streaming unless
+        :meth:`enable_streaming` asked for it, and the engine refuses the
+        insert only once the collection exists. Without a request and
+        without a stored collection the insert is refused here, before
+        anything is created. A stored collection is the engine's to judge:
+        its streaming may have been enabled without this store.
+
+        Raises:
+            RuntimeError: no streaming request and no stored collection.
+        """
+        if self._streaming is None and self._open_existing_collection() is None:
+            raise RuntimeError(
+                "Stream insert refused: streaming is not configured on collection "
+                f"'{self.collection_name}', which does not exist yet. Call "
+                "enable_streaming() before the first streaming insert; nothing "
+                "was created."
+            )
 
     def _with_streaming(self, collection: Any) -> Any:
         """``collection``, with the streaming :meth:`enable_streaming` asked for.

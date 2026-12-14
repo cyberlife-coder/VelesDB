@@ -447,8 +447,18 @@ streamed_ids = vector_store.add_streaming(streamed_nodes)
 `add_streaming` returns the node ids as soon as the nodes are queued. The
 channel drains in the background, so a streamed node becomes readable shortly
 after the call returns, not before; use `add` when the next line reads what
-was written. Without `enable_streaming()` the insert raises the engine's
-`RuntimeError` ("streaming is not configured on this collection").
+was written. Without `enable_streaming()` the insert raises
+`RuntimeError` ("streaming is not configured …"): on a store with no
+collection yet before anything is created, on a stored collection the
+engine's own (its streaming may have been enabled without this store).
+
+A write that is refused leaves the database as it was: `batch_size` and the
+streaming check come before anything is stored, a vector whose length is
+not the others' is refused with `velesdb.DimensionMismatchError` before
+anything is sent (one of another length than the stored collection's with a
+`ValueError`, as before), and when the engine refuses the first write of a
+collection the call created (a value that is not finite), the collection is
+dropped again.
 
 ### Hybrid Search (Vector + BM25)
 

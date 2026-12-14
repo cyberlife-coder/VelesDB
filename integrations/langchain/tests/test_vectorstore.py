@@ -247,6 +247,9 @@ class TestVelesDBVectorStore:
             def upsert(self, points):
                 captured_points.extend(points)
 
+        # No collection is stored: the write path asks, and must not open
+        # a database at the unused path to find out.
+        vectorstore._open_existing_collection = lambda: None  # type: ignore[method-assign]
         vectorstore._get_collection = lambda _dimension: DummyCollection()  # type: ignore[method-assign]
         result_ids = vectorstore.add_texts(["hello"], ids=["doc://custom"])
 
@@ -888,7 +891,10 @@ class TestV15Features:
             def stream_insert(self, points):
                 inserted_points.extend(points)
 
-        vectorstore._get_collection = lambda _dim: _MockCollection()  # type: ignore[method-assign]
+        # A stored collection: whether it streams is the engine's to judge.
+        stored = _MockCollection()
+        vectorstore._open_existing_collection = lambda: stored  # type: ignore[method-assign]
+        vectorstore._get_collection = lambda _dim: stored  # type: ignore[method-assign]
         count = vectorstore.stream_insert(["hello", "world"])
 
         assert count == 2
