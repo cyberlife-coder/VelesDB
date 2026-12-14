@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import logging
-import time
 from typing import Any, Dict, List, Optional, Union
 
 import velesdb
@@ -26,6 +25,9 @@ from llamaindex_velesdb._common import (
 from velesdb_common.memory import (
     chronological,
     format_procedural_results,
+    newest_event_timestamp,
+    next_event_timestamp,
+    open_event_clock,
     parse_event_entry,
     resolve_procedure_id,
     store_procedure,
@@ -52,6 +54,32 @@ class _VelesDBMemoryBase:
         self._db = _open_database(db_path, config)
         self._dimension = dimension
         self._memory = self._db.agent_memory(dimension=dimension)
+
+
+class _EventClock:
+    """The timestamps of a memory that writes episodic events.
+
+    One clock for the chat memory and the episodic memory, which write the
+    same store: Unix seconds, one second per event at least, starting at
+    the newest stamp the store holds (see
+    :func:`velesdb_common.next_event_timestamp`).
+    """
+
+    _memory: Any
+    _last_timestamp: int
+
+    def _open_clock(self) -> None:
+        """Start the clock of a store being opened."""
+        self._last_timestamp = open_event_clock(self._memory.episodic)
+
+    def _restart_clock(self) -> None:
+        """Start the clock again from what the store holds now."""
+        self._last_timestamp = newest_event_timestamp(self._memory.episodic)
+
+    def _next_timestamp(self) -> int:
+        """Return the stamp of the next event and advance the clock."""
+        self._last_timestamp = next_event_timestamp(self._last_timestamp)
+        return self._last_timestamp
 
 
 class VelesDBSemanticMemory(_VelesDBMemoryBase):
@@ -129,11 +157,16 @@ class VelesDBSemanticMemory(_VelesDBMemoryBase):
         self._memory = self._db.agent_memory(dimension=self._dimension)
 
 
-class VelesDBEpisodicMemory(_VelesDBMemoryBase):
+class VelesDBEpisodicMemory(_EventClock, _VelesDBMemoryBase):
     """Episodic memory backed by VelesDB for LlamaIndex agent workflows.
 
     Records timestamped events and retrieves them by recency or embedding
     similarity.
+
+    An event is stamped in Unix seconds, the unit ``auto_expire`` reads.
+    Each event gets its own second and none is stamped before the newest
+    event of the database's episodic store, so a burst runs ahead of the
+    wall clock by one second per event until the wall clock catches up.
 
     Args:
         db_path: Path to VelesDB database directory.
@@ -156,6 +189,7 @@ class VelesDBEpisodicMemory(_VelesDBMemoryBase):
     ) -> None:
         super().__init__(db_path, dimension, config)
         self._event_counter = make_initial_id_counter()
+        self._open_clock()
 
     def record_event(
         self,
@@ -186,11 +220,10 @@ class VelesDBEpisodicMemory(_VelesDBMemoryBase):
         self._event_counter += 1
         event_id = self._event_counter
         description = json.dumps({"type": event_type, "data": data})
-        timestamp = int(time.time())
         self._memory.episodic.record(
             event_id,
             description,
-            timestamp,
+            self._next_timestamp(),
             embedding=embedding,
         )
         return event_id
@@ -244,10 +277,12 @@ class VelesDBEpisodicMemory(_VelesDBMemoryBase):
         """Reinitialize the AgentMemory handle and reset the event counter.
 
         The underlying VelesDB collection is not deleted; only the
-        in-process state is reset.
+        in-process state is reset. The clock starts again at the newest
+        stored event, so the next one still sorts after it.
         """
         self._event_counter = make_initial_id_counter()
         self._memory = self._db.agent_memory(dimension=self._dimension)
+        self._restart_clock()
 
 
 def _role_label(role: str, human_prefix: str, ai_prefix: str) -> str:
@@ -255,7 +290,7 @@ def _role_label(role: str, human_prefix: str, ai_prefix: str) -> str:
     return human_prefix if role == "human" else ai_prefix
 
 
-class VelesDBChatMemory(_VelesDBMemoryBase):
+class VelesDBChatMemory(_EventClock, _VelesDBMemoryBase):
     """Chat-history memory backed by VelesDB episodic storage for LlamaIndex.
 
     Parity counterpart to ``langchain_velesdb.VelesDBChatMemory``: each
@@ -265,6 +300,14 @@ class VelesDBChatMemory(_VelesDBMemoryBase):
     Messages are recorded WITHOUT embeddings — conversation turns are
     retrieved by recency, not by vector similarity, so no embedding model
     is required.
+
+    A message is stamped in Unix seconds, the unit ``auto_expire`` reads.
+    Each message gets its own second and none is stamped before the newest
+    event of the database's episodic store: a memory reopened or cleared
+    continues after the turns already stored, and a burst runs ahead of the
+    wall clock by one second per message until the wall clock catches up.
+    The store is the database's, not this chat's — give each conversation
+    its own ``db_path``.
 
     Args:
         db_path: Path to VelesDB database directory.
@@ -294,20 +337,7 @@ class VelesDBChatMemory(_VelesDBMemoryBase):
         self._human_prefix = human_prefix
         self._ai_prefix = ai_prefix
         self._message_counter = make_initial_id_counter()
-        self._last_timestamp = 0
-
-    def _next_timestamp(self) -> int:
-        """Return a strictly increasing per-message timestamp.
-
-        Multiple messages recorded within the same wall-clock second would
-        otherwise share a timestamp bucket, and episodic ``recent()`` orders
-        within a bucket by descending ID — which scrambles turn order once
-        reversed to chronological.  Forcing the timestamp to advance by at
-        least one each call keeps every message in its own bucket so the
-        timeline is unambiguous.
-        """
-        self._last_timestamp = max(int(time.time()), self._last_timestamp + 1)
-        return self._last_timestamp
+        self._open_clock()
 
     def _record_turn(self, role: str, content: str) -> None:
         """Record one chat message as an episodic event."""
@@ -378,11 +408,12 @@ class VelesDBChatMemory(_VelesDBMemoryBase):
     def clear(self) -> None:
         """Reset the in-process message counter.
 
-        Only the in-process ID counter and timestamp clock are reset;
-        stored messages in the VelesDB episodic collection are NOT deleted.
+        Only the in-process ID counter is reset; stored messages in the
+        VelesDB episodic collection are NOT deleted, and the clock starts
+        again at the newest of them, so the next turn still sorts last.
         """
         self._message_counter = make_initial_id_counter()
-        self._last_timestamp = 0
+        self._restart_clock()
 
 
 class VelesDBProceduralMemory(_VelesDBMemoryBase):

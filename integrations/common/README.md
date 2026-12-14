@@ -60,6 +60,9 @@ direct use by end users.
 | Export | Type | Description |
 |--------|------|-------------|
 | `chronological` | function | Sorts episodic events oldest-first on `(timestamp, id)` |
+| `next_event_timestamp` | function | The timestamp of the next episodic event, in Unix seconds (the unit `auto_expire` reads): the wall clock, or one second after the previous stamp when that has already reached it |
+| `newest_event_timestamp` | function | The newest timestamp an episodic store holds, `0` when empty: where the clock of the next event starts. The store is the database's, so the clock is too |
+| `open_event_clock` | function | `newest_event_timestamp` for a store being opened, with one `UserWarning` when that stamp is in milliseconds |
 | `format_procedural_results` | function | Normalizes raw procedural-memory recall output into a stable result list |
 | `parse_event_entry` | function | Parses a JSON event description into `(role, content)` |
 | `resolve_procedure_id` | function | Resolves a procedure name or numeric ID for `reinforce()` |

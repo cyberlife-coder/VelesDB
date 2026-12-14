@@ -402,6 +402,27 @@ See `langchain_velesdb/memory.py` for the full per-class API (chat history
 buffer with optional embedding, semantic recall with score, procedural
 reinforcement). Tests under `integrations/langchain/tests/` exercise each.
 
+### Chat memory timestamps
+
+`VelesDBChatMemory` stamps each message in Unix seconds, the unit the
+engine's `auto_expire` reads when it consolidates old episodes. Three things
+follow from how the clock works:
+
+- **One second per message.** Each message gets its own second, so a burst
+  runs ahead of the wall clock by one second per message until the wall clock
+  catches up. The stamps order the conversation; they are not a precise time
+  of day.
+- **The clock is the database's.** It starts at the newest event of the
+  database's episodic store, which the engine cannot scope to one
+  conversation. A reopened memory therefore continues after the turns already
+  stored — and an event stamped in the future by anything else writing that
+  store moves the clock there. Give each conversation its own `path`.
+- **A store written in milliseconds stays in milliseconds.** Stores created
+  before this version stamped in milliseconds. Opening one emits a
+  `UserWarning`; new turns continue its series (newest + 1, + 2, …) so the
+  order is kept, but none of its events is ever old enough for `auto_expire`
+  to consolidate. Start a new store to get timestamps in seconds.
+
 ## License
 
 MIT License (this integration). See [LICENSE](https://github.com/cyberlife-coder/VelesDB/blob/main/integrations/langchain/LICENSE) for details.

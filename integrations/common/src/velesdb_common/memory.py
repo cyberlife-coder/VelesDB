@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 import json
+import time
+import warnings
 from typing import Any, Dict, List, Optional, Tuple, Union
+
+#: A Unix second stays below this for three thousand years; a stored stamp
+#: at or above it was written in milliseconds.
+MILLISECOND_STAMPS_FROM = 10**11
 
 
 def store_procedure(
@@ -137,6 +143,67 @@ def parse_event_entry(description: str) -> Tuple[str, str]:
     if not isinstance(data, dict):
         return "human", description
     return data.get("role", "human"), data.get("content", description)
+
+
+def newest_event_timestamp(episodic: Any) -> int:
+    """Return the newest timestamp an episodic store holds, ``0`` when empty.
+
+    This is the value to hand to :func:`next_event_timestamp` for the first
+    event written after reading the store, so that it sorts after
+    everything already there.
+
+    The store is the database's: ``episodic.recent`` cannot be scoped to
+    one writer's events, so every chat or episodic memory opened on a
+    database shares this clock, and an event another writer stamped in the
+    future moves it there.
+
+    Args:
+        episodic: The ``episodic`` store of a ``velesdb`` agent memory.
+    """
+    newest = episodic.recent(limit=1)
+    return newest[0]["timestamp"] if newest else 0
+
+
+def open_event_clock(episodic: Any) -> int:
+    """Return where the event clock of a store being opened starts.
+
+    That is :func:`newest_event_timestamp`. A store whose newest stamp is in
+    milliseconds (written by
+    ``langchain-velesdb`` before its chat memory stamped in seconds) is
+    reported with one ``UserWarning``: it keeps its order, since the clock
+    continues its series, but its events are never old enough for
+    ``AgentMemory.auto_expire`` to consolidate.
+
+    Args:
+        episodic: The ``episodic`` store of a ``velesdb`` agent memory.
+    """
+    last = newest_event_timestamp(episodic)
+    if last >= MILLISECOND_STAMPS_FROM:
+        warnings.warn(
+            "This episodic store is stamped in milliseconds; new events "
+            "continue its series to keep their order, and none of them is "
+            "consolidated by auto_expire, which reads Unix seconds. Start a "
+            "new store to get timestamps in seconds.",
+            UserWarning,
+            stacklevel=3,
+        )
+    return last
+
+
+def next_event_timestamp(last: int) -> int:
+    """Return the timestamp of the next episodic event, in Unix seconds.
+
+    ``AgentMemory.auto_expire`` compares an event's timestamp with the
+    current Unix second to decide which episodes are old enough to
+    consolidate, so that is the unit an event is stamped in.
+
+    The stamp is the wall clock, unless ``last`` — the previous stamp, or
+    :func:`newest_event_timestamp` for the first event — has already reached it:
+    then it is ``last + 1``. Each event has its own second and none sorts
+    before an earlier one, at the price of a burst running ahead of the
+    wall clock by one second per event until the wall clock catches up.
+    """
+    return max(int(time.time()), last + 1)
 
 
 def chronological(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

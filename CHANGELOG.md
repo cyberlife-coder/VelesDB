@@ -9,6 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — integrations: chat and episodic memories stamp in Unix
+  seconds, on one clock** (integrations, 2026-12-14). The engine's
+  `auto_expire` consolidates the episodic events older than
+  `now - consolidation_age_threshold` with `now` in Unix seconds, and
+  LangChain's `VelesDBChatMemory` stamped its messages in milliseconds: no
+  turn it stored was ever old enough to consolidate. It now stamps in
+  seconds, as the LlamaIndex chat memory did. Both, and LlamaIndex's
+  `VelesDBEpisodicMemory.record_event`, take their stamps from
+  `velesdb_common.next_event_timestamp`: the wall-clock second, or one
+  second after the previous stamp when that has already reached it. The
+  clock starts at the newest event the database's episodic store holds
+  (`velesdb_common.newest_event_timestamp`), which also fixes an ordering
+  defect: a LlamaIndex chat memory reopened or cleared after a burst
+  replayed its next turn in the middle of the burst, and an episodic event
+  recorded after a chat burst landed inside it. **What to change:** code
+  that reads the `timestamp` of a LangChain chat event as milliseconds must
+  read seconds for stores created from this version on. A store already
+  stamped in milliseconds is not rewritten (the binding exposes no way to
+  read an event's vector back): opening it emits a `UserWarning`, new turns
+  continue its series so the order is kept, and it stays out of reach of
+  consolidation — start a new store to get seconds. Two limits are stated
+  in both READMEs: a burst runs ahead of the wall clock by one second per
+  message, and the clock is the database's, since the engine cannot scope
+  `recent` to one conversation — one `path` per conversation.
+
 - **BREAKING — LlamaIndex `GraphLoader`: a refused edge, an unreadable
   graph and a graph collection that does not exist raise** (integrations,
   2026-12-14). Node writes already raised; edges did not. `add_edge` logged

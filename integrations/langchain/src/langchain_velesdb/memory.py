@@ -16,7 +16,6 @@ Example:
 
 import json
 from typing import Any, Dict, List, Optional, Union
-import time
 
 from langchain_velesdb._common import (
     make_initial_id_counter,
@@ -25,6 +24,9 @@ from langchain_velesdb._common import (
 from velesdb_common.memory import (
     chronological,
     format_procedural_results,
+    newest_event_timestamp,
+    next_event_timestamp,
+    open_event_clock,
     parse_event_entry,
     resolve_procedure_id,
     store_procedure,
@@ -75,6 +77,15 @@ class VelesDBChatMemory(BaseChatMemory):
 
     Stores conversation history as episodic events with timestamps,
     enabling temporal recall of recent messages.
+
+    A message is stamped in Unix seconds, the unit ``auto_expire`` reads.
+    Each message gets its own second and none is stamped before the newest
+    event of the database's episodic store: a reopened memory continues
+    after the turns already stored, and a burst runs ahead of the wall
+    clock by one second per message until the wall clock catches up. The
+    store is the database's, not this chat's — give each conversation its
+    own ``path``. A store written in milliseconds by an earlier version
+    keeps its order and is reported with a warning when opened.
 
     Args:
         path: Path to VelesDB database directory
@@ -135,7 +146,7 @@ class VelesDBChatMemory(BaseChatMemory):
         self._embedding = embedding
         self._message_counter = make_initial_id_counter()
         self._recorded_ids = []
-        self._last_ts = 0
+        self._last_ts = open_event_clock(self._memory.episodic)
 
     @property
     def memory_variables(self) -> List[str]:
@@ -169,16 +180,14 @@ class VelesDBChatMemory(BaseChatMemory):
         input_str = inputs.get("input", inputs.get("human_input", ""))
         output_str = outputs.get("output", outputs.get("response", ""))
 
-        # Each message gets a strictly increasing timestamp so chronological
-        # ordering is unambiguous even when several turns land in the same
-        # wall-clock second (timestamp-bucket collisions would otherwise
-        # interleave a later turn's prompt with an earlier turn's reply).
+        # Each message gets its own timestamp, so the prompt of a turn
+        # always sorts before its reply and after the previous turn.
         self._record("human", input_str)
         self._record("ai", output_str)
 
     def _next_timestamp(self) -> int:
-        """Return a strictly increasing millisecond timestamp."""
-        self._last_ts = max(int(time.time() * 1000), self._last_ts + 1)
+        """Return the stamp of the next message and advance the clock."""
+        self._last_ts = next_event_timestamp(self._last_ts)
         return self._last_ts
 
     def _record(self, role: str, content: str) -> None:
@@ -203,7 +212,7 @@ class VelesDBChatMemory(BaseChatMemory):
         for event_id in self._recorded_ids:
             self._memory.episodic.delete(event_id)
         self._recorded_ids = []
-        self._last_ts = 0
+        self._last_ts = newest_event_timestamp(self._memory.episodic)
         self._message_counter = make_initial_id_counter()
         super().clear()
 

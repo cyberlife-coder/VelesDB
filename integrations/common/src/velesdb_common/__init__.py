@@ -13,6 +13,9 @@ from velesdb_common.ids import make_initial_id_counter, point_id, stable_hash_id
 from velesdb_common.memory import (
     chronological,
     format_procedural_results,
+    newest_event_timestamp,
+    next_event_timestamp,
+    open_event_clock,
     parse_event_entry,
     resolve_procedure_id,
     store_procedure,
@@ -82,6 +85,9 @@ __all__ = [
     # memory
     "chronological",
     "format_procedural_results",
+    "newest_event_timestamp",
+    "next_event_timestamp",
+    "open_event_clock",
     "parse_event_entry",
     "resolve_procedure_id",
     "store_procedure",

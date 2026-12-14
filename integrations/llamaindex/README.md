@@ -603,6 +603,27 @@ companion `GraphLoader`, `GraphRetriever`, and `GraphQARetriever` exports
 (top of the public namespace) are documented in the Graph Retrieval
 section above.
 
+### Event timestamps
+
+`VelesDBChatMemory` and `VelesDBEpisodicMemory` stamp what they record in
+Unix seconds, the unit the engine's `auto_expire` reads when it consolidates
+old episodes, on one clock:
+
+- **One second per event.** Each message or event gets its own second, so a
+  burst runs ahead of the wall clock by one second per event until the wall
+  clock catches up. The stamps order the timeline; they are not a precise
+  time of day.
+- **The clock is the database's.** It starts at the newest event of the
+  database's episodic store, which the engine cannot scope to one
+  conversation. A memory reopened or cleared therefore continues after what
+  is already stored — and an event stamped in the future by anything else
+  writing that store moves the clock there. Give each conversation its own
+  `db_path`.
+- **A store stamped in milliseconds stays in milliseconds.** Opening one
+  (written by another client) emits a `UserWarning`; new events continue its
+  series so the order is kept, but none is ever old enough for `auto_expire`
+  to consolidate.
+
 ## Comparison with Other Stores
 
 | Feature | VelesDB | Chroma | Pinecone |

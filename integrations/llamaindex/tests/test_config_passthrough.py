@@ -27,11 +27,18 @@ except ImportError:
     pytest.skip("Dependencies not installed", allow_module_level=True)
 
 
+class _EmptyEpisodicStore:
+    """An episodic store holding no event (a memory reads it when opened)."""
+
+    def recent(self, limit: int = 10) -> list:
+        return []
+
+
 class _FakeAgentMemory:
     """Minimal stand-in for the agent memory service."""
 
     def __init__(self) -> None:
-        self.episodic = object()
+        self.episodic = _EmptyEpisodicStore()
         self.semantic = object()
         self.procedural = object()
 
