@@ -26,7 +26,12 @@ from haystack_velesdb.document_fields import (
     sparse_vector_of,
 )
 from haystack_velesdb.filters import translate_filters
-from velesdb_common.arguments import in_batches, require_count, require_one_per_item
+from velesdb_common.arguments import (
+    in_batches,
+    refuse_vectors_on_metadata_only,
+    require_count,
+    require_one_per_item,
+)
 from velesdb_common.collection_admin import CollectionAdminMixin, Setting
 from velesdb_common.database import open_database
 from velesdb_common.payload import merge_metadata
@@ -315,34 +320,48 @@ def _build_sparse_by_id(
 
 def _documents_to_points(
     documents: List[Document],
-    sparse_by_id: Optional[Dict[str, dict]] = None,
+    sparse_by_id: Dict[str, dict],
     *,
-    vectors_required: bool,
+    collection: Any,
+    collection_name: str,
 ) -> List[dict]:
-    """Convert each document to its VelesDB point dict.
+    """Convert each document to its VelesDB point dict, for *collection*.
 
-    When the collection stores vectors (*vectors_required*), every one of its
-    rows stores one: a document without an embedding (``None`` or empty) is
-    refused here, before anything is written, with a ``ValueError`` naming
-    it — core would refuse the whole batch (``VELES-016``). A metadata-only
-    collection takes documents without one.
+    What *collection* cannot store is refused first, before anything is
+    written, with a ``ValueError`` naming the documents:
 
-    *sparse_by_id* (when given) maps document ids to their sparse vector dict;
-    each is attached to its point so the upsert creates the corresponding
-    sparse index.
+    - in a vector collection, every row stores a vector: a document without
+      an embedding (``None`` or empty) — core would refuse the whole batch
+      (``VELES-016``);
+    - a metadata-only collection stores none: a document with an embedding
+      or a sparse vector (:func:`velesdb_common.arguments.refuse_vectors_on_metadata_only`).
+
+    *sparse_by_id* maps document ids to their sparse vector dict; each is
+    attached to its point so the upsert creates the corresponding sparse
+    index.
     """
-    if vectors_required:
-        missing = [doc.id for doc in documents if not _has_embedding(doc)]
-        if missing:
-            raise ValueError(
-                f"{len(missing)} document(s) have no embedding, and every document "
-                "of a vector collection needs one; nothing was written. Embed them "
-                f"first, or write them to a metadata-only collection: {missing[:10]}"
-            )
-    sparse_by_id = sparse_by_id or {}
+    if collection.is_metadata_only():
+        refuse_vectors_on_metadata_only(
+            collection_name,
+            "document",
+            [doc.id for doc in documents if _has_embedding(doc) or doc.id in sparse_by_id],
+        )
+    else:
+        _refuse_missing_embeddings(documents)
     return [
         _doc_to_point(doc, sparse_vector=sparse_by_id.get(doc.id)) for doc in documents
     ]
+
+
+def _refuse_missing_embeddings(documents: List[Document]) -> None:
+    """Refuse documents without an embedding, for a vector collection."""
+    missing = [doc.id for doc in documents if not _has_embedding(doc)]
+    if missing:
+        raise ValueError(
+            f"{len(missing)} document(s) have no embedding, and every document "
+            "of a vector collection needs one; nothing was written. Embed them "
+            f"first, or write them to a metadata-only collection: {missing[:10]}"
+        )
 
 
 def _has_embedding(doc: Document) -> bool:
@@ -570,8 +589,9 @@ class VelesDBDocumentStore(CollectionAdminMixin):
             ValueError: When a point id collision is detected — two
                 distinct string IDs that map to the same point id — when a
                 document has no embedding and the collection stores
-                vectors, or when a ``meta`` key is a payload field the
-                store writes itself (nothing is written then).
+                vectors, when one carries a vector (dense or sparse) and the
+                collection is metadata-only, or when a ``meta`` key is a
+                payload field the store writes itself (nothing is written then).
         """
         if not documents:
             return 0
@@ -583,7 +603,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         if survivors is None:
             return 0
         points = _documents_to_points(
-            survivors, sparse_by_id, vectors_required=not col.is_metadata_only()
+            survivors, sparse_by_id, collection=col, collection_name=self._collection_name
         )
         result = _row_writer(col, streaming=False)(points)
         return result if isinstance(result, int) else len(points)
@@ -618,7 +638,8 @@ class VelesDBDocumentStore(CollectionAdminMixin):
 
         Raises:
             ValueError: When a document has no embedding and the collection
-                stores vectors (nothing is written then).
+                stores vectors, or carries a vector and the collection is
+                metadata-only (nothing is written then).
         """
         if not documents:
             return 0
@@ -626,7 +647,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         sparse_by_id = _build_sparse_by_id(documents, sparse_vectors)
         col = self._with_streaming(self._get_collection())
         points = _documents_to_points(
-            documents, sparse_by_id, vectors_required=not col.is_metadata_only()
+            documents, sparse_by_id, collection=col, collection_name=self._collection_name
         )
         _row_writer(col, streaming=True)(points)
         return len(points)
@@ -661,7 +682,8 @@ class VelesDBDocumentStore(CollectionAdminMixin):
             DuplicateDocumentError: When *policy* is ``FAIL`` and at least
                 one document already exists in the store.
             ValueError: When a point id collision is detected, or when a
-                document has no embedding and the collection stores vectors
+                document has no embedding and the collection stores vectors,
+                or carries a vector and the collection is metadata-only
                 (nothing is written then).
         """
         if not documents:
@@ -674,7 +696,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         if survivors is None:
             return 0
         points = _documents_to_points(
-            survivors, sparse_by_id, vectors_required=not col.is_metadata_only()
+            survivors, sparse_by_id, collection=col, collection_name=self._collection_name
         )
         _flush_stream_batches(_row_writer(col, streaming=True), points, batch_size)
         return len(points)

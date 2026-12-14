@@ -73,6 +73,7 @@ direct use by end users.
 | `require_one_per_item` | function | Raises a `ValueError` when a per-item list (`metadatas`, `ids`, `sparse_vectors`) is not as long as the items written; `None` — not given — is not counted |
 | `validate_score_threshold` | function | A threshold a score can be compared with: a number, not a `bool`, not NaN or an infinity; `None` means no threshold |
 | `require_count` | function | A whole number of at least `minimum` (`batch_size`, `top_k`, `max_depth`): `TypeError` for anything but an `int`, `ValueError` naming the argument and the value below the minimum |
+| `refuse_vectors_on_metadata_only` | function | Raises a `ValueError` naming a metadata-only collection and the items written to it that carry a vector, dense or sparse, which it cannot store (the 8.2.0 binding dropped the vector without a word) |
 | `in_batches` | function | Cuts a list into batches of `batch_size`, checked with `require_count` before the first batch: the one batching loop of the streaming writes |
 
 **Payloads and rows**

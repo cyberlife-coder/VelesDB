@@ -226,7 +226,7 @@ processes from one `velesdb-server` instead.
 | `analyze_collection()` | Compute and persist collection statistics (point/row counts, column stats) |
 | `get_collection_stats()` | Return cached statistics from the last `analyze_collection()` call, or `None` |
 | `is_metadata_only()` | Whether the current collection holds no vectors |
-| `create_metadata_collection(name)` | Create a metadata-only collection (no vectors), joinable with vector collections |
+| `create_metadata_collection(name)` | Create a metadata-only collection (no vectors), joinable with vector collections. A store aimed at it writes documents without vectors; a document with an `embedding` or a sparse vector is refused with a `ValueError` naming it, and nothing is written |
 | `to_dict()` / `from_dict()` | Haystack pipeline serialisation |
 
 **Note on `DuplicatePolicy`:** `NONE` and `OVERWRITE` use VelesDB upsert semantics

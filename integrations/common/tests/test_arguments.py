@@ -9,6 +9,7 @@ import pytest
 from velesdb_common.arguments import (
     in_batches,
     refuse_unknown_kwargs,
+    refuse_vectors_on_metadata_only,
     require_count,
     require_one_per_item,
     validate_score_threshold,
@@ -106,3 +107,17 @@ def test_a_scroll_batch_that_holds_nothing_is_refused_before_the_engine(batch_si
 
     with pytest.raises(ValueError, match=f"batch_size must be at least 1, got {batch_size}"):
         scroll_one_batch(object(), None, batch_size)
+
+
+def test_items_with_a_vector_are_refused_for_a_metadata_only_collection():
+    with pytest.raises(ValueError) as refusal:
+        refuse_vectors_on_metadata_only("rows", "document", ["a", "b"])
+
+    message = str(refusal.value)
+    assert "metadata-only collection 'rows'" in message
+    assert "2 documents" in message and "['a', 'b']" in message
+    assert "nothing was written" in message
+
+
+def test_no_item_with_a_vector_is_fine():
+    refuse_vectors_on_metadata_only("rows", "document", [])

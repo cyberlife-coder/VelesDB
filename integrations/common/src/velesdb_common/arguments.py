@@ -107,6 +107,30 @@ def require_count(name: str, value: Any, *, minimum: int = 1) -> int:
     return value
 
 
+def refuse_vectors_on_metadata_only(collection_name: str, item: str, ids: Sequence[str]) -> None:
+    """Refuse a write of items that carry a vector to a metadata-only collection.
+
+    Such a collection stores no vector, dense or sparse. The 8.2.0 binding's
+    ``upsert_metadata`` took a row with one and dropped the vector; the
+    current binding refuses a dense one and drops a sparse one. The adapter
+    refuses it here, before anything is written, the same on every binding.
+
+    Args:
+        collection_name: The metadata-only collection written to.
+        item: What is written, singular (``"document"``).
+        ids: The ids of the items that carry a vector; none is fine.
+
+    Raises:
+        ValueError: naming the collection and the items.
+    """
+    if ids:
+        raise ValueError(
+            f"The metadata-only collection '{collection_name}' stores no vector, and "
+            f"{len(ids)} {item}s carry one (dense or sparse); nothing was written. "
+            f"Write them to a vector collection, or drop their vectors: {list(ids)[:10]}"
+        )
+
+
 def in_batches(items: Sequence[Any], batch_size: int) -> Iterator[List[Any]]:
     """Cut ``items`` into lists of ``batch_size``, the last one shorter.
 

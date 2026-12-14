@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — Haystack: a document with a vector is refused by a
+  metadata-only collection** (integrations, 2026-12-14). A store aimed at
+  a collection made by `create_metadata_collection` wrote its rows through
+  `upsert_metadata`; on velesdb 8.2.0 a document's embedding was dropped
+  there without a word (the current binding refuses a dense vector with
+  `VELES-014` and still drops a sparse one). After: `write_documents`,
+  `write_documents_streaming` and `stream_insert` refuse, before anything
+  is written, every document that carries an embedding, a
+  `sparse_embedding` or a `sparse_vectors` entry, with a `ValueError`
+  naming the collection and the documents — the same error on every
+  binding (`velesdb_common.arguments.refuse_vectors_on_metadata_only`).
+  **What to change:** write embedded documents to a vector collection, or
+  drop their vectors before writing them to a metadata-only one.
+
 - **BREAKING — Haystack: nothing a `Document` carries is dropped**
   (integrations, 2026-12-14). `write_documents` kept a document's id,
   content, meta and embedding, and wrote its `sparse_embedding` and `blob`
