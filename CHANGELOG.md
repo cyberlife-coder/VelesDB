@@ -1395,6 +1395,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/tests/test_crate_contract_pages.py` now holds the eleven crate
   pages to the links, lints, CI legs and dependents they name.
 
+- **Six guide pages no longer describe what the engine does not do** (docs,
+  2026-12-14). `docs/guides/SERVER_REST_TOUR.md` queried a sparse index no
+  earlier step had written, on a collection the tour had not created; the
+  section now upserts a point carrying both `sparse_vector` and a named
+  `sparse_vectors` entry (the index is created by that upsert), queries
+  each, and states the `400` / `VELES-009` answer for an index that does
+  not exist. Its edge deletion moved after the `MATCH` examples.
+  `docs/guides/GRAPH_PATTERNS.md` posted an edge to `/graph/edges` of a
+  collection it never created; it now creates the collection, says that the
+  name `knowledge` collides with other guides, and adds the edge through
+  `/relations`, the route a vector collection answers.
+  `docs/VELESQL_SPEC.md` and `docs/guides/MULTIMODEL_QUERIES.md` presented
+  `graph_score` as a component a query can rank by: the engine tags
+  `vector_score` and `bm25_score` only, the name is reserved and never
+  populated, and the examples that ordered or fused by it are rewritten on
+  components that exist. `docs/guides/USE_CASES.md` read fields
+  `matchQuery` does not return. `docs/reference/api-reference.md` now says
+  that the three `/indexes` routes serve vector collections and answer
+  `404` on the others. `velesdb_icon_pack/README.md` says which copy of the
+  icon each page reads.
 - **`cargo make`, the cargo aliases and `local-ci.ps1` run the workflows'
   sweeps** (tooling, 2026-12-14). `Makefile.toml` described its one clippy
   task as "mirrors CI": it passed three features fewer than the first sweep
