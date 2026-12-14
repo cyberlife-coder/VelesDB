@@ -1395,6 +1395,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/tests/test_crate_contract_pages.py` now holds the eleven crate
   pages to the links, lints, CI legs and dependents they name.
 
+- **`cargo make`, the cargo aliases and `local-ci.ps1` run the workflows'
+  sweeps** (tooling, 2026-12-14). `Makefile.toml` described its one clippy
+  task as "mirrors CI": it passed three features fewer than the first sweep
+  of the `lint` job, never ran the second, and lacked the job's two `-A`
+  flags, so it denied two lints the workspace allows. `scripts/local-ci.ps1`
+  called the same shortened pass "word for word the strict clippy of
+  ci.yml" and ran its tests with `--all-features` and no exclusion, and the
+  `lint` and `test-all` aliases of `.cargo/config.toml` passed
+  `--all-features` too — the flag the contract says not to substitute,
+  since the workspace has features CI never enables together. The clippy
+  task is now the first sweep and a `clippy-no-gpu` task the second (`check`
+  and `ci` depend on both), the PowerShell script runs both, the aliases are
+  the first sweep and the contract's test command, and every workspace test
+  run leaves out the two binding crates. Task descriptions say what each
+  task runs; `cargo make ci` is described as a subset of the jobs
+  `CI Success` needs. Stale comments of `ci.yml` are corrected with no step
+  changed: its header said every job, `ci-success` included, carries the
+  title-edit guard (three do not, and `CI Success` mirrors the real run's
+  verdict instead), and another said `gate-contracts.yml` is not in
+  `CI Success`'s needs (it is).
 - **A local workspace sweep covers what the workflows' sweep of that tool
   covers** (docs + tooling, 2026-12-14). `.githooks/pre-push` left
   `velesdb-node` out of its clippy run for "N-API link on --all-targets",

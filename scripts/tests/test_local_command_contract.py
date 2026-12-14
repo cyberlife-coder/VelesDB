@@ -25,7 +25,13 @@ tests; each had its own idea of the features and of the crates to leave out
 napi's `dyn-symbols` feature removed, and kept in test runs elsewhere). A
 printed clippy sweep is one the `lint` job runs; a workspace-wide clippy run
 leaves out the crates those sweeps leave out, and a workspace-wide test run
-the crates the workflows' own workspace test run leaves out.
+the crates the workflows' own workspace test run leaves out. `Makefile.toml`
+is held to the same two rules: its clippy tasks said "mirrors CI" over one
+sweep with other features and without the job's two `-A` flags. So are the
+two cargo aliases of `.cargo/config.toml`, which passed `--all-features`, the
+flag method 10 of AGENTS.md says not to substitute for the job's features,
+and `scripts/local-ci.ps1`, whose one clippy pass was "word for word the
+strict clippy of ci.yml" with three features fewer.
 
 Regex over the workflow text, not PyYAML, for the reason
 `test_ci_gate_reachability.py` gives: a suite about the gates stays buildable
@@ -35,6 +41,7 @@ from the standard library alone.
 from __future__ import annotations
 
 import re
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -162,6 +169,19 @@ def workflow_test_sweeps() -> "list[str]":
     joined = re.sub(r"\\\n\s*", " ", text)
     covered = re.findall(r"cargo llvm-cov [^\n]*--workspace[^\n]*", joined)
     return sweeps(text, "test") + covered
+
+
+def make_commands(tool: str) -> "dict[str, str]":
+    """The workspace-wide `cargo <tool>` tasks of `Makefile.toml`, as command lines."""
+    makefile = tomllib.loads(_read("Makefile.toml"))
+    commands = {}
+    for name, task in makefile["tasks"].items():
+        args = task.get("args", [])
+        if task.get("command") != "cargo" or args[:2] != [tool, "--workspace"]:
+            continue
+        line = " ".join(["cargo", *args])
+        commands[name] = re.sub(r"\$\{(\w+)\}", lambda m: makefile["env"][m.group(1)], line)
+    return commands
 
 
 def left_out(commands: "list[str]") -> "frozenset[str]":
@@ -307,6 +327,71 @@ class WorkspaceSweepTests(unittest.TestCase):
                 with self.subTest(source=source, command=command[:90]):
                     self.assertIn("--test-threads=1", command)
         self.assertGreaterEqual(found, 6)
+
+
+class MakefileTaskTests(unittest.TestCase):
+    """`cargo make` runs the sweeps the workflows run, not sweeps of its own."""
+
+    def test_the_clippy_tasks_are_the_sweeps_of_the_lint_job(self) -> None:
+        tasks = make_commands("clippy")
+        self.assertEqual(len(tasks), len(ci_clippy_sweeps()))
+        self.assertEqual(set(map(sweep_shape, tasks.values())), set(map(sweep_shape, ci_clippy_sweeps())))
+
+    def test_the_gates_run_every_clippy_task(self) -> None:
+        tasks = tomllib.loads(_read("Makefile.toml"))["tasks"]
+        for gate in ("check", "ci"):
+            with self.subTest(gate=gate):
+                self.assertLessEqual(set(make_commands("clippy")), set(tasks[gate]["dependencies"]))
+
+    def test_the_test_task_is_the_workspace_test_run_of_the_workflows(self) -> None:
+        commands = make_commands("test")
+        self.assertEqual(list(commands), ["test"])
+        self.assertEqual(sweep_shape(commands["test"])[1], left_out(workflow_test_sweeps()))
+        self.assertIn("--test-threads=1", commands["test"])
+
+
+class CargoAliasTests(unittest.TestCase):
+    """`cargo lint` and `cargo test-all` are sweeps the workflows run."""
+
+    def setUp(self) -> None:
+        aliases = tomllib.loads(_read(".cargo/config.toml"))["alias"]
+        self.aliases = {name: "cargo " + command for name, command in aliases.items()}
+
+    def test_no_alias_enables_every_feature(self) -> None:
+        for name, command in self.aliases.items():
+            with self.subTest(alias=name):
+                self.assertNotIn("--all-features", command)
+
+    def test_the_lint_alias_is_a_sweep_of_the_lint_job(self) -> None:
+        ran = set(map(sweep_shape, ci_clippy_sweeps()))
+        self.assertIn(sweep_shape(self.aliases["lint"]), ran)
+        self.assertEqual(sweeps(self.aliases["lint"], "clippy"), [self.aliases["lint"]])
+
+    def test_the_test_alias_is_the_workspace_test_run_of_the_workflows(self) -> None:
+        command = self.aliases["test-all"]
+        self.assertEqual(sweeps(command, "test"), [command])
+        self.assertEqual(sweep_shape(command)[1], left_out(workflow_test_sweeps()))
+        self.assertIn("--test-threads=1", command)
+
+
+class PowerShellReplayTests(unittest.TestCase):
+    """`scripts/local-ci.ps1` runs the sweeps the workflows run."""
+
+    def setUp(self) -> None:
+        # PowerShell continues a line with a backtick where a shell uses a backslash.
+        self.script = re.sub(r"`\n\s*", " ", _read("scripts/local-ci.ps1"))
+
+    def test_the_clippy_passes_are_the_sweeps_of_the_lint_job(self) -> None:
+        passes = sweeps(self.script, "clippy")
+        self.assertEqual(len(passes), len(ci_clippy_sweeps()))
+        self.assertEqual(set(map(sweep_shape, passes)), set(map(sweep_shape, ci_clippy_sweeps())))
+
+    def test_the_test_pass_is_the_workspace_test_run_of_the_workflows(self) -> None:
+        self.assertNotIn("--all-features", self.script)
+        passes = sweeps(self.script, "test")
+        self.assertEqual(len(passes), 1, passes)
+        self.assertEqual(sweep_shape(passes[0])[1], left_out(workflow_test_sweeps()))
+        self.assertIn("--test-threads=1", passes[0])
 
 
 if __name__ == "__main__":

@@ -389,6 +389,15 @@ def step_condition(step_block: str) -> str:
     return match.group(1).strip() if match else ""
 
 
+def first_other_guard(condition: str, checkouts: "list[str]") -> str:
+    """The condition of the first conditioned checkout a step does not share, or ""."""
+    for checkout in checkouts:
+        guard = step_condition(checkout)
+        if guard and guard != condition:
+            return guard
+    return ""
+
+
 def steps_running_scripts_without_checkout(
     workflow_text: str, job: str
 ) -> "list[tuple[str, str, str]]":
@@ -402,18 +411,14 @@ def steps_running_scripts_without_checkout(
     block = strip_comments(job_block(workflow_text, job))
     steps = step_blocks(block)
     checkouts = [s for s in steps if CHECKOUT_STEP_RE.search(s)]
-    if not checkouts:
-        return []
     offenders = []
     for step in steps:
         if CHECKOUT_STEP_RE.search(step) or not SCRIPT_INVOCATION_RE.search(step):
             continue
         condition = step_condition(step)
-        for checkout in checkouts:
-            guard = step_condition(checkout)
-            if guard and guard != condition:
-                offenders.append((step.split("\n")[0].strip(), condition, guard))
-                break
+        guard = first_other_guard(condition, checkouts)
+        if guard:
+            offenders.append((step.split("\n")[0].strip(), condition, guard))
     return offenders
 
 
@@ -1494,9 +1499,10 @@ JOB_ID_RE = re.compile(r"^  ([a-z][a-z0-9_-]*):$", re.MULTILINE)
 # body. Guarded, it was skipped exactly when the thing it reads changed, so a
 # PR opened clean and then edited to reintroduce an attribution trailer was
 # never re-checked — which is how the trailer on #2157 survived its first edit.
-# It surfaces such a violation rather than blocking it: `CI Success` keeps its
-# own guard, so the required check stays skipped on a body edit and the next
-# push blocks normally.
+# It surfaces such a violation rather than blocking it: on a body edit
+# `CI Success` reports the verdict of the run that did the work for the same
+# commit and does not read this job's result, and the next push blocks
+# normally.
 RETARGET_GUARD_EXEMPT = {
     "mcp-doc-contract": "runs the guard self-tests; must never be skippable",
     "pr-governance": "reads the title and body; skipping it on an edit is skipping its input",

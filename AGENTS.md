@@ -178,7 +178,7 @@ to read `ci.yml`, not to remember it.** A `--lib`-only clippy run missed
 workspace has features CI never enables together (`loom` needs `--cfg loom`,
 `bench-sift1m` links a TLS stack), so `--all-features` answers a question CI
 never asks — this very rule said to use it until #2350, contradicting the
-block above and the workflow both. `bash scripts/local-ci.sh` exists so the
+pre-push commands and the workflow both. `bash scripts/local-ci.sh` exists so the
 flags come from the file rather than from anyone's memory; run it, and check
 `git branch --show-current` before trusting any validation run. For a new
 dependency advisory, bump the lockfile surgically (edit version+checksum,
