@@ -12,6 +12,8 @@ What it does. For each page of `PAGES`, every code block labelled as shell
 each command whose first word is `curl` is run with the real `curl`, with the
 words the page wrote. Only one thing is changed: a word that is a URL on the
 server the page names (`http://localhost:8080`) starts with `--server` instead.
+curl is started with `-q` as its first argument, so it reads no `.curlrc`: a
+proxy or a resolve rule of the user's own is never applied to the replay.
 The status of the answer is then held to what the page announces:
 
   * any 2xx, when the page says nothing;
@@ -256,7 +258,7 @@ class Runner:
     def answer(self, step: Step, where: str) -> tuple[str, str]:
         """The status and the body curl got for `step`."""
         words = [self.server + word[len(ORIGIN) :] if _is_origin(word) else word for word in step.words]
-        argv = [self.curl, "--silent", "--show-error", "--max-time", MAX_TIME, "--write-out", "\n%{http_code}", *words]
+        argv = [self.curl, "-q", "--silent", "--show-error", "--max-time", MAX_TIME, "--write-out", "\n%{http_code}", *words]
         try:
             with tempfile.TemporaryDirectory() as scratch:
                 done = subprocess.run(argv, input=step.stdin.encode("utf-8"), capture_output=True, cwd=scratch, check=False)

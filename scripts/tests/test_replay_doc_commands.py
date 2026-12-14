@@ -103,6 +103,13 @@ class RunTests(unittest.TestCase):
         self.assertEqual(second[second.index("-X") :][:6], ["-X", "POST", f"{SERVER}/v1/b", "-H", "Content-Type: application/json", "-d"])
         self.assertIn('{"name": "two words"}', second)
 
+    def test_curl_reads_no_configuration_file(self) -> None:
+        # `-q` must be the first argument, or curl has read ~/.curlrc (a
+        # proxy, a resolve rule) before it sees it.
+        run = Replay(self, "# Tour\n\n" + fence(f"curl {HOST}/v1/a"))
+        self.assertEqual(run.code, 0, run.out + run.err)
+        self.assertEqual(run.calls[0]["argv"][0], "-q")
+
     def test_each_command_is_printed_with_its_line_and_status(self) -> None:
         run = Replay(self, "# Tour\n\n" + fence(f"curl {HOST}/v1/a"))
         self.assertIn(f"{PAGE}:4: 200 curl {HOST}/v1/a", run.out)
@@ -437,6 +444,24 @@ class WiringTests(unittest.TestCase):
         self.assertNotIn("continue-on-error", steps[0])
         last = [line.strip() for line in steps[0].splitlines() if line.strip()][-1]
         self.assertEqual(last, f"python3 scripts/{SCRIPT_PATH.name} --server http://127.0.0.1:18080", "the replay's exit is the step's")
+
+    def replay_step(self) -> "list[str]":
+        """The lines of the one step of the `test` job that runs the replay."""
+        workflow = gates.strip_comments(gates.CI_WORKFLOW.read_text(encoding="utf-8"))
+        step = next(step for step in gates.step_blocks(gates.job_block(workflow, "test")) if SCRIPT_PATH.name in step)
+        return [line.strip() for line in step.splitlines()]
+
+    def test_the_server_the_replay_runs_against_makes_no_update_check(self) -> None:
+        # Set by the command that starts it, not by an `env:` a later edit can drop.
+        server = [line for line in self.replay_step() if "target/debug/velesdb-server" in line]
+        self.assertEqual(len(server), 1, "the step starts one server")
+        self.assertTrue(server[0].startswith("VELESDB_NO_UPDATE_CHECK=1 "), "the server is started with no update check")
+
+    def test_the_step_s_own_probes_read_no_curlrc(self) -> None:
+        probes = [line for line in self.replay_step() if line.startswith(("if curl", "if ! curl"))]
+        self.assertEqual(len(probes), 2, "the wait loop's probe and the last one")
+        for probe in probes:
+            self.assertIn("curl -q ", probe)
 
 
 if __name__ == "__main__":

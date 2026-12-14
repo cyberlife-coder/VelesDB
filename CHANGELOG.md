@@ -1196,8 +1196,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   body, `-G`, `--url`, `-s`, `-S`), so a proxy (`-x`, `--preproxy`,
   `--socks5`), a `--resolve` or `--connect-to` rule, a config file (`-K`),
   a socket, an interface, `-L`, `-f`, `-o`, `-w`, `-I` or any option the
-  list does not name is a finding and sends nothing. The `server` leg of the `test` job starts the debug binary it has
-  just tested on an empty directory and replays the pages; the path filter
+  list does not name is a finding and sends nothing; curl itself starts
+  with `-q`, so a `~/.curlrc` of the runner (a proxy, a resolve rule) is
+  never read. The `server` leg of the `test` job starts the debug binary it
+  has just tested on an empty directory, with `VELESDB_NO_UPDATE_CHECK=1` on
+  the command that starts it so it makes no update check, and replays the
+  pages; the path filter
   of `ci.yml` counts each of them as a change that starts the leg. The
   search modes guide joined the list once its REST examples ran: they
   searched a `docs` collection the page never created, and six of them

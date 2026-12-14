@@ -1015,20 +1015,18 @@ jobs:
       # makes no outbound request.
       - name: Replay the REST tour against this checkout's server
         if: needs.code-changed.outputs.relevant == 'true' && (matrix.leg == 'server')
-        env:
-          VELESDB_NO_UPDATE_CHECK: "1"
         run: |
           cargo build -p velesdb-server --features ${{ matrix.feat }}
           data="$(mktemp -d)"
-          target/debug/velesdb-server --host 127.0.0.1 --port 18080 --data-dir "$data" > "$data/server.log" 2>&1 &
+          VELESDB_NO_UPDATE_CHECK=1 target/debug/velesdb-server --host 127.0.0.1 --port 18080 --data-dir "$data" > "$data/server.log" 2>&1 &
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           for _ in $(seq 1 60); do
-            if curl --silent --fail --output /dev/null http://127.0.0.1:18080/v1/health; then break; fi
+            if curl -q --silent --fail --output /dev/null http://127.0.0.1:18080/v1/health; then break; fi
             if ! kill -0 "$server" 2>/dev/null; then break; fi
             sleep 1
           done
-          if ! curl --silent --fail --output /dev/null http://127.0.0.1:18080/v1/health; then
+          if ! curl -q --silent --fail --output /dev/null http://127.0.0.1:18080/v1/health; then
             echo "::error::velesdb-server did not answer /v1/health within 60 s; its log follows"
             cat "$data/server.log"
             exit 1
