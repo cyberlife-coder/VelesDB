@@ -510,6 +510,11 @@ memory variable or `stop`), the output under `output_key` (unset: the only
 output, else `output`). A turn it cannot resolve raises `ValueError` and
 nothing is stored.
 
+`VelesDBProceduralMemory.learn` takes a `metadata` argument, but the engine
+keeps a procedure's name, steps, embedding and confidence and no metadata: a
+metadata other than `None` or `{}` raises `ValueError` before the name is
+embedded or anything is stored, instead of being dropped.
+
 ### Chat memory timestamps
 
 `VelesDBChatMemory` stamps each message in Unix seconds, the unit the

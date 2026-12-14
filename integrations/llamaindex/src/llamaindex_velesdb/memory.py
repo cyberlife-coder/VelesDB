@@ -24,6 +24,7 @@ from velesdb_common.memory import (
     chronological,
     format_procedural_results,
     parse_event_entry,
+    refuse_unkept_metadata,
     resolve_procedure_id,
     store_procedure,
 )
@@ -110,11 +111,17 @@ class VelesDBSemanticMemory(_VelesDBMemoryBase):
             fact_id: Unique numeric identifier for the fact.
             text: Text content of the knowledge.
             embedding: Vector representation matching the configured dimension.
-            metadata: Unused; reserved for future payload support.
+            metadata: ``None`` or ``{}``. The engine keeps a fact's id, text
+                and embedding and no metadata, so any other value is
+                refused rather than dropped.
 
         Raises:
-            ValueError: If ``text`` is empty or ``embedding`` is empty.
+            ValueError: If ``metadata`` is given (see above), or ``text`` or
+                ``embedding`` is empty.
         """
+        refuse_unkept_metadata(
+            "VelesDBSemanticMemory.add_fact", "a fact's id, text and embedding", metadata
+        )
         if not text:
             raise ValueError("text must not be empty")
         if not embedding:
@@ -483,13 +490,21 @@ class VelesDBProceduralMemory(_VelesDBMemoryBase):
         Args:
             name: Human-readable identifier for the procedure.
             steps: Ordered list of action steps.
-            metadata: Unused; reserved for future payload support.
+            metadata: ``None`` or ``{}``. The engine keeps a procedure's
+                name, steps, embedding and confidence and no metadata, so
+                any other value is refused rather than dropped.
             embedding: Optional vector representation for similarity recall.
             confidence: Initial confidence in [0.0, 1.0] (default: 0.5).
 
         Raises:
-            ValueError: If ``name`` or ``steps`` is empty.
+            ValueError: If ``metadata`` is given (see above), or ``name`` or
+                ``steps`` is empty.
         """
+        refuse_unkept_metadata(
+            "VelesDBProceduralMemory.learn",
+            "a procedure's name, steps, embedding and confidence",
+            metadata,
+        )
         self._id_counter = store_procedure(
             self._memory.procedural,
             name,

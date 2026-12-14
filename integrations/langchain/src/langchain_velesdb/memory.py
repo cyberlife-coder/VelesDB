@@ -27,6 +27,7 @@ from velesdb_common.memory import (
     chronological,
     format_procedural_results,
     parse_event_entry,
+    refuse_unkept_metadata,
     resolve_procedure_id,
     store_procedure,
 )
@@ -428,12 +429,23 @@ class VelesDBProceduralMemory:
         Args:
             name: Human-readable identifier for the procedure.
             steps: Ordered list of action steps.
-            metadata: Unused; reserved for future payload support.
+            metadata: ``None`` or ``{}``. The engine keeps a procedure's
+                name, steps, embedding and confidence and no metadata, so
+                any other value is refused rather than dropped.
             embedding: Optional vector representation.  When an
                 ``embeddings`` model is configured and ``embedding`` is
                 omitted, the name is embedded automatically.
             confidence: Initial confidence score in [0.0, 1.0].
+
+        Raises:
+            ValueError: If ``metadata`` is given (see above), before the
+                name is embedded or anything is stored.
         """
+        refuse_unkept_metadata(
+            "VelesDBProceduralMemory.learn",
+            "a procedure's name, steps, embedding and confidence",
+            metadata,
+        )
         emb = embedding
         if emb is None and self._embeddings is not None:
             emb = self._embeddings.embed_query(name)

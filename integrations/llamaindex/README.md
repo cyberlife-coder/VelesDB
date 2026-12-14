@@ -710,6 +710,13 @@ from `inputs` under `input` or `human_input` and the reply from `outputs`
 under `output` or `response`; each dict carries exactly one of its keys,
 else `ValueError` and nothing is stored.
 
+`VelesDBEpisodicMemory.record_event(metadata=...)` stores the dict with the
+event. `VelesDBSemanticMemory.add_fact` and `VelesDBProceduralMemory.learn`
+take a `metadata` argument too, but the engine keeps a fact's id, text and
+embedding, and a procedure's name, steps, embedding and confidence, and no
+metadata: a metadata other than `None` or `{}` raises `ValueError` before
+anything is stored, instead of being dropped.
+
 See `llamaindex_velesdb/memory.py` for the full per-class API. The
 companion `GraphLoader`, `GraphRetriever`, and `GraphQARetriever` exports
 (top of the public namespace) are documented in the Graph Retrieval

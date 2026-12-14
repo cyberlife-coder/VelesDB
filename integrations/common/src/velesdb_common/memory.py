@@ -12,6 +12,32 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 MILLISECOND_STAMPS_FROM = 10**11
 
 
+def refuse_unkept_metadata(method: str, kept: str, metadata: Any) -> None:
+    """Refuse a ``metadata`` argument the engine has no room to keep.
+
+    ``velesdb``'s semantic and procedural memories store a fixed record (a
+    fact's id, text and embedding; a procedure's id, name, steps, embedding
+    and confidence). A method that takes ``metadata`` for interface parity
+    calls this first, so a metadata that would be dropped is refused before
+    anything is stored; ``None`` and ``{}`` drop nothing and pass.
+
+    Args:
+        method: The refusing method, as the message names it.
+        kept: What the engine keeps, as the message names it.
+        metadata: The caller's argument.
+
+    Raises:
+        ValueError: ``metadata`` is neither ``None`` nor an empty dict.
+    """
+    if metadata is None or metadata == {}:
+        return
+    raise ValueError(
+        f"{method}(metadata=...) is refused: velesdb keeps {kept} and no "
+        "metadata, so it would be dropped. Leave metadata out, or keep it "
+        "yourself under the id."
+    )
+
+
 def store_procedure(
     procedural: Any,
     name: str,
