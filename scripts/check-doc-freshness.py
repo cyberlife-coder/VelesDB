@@ -158,7 +158,7 @@ HISTORICAL_VERSION_CONTEXT_RE = re.compile(
 # qualifiers above, which may stand anywhere in the sentence, a floor is the
 # phrase around the version itself, so `at least two nodes run velesdb-core
 # X.Y.Z` stays a current claim. `since X.Y.Z` is read above. One list for the
-# guard and for scripts/bump_version.py, which asks this module. `\0` stands
+# guard and for the release bumper, which asks this module. `\0` stands
 # for the version in its sentence.
 MINIMUM_VERSION_RE = re.compile(r"(?:\bat\s+least|>=|≥)\s*\0|\0\s*or\s+(?:later|newer|above|higher)\b", re.IGNORECASE)
 
