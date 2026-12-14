@@ -160,13 +160,11 @@ These are **not the same number** as the canonical 450 µs. The README explicitl
 - **Codacy Cloud (the measure of record):** reports any new function over 50 NLOC. Its verdict is not an input of `CI Success`, so the finding is held by review, not by a check.
 - **Exception:** Codacy `.codacy.yml` excludes test files (`_tests.rs`, `tests/`) from this rule because Arrange-Act-Assert blocks legitimately span more lines.
 
-**Known violations (file NLOC > 500, file-level limit):**
-
-| File | NLOC | Plan |
-|------|------|------|
-| `simd_native/x86_avx512.rs` | ~563 | Hamming/Jaccard split out into `x86_avx512/hamming_jaccard.rs` (#2396); intrinsics block remains dense |
-
-It is tracked but does not block release because it is a SIMD intrinsics block (function-level NLOC is fine; the file-level breach is unavoidable for hand-written intrinsics). `velesdb-server/src/config.rs` and `velesdb-migrate/src/pipeline.rs` crossed the same limit historically; both sit under 500 today (lizard, 2026-11-09: 393 and 477 NLOC).
+**File NLOC > 500 (file-level target).** No job measures it. The measured
+list — 19 production files on 2026-12-14, `simd_native/x86_avx512.rs` among
+them at 563 NLOC, its Hamming/Jaccard kernels already split out (#2396) — is
+in [docs/TECH_DEBT_REGISTRY.md](docs/TECH_DEBT_REGISTRY.md#production-files-over-500-nloc),
+with the measure it comes from. It does not block a release.
 
 ---
 

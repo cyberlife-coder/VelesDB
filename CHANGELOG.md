@@ -1395,6 +1395,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/tests/test_crate_contract_pages.py` now holds the eleven crate
   pages to the links, lints, CI legs and dependents they name.
 
+- **The rules no CI job checks, and the files over the size target, are
+  registered as debt** (docs, 2026-12-14). `docs/TECH_DEBT_REGISTRY.md` gains
+  two entries: the six rules `AGENTS.md` lists as held by review, each with
+  what reports on it today and what does not; and the production files over
+  500 NLOC, as measured — 19 of the 924 non-test Rust files under
+  `crates/*/src`, eleven of them under no exclusion of `.codacy.yml`.
+  `QUALITY_BAR.md` listed one such file as the known violation and
+  `docs/reference/ARCHITECTURE_DIAGRAMS.md` showed "0 violations" in a
+  table that is a snapshot of v1.14.0: the first now points to the measured
+  list, the second is labelled as the snapshot it is. `AGENTS.md` said
+  "44 of the 48 declared gates run on a developer machine"; the local
+  replay declares other counts today, so the sentence names the command
+  that prints them (`bash scripts/local-ci.sh --list`) instead of a number.
 - **The version-stamp guard accepts the release it exists to protect**
   (tooling, 2026-12-14). `scripts/check-version-stamps.py --base` refused
   every added line that carries a version stamp, and the `lint` job runs it

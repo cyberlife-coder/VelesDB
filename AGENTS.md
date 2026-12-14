@@ -69,7 +69,7 @@ Rules of the same standing for a reviewer, which no job of the workflows measure
 - **Cyclomatic complexity ≤ 8** and **function NLOC ≤ 50.** Measured by Codacy Cloud; the per-file exceptions, each with its reason, are in [`.codacy.yml`](.codacy.yml).
 - **Code duplication < 2%.** Measured by jscpd in `scripts/local-ci.ps1` and by Codacy Cloud.
 - **No std clock in wasm-reachable code:** `SystemTime::now()`/`Instant` abort on `wasm32-unknown-unknown`; cfg-gate them (pattern: `now_nanos()` in `velesdb-memory/src/context/memory_bridge.rs`). The wasm-bindgen suites of the `wasm-check` job abort on such a call only on a path they execute.
-- **File NLOC ≤ 500.** The target every new production file is written to. No job measures it and files of the tree are over it; what CI does hold at file level is the coarser 1000-line budget above.
+- **File NLOC ≤ 500.** The target every new production file is written to. No job measures it and files of the tree are over it — the measured list is in [TECH_DEBT_REGISTRY.md](docs/TECH_DEBT_REGISTRY.md#production-files-over-500-nloc); what CI does hold at file level is the coarser 1000-line budget above.
 - **Locks: `parking_lot` only** in production code, never `std::sync` (no poisoning). Follow lock ordering in [CONCURRENCY_MODEL.md](docs/CONCURRENCY_MODEL.md). Test modules are outside the rule and some use `std::sync::Mutex`.
 
 ### Crate quirks that `ls` won't tell you
@@ -87,8 +87,9 @@ mobile device builds with `release-mobile` (both `panic = "unwind"`); `velesdb-w
 **Run `bash scripts/local-ci.sh` first.** It does not reproduce the commands
 below from memory: it *reads* `.github/workflows/ci.yml` and replays the steps
 of the `lint` and `hygiene` jobs as written, reporting each one, and telling a
-missing tool (exit 127) apart from a refusal. 44 of the 48 declared gates run
-on a developer machine; the rest need the runner.
+missing tool (exit 127) apart from a refusal. Most of the steps those two jobs
+declare run on a developer machine and a few need the runner:
+`bash scripts/local-ci.sh --list` prints both counts, read from the workflow.
 
 The authoritative command list lives in [CONTRIBUTING.md](CONTRIBUTING.md) and, for replay, in `bash scripts/local-ci.sh` — which *reads* `.github/workflows/ci.yml` instead of reproducing it, so it cannot drift. Run it before every push; while iterating on one gate, run that gate alone (commands in CONTRIBUTING.md). The listing that used to sit here was a copy, and a copy drifts — measurably, until #2350, when it was missing a whole clippy pass and four features and contributors following it shipped red pipelines. Where any copy and `ci.yml` disagree, `ci.yml` wins and the copy is the defect.
 
