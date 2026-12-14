@@ -624,8 +624,8 @@ More patterns: [GRAPH_PATTERNS.md](GRAPH_PATTERNS.md).
 ## 6. Property indexes
 
 A property index belongs to a vector collection and is keyed by a node label
-and one of its properties: here the `name` of the `Person` points section 5
-stored in `demo`.
+and one of its properties. The calls below declare one on `name` for the label
+`Person` in `demo`, list the indexes of the collection, and drop the index.
 
 ```bash
 # List indexes on a collection

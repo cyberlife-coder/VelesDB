@@ -1159,7 +1159,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compiled in by the `swagger-ui` feature; the `200` of such a build was
   not measured here, its build script downloads the UI. The tour also says
   that no REST route stores a node embedding, so `/graph/search` returns an
-  empty list over REST.
+  empty list over REST. Its property index section no longer presents the
+  index as covering the `Person` points stored before it: listed after
+  those points, or after points written once it exists, an index declared
+  over REST reports a `cardinality` of 0, so the section states the key the
+  calls declare and nothing about what the index holds.
   `scripts/replay-doc-commands.py` runs every `curl` command of the pages
   of its `PAGES` list (the tour, for now), in page order, against a server
   URL, reading the page with the shell lexer the curl guard uses. A command
