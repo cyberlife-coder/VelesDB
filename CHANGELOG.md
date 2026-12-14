@@ -1528,8 +1528,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now reads it among the memory train's lines (`MEMORY_TARGETS`, reader
   `memory_cadence`), so the next memory release fails its check until the
   line follows. The line that opens the memory section of `ROADMAP.md` had
-  the same fault, `velesdb-memory` (0.17.1): it says 0.18.0, a catch-up the
-  stamp guard accepts, and is read the same way (reader
+  the same fault, `velesdb-memory` (0.17.1): it says 0.18.0, the line the
+  memory bumper writes, and is read the same way (reader
   `roadmap_memory_line`). So did the crates.io row of the channel table in
   `docs/contributing/RELEASE.md`, `velesdb-memory (0.1.0 cadence, ...)`,
   written at 0.1.0 and left there by every memory release since: it says
@@ -1652,19 +1652,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that names a memory version as history (`since velesdb-memory 0.14.1`, the
   version a benchmark measured) is no target. The reader of the release
   guide's row no longer reads the line after the row.
-- **A stamp a release missed can be brought up to its owner's version**
-  (tooling, 2026-12-14). `scripts/check-version-stamps.py --base` refused
-  every edit of a stamp line outside a release, so a line the release left
-  behind could not be fixed at all: `ROADMAP.md` still named
-  `velesdb-memory` 0.17.1 with the crate at 0.18.0, and no later release
-  rewrites that line. A catch-up is now accepted: a stamp line stale against
-  an owner the diff does not move, rewritten with that owner's version and
-  nothing else, into a line that carries no other stray. A wrong value, any
-  other change to the line, an edit of a line that is already current, and
-  a stamp current at the base whose owner goes back are refused as before;
-  a refused edit that carries a stray now names it.
-  `docs/contributing/RELEASE.md` and `scripts/guards.json` state the rule,
-  and the registry names what a catch-up cannot reach.
+- **A stamp line is accepted only as the line a bumper writes, on both
+  trains** (tooling, 2026-12-14). `scripts/check-version-stamps.py --base`
+  refused every edit of a stamp line outside a release, so a line a release
+  left behind could not be fixed: `ROADMAP.md` still named `velesdb-memory`
+  0.17.1 with the crate at 0.18.0. An edited stamp line, on either side of
+  the diff, is now accepted iff it is the line the bumpers write there from
+  the base page for the version each owner declares at the head
+  (`bump_version.py` for the workspace, `bump_version.py --memory` for the
+  memory train, both composed on a line they share): a release of either
+  train, and a stale line brought up by running the bumper at the current
+  version. A memory release moving the `velesdb-node` README footer, which
+  the guard refused, now passes; half of that footer brought up is refused;
+  a line that names a memory version as history (a benchmark's version, a
+  `velesdb>=` floor, the release a change came in) is refused, since no
+  bumper writes it; a stamp line moved, even within the lines a diff
+  changes, is refused; a value the bumper does not write on the
+  architecture page's memory line is refused by this guard and not only by
+  `check-version-sync.py`. `docs/contributing/RELEASE.md` and
+  `scripts/guards.json` state the rule.
 - **The version-stamp guard holds each stamp to the train that owns it**
   (tooling, 2026-12-14). The guard's text said every stamp of a changed
   line carries the value its owner now has; the code accepted the value of

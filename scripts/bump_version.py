@@ -472,7 +472,12 @@ def load_version_sync():
     if _SYNC is None:
         import importlib.util
 
-        sync_path = REPO_ROOT / "scripts" / "check-version-sync.py"
+        # Next to this script, whatever root a run is given: the sync check
+        # imports its sibling modules from there.
+        scripts = str(Path(__file__).resolve().parent)
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        sync_path = Path(scripts) / "check-version-sync.py"
         spec = importlib.util.spec_from_file_location("check_version_sync_for_bump", sync_path)
         if spec is None or spec.loader is None:  # pragma: no cover - defensive
             raise RuntimeError(f"cannot load {sync_path}")
