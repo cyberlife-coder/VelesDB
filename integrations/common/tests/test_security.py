@@ -403,3 +403,14 @@ def test_a_collection_name_with_a_line_end_is_refused(name):
 def test_a_column_name_with_a_line_end_is_refused(name):
     with pytest.raises(SecurityError):
         security.validate_column_name(name)
+
+
+def test_validate_weight_refuses_nan():
+    """NaN compares false to both bounds; it was accepted as a weight."""
+    with pytest.raises(SecurityError, match="lambda_mult"):
+        validate_weight(float("nan"), "lambda_mult")
+
+
+def test_validate_weight_names_the_parameter_for_a_bool():
+    with pytest.raises(SecurityError, match="lambda_mult must be a number, not bool"):
+        validate_weight(True, "lambda_mult")

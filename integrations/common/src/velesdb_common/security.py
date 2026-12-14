@@ -195,13 +195,14 @@ def validate_weight(weight: float, name: str = "weight") -> float:
         Validated weight.
 
     Raises:
-        SecurityError: If weight is out of range.
+        SecurityError: If weight is not a number (a bool is not one), is NaN,
+            or is out of range.
     """
     if isinstance(weight, bool):
-        raise SecurityError("Weight must be a number, not bool")
+        raise SecurityError(f"{name} must be a number, not bool")
     if not isinstance(weight, (int, float)):
         raise SecurityError(f"{name} must be a number, got {type(weight).__name__}")
-    if weight < 0.0 or weight > 1.0:
+    if not 0.0 <= weight <= 1.0:
         raise SecurityError(f"{name} must be between 0.0 and 1.0, got {weight}")
     return float(weight)
 

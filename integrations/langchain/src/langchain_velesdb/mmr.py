@@ -24,7 +24,7 @@ from langchain_core.documents import Document  # nosemgrep: ai.python.detect-lan
 from velesdb_common.arguments import refuse_unknown_kwargs, require_one_per_item
 from velesdb_common.scores import metric_higher_is_better, pair_similarity, to_similarity
 
-from langchain_velesdb.security import validate_k, validate_text
+from langchain_velesdb.security import validate_k, validate_text, validate_weight
 
 
 def cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
@@ -91,8 +91,10 @@ def mmr_select(
         selection order.
 
     Raises:
-        ValueError: If there is not one relevance per candidate.
+        ValueError: If there is not one relevance per candidate, or
+            ``lambda_mult`` is not a number in ``[0, 1]``.
     """
+    validate_weight(lambda_mult, "lambda_mult")
     require_one_per_item("candidate", len(candidate_embeddings), relevances=relevances)
     if k <= 0 or not candidate_embeddings:
         return []
@@ -160,6 +162,7 @@ class MMRSearchMixin:
                 Defaults to 20.
             lambda_mult: Diversity factor in ``[0, 1]`` — 1 means pure
                 relevance, 0 means maximum diversity. Defaults to 0.5.
+                Anything else (a bool, NaN, a string) is a ``ValueError``.
             filter: Optional metadata filter dict (VelesDB filter format).
             **kwargs: None is read; any keyword is a ``TypeError``.
 
@@ -168,6 +171,7 @@ class MMRSearchMixin:
         """
         refuse_unknown_kwargs("max_marginal_relevance_search", kwargs)
         validate_text(query)
+        validate_weight(lambda_mult, "lambda_mult")
         query_embedding = self._embedding.embed_query(query)
         return self.max_marginal_relevance_search_by_vector(
             query_embedding, k=k, fetch_k=fetch_k,
@@ -194,6 +198,7 @@ class MMRSearchMixin:
         refuse_unknown_kwargs("max_marginal_relevance_search_by_vector", kwargs)
         validate_k(k)
         validate_k(fetch_k, "fetch_k")
+        validate_weight(lambda_mult, "lambda_mult")
         results = self._run_vector_search(list(embedding), fetch_k, filter=filter)
         candidates = self._candidates_with_vectors(results)
         higher_is_better = metric_higher_is_better(self._metric)

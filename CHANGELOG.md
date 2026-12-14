@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — LangChain: `lambda_mult` is a number in [0, 1], or refused**
+  (integrations, 2026-12-14). `max_marginal_relevance_search`, its
+  `_by_vector` variant and `langchain_velesdb.mmr.mmr_select` documented
+  `lambda_mult` as a factor in `[0, 1]` but accepted any value:
+  `lambda_mult=5` ran, and `lambda_mult="x"` failed deep in the selection
+  with `TypeError: can't multiply sequence by non-int of type 'float'`.
+  After: a bool, a non-number, NaN or a value outside `[0, 1]` raises
+  `ValueError` naming `lambda_mult`, before the search runs. The shared
+  `velesdb_common.security.validate_weight` behind it also refuses NaN now
+  (it compared false to both bounds and passed), which applies to
+  `vector_weight` in the LangChain and LlamaIndex hybrid searches too, and
+  names the parameter when it refuses a bool.
+  **What to change:** pass `lambda_mult` between 0 and 1.
+
 - **BREAKING — LangChain: `delete()` without ids is refused** (integrations,
   2026-12-14). `delete()` and `delete(None)` returned `None` and deleted
   nothing, where LangChain's contract reads `None` as "delete everything".

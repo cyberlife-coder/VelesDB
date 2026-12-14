@@ -322,3 +322,26 @@ class TestRedundancyIsOnTheRelevanceScale:
         assert lists[1.0] == nearest
         assert len({tuple(picked) for picked in lists.values()}) > 1, lists
 
+
+class TestLambdaMultIsValidated:
+    """``lambda_mult`` is a number in ``[0, 1]``; anything else is refused."""
+
+    @pytest.mark.parametrize(
+        "bad", [5, 1.5, -0.1, float("nan"), "x", None, True, [0.5]], ids=repr
+    )
+    def test_out_of_range_or_not_a_number(self, store, bad):
+        with pytest.raises(ValueError, match="lambda_mult"):
+            store.max_marginal_relevance_search("q", k=2, fetch_k=3, lambda_mult=bad)
+
+    @pytest.mark.parametrize("bad", [2, "0.5"], ids=repr)
+    def test_by_vector_and_helper_refuse_it_too(self, store, bad):
+        with pytest.raises(ValueError, match="lambda_mult"):
+            store.max_marginal_relevance_search_by_vector(
+                _QUERY_VECTOR, k=2, fetch_k=3, lambda_mult=bad
+            )
+        with pytest.raises(ValueError, match="lambda_mult"):
+            mmr_select([1.0], [[1.0, 0.0]], k=1, lambda_mult=bad)
+
+    @pytest.mark.parametrize("edge", [0, 0.0, 1, 1.0])
+    def test_the_bounds_are_accepted(self, store, edge):
+        assert len(store.max_marginal_relevance_search("q", k=2, fetch_k=3, lambda_mult=edge)) == 2
