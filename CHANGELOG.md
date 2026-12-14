@@ -1348,6 +1348,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An upsert refuses a sparse vector whose indices and values differ in
+  length** (core,
+  2026-12-14). `SparseVector` has public fields and a derived `Deserialize`,
+  and only the REST request parser, VelesQL and WASM checked that the two
+  arrays pair up. A `Point` deserialized from `{"sparse_vector":
+  {"indices": [1, 2, 3], "values": [0.5]}}` and handed to
+  `Collection::upsert` was accepted: the sparse WAL declared a three-pair
+  frame and wrote one pair, so on the next replay the frame extends over
+  the bytes of whatever was appended after it. After: every upsert path
+  returns `InvalidVector` (`sparse vector has 3 indices but 1 values`)
+  before anything is stored (`validation::validate_sparse_vector_is_paired`).
+  The replay consequence is read from the frame code, not reproduced in a
+  test; the test pins the refusal.
+
 - **A scalar subquery in a `UNION` / `INTERSECT` / `EXCEPT` operand is
   resolved** (core, 2026-12-14). Subquery resolution walked the first
   SELECT and the DML statement only. In `SELECT * FROM orders EXCEPT SELECT
