@@ -341,11 +341,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the tree), `velesdb-common` and the package resolved in one
   `pip install`, `pip check`, an assertion that the installed `velesdb` is
   the version and the origin asked for — fatal, where the workflow's inline
-  assertion was pinned by no test — then the suite. `--together` installs
-  the five packages in one environment without their `dev` extras, as a
-  user combining them does, and checks it; `--lowest` pins every framework
-  at the lower bound the package declares; `--plan` prints the steps and
-  runs none. `velesdb-common` gains a `dev` extra (pytest) so that its own
+  assertion was pinned by no test — then the suite; the LlamaIndex suite gets
+  its NLTK data in a 0700 directory next to its environment, created so or
+  made so when found, as the workflow's `install -d -m 0700` step did.
+  `--together` installs the five packages in one environment without their
+  `dev` extras, as a user combining them does, and checks it; `--lowest`
+  pins every framework at the lower bound the package declares; `--plan`
+  prints the steps and runs none. `velesdb-common` gains a `dev` extra (pytest) so that its own
   environment can run its suite. The script is registered in
   `scripts/guards.json` with a refusal vector.
 

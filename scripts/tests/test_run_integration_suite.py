@@ -122,6 +122,62 @@ class OneEnvironmentPerPackage(unittest.TestCase):
         self.assertEqual(steps[-1].env, {"NLTK_DATA": data_dir})
 
 
+#: A stand-in for nltk with its two calls: `download` writes the resource the
+#: way nltk does (`os.makedirs` under the process umask), `find` finds it.
+FAKE_NLTK = """
+import os
+from pathlib import Path
+
+class data:
+    @staticmethod
+    def find(resource, paths):
+        if not (Path(paths[0]) / resource).exists():
+            raise LookupError(resource)
+        return str(Path(paths[0]) / resource)
+
+def download(package, download_dir, quiet, raise_on_error):
+    for name, resource in (("stopwords", "corpora/stopwords"), ("punkt_tab", "tokenizers/punkt_tab")):
+        if name == package:
+            os.makedirs(Path(download_dir) / resource, exist_ok=True)
+    return True
+"""
+
+
+class TheNltkDataDirectoryIsPrivate(unittest.TestCase):
+    """nltk refuses a data directory another account can write to, and the
+    step this script replaced created it `install -d -m 0700`: provisioning
+    leaves it 0700 whether it creates it or finds it, whatever the umask."""
+
+    def provision(self, data_dir: Path, fake: Path) -> "subprocess.CompletedProcess[str]":
+        program = f"import os, sys; os.umask(0o022); sys.path.insert(0, {str(fake)!r})\n{SUITE.PROVISION_NLTK}"
+        return subprocess.run(
+            [sys.executable, "-I", "-c", program, str(data_dir)],
+            capture_output=True, text=True, check=False,
+        )
+
+    def fake_nltk(self, tmp: Path) -> Path:
+        package = tmp / "fake" / "nltk"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text(FAKE_NLTK, encoding="utf-8")
+        return tmp / "fake"
+
+    def test_a_new_directory_is_created_0700(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "env-nltk_data"
+            result = self.provision(data_dir, self.fake_nltk(Path(tmp)))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(data_dir.stat().st_mode & 0o777, 0o700)
+
+    def test_a_directory_others_can_open_is_made_0700(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "env-nltk_data"
+            data_dir.mkdir(mode=0o755)
+            data_dir.chmod(0o755)
+            result = self.provision(data_dir, self.fake_nltk(Path(tmp)))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(data_dir.stat().st_mode & 0o777, 0o700)
+
+
 class TheLowestDeclaredVersions(unittest.TestCase):
     """A declared lower bound that no suite ran on is a guess."""
 

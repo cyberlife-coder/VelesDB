@@ -72,11 +72,16 @@ print(f"velesdb {installed.version} from {came_from}, as asked")
 
 #: argv: the private data directory. llama-index-core's splitter reads these
 #: two; nltk refuses the cache llama-index ships inside site-packages when
-#: another account can write to it, so they are fetched into a 0700 directory.
+#: another account can write to it, so they are fetched into a 0700 directory:
+#: created so, or made so when it is found (the CI step this replaced ran
+#: `install -d -m 0700`, which does both).
 PROVISION_NLTK = """
+import os
 import sys
 import nltk
 data_dir = sys.argv[1]
+os.makedirs(data_dir, mode=0o700, exist_ok=True)
+os.chmod(data_dir, 0o700)
 for package, resource in %r:
     try:
         nltk.data.find(resource, paths=[data_dir])
