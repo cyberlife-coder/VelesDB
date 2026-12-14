@@ -3,7 +3,7 @@
 Owns how a store reaches its collection without creating it
 (``_open_existing_collection``) and the check that the store and the
 collection agree on the metric, the storage mode and the dimension
-(``check_persisted_config``), and provides
+(``check_persisted_config``), and provides ``delete_collection``,
 ``create_metadata_collection``, ``is_metadata_only`` and ``train_pq`` —
 logic that is identical in the LangChain, LlamaIndex and Haystack adapters.
 
@@ -112,6 +112,29 @@ class CollectionAdminMixin:
                 check_persisted_config(stored, self.collection_name, self._persisted_settings())
                 self._collection = stored
         return self._collection
+
+    def delete_collection(self) -> bool:
+        """Drop the store's collection, and the store's handle to it.
+
+        Every document goes with it. The store stays usable: its next write
+        creates the collection again, with the store's own settings (metric,
+        storage mode), and a streaming request made with
+        :meth:`enable_streaming` is applied to the new collection. Dropping
+        the collection through the database instead
+        (``Database.delete_collection``) leaves the store bound to the
+        dropped one.
+
+        Returns:
+            ``True`` if a collection was dropped, ``False`` if none was stored.
+        """
+        stored = self._open_existing_collection()
+        self._collection = None
+        if getattr(self, "_streaming", None) is not None:
+            self._streaming["applied"] = False
+        if stored is None:
+            return False
+        self._get_db().delete_collection(self.collection_name)
+        return True
 
     def enable_streaming(self, config: Any = None) -> None:
         """Enable streaming ingestion: the prerequisite of the streaming inserts.

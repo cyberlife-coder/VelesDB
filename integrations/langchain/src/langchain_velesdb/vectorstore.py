@@ -356,8 +356,8 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         if ids is None:
             raise ValueError(
                 "delete() needs the ids to delete; it does not delete everything "
-                "implicitly. To remove every document, drop the collection: "
-                "store.client.delete_collection(store.collection_name)."
+                "implicitly. To remove every document, drop the collection with "
+                "store.delete_collection(): the next write creates it again."
             )
         if not ids:
             return None

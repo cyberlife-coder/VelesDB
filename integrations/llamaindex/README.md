@@ -115,6 +115,7 @@ the stored collection's is refused the same way.
 | `delete(ref_doc_id)` | Delete the nodes of a document: every node whose source document is `ref_doc_id`, and the node whose id is `ref_doc_id` when it has no source document (it is its own). A node of another document whose id is `ref_doc_id` stays |
 | `delete_nodes(node_ids=None, filters=None)` | Delete nodes by their IDs, by metadata filters, or by both. A call that designates every node is refused — that is `clear()` |
 | `clear()` | Delete every node; the collection stays, with its dimension, metric and storage mode |
+| `delete_collection()` | Drop the collection itself; the next `add` creates it again with the store's settings. Returns whether a collection was dropped |
 | `get_nodes(node_ids=None, filters=None)` | Retrieve nodes by their IDs, by metadata filters, or by both |
 | `get_nodes_by_int_ids(int_ids)` | Retrieve nodes by VelesDB internal point IDs |
 | `flush()` | Flush pending changes to disk |

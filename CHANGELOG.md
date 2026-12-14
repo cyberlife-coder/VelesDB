@@ -167,10 +167,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   2026-12-14). `delete()` and `delete(None)` returned `None` and deleted
   nothing, where LangChain's contract reads `None` as "delete everything".
   After: a `ValueError` that names the call removing every document,
-  `store.client.delete_collection(store.collection_name)`; the store does
-  not wipe a collection implicitly. `delete([])` still deletes nothing.
-  **What to change:** pass the ids, or drop the collection as the message
-  says.
+  `store.delete_collection()`; the store does not wipe a collection
+  implicitly. `delete([])` still deletes nothing.
+  **What to change:** pass the ids, or call `store.delete_collection()`.
 
 - **BREAKING — LangChain: `GraphRetriever` refuses a keyword it does not
   take** (integrations, 2026-12-14). Pydantic dropped an unknown keyword:
@@ -1921,6 +1920,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   explicit error summary instead of silence.
 
 ### Added
+
+- **Integrations: `delete_collection()` on every store** (integrations,
+  2026-12-14). The LangChain, LlamaIndex and Haystack stores get
+  `delete_collection()`: it drops the store's collection and the store's
+  handle to it, so the next write creates the collection again with the
+  store's settings and a streaming request is applied to it. Dropping the
+  collection through the database (`store.client.delete_collection(...)`,
+  which LangChain's `delete()` refusal used to prescribe) left the store
+  bound to the dropped collection: `is_empty()` said `False`, `get_by_ids`
+  read the old points, a search raised `CollectionNotFoundError` and the
+  next write failed with `VELES-007`. Returns whether a collection was
+  dropped.
 
 - **Haystack: sparse and hybrid retrieval, as store methods and pipeline
   components** (integrations, 2026-12-14). The README said a document's

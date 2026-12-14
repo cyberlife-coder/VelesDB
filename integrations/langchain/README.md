@@ -109,6 +109,7 @@ stored value and the argument to pass.
 - `add_texts_streaming(texts, metadatas=None, ids=None, ...)` - Stream-insert via the bounded-channel ingestion pipeline (returns the list of inserted IDs)
 - `stream_insert(texts, metadatas=None, sparse_vectors=None, ids=None)` - Embed and send all texts through `Collection.stream_insert` in one call (append-only)
 - `delete(ids)` - Delete documents by ID
+- `delete_collection()` - Drop the collection and every document in it; the store's next write creates it again with the store's settings. `delete()` without ids is refused and names this call
 - `get_by_ids(ids)` - Retrieve documents by their IDs, in the order asked, each with its `id`
 - `flush()` - Flush pending changes to disk
 
