@@ -38,19 +38,29 @@ done
 python3 scripts/check-version-sync.py  # must report: All versions match
 ```
 
-The `bump_version.py` script automatically updates:
-- `Cargo.toml` (workspace)
-- `sdks/typescript/package.json`
-- `crates/velesdb-python/pyproject.toml`
-- `crates/tauri-plugin-velesdb/guest-js/package.json`
-- `integrations/common/pyproject.toml`
-- `integrations/langchain/pyproject.toml`
-- `integrations/llamaindex/pyproject.toml`
-- `integrations/haystack/pyproject.toml`
-- `integrations/langgraph/pyproject.toml`
-- `demos/rag-pdf-demo/pyproject.toml`
+The script writes three sets of locations and prints one line per file, with
+the number of places it changed:
 
-One file it does not write is the supported-versions table of
+- the root `Cargo.toml`: the `[workspace.package]` version and the version pins
+  of the path dependencies on `crates/`;
+- every entry of `TARGETS` in
+  [`scripts/bump_version.py`](../../scripts/bump_version.py). An entry is a
+  file and the form the version takes in it: a manifest, a lockfile, a
+  Dockerfile label, a `__version__` string, the stamp of a page. That list is
+  the owner, and the place to read the files: this page used to copy ten of its
+  entries under a sentence that read as all of them;
+- the version claims about the engine in the pages the docs freshness guard
+  sweeps. The script loads the guard and asks it for the pages
+  (`scanned_doc_files` in
+  [`scripts/check-doc-freshness.py`](../../scripts/check-doc-freshness.py)), so
+  the two cannot disagree on the set.
+
+An existing file whose pattern matches nothing is printed as `MISS` and the
+script exits 1. It does not write `docs/openapi.{json,yaml}`, which the next
+command regenerates, nor the versions of `velesdb-memory` and of its Node
+addon, which move on their own cadence.
+
+A third thing it does not write is the supported-versions table of
 [`SECURITY.md`](../../SECURITY.md): which rows follow the first one is a support
 decision. At a minor or major release, edit the table by hand, new minor first.
 `check-version-sync.py` refuses a tree whose first `X.Y.x` row is not the
