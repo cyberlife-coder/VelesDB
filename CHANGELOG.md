@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — LlamaIndex: `record_event(metadata=...)` is stored**
+  (integrations, 2026-12-14). `VelesDBEpisodicMemory.record_event` accepted
+  `metadata` and dropped it (its docstring said "Unused"). After: the dict
+  is stored with the event, under `"metadata"` in its JSON description
+  beside `"type"` and `"data"`, and read back by `recent()` and `recall()`;
+  an event recorded without metadata is stored as before. A `metadata`
+  that is not a dict raises `ValueError`.
+  **What to change:** pass `metadata` as a dict, or leave it out.
+
 - **BREAKING — LangChain: `VelesDBChatMemory` refuses a keyword it does not
   read** (integrations, 2026-12-14). The model allows extra fields, for its
   runtime handles, so `VelesDBChatMemory(path=..., bogus=1)` (or a typo

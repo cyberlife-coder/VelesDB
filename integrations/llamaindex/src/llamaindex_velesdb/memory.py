@@ -204,22 +204,32 @@ class VelesDBEpisodicMemory(_EventClock, _VelesDBMemoryBase):
             event_type: Category label for the event (e.g. ``"user_message"``).
             data: Arbitrary data payload serialised into the description.
             embedding: Vector representation for similarity recall.
-            metadata: Unused; reserved for future payload support.
+            metadata: Optional dict stored with the event, under
+                ``"metadata"`` in its JSON description beside ``"type"``
+                and ``"data"``. Omitted from the description when ``None``.
 
         Returns:
             Numeric event ID assigned to the stored event.
 
         Raises:
-            ValueError: If ``event_type`` is empty or ``embedding`` is empty.
+            ValueError: If ``event_type`` is empty, ``embedding`` is empty,
+                or ``metadata`` is given and is not a dict.
         """
         if not event_type:
             raise ValueError("event_type must not be empty")
         if not embedding:
             raise ValueError("embedding must not be empty")
+        entry: Dict[str, Any] = {"type": event_type, "data": data}
+        if metadata is not None:
+            if not isinstance(metadata, dict):
+                raise ValueError(
+                    f"metadata must be a dict, got {type(metadata).__name__}"
+                )
+            entry["metadata"] = metadata
 
         self._event_counter += 1
         event_id = self._event_counter
-        description = json.dumps({"type": event_type, "data": data})
+        description = json.dumps(entry)
         self._memory.episodic.record(
             event_id,
             description,
