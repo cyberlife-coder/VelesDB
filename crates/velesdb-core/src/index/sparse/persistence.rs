@@ -29,7 +29,7 @@ use super::persistence_generation::{
     active_snapshot, prepare_snapshot, publish_snapshot, SnapshotPaths,
 };
 use super::persistence_wal::{
-    read_le_f32, read_le_u64, reset_wal, shared, sync_wal, wal_replay_for_generation,
+    holds_an_entry, read_le_f32, read_le_u64, reset_wal, shared, sync_wal, wal_replay_for_generation,
     wal_replay_in,
 };
 use crate::index::wal_appender::WalTail;
@@ -132,10 +132,8 @@ fn sparse_file_prefix(name: &str) -> String {
 #[must_use]
 pub fn needs_compaction(dir: &Path, name: &str) -> bool {
     let prefix = sparse_file_prefix(name);
-    let wal_dirty = std::fs::metadata(dir.join(format!("{prefix}.wal")))
-        .map(|m| m.len() > 0)
-        .unwrap_or(false);
-    wal_dirty || !dir.join(format!("{prefix}.snapshot")).exists()
+    holds_an_entry(&dir.join(format!("{prefix}.wal")))
+        || !dir.join(format!("{prefix}.snapshot")).exists()
 }
 
 /// Compacts a named sparse index to disk using name-prefixed files.

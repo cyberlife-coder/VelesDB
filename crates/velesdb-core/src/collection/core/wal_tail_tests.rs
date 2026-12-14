@@ -230,3 +230,26 @@ fn a_sparse_vector_stored_behind_a_torn_wal_tail_survives_the_next_open() {
     assert_eq!(files_named(dir.path(), "sparse.wal.unreadable-").len(), 1);
 }
 
+/// A flush publishes a sparse snapshot when the index changed since the
+/// last one — when its WAL holds an entry — and not otherwise: the header
+/// a compaction leaves in the WAL is no change.
+#[test]
+fn a_flush_with_no_sparse_change_publishes_no_new_sparse_snapshot() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let collection = Collection::create(dir.path().to_path_buf(), 4, DistanceMetric::Cosine)
+        .expect("test: create");
+    collection
+        .upsert([sparse_point(1, 7)])
+        .expect("test: upsert");
+    collection.flush_full().expect("test: first snapshot");
+    let manifest = dir.path().join("sparse.snapshot");
+    let published = std::fs::read(&manifest).expect("test: manifest");
+
+    collection.flush_full().expect("test: nothing changed");
+
+    assert_eq!(
+        std::fs::read(&manifest).expect("test: manifest"),
+        published,
+        "no new generation was published"
+    );
+}

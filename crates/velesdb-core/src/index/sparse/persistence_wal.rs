@@ -491,6 +491,20 @@ pub(super) fn reset_wal(tail: &mut WalTail<'_>, wal_path: &Path, generation: u64
     Ok(())
 }
 
+/// Whether the WAL at `wal_path` holds an entry: more than the header a
+/// compaction leaves in it. A file that cannot be read is taken to hold
+/// one — the compaction it asks for reads it properly.
+pub(super) fn holds_an_entry(wal_path: &Path) -> bool {
+    let Ok(len) = std::fs::metadata(wal_path).map(|m| m.len()) else {
+        return false;
+    };
+    match read_wal_generation(wal_path) {
+        Ok(Some(_)) => len > WAL_HEADER_LEN as u64,
+        Ok(None) => len > 0,
+        Err(_) => true,
+    }
+}
+
 pub(super) fn sync_wal(wal_path: &Path) -> Result<()> {
     let file = match std::fs::OpenOptions::new()
         .read(true)
