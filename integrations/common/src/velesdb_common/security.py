@@ -8,12 +8,12 @@ All public names are re-exported from ``velesdb_common`` for convenience.
 
 from __future__ import annotations
 
-import math
 import os
 import re
 from typing import Any, Optional
 
 from velesdb_common._binding import binding_names
+from velesdb_common.numeric import integer, real
 
 # ---------------------------------------------------------------------------
 # Security constants
@@ -127,10 +127,7 @@ def validate_dimension(dimension: int) -> int:
     Raises:
         SecurityError: If dimension is out of valid range.
     """
-    if not isinstance(dimension, int):
-        raise SecurityError(
-            f"Dimension must be an integer, got {type(dimension).__name__}"
-        )
+    dimension = integer("Dimension", dimension, wrong_type=SecurityError)
     if dimension < MIN_DIMENSION:
         raise SecurityError(f"Dimension must be at least {MIN_DIMENSION}")
     if dimension > MAX_DIMENSION:
@@ -151,10 +148,7 @@ def validate_k(k: int, param_name: str = "k") -> int:
     Raises:
         SecurityError: If k is invalid.
     """
-    if not isinstance(k, int):
-        raise SecurityError(
-            f"{param_name} must be an integer, got {type(k).__name__}"
-        )
+    k = integer(param_name, k, wrong_type=SecurityError)
     if k < 1:
         raise SecurityError(f"{param_name} must be at least 1")
     if k > MAX_K_VALUE:
@@ -174,6 +168,7 @@ def validate_batch_size(size: int) -> int:
     Raises:
         SecurityError: If size is negative or exceeds limit.
     """
+    size = integer("Batch size", size, wrong_type=SecurityError)
     if size < 0:
         raise SecurityError(f"Batch size must be non-negative, got {size}")
     if size > MAX_BATCH_SIZE:
@@ -195,16 +190,13 @@ def validate_weight(weight: float, name: str = "weight") -> float:
         Validated weight.
 
     Raises:
-        SecurityError: If weight is not a number (a bool is not one), is NaN,
-            or is out of range.
+        SecurityError: If weight is not a real number (a bool is not one;
+            numpy's are), is not finite, or is out of range.
     """
-    if isinstance(weight, bool):
-        raise SecurityError(f"{name} must be a number, not bool")
-    if not isinstance(weight, (int, float)):
-        raise SecurityError(f"{name} must be a number, got {type(weight).__name__}")
+    weight = real(name, weight, wrong_type=SecurityError, wrong_value=SecurityError)
     if not 0.0 <= weight <= 1.0:
         raise SecurityError(f"{name} must be between 0.0 and 1.0, got {weight}")
-    return float(weight)
+    return weight
 
 
 def validate_timeout(timeout_ms: int) -> int:
@@ -219,10 +211,7 @@ def validate_timeout(timeout_ms: int) -> int:
     Raises:
         SecurityError: If timeout is invalid.
     """
-    if not isinstance(timeout_ms, int):
-        raise SecurityError(
-            f"Timeout must be an integer, got {type(timeout_ms).__name__}"
-        )
+    timeout_ms = integer("Timeout", timeout_ms, wrong_type=SecurityError)
     if timeout_ms < 1:
         raise SecurityError("Timeout must be at least 1ms")
     if timeout_ms > DEFAULT_TIMEOUT_MS:
@@ -465,22 +454,17 @@ def validate_url(url: str) -> str:
 # Sparse vector validators
 # ---------------------------------------------------------------------------
 
-def _validate_sparse_entry(key: Any, value: Any) -> None:
-    """Validate a single sparse vector key-value pair."""
-    if isinstance(key, bool) or not isinstance(key, int):
-        raise SecurityError(
-            f"Sparse vector keys must be int (term IDs), "
-            f"got {type(key).__name__} for key {key!r}"
-        )
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
-        raise SecurityError(
-            f"Sparse vector values must be int or float (weights), "
-            f"got {type(value).__name__} for key {key}"
-        )
-    if isinstance(value, float) and not math.isfinite(value):
-        raise SecurityError(
-            f"Sparse vector weights must be finite, got {value} for key {key}"
-        )
+def _sparse_entry(key: Any, value: Any) -> "tuple[int, float]":
+    """A sparse vector entry as ``(term id, weight)``, read as every number is."""
+    try:
+        term = integer("Sparse vector keys (term IDs)", key, wrong_type=SecurityError)
+    except SecurityError as error:
+        raise SecurityError(f"Sparse vector keys must be int (term IDs): {error}, for key {key!r}") from None
+    try:
+        weight = real("Sparse vector weights", value, wrong_type=SecurityError, wrong_value=SecurityError)
+    except SecurityError as error:
+        raise SecurityError(f"{error}, for key {key}") from None
+    return term, weight
 
 
 def validate_search_quality(quality: str) -> str:
@@ -521,10 +505,12 @@ def validate_sparse_vector(sparse_vector: Any) -> dict:
         sparse_vector: Dict mapping int keys to int/float values.
 
     Returns:
-        Validated sparse vector dict.
+        The sparse vector as ``{int: float}``: a numpy term id or weight is
+        read as every number is (:mod:`velesdb_common.numeric`).
 
     Raises:
-        SecurityError: If sparse vector is invalid.
+        SecurityError: If sparse vector is invalid (a ``bool`` is neither a
+            term id nor a weight; a weight must be finite).
     """
     if not isinstance(sparse_vector, dict):
         raise SecurityError(
@@ -535,9 +521,7 @@ def validate_sparse_vector(sparse_vector: Any) -> dict:
             f"Sparse vector has {len(sparse_vector)} entries, "
             f"exceeds maximum of {MAX_SPARSE_VECTOR_SIZE}"
         )
-    for key, value in sparse_vector.items():
-        _validate_sparse_entry(key, value)
-    return sparse_vector
+    return dict(_sparse_entry(key, value) for key, value in sparse_vector.items())
 
 
 def _is_named_sparse_mapping(sparse_vector: dict) -> bool:
@@ -564,7 +548,7 @@ def validate_named_sparse_vector(sparse_vector: Any) -> dict:
         sparse_vector: Flat or named sparse vector dict.
 
     Returns:
-        The validated sparse vector dict (unchanged).
+        The validated sparse vector, its entries as ``{int: float}``.
 
     Raises:
         SecurityError: If the structure or any entry is invalid.
@@ -581,8 +565,7 @@ def validate_named_sparse_vector(sparse_vector: Any) -> dict:
                 f"Named sparse vector '{name}' must map to a dict[int, float], "
                 f"got {type(inner).__name__}"
             )
-        validate_sparse_vector(inner)
-    return sparse_vector
+    return {name: validate_sparse_vector(inner) for name, inner in sparse_vector.items()}
 
 
 # Public API surface — re-exported verbatim by the framework shim modules

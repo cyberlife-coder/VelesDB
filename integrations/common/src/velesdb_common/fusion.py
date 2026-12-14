@@ -16,6 +16,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, FrozenSet, Optional
 
 from velesdb_common._binding import binding_names
+from velesdb_common.numeric import U32_MAX, integer, real
 
 if TYPE_CHECKING:
     import velesdb
@@ -59,11 +60,32 @@ def build_fusion_strategy(
         ValueError: If *fusion* is not a strategy name core knows, a key of
             *fusion_params* is one the strategy does not read (core would
             ignore it and build the defaults), or the weights are invalid.
+        TypeError: a parameter is not its kind of number, named: ``k`` an
+            integer, a weight a finite real number (numpy's included); a
+            ``bool`` is neither. A ``k`` outside the engine's ``u32``, or a
+            weight that is not finite, raises ``ValueError``, named.
     """
     params = dict(fusion_params or {})
     kind = _strategy_kind(fusion)
     _refuse_unread_keys(fusion, kind, params)
-    return _FusionStrategy.from_name(fusion, **params)
+    return _FusionStrategy.from_name(fusion, **_numbers(params))
+
+
+def _numbers(params: dict) -> dict:
+    """*params* with each value read as its kind of number, by name.
+
+    ``k`` is a count; every other key is a weight, or a list of them.
+    """
+    read = {}
+    for key, value in params.items():
+        name = f"fusion_params[{key!r}]"
+        if key == "k":
+            read[key] = integer(name, value, minimum=0, maximum=U32_MAX)
+        elif isinstance(value, (list, tuple)):
+            read[key] = [real(f"{name}[{i}]", item) for i, item in enumerate(value)]
+        else:
+            read[key] = real(name, value)
+    return read
 
 
 def optional_fusion_strategy(

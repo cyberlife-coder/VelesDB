@@ -9,8 +9,9 @@ that live here, once.
 
 from __future__ import annotations
 
-import math
 from typing import Any, Iterable, Iterator, List, Mapping, Optional, Sequence, Sized
+
+from velesdb_common.numeric import integer, real
 
 
 def refuse_unknown_kwargs(
@@ -49,19 +50,14 @@ def validate_score_threshold(score_threshold: Any) -> Optional[float]:
     ``None`` means no threshold.
 
     Raises:
-        TypeError: for anything but a number (a ``bool`` is not one here).
-        ValueError: for NaN or an infinity, which keep or drop every result
-            whatever its score.
+        TypeError: for anything but a real number (a ``bool`` is not one;
+            numpy's are).
+        ValueError: for NaN, an infinity or a number too large for a float,
+            which keep or drop every result whatever its score.
     """
     if score_threshold is None:
         return None
-    if isinstance(score_threshold, bool) or not isinstance(score_threshold, (int, float)):
-        raise TypeError(
-            f"score_threshold must be a number, got {type(score_threshold).__name__}"
-        )
-    if not math.isfinite(score_threshold):
-        raise ValueError(f"score_threshold must be a finite number, got {score_threshold}")
-    return score_threshold
+    return real("score_threshold", score_threshold)
 
 
 def require_one_per_item(item: str, count: int, **per_item: Optional[Sized]) -> None:
@@ -87,7 +83,9 @@ def require_one_per_item(item: str, count: int, **per_item: Optional[Sized]) -> 
             )
 
 
-def require_count(name: str, value: Any, *, minimum: int = 1) -> int:
+def require_count(
+    name: str, value: Any, *, minimum: int = 1, maximum: Optional[int] = None
+) -> int:
     """Return ``value`` if it is a whole number of at least ``minimum``.
 
     The one check of ``batch_size``, ``top_k`` and ``max_depth``: a negative
@@ -98,16 +96,15 @@ def require_count(name: str, value: Any, *, minimum: int = 1) -> int:
         name: The argument's name, for the message.
         value: What the caller passed.
         minimum: The smallest value that means something.
+        maximum: The largest value the engine takes, if it has one.
 
     Raises:
-        TypeError: for anything but an ``int`` (a ``bool`` is not one here).
-        ValueError: below ``minimum``; names the argument and the value.
+        TypeError: for anything but an integral type (a ``bool`` is not one;
+            numpy's integers are).
+        ValueError: below ``minimum`` or above ``maximum``; names the
+            argument and the value.
     """
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(f"{name} must be an integer, got {type(value).__name__}")
-    if value < minimum:
-        raise ValueError(f"{name} must be at least {minimum}, got {value}")
-    return value
+    return integer(name, value, minimum=minimum, maximum=maximum)
 
 
 def refuse_vectors_on_metadata_only(collection_name: str, item: str, ids: Sequence[str]) -> None:

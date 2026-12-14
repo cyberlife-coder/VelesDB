@@ -9,6 +9,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — Integrations: every numeric argument is read the same way**
+  (integrations, 2026-12-14). Each validator had its own `isinstance` test,
+  which caused these problems:
+  - A `numpy.float32` weight, threshold or `lambda_mult` was "not a number".
+    A `numpy.float64` was accepted, because it is a `float`.
+  - `validate_k` took `True` as 1, so `similarity_search(k=True)` returned
+    one document.
+  - A `numpy.int64` `k` was "not an integer".
+  - A fusion `k` of `True` reached the engine. A `k` of `1.5`, `-1` or `2**32`
+    failed there with a `TypeError` or an `OverflowError` that did not name
+    the argument. A `max_depth` above `2**32 - 1` failed the same way.
+  - `score_threshold=10**400` raised an unnamed `OverflowError`.
+  - LangChain and LlamaIndex `contains_text_search` wrote `k` into the
+    statement unchecked, so `LIMIT True` and `LIMIT 1.5` came back as
+    VelesQL parse errors.
+
+  After: one reading in `velesdb_common.numeric`, used by every validator
+  (`validate_k`, `validate_weight`, `validate_dimension`,
+  `validate_timeout`, `validate_batch_size`, the sparse-vector validators,
+  `require_count`, `validate_score_threshold`, `build_fusion_strategy`):
+  - A real number, numpy's included, is a number. A `bool` never is one.
+  - An integer argument takes an integral type only, never a float.
+  - A value too large for a float, or outside the engine's `u32` for a
+    traversal depth or a fusion `k`, is refused.
+  - Every refusal names the argument.
+  - `contains_text_search` checks `k` with `validate_k`.
+
+  To migrate from 8.2.0: pass an `int` where a `bool` stood for a count or a
+  weight, and an `int` (not `2.0`) for a fusion `k`.
+
 - **BREAKING — LangChain `GraphRetriever`: no seed threshold by default**
   (integrations, 2026-12-14). `score_threshold` defaulted to `0.0`. Under
   `dot`, a relevance score is the raw product and can be negative, so a

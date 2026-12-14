@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import quote
 
 from velesdb_common.arguments import require_count
+from velesdb_common.numeric import U32_MAX
 from velesdb_common.database import keep_database_for, open_database
 from velesdb_common.security import validate_collection_name, validate_k
 
@@ -71,13 +72,14 @@ def validate_expansion(seed_k: Any, expand_k: Any, max_depth: Any) -> None:
     reaches no neighbour).
 
     Raises:
-        ValueError: naming the argument (a negative ``max_depth`` used to
-            surface as the engine's ``OverflowError`` at the first retrieval).
+        ValueError: naming the argument (a negative ``max_depth``, or one
+            above the engine's ``u32``, used to surface as the engine's
+            ``OverflowError`` at the first retrieval).
         TypeError: ``max_depth`` is not a whole number.
     """
     validate_k(seed_k, "seed_k")
     validate_k(expand_k, "expand_k")
-    require_count("max_depth", max_depth, minimum=0)
+    require_count("max_depth", max_depth, minimum=0, maximum=U32_MAX)
 
 
 def traverse_graph_native(  # pylint: disable=too-many-arguments

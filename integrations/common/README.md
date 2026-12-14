@@ -31,7 +31,7 @@ direct use by end users.
 
 | Export | Type | Description |
 |--------|------|-------------|
-| `build_fusion_strategy` | function | Converts a strategy name + params dict into the native `FusionStrategy` object. A key the named strategy does not read (the signature of the binding's constructor of that strategy) is refused by name, as are `relative_score` weights given both as `weights` and as `dense_weight` / `sparse_weight` |
+| `build_fusion_strategy` | function | Converts a strategy name + params dict into the native `FusionStrategy` object. A key the named strategy does not read (the signature of the binding's constructor of that strategy) is refused by name, as are `relative_score` weights given both as `weights` and as `dense_weight` / `sparse_weight`. Each value is read by `numeric`: `k` an integer within the engine's `u32`, a weight a finite real number |
 | `optional_fusion_strategy` | function | The same for a method where fusion is optional: `None` without a strategy name, and `fusion_params` without one is refused |
 
 **Shared mixins / bases**
@@ -68,14 +68,22 @@ direct use by end users.
 | `quote_column` | function | Renders a payload path (`meta.lang`) as a VelesQL column, each key quoted |
 | `AGGREGATE` | constant | The kind of a `SELECT` with `COUNT`, `SUM`, `AVG`, `MIN`, `MAX` or `GROUP BY` |
 
+**Numbers** (`velesdb_common.numeric`) — the one reading of a numeric argument, under every validator below
+
+| Export | Type | Description |
+|--------|------|-------------|
+| `integer` | function | An `int` from an integral type (`int`, a numpy integer), never a `bool` or a float; optional bounds; `TypeError` / `ValueError` naming the argument (a validator may name its own exception class) |
+| `real` | function | A finite `float` from any real number (numpy's `float32` included), never a `bool`; a number too large for a float, NaN or an infinity is a `ValueError` naming the argument; optional bounds |
+| `U32_MAX` | constant | The largest value of the engine's `u32` arguments (a traversal depth, a fusion `k`) |
+
 **Argument contracts** (`velesdb_common.arguments`)
 
 | Export | Type | Description |
 |--------|------|-------------|
 | `refuse_unknown_kwargs` | function | Raises a `TypeError` naming every keyword argument a method received and does not read, and the ones it does read |
 | `require_one_per_item` | function | Raises a `ValueError` when a per-item list (`metadatas`, `ids`, `sparse_vectors`) is not as long as the items written; `None` — not given — is not counted |
-| `validate_score_threshold` | function | A threshold a score can be compared with: a number, not a `bool`, not NaN or an infinity; `None` means no threshold |
-| `require_count` | function | A whole number of at least `minimum` (`batch_size`, `top_k`, `max_depth`): `TypeError` for anything but an `int`, `ValueError` naming the argument and the value below the minimum |
+| `validate_score_threshold` | function | A threshold a score can be compared with: a real number (`numeric.real`), not a `bool`, not NaN or an infinity; `None` means no threshold |
+| `require_count` | function | A whole number of at least `minimum`, and at most `maximum` when given (`batch_size`, `top_k`, `max_depth`): `TypeError` for anything but an integral type (`numeric.integer`), `ValueError` naming the argument and the value out of bounds |
 | `refuse_vectors_on_metadata_only` | function | Raises a `ValueError` naming a metadata-only collection and the items written to it that carry a vector, dense or sparse, which it cannot store (the 8.2.0 binding dropped the vector without a word) |
 | `in_batches` | function | Cuts a list into batches of `batch_size`, checked with `require_count` before the first batch: the one batching loop of the streaming writes |
 
@@ -137,11 +145,11 @@ direct use by end users.
 | `validate_storage_mode` | function | Against `ALLOWED_STORAGE_MODES` / `STORAGE_MODE_ALIASES` |
 | `validate_optional_storage_mode` | function | `None` (no mode asked: a store opens a stored collection whatever its mode, and creates `DEFAULT_STORAGE_MODE`), else `validate_storage_mode` |
 | `validate_path` | function | Filesystem path bounds + character rules |
-| `validate_k` | function | k value in `[1, MAX_K_VALUE]` |
+| `validate_k` | function | k value in `[1, MAX_K_VALUE]`, of an integral type (`numeric.integer`: never a `bool`); returns an `int` |
 | `validate_batch_size` | function | Batch size in `[1, MAX_BATCH_SIZE]` |
 | `validate_timeout` | function | Timeout ms within sane bounds |
-| `validate_weight` | function | Fusion weight in `[0.0, 1.0]` |
-| `validate_sparse_vector` | function | Sparse pair list bounds |
+| `validate_weight` | function | Fusion weight in `[0.0, 1.0]`, a finite real number (`numeric.real`: numpy's included, never a `bool`); returns a `float` |
+| `validate_sparse_vector` | function | Sparse pair list bounds; returns the vector as `{int: float}` (term ids and weights read by `numeric`) |
 | `validate_named_sparse_vector` | function | Named sparse-index mapping (`{"bge_m3": {0: 1.5}}`) — index names and pair bounds |
 | `validate_search_quality` | function | A search quality mode, checked by velesdb-core's parser through `velesdb.validate_search_quality` |
 
@@ -204,7 +212,7 @@ wheel and on the tree binding.
 | `parse_graph_traverse_results` | function | Decodes a graph traversal REST response into `(target_id, depth)` pairs, in the server's order |
 | `traverse_graph_rest` | function | The REST traversal of the graph retrievers: validates and quotes the collection name, posts, raises on any status but 200. Needs `requests` (`pip install 'velesdb-common[rest]'`) |
 | `traverse_graph_native` | function | The native traversal of the graph retrievers: `traverse_bfs` or `traverse_dfs` with the depth, the relationship types and twice `expand_k` as the limit |
-| `validate_expansion` | function | The bounds of a graph expansion, checked at construction: `seed_k` and `expand_k` at least 1, `max_depth` at least 0 |
+| `validate_expansion` | function | The bounds of a graph expansion, checked at construction: `seed_k` and `expand_k` at least 1, `max_depth` at least 0 and at most `U32_MAX` |
 | `refuse_other_mode_arguments` | function | Refuses a graph retriever argument only the other traversal mode reads (`db_path`, `graph_collection_name` for native; `server_url`, `timeout_ms`, `collection_name` for REST) set to anything but its default, naming it and the mode that reads it |
 | `traversal_strategy` | function | Maps a retriever's `expansion_strategy` (`"breadth_first"` / `"depth_first"`) to the engine's `"bfs"` / `"dfs"`; refuses any other name |
 | `open_native_graph` | function | Opens (or attaches to) a native-backend graph collection |

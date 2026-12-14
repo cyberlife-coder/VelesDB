@@ -483,11 +483,12 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
             List of LangChain Documents matching the query.
 
         Raises:
-            ValueError: If k < 1, or ``collection`` is not the store's collection.
-            SecurityError: If the built query fails validation.
+            ValueError: If ``collection`` is not the store's collection.
+            SecurityError: If ``k`` is not a count (``validate_k``: an
+                integer from 1, never a bool or a float), or the built query
+                fails validation.
         """
-        if k < 1:
-            raise ValueError("k must be a positive integer")
+        k = validate_k(k)
         require_own_collection(
             "contains_text_search", validate_collection_name(collection), self.collection_name
         )
