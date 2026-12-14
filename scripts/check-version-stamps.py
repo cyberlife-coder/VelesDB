@@ -273,20 +273,28 @@ def stamp_values(line: str) -> "list[str]":
 def versions_of(line: str) -> "list[tuple[str, str | None]]":
     """Every version of a stamped line, with the train it is held to.
 
-    A version belongs to the last of our names before it on the line, however
-    far: on a stamped line `velesdb-wasm 8.3.0 loads it, 7.0.0 did not` holds
-    two versions of the workspace. EITHER when the word before it names no
-    package, or when it is a stamp no word of ours precedes (the footer of a
-    crate outside the list). None when nothing introduces it: the format
-    version in another cell of the row is not a stamp.
+    A bare version belongs to the last of our names before it on the line,
+    however far: on a stamped line `velesdb-wasm 8.3.0 loads it, 7.0.0 did
+    not` holds two versions of the workspace. EITHER when the word before it
+    names no package, or when it is a stamp no word of ours precedes (the
+    footer of a crate outside the list). None when nothing introduces it (the
+    format version in another cell of the row) and for a release named by its
+    tag, `vX.Y.Z`, outside the two shapes written with a `v`: neither is a
+    stamp.
     """
     words = [(m.end(), OWNER_OF.get(m.group().lower(), EITHER)) for m in INTRODUCER_RE.finditer(line)]
     shaped = {m.start(m.lastindex) for m in STAMP_RE.finditer(line)}
-    found: "list[tuple[str, str | None]]" = []
-    for m in ANY_TRIPLE_RE.finditer(line):
-        before = [owner for end, owner in words if end <= m.start()]
-        found.append((m.group(), before[-1] if before else (EITHER if m.start() in shaped else None)))
-    return found
+    return [(m.group(), _owner(line, m.start(), words, shaped)) for m in ANY_TRIPLE_RE.finditer(line)]
+
+
+def _owner(line: str, at: int, words: "list[tuple[int, str]]", shaped: "set[int]") -> "str | None":
+    """The train the version at `at` is held to, or None when it is no stamp."""
+    if at not in shaped and line[:at][-1:].isalpha():
+        return None
+    before = [owner for end, owner in words if end <= at]
+    if before:
+        return before[-1]
+    return EITHER if at in shaped else None
 
 
 def _stray(value: str, owner: "str | None", current: "dict[str, str]") -> str:

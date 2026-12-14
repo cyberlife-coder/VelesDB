@@ -345,7 +345,7 @@ class DiffModeTests(unittest.TestCase):
     def test_the_new_version_under_another_owner_s_name_does_not_cover_the_line(self):
         out = self.refused(
             {"docs/MEM.md": "velesdb-memory 0.18.0 ships it.\n"},
-            {"Cargo.toml": 'version = "8.3.0"\n', "docs/MEM.md": "velesdb-memory 0.18.0 ships it (see v8.3.0 notes), reworded.\n"},
+            {"Cargo.toml": 'version = "8.3.0"\n', "docs/MEM.md": "velesdb-memory 0.18.0 ships it (see 8.3.0 notes), reworded.\n"},
         )
         self.assertIn("8.3.0 where the memory train declares 0.18.0", out)
 
@@ -358,6 +358,14 @@ class DiffModeTests(unittest.TestCase):
         self.assertEqual(repo.verdict()[0], 0)
         out = self.refused(base, {"Cargo.toml": 'version = "8.3.0"\n', "docs/NOTE.md": "The release is currently 8.3.1 here, 8.3.0 soon.\n"})
         self.assertIn("8.3.1, which no owning version declares", out)
+
+    def test_a_release_named_by_its_tag_on_a_stamped_line_is_left_alone(self):
+        # docs/GPU_ACCELERATION.md: the release moves the stamp, and the tag
+        # further on says when the feature came.
+        line = "> Last updated: 2026-06-12 · Applies to: velesdb-core {} (feature introduced: VelesDB v2.0.0)\n"
+        repo = self.repo({"docs/GPU.md": line.format("8.2.0")})
+        repo.write({"Cargo.toml": 'version = "8.3.0"\n', "docs/GPU.md": line.format("8.3.0")})
+        self.assertEqual(repo.verdict(), (0, "PASSED: version stamps are single-sourced.\n"))
 
     def test_a_version_no_name_introduces_is_left_alone(self):
         # crates/velesdb-migrate/README.md: the format version of the first
