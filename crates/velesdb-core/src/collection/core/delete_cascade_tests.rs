@@ -1,6 +1,7 @@
-//! A delete and the edges of what it deletes: the edges go first, under
-//! the delete's storage guards, and a delete whose rows are gone runs to
-//! its end whatever fails after them.
+//! A delete and the edges and sparse vectors of what it deletes: the edges
+//! go first and the sparse vectors last, both under the delete's storage
+//! guards, and a delete whose rows are gone runs to its end whatever fails
+//! after them.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -108,6 +109,45 @@ fn point(id: u64, sparse: bool) -> Point {
         named
     });
     Point::with_sparse(id, vec![0.1, 0.2, 0.3, 0.4], None, sparse)
+}
+
+fn sparse_docs(collection: &Collection) -> u64 {
+    collection
+        .query
+        .sparse_indexes
+        .read()
+        .get("")
+        .map_or(0, crate::index::sparse::SparseInvertedIndex::doc_count)
+}
+
+/// Once a delete released its storage guards, a write may store one of its
+/// ids again, sparse vectors included. Those sparse vectors are the new
+/// point's: the delete, which removed the old point's under its guards,
+/// does not touch them.
+#[test]
+fn a_delete_does_not_remove_the_sparse_vectors_of_a_point_stored_again() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let collection = Arc::new(
+        Collection::create(dir.path().to_path_buf(), 4, DistanceMetric::Cosine)
+            .expect("test: create"),
+    );
+    collection.upsert([point(1, true)]).expect("test: upsert");
+
+    let again = Arc::clone(&collection);
+    let stored_again = write_hooks::pause_after_delete_stores(move || {
+        again
+            .upsert([point(1, true)])
+            .expect("test: point 1 is stored again");
+    });
+    collection.delete(&[1]).expect("test: delete");
+    drop(stored_again);
+
+    assert!(collection.get(&[1])[0].is_some(), "point 1 is stored again");
+    assert_eq!(
+        sparse_docs(&collection),
+        1,
+        "with the sparse vector it was stored again with"
+    );
 }
 
 /// A delete that fails after its stores removed the rows — here at the

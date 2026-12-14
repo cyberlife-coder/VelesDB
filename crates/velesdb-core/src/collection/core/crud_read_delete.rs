@@ -14,6 +14,11 @@ use crate::error::Result;
 use crate::point::Point;
 use crate::storage::{PayloadStorage, VectorStorage};
 
+/// What a delete's guarded part did: how many of its ids were rows, and
+/// whether their sparse vectors went with them — the rows are removed
+/// either way.
+type Deleted = (usize, Result<()>);
+
 impl Collection {
     /// Retrieves points by their IDs: the rows of `ids`, read as every SELECT
     /// reads them. A graph's are its stored nodes — an embedding, a payload or
@@ -129,7 +134,7 @@ impl Collection {
         // Taken before any node lock or storage guard: a delete waiting for
         // a BM25 snapshot holds up no read (`text_wal_shared`).
         let text_wal = self.text_wal_shared();
-        let removed = if rows == RowUniverse::Payloads {
+        let (removed, sparse) = if rows == RowUniverse::Payloads {
             self.delete_metadata_only(ids, &text_wal)?
         } else {
             self.delete_vector_core_stores(ids, rows, &text_wal)?
@@ -137,14 +142,11 @@ impl Collection {
         drop(text_wal);
         #[cfg(test)]
         super::write_hooks::after_delete_stores();
-        // The rows are gone. Everything that follows them runs, whatever
-        // fails: a delete that stopped here would leave the rows removed
-        // behind caches, a deferred indexer and statistics that still hold
-        // them. The first error is returned once it has all run.
-        //
-        // Sparse postings go with every row, a metadata row's included: a
-        // SPARSE_NEAR must never reach a deleted id.
-        let sparse = self.delete_from_sparse_indexes(ids);
+        // The rows are gone, and their sparse vectors with them or not
+        // (`sparse`). Everything that follows runs, whatever failed: a
+        // delete that stopped here would leave the rows removed behind
+        // caches, a deferred indexer and statistics that still hold them.
+        // The first error is returned once it has all run.
         self.delete_from_deferred_stores(ids);
 
         // Decrement histogram buckets BEFORE cache invalidation.
@@ -241,8 +243,9 @@ impl Collection {
     ///
     /// LOCK ORDER: text_wal(1a, shared, held by the caller) →
     /// payload_storage(3) → edge_wal_lock(3b), released → as
-    /// [`Self::index_payload_writes`].
-    fn delete_metadata_only(&self, ids: &[u64], text_wal: &TextWalShared<'_>) -> Result<usize> {
+    /// [`Self::index_payload_writes`], released → sparse_indexes(9) →
+    /// sparse_wal(9a).
+    fn delete_metadata_only(&self, ids: &[u64], text_wal: &TextWalShared<'_>) -> Result<Deleted> {
         let rows = RowUniverse::Payloads;
         self.write_payload_store(rows, ids, StoreEffect::StoresOrRemoves, |payload_storage| {
             // The edges go before the rows (`cascade_delete_node_edges`).
@@ -260,7 +263,7 @@ impl Collection {
             // replays the remove — batched, one barrier for the whole batch.
             self.change_text_index_ordered(text_wal, &[], ids)?;
             self.unindex_deleted(ids, &old_payloads);
-            Ok(removed)
+            Ok((removed, self.delete_from_sparse_indexes(ids)))
         })
     }
 
@@ -314,14 +317,15 @@ impl Collection {
     /// LOCK ORDER: text_wal(1a, shared, held by the caller) →
     /// node_locks(1c) → vector_storage(2) → payload_storage(3) →
     /// edge_wal_lock(3b), released → caches(4), released → as
-    /// [`Self::index_payload_writes`]. The size moves by what
-    /// the batch removed ([`Self::write_both_stores`]).
+    /// [`Self::index_payload_writes`], released → sparse_indexes(9) →
+    /// sparse_wal(9a). The size moves by what the batch removed
+    /// ([`Self::write_both_stores`]).
     fn delete_vector_core_stores(
         &self,
         ids: &[u64],
         rows: RowUniverse,
         text_wal: &TextWalShared<'_>,
-    ) -> Result<usize> {
+    ) -> Result<Deleted> {
         self.write_both_stores(rows, ids, |vector_storage, payload_storage| {
             // The edges go before the rows (`cascade_delete_node_edges`):
             // edge_wal_lock(3b) under the storage guards, before pq_cache(4).
@@ -349,7 +353,7 @@ impl Collection {
             }
             drop(pq_cache);
             self.unindex_deleted(ids, &old_payloads);
-            Ok(removed)
+            Ok((removed, self.delete_from_sparse_indexes(ids)))
         })
     }
 
@@ -378,6 +382,12 @@ impl Collection {
     }
 
     /// Deletes IDs from sparse indexes with WAL-before-apply.
+    ///
+    /// Sparse postings go with every row, a metadata row's included: a
+    /// SPARSE_NEAR must never reach a deleted id. A delete calls this last,
+    /// once its rows are removed, still under its storage write guards: a
+    /// write that stores one of the ids again waits for them, so its sparse
+    /// vectors are never the ones removed here.
     // The comment below is the contract: one exclusive guard from WAL append
     // through apply, or compaction can snapshot between the phases and drop
     // the delete record.

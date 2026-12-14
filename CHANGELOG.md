@@ -1516,6 +1516,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the ids until the delete is over; once the rows are removed every later
   step runs, and the first error is returned at the end.
 
+- **A delete no longer removes the sparse vectors of a point stored
+  again** (core, 2026-12-14). `Collection::delete` removed a point's
+  sparse vectors after it had released its storage guards. A write that
+  stored one of the deleted ids again in between, with sparse vectors,
+  was acknowledged and then lost them to the delete: the point was stored
+  and no `SPARSE_NEAR` found it. After: the sparse vectors are removed
+  under the delete's storage write guards, after the rows, so a write of
+  one of its ids waits for the delete to be over.
+
 - **A bulk write that fails after it stored its points indexes them as
   stored** (core, 2026-12-14). On a collection with the asynchronous index
   builder, an `upsert_bulk` whose vectors could not be placed in the

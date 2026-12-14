@@ -462,6 +462,13 @@ this section only narrates one addition to it: position **3b**,
   with nothing removed; and a stop between the two leaves a node without
   edges, never an edge without its node.
 
+A delete removes the sparse vectors of its ids last, still under its
+storage write guards (`delete_from_sparse_indexes`):
+`vector_storage(2) → payload_storage(3) → sparse_indexes(9) →
+sparse_wal(9a)`. A write that stores one of the ids again waits on those
+guards, so its sparse vectors land after the delete's removal and are
+never taken by it.
+
 An edge endpoint is a **stored node**: an id under which the collection
 stores a vector, a payload or both, whether or not its TTL has passed
 (`Collection::node_is_stored`). The check reads both stores, which is why
