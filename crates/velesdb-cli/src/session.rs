@@ -113,10 +113,8 @@ impl SessionSettings {
     /// The message to print when the value is not one the setting takes, or
     /// when `key` names no setting: a setting nothing reads is not stored.
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
-        let name = key.to_lowercase();
-        let (_, setter) = SETTERS
-            .iter()
-            .find(|(setting, _)| *setting == name)
+        let setter = Setting::named(key)
+            .and_then(|setting| setting.set)
             .ok_or_else(|| unknown_setting(key))?;
         setter(self, value)
     }
@@ -175,15 +173,8 @@ impl SessionSettings {
             *self = Self::default();
             return Ok(());
         };
-        match key.to_lowercase().as_str() {
-            "mode" => self.mode = None,
-            "ef_search" => self.ef_search = None,
-            "timeout_ms" | "timeout" => self.timeout_ms = None,
-            "rerank" => self.rerank = None,
-            "max_results" => self.max_results = DEFAULT_MAX_RESULTS,
-            "collection" => self.active_collection = None,
-            _ => return Err(unknown_setting(key)),
-        }
+        let setting = Setting::named(key).ok_or_else(|| unknown_setting(key))?;
+        (setting.reset)(self);
         Ok(())
     }
 
@@ -192,37 +183,16 @@ impl SessionSettings {
     /// session never set.
     #[must_use]
     pub fn all_settings(&self, configured: SearchQuality) -> Vec<(String, String)> {
-        vec![
-            ("mode".to_string(), self.shown_mode(configured)),
-            ("ef_search".to_string(), self.shown_ef_search(configured)),
-            ("timeout_ms".to_string(), self.shown_timeout()),
-            ("rerank".to_string(), self.shown_rerank()),
-            ("max_results".to_string(), self.max_results.to_string()),
-            (
-                "collection".to_string(),
-                self.active_collection
-                    .clone()
-                    .unwrap_or_else(|| "(none)".to_string()),
-            ),
-        ]
+        SETTINGS
+            .iter()
+            .map(|setting| (setting.name.to_string(), (setting.shown)(self, configured)))
+            .collect()
     }
 
     /// Gets a single setting value, `configured` as in [`Self::all_settings`].
     #[must_use]
     pub fn get(&self, key: &str, configured: SearchQuality) -> Option<String> {
-        match key.to_lowercase().as_str() {
-            "mode" => Some(self.shown_mode(configured)),
-            "ef_search" => Some(self.shown_ef_search(configured)),
-            "timeout_ms" | "timeout" => Some(self.shown_timeout()),
-            "rerank" => Some(self.shown_rerank()),
-            "max_results" => Some(self.max_results.to_string()),
-            "collection" => Some(
-                self.active_collection
-                    .clone()
-                    .unwrap_or_else(|| "(none)".to_string()),
-            ),
-            _ => None,
-        }
+        Setting::named(key).map(|setting| (setting.shown)(self, configured))
     }
 }
 
@@ -276,29 +246,121 @@ impl SessionSettings {
             |rerank| rerank.to_string(),
         )
     }
+
+    fn shown_max_results(&self) -> String {
+        self.max_results.to_string()
+    }
+
+    fn shown_collection(&self) -> String {
+        self.active_collection
+            .clone()
+            .unwrap_or_else(|| "(none)".to_string())
+    }
 }
 
 /// Stores one setting from the value `\set` was given.
 type Setter = fn(&mut SessionSettings, &str) -> Result<(), String>;
 
-/// Every setting `\set` takes, by its lower-case name, with what stores it.
-/// Each one is read: `mode`, `ef_search`, `timeout_ms` and `rerank` go into
-/// the `WITH` options of the statements that read them, `max_results` caps
-/// the `LIMIT`.
-const SETTERS: [(&str, Setter); 6] = [
-    ("mode", SessionSettings::set_mode),
-    ("ef_search", SessionSettings::set_ef_search),
-    ("timeout_ms", SessionSettings::set_timeout),
-    ("timeout", SessionSettings::set_timeout),
-    ("rerank", SessionSettings::set_rerank),
-    ("max_results", SessionSettings::set_max_results),
+/// One setting of the session: every command that names settings — `\set`,
+/// `\reset`, `\show`, the refusal of an unknown key and the `\set` usage
+/// line — reads this table, so a setting is one row and no list elsewhere.
+pub(crate) struct Setting {
+    /// The name `\show` prints and every command takes, in any letter case.
+    pub(crate) name: &'static str,
+    /// Another name the commands take for it.
+    pub(crate) alias: Option<&'static str>,
+    /// What stores a `\set` value; `None` for a setting another command
+    /// sets (the collection, by `\use`).
+    set: Option<Setter>,
+    /// What `\reset` puts back.
+    reset: fn(&mut SessionSettings),
+    /// The value as `\show` prints it, given the configured search quality.
+    shown: fn(&SessionSettings, SearchQuality) -> String,
+}
+
+/// Every setting. Each one is read: `mode`, `ef_search`, `timeout_ms` and
+/// `rerank` go into the `WITH` options of the statements that read them,
+/// `max_results` caps the `LIMIT`, `collection` is the one `\use` chose.
+pub(crate) const SETTINGS: [Setting; 6] = [
+    Setting {
+        name: "mode",
+        alias: None,
+        set: Some(SessionSettings::set_mode),
+        reset: |s| s.mode = None,
+        shown: SessionSettings::shown_mode,
+    },
+    Setting {
+        name: "ef_search",
+        alias: None,
+        set: Some(SessionSettings::set_ef_search),
+        reset: |s| s.ef_search = None,
+        shown: SessionSettings::shown_ef_search,
+    },
+    Setting {
+        name: "timeout_ms",
+        alias: Some("timeout"),
+        set: Some(SessionSettings::set_timeout),
+        reset: |s| s.timeout_ms = None,
+        shown: |s, _| s.shown_timeout(),
+    },
+    Setting {
+        name: "rerank",
+        alias: None,
+        set: Some(SessionSettings::set_rerank),
+        reset: |s| s.rerank = None,
+        shown: |s, _| s.shown_rerank(),
+    },
+    Setting {
+        name: "max_results",
+        alias: None,
+        set: Some(SessionSettings::set_max_results),
+        reset: |s| s.max_results = DEFAULT_MAX_RESULTS,
+        shown: |s, _| s.shown_max_results(),
+    },
+    Setting {
+        name: "collection",
+        alias: None,
+        set: None,
+        reset: |s| s.active_collection = None,
+        shown: |s, _| s.shown_collection(),
+    },
 ];
+
+impl Setting {
+    /// The setting `key` names, by its name or alias in any letter case.
+    fn named(key: &str) -> Option<&'static Self> {
+        let key = key.to_lowercase();
+        SETTINGS
+            .iter()
+            .find(|setting| setting.name == key || setting.alias == Some(key.as_str()))
+    }
+
+    /// Whether `\set` stores it.
+    pub(crate) const fn settable(&self) -> bool {
+        self.set.is_some()
+    }
+}
+
+/// The settings `\set` takes, as a list to print: `mode, ef_search,
+/// timeout_ms (or timeout), ...`.
+pub(crate) fn settable_names() -> String {
+    SETTINGS
+        .iter()
+        .filter(|setting| setting.settable())
+        .map(|setting| match setting.alias {
+            Some(alias) => format!("{} (or {alias})", setting.name),
+            None => setting.name.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
 /// The refusal of a key that names no setting.
 fn unknown_setting(key: &str) -> String {
     format!(
-        "Unknown setting '{key}'. Settings: mode, ef_search, timeout_ms (or timeout), rerank, \
-         max_results. The active collection is chosen with \\use <collection>"
+        "Unknown setting '{key}'. Settings: {}. The active collection is chosen with \\use \
+         <collection>",
+        settable_names()
     )
 }
 

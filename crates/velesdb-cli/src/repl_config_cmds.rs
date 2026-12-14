@@ -65,7 +65,7 @@ pub(crate) fn cmd_clear() -> CommandResult {
 pub(crate) fn cmd_set(config: &mut ReplConfig, parts: &[&str]) -> CommandResult {
     if parts.len() < 3 {
         println!("Usage: \\set <setting> <value>\n");
-        println!("Settings: mode, ef_search, timeout_ms (or timeout), rerank, max_results\n");
+        println!("Settings: {}\n", crate::session::settable_names());
         return CommandResult::Continue;
     }
     let key = parts[1];

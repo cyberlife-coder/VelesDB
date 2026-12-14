@@ -234,3 +234,54 @@ fn test_search_quality_is_the_ef_search_when_set_else_the_mode_else_none() {
     session.set("mode", "fast").unwrap();
     assert_eq!(session.search_quality(), Some(SearchQuality::Fast));
 }
+
+/// A value `\set` takes for each settable setting.
+fn a_value_for(name: &str) -> &'static str {
+    match name {
+        "mode" => "fast",
+        "ef_search" => "128",
+        "timeout_ms" => "500",
+        "rerank" => "true",
+        "max_results" => "7",
+        other => panic!("no test value for the settable setting `{other}`"),
+    }
+}
+
+/// Every row of `SETTINGS` reaches every command that names settings:
+/// `\set` stores it (by its name and its alias), `\show` prints it, alone and
+/// in the full list, `\reset` puts back its default, and the refusal of an
+/// unknown key and the `\set` usage line both name it.
+#[test]
+fn test_every_setting_reaches_set_show_reset_and_the_messages() {
+    let refusal = SessionSettings::new()
+        .set("nope", "1")
+        .expect_err("an unknown key is refused");
+    let listed = settable_names();
+    for setting in &SETTINGS {
+        let fresh = SessionSettings::new();
+        let default = fresh.get(setting.name, SearchQuality::Fast);
+        assert!(default.is_some(), "\\show {}", setting.name);
+        let names: Vec<(String, String)> = fresh.all_settings(SearchQuality::Fast);
+        assert!(names.iter().any(|(name, _)| name == setting.name), "\\show");
+        let mut session = SessionSettings::new();
+        if setting.settable() {
+            assert!(refusal.contains(setting.name), "{refusal}");
+            assert!(listed.contains(setting.name), "{listed}");
+            for key in std::iter::once(setting.name).chain(setting.alias) {
+                session
+                    .set(&key.to_uppercase(), a_value_for(setting.name))
+                    .unwrap_or_else(|e| panic!("\\set {key}: {e}"));
+                assert_ne!(session.get(key, SearchQuality::Fast), default, "{key}");
+                session.reset(Some(key)).expect("\\reset");
+                assert_eq!(session.get(key, SearchQuality::Fast), default, "{key}");
+            }
+        } else {
+            assert!(session.set(setting.name, "x").is_err(), "{}", setting.name);
+            session.reset(Some(setting.name)).expect("\\reset");
+        }
+    }
+    assert_eq!(
+        listed,
+        "mode, ef_search, timeout_ms (or timeout), rerank, max_results"
+    );
+}
