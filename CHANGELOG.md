@@ -1380,6 +1380,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   persisted index is the recovered state), so the next append starts at a
   frame boundary. A legacy WAL is therefore no longer preserved on disk.
 
+- **Four reference pages corrected against the code they describe** (docs,
+  2026-12-14). `docs/STORAGE_FORMAT.md` showed a `config.json` the engine
+  could not read back (`distance_metric`, `hnsw_config`, `m`, a lowercase
+  metric, no `name` or `point_count`); the example is now what the engine
+  writes for an empty collection, and the table says which fields a file
+  needs to be opened. `docs/reference/ARCHITECTURE.md` named a TypeScript
+  package, registry fields, a WASM export layout, an `ouroboros` crate and
+  a `distance/` directory the code does not have. `docs/CONCURRENCY_MODEL.md`
+  gave shard counts wrong at every boundary and a maximum of 256 where the
+  edge store goes to 512. `crates/velesdb-rustdoc-guard/AGENTS.md` described
+  a guard on the rustdoc build; the crate checks rustdoc link syntax in the
+  descriptions `velesdb-memory` and `velesdb-server` publish, and
+  `scripts/tests/test_crate_contract_pages.py` now holds the eleven crate
+  pages to the links, lints, CI legs and dependents they name.
+
 - **The contributor contract says which rules a CI job holds, and a test
   keeps it to that** (docs + tooling, 2026-12-14). The list of `AGENTS.md`
   titled "CI-enforced — a PR breaking any cannot merge" held rules no job
