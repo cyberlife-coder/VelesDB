@@ -1425,6 +1425,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/tests/test_crate_contract_pages.py` now holds the eleven crate
   pages to the links, lints, CI legs and dependents they name.
 
+- **The storage format page says which creation path writes which PQ
+  rescore factor** (docs, 2026-12-14). `docs/STORAGE_FORMAT.md` showed
+  `"pq_rescore_oversampling": 4` beside an `hnsw_params` object as what a
+  collection created with explicit HNSW parameters holds. That is one
+  constructor's output (`VectorCollection::create_with_hnsw_params`, which
+  the page now names). The REST `hnsw_*` fields,
+  `Database::create_vector_collection_with_hnsw` and the constructors given
+  no factor write `null` beside `hnsw_params`, and `null`, unlike a missing
+  key, turns the rescoring pass off. A table lists the five cases.
 - **The sparse vector format of the search modes guide is the one the
   server reads** (docs, 2026-12-14). `docs/guides/SEARCH_MODES.md` showed a
   block labelled `json` that is not JSON (integer keys), nested under a

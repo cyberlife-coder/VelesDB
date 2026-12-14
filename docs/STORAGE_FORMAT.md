@@ -44,8 +44,9 @@ The file is the `CollectionConfig` struct of
 `crates/velesdb-core/src/collection/collection_config.rs`, written by
 `serde_json::to_string_pretty` (`save_config` in `collection/core/flush.rs`). This
 is what the engine writes for a new, empty vector collection in a directory named
-`documents`, of dimension 128, cosine, full-precision storage, created with the
-explicit HNSW parameters `HnswParams::custom(64, 400, 50_000)`:
+`documents`, of dimension 128, cosine, full-precision storage, created by
+`VectorCollection::create_with_hnsw_params` with
+`HnswParams::custom(64, 400, 50_000)`:
 
 ```json
 {
@@ -69,6 +70,22 @@ explicit HNSW parameters `HnswParams::custom(64, 400, 50_000)`:
 
 A collection created without explicit HNSW parameters has no `hnsw_params` key:
 the engine then derives them from the dimension (`HnswParams::auto`).
+
+The two keys do not go together the same way on every creation path. The
+constructors that take HNSW parameters and nothing else write
+`"pq_rescore_oversampling": null` beside them, not `4`:
+
+| Created through | `pq_rescore_oversampling` | `hnsw_params` |
+|-----------------|---------------------------|---------------|
+| `Database::create_vector_collection`, `create_vector_collection_with_options`; REST `POST /collections` with no `hnsw_*` field and no `pq_rescore_oversampling` | `4` | absent |
+| The same calls on a database whose configuration has an `[hnsw]` section; `VectorCollection::create_with_hnsw_params` | `4` | present |
+| REST `POST /collections` with `hnsw_m`, `hnsw_ef_construction`, `hnsw_max_elements` or `hnsw_alpha`; `Database::create_vector_collection_with_hnsw` and `VectorCollection::create_with_hnsw`; `create_vector_collection_with_overrides`, `create_vector_collection_with_params` and `VectorCollection::create_with_params` given `None` for the factor | `null` | present |
+| REST `POST /collections` with `pq_rescore_oversampling: N` | `N` | present when the request also carries an `hnsw_*` field, absent otherwise |
+| `create_vector_collection_with_overrides`, `create_vector_collection_with_params` and `VectorCollection::create_with_params` given `Some(n)` | `n` | present |
+
+`null` is a value, not a missing key: the serde default of `4` applies only to a
+file that has no such key, and a `null` read back stays `null`, which turns the
+rescoring pass off (see the table below).
 
 ### Fields
 
