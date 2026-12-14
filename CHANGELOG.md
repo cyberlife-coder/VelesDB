@@ -1226,7 +1226,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   here-documents, continuations), judges every URL of a request, and prints
   what it read and could not compare as `not judged`. A here-document fed to
   a shell that runs it as its script (`bash <<EOF`, `sh -s <<EOF`) is read as
-  shell, and a `--data-urlencode` body is never taken for JSON: curl sends it
+  shell, also when an option value stands before it (`bash -o pipefail`,
+  `+O extglob`, `--rcfile rc`) and when the shell is run through `sudo`,
+  `env`, `time`, `nice`, `command` or `exec`; and a `--data-urlencode` body is never taken for JSON: curl sends it
   URL-encoded, so beside a JSON content type it is a finding. It runs in the
   `doc-contract` job of `CI Success`; what it does not read is declared in
   `scripts/guards.json`, and the rule for writers is in `CONTRIBUTING.md`

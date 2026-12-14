@@ -18,7 +18,11 @@ the fence language. A command is curl's when one of its words is `curl` or
 `ID=$(curl ...)` are read alike. A run of comment lines that starts with the
 command word is read as the command it comments out. A here-document fed to a
 shell (`sh`, `bash`, `zsh`, `ksh`, `dash`) that reads it as its script (no
-`-c`, and no script operand unless `-s` is given) is read as shell too.
+`-c`, and no script operand unless `-s` is given) is read as shell too. The
+value of `-o`, `+o`, `-O`, `+O`, `--rcfile` and `--init-file` is no script
+operand, and a shell run through `sudo`, `env`, `time`, `nice`, `command` or
+`exec` (`PREFIXES`, with their options) is read the same way; what is still
+not read is listed in `scripts/guards.json`.
 
 The words after the command word are curl's arguments (a data option and its
 value, glued or not, the options that take a value, `--next`), read by
@@ -125,6 +129,36 @@ URL_ENCODED = "--data-urlencode does not send JSON: it URL-encodes its content (
 JSON_CONTENT_TYPE = re.compile(r"\s*content-type\s*:\s*application/json\b", re.IGNORECASE)
 #: The programs that read a here-document fed to them as their script.
 SHELL_PROGRAMS = frozenset(("sh", "bash", "zsh", "ksh", "dash"))
+#: The long options of a shell whose value is the next word, never its script.
+SHELL_VALUED = frozenset(("--rcfile", "--init-file"))
+
+
+@dataclass(frozen=True)
+class Prefix:
+    """A command word that runs the rest of its line: the short options whose
+    value follows (glued or as the next word), the long ones whose value is
+    the next word, the short ones after which it runs nothing, and whether
+    `NAME=value` words come before the command."""
+
+    valued: str = ""
+    valued_long: frozenset[str] = frozenset()
+    stops: str = ""
+    assignments: bool = False
+
+
+#: The command prefixes a shell is read through: `sudo bash <<EOF`,
+#: `env -i FOO=1 sh <<EOF`. A prefix this table does not name hides the shell.
+PREFIXES = {
+    "sudo": Prefix("CDghprRtTuU", frozenset((
+        "--chdir", "--close-from", "--group", "--host", "--prompt", "--role", "--type",
+        "--command-timeout", "--other-user", "--user", "--chroot",
+    )), "lvVkK"),
+    "env": Prefix("uCS", frozenset(("--unset", "--chdir", "--split-string")), assignments=True),
+    "time": Prefix("fo", frozenset(("--format", "--output"))),
+    "nice": Prefix("n", frozenset(("--adjustment",))),
+    "command": Prefix(stops="vV"),
+    "exec": Prefix("a"),
+}  # fmt: skip
 
 
 class CannotRun(Exception):
@@ -293,15 +327,74 @@ def _swallowed(region: shell.Region, word: shell.Word) -> Iterator[Request]:
         yield Request(word.line, unjudged=f"this `{region.language}` block is not shell: {INSIDE_A_STRING}, and was not read")
 
 
+def _shell_option(word: str) -> tuple[str, int]:
+    """The letters a shell option sets, and how many words it spans.
+
+    `-o pipefail`, `+o posix`, `-O extglob`, `+O extglob`, `-eo pipefail`:
+    the letter `o` or `O` takes the next word as its value, and so do
+    `--rcfile` and `--init-file`. Another long option (`--norc`) sets no letter.
+    """
+    if word.startswith("--"):
+        return "", 2 if word in SHELL_VALUED else 1
+    letters = word[1:]
+    width = 2 if "o" in letters or "O" in letters else 1
+    return (letters if word.startswith("-") else ""), width
+
+
 def _shell_arguments(words: list[str]) -> tuple[set[str], list[str]]:
     """The short option letters of a shell's arguments, and its operands.
 
-    A long option (`--norc`) is neither; after `--` every word is an operand.
+    An option's value is neither; after `--` every word is an operand.
     """
-    end = words.index("--") if "--" in words else len(words)
-    head, tail = words[:end], words[end + 1 :]
-    letters = {letter for word in head if word.startswith("-") and not word.startswith("--") for letter in word[1:]}
-    return letters, [word for word in head if not word.startswith("-")] + tail
+    letters: set[str] = set()
+    operands: list[str] = []
+    at = 0
+    while at < len(words) and words[at] != "--":
+        if words[at].startswith(("-", "+")):
+            set_here, width = _shell_option(words[at])
+            letters |= set(set_here)
+            at += width
+        else:
+            operands.append(words[at])
+            at += 1
+    return letters, operands + words[at + 1 :]
+
+
+def _option_width(word: str, prefix: Prefix) -> int | None:
+    """How many words a prefix's option spans, or None when the prefix then runs nothing."""
+    if word.startswith("--"):
+        return 2 if word in prefix.valued_long else 1
+    for index, letter in enumerate(word[1:], start=1):
+        if letter in prefix.stops:
+            return None
+        if letter in prefix.valued:
+            return 1 if index < len(word) - 1 else 2
+    return 1
+
+
+def _after_prefix(words: list[str], prefix: Prefix) -> list[str] | None:
+    """The command a prefix runs, its options and assignments taken off; None when it runs none."""
+    at = 0
+    while at < len(words):
+        word = words[at]
+        if word == "--":
+            return words[at + 1 :]
+        if not (word.startswith("-") or (prefix.assignments and "=" in word)):
+            return words[at:]
+        width = 1 if not word.startswith("-") else _option_width(word, prefix)
+        if width is None:
+            return None
+        at += width
+    return None
+
+
+def _run_command(words: list[str]) -> list[str] | None:
+    """The command a line runs once every prefix of `PREFIXES` is taken off."""
+    while words and Path(words[0]).name in PREFIXES:
+        words = _after_prefix(words[1:], PREFIXES[Path(words[0]).name])
+        if words is None:
+            return None
+    return words or None
 
 
 def _reads_its_script(words: list[str]) -> bool:
@@ -316,8 +409,8 @@ def _script(command: shell.Command) -> shell.Region | None:
     stdin = command.stdin
     if not command.words or stdin is None or stdin.kind != "a here-document":
         return None
-    texts = [word.text for word in command.words]
-    if Path(texts[0]).name not in SHELL_PROGRAMS or not _reads_its_script(texts[1:]):
+    texts = _run_command([word.text for word in command.words])
+    if texts is None or Path(texts[0]).name not in SHELL_PROGRAMS or not _reads_its_script(texts[1:]):
         return None
     return shell.Region(stdin.line + 1, "sh", stdin.text)
 
