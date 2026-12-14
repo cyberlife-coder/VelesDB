@@ -1153,7 +1153,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   route, and wrote a sparse vector with unquoted keys, which is not JSON).
   They are corrected. The guard reads each code region of a page command by
   command with a small shell lexer (`scripts/doc_shell_lexer.py`: POSIX shell,
-  PowerShell and cmd quoting by fence language, substitutions,
+  PowerShell and cmd quoting by fence language, substitutions, arithmetic,
   here-documents, continuations), judges every URL of a request, and prints
   what it read and could not compare as `not judged`. It runs in the
   `doc-contract` job of `CI Success`; what it does not read is declared in

@@ -149,14 +149,17 @@ class ShLexer:
     ENDS = " \t\r\n|&;()<>"
     TOKENS: tuple[tuple[str, str], ...] = (
         ("\n", "_newline"), ("#", "_comment"), ("||", "_separator"), ("&&", "_separator"),
-        ("|", "_pipe"), (";", "_separator"), ("&", "_separator"), ("(", "_separator"), (")", "_separator"),
-        ("<<<", "_here_string"), ("<<-", "_here_document"), ("<<", "_here_document"),
+        ("|", "_pipe"), (";", "_separator"), ("&", "_separator"), ("((", "_arithmetic"), ("(", "_separator"),
+        (")", "_separator"), ("<<<", "_here_string"), ("<<-", "_here_document"), ("<<", "_here_document"),
         ("<", "_input"), (">", "_output"),
     )  # fmt: skip
     PARTS: tuple[tuple[str, str], ...] = (("'", "_single"), ('"', "_double"), ("$", "_expansion"), ("`", "_back_tick"))
     INSIDE: tuple[tuple[str, str], ...] = (("\\", "_quoted_escape"), ("$", "_expansion"), ("`", "_back_tick"))
     #: A `<<` between the parentheses of an arithmetic expansion is a shift.
     ARITHMETIC = re.compile(r"""\$\(\((?:[^()'";`]|\([^()'";`]*\))*\)\)""")
+    #: The arithmetic command, `(( … ))` with no `$`: the three expressions of
+    #: a `for` are separated by `;` inside it.
+    ARITHMETIC_COMMAND = re.compile(r"""\(\((?:[^()'"`]|\([^()'"`]*\))*\)\)""")
     EXPANSIONS: tuple[tuple[re.Pattern[str], str], ...] = (
         (ARITHMETIC, "a variable"),
         (re.compile(r"\$\{[^}\n]*\}"), "a variable"),
@@ -243,6 +246,20 @@ class ShLexer:
     def _separator(self, prefix: str) -> None:
         self._end()
         self.pos += len(prefix)
+
+    def _arithmetic(self, prefix: str) -> None:
+        """`(( a << b ))` is one word, and its `<<` a shift, not a here-document.
+
+        Two parentheses that hold a `curl` stay two subshells: a shell without
+        the arithmetic command runs what they hold, so the words are kept.
+        """
+        found = self.ARITHMETIC_COMMAND.match(self.text, self.pos)
+        if found is None or any(is_curl(word) for word in found.group()[2:-2].split()):
+            self._separator(prefix[:1])
+            return
+        line = self.line()
+        self._command(line).words.append(Word(found.group(), line))
+        self.pos = self.word_end = found.end()
 
     def _pipe(self, _prefix: str) -> None:
         self._end()

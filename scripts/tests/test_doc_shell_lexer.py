@@ -152,6 +152,32 @@ class ShellTests(unittest.TestCase):
     def test_arithmetic_with_a_shift_is_not_a_here_document(self) -> None:
         self.assertEqual(commands("N=$(( 1 << 2 ))\ncurl a\n"), [["N=$(( 1 << 2 ))"], ["curl", "a"]])
 
+    def test_an_arithmetic_command_with_a_shift_is_not_a_here_document(self) -> None:
+        text = "(( n = 1 << 2 ))\ncurl a\n"
+        self.assertEqual(commands(text), [["(( n = 1 << 2 ))"], ["curl", "a"]])
+        self.assertIsNone(lexer.lex(text, "sh").unread)
+        self.assertIsNone(lexer.lex(text, "sh").commands[0].stdin)
+
+    def test_an_arithmetic_command_is_a_word_wherever_a_command_may_start(self) -> None:
+        self.assertEqual(
+            commands("if (( x << 1 > 4 )); then curl a; fi\n"),
+            [["if", "(( x << 1 > 4 ))"], ["then", "curl", "a"], ["fi"]],
+        )
+        self.assertEqual(
+            commands("for (( i = 1 << 2; i > 0; i-- )); do curl a; done\n"),
+            [["for", "(( i = 1 << 2; i > 0; i-- ))"], ["do", "curl", "a"], ["done"]],
+        )
+        self.assertEqual(commands("N=$( (( 1 << 2 )) && echo 4 )\ncurl a\n")[-1], ["curl", "a"])
+
+    def test_two_parentheses_around_a_curl_are_two_subshells(self) -> None:
+        self.assertEqual(commands("((curl a))\n"), [["curl", "a"]])
+        self.assertEqual(commands("((cd d; curl a) | jq .)\n"), [["cd", "d"], ["curl", "a"], ["jq", "."]])
+
+    def test_two_parentheses_never_closed_are_not_arithmetic(self) -> None:
+        lexed = lexer.lex("(( a << b\ncurl c\nb\n", "sh")
+        self.assertEqual([[w.text for w in c.words] for c in lexed.commands], [["a"]])
+        self.assertEqual(lexed.commands[0].stdin.text, "curl c\n")
+
     def test_a_here_document_is_the_standard_input_of_its_command(self) -> None:
         lexed = lexer.lex("curl a -d @- <<'EOF' | jq .\n{\"k\": 1}\nEOF\necho done\n", "sh")
         self.assertEqual(commands("curl a -d @- <<'EOF' | jq .\n{\"k\": 1}\nEOF\necho done\n"), [["curl", "a", "-d", "@-"], ["jq", "."], ["echo", "done"]])
