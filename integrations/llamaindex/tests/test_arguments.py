@@ -140,3 +140,12 @@ def test_the_constructor_still_takes_the_framework_fields(make_store):
 def test_the_constructor_still_explains_the_removed_server_url(make_store):
     with pytest.raises(TypeError, match="server_url has been removed"):
         make_store(server_url="http://localhost:8080")
+
+
+@pytest.mark.parametrize("method", ["explain", "explain_query"])
+def test_explain_refuses_a_keyword_it_does_not_read(make_store, method):
+    store = make_store()
+    store.add(_nodes())
+
+    with pytest.raises(TypeError, match=rf"{method}\(\) got an unexpected keyword argument 'limit'"):
+        getattr(store, method)("SELECT * FROM docs LIMIT 5", limit=1)

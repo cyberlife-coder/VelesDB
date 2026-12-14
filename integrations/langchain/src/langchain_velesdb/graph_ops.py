@@ -10,7 +10,8 @@ from typing import Any, List, Optional
 
 from langchain_core.documents import Document
 
-from velesdb_common.graph_ops_base import GraphOpsBase
+from velesdb_common.arguments import refuse_unknown_kwargs
+from velesdb_common.graph_ops_base import MATCH_OPTIONS, GraphOpsBase
 from langchain_velesdb._common import query_row_to_doc
 from langchain_velesdb.security import validate_query
 
@@ -36,7 +37,7 @@ class GraphOpsMixin(GraphOpsBase):
         Args:
             query_str: VelesQL query string.
             params: Optional dict of query parameters.
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             List of Documents matching the query. An aggregate (``COUNT``,
@@ -48,6 +49,7 @@ class GraphOpsMixin(GraphOpsBase):
         Raises:
             SecurityError: If query fails validation.
         """
+        refuse_unknown_kwargs("query", kwargs)
         validate_query(query_str)
 
         collection = self._open_existing_collection()
@@ -63,7 +65,16 @@ class GraphOpsMixin(GraphOpsBase):
         params: Optional[dict] = None,
         **kwargs: Any,
     ) -> List[Document]:
-        """Execute a MATCH query and convert results to LangChain Documents."""
+        """Execute a MATCH query and convert results to LangChain Documents.
+
+        Args:
+            query_str: MATCH query string.
+            params: Optional dict of query parameters.
+            **kwargs: ``vector`` and ``threshold``, forwarded to the
+                engine's ``match_query``. Any other keyword is a
+                ``TypeError``.
+        """
+        refuse_unknown_kwargs("match_query", kwargs, MATCH_OPTIONS)
         validate_query(query_str)
 
         collection = self._open_existing_collection()

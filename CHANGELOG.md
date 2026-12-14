@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — LangChain, LlamaIndex: the VelesQL methods refuse a keyword
+  they do not read** (integrations, 2026-12-14). `query`, `explain` and
+  `explain_query` ended in `**kwargs` and read nothing from it; LangChain's
+  `match_query` forwarded whatever it received to the engine, whose
+  `TypeError` then named the binding's method, not the store's. After: a
+  keyword none of them reads is a `TypeError` raised by the store before
+  the statement runs, and `match_query` forwards `vector` and `threshold`
+  — the two the engine's `match_query` takes — in both adapters, from one
+  list (`velesdb_common.graph_ops_base.MATCH_OPTIONS`).
+  **What to change:** remove the keyword; statement parameters go in
+  `params`.
+
 - **BREAKING — Haystack: `sparse_vectors` is one per document, or the write
   is refused** (integrations, 2026-12-14). `write_documents`,
   `stream_insert` and `write_documents_streaming` paired the list with the

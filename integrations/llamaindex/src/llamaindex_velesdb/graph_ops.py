@@ -13,11 +13,8 @@ from llama_index.core.vector_stores.types import VectorStoreQueryResult
 
 from velesdb_common.aggregates import is_aggregate_row
 from velesdb_common.arguments import refuse_unknown_kwargs
-from velesdb_common.graph_ops_base import GraphOpsBase
+from velesdb_common.graph_ops_base import MATCH_OPTIONS, GraphOpsBase
 from llamaindex_velesdb.security import validate_query
-
-# What ``match_query`` forwards to the engine from ``**kwargs``.
-_MATCH_OPTIONS = ("vector", "threshold")
 
 
 class GraphOpsMixin(GraphOpsBase):
@@ -92,7 +89,7 @@ class GraphOpsMixin(GraphOpsBase):
         Raises:
             SecurityError: If query fails validation.
         """
-        refuse_unknown_kwargs("match_query", kwargs, _MATCH_OPTIONS)
+        refuse_unknown_kwargs("match_query", kwargs, MATCH_OPTIONS)
         validate_query(query_str)
         collection = self._open_existing_collection()
         if collection is None:

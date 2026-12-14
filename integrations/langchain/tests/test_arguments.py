@@ -142,3 +142,26 @@ def test_a_list_shorter_than_the_texts_is_refused_and_nothing_is_written(make_st
 def test_sparse_vectors_are_one_per_text(make_store):
     with pytest.raises(ValueError, match="sparse_vectors has 1 entries for 2 texts"):
         make_store().add_texts(["one", "two"], sparse_vectors=[{0: 1.0}])
+
+
+# ---------------------------------------------------------------------------
+# VelesQL methods
+# ---------------------------------------------------------------------------
+
+STATEMENTS = {
+    "query": lambda s, **kw: s.query("SELECT * FROM docs LIMIT 5", **kw),
+    "explain": lambda s, **kw: s.explain("SELECT * FROM docs LIMIT 5", **kw),
+    "explain_query": lambda s, **kw: s.explain_query("SELECT * FROM docs LIMIT 5", **kw),
+    "match_query": lambda s, **kw: s.match_query("MATCH (a) RETURN a LIMIT 1", **kw),
+}
+
+
+@pytest.mark.parametrize("name", sorted(STATEMENTS))
+def test_a_velesql_method_refuses_a_keyword_it_does_not_read(store, name):
+    with pytest.raises(TypeError, match=rf"{name}\(\) got an unexpected keyword argument 'limit'"):
+        STATEMENTS[name](store, limit=1)
+
+
+def test_match_query_names_the_keywords_it_forwards_to_the_engine(store):
+    with pytest.raises(TypeError, match="'threshold', 'vector'"):
+        store.match_query("MATCH (a) RETURN a LIMIT 1", limit=1)

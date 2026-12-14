@@ -12,7 +12,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from velesdb_common.arguments import refuse_unknown_kwargs
 from velesdb_common.security import validate_query
+
+# What an adapter's ``match_query`` forwards to the engine from ``**kwargs``.
+MATCH_OPTIONS = ("vector", "threshold")
 
 
 class GraphOpsBase:
@@ -32,7 +36,7 @@ class GraphOpsBase:
 
         Args:
             query_str: VelesQL query string.
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             Query execution plan dict.
@@ -41,6 +45,7 @@ class GraphOpsBase:
             SecurityError: If query fails validation.
             ValueError: If the collection is not initialized.
         """
+        refuse_unknown_kwargs("explain", kwargs)
         validate_query(query_str)
         collection = self._open_existing_collection()
         if collection is None:
@@ -54,7 +59,7 @@ class GraphOpsBase:
 
         Args:
             query_str: VelesQL query string.
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             Query execution plan dict.
@@ -63,4 +68,5 @@ class GraphOpsBase:
             SecurityError: If query fails validation.
             ValueError: If the collection is not initialized.
         """
-        return self.explain(query_str, **kwargs)
+        refuse_unknown_kwargs("explain_query", kwargs)
+        return self.explain(query_str)
