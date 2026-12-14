@@ -159,31 +159,40 @@ pub(crate) fn wal_append_remove(
     wal_path: &Path,
     edge_id: u64,
 ) -> Result<()> {
-    append_id_entry(tail, wal_path, WAL_OP_REMOVE, edge_id)
+    append_id_entries(tail, wal_path, WAL_OP_REMOVE, &[edge_id])
 }
 
-/// Appends a `remove_node_edges(node_id)` mutation to the edge WAL.
+/// Appends a `remove_node_edges(node_id)` mutation per id of `node_ids` to
+/// the edge WAL, as one append with one durability barrier: all of them
+/// are in the file, or none. A delete's cascade is this one append, so it
+/// is never refused half way.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Index`] if the WAL file cannot be opened / written;
 /// the file is then as it was.
-pub(crate) fn wal_append_remove_node(
+pub(crate) fn wal_append_remove_nodes(
     tail: &mut WalTail<'_>,
     wal_path: &Path,
-    node_id: u64,
+    node_ids: &[u64],
 ) -> Result<()> {
-    append_id_entry(tail, wal_path, WAL_OP_REMOVE_NODE, node_id)
+    append_id_entries(tail, wal_path, WAL_OP_REMOVE_NODE, node_ids)
 }
 
-/// Shared writer for the two single-`u64` opcodes (Remove / RemoveNode).
-fn append_id_entry(tail: &mut WalTail<'_>, wal_path: &Path, op: u8, id: u64) -> Result<()> {
+/// Shared writer for the two single-`u64` opcodes (Remove / RemoveNode):
+/// one entry per id, all in one append.
+fn append_id_entries(tail: &mut WalTail<'_>, wal_path: &Path, op: u8, ids: &[u64]) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
     let body_len = u32::try_from(ID_ENTRY_BODY_LEN)
         .map_err(|_| Error::Index("Edge WAL: id entry header too large".to_string()))?;
     tail.append_to(wal_path, CTX, |w| {
-        wal_framing::wal_write(w, &body_len.to_le_bytes(), CTX)?;
-        wal_framing::wal_write(w, &[op], CTX)?;
-        wal_framing::wal_write(w, &id.to_le_bytes(), CTX)
+        ids.iter().try_for_each(|id| {
+            wal_framing::wal_write(w, &body_len.to_le_bytes(), CTX)?;
+            wal_framing::wal_write(w, &[op], CTX)?;
+            wal_framing::wal_write(w, &id.to_le_bytes(), CTX)
+        })
     })
     .map(|_| ())
 }

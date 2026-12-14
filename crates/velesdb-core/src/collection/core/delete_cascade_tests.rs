@@ -73,6 +73,66 @@ fn a_delete_whose_edge_cascade_is_refused_removes_nothing() {
     assert_eq!(edge_ids(&graph), Vec::<u64>::new());
 }
 
+/// The edges of every node a delete removes go by one append to the edge
+/// WAL, before any edge is removed: all of them, or — refused — none. Here
+/// the edge WAL refuses its second append: the delete's cascade is the
+/// first, whole, and the refusal falls on the next edge change. Appended
+/// node by node, the cascade was refused half way, with the first node's
+/// edges removed, the delete failed and the write generation unmoved.
+#[test]
+fn the_cascade_of_a_delete_of_several_nodes_is_one_append() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let graph = graph(dir.path());
+    graph
+        .store_node_payload(4, &serde_json::json!({}))
+        .expect("test: node 4");
+    graph.add_edge(edge(1, 1, 3)).expect("test: edge 1");
+    graph.add_edge(edge(2, 2, 3)).expect("test: edge 2");
+    let generation = graph.write_generation();
+
+    let second = fault::fail_fsync_after(EDGE_WAL, 1);
+    graph.delete(&[1, 2]).expect("the cascade is one append");
+    graph
+        .add_edge(edge(3, 3, 4))
+        .expect_err("the second append is refused");
+    drop(second);
+
+    assert_eq!(edge_ids(&graph), Vec::<u64>::new(), "both edges are gone");
+    assert!(!graph.all_ids().contains(&1) && !graph.all_ids().contains(&2));
+    assert!(
+        graph.write_generation() > generation,
+        "the generation moved"
+    );
+    drop(graph);
+    let reopened = Collection::open(dir.path().to_path_buf()).expect("test: reopen");
+    assert_eq!(edge_ids(&reopened), Vec::<u64>::new(), "and stay gone");
+}
+
+/// The one append of a delete of several nodes, refused, removes nothing:
+/// every node and every edge is kept, the write generation does not move,
+/// and the next open replays nothing of it.
+#[test]
+fn a_delete_of_several_nodes_whose_cascade_is_refused_removes_nothing() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let graph = graph(dir.path());
+    graph.add_edge(edge(1, 1, 3)).expect("test: edge 1");
+    graph.add_edge(edge(2, 2, 3)).expect("test: edge 2");
+    let generation = graph.write_generation();
+
+    let fsync = fault::fail_next_fsync(EDGE_WAL);
+    graph
+        .delete(&[1, 2])
+        .expect_err("the edge WAL refused the cascade");
+    drop(fsync);
+
+    assert_eq!(edge_ids(&graph), vec![1, 2], "both edges are kept");
+    assert!(graph.all_ids().contains(&1) && graph.all_ids().contains(&2));
+    assert_eq!(graph.write_generation(), generation, "nothing changed");
+    drop(graph);
+    let reopened = Collection::open(dir.path().to_path_buf()).expect("test: reopen");
+    assert_eq!(edge_ids(&reopened), vec![1, 2], "nothing is replayed");
+}
+
 /// Once a delete released its storage guards, a write may store one of
 /// its ids again and add an edge to it. That edge is the new node's: the
 /// delete, which removed the old node's edges under its guards, does not

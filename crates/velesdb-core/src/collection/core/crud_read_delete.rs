@@ -177,7 +177,10 @@ impl Collection {
     ///   edges added to a node that exists, and acknowledged;
     /// - a cascade that fails — the edge WAL refuses the removal — fails the
     ///   delete with nothing removed, and a stop between the two leaves a
-    ///   node without edges, never an edge without its node.
+    ///   node without edges, never an edge without its node. The removals
+    ///   of every node of the delete are one append, all of it in the WAL
+    ///   or none of it, before any edge is removed: a refusal never leaves
+    ///   some of the nodes without their edges.
     ///
     /// # Lock ordering
     ///
@@ -195,34 +198,46 @@ impl Collection {
         if self.graph.edge_store.is_empty() {
             return Ok(());
         }
-        let mut removed_any = false;
-        for &id in ids {
-            // Both directions: `remove_node_edges` clears outgoing AND incoming
-            // edges so no dangling edge references the deleted node.
-            let before = self.graph.edge_store.outgoing_degree(id)
-                + self.graph.edge_store.incoming_degree(id);
-            if before > 0 {
-                // WAL-before-apply (crash durability): log the cascade remove
-                // before mutating the store so a crash replays the tombstone.
-                // The WAL lock spans append + apply (see `add_edge`).
-                let mut edge_wal = self.graph.edge_wal_lock.lock();
-                crate::collection::graph::edge_wal::wal_append_remove_node(
-                    &mut edge_wal,
-                    &crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path),
-                    id,
-                )?;
-                self.graph.edge_store.remove_node_edges(id);
-                removed_any = true;
-            }
+        let linked = self.linked_nodes(ids);
+        if linked.is_empty() {
+            return Ok(());
         }
-        if removed_any {
-            // Bump write generation so cached query plans referencing the now
-            // removed edges are invalidated on the next query (CACHE-01).
-            self.generations
-                .write_generation
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // WAL-before-apply (crash durability): the removal of every linked
+        // node's edges is logged as one append before any is removed, so a
+        // refused append removes nothing and a crash replays all of it. The
+        // WAL lock spans append + apply (see `add_edge`).
+        let mut edge_wal = self.graph.edge_wal_lock.lock();
+        crate::collection::graph::edge_wal::wal_append_remove_nodes(
+            &mut edge_wal,
+            &crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path),
+            &linked,
+        )?;
+        for &id in &linked {
+            // Both directions: `remove_node_edges` clears outgoing AND
+            // incoming edges so no dangling edge references the node.
+            self.graph.edge_store.remove_node_edges(id);
         }
+        drop(edge_wal);
+        // Bump write generation so cached query plans referencing the now
+        // removed edges are invalidated on the next query (CACHE-01).
+        self.generations
+            .write_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(())
+    }
+
+    /// The ids of `ids` with an edge, in either direction — each once, in
+    /// the order given. Read under the delete's storage write guards, so no
+    /// edge is added to one of them until the delete ends.
+    fn linked_nodes(&self, ids: &[u64]) -> Vec<u64> {
+        let mut seen = rustc_hash::FxHashSet::default();
+        ids.iter()
+            .copied()
+            .filter(|&id| {
+                let store = &self.graph.edge_store;
+                seen.insert(id) && store.outgoing_degree(id) + store.incoming_degree(id) > 0
+            })
+            .collect()
     }
 
     /// Collects current payloads for the given IDs (for histogram decrements on delete).
@@ -287,8 +302,11 @@ impl Collection {
     /// durability barrier ([`crate::storage::MmapStorage::delete_batch`],
     /// [`crate::storage::LogPayloadStorage::delete_batch`], BM25
     /// `wal_append_batch`), mirroring the bulk-upsert discipline
-    /// (`store_batch` + one sync, #1797): exactly 3 fsyncs per batch, with
-    /// the rest of the lock hold being in-memory/mmap work.
+    /// (`store_batch` + one sync, #1797): one barrier per touched store per
+    /// batch, whatever its size — the edge WAL when an id has edges
+    /// ([`Self::cascade_delete_node_edges`]), the vector, payload and BM25
+    /// WALs, and the WAL of each sparse index — with the rest of the lock
+    /// hold being in-memory/mmap work.
     ///
     /// The barriers stay under the locks because the mmap store's hole-punch
     /// is destructive and MUST follow a durable delete frame (#898) — but

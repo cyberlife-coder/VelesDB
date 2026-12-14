@@ -1525,7 +1525,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sparse indexes, the caches, the statistics and the generation — on a
   vector, metadata or graph collection alike, and the first error is
   returned at the end; a failure of the first store removes nothing and is
-  returned at once.
+  returned at once. The cascade of a delete of several nodes appended one
+  entry per node, each synced, and removed that node's edges before the
+  next append: an edge WAL refusing the second left the first node's edges
+  removed and every row stored. The cascade is now one append of every
+  removal, one barrier for the batch, before any edge is removed: refused,
+  it removes nothing.
 
 - **A delete no longer removes the sparse vectors of a point stored
   again** (core, 2026-12-14). `Collection::delete` removed a point's

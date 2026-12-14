@@ -457,9 +457,11 @@ this section only narrates one addition to it: position **3b**,
   `add_edge`, `vector_storage(2) → payload_storage(3) → edge_wal_lock(3b)`.
   No edge can be added to the deleted ids from the cascade to the end of
   the delete, so the cascade never removes an edge of a node that was
-  stored again in between; a cascade the edge WAL refuses fails the delete
-  with nothing removed; and a stop between the two leaves a node without
-  edges, never an edge without its node.
+  stored again in between; the removals of every node of the delete are
+  one append to the edge WAL, all of it or none of it, before any edge is
+  removed, so a cascade the edge WAL refuses fails the delete with nothing
+  removed; and a stop between the two leaves a node without edges, never an
+  edge without its node.
 
 A row write and a delete each change the sparse vectors of their ids last,
 under the node locks (1c) of those ids. A row write — of a vector row, a
