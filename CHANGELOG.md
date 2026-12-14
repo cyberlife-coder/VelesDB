@@ -1408,6 +1408,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/check-curl-openapi.py` refuses a curl command with a data option
   in what an open quote, substitution or here-document cuts, wherever in it,
   and one that stands inside a quoted string running over a line break.
+- **The curl guard answers 2, on one line, when it cannot read its input**
+  (tooling, 2026-12-14). `scripts/check-curl-openapi.py` documents exit 2
+  for input it cannot read and exit 1 for findings. A page that is not
+  UTF-8, a `$ref` the spec does not define and a JSON body with no `schema`
+  each ended in a Python traceback and exit 1. Each now ends in
+  `check-curl-openapi: cannot run: ...` naming the page or the reference,
+  and exit 2.
 - **The curl guard reads shell arithmetic at any depth of parentheses**
   (tooling, 2026-12-14). `x=$(( (1 + (2 << 3)) ))` above a curl command was
   refused as "a here-document opened here is never closed": arithmetic was

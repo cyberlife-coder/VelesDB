@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import unittest
 
-from scripts.tests.curl_openapi_fixture import BAD, GOOD, REPO_ROOT, UNKNOWN, URL, Verdicts, fence, guard, page_verdicts, run, tree
+from scripts.tests.curl_openapi_fixture import BAD, GOOD, REPO_ROOT, SPEC, UNKNOWN, URL, Verdicts, fence, guard, page_verdicts, run, tree
 from scripts.tests.curl_openapi_lexed_cases import (  # noqa: F401  (collected by discovery)
     BrokenBlockTests,
     CommandWordTests,
@@ -204,6 +204,34 @@ class CommandLineTests(unittest.TestCase):
                 code, out = run(tree(self, page, spec=spec))
                 self.assertEqual(code, 2, out)
                 self.assertIn("check-curl-openapi: cannot run", out)
+
+    def cannot_run(self, root, fragment: str) -> None:
+        """Exit 2 on one line that names the cause: never a traceback, never a finding."""
+        try:
+            code, out = run(root)
+        except Exception as error:  # noqa: BLE001  (the point: no exception leaves the guard)
+            self.fail(f"the guard raised {error!r} instead of answering 2")
+        self.assertEqual(code, 2, out)
+        self.assertEqual(len(out.strip().splitlines()), 1, out)
+        self.assertIn("check-curl-openapi: cannot run", out)
+        self.assertIn(fragment, out)
+
+    def test_a_page_that_is_not_utf_8_answers_2_and_names_the_page(self) -> None:
+        root = tree(self, {"README.md": post("/collections", GOOD)})
+        (root / "docs" / "latin.md").write_bytes("# Café\n".encode("latin-1"))
+        self.cannot_run(root, "docs/latin.md cannot be read")
+
+    def test_a_reference_the_spec_does_not_define_answers_2(self) -> None:
+        dangling = json.loads(json.dumps(SPEC))
+        del dangling["components"]["schemas"]["Create"]
+        self.cannot_run(tree(self, {"README.md": post("/collections", GOOD)}, spec=dangling), "`Create`, which is not under components/schemas")
+        del dangling["components"]
+        self.cannot_run(tree(self, {"README.md": post("/collections", GOOD)}, spec=dangling), "`Create`")
+
+    def test_a_json_body_the_spec_gives_no_schema_answers_2(self) -> None:
+        bare = json.loads(json.dumps(SPEC))
+        bare["paths"]["/collections"]["post"]["requestBody"]["content"]["application/json"] = {}
+        self.cannot_run(tree(self, {"README.md": post("/collections", GOOD)}, spec=bare), "the JSON body of `POST /collections` declares no schema")
 
     def test_a_tree_without_a_page_answers_2(self) -> None:
         code, out = run(tree(self, {}))

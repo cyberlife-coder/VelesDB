@@ -60,7 +60,10 @@ and pinned by `NotReadTests` in the self-test.
 Exit code
 =========
 0 when every body read agrees with its schema, 1 on any finding, 2 when the
-guard could not read what it judges (the spec, or a page to read).
+guard could not read what it judges: no page to read or one that is not
+UTF-8, a spec that is missing or is not one, a `$ref` the spec does not
+define or a JSON body it gives no schema, met on the way to a verdict. That
+answer is one line and never a traceback.
 """
 
 from __future__ import annotations
@@ -200,10 +203,16 @@ class Spec:
         name = ""
         while "$ref" in schema:
             name = schema["$ref"].rsplit("/", 1)[-1]
-            schema = self.document["components"]["schemas"][name]
+            schema = self._component(name)
         if "allOf" in schema:
             schema = _merged([self.schema(member)[1] for member in schema["allOf"]])
         return name, schema
+
+    def _component(self, name: str) -> dict:
+        try:
+            return self.document["components"]["schemas"][name]
+        except (KeyError, TypeError) as error:
+            raise CannotRun(f"{SPEC}: a `$ref` names `{name}`, which is not under components/schemas") from error
 
 
 def _merged(members: list[dict]) -> dict:
@@ -475,6 +484,8 @@ def _judge_bodies(spec: Spec, request: Request, operation: dict, verdict: Verdic
         verdict.findings.append(f"`{verdict.label}` takes no body")
     elif JSON not in content:
         verdict.unjudged = f"the body of `{verdict.label}` is not JSON ({', '.join(content)})"
+    elif not isinstance(content[JSON].get("schema"), dict):
+        raise CannotRun(f"{SPEC}: the JSON body of `{verdict.label}` declares no schema")
     else:
         schema = spec.schema(content[JSON]["schema"])
         for body in request.bodies:
@@ -546,10 +557,17 @@ def run(root: Path, verbose: bool) -> int:
     counts = {"finding": 0, "not judged": 0, "ok": 0}
     for page in pages:
         relative = page.relative_to(root).as_posix()
-        for verdict in verdicts(spec, page.read_text(encoding="utf-8")):
+        for verdict in verdicts(spec, _text(page, relative)):
             counts["finding" if verdict.findings else "not judged" if verdict.unjudged else "ok"] += 1
             print("\n".join(_lines(f"{relative}:{verdict.line}", verdict, verbose)), end="\n" if verbose or not _ok(verdict) else "")
     return _summary(counts)
+
+
+def _text(page: Path, relative: str) -> str:
+    try:
+        return page.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise CannotRun(f"{relative} cannot be read: {error}") from error
 
 
 def _ok(verdict: Verdict) -> bool:
