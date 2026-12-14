@@ -251,8 +251,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rows an anti join excludes; so did `NATURAL`, `LATERAL`, `SEMI` and `ASOF`.
   After: the six words are reserved where a bare alias is read, in FROM and
   in JOIN, so each of these statements is a parse error at the keyword.
-  Migration from 8.2.0: an alias really named `cross`, `natural`, `lateral`,
-  `semi`, `anti` or `asof` is quoted (`AS "cross"`, `` `anti` ``).
+  Migration from 8.2.0: only the bare form changed. An alias really named
+  `cross`, `natural`, `lateral`, `semi`, `anti` or `asof` written after `AS`
+  (`FROM a AS cross`) parses as before; written bare, it takes `AS` or
+  quotes (`` FROM a `anti` ``).
 
 - **BREAKING (core, REST server, CLI, Tauri, Python, WASM): a compound one
   of whose operands is an aggregation is refused** (core, 2026-11-20).

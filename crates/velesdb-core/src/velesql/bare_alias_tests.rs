@@ -224,6 +224,25 @@ fn test_a_reserved_join_keyword_still_names_an_alias_when_quoted() {
     }
 }
 
+/// The reservation guards the bare form only: after `AS` the parser reads an
+/// identifier, so neither a join-kind word nor a clause keyword needs quotes
+/// there. The spec and the CHANGELOG migration note say exactly this.
+#[test]
+fn test_a_reserved_word_after_as_is_an_alias() {
+    for word in ["cross", "anti", "asof", "limit", "where"] {
+        let sql = format!("SELECT * FROM a AS {word} JOIN b AS {word}_b ON a.id = b.id");
+        let query = Parser::parse(&sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        assert_eq!(
+            query.select.from_alias.first(),
+            Some(&word.to_string()),
+            "{sql}"
+        );
+        let sql = format!("SELECT * FROM a JOIN b AS {word} ON a.id = b.id");
+        let query = Parser::parse(&sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        assert_eq!(query.select.joins[0].alias, Some(word.to_string()), "{sql}");
+    }
+}
+
 /// `DISTINCT ON (...)` is not VelesQL: the FAQ's comparison table says so.
 #[test]
 fn test_distinct_on_is_a_parse_error() {

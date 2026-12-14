@@ -291,7 +291,9 @@ reserved clause keyword (`WHERE`, `GROUP`, `HAVING`, `ORDER`, `LIMIT`, `OFFSET`,
 `FULL`, `OUTER`, `JOIN`, `ON`, `AS`) nor one of the join kinds VelesQL does
 not have (`CROSS`, `NATURAL`, `LATERAL`, `SEMI`, `ANTI`, `ASOF`), so
 `FROM a CROSS JOIN b` is a parse error at the keyword rather than a join
-under the alias `cross`; quote it (`` `limit` ``) to use one anyway.
+under the alias `cross`. The reservation is the bare form's only: after `AS`
+any identifier is an alias (`FROM a AS cross`, `FROM a AS limit`), and a bare
+alias escapes it by quotes (`` FROM a `limit` ``).
 `FROM` names exactly one collection: a comma-separated list (`FROM a, b`, an
 implicit cross join) is a parse error — combine collections with `JOIN ... ON`.
 
