@@ -103,6 +103,53 @@ describe('a VelesQL answer', () => {
   });
 });
 
+describe('an aggregation answer of query()', () => {
+  // `/aggregate` answers `{ result, timing_ms, meta }`. Its `timing_ms` was read
+  // with a `?? 0` before: an answer without it reported a 0 ms aggregation.
+  const answer = { result: { count: 3 }, timing_ms: 0.7, meta: { velesql_contract_version: '3.0.0', count: 1 } };
+  const run = (data: unknown) => query(transportAnswering(data), 'c', 'SELECT COUNT(*) FROM c');
+
+  it('reports the duration the server measured', async () => {
+    expect(await run(answer)).toMatchObject({
+      result: { count: 3 },
+      stats: { executionTimeMs: 0.7, strategy: 'aggregation' },
+    });
+  });
+
+  it.each([
+    ['without its duration', { result: { count: 3 }, meta: answer.meta }],
+    ['with a duration that is not a number', { ...answer, timing_ms: '0.7' }],
+  ])('refuses an answer %s', async (_what, data) => {
+    await expect(run(data)).rejects.toMatchObject({
+      code: 'INVALID_RESPONSE',
+      message: expect.stringContaining('timing_ms'),
+    });
+  });
+});
+
+describe('a batch search answer', () => {
+  // Each entry of `results` is one search's `{ results }`: an entry without
+  // its own list is not "this search found nothing".
+  const run = (data: unknown) => searchBatch(transportAnswering(data), 'c', [{ vector: v }, { vector: v }]);
+
+  it('reads one list per search', async () => {
+    expect(await run({ results: [{ results: [] }, { results: [{ id: '1', score: 1 }] }] })).toEqual([
+      [],
+      [{ id: '1', score: 1 }],
+    ]);
+  });
+
+  it.each([
+    ['an entry without its list', { results: [{ results: [] }, {}] }],
+    ['an entry that is not an object', { results: [{ results: [] }, null] }],
+  ])('refuses %s', async (_what, data) => {
+    await expect(run(data)).rejects.toMatchObject({
+      code: 'INVALID_RESPONSE',
+      message: expect.stringContaining('results list'),
+    });
+  });
+});
+
 describe('the readers', () => {
   it('name the field and what was asked', () => {
     expect(() => countField({}, 'added', "the edges added to 'kg'")).toThrow(

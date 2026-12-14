@@ -378,10 +378,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `deleted_count` as `0`, `upsertBatchRaw` a missing `count` as `0`,
   `isEmpty` a missing `is_empty` as `true`; the eight search methods,
   `graphSearch`, `query`, `getEdges`, `getNodeEdges`, `listIndexes` and
-  `listCollections` read a missing list as `[]`; `streamUpsertPoints` read
-  missing counts as `0`; `streamTraverse` yielded a node event without its id
-  as node `0`; `dropIndex` answered `true` from a `dropped` field the server
-  never sends; `getCollection` mapped any 200 body, an empty one included, to
+  `listCollections` read a missing list as `[]`; `query` read a missing
+  `timing_ms` as a 0 ms run (`stats.executionTimeMs`, for a SELECT and for an
+  aggregation alike) and a missing `rows_returned` as 0 scanned rows;
+  `searchBatch` read an entry without its `results` as `undefined` in place
+  of that search's list; `streamUpsertPoints` read missing counts as `0`;
+  `streamTraverse` yielded a node event without its id as node `0` and a
+  `stats` or `done` event without its counters as `NaN`; `dropIndex`
+  answered `true` from a `dropped` field the server never sends;
+  `getCollection` mapped any 200 body, an empty one included, to
   a collection of `undefined` fields; and `get`, `scroll`, `relate`,
   `getRelations`, `traverseGraph`, `traverseParallel`, `listNodes`,
   `getNodePayload`, `matchQuery`, `aggregate`, `queryExplain`,
@@ -405,7 +410,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `'PQ training initiated'` it returned for every call; and a
   `streamTraverse` stream that ends without the `done` (or `error`) event the
   server always sends last throws `INVALID_RESPONSE` after the events it
-  carried. `init()` no longer takes a 200 that is not the server's health
+  carried, and each `node`, `stats` and `done` event is read field by field.
+  `init()` no longer takes a 200 that is not the server's health
   answer for a VelesDB server: it throws `ConnectionError`, with the
   `INVALID_RESPONSE` as its cause. Methods that return nothing read from a
   body (`void`, a boolean read from the status such as `delete`, `unrelate`

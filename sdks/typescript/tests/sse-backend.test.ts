@@ -104,7 +104,11 @@ describe('streamTraverse (SSE)', () => {
     ['a node without a path', 'event: node\ndata: {"id":"7","depth":0}\n\n', 'path'],
     ['a node whose data is not JSON', 'event: node\ndata: <html>\n\n', 'id'],
     ['stats without a count', 'event: stats\ndata: {"elapsed_ms":3}\n\n', 'nodes_visited'],
+    ['stats without a duration', 'event: stats\ndata: {"nodes_visited":3}\n\n', 'elapsed_ms'],
     ['done without a total', 'event: done\ndata: {"max_depth_reached":1,"elapsed_ms":4}\n\n', 'total_nodes'],
+    ['done without its depth', 'event: done\ndata: {"total_nodes":2,"elapsed_ms":4}\n\n', 'max_depth_reached'],
+    ['done without a duration', 'event: done\ndata: {"total_nodes":2,"max_depth_reached":1}\n\n', 'elapsed_ms'],
+    ['done with a fractional depth', 'event: done\ndata: {"total_nodes":2,"max_depth_reached":1.5,"elapsed_ms":4}\n\n', 'max_depth_reached'],
   ])('refuses %s with INVALID_RESPONSE', async (_what, body, field) => {
     mockFetch.mockResolvedValueOnce({
       ok: true,
