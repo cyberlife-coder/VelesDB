@@ -259,7 +259,7 @@ export interface IVelesDBBackend {
     options?: SparseSearchNamedOptions
   ): Promise<SearchResult[]>;
 
-  /** Train Product Quantization on a collection */
+  /** Train Product Quantization on a collection; resolves to the server's status (`'trained'`). */
   trainPq(collection: string, options?: PqTrainOptions): Promise<string>;
 
   /**

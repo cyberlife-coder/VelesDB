@@ -44,7 +44,7 @@ import type {
 import type { BaseTransport } from './shared';
 import { throwOnError, collectionPath, toNumberArray, isAddressedResourceAbsent } from './shared';
 import { parsePointId } from './point-id';
-import { arrayField, countField } from './response-fields';
+import { answerOf, arrayField, countField } from './response-fields';
 import { EdgeNotFoundError } from '../errors';
 
 // ============================================================================
@@ -71,7 +71,11 @@ export async function rebuildIndex(
     `${collectionPath(collection)}/index/rebuild`
   );
   throwOnError(response, `Collection '${collection}'`);
-  const data = response.data!;
+  const data = answerOf<RebuildIndexWire>(response.data, `the index rebuild of collection '${collection}'`, {
+    message: 'text',
+    collection: 'text',
+    compacted_entries: 'count',
+  });
   return {
     message: data.message,
     collection: data.collection,
@@ -90,7 +94,16 @@ interface GuardRailsWire {
   circuit_recovery_seconds: number;
 }
 
-function mapGuardRailsWire(data: GuardRailsWire): GuardRailsConfigResponse {
+function mapGuardRailsWire(answer: unknown): GuardRailsConfigResponse {
+  const data = answerOf<GuardRailsWire>(answer, 'the guard-rails configuration', {
+    max_depth: 'count',
+    max_cardinality: 'count',
+    memory_limit_bytes: 'count',
+    timeout_ms: 'count',
+    rate_limit_qps: 'count',
+    circuit_failure_threshold: 'count',
+    circuit_recovery_seconds: 'count',
+  });
   return {
     maxDepth: data.max_depth,
     maxCardinality: data.max_cardinality,
@@ -126,7 +139,7 @@ export async function getGuardrails(
 ): Promise<GuardRailsConfigResponse> {
   const response = await transport.requestJson<GuardRailsWire>('GET', '/guardrails');
   throwOnError(response);
-  return mapGuardRailsWire(response.data!);
+  return mapGuardRailsWire(response.data);
 }
 
 /**
@@ -143,7 +156,7 @@ export async function updateGuardrails(
     toGuardRailsWireUpdate(req)
   );
   throwOnError(response);
-  return mapGuardRailsWire(response.data!);
+  return mapGuardRailsWire(response.data);
 }
 
 // ============================================================================
@@ -186,7 +199,12 @@ export async function aggregate(
     body
   );
   throwOnError(response);
-  const data = response.data!;
+  const data = answerOf<AggregateResponseWire>(response.data, 'the aggregation', {
+    result: 'value',
+    timing_ms: 'number',
+    'meta.velesql_contract_version': 'text',
+    'meta.count': 'count',
+  });
   return {
     result: data.result,
     timingMs: data.timing_ms,
@@ -243,7 +261,12 @@ export async function matchQuery(
     body
   );
   throwOnError(response, `Collection '${collection}'`);
-  const data = response.data!;
+  const data = answerOf<MatchQueryResponseWire>(response.data, `the MATCH query of collection '${collection}'`, {
+    results: 'list',
+    took_ms: 'count',
+    count: 'count',
+    'meta.velesql_contract_version': 'text',
+  });
   const items: MatchQueryResultItem[] = data.results.map((r) => ({
     bindings: r.bindings,
     score: r.score,
@@ -321,7 +344,11 @@ export async function listNodes(
     count: number;
   }>('GET', `${collectionPath(collection)}/graph/nodes`);
   throwOnError(response, `Collection '${collection}'`);
-  const data = response.data!;
+  const data = answerOf<{ node_ids: Array<number | string>; count: number }>(
+    response.data,
+    `the nodes of collection '${collection}'`,
+    { node_ids: 'list', count: 'count' }
+  );
   // Pass node ids through unchanged (string|number) — no lossy Number() coercion.
   return { nodeIds: data.node_ids, count: data.count };
 }
@@ -392,7 +419,11 @@ export async function getNodePayload(
     payload: Record<string, unknown> | null;
   }>('GET', `${collectionPath(collection)}/graph/nodes/${parsePointId(nodeId, 'Node ID')}/payload`);
   throwOnError(response, `Collection '${collection}'`);
-  const data = response.data!;
+  const data = answerOf<{ node_id: number | string; payload: Record<string, unknown> | null }>(
+    response.data,
+    `the payload of node ${String(nodeId)} of collection '${collection}'`,
+    { node_id: 'id', payload: 'value' }
+  );
   return {
     nodeId: idToGraphId(data.node_id),
     payload: data.payload,

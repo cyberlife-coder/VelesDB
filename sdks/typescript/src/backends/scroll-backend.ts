@@ -9,6 +9,7 @@ import type { BaseTransport } from './shared';
 import { throwOnError, collectionPath } from './shared';
 import { normalizeFilter } from '../filter';
 import { parsePointId } from './point-id';
+import { answerOf } from './response-fields';
 
 /** Minimal transport interface for scroll operations. */
 export type ScrollTransport = BaseTransport;
@@ -59,7 +60,10 @@ export async function scroll(
 
   throwOnError(response, `Collection '${collection}'`);
 
-  const data = response.data!;
+  const data = answerOf<ScrollApiResponse>(response.data, `the scroll of collection '${collection}'`, {
+    points: 'list',
+    next_cursor: 'id or null',
+  });
   return {
     points: data.points,
     nextCursor: data.next_cursor,

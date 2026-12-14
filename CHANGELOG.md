@@ -371,24 +371,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to the scaled value.
 
 - **BREAKING (TypeScript SDK): a server answer without the field it promises
-  is `INVALID_RESPONSE`, on every REST method** (sdk, 2026-12-14). The
-  default `getNodeDegree` lost sat on every other field the REST backend
-  returns as an answer: `addEdgesBatch` read a missing `added` as `0`,
-  `getEdgeCount` a missing `count` as `0`, `bulkDelete` a missing
-  `deleted_count` as `0`, `isEmpty` a missing `is_empty` as `true`; the
-  eight search methods, `graphSearch`, `query`, `getEdges`, `getNodeEdges`,
-  `listIndexes` and `listCollections` read a missing list as `[]`; and
-  `streamTraverse` yielded a node event without its id as node `0`. An
-  empty body, a proxy's error page or a renamed field therefore read as "no
-  edge added", "nothing found", "the collection is empty". After: one
-  reader (`src/backends/response-fields.ts`) reads each of those fields with
-  the type it has on the wire and throws a `VelesDBError` coded
-  `INVALID_RESPONSE`, naming the field, when it is not there. A server that
-  answers `0`, `[]` or `false` is read as before.
-  What to change: nothing against a velesdb-server. A test double or a
-  gateway that answered these routes with `{}` must answer with the route's
-  fields (`{ "results": [] }`, `{ "added": 0 }`, ...), and code that relied on
-  the default catches `INVALID_RESPONSE`.
+  is `INVALID_RESPONSE`, on every REST method that returns one** (sdk,
+  2026-12-14). The default `getNodeDegree` lost sat on every other field the
+  REST backend returns as an answer: `addEdgesBatch` read a missing `added`
+  as `0`, `getEdgeCount` a missing `count` as `0`, `bulkDelete` a missing
+  `deleted_count` as `0`, `upsertBatchRaw` a missing `count` as `0`,
+  `isEmpty` a missing `is_empty` as `true`; the eight search methods,
+  `graphSearch`, `query`, `getEdges`, `getNodeEdges`, `listIndexes` and
+  `listCollections` read a missing list as `[]`; `streamUpsertPoints` read
+  missing counts as `0`; `streamTraverse` yielded a node event without its id
+  as node `0`; `dropIndex` answered `true` from a `dropped` field the server
+  never sends; `getCollection` mapped any 200 body, an empty one included, to
+  a collection of `undefined` fields; and `get`, `scroll`, `relate`,
+  `getRelations`, `traverseGraph`, `traverseParallel`, `listNodes`,
+  `getNodePayload`, `matchQuery`, `aggregate`, `queryExplain`,
+  `collectionSanity`, `getCollectionStats`, `analyzeCollection`,
+  `getCollectionConfig`, `getGuardrails`, `updateGuardrails`, `rebuildIndex`,
+  `vacuumCollection`, `compactCollection`, `reorderForLocality`,
+  `collectionDiagnostics`, `healthCheck` and `readyCheck` returned the body as
+  it came, or threw a `TypeError` on a nested field. An empty body, a proxy's
+  error page or a renamed field therefore read as "no edge added", "nothing
+  found", "the collection is empty", "the index was dropped". After: one
+  reader (`src/backends/response-fields.ts`) reads, for each of those
+  methods, every field its return type declares required (nested ones
+  included) with the type it has on the wire, and throws a `VelesDBError`
+  coded `INVALID_RESPONSE`, naming the field, when one is not there. Optional
+  fields and the items of a returned list are passed as the server wrote
+  them. A server that answers `0`, `[]`, `false` or `null` where the field
+  allows it is read as before. Three methods read a different field than
+  before: `dropIndex` reads the `{ message, label, property }` the server
+  answers; `trainPq` returns the `status` of the row the server answers the
+  `TRAIN QUANTIZER` statement with (`'trained'`) instead of the fixed text
+  `'PQ training initiated'` it returned for every call; and a
+  `streamTraverse` stream that ends without the `done` (or `error`) event the
+  server always sends last throws `INVALID_RESPONSE` after the events it
+  carried. `init()` no longer takes a 200 that is not the server's health
+  answer for a VelesDB server: it throws `ConnectionError`, with the
+  `INVALID_RESPONSE` as its cause. Methods that return nothing read from a
+  body (`void`, a boolean read from the status such as `delete`, `unrelate`
+  or `removeEdge`, or the id the SDK chose for the point it wrote) are
+  unchanged.
+  What to change: against a velesdb-server, compare `trainPq`'s result with
+  `'trained'` where it was compared with `'PQ training initiated'`; nothing
+  else. A test double or a gateway that answered these routes with `{}` must
+  answer with the route's fields (`{ "results": [] }`, `{ "added": 0 }`,
+  `{ "message": "Index deleted", "label": ..., "property": ... }`, a `done`
+  event at the end of a traversal stream, `{ "status": "ok" }` from
+  `/health`, ...), and code that relied on the default catches
+  `INVALID_RESPONSE`.
 
 - **BREAKING (TypeScript SDK): the `scroll` cursor is read by the id gate**
   (sdk, 2026-12-14). `ScrollRequest.cursor` is the id of the point to

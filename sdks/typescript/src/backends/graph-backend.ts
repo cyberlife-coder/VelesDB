@@ -26,7 +26,7 @@ import { throwOnError, collectionPath, isAddressedResourceAbsent } from './share
 import { EdgeNotFoundError } from '../errors';
 import { ValidationError } from '../types';
 import { parsePointId } from './point-id';
-import { arrayField, countField } from './response-fields';
+import { answerOf, arrayField, countField, idField } from './response-fields';
 
 /** Minimal transport interface for graph operations. */
 export type GraphTransport = BaseTransport;
@@ -118,7 +118,13 @@ interface TraverseWire {
 }
 
 /** Maps a raw traverse wire response to the public {@link TraverseResponse}. */
-function toTraverseResponse(data: TraverseWire): TraverseResponse {
+function toTraverseResponse(answer: unknown, collection: string): TraverseResponse {
+  const data = answerOf<TraverseWire>(answer, `the traversal of collection '${collection}'`, {
+    results: 'list',
+    has_more: 'flag',
+    'stats.visited': 'count',
+    'stats.depth_reached': 'count',
+  });
   return {
     results: data.results.map(r => ({
       targetId: r.target_id,
@@ -169,7 +175,7 @@ export async function traverseGraph(
 
   throwOnError(response, `Collection '${collection}'`);
 
-  return toTraverseResponse(response.data!);
+  return toTraverseResponse(response.data, collection);
 }
 
 /**
@@ -258,7 +264,7 @@ export async function traverseParallel(
 
   throwOnError(response, `Collection '${collection}'`);
 
-  return toTraverseResponse(response.data!);
+  return toTraverseResponse(response.data, collection);
 }
 
 /** Wire shape of a RelateResponse from the server. */
@@ -300,7 +306,7 @@ export async function relate(
 
   throwOnError(response, `Collection '${collection}'`);
 
-  return { edgeId: response.data!.edge_id };
+  return { edgeId: idField(response.data, 'edge_id', `the relation created in collection '${collection}'`) };
 }
 
 /** Remove a relation edge by ID. Returns `true` if removed. */
@@ -330,7 +336,11 @@ export async function getRelations(
 
   throwOnError(response, `Collection '${collection}'`);
 
-  const raw = response.data!;
+  const raw = answerOf<RelationsWire>(
+    response.data,
+    `the relations of point ${String(pointId)} of collection '${collection}'`,
+    { edges: 'list', count: 'count' }
+  );
   return {
     edges: raw.edges.map(e => ({
       id: e.id,

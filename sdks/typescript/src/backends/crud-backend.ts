@@ -24,7 +24,7 @@ import {
 } from './shared';
 import { PointNotFoundError } from '../errors';
 import { parsePointId } from './point-id';
-import { arrayField, booleanField, countField } from './response-fields';
+import { answerOf, arrayField, booleanField, countField } from './response-fields';
 
 /** Minimal transport interface for CRUD operations. */
 export type CrudTransport = BaseTransport;
@@ -170,7 +170,14 @@ export async function getCollection(
   if (returnNullOnNotFound(response)) {
     return null;
   }
-  return response.data ? mapCollectionWire(response.data) : null;
+  return mapCollectionWire(
+    answerOf<CollectionWire>(response.data, `collection '${name}'`, {
+      name: 'text',
+      dimension: 'count',
+      metric: 'text',
+      point_count: 'count',
+    })
+  );
 }
 
 export async function listCollections(
@@ -303,7 +310,10 @@ export async function get(
   if (isAddressedResourceAbsent(response, PointNotFoundError)) {
     return null;
   }
-  return response.data ?? null;
+  return answerOf<VectorDocument>(response.data, `point ${String(id)} of collection '${collection}'`, {
+    id: 'id',
+    vector: 'list',
+  });
 }
 
 export async function isEmpty(
@@ -479,7 +489,7 @@ async function parseRawBulkResponse(response: Response): Promise<number> {
     const message = typeof data.error === 'string' ? data.error : `HTTP ${response.status}`;
     throw new VelesDBError(message, code);
   }
-  return typeof data.count === 'number' ? data.count : 0;
+  return countField(data, 'count', 'the raw bulk upsert');
 }
 
 /** Normalise a caught raw-bulk error to a typed VelesDB error. */

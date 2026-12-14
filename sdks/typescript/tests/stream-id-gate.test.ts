@@ -98,7 +98,16 @@ describe('an id the gate accepts leaves a stream as the integer it names', () =>
     mockFetch.mockResolvedValue({
       ok: true,
       status: 200,
-      json: () => Promise.resolve({ status: 'ok', inserted: 1, malformed: 0, failed: 0 }),
+      // Both answers at once: `/health`'s `status`, and `/points/stream`'s counts.
+      json: () =>
+        Promise.resolve({
+          status: 'ok',
+          message: 'Stream processed',
+          inserted: 1,
+          malformed: 0,
+          failed_upserts: 0,
+          network_errors: 0,
+        }),
     });
     backend = new RestBackend('http://localhost:8080', 'key');
     await backend.init();

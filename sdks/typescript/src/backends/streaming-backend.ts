@@ -13,6 +13,7 @@ import type {
   StreamUpsertResponse,
   StreamingConfig,
 } from '../types';
+import { answerOf } from './response-fields';
 import { BackpressureError, ConnectionError, ValidationError, VelesDBError } from '../types';
 import type { BaseTransport } from './shared';
 import {
@@ -54,7 +55,7 @@ export async function trainPq(
     : `WITH (m=${m}, k=${k})`;
   const queryString = `TRAIN QUANTIZER ON ${collection} ${withClause}`;
 
-  const response = await transport.requestJson<{ message: string }>(
+  const response = await transport.requestJson<{ results: unknown[] }>(
     'POST',
     '/query',
     { query: queryString }
@@ -62,7 +63,14 @@ export async function trainPq(
 
   throwOnError(response);
 
-  return response.data?.message ?? 'PQ training initiated';
+  // `TRAIN QUANTIZER` answers as a query: one row whose `status` says what
+  // the server did (`"trained"`), beside the trained parameters.
+  const what = `the quantizer training of collection '${collection}'`;
+  const { results } = answerOf<{ results: [{ status: string }, ...unknown[]] }>(response.data, what, {
+    results: 'list',
+    'results.0.status': 'text',
+  });
+  return results[0].status;
 }
 
 /**
@@ -209,6 +217,23 @@ function requireSafeRangeId(restId: RestPointId): number {
   return restId;
 }
 
+/** What `/stream/upsert` answers: the counts of what it did with each line. */
+interface StreamUpsertWire {
+  message: string;
+  inserted: number;
+  malformed: number;
+  failed_upserts: number;
+  network_errors: number;
+}
+
+const STREAM_UPSERT_FIELDS = {
+  message: 'text',
+  inserted: 'count',
+  malformed: 'count',
+  failed_upserts: 'count',
+  network_errors: 'count',
+} as const;
+
 /**
  * Batch upsert points via the NDJSON streaming endpoint.
  *
@@ -234,34 +259,7 @@ export async function streamUpsertPoints(
   collection: string,
   docs: VectorDocument[]
 ): Promise<StreamUpsertResponse> {
-  const ndjsonLines = docs.map(doc => {
-    const restId = requireSafeRangeId(transport.parseRestPointId(doc.id));
-    const vector = toNumberArray(doc.vector);
-
-    const point: Record<string, unknown> = {
-      id: restId,
-      vector,
-      payload: doc.payload ?? null,
-    };
-
-    if (doc.sparseVector) {
-      point.sparse_vector = transport.sparseVectorToRestFormat(doc.sparseVector);
-    }
-    if (doc.sparseVectors) {
-      // The server-side `Point` deserialiser accepts `sparse_vectors`, so the
-      // named map goes through here too (unlike the single-point
-      // `/stream/insert`, whose DTO has no sparse field at all).
-      const named: Record<string, Record<string, number>> = {};
-      for (const [indexName, sv] of Object.entries(doc.sparseVectors)) {
-        named[indexName] = transport.sparseVectorToRestFormat(sv);
-      }
-      point.sparse_vectors = named;
-    }
-
-    return JSON.stringify(point);
-  });
-
-  const body = ndjsonLines.join('\n');
+  const body = docs.map((doc) => toStreamUpsertLine(transport, doc)).join('\n');
   const url = `${transport.baseUrl}${collectionPath(collection)}/points/stream`;
   const headers: Record<string, string> = {
     'Content-Type': 'application/x-ndjson',
@@ -281,44 +279,83 @@ export async function streamUpsertPoints(
       body,
       signal: controller.signal,
     });
-
     clearTimeout(timeoutId);
-
-    if (response.status === 429) {
-      throw new BackpressureError();
-    }
-
-    if (!response.ok) {
-      const data = await safeJsonParse(response);
-      const errorPayload = transport.extractErrorPayload(data);
-      throw new VelesDBError(
-        errorPayload.message ?? `HTTP ${response.status}`,
-        errorPayload.code ?? transport.mapStatusToErrorCode(response.status)
-      );
-    }
-
-    const data = await safeJsonParse(response);
-    return {
-      message: typeof data.message === 'string' ? data.message : 'Stream processed',
-      inserted: typeof data.inserted === 'number' ? data.inserted : 0,
-      malformed: typeof data.malformed === 'number' ? data.malformed : 0,
-      failedUpserts: typeof data.failed_upserts === 'number' ? data.failed_upserts : 0,
-      networkErrors: typeof data.network_errors === 'number' ? data.network_errors : 0,
-    };
+    return await readStreamUpsertAnswer(transport, collection, response);
   } catch (error) {
     clearTimeout(timeoutId);
+    throw toStreamUpsertError(error);
+  }
+}
 
-    if (error instanceof BackpressureError || error instanceof VelesDBError) {
-      throw error;
+/** One NDJSON line of `/points/stream`: the point as the server's `Point` reads it. */
+function toStreamUpsertLine(transport: StreamingTransport, doc: VectorDocument): string {
+  const point: Record<string, unknown> = {
+    id: requireSafeRangeId(transport.parseRestPointId(doc.id)),
+    vector: toNumberArray(doc.vector),
+    payload: doc.payload ?? null,
+  };
+
+  if (doc.sparseVector) {
+    point.sparse_vector = transport.sparseVectorToRestFormat(doc.sparseVector);
+  }
+  if (doc.sparseVectors) {
+    // The server-side `Point` deserialiser accepts `sparse_vectors`, so the
+    // named map goes through here too (unlike the single-point
+    // `/stream/insert`, whose DTO has no sparse field at all).
+    const named: Record<string, Record<string, number>> = {};
+    for (const [indexName, sv] of Object.entries(doc.sparseVectors)) {
+      named[indexName] = transport.sparseVectorToRestFormat(sv);
     }
+    point.sparse_vectors = named;
+  }
 
-    if (error instanceof Error && error.name === 'AbortError') {
-      throw new ConnectionError('Request timeout');
-    }
+  return JSON.stringify(point);
+}
 
-    throw new ConnectionError(
-      `Stream upsert failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
-      error instanceof Error ? error : undefined
+/** The typed error for a refused stream upsert, or its counts read from the answer. */
+async function readStreamUpsertAnswer(
+  transport: StreamingTransport,
+  collection: string,
+  response: Response
+): Promise<StreamUpsertResponse> {
+  if (response.status === 429) {
+    throw new BackpressureError();
+  }
+
+  if (!response.ok) {
+    const errorPayload = transport.extractErrorPayload(await safeJsonParse(response));
+    throw new VelesDBError(
+      errorPayload.message ?? `HTTP ${response.status}`,
+      errorPayload.code ?? transport.mapStatusToErrorCode(response.status)
     );
   }
+
+  const data = answerOf<StreamUpsertWire>(
+    await safeJsonParse(response),
+    `the stream upsert into collection '${collection}'`,
+    STREAM_UPSERT_FIELDS
+  );
+  return {
+    message: data.message,
+    inserted: data.inserted,
+    malformed: data.malformed,
+    failedUpserts: data.failed_upserts,
+    networkErrors: data.network_errors,
+  };
+}
+
+/** Typed SDK errors pass through; an abort is a timeout; anything else a ConnectionError. */
+function toStreamUpsertError(error: unknown): Error {
+  if (error instanceof BackpressureError || error instanceof VelesDBError) {
+    return error;
+  }
+
+  if (error instanceof Error && error.name === 'AbortError') {
+    return new ConnectionError('Request timeout');
+  }
+
+  return new ConnectionError(
+    `Stream upsert failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
+    error instanceof Error ? error : undefined
+  );
 }

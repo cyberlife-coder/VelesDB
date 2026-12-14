@@ -18,7 +18,7 @@ import type {
 } from '../types';
 import type { BaseTransport, TransportResponse } from './shared';
 import { throwOnError, collectionPath } from './shared';
-import { arrayField, countField, numberField } from './response-fields';
+import { answerOf, arrayField, countField, numberField, type WireKind } from './response-fields';
 
 /** REST API shape for EXPLAIN responses. */
 export interface QueryExplainApiResponse {
@@ -302,6 +302,27 @@ function mapExplainData(data: QueryExplainApiResponse): ExplainResponse {
   };
 }
 
+/** The fields of an EXPLAIN answer the SDK returns as required values. */
+const EXPLAIN_FIELDS: Readonly<Record<string, WireKind>> = {
+  query: 'text',
+  query_type: 'text',
+  collection: 'text',
+  plan: 'list',
+  'estimated_cost.uses_index': 'flag',
+  'estimated_cost.index_name': 'text or null',
+  'estimated_cost.selectivity': 'number',
+  'estimated_cost.complexity': 'text',
+  'features.has_vector_search': 'flag',
+  'features.has_filter': 'flag',
+  'features.has_order_by': 'flag',
+  'features.has_group_by': 'flag',
+  'features.has_aggregation': 'flag',
+  'features.has_join': 'flag',
+  'features.has_fusion': 'flag',
+  'features.limit': 'count or null',
+  'features.offset': 'count or null',
+};
+
 export async function queryExplain(
   transport: QueryTransport,
   queryString: string,
@@ -324,8 +345,27 @@ export async function queryExplain(
 
   throwOnError(response);
 
-  return mapExplainData(response.data!);
+  return mapExplainData(
+    answerOf<QueryExplainApiResponse>(response.data, 'the query plan', EXPLAIN_FIELDS)
+  );
 }
+
+/** The fields of a sanity answer the SDK returns as required values. */
+const SANITY_FIELDS: Readonly<Record<string, WireKind>> = {
+  collection: 'text',
+  dimension: 'count',
+  metric: 'text',
+  point_count: 'count',
+  is_empty: 'flag',
+  'checks.has_vectors': 'flag',
+  'checks.search_ready': 'flag',
+  'checks.dimension_configured': 'flag',
+  'diagnostics.search_requests_total': 'count',
+  'diagnostics.dimension_mismatch_total': 'count',
+  'diagnostics.empty_search_results_total': 'count',
+  'diagnostics.filter_parse_errors_total': 'count',
+  hints: 'list',
+};
 
 export async function collectionSanity(
   transport: QueryTransport,
@@ -338,7 +378,7 @@ export async function collectionSanity(
 
   throwOnError(response, `Collection '${collection}'`);
 
-  const data = response.data!;
+  const data = answerOf<CollectionSanityApiResponse>(response.data, `the sanity check of collection '${collection}'`, SANITY_FIELDS);
   return {
     collection: data.collection,
     dimension: data.dimension,
@@ -356,6 +396,6 @@ export async function collectionSanity(
       emptySearchResultsTotal: data.diagnostics.empty_search_results_total,
       filterParseErrorsTotal: data.diagnostics.filter_parse_errors_total,
     },
-    hints: data.hints ?? [],
+    hints: data.hints,
   };
 }

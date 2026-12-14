@@ -128,6 +128,7 @@ import {
   vacuumCollection as _vacuumCollection, compactCollection as _compactCollection,
   reorderForLocality as _reorderForLocality, collectionDiagnostics as _collectionDiagnostics,
 } from './maintenance-backend';
+import { answerOf } from './response-fields';
 import { streamTraverse as _streamTraverse } from './sse-backend';
 import { query as _query, queryExplain as _queryExplain, collectionSanity as _collectionSanity } from './query-backend';
 import { scroll as _scroll } from './scroll-backend';
@@ -163,6 +164,9 @@ export class RestBackend implements IVelesDBBackend {
     try {
       const response = await request<{ status: string }>(this.httpConfig, 'GET', '/health');
       if (response.error) { throw new Error(response.error.message); }
+      // A 200 that is not the server's `{ status, version }` (a proxy's page)
+      // is not a VelesDB server.
+      answerOf(response.data, 'the health check', { status: 'text' });
       this._initialized = true;
     } catch (error) {
       throw new ConnectionError(

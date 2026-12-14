@@ -12,7 +12,7 @@ import type { StreamTraverseRequest, TraverseStreamEvent } from '../types';
 import { VelesDBError, ConnectionError } from '../types';
 import { collectionPath, safeJsonParse } from './shared';
 import { parsePointId } from './point-id';
-import { arrayField, countField, idField, numberField } from './response-fields';
+import { arrayField, countField, idField, notAnAnswer, numberField } from './response-fields';
 import { extractErrorPayload, mapStatusToErrorCode } from './rest-http';
 
 /** Transport fields needed to open an SSE stream via `fetch`. */
@@ -201,6 +201,27 @@ async function readWithin(
   }
 }
 
+/**
+ * Yield the events of `events`, then refuse a stream that ended without the
+ * event the server always sends last: `done`, or `error` when the traversal
+ * failed. A body that is not a stream at all (a proxy's page, an empty body)
+ * carries no event, and is refused rather than read as a traversal that
+ * found nothing.
+ */
+async function* untilTheLastEvent(
+  events: AsyncIterable<TraverseStreamEvent>,
+  collection: string
+): AsyncIterable<TraverseStreamEvent> {
+  let last: TraverseStreamEvent['type'] | undefined;
+  for await (const event of events) {
+    last = event.type;
+    yield event;
+  }
+  if (last !== 'done' && last !== 'error') {
+    notAnAnswer(`the traversal of collection '${collection}'`, 'ended without its done event');
+  }
+}
+
 /** Read the response body as SSE frames (events separated by a blank line) and yield them. */
 async function* readStreamEvents(
   response: Response,
@@ -237,7 +258,8 @@ async function* readStreamEvents(
  *
  * The HTTP status is checked first: a 4xx/5xx throws the typed error. An
  * `error` SSE event (the server sends it alone when the traversal worker
- * fails) is yielded as data, not thrown.
+ * fails) is yielded as data, not thrown. A stream that ends without a `done`
+ * or `error` event throws `INVALID_RESPONSE` after the events it carried.
  *
  * `transport.timeout` bounds the wait for the response headers, then each
  * wait for the next body chunk — never the whole stream, which lasts as long
@@ -262,7 +284,7 @@ export async function* streamTraverse(
     } finally {
       clearTimeout(connectTimeoutId);
     }
-    yield* readStreamEvents(response, controller, transport.timeout);
+    yield* untilTheLastEvent(readStreamEvents(response, controller, transport.timeout), collection);
   } finally {
     // Cancel the in-flight body when the consumer stops early (a `break` out
     // of `for await` runs this finally): without it the reader and the HTTP

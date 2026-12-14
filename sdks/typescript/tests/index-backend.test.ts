@@ -4,7 +4,7 @@
  * Covers the four index management functions in
  * `src/backends/index-backend.ts`: createIndex, listIndexes, hasIndex,
  * dropIndex. Exercises happy paths, URL encoding, snake_case to
- * camelCase mapping, the BUG-2 fallback for empty 204 bodies, and the
+ * camelCase mapping, the drop answer read as the server writes it, and the
  * error routing (VELES-002 → CollectionNotFoundError, a missing index →
  * the `false` sentinel).
  */
@@ -241,28 +241,32 @@ describe('dropIndex', () => {
     vi.clearAllMocks();
   });
 
-  it('returns true when server replies { dropped: true }', async () => {
+  it('returns true when the server answers the index it dropped', async () => {
+    // `delete_index` answers `{ message, label, property }` (handlers/indexes.rs).
     const transport = buildTransport();
     (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-      data: { dropped: true },
+      data: { message: 'Index deleted', label: 'Person', property: 'email' },
     });
 
     const result = await dropIndex(transport, 'docs', 'Person', 'email');
     expect(result).toBe(true);
   });
 
-  it('returns true when body is empty (BUG-2 fallback, 204 path)', async () => {
+  it('refuses a success that carries no answer (no invented "dropped")', async () => {
+    // The server never answers a drop without a body; an empty one is a
+    // proxy's or a stub's, not "the index was dropped".
     const transport = buildTransport();
     (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce({});
 
-    const result = await dropIndex(transport, 'docs', 'Person', 'email');
-    expect(result).toBe(true);
+    await expect(dropIndex(transport, 'docs', 'Person', 'email')).rejects.toMatchObject({
+      code: 'INVALID_RESPONSE',
+    });
   });
 
   it('URL-encodes label and property containing special characters', async () => {
     const transport = buildTransport();
     (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-      data: { dropped: true },
+      data: { message: 'Index deleted', label: 'Per son', property: 'e/mail' },
     });
 
     await dropIndex(transport, 'docs', 'Per son', 'e/mail');

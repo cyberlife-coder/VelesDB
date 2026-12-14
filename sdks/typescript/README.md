@@ -1015,7 +1015,10 @@ async iterable of `TraverseStreamEvent` — `node` (one per visited node, with
 **REST backend only** (the WASM backend throws `NOT_SUPPORTED`). The client
 `timeout` bounds the wait for the response, then each wait for the next
 event, not the length of the stream; a stream silent for longer fails with
-`ConnectionError('Request timeout')`.
+`ConnectionError('Request timeout')`. The server ends every stream with a
+`done` event, or `error` when the traversal fails: a stream that ends without
+either (a proxy's page, an empty body, a cut connection) throws
+`INVALID_RESPONSE` after the events it did carry.
 
 ```typescript
 for await (const event of db.streamTraverse('social', {
@@ -1113,8 +1116,11 @@ Returns `true` if the specified index exists.
 
 #### `db.dropIndex(collection, label, property)`
 
-Drop an index. Returns `true` if the index existed and was removed, `false` if
-no such index exists; a missing collection throws `CollectionNotFoundError`.
+Drop an index. Returns `true` if the index existed and was removed — the
+server answers `{ message, label, property }` and that answer is read — and
+`false` if no such index exists; a missing collection throws
+`CollectionNotFoundError`, and a success without that answer throws
+`INVALID_RESPONSE`.
 
 ---
 
@@ -1123,13 +1129,15 @@ no such index exists; a missing collection throws `CollectionNotFoundError`.
 #### `db.trainPq(collection, options?)`
 
 Train Product Quantization on a collection for further memory compression beyond SQ8. **REST backend only** -- delegates to velesdb-server; not available in the WASM backend.
+Returns the `status` the server answers the `TRAIN QUANTIZER` statement with
+(`'trained'`).
 
 ```typescript
-const result = await db.trainPq('embeddings', {
+const status = await db.trainPq('embeddings', {
   m: 8,       // number of subquantizers
   k: 256,     // centroids per subquantizer
   opq: true   // enable Optimized PQ
-});
+}); // 'trained'
 ```
 
 ---
@@ -1308,13 +1316,20 @@ try {
 }
 ```
 
-**An answer that is not one** (REST backend): when the server's body lacks a
-field it promises — the `results` of a search or a query, the `edges` of a
-graph read, a count (`added`, `count`, `deleted_count`, a node's degree),
-`is_empty`, the `collections` or `indexes` list, a field of a
-`streamTraverse` event — the call throws a `VelesDBError` with
+**An answer that is not one** (REST backend): every method that returns what
+the server answered reads each field it returns (every field its return type
+declares required, nested ones included) with the type it has on the wire.
+When the body lacks one — the `results` of a search or a query, the `edges`
+of a graph read, a count, `is_empty`, a field of a stats, configuration,
+diagnostics or maintenance answer, a `streamTraverse` event, the `done`
+event that ends the stream — the call throws a `VelesDBError` with
 `error.code === 'INVALID_RESPONSE'` naming the field. An empty body, a proxy's
-error page or a renamed field is never read as `0`, `[]` or "empty".
+error page or a renamed field is never read as `0`, `[]`, "empty" or "done";
+`init()` does not take such a body for a VelesDB server (`ConnectionError`).
+Optional fields, and the items of a returned list, are passed as the server
+wrote them. Methods that return nothing read from a body (`void`, a boolean
+read from the status such as `delete`, or the id the SDK chose for the point
+it wrote) need none.
 
 ## Exports
 

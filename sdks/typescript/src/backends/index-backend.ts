@@ -11,7 +11,7 @@ import type {
 } from '../types';
 import type { BaseTransport } from './shared';
 import { throwOnError, isAddressedResourceAbsent, collectionPath } from './shared';
-import { arrayField } from './response-fields';
+import { answerOf, arrayField } from './response-fields';
 
 /** One index as `GET /collections/{name}/indexes` lists it. */
 interface IndexWire {
@@ -80,7 +80,7 @@ export async function dropIndex(
   label: string,
   property: string
 ): Promise<boolean> {
-  const response = await transport.requestJson<{ dropped: boolean }>(
+  const response = await transport.requestJson<{ label: string; property: string }>(
     'DELETE',
     `${collectionPath(collection)}/indexes/${encodeURIComponent(label)}/${encodeURIComponent(property)}`
   );
@@ -91,7 +91,11 @@ export async function dropIndex(
     return false;
   }
 
-  // BUG-2 FIX: Success without error = index was dropped
-  // API may return 200/204 without body, so default to true on success
-  return response.data?.dropped ?? true;
+  // The server answers a drop with `{ message, label, property }`: the index
+  // it removed. That answer is read, not assumed from the status alone.
+  answerOf(response.data, `the index dropped on ${label}.${property} of collection '${collection}'`, {
+    label: 'text',
+    property: 'text',
+  });
+  return true;
 }

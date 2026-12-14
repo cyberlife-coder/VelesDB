@@ -187,9 +187,9 @@ describe('streamTraverse (SSE)', () => {
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * A body that delivers `count` node events `gapMs` apart, then closes, and
- * errors with an AbortError once the request signal aborts — as fetch's
- * body does.
+ * A body that delivers `count` node events `gapMs` apart, then the `done`
+ * event the server ends every stream with, then closes, and errors with an
+ * AbortError once the request signal aborts — as fetch's body does.
  */
 function pacedResponse(init: RequestInit, count: number, gapMs: number) {
   const encoder = new TextEncoder();
@@ -203,8 +203,17 @@ function pacedResponse(init: RequestInit, count: number, gapMs: number) {
     async pull(controller) {
       await delay(gapMs);
       if (init.signal?.aborted) return;
-      if (sent === count) {
+      if (sent > count) {
         controller.close();
+        return;
+      }
+      if (sent === count) {
+        controller.enqueue(
+          encoder.encode(
+            `event: done\ndata: {"total_nodes":${count},"max_depth_reached":0,"elapsed_ms":1}\n\n`
+          )
+        );
+        sent += 1;
         return;
       }
       controller.enqueue(
@@ -228,7 +237,7 @@ describe('streamTraverse timeout', () => {
     const events = await collect(quick, 'kg', { startNode: 1 });
 
     expect(events.map((e) => (e.type === 'node' ? e.id : e.type))).toEqual([
-      '0', '1', '2', '3', '4',
+      '0', '1', '2', '3', '4', 'done',
     ]);
   });
 
@@ -243,7 +252,7 @@ describe('streamTraverse timeout', () => {
       await delay(100);
     }
 
-    expect(seen).toHaveLength(3);
+    expect(seen).toHaveLength(4);
   });
 
   it('times out a stream that goes silent for longer than the timeout', async () => {
