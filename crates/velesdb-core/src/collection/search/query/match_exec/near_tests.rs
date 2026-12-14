@@ -225,3 +225,35 @@ fn test_the_ranked_scan_is_bounded_by_the_cardinality_guard_rail() {
     assert_eq!(err.code(), "VELES-027");
     assert_eq!(err.to_string(), expected.to_string());
 }
+
+/// On a graph collection a node may hold a payload and no vector: the
+/// pattern matches it, the NEAR has nothing to score it by, and it is no row
+/// of the ranking (and no error).
+#[test]
+fn test_a_node_without_a_vector_is_no_row_of_the_ranking() {
+    let dir = TempDir::new().expect("test: temp dir");
+    let col = Collection::create_graph_collection(
+        dir.path().to_path_buf(),
+        "kg",
+        crate::collection::graph::GraphSchema::schemaless(),
+        Some(2),
+        crate::distance::DistanceMetric::Cosine,
+    )
+    .expect("test: graph collection");
+    col.upsert(vec![
+        Point::new(1, vec![1.0, 0.0], Some(json!({ "_labels": ["Doc"] }))),
+        Point::new(2, vec![0.0, 1.0], Some(json!({ "_labels": ["Doc"] }))),
+    ])
+    .expect("test: nodes with a vector");
+    col.store_node_payload(3, &json!({ "_labels": ["Doc"] }))
+        .expect("test: a node without a vector");
+
+    let matched = ids(&col, "MATCH (d:Doc) RETURN d", [0.0, 1.0]);
+    assert_eq!(matched, vec![1, 2, 3], "the pattern matches all three");
+    let ranked = ids(
+        &col,
+        "MATCH (d:Doc) WHERE vector NEAR $q RETURN d",
+        [0.0, 1.0],
+    );
+    assert_eq!(ranked, vec![2, 1], "node 3 has no vector to rank by");
+}
