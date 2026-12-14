@@ -20,7 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   float is refused at construction.
   **What to change:** drop `scroll_limit=` if it was only raised to get
   every document. If you used it to keep a large result small, catch the
-  `RuntimeError` or narrow the filters.
+  `RuntimeError` or narrow the filters. A pipeline saved by 8.2.0 carries
+  the store's `scroll_limit` (its default, `10000`, included) in its
+  serialised `init_parameters`, and loading it now sets that cap: remove
+  `scroll_limit` from such a saved pipeline, unless the cap is wanted, or a
+  filter that matches more documents raises instead of returning them all.
 
 - **BREAKING — Integrations: every numeric argument is read the same way**
   (integrations, 2026-12-14). Each validator had its own `isinstance` test,
