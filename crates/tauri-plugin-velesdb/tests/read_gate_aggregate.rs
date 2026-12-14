@@ -87,7 +87,11 @@ fn app_under(dir: &std::path::Path, policy: ItemsPolicy) -> App<tauri::test::Moc
     app
 }
 
-fn aggregate(app: &App<tauri::test::MockRuntime>, sql: &str) -> Result<serde_json::Value, String> {
+/// The aggregate's rows, one per group of a `GROUP BY`, each its object.
+fn aggregate(
+    app: &App<tauri::test::MockRuntime>,
+    sql: &str,
+) -> Result<Vec<serde_json::Value>, String> {
     run(query(
         app.handle().clone(),
         app.state(),
@@ -98,10 +102,14 @@ fn aggregate(app: &App<tauri::test::MockRuntime>, sql: &str) -> Result<serde_jso
         },
     ))
     .map(|response| {
-        response.results[0]
-            .column_data
-            .clone()
-            .expect("an aggregate answers in column_data")
+        response
+            .results
+            .into_iter()
+            .map(|row| {
+                row.column_data
+                    .expect("an aggregate answers in column_data")
+            })
+            .collect()
     })
     .map_err(|e| format!("{e:?}"))
 }
@@ -115,14 +123,16 @@ fn query_command_aggregates_honour_the_read_scope() {
     let app = app_under(dir.path(), ItemsPolicy { deny: false });
 
     let count = aggregate(&app, "SELECT COUNT(*) AS n FROM items").expect("scoped COUNT");
-    assert_eq!(count["n"], 3, "{count}");
+    assert_eq!(count.len(), 1, "{count:?}");
+    assert_eq!(count[0]["n"], 3, "{count:?}");
 
     let groups = aggregate(
         &app,
         "SELECT category, COUNT(*) AS n FROM items GROUP BY category",
     )
     .expect("scoped GROUP BY");
-    assert_eq!(groups.as_array().map(Vec::len), Some(1), "{groups}");
+    assert_eq!(groups.len(), 1, "{groups:?}");
+    assert_eq!(groups[0]["category"], "tech", "{groups:?}");
 }
 
 /// GIVEN the observer denies `items`

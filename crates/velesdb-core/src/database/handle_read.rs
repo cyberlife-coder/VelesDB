@@ -41,13 +41,32 @@ impl HandleRead {
 }
 
 impl Database {
+    /// Runs `query` routed as every surface routes a statement: an
+    /// aggregation ([`Query::is_aggregation`]) through
+    /// [`Self::execute_aggregate`], every other statement through
+    /// [`Self::execute_query`]. A surface whose only shape is a row list
+    /// reads an aggregation as one row per group ([`HandleRead::into_rows`]).
+    ///
+    /// # Errors
+    ///
+    /// Whatever the statement's own execution returns.
+    pub fn execute_statement(
+        &self,
+        query: &Query,
+        params: &HashMap<String, serde_json::Value>,
+    ) -> Result<HandleRead> {
+        if query.is_aggregation() {
+            return self
+                .execute_aggregate(query, params)
+                .map(HandleRead::Aggregate);
+        }
+        self.execute_query(query, params).map(HandleRead::Rows)
+    }
+
     /// Runs `query` as the handle of `collection` reads it: refused unless
     /// read-only, scoped to `collection` by
     /// [`read_on_collection`](crate::velesql::read_on_collection), then
-    /// routed as every surface routes a statement — an aggregation
-    /// ([`SelectStatement::is_aggregation_query`](crate::velesql::SelectStatement::is_aggregation_query))
-    /// through [`Self::execute_aggregate`], every other statement through
-    /// [`Self::execute_query`].
+    /// routed by [`Self::execute_statement`].
     ///
     /// # Errors
     ///
@@ -60,12 +79,7 @@ impl Database {
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<HandleRead> {
         let scoped = crate::velesql::read_on_collection(query, collection)?;
-        if !scoped.is_match_query() && scoped.select.is_aggregation_query() {
-            return self
-                .execute_aggregate(&scoped, params)
-                .map(HandleRead::Aggregate);
-        }
-        self.execute_query(&scoped, params).map(HandleRead::Rows)
+        self.execute_statement(&scoped, params)
     }
 }
 

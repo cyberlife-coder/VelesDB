@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (Tauri): the `query` command returns an aggregation one row
+  per group, routed by core** (tauri, core, 2026-12-14). The plugin wrote
+  its own aggregation test and shape: a `GROUP BY` answered one row whose
+  `columnData` held an array of every group, where the Python and mobile
+  bindings return one row per group. After: the command runs core's
+  routing, `Database::execute_statement` (additive), and returns an
+  aggregation as every binding does (`HandleRead::into_rows`): one row per
+  group of a `GROUP BY`, else one row, each with its object in
+  `columnData` (`nodeId` `"0"`, `fusedScore` `0`). `columnData` is an
+  object or `null`, never an array. The routing test is core's
+  `Query::is_aggregation` (additive), which REST `/query` and `/aggregate`,
+  the CLI, the Python bindings and WASM's `isAggregation` now read in place
+  of five copies of the predicate (a MATCH is never one, whatever its
+  `RETURN`). Migration from 8.2.0: read `results.map(r => r.columnData)`
+  where you read `results[0].columnData` for a `GROUP BY`; an ungrouped
+  aggregate is unchanged.
+
 - **BREAKING (VelesQL): a `SELECT` ranks by one `vector NEAR`; a second
   `NEAR`, or a `NEAR` under `NOT`, is refused (`V023`)** (core, WASM,
   2026-12-14). `WHERE vector NEAR $a AND vector NEAR $b` ranked by `$a` and

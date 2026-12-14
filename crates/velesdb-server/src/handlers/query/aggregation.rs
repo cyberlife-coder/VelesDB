@@ -77,7 +77,7 @@ pub(crate) fn execute_aggregation_query(
 #[allow(clippy::result_large_err)]
 fn prepare_aggregation(req: &QueryRequest) -> Result<Query, axum::response::Response> {
     let parsed = parse_and_validate(&req.query)?;
-    if parsed.is_match_query() || !parsed.select.is_aggregation_query() {
+    if !parsed.is_aggregation() {
         return Err(velesql_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "VELESQL_AGGREGATION_ERROR",

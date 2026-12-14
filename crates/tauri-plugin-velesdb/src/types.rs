@@ -475,9 +475,10 @@ pub struct HybridResult {
     /// Variable bindings/payload.
     pub bindings: Option<serde_json::Value>,
     /// Result of an aggregate `SELECT ... FROM` (scalar aggregates or a
-    /// `GROUP BY` without `NEAR`), on the single row such a query returns: an
-    /// object without `GROUP BY`, an array of one object per group with it.
-    /// `null` on every other row.
+    /// `GROUP BY` without `NEAR`): one row per group of a `GROUP BY`, else
+    /// one row, each carrying its group's object here, as every binding
+    /// returns an aggregation (core's `HandleRead::into_rows`). `null` on
+    /// every other row.
     pub column_data: Option<serde_json::Value>,
 }
 

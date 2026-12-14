@@ -131,9 +131,9 @@ const queryResults = await invoke('plugin:velesdb|query', {
 
 Absent fields arrive as `null`, never omitted: a `SELECT` row has
 `graphScore: null` and `columnData: null`. An aggregate `SELECT ... FROM`
-(scalar aggregates, or a `GROUP BY` without `NEAR`) returns one row whose
-`columnData` holds the result — an object (`{ "count": 3 }`) without
-`GROUP BY`, an array of one object per group with it.
+(scalar aggregates, or a `GROUP BY` without `NEAR`) returns one row per group
+of a `GROUP BY`, else one row, each holding its object in `columnData`
+(`{ "count": 3 }`) — the shape every binding returns an aggregation in.
 
 Cross-collection `MATCH` — nodes annotated with `@collection` in the pattern
 have their payloads looked up from the named collection after traversal:

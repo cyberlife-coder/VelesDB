@@ -333,21 +333,14 @@ pub(crate) fn run_velesql_select(
     let read = py
         .detach(move || db.execute_handle_read(&name, &parsed, &rust_params))
         .map_err(core_err)?;
-    match read {
-        velesdb_core::HandleRead::Aggregate(aggregate) => aggregate_rows_to_python(py, aggregate),
-        rows => crate::collection_helpers::search_results_to_multimodel_dicts(py, rows.into_rows()),
-    }
+    read_to_python(py, read)
 }
 
-/// Runs `parsed` on `db` off the GIL and converts what it returns, routed as
-/// every surface routes a statement — REST `/query`, Tauri, the CLI: an
-/// aggregate (scalar aggregates or `GROUP BY`, but a vector `GROUP BY`,
-/// which a search runs —
-/// [`SelectStatement::is_aggregation_query`](velesdb_core::velesql::SelectStatement::is_aggregation_query))
-/// through `Database::execute_aggregate`, its rows returned as dicts: the
-/// one object of an aggregate without `GROUP BY`, each group of one with
-/// it. Every other statement through `Database::execute_query`, as
-/// multimodel dicts.
+/// Runs `parsed` on `db` off the GIL by core's routing
+/// ([`velesdb_core::Database::execute_statement`], the rule every surface routes
+/// a statement by) and converts what it returns: an aggregate's rows as
+/// dicts — the one object of an aggregate without `GROUP BY`, each group of
+/// one with it — and every other statement's rows as multimodel dicts.
 pub(crate) fn run_parsed_on_db(
     py: Python<'_>,
     parsed: velesdb_core::velesql::Query,
@@ -356,16 +349,18 @@ pub(crate) fn run_parsed_on_db(
 ) -> PyResult<Vec<Py<PyAny>>> {
     let rust_params = convert_params(py, params)?;
     let db = Arc::clone(db);
-    if !parsed.is_match_query() && parsed.select.is_aggregation_query() {
-        let aggregate = py
-            .detach(move || db.execute_aggregate(&parsed, &rust_params))
-            .map_err(core_err)?;
-        return aggregate_rows_to_python(py, aggregate);
-    }
-    let results = py
-        .detach(move || db.execute_query(&parsed, &rust_params))
+    let read = py
+        .detach(move || db.execute_statement(&parsed, &rust_params))
         .map_err(core_err)?;
-    crate::collection_helpers::search_results_to_multimodel_dicts(py, results)
+    read_to_python(py, read)
+}
+
+/// What a read returned, as dicts: an aggregate's rows, or multimodel rows.
+fn read_to_python(py: Python<'_>, read: velesdb_core::HandleRead) -> PyResult<Vec<Py<PyAny>>> {
+    match read {
+        velesdb_core::HandleRead::Aggregate(aggregate) => aggregate_rows_to_python(py, aggregate),
+        rows => crate::collection_helpers::search_results_to_multimodel_dicts(py, rows.into_rows()),
+    }
 }
 
 /// An aggregate's rows, from the JSON `Database::execute_aggregate` returns:

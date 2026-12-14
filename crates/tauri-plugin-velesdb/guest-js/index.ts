@@ -339,11 +339,10 @@ export interface HybridResult {
   bindings: Record<string, unknown> | null;
   /**
    * Result of an aggregate `SELECT ... FROM` (scalar aggregates or a
-   * `GROUP BY` without `NEAR`), on the single row such a query returns: one
-   * object without `GROUP BY` (`{ count: 3 }`), an array of one object per
-   * group with it. `null` on every other row.
+   * `GROUP BY` without `NEAR`): one row per group of a `GROUP BY`, else one
+   * row, each holding its object (`{ count: 3 }`). `null` on every other row.
    */
-  columnData: Record<string, unknown> | Array<Record<string, unknown>> | null;
+  columnData: Record<string, unknown> | null;
 }
 
 /** Response from VelesQL query operations. */

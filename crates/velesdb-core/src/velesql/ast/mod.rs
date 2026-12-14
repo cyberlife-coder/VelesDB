@@ -115,6 +115,20 @@ impl Query {
         self.match_clause.is_some()
     }
 
+    /// Whether the statement is an aggregation, which
+    /// `Database::execute_aggregate` runs: a SELECT with aggregate functions
+    /// (`COUNT`, `SUM`, ...) or a `GROUP BY`, but not a vector
+    /// `NEAR ... GROUP BY`, which a search runs
+    /// ([`SelectStatement::is_aggregation_query`]). Every surface routes a
+    /// statement by this one test — core's `Database::execute_statement`, REST
+    /// `/query`, the CLI, the Python and Tauri bindings, WASM's
+    /// `isAggregation` — so none sends a statement to the other engine. A
+    /// MATCH, an `EXPLAIN` or any other statement is not one.
+    #[must_use]
+    pub fn is_aggregation(&self) -> bool {
+        self.is_select_query() && self.select.is_aggregation_query()
+    }
+
     /// Returns true if this is a SELECT query.
     #[must_use]
     pub fn is_select_query(&self) -> bool {

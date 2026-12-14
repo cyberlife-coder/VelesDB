@@ -329,3 +329,27 @@ fn test_is_read_only_admits_reads_and_refuses_every_write() {
         assert!(!parse(write).is_read_only(), "{write} writes");
     }
 }
+
+/// The one routing test every surface reads: an aggregate SELECT is one, a
+/// vector `GROUP BY` (a search) is not, and no MATCH or `EXPLAIN` is.
+#[test]
+fn test_query_is_aggregation() {
+    use crate::velesql::Parser;
+    for (statement, aggregation) in [
+        ("SELECT COUNT(*) FROM docs", true),
+        (
+            "SELECT category, COUNT(*) FROM docs GROUP BY category",
+            true,
+        ),
+        (
+            "SELECT * FROM docs WHERE vector NEAR $v GROUP BY category",
+            false,
+        ),
+        ("SELECT * FROM docs LIMIT 5", false),
+        ("MATCH (d:Doc) RETURN d LIMIT 5", false),
+        ("EXPLAIN SELECT COUNT(*) FROM docs", false),
+    ] {
+        let query = Parser::parse(statement).unwrap_or_else(|e| panic!("{statement}: {e}"));
+        assert_eq!(query.is_aggregation(), aggregation, "{statement}");
+    }
+}

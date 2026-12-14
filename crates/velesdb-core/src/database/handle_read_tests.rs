@@ -116,3 +116,33 @@ fn test_a_write_through_a_handle_is_refused_and_changes_nothing() {
     assert_eq!(err.code(), "VELES-010");
     assert!(db.resolve_collection("other").is_ok());
 }
+
+/// `execute_statement` is the routing every surface shares: an aggregation
+/// through the aggregate engine — one row per group of a `GROUP BY` as rows
+/// — every other statement, a MATCH whatever its `RETURN` included, as rows.
+#[test]
+fn test_a_statement_is_routed_by_query_is_aggregation() {
+    let dir = tempfile::tempdir().expect("test: temp dir");
+    let db = seeded(dir.path());
+    let run = |statement: &str| {
+        let query = crate::velesql::Parser::parse(statement)
+            .unwrap_or_else(|err| panic!("test: `{statement}` parses: {err}"));
+        db.execute_statement(&query, &HashMap::new())
+            .unwrap_or_else(|err| panic!("test: `{statement}` runs: {err}"))
+    };
+
+    let grouped = run("SELECT price, COUNT(*) AS n FROM docs GROUP BY price");
+    assert!(matches!(grouped, HandleRead::Aggregate(_)), "{grouped:?}");
+    assert_eq!(grouped.into_rows().len(), 4, "one row per group");
+
+    let rows = run("SELECT * FROM other");
+    assert!(matches!(rows, HandleRead::Rows(_)), "{rows:?}");
+
+    for statement in [
+        "MATCH (d) RETURN d LIMIT 2",
+        "EXPLAIN SELECT COUNT(*) FROM docs",
+    ] {
+        let query = crate::velesql::Parser::parse(statement).expect("test: parse");
+        assert!(!query.is_aggregation(), "{statement}");
+    }
+}

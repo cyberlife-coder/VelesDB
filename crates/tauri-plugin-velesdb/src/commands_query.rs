@@ -9,16 +9,13 @@ use crate::state::VelesDbState;
 use crate::types::{HybridResult, QueryRequest, QueryResponse};
 use tauri::{command, AppHandle, Runtime, State};
 
-/// Named `VelesQL` parameters, as [`QueryRequest::params`] carries them.
-type Params = std::collections::HashMap<String, serde_json::Value>;
-
 /// Executes a `VelesQL` query (EPIC-031 US-012).
 ///
 /// Supports SELECT-style and MATCH-style `VelesQL` queries with vector
-/// similarity search. Aggregation queries (GROUP BY, COUNT, etc.) are
-/// auto-detected and routed to `execute_aggregate()`. DDL/DML/TRAIN/MATCH
-/// queries are dispatched directly to `Database::execute_query`.
-/// Returns results in `HybridResult` format.
+/// similarity search, routed by core (`Database::execute_statement`): an
+/// aggregation (GROUP BY, COUNT, etc.) returns one row per group, its object
+/// in `column_data`; every other statement returns its rows. Returns results
+/// in `HybridResult` format.
 #[command]
 pub async fn query<R: Runtime>(
     _app: AppHandle<R>,
@@ -76,14 +73,18 @@ pub(crate) fn ensure_read_only(query: &velesdb_core::velesql::Query) -> crate::e
     })
 }
 
-/// Dispatches a tauri query to aggregation or standard execution path.
+/// Runs a tauri query by core's routing ([`Database::execute_statement`], the
+/// rule every surface routes a statement by): an aggregation through the
+/// database's aggregate engine — never a collection handle, so the
+/// observer's read gate refuses or narrows it — and every other statement
+/// through `execute_query`.
+///
+/// [`Database::execute_statement`]: velesdb_core::Database::execute_statement
 async fn dispatch_tauri_query(
     state: &VelesDbState,
     parsed: velesdb_core::velesql::Query,
     request: QueryRequest,
 ) -> std::result::Result<Vec<HybridResult>, CommandError> {
-    // `SelectStatement::is_aggregation_query` is the routing test every
-    // surface shares: a vector GROUP BY runs inside `execute_query`.
     // The request's `collection` fills `_collection` for a top-level MATCH
     // when the caller set none: core's one rule, shared with REST `/query`.
     let params = velesdb_core::velesql::with_collection_param(
@@ -92,43 +93,34 @@ async fn dispatch_tauri_query(
         request.collection.as_deref(),
     )
     .into_owned();
-    if parsed.select.is_aggregation_query() && !parsed.select.from.is_empty() {
-        return execute_tauri_aggregation(state, parsed, params).await;
-    }
-
     state
-        .run_db(move |db| {
-            let search_results = db.execute_query(&parsed, &params)?;
-            Ok(search_results
-                .into_iter()
-                .map(|r| search_result_to_hybrid(&r))
-                .collect())
-        })
+        .run_db(move |db| Ok(read_to_hybrid(db.execute_statement(&parsed, &params)?)))
         .await
         .map_err(CommandError::from)
 }
 
-/// Executes an aggregation query through `Database::execute_aggregate`, never a
-/// collection handle: the database is where the observer's read gate runs, so
-/// a denial refuses the aggregate and a scope narrows the rows it counts.
-async fn execute_tauri_aggregation(
-    state: &VelesDbState,
-    parsed: velesdb_core::velesql::Query,
-    params: Params,
-) -> std::result::Result<Vec<HybridResult>, CommandError> {
-    let agg_json = state
-        .run_db(move |db| db.execute_aggregate(&parsed, &params).map_err(Error::from))
-        .await
-        .map_err(CommandError::from)?;
-
-    Ok(vec![HybridResult {
-        node_id: 0,
-        vector_score: None,
-        graph_score: None,
-        fused_score: 0.0,
-        bindings: None,
-        column_data: Some(agg_json),
-    }])
+/// The rows a read returned, as `HybridResult`s. An aggregation answers as
+/// every binding answers it ([`velesdb_core::HandleRead::into_rows`]): one
+/// row per group of a `GROUP BY`, else one row, each carrying its object in
+/// `column_data`, with id `0` and score `0`.
+pub(crate) fn read_to_hybrid(read: velesdb_core::HandleRead) -> Vec<HybridResult> {
+    let aggregate = matches!(read, velesdb_core::HandleRead::Aggregate(_));
+    read.into_rows()
+        .into_iter()
+        .map(|row| {
+            if !aggregate {
+                return search_result_to_hybrid(&row);
+            }
+            HybridResult {
+                node_id: row.point.id,
+                vector_score: None,
+                graph_score: None,
+                fused_score: row.score,
+                bindings: None,
+                column_data: row.point.payload,
+            }
+        })
+        .collect()
 }
 
 /// Converts a `SearchResult` to a `HybridResult`.

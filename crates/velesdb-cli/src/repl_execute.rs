@@ -51,7 +51,7 @@ pub fn execute_query(
     // Aggregation (GROUP BY / COUNT / SUM / ...) routes through the dedicated
     // aggregate engine; the standard SELECT projection path returns empty rows
     // for aggregate columns, so without this the REPL would print raw rows.
-    if !parsed.is_match_query() && parsed.select.is_aggregation_query() {
+    if parsed.is_aggregation() {
         return run_aggregation_query(db, &parsed, start);
     }
 

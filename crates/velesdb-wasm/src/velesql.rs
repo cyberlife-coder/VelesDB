@@ -154,13 +154,12 @@ impl ParsedQuery {
 
     /// Whether this statement takes the aggregation path: aggregate functions
     /// (`COUNT`, `SUM`, …) with or without `GROUP BY`, but not a vector-search
-    /// `NEAR … GROUP BY`. Core's `SelectStatement::is_aggregation_query`, the
-    /// predicate the server's `/query` handler and the CLI route by — read
-    /// from the AST, so a keyword inside a string literal or a comment does
-    /// not count.
+    /// `NEAR … GROUP BY`. Core's `Query::is_aggregation`, the predicate every
+    /// surface routes a statement by — read from the AST, so a keyword inside
+    /// a string literal or a comment does not count.
     #[wasm_bindgen(getter, js_name = isAggregation)]
     pub fn is_aggregation(&self) -> bool {
-        self.inner.select.is_aggregation_query()
+        self.inner.is_aggregation()
     }
 
     /// Check if the query has JOINs.
