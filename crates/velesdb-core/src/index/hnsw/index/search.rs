@@ -390,6 +390,53 @@ impl HnswIndex {
         }
     }
 
+    /// The candidates of a search that scores its rows itself — a
+    /// product-quantized collection scores a row on its code — and whether
+    /// the rows it does not score are still owed the score of their stored
+    /// vector.
+    ///
+    /// Where a default search would score on their stored vectors the very
+    /// rows its walk read, the rows come with the graph's score and the
+    /// stored score is owed to those the caller does not score itself: the
+    /// caller's score would otherwise replace one just computed. Where the
+    /// stored scores choose the rows — an oversampled pool, an exhaustive
+    /// scan — or the index returns the graph's score anyway, the rows come
+    /// as the default search returns them and nothing is owed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::DimensionMismatch`] if the query dimension does not
+    /// match the index dimension.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn search_candidates_needing(
+        &self,
+        query: &[f32],
+        fetch: usize,
+        needed: usize,
+        quality: SearchQuality,
+    ) -> crate::error::Result<(Vec<ScoredResult>, bool)> {
+        self.validate_dimension(query)?;
+        if self.rescores_the_rows_it_read(quality, fetch) {
+            let rows = self.graph_candidates(query, quality, fetch, fetch, needed);
+            return Ok((rows, true));
+        }
+        let rows = self.search_with_quality_needing(query, fetch, needed, quality)?;
+        Ok((rows, false))
+    }
+
+    /// Whether a default search for `fetch` rows scores on their stored
+    /// vectors the rows its walk read, with no oversampled pool to choose
+    /// them from.
+    #[cfg(feature = "persistence")]
+    fn rescores_the_rows_it_read(&self, quality: SearchQuality, fetch: usize) -> bool {
+        let ef_search = quality.ef_search_for_scale(fetch, self.len());
+        let rescored = matches!(
+            self.row_scores(NativeSearch::Automatic, quality, fetch),
+            IndexRowScores::Rerank { .. }
+        );
+        rescored && self.oversampled_pool(quality, fetch, ef_search).is_none()
+    }
+
     /// The `fetch` nearest rows a graph walk at `quality` finds, each scored
     /// on its stored vector: the best `fetch` of an oversampled pool while
     /// the index is large enough for one ([`Self::oversampled_pool`]), the

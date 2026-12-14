@@ -3,7 +3,7 @@
 //! Contains SIMD and GPU reranking, candidate resolution, and latency-aware
 //! rerank adaptation for the `HnswIndex`.
 
-use super::HnswIndex;
+use super::{HnswIndex, IndexRowScores, NativeSearch};
 use crate::index::hnsw::params::SearchQuality;
 use crate::scored_result::ScoredResult;
 use std::time::Instant;
@@ -88,6 +88,20 @@ impl HnswIndex {
         rerank_k: usize,
         initial_quality: SearchQuality,
     ) -> crate::error::Result<Vec<ScoredResult>> {
+        let (rows, _) = self.search_forced_rerank(query, k, rerank_k, initial_quality)?;
+        Ok(rows)
+    }
+
+    /// [`Self::search_with_rerank_quality`], and the number of candidates it
+    /// scored on their stored vectors itself: none when the search that
+    /// found them already did, so that no candidate is scored twice.
+    pub(super) fn search_forced_rerank(
+        &self,
+        query: &[f32],
+        k: usize,
+        rerank_k: usize,
+        initial_quality: SearchQuality,
+    ) -> crate::error::Result<(Vec<ScoredResult>, usize)> {
         self.validate_dimension(query)?;
 
         // Avoid recursion if initial_quality is Perfect
@@ -96,9 +110,18 @@ impl HnswIndex {
         } else {
             initial_quality
         };
-        let candidates = self.search_with_quality_needing(query, rerank_k, k, actual_quality)?;
-
-        Ok(self.rerank_sort_and_truncate(query, &candidates, k))
+        let mut candidates =
+            self.search_with_quality_needing(query, rerank_k, k, actual_quality)?;
+        // The search says who scored its rows: only the graph's scores are
+        // left to replace. Rows it scored on their stored vectors already
+        // come best first by that score.
+        let scorer = self.row_scores(NativeSearch::Automatic, actual_quality, rerank_k);
+        if scorer != IndexRowScores::Graph {
+            candidates.truncate(k);
+            return Ok((candidates, 0));
+        }
+        let rows = self.rerank_sort_and_truncate(query, &candidates, k);
+        Ok((rows, candidates.len()))
     }
 
     /// Reranks candidates with SIMD, sorts, truncates, and updates latency EMA.

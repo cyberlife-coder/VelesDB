@@ -313,3 +313,64 @@ fn a_near_score_refuses_another_dimension_and_ranks_a_nan_last() {
         Some(f32::NEG_INFINITY)
     );
 }
+
+/// A forced rerank scores each candidate on its stored vector once: the
+/// search that finds the candidates already did where the index keeps exact
+/// distances, and the rerank does where the index returns the graph's
+/// score.
+#[test]
+fn a_forced_rerank_scores_each_candidate_once() {
+    let query = query();
+    for metric in [DistanceMetric::Cosine, DistanceMetric::Jaccard] {
+        let exact = index(metric);
+        for quality in QUALITIES {
+            let (rows, rescored) = exact
+                .search_forced_rerank(&query, 10, 40, quality)
+                .expect("test: forced rerank");
+            assert_eq!(rescored, 0, "{metric:?} {quality:?}");
+            assert_eq!(rows.len(), 10, "{metric:?} {quality:?}");
+            assert_eq!(
+                bits(&rows),
+                on_stored_vectors(&exact, &rows),
+                "{metric:?} {quality:?}"
+            );
+        }
+        let graph = fast_insert_index(metric);
+        let (rows, rescored) = graph
+            .search_forced_rerank(&query, 10, 40, SearchQuality::Balanced)
+            .expect("test: forced rerank");
+        assert_eq!(rescored, 40, "{metric:?}");
+        assert_eq!(bits(&rows), on_stored_vectors(&graph, &rows), "{metric:?}");
+    }
+}
+
+/// A search whose caller scores the rows itself does not first score the
+/// rows its walk read: they come with the graph's score, the stored score
+/// owed to those the caller leaves unscored.
+#[cfg(feature = "persistence")]
+#[test]
+fn a_candidate_search_leaves_the_rows_it_read_to_its_caller() {
+    let query = query();
+    let adaptive = QUALITIES[4];
+    let exact = index(DistanceMetric::Cosine);
+    let (rows, owed) = exact
+        .search_candidates_needing(&query, 50, 10, adaptive)
+        .expect("test: candidates");
+    assert!(owed, "the rows the walk read are the caller's to score");
+    let walked = exact.graph_candidates(&query, adaptive, 50, 50, 10);
+    assert_eq!(bits(&rows), bits(&walked));
+    assert_ne!(bits(&rows), on_stored_vectors(&exact, &rows));
+
+    // An oversampled pool chooses its rows by their stored scores.
+    let (rows, owed) = exact
+        .search_candidates_needing(&query, 50, 10, SearchQuality::Balanced)
+        .expect("test: candidates");
+    assert!(!owed, "a pool's rows are chosen by their stored scores");
+    assert_eq!(bits(&rows), on_stored_vectors(&exact, &rows));
+
+    // An index without exact distances returns the graph's score anyway.
+    let (_, owed) = fast_insert_index(DistanceMetric::Cosine)
+        .search_candidates_needing(&query, 50, 10, adaptive)
+        .expect("test: candidates");
+    assert!(!owed, "the graph's score is what such an index returns");
+}

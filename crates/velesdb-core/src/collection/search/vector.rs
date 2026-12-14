@@ -60,7 +60,6 @@ impl Collection {
         source: VectorScoreSource,
     ) -> Result<Vec<ScoredResult>> {
         let config = self.storage.config.read();
-        let higher_is_better = config.metric.higher_is_better();
         let metric = config.metric;
         let oversampling = config.pq_search_oversampling();
         drop(config);
@@ -81,33 +80,67 @@ impl Collection {
             // The rescore keeps `n` of the `candidates_k`: nodes a delete or
             // an upsert left behind make the walk run again only when they
             // leave fewer than `n`.
-            let index_results =
+            let (candidates, owed) =
                 self.storage
                     .index
-                    .search_with_quality_needing(query, candidates_k, n, quality)?;
-            Ok(self.rescore_pq_candidates(query, n, metric, higher_is_better, index_results))
+                    .search_candidates_needing(query, candidates_k, n, quality)?;
+            let (rows, _) = self.rescore_pq_candidates(query, n, metric, candidates, owed);
+            Ok(rows)
         })
     }
 
-    /// Rescores PQ candidates using the product quantizer cache.
+    /// The best `k` of a product-quantized search's candidates, each scored
+    /// once, and the number of them scored on their stored vectors here.
     ///
-    /// For Euclidean metric with enough candidates, uses SIMD-accelerated
-    /// batch ADC via [`pq_adc_batch_rescore`]. Falls back to per-item
-    /// scalar scoring for small batches or non-Euclidean metrics.
+    /// A candidate with a code is scored on its code: for the Euclidean
+    /// metric by the SIMD batch ADC of [`pq_adc_batch_rescore`], per item
+    /// for the others. With `stored_scores_owed`, the candidates arrive
+    /// with the graph's score, and one without a code — the only kind whose
+    /// score reaches the caller as it came — is scored on its stored vector,
+    /// as a default search scores it; one the index no longer maps is
+    /// dropped.
     fn rescore_pq_candidates(
         &self,
         query: &[f32],
         k: usize,
         metric: DistanceMetric,
-        higher_is_better: bool,
-        index_results: Vec<ScoredResult>,
-    ) -> Vec<ScoredResult> {
-        let Some(mut rescored) = self.pq_scores(query, metric, &index_results) else {
-            return index_results.into_iter().take(k).collect();
+        candidates: Vec<ScoredResult>,
+        stored_scores_owed: bool,
+    ) -> (Vec<ScoredResult>, usize) {
+        let (candidates, rescored) = if stored_scores_owed {
+            self.stored_scores_of_uncoded(query, candidates)
+        } else {
+            (candidates, 0)
         };
-        resolve::sort_scored_by_metric(&mut rescored, higher_is_better);
-        rescored.truncate(k);
-        rescored
+        let Some(mut rows) = self.pq_scores(query, metric, &candidates) else {
+            let mut rows = candidates;
+            if rescored > 0 {
+                resolve::sort_scored_by_metric(&mut rows, metric.higher_is_better());
+            }
+            rows.truncate(k);
+            return (rows, rescored);
+        };
+        resolve::sort_scored_by_metric(&mut rows, metric.higher_is_better());
+        rows.truncate(k);
+        (rows, rescored)
+    }
+
+    /// `candidates`, those without a product-quantizer code scored on their
+    /// stored vectors, and how many they were.
+    fn stored_scores_of_uncoded(
+        &self,
+        query: &[f32],
+        candidates: Vec<ScoredResult>,
+    ) -> (Vec<ScoredResult>, usize) {
+        let cache = self.storage.pq_cache.read();
+        let (mut rows, uncoded): (Vec<_>, Vec<_>) = candidates
+            .into_iter()
+            .partition(|row| cache.contains_key(&row.id));
+        drop(cache);
+        let stored = self.storage.index.rerank_candidates_simd(query, &uncoded);
+        let rescored = stored.len();
+        rows.extend(stored);
+        (rows, rescored)
     }
 
     /// Returns the native PQ search scores in input order. A row without a

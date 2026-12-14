@@ -85,3 +85,66 @@ fn an_index_search_error_is_returned_not_read_as_no_match() {
         "a query the index refuses must be an error, got {outcome:?}"
     );
 }
+
+/// Three rows of a product-quantized collection, each its own centroid.
+fn pq_rows() -> (tempfile::TempDir, crate::Database) {
+    let dir = tempfile::tempdir().expect("test: temp dir");
+    {
+        let db = crate::Database::open(dir.path()).expect("test: open");
+        db.create_vector_collection("rows", 2, crate::DistanceMetric::Euclidean)
+            .expect("test: create");
+        let rows = db.get_vector_collection("rows").expect("test: rows");
+        let point = |id: u64, x: f32| crate::Point::without_payload(id, vec![x, 0.0]);
+        rows.upsert(vec![point(1, -3.0), point(2, 5.1), point(3, 9.4)])
+            .expect("test: upsert");
+        let train = "TRAIN QUANTIZER ON rows WITH (m=1, k=3, oversampling=16, type=pq)";
+        let train = crate::velesql::Parser::parse(train).expect("test: parse");
+        db.execute_query(&train, &HashMap::new())
+            .expect("test: train");
+        rows.flush().expect("test: flush");
+    }
+    let db = crate::Database::open(dir.path()).expect("test: reopen");
+    (dir, db)
+}
+
+/// A product-quantized search scores each candidate once: a row with a code
+/// on its code, a row without one on its stored vector when the index
+/// search left that score owed, a row the index no longer maps not at all.
+#[test]
+fn a_pq_candidate_without_a_code_is_the_one_scored_on_its_stored_vector() {
+    let (_dir, db) = pq_rows();
+    let rows = db.get_vector_collection("rows").expect("test: rows");
+    let collection = &rows.inner;
+    assert_eq!(collection.pq_cache_len(), 3, "premise: every row is coded");
+    collection.storage.pq_cache.write().remove(&2);
+
+    let query = [1.0_f32, 0.0];
+    let metric = crate::DistanceMetric::Euclidean;
+    // A score no row of the fixture has stands for the graph's.
+    let walked: Vec<ScoredResult> = [1, 2, 3, 99]
+        .iter()
+        .map(|&id| ScoredResult::new(id, 0.5))
+        .collect();
+    let score_of = |rows: &[ScoredResult], id: u64| -> Option<u32> {
+        let row = rows.iter().find(|row| row.id == id)?;
+        Some(row.score.to_bits())
+    };
+
+    let (scored, rescored) =
+        collection.rescore_pq_candidates(&query, 4, metric, walked.clone(), true);
+    assert_eq!(rescored, 1, "the row without a code, and it alone");
+    let stored = collection
+        .storage
+        .index
+        .rerank_candidates_simd(&query, &[ScoredResult::new(2, 0.0)]);
+    assert_eq!(score_of(&scored, 2), Some(stored[0].score.to_bits()));
+    assert_ne!(score_of(&scored, 1), Some(0.5_f32.to_bits()));
+    assert_ne!(score_of(&scored, 3), Some(0.5_f32.to_bits()));
+    assert_eq!(score_of(&scored, 99), None, "no stored vector, no row");
+
+    // Nothing owed: the scores the search gave are the rows' scores.
+    let (scored, rescored) = collection.rescore_pq_candidates(&query, 4, metric, walked, false);
+    assert_eq!(rescored, 0);
+    assert_eq!(score_of(&scored, 2), Some(0.5_f32.to_bits()));
+    assert_eq!(score_of(&scored, 99), Some(0.5_f32.to_bits()));
+}
