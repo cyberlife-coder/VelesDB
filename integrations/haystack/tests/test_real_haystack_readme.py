@@ -106,3 +106,8 @@ def test_the_loaded_pipeline_holds_the_retriever_on_the_saved_store(session):
 
     assert isinstance(retriever, VelesDBEmbeddingRetriever)
     assert retriever.to_dict() == session.names["saved"].get_component("retriever").to_dict()
+
+
+def test_the_sparse_and_the_hybrid_retrievers_find_the_matching_document(session):
+    assert [doc.id for doc in session.names["sparse_hits"]] == ["rust"]
+    assert [doc.id for doc in session.names["hybrid_hits"]] == ["rust"]

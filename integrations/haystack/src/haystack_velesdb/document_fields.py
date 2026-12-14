@@ -31,6 +31,7 @@ __all__ = [
     "fill_embeddings",
     "refuse_unstorable_fields",
     "sparse_embedding_of",
+    "sparse_vector_of",
 ]
 
 #: The payload key a document's ``blob`` is stored under.
@@ -75,6 +76,11 @@ def blob_from_payload(stored: Any) -> Optional[ByteStream]:
     )
 
 
+def sparse_vector_of(sparse: Any) -> Dict[int, float]:
+    """A Haystack ``SparseEmbedding`` as a flat ``{index: value}`` sparse vector."""
+    return {int(index): float(value) for index, value in zip(sparse.indices, sparse.values)}
+
+
 def sparse_embedding_of(doc: Document) -> Optional[Dict[int, float]]:
     """*doc*'s ``sparse_embedding`` as a flat ``{index: value}`` sparse vector.
 
@@ -82,9 +88,7 @@ def sparse_embedding_of(doc: Document) -> Optional[Dict[int, float]]:
     such field).
     """
     sparse = getattr(doc, "sparse_embedding", None)
-    if sparse is None:
-        return None
-    return {int(index): float(value) for index, value in zip(sparse.indices, sparse.values)}
+    return None if sparse is None else sparse_vector_of(sparse)
 
 
 def embedding_of(point: Dict[str, Any]) -> Optional[List[float]]:

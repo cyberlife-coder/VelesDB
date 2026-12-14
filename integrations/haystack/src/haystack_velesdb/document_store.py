@@ -23,6 +23,7 @@ from haystack_velesdb.document_fields import (
     fill_embeddings,
     refuse_unstorable_fields,
     sparse_embedding_of,
+    sparse_vector_of,
 )
 from haystack_velesdb.filters import translate_filters
 from velesdb_common.arguments import in_batches, require_count, require_one_per_item
@@ -42,6 +43,7 @@ from velesdb_common.security import (
     validate_metric,
     validate_named_sparse_vector,
     validate_path,
+    validate_sparse_vector,
 )
 
 logger = logging.getLogger(__name__)
@@ -755,22 +757,117 @@ class VelesDBDocumentStore(CollectionAdminMixin):
                 is negative, or *fusion_params* holds a key the strategy does
                 not read or comes without *fusion*.
         """
+        strategy = optional_fusion_strategy(fusion, fusion_params)
+
+        def search(collection: Any, veles_filter: Optional[dict]) -> List[Document]:
+            if strategy is not None:
+                return self._fusion_retrieval(query_embedding, top_k, veles_filter, fusion, strategy)
+            options = velesdb.SearchOptions(vector=query_embedding, k=top_k, filter=veles_filter)
+            return [
+                _result_to_doc(r, scale_score=scale_score, metric=self._metric)
+                for r in collection.search_request(options)
+            ]
+
+        return self._retrieve(top_k, filters, return_embedding, search)
+
+    def sparse_embedding_retrieval(  # pylint: disable=too-many-arguments
+        self,
+        query_sparse_embedding: Any,
+        *,
+        top_k: int = 10,
+        filters: Optional[Dict[str, Any]] = None,
+        scale_score: bool = False,
+        return_embedding: bool = False,
+        sparse_index_name: Optional[str] = None,
+    ) -> List[Document]:
+        """Return the *top_k* documents whose sparse vectors best match the query.
+
+        Reads the sparse index a document's ``sparse_embedding`` (or a flat
+        ``sparse_vectors`` entry) is written to, or the named one
+        *sparse_index_name* names. The score is the sparse inner product;
+        *scale_score* maps it to ``[0, 1]`` as Haystack's stores map an inner
+        product (``expit(s / 100)``). *filters* restrict the search where
+        the engine filters a sparse-only search (velesdb 8.2.0 refuses them
+        with a ``ValueError``). *return_embedding* as in
+        :meth:`embedding_retrieval`.
+
+        Raises:
+            ValueError: When *top_k* is negative, the query is not a valid
+                sparse vector, or *filters* is malformed.
+        """
+        sparse = validate_sparse_vector(sparse_vector_of(query_sparse_embedding))
+
+        def search(collection: Any, veles_filter: Optional[dict]) -> List[Document]:
+            options = velesdb.SearchOptions(
+                sparse_vector=sparse, k=top_k, filter=veles_filter, sparse_index_name=sparse_index_name
+            )
+            return [
+                _result_to_doc(r, scale_score=scale_score, metric="dot")
+                for r in collection.search_request(options)
+            ]
+
+        return self._retrieve(top_k, filters, return_embedding, search)
+
+    def hybrid_retrieval(  # pylint: disable=too-many-arguments
+        self,
+        query_embedding: List[float],
+        query_sparse_embedding: Any,
+        *,
+        top_k: int = 10,
+        filters: Optional[Dict[str, Any]] = None,
+        return_embedding: bool = False,
+        sparse_index_name: Optional[str] = None,
+    ) -> List[Document]:
+        """Return the *top_k* documents of the dense and the sparse ranking, fused.
+
+        One engine search over both vectors: the engine ranks the documents
+        by *query_embedding* and by *query_sparse_embedding* (the sparse
+        index of :meth:`sparse_embedding_retrieval`) and fuses the two
+        rankings (reciprocal rank fusion). The score is the fused one,
+        higher for a closer document; it is not scaled. *filters* restrict
+        both rankings; *return_embedding* as in :meth:`embedding_retrieval`.
+
+        Raises:
+            ValueError: When *top_k* is negative, the sparse query is not a
+                valid sparse vector, or *filters* is malformed.
+        """
+        sparse = validate_sparse_vector(sparse_vector_of(query_sparse_embedding))
+
+        def search(collection: Any, veles_filter: Optional[dict]) -> List[Document]:
+            options = velesdb.SearchOptions(
+                vector=query_embedding,
+                sparse_vector=sparse,
+                k=top_k,
+                filter=veles_filter,
+                sparse_index_name=sparse_index_name,
+            )
+            return [
+                _result_to_doc(r, metric=self._metric, higher_is_better=True)
+                for r in collection.search_request(options)
+            ]
+
+        return self._retrieve(top_k, filters, return_embedding, search)
+
+    def _retrieve(
+        self,
+        top_k: int,
+        filters: Optional[Dict[str, Any]],
+        return_embedding: bool,
+        search: Callable[[Any, Optional[dict]], List[Document]],
+    ) -> List[Document]:
+        """What the retrieval methods share around their *search*.
+
+        *top_k* is checked and *filters* translated before anything is read;
+        a store with no collection finds nothing; the documents get their
+        embeddings when *return_embedding* is set.
+        """
         require_count("top_k", top_k, minimum=0)
         veles_filter = translate_filters(filters)
-        strategy = optional_fusion_strategy(fusion, fusion_params)
         collection = self._open_existing_collection()
         if collection is None:
             return []
         _refuse_unselectable(collection, veles_filter)
-        if strategy is not None:
-            documents = self._fusion_retrieval(query_embedding, top_k, veles_filter, fusion, strategy)
-        else:
-            results: List[dict] = collection.search_request(
-                velesdb.SearchOptions(vector=query_embedding, k=top_k, filter=veles_filter)
-            )
-            documents = [
-                _result_to_doc(r, scale_score=scale_score, metric=self._metric) for r in results
-            ]
+        documents = search(collection, veles_filter)
         return fill_embeddings(collection, documents) if return_embedding else documents
 
     def _fusion_retrieval(

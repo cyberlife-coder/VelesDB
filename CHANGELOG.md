@@ -1873,6 +1873,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Haystack: sparse and hybrid retrieval, as store methods and pipeline
+  components** (integrations, 2026-12-14). The README said a document's
+  sparse vector was written "for later hybrid retrieval", and no Haystack
+  path read it: `embedding_retrieval` takes a dense vector only. Added
+  `VelesDBDocumentStore.sparse_embedding_retrieval(query_sparse_embedding,
+  ...)` (the sparse index alone; the score is the sparse inner product,
+  `scale_score=True` maps it to `[0, 1]` as Haystack maps an inner
+  product) and `hybrid_retrieval(query_embedding, query_sparse_embedding,
+  ...)` (dense and sparse in one engine search, the rankings fused by
+  reciprocal rank fusion), each with `top_k`, `filters`,
+  `return_embedding` and `sparse_index_name` (the default or a named
+  sparse index); and the components `VelesDBSparseEmbeddingRetriever` and
+  `VelesDBHybridRetriever`, which serialise with the pipeline. A sparse
+  search with filters needs a binding that filters one: velesdb 8.2.0
+  refuses it with a `ValueError`.
+
 - **LangChain: `VelesDBVectorStore.client`** (integrations, 2026-12-14). A
   read-only property returning the `velesdb.Database` the store reads and
   writes, as the LlamaIndex store already has. Creating the graph

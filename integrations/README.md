@@ -77,7 +77,7 @@ core package that lacked the API surface the connectors call into.
 | Vector similarity search | ✅ | ✅ | ✅ |
 | Metadata filtering | ✅ | ✅ | ✅ |
 | Scores, higher is closer | ✅ `similarity_search_with_relevance_scores` (`similarity_search_with_score` returns the store's own score: see below) | ✅ `similarities` on every search path | ✅ `scale_score=True` (default) |
-| Hybrid search (vector + BM25) | ✅ `hybrid_search` | ✅ `hybrid_query` | ❌ not surfaced (dense `embedding_retrieval` only) |
+| Hybrid search (vector + BM25) | ✅ `hybrid_search` | ✅ `hybrid_query` | ❌ vector + BM25 not surfaced; vector + sparse is: `hybrid_retrieval` / `VelesDBHybridRetriever`, and sparse alone `sparse_embedding_retrieval` / `VelesDBSparseEmbeddingRetriever` |
 | Delete | ✅ by document ID | ✅ by `ref_doc_id` (removes all chunks), `delete_nodes` (ids and/or filters), `clear` | ✅ by document ID |
 | `DuplicatePolicy.FAIL` enforcement | N/A | N/A | ✅ |
 | Pipeline serialisation (`to_dict`/`from_dict`) | ❌ no such protocol in LangChain | ✅ | ✅ |

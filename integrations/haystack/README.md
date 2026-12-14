@@ -136,6 +136,53 @@ else:  # haystack-ai 2.x
     loaded = Pipeline.loads(text)
 ```
 
+## Sparse and hybrid retrieval
+
+A document's `sparse_embedding` (from a sparse embedder such as
+`FastembedSparseDocumentEmbedder`) is written to the collection's sparse
+index. `VelesDBSparseEmbeddingRetriever` reads that index alone, and
+`VelesDBHybridRetriever` ranks by the dense and the sparse query at once,
+the engine fusing the two rankings (reciprocal rank fusion): a document
+close by both comes first. Sparse vectors are given here by hand so the
+example runs without a model.
+
+```python
+from haystack import Pipeline
+from haystack.dataclasses import Document, SparseEmbedding
+from haystack_velesdb import (
+    VelesDBDocumentStore,
+    VelesDBHybridRetriever,
+    VelesDBSparseEmbeddingRetriever,
+)
+
+hybrid_store = VelesDBDocumentStore(path="./hybrid_docs", embedding_dim=4)
+hybrid_store.write_documents([
+    Document(id="rust", content="VelesDB is written in Rust.", embedding=[1.0, 0.0, 0.0, 0.0],
+             sparse_embedding=SparseEmbedding(indices=[11, 42], values=[1.0, 0.5])),
+    Document(id="local", content="It runs locally.", embedding=[0.0, 1.0, 0.0, 0.0],
+             sparse_embedding=SparseEmbedding(indices=[7], values=[1.0])),
+])
+query_sparse = SparseEmbedding(indices=[42], values=[1.0])
+
+sparse_hits = VelesDBSparseEmbeddingRetriever(document_store=hybrid_store).run(
+    query_sparse_embedding=query_sparse
+)["documents"]
+
+hybrid = Pipeline()
+hybrid.add_component("retriever", VelesDBHybridRetriever(document_store=hybrid_store, top_k=1))
+hybrid_hits = hybrid.run(
+    {"retriever": {"query_embedding": [0.9, 0.1, 0.0, 0.0], "query_sparse_embedding": query_sparse}}
+)["retriever"]["documents"]
+print([doc.id for doc in sparse_hits], [doc.id for doc in hybrid_hits])
+```
+
+Both read the default sparse index, or a named one (`sparse_index_name`,
+the name a `sparse_vectors={"name": {...}}` write created). Filters restrict
+a hybrid search; a sparse-only search with filters needs a `velesdb` binding
+that filters one (8.2.0 refuses it with a `ValueError`). A collection with
+no sparse vector at all has no sparse index, and a sparse or hybrid search
+on it is refused by the engine (`VELES-009`).
+
 ## API reference
 
 ### `VelesDBDocumentStore`
@@ -171,6 +218,8 @@ processes from one `velesdb-server` instead.
 | `flush()` | Flush pending changes to disk. See "Note on streaming ingestion" below |
 | `filter_documents(filters)` | Scroll the documents a Haystack filter selects, up to `scroll_limit`, each with its `embedding` and `blob`. See "Note on filters" below |
 | `embedding_retrieval(query_embedding, top_k, filters, scale_score, fusion=None, fusion_params=None, return_embedding=False)` | Vector similarity search; `return_embedding=True` returns each document with its `embedding` (off by default, as in Haystack's own stores; `VelesDBEmbeddingRetriever` takes it too). `fusion` selects a `velesdb.FusionStrategy` (`"average"`, `"maximum"`, `"rrf"`, `"weighted_rrf"`, `"weighted"`, `"relative_score"` / `"rsf"`) applied via `Collection.multi_query_search`, changing the ranking; `fusion_params` configures it (e.g. `{"dense_weight": 0.7, "sparse_weight": 0.3}` for `"rsf"`, `{"weights": [...]}` for `"weighted_rrf"`). `filters` restrict a fused search as they do a dense one. A `fusion_params` key the strategy does not read, or `fusion_params` without `fusion`, is refused with a `ValueError` |
+| `sparse_embedding_retrieval(query_sparse_embedding, top_k=10, filters=None, scale_score=False, return_embedding=False, sparse_index_name=None)` | Sparse search: the score is the sparse inner product, `scale_score=True` maps it to `[0, 1]` (`expit(s / 100)`). See "Sparse and hybrid retrieval" above |
+| `hybrid_retrieval(query_embedding, query_sparse_embedding, top_k=10, filters=None, return_embedding=False, sparse_index_name=None)` | Dense and sparse search in one, fused by the engine (reciprocal rank fusion); the score is the fused one, higher for a closer document |
 | `count_documents()` | Total document count |
 | `delete_documents(document_ids)` | Delete by Haystack string IDs |
 | `train_pq(m=8, k=256, opq=False)` | Train Product Quantization on the collection |
