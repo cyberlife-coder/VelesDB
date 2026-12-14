@@ -442,7 +442,7 @@ class GraphLoader:
 
         Each node becomes a graph node labelled ``node_label``. With a native
         graph collection its id is the node's VelesDB point id,
-        ``stable_hash_id(node.node_id)`` — the id ``VelesDBVectorStore`` stores
+        ``point_id(node.node_id)`` — the id ``VelesDBVectorStore`` stores
         it under and ``GraphRetriever`` expands from — so the graph is
         reachable from vector search results. Without one, nodes go to the
         vector store's companion metadata collection (see the class

@@ -103,3 +103,46 @@ def test_stable_hash_id_fnv1a_diverges_from_sha256_default():
 def test_stable_hash_id_rejects_unknown_algorithm():
     with pytest.raises(ValueError, match="fnv1a"):
         stable_hash_id("hello", algorithm="blake3")
+
+
+# point_id: the one rule every adapter stores, reads and deletes a document
+# under. LangChain read an id with ``int()`` ("007", " 7 ", "+7", "٧" and
+# "1_000" were all integers, and one past u64::MAX an OverflowError at the
+# binding) while LlamaIndex and Haystack hashed every string, "42" included:
+# the same document written by two adapters landed on two points.
+
+U64_MAX = 2**64 - 1
+
+
+@pytest.mark.parametrize(
+    "external, expected",
+    [("0", 0), ("42", 42), (str(U64_MAX), U64_MAX), (0, 0), (42, 42), (U64_MAX, U64_MAX)],
+)
+def test_point_id_of_a_canonical_decimal_is_the_integer_it_writes(external, expected):
+    assert ids.point_id(external) == expected
+
+
+@pytest.mark.parametrize(
+    "external",
+    ["007", " 7 ", "7\n", "+7", "-1", "1_000", "1e3", "0x10", "٧", "７", "", "doc-a",
+     str(U64_MAX + 1), "1.0"],
+)
+def test_point_id_of_any_other_string_is_its_hash(external):
+    assert ids.point_id(external) == stable_hash_id(external)
+
+
+def test_point_id_never_reads_two_spellings_as_one_point():
+    spellings = ["7", "07", "007", " 7", "7 ", "+7", "７", "٧"]
+    assert len({ids.point_id(s) for s in spellings}) == len(spellings)
+
+
+@pytest.mark.parametrize("external", [True, False, 7.0, b"7", None, ["7"]])
+def test_point_id_refuses_what_is_neither_a_string_nor_an_integer(external):
+    with pytest.raises(TypeError, match="point id"):
+        ids.point_id(external)
+
+
+@pytest.mark.parametrize("external", [-1, U64_MAX + 1])
+def test_point_id_refuses_an_integer_that_is_not_a_u64(external):
+    with pytest.raises(ValueError, match="u64"):
+        ids.point_id(external)

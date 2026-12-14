@@ -283,11 +283,9 @@ class GraphRetriever(BaseRetriever):
         ID convention (langchain): seed IDs are the **internal VelesDB
         point IDs** injected by ``payload_to_doc_parts`` as
         ``metadata["_int_id"]``. Graph edges must therefore be inserted
-        with ``source`` / ``target`` matching those internal IDs. This
-        differs from the llamaindex integration, which uses hash-based
-        IDs via ``_stable_hash_id(node_id)`` — see
-        ``integrations/llamaindex/src/llamaindex_velesdb/graph_retriever.py``
-        ``_extract_node_id``.
+        with ``source`` / ``target`` matching those internal IDs, which
+        are ``velesdb_common.ids.point_id`` of the document ids — the point
+        the llamaindex integration derives for the same id.
 
         ``seed_docs`` and ``neighbour_ids`` are dicts used as insertion-ordered
         sets: seeds keep their vector-search order, and neighbours the order

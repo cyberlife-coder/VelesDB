@@ -376,8 +376,8 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
 
         Implements the LlamaIndex vector-store protocol: every node whose
         ``ref_doc_id`` payload field matches is removed, so a document that
-        was split into N chunks loses all N. The hash of ``ref_doc_id``
-        itself is deleted too, covering nodes inserted with the document id
+        was split into N chunks loses all N. The point ``ref_doc_id``
+        itself names is deleted too, covering nodes inserted with the document id
         as their node id.
 
         Args:
@@ -524,9 +524,8 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
 
         The string IDs go through ``point_id`` before the VelesDB lookup,
         as on the insertion path in ``node_builder``.
-        For callers that already hold the hashed integer IDs (e.g. graph
-        traversals), use :meth:`get_nodes_by_int_ids` to avoid an extra
-        round of hashing.
+        For callers that already hold the integer point IDs (e.g. graph
+        traversals), :meth:`get_nodes_by_int_ids` takes them as they are.
         """
         if not node_ids:
             return []
@@ -537,10 +536,8 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
 
         Use this when callers already hold the int IDs that VelesDB
         stores (e.g. IDs produced by ``point_id`` during insertion, or IDs
-        returned from a graph traversal). Passing those ints back through
-        :meth:`get_nodes` would call ``point_id``
-        on the string form of an already-hashed int and silently return
-        nothing.
+        returned from a graph traversal). :meth:`get_nodes` takes node id
+        strings; the decimal of a point id is the node id of that point.
         """
         if not int_ids or self._collection is None:
             return []

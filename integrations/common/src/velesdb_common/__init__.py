@@ -9,7 +9,7 @@ directly.
 from velesdb_common.aggregates import is_aggregate_row
 from velesdb_common.collection_admin import CollectionAdminMixin
 from velesdb_common.graph_ops_base import GraphOpsBase
-from velesdb_common.ids import make_initial_id_counter, stable_hash_id
+from velesdb_common.ids import make_initial_id_counter, point_id, stable_hash_id
 from velesdb_common.memory import (
     chronological,
     format_procedural_results,
@@ -75,6 +75,7 @@ __all__ = [
     "GraphOpsBase",
     # ids
     "make_initial_id_counter",
+    "point_id",
     "stable_hash_id",
     # memory
     "chronological",

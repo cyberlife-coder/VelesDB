@@ -131,11 +131,16 @@ pre-scan is performed before writing and `DuplicateDocumentError` is raised if
 any document already exists (prefer `OVERWRITE` or `NONE` for bulk loads to
 skip the scan cost).
 
-**Note on document IDs and SHA-256:** Haystack string IDs are mapped to 63-bit
-integers using the first 8 bytes of SHA-256 (~9.2 × 10¹⁸ slots).  For a
-1 M-document collection the collision probability is roughly 5 × 10⁻¹⁴, which
-is negligible for typical RAG workloads.  A `ValueError` is raised at write time
-if a collision is detected between a new document and an existing one.
+**Note on document IDs:** a Haystack string ID is stored under the point id
+`velesdb_common.ids.point_id` gives it, the rule of every VelesDB Python
+integration. An ID that is the canonical decimal of a `u64` (`"42"` — digits
+only, no sign, no leading zero) is that point, the one a REST client or the
+binding calls 42. Any other ID (`"doc-a"`, `"007"`) is mapped to a 63-bit
+integer by the first 8 bytes of its SHA-256; two IDs meeting on one point is
+improbable but possible, and a `ValueError` is raised at write time when it
+is detected, in the batch or against a stored document. A point written
+without this store (no `_doc_id` in its payload) is read back as the
+document whose ID is the decimal of its point id.
 
 **Note on `scale_score`:** When `True` (default), scores are higher-is-closer,
 as Haystack's `DocumentJoiner` and rankers expect: cosine similarities are

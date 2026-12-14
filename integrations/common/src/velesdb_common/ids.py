@@ -22,14 +22,61 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 import time
+from typing import Union
 
 from velesdb_common._binding import binding_names
 
 # velesdb-core's canonical string -> u64 derivation, through the binding.
 # This package keeps no copy of it.
 (_core_hash_id,) = binding_names("hash_id")
+
+
+#: Largest point id VelesDB stores (``u64::MAX``).
+U64_MAX = 2**64 - 1
+
+# The one spelling of an integer: ASCII digits, no sign, no padding.
+_CANONICAL_DECIMAL = re.compile(r"0|[1-9][0-9]*")
+
+
+def point_id(external_id: Union[str, int]) -> int:
+    """The VelesDB point id a caller's document id is stored under.
+
+    The one rule of every integration: a store inserts, reads and deletes a
+    document under it, and a graph loader or retriever names a node by it,
+    so the same id is the same point whichever package wrote it.
+
+    - An integer that is a ``u64`` is that point.
+    - A string that is the *canonical* decimal of a ``u64`` — ASCII digits,
+      no sign, no leading zero, no whitespace — is the integer it writes:
+      ``"42"`` is point 42, the point a REST client or the binding calls 42.
+    - Any other string is hashed (:func:`stable_hash_id`, SHA-256):
+      ``"007"``, ``" 7 "``, ``"+7"``, ``"-1"``, a non-ASCII digit, one past
+      ``u64::MAX``. Two spellings are two documents; none is read as
+      another's integer.
+
+    A hashed id can equal the integer a canonical string names; that is the
+    collision every hashed 63-bit id space has, not one this rule adds.
+
+    Raises:
+        TypeError: for a value that is neither a string nor an integer —
+            ``bool``, ``float`` and ``bytes`` included.
+        ValueError: for an integer that is not a ``u64``.
+    """
+    if isinstance(external_id, bool) or not isinstance(external_id, (str, int)):
+        raise TypeError(
+            "A point id is a string or an integer, got "
+            f"{type(external_id).__name__}: {external_id!r}"
+        )
+    if isinstance(external_id, int):
+        if 0 <= external_id <= U64_MAX:
+            return external_id
+        raise ValueError(f"An integer point id must be a u64 (0..{U64_MAX}), got {external_id}")
+    if _CANONICAL_DECIMAL.fullmatch(external_id) and int(external_id) <= U64_MAX:
+        return int(external_id)
+    return stable_hash_id(external_id)
 
 
 def make_initial_id_counter() -> int:

@@ -37,6 +37,7 @@ from langchain_velesdb.security import (
     validate_named_sparse_vector,
 )
 from velesdb_common.collection_admin import CollectionAdminMixin
+from velesdb_common.ids import point_id as _point_id
 from velesdb_common.ids import stable_hash_id as _stable_hash_id
 from langchain_velesdb._common import (
     open_database as _open_database,
@@ -191,14 +192,9 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
 
     @staticmethod
     def _to_point_id(id_str: str) -> int:
-        """Convert external id string into the internal numeric point id."""
-        try:
-            parsed = int(id_str)
-            if parsed >= 0:
-                return parsed
-        except ValueError:
-            pass
-        return _stable_hash_id(id_str)
+        """The point a document id is stored under: the integrations' one
+        rule, :func:`velesdb_common.ids.point_id`."""
+        return _point_id(id_str)
 
     def _generate_auto_id(self) -> tuple[str, int]:
         """Generate a process-independent document id and matching point id."""

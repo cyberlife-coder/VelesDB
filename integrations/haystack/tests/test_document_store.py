@@ -605,17 +605,18 @@ def test_filter_documents_drives_scroll_iterator_across_batches() -> None:
     assert {d.id for d in docs} == {"i1", "i2"}
 
 
-def test_result_to_doc_raises_on_missing_doc_id() -> None:
-    """Regression: a VelesDB point with no `_doc_id` payload key must raise
-    rather than silently fall back to str(int_id). The previous fallback
-    corrupted delete_documents() because str(int_id) re-hashes via SHA-256
-    to a different integer, so the delete would no-op without raising.
-    """
-    import pytest
+def test_a_point_without_doc_id_is_the_document_of_its_decimal_id() -> None:
+    """Inverted: this test pinned a ``ValueError`` for a point with no
+    ``_doc_id``, because ``str(int_id)`` used to hash to another point and a
+    delete by that id reached nothing. Under the one point-id rule a
+    canonical decimal *is* its point, so the id round-trips."""
+    from velesdb_common.ids import point_id
 
     raw = {"id": 12345, "score": 0.9, "payload": {"content": "orphan"}}
-    with pytest.raises(ValueError, match="no '_doc_id'"):
-        _MOD._result_to_doc(raw)
+    doc = _MOD._result_to_doc(raw)
+
+    assert (doc.id, doc.content) == ("12345", "orphan")
+    assert point_id(doc.id) == 12345
 
 
 def test_get_collection_returns_none_and_creates_collection() -> None:
@@ -1104,30 +1105,27 @@ def test_write_documents_forwards_named_sparse_vectors() -> None:
         _MOD.velesdb = original_velesdb
 
 
-def test_id_hashing_uses_canonical_stable_hash_id():
-    """T3: the store delegates string->int ID hashing to the shared
-    velesdb_common.ids.stable_hash_id, not a forked local copy. This keeps the
-    same logical document mapped to the same VelesDB point ID across every
-    integration (single source of truth) and avoids re-implementing the hash in
-    an MIT package (license hygiene). See docs/planning/CORE_PARITY_REMEDIATION.md.
+def test_the_point_id_rule_is_the_shared_one():
+    """The store derives a point id through ``velesdb_common.ids.point_id``,
+    the rule of every integration, and keeps no copy or variant of it: the
+    same document id is the same VelesDB point whichever package wrote it.
     """
     import hashlib
 
     import velesdb_common.ids as canonical_ids
 
-    # the module imported the canonical helper, and the forked copy is gone
-    assert _MOD.stable_hash_id is canonical_ids.stable_hash_id
-    assert not hasattr(_MOD, "_str_id_to_int")
-    assert not hasattr(_MOD, "_INT63_MASK")
+    assert _MOD.point_id is canonical_ids.point_id
+    for forked in ("stable_hash_id", "_str_id_to_int", "_INT63_MASK"):
+        assert not hasattr(_MOD, forked)
 
-    # and it yields the canonical positive-63-bit value
+    # a non-decimal id keeps the positive-63-bit SHA-256 value it always had
     for doc_id in ["", "doc-1", "héllo-世界", "Document_42::chunk#3", "a" * 500]:
         expected = (
             int.from_bytes(hashlib.sha256(doc_id.encode("utf-8")).digest()[:8], "big")
             & 0x7FFFFFFFFFFFFFFF
         )
-        assert _MOD.stable_hash_id(doc_id) == expected
-        assert 0 <= _MOD.stable_hash_id(doc_id) <= 0x7FFFFFFFFFFFFFFF
+        assert _MOD.point_id(doc_id) == expected
+    assert _MOD.point_id("42") == 42
 
 
 # ---------------------------------------------------------------------------

@@ -16,7 +16,7 @@ from haystack.document_stores.types import DuplicatePolicy
 import velesdb
 from velesdb_common.collection_admin import CollectionAdminMixin
 from velesdb_common.fusion import build_fusion_strategy
-from velesdb_common.ids import stable_hash_id
+from velesdb_common.ids import point_id
 from velesdb_common.scores import (
     fused_higher_is_better,
     score_to_similarity,
@@ -238,7 +238,7 @@ def _doc_to_point(doc: Document, sparse_vector: Optional[dict] = None) -> dict:
     payload["_doc_id"] = doc.id
     if doc.content is not None:
         payload["content"] = doc.content
-    point: dict = {"id": stable_hash_id(doc.id), "payload": payload}
+    point: dict = {"id": point_id(doc.id), "payload": payload}
     if doc.embedding is not None:
         point["vector"] = list(doc.embedding)
     if sparse_vector is not None:
@@ -281,30 +281,17 @@ def _result_to_doc(
 ) -> Document:
     """Convert a VelesDB search or scroll result to a Haystack Document.
 
-    Requires ``_doc_id`` to be present in the payload. Points written by
-    :meth:`VelesDBDocumentStore.write_documents` always carry that key, so
-    a missing ``_doc_id`` means the underlying VelesDB collection was
-    populated by a different code path (raw ``col.upsert``, migration
-    scripts, mixed tooling). Falling back to the stringified integer ID
-    would silently corrupt :meth:`delete_documents`: the integer-as-string
-    re-hashes through SHA-256 to a *different* integer, so the delete
-    would no-op without raising. We fail fast instead.
-
-    Raises:
-        ValueError: When ``_doc_id`` is missing from the payload.
+    The document id is the payload's ``_doc_id``, which every point written
+    by :meth:`VelesDBDocumentStore.write_documents` carries. A point without
+    it was written by another path (the binding's ``upsert``, a REST client,
+    a migration): its id is the decimal of its point id, the string
+    :func:`velesdb_common.ids.point_id` reads back as that same point, so
+    :meth:`delete_documents` and a rewrite reach it.
     """
-    payload = result.get("payload", {})
+    payload = result.get("payload") or {}
     doc_id = payload.get("_doc_id")
     if doc_id is None:
-        raise ValueError(
-            f"VelesDB point id={result.get('id')} has no '_doc_id' field in "
-            "its payload. VelesDBDocumentStore requires every point in the "
-            "underlying collection to be written via write_documents(); "
-            "points populated by raw col.upsert() or external migration "
-            "scripts cannot be round-tripped because the stringified "
-            "integer ID would re-hash to a different integer and break "
-            "delete_documents()."
-        )
+        doc_id = str(result["id"])
     content = payload.get("content")
     meta = {k: v for k, v in payload.items() if k not in _RESERVED_PAYLOAD_KEYS}
     score = _doc_score(
@@ -317,21 +304,22 @@ def _result_to_doc(
 
 
 def _build_int_id_map(documents: List[Document]) -> Dict[int, str]:
-    """Map every document's integer ID back to its string ID, raising on
-    in-batch SHA-256 collisions.
+    """Map every document's point id back to its string ID, raising on an
+    in-batch collision.
 
-    Two distinct string IDs that hash to the same 63-bit integer would
+    Two distinct string IDs that map to the same point id (two hashes that
+    meet, or a hash that meets the integer a decimal id names) would
     silently overwrite each other on upsert. This helper is the first
     line of defence: it detects collisions inside a single
     ``write_documents`` batch before any state hits the collection.
     """
     int_id_map: Dict[int, str] = {}
     for doc in documents:
-        iid = stable_hash_id(doc.id)
+        iid = point_id(doc.id)
         if iid in int_id_map and int_id_map[iid] != doc.id:
             raise ValueError(
-                f"SHA-256 collision in write batch: '{int_id_map[iid]}' and "
-                f"'{doc.id}' map to the same integer ID {iid}. "
+                f"Point id collision in write batch: '{int_id_map[iid]}' and "
+                f"'{doc.id}' map to the same point id {iid}. "
                 "Rename one of the documents."
             )
         int_id_map[iid] = doc.id
@@ -341,7 +329,7 @@ def _build_int_id_map(documents: List[Document]) -> Dict[int, str]:
 def _enforce_fail_policy(col: Any, int_id_map: Dict[int, str]) -> None:
     """For ``DuplicatePolicy.FAIL``, raise if any incoming integer ID
     already exists in the collection, or if a stored point points to a
-    different string ID (cross-store SHA-256 collision).
+    different string ID (a point id collision across writes).
 
     Uses point-by-point ``col.get(int_ids)`` — O(batch_size) — instead of
     a full scroll, so collections larger than ``scroll_limit`` are still
@@ -357,8 +345,8 @@ def _enforce_fail_policy(col: Any, int_id_map: Dict[int, str]) -> None:
         str_id = int_id_map[iid]
         if existing_str != str_id:
             raise ValueError(
-                f"SHA-256 collision on write: incoming document '{str_id}' "
-                f"maps to the same integer ID {iid} as existing document "
+                f"Point id collision on write: incoming document '{str_id}' "
+                f"maps to the same point id {iid} as existing document "
                 f"'{existing_str}'. Rename one of the documents."
             )
         conflicts.append(str_id)
@@ -649,8 +637,8 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         Raises:
             DuplicateDocumentError: When *policy* is ``FAIL`` and at least
                 one document already exists in the store.
-            ValueError: When a SHA-256 hash collision is detected — two
-                distinct string IDs that map to the same integer ID — or
+            ValueError: When a point id collision is detected — two
+                distinct string IDs that map to the same point id — or
                 when a document has no embedding and the collection stores
                 vectors (nothing is written then).
         """
@@ -739,7 +727,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         Raises:
             DuplicateDocumentError: When *policy* is ``FAIL`` and at least
                 one document already exists in the store.
-            ValueError: When a SHA-256 hash collision is detected, or when a
+            ValueError: When a point id collision is detected, or when a
                 document has no embedding and the collection stores vectors
                 (nothing is written then).
         """
@@ -764,7 +752,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         """Delete documents identified by their Haystack string IDs."""
         if not document_ids:
             return
-        int_ids = [stable_hash_id(did) for did in document_ids]
+        int_ids = [point_id(did) for did in document_ids]
         self._get_collection().delete(int_ids)
 
     def flush(self) -> None:

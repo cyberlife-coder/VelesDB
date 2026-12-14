@@ -306,8 +306,10 @@ collection once with the core API; the loader then writes nodes and edges
 into it. Core refuses an edge whose source or target is not a node of that
 graph collection, so add both endpoints first. For `GraphRetriever` to
 expand from a stored LlamaIndex node, its graph node id must be that node's
-**VelesDB point ID** (the hash of its LlamaIndex node id, via
-`velesdb_common.ids.stable_hash_id`):
+**VelesDB point ID**, `velesdb_common.ids.point_id(node.node_id)`: the
+integer a canonical decimal node id names (`"42"` is point 42), the SHA-256
+hash of any other node id. It is the rule of every VelesDB Python
+integration, so a node is the same point whichever package wrote it:
 
 ```python
 from llamaindex_velesdb import VelesDBVectorStore, GraphLoader

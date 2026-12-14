@@ -398,7 +398,7 @@ class GraphRetriever(BaseRetriever):
         ``point_id`` is the derivation ``VelesDBVectorStore`` stores the node
         under and ``GraphLoader`` gives its native graph node, so the seed
         expands from the node the loader linked, whatever its metadata holds
-        and even when its node id is a numeric string. Edges added by hand
+        and whether its node id is a decimal or any other string. Edges added by hand
         must use ``point_id(node.node_id)`` as ``source`` / ``target`` too.
         LangChain reads the stored point id back from ``metadata["_int_id"]``
         instead; both name the same point.

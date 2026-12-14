@@ -41,6 +41,7 @@ direct use by end users.
 
 | Export | Type | Description |
 |--------|------|-------------|
+| `point_id` | function | The VelesDB point id a document id is stored under, the one rule of every integration: an integer `u64` or the canonical decimal string of one (`"42"`) is that point; any other string (`"007"`, `" 7 "`, `"+7"`, `"doc-a"`) is `stable_hash_id` of it; `bool`, `float`, `bytes` are refused |
 | `stable_hash_id` | function | Deterministic 64-bit hash of an input string (used as collection-stable ID). SHA-256 by default; pass `algorithm="fnv1a"` to get VelesDB core's/`velesdb-migrate`'s FNV-1a IDs, which calls `velesdb.hash_id` — see [KNOWN_LIMITATIONS #12](../../docs/reference/KNOWN_LIMITATIONS.md#12-string--u64-point-id-hashing-differs-across-components) before switching |
 | `make_initial_id_counter` | function | Builds a thread-safe sequential ID counter seeded from existing collection state |
 

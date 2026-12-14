@@ -9,6 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (Python integrations): one rule for the point a document id is
+  stored under** (integrations, 2026-12-14). Three rules were in use.
+  LangChain read an id with `int()`: `"007"`, `" 7 "`, `"+7"`, `"٧"` and
+  `"1_000"` were all an integer, so two different ids overwrote each
+  other, and one past `u64::MAX` reached the binding as an
+  `OverflowError`. LlamaIndex and Haystack hashed every string, `"42"`
+  included, so the document one adapter (or a REST client) stored as point
+  42 was another point for the two others. After:
+  `velesdb_common.ids.point_id` is the rule of the three stores, their
+  graph loaders and retrievers. An integer `u64`, or the canonical decimal
+  string of one (ASCII digits, no sign, no leading zero, no whitespace), is
+  that point; any other string is its `stable_hash_id` (SHA-256, as
+  before); `bool`, `float` and `bytes` are a `TypeError`. A Haystack point
+  with no `_doc_id` in its payload (written by another client) is read as
+  the document whose id is the decimal of its point id, instead of raising.
+  What to change: a LlamaIndex or Haystack collection holding documents
+  whose ids are canonical decimals (`"0"`, `"42"`) has them under their
+  hash; read them back (`get_nodes` and `filter_documents` return the
+  stored ids) with the release that wrote them and write them again with
+  this one. A LangChain collection written with padded, signed or
+  non-ASCII numeric ids (`"007"`, `"+7"`) has them under the integer; the
+  same ids now name other points, so re-add those documents. Ids that are
+  not numeric (`"doc-a"`, a UUID) and canonical decimals in LangChain keep
+  the point they had.
+
 - **BREAKING (Python integrations): one `velesdb` floor, and no degraded
   mode behind it** (integrations, 2026-12-14). `velesdb-common` declared
   `velesdb>=3.8.0`, `langgraph-velesdb` `>=5.0.0`, the three others
