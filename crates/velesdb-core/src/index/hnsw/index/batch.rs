@@ -314,10 +314,10 @@ impl HnswIndex {
     /// Performs batch search for multiple queries in parallel.
     ///
     /// Each query returns what [`Self::search_with_quality`] returns for it,
-    /// scored by the same scorer ([`Self::row_scores`]). While the index is
-    /// large enough for an oversampled candidate pool, the walks of all
-    /// queries run first (rayon), then each query's candidates are rescored
-    /// on GPU or SIMD; otherwise every query runs as a single search.
+    /// scored by the same scorer. While the index is large enough for an
+    /// oversampled candidate pool, the walks of all queries run first
+    /// (rayon), then each query's candidates are rescored on GPU or SIMD;
+    /// otherwise every query runs as a single search.
     ///
     /// # Arguments
     ///

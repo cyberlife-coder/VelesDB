@@ -1721,6 +1721,44 @@ search budget. It can return fewer than `LIMIT` even when more rows match.
 The bounded fetch and its extension for ties stop at `MAX_SELECT_LIMIT`
 (100,000). A page whose offset reaches that ceiling can be empty.
 
+**The score of a `NEAR` row.** A row of a `NEAR` carries the score of the
+vector the index stores for it: the graph walk finds the candidates, their
+stored vectors score them. The score does not depend on how deep the search
+reads — the same row and the same query vector give the same score at any
+`LIMIT` and `OFFSET`, under every `mode`, with or without a filter, under
+one sort key or several. A Cosine index stores each vector normalized, and a
+row the engine scores from the collection's own copy — a row written and not
+yet indexed, a `NEAR` restricted to few graph anchors, the scan a compound
+sort key reads, a filtered `NEAR` run metadata first — is scored in that
+same form. The graph's own score — under Cosine and Jaccard a rounded
+`1 - distance` that differs from the stored vector's score in its last bits
+and ties rows the stored vectors tell apart — is returned in two cases:
+under `WITH (rerank = false)`, filtered or not (a row not yet indexed keeps
+its stored vector's score), and by an index built without exact distances
+(Rust: `HnswIndex::new_fast_insert`). Under Euclidean, DotProduct and
+Hamming the two scores are the same bits. On a product-quantized collection
+a row that has a code carries the score of its code.
+
+Under Cosine and Jaccard the cut of a page can fall inside a tie of the
+graph. The walk then runs again twice as deep, at most twice, and the page
+holds the best rows by stored score among those it read: every row of the
+tie when the walk reached the end of the index, or of the rows a filter
+admits — the page is then exact — and an approximation otherwise, as the
+walk itself is. A search that scores an oversampled candidate pool (the
+`fast`, `balanced`, `accurate` and `custom` modes on a page shorter than
+half the index) and a product-quantized search keep their pool as their
+approximation and are not read deeper. A tie between *stored* scores at the
+cut is read through and broken by ascending row id, as above.
+
+In a default build those scores are the same bits on every read of the same
+row. In a build with the `gpu` feature they are while both reads pick the
+same scorer: rows rescored together are scored on the host, or on the
+device once their number times the dimension passes the device rerank
+threshold; a bounded read picks its scorer from its candidate pool, a read
+of the whole ranking from the whole index, and a device score can differ
+from a host score in its last bits. Hamming and Jaccard have no device
+scorer.
+
 An ordered scan ranks every admitted row for a scalar key, `ASC`, another
 vector or field, an arithmetic expression or a second key when the scan can
 compute the scores. This includes metadata and graph scans, `NEAR` and
@@ -1878,6 +1916,13 @@ Exceptions (no implicit `LIMIT 10`):
 Always specify `LIMIT` explicitly — both to bound vector search and for
 exhaustive retrieval beyond the default 10 rows.
 
+**Result ceiling.** A statement hands back at most `search.max_results`
+rows (1,000 by default; see [Configuration](guides/CONFIGURATION.md)). A
+`LIMIT` above the ceiling is clamped to it without an error or a warning:
+`LIMIT 10000` on a collection of 10,000 rows returns the first 1,000 rows
+of its order. The ceiling counts the rows returned, after `ORDER BY`,
+`OFFSET` and `LIMIT`; a deployment that reads deeper pages raises it.
+
 ---
 
 ## LET Clause (Score Bindings, v3.2+)
@@ -2009,7 +2054,7 @@ WITH (mode = 'accurate', ef_search = 512, timeout_ms = 5000)
 | `quality` | string | same as `mode` | Alias for `mode` (v3.5+). If both are set, `mode` takes precedence, and a repeated key's first value applies; every value given is checked as `mode`'s are. |
 | `ef_search` | integer | 16--4096 | HNSW ef_search parameter (overrides `mode`). Enforced, for every value a repeated key gives: a value that is not an integer, or one outside this range — a negative literal included, which the grammar accepts and a plain cast would wrap to near `usize::MAX` — fails the query with `V014`, in every build with `persistence`; the WASM executor reads no `WITH` option (#2274) |
 | `timeout_ms` | integer | `0` or any positive integer (no minimum is enforced) | Per-query timeout in milliseconds. It can shorten the server's limit (`QueryLimits::timeout_ms`), never lengthen it; `0` keeps the server's limit. The REST search's `timeout_ms` resolves the same way. A timeout under a budget tighter than the limit is the client's: it never counts toward the circuit breaker, and `/query` answers it `422` |
-| `rerank` | boolean | `true`/`false` | Two-stage SIMD reranking (retrieves 4x candidates, re-ranks with exact distance) |
+| `rerank` | boolean | `true`/`false` | Which score a `NEAR` row carries (see [Order by Similarity](#order-by-similarity)). Unset: the score of the vector the index stores for the row. `true`: that same score, from a candidate pool four times the page (at least 32 rows more) scored on its stored vectors. `false`: the graph's own score, with no rescoring — under Cosine and Jaccard a rounded `1 - distance`. It applies to a filtered `NEAR` as to an unfiltered one. A row written and not yet indexed is scored on its stored vector whatever the option. A `NEAR` restricted to graph anchors runs at the collection's configured quality and reads none of `mode`, `ef_search` and `rerank` |
 | `quantization` | string | `f32`, `int8`, `dual`, `auto` | Quantization mode for search |
 | `oversampling` | float | >= 1.0 | Oversampling ratio for dual-precision mode |
 | `max_groups` (alias `group_limit`) | integer | 1 .. 1,000,000 | GROUP BY group budget. Lowers the default (10,000); **clamped down** to the server ceiling of 1,000,000 — cannot raise it. See [GROUP BY](#group-by-clause-v20). |

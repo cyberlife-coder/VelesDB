@@ -595,7 +595,11 @@ other lock held. It then scores each id on what vector storage holds for it
 now — read under the `vector_storage` (2) read guard 256 ids at a time, the
 guard released between chunks and before the merge, no position-11 lock
 held — so a point overwritten or deleted since it was queued is scored on
-its new vector or skipped, never on the copy its source took. An index
+its new vector or skipped, never on the copy its source took. The score is
+the one the index gives the row once it holds it: the vector is scored in
+the form the index stores it (`HnswIndex::score_as_stored` — a Cosine index
+stores it normalized), which the metric alone decides, so no lock of the
+index is taken to score a pending point. An index
 result whose id is pending is dropped before the merge: the index may still
 hold an older vector for it, and storage is the one place a search reads a
 pending point's vector from. When the dropped results leave fewer than the

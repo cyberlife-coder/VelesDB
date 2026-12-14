@@ -104,7 +104,7 @@ WITH (ef_search = 512, timeout_ms = 5000);
 | `mode` | string | `fast`, `balanced`, `accurate`, `perfect`, `autotune`, `custom:<ef>`, `adaptive:<min_ef>:<max_ef>` (min ≤ max; each ef in 16–4096) |
 | `ef_search` | integer | HNSW `ef_search` (higher = better recall, slower) |
 | `timeout_ms` | integer | Query timeout in milliseconds |
-| `rerank` | boolean | Enable result reranking |
+| `rerank` | boolean | Which score a `NEAR` row carries: its stored vector's (unset or `true`, `true` from a wider candidate pool) or the graph's own (`false`); see the `WITH` table of the [VelesQL specification](../VELESQL_SPEC.md) |
 
 Mode semantics and their recall/latency envelope are detailed in
 [Search modes](./SEARCH_MODES.md).

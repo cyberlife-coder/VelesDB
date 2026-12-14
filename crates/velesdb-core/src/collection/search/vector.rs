@@ -258,7 +258,7 @@ impl Collection {
     /// configured distance metric in a single lock scope.
     ///
     /// Factored from `search_with_ef` / `search_with_quality` /
-    /// `search_with_forced_rerank` / `search_with_quality_no_rerank` for #452.
+    /// `search_at_quality` for #452.
     /// `#[inline]` preserves pre-refactor inlining (Phase 3.2 learning).
     #[inline]
     pub(super) fn validate_query_and_read_metric(&self, query: &[f32]) -> Result<DistanceMetric> {
@@ -414,9 +414,10 @@ impl Collection {
     /// Priority: an explicit `ef_search` > `quality` (from `mode`) > default
     /// `search()`, through `QuerySearchOptions::resolved_quality`, whose
     /// fallback is the collection's runtime quality.
-    /// When `force_rerank` is `Some(true)`, applies explicit SIMD reranking
-    /// regardless of quality mode. When `Some(false)`, suppresses automatic
-    /// reranking even if the quality mode would enable it.
+    /// `force_rerank` chooses the scores (`HnswIndex::search_as`):
+    /// `Some(true)` scores a wider candidate pool on its stored vectors
+    /// whatever the quality, `Some(false)` returns the graph's own scores,
+    /// `None` leaves the choice to the index (stored scores).
     ///
     /// # Errors
     ///

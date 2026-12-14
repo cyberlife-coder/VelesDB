@@ -31,7 +31,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   In Rust, `HnswIndex::search_with_quality`, `search_batch_parallel` and
   `search_with_quality_and_bitmap` return those scores too. Under
   Euclidean, DotProduct and Hamming the graph's score already was the stored
-  vector's, bit for bit: nothing changes. Cost: a search that returned the
+  vector's, bit for bit: nothing changes. In a default build the scores of
+  one row are the same bits on every read. In a build with the `gpu`
+  feature they are while both reads pick the same scorer: rows rescored
+  together are scored on the host, or on the device once their number times
+  the dimension passes the device rerank threshold; a bounded read picks
+  its scorer from its candidate pool, a read of the whole ranking from the
+  whole index, and a device score can differ from a host score in its last
+  bits (Hamming and Jaccard have no device scorer; open item NEAR-GPU in
+  `docs/TECH_DEBT_REGISTRY.md`). Cost: a search that returned the
   graph's score now reads the stored vector of each row it returns once
   more. Migration: a caller that kept Cosine or Jaccard scores from deep
   pages, adaptive modes or filtered searches and compares them bit for bit

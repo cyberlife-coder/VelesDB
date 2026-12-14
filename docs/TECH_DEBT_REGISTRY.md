@@ -184,4 +184,43 @@ across all three kinds. The distinct public surfaces (`VectorCollection` /
 shared backing store is a deliberate, honest design choice, not residual debt.
 
 ---
+
+## NEAR-GPU — one `NEAR` row, two scorers in a `gpu` build
+
+**Finding**: review of the stored-score rule of `NEAR` (2026-12), not an
+audit item.
+
+**Summary**: a `NEAR` row carries the score of the vector the index stores
+for it, at any depth. In a default build one scorer computes that score, on
+the host, so the same row and query give the same bits on every read. A
+build with the `gpu` feature has a second one: rows rescored together are
+scored by the device once their number times the dimension passes the
+device rerank threshold (`GpuAccelerator::should_rerank_gpu`). The reads of
+one statement family do not rescore the same number of rows: a bounded read
+(`ORDER BY similarity() DESC LIMIT n`) picks its scorer from its candidate
+pool, a read of the whole ranking (a compound sort key) from the whole
+index (`HnswIndex::row_scores`, its `pool` input). On an index large enough
+for the second to pass the threshold and the first not to, the same row can
+carry a host score on a short page and a device score in the ordered scan;
+a device reduction can differ from the host's in its last bits. Hamming and
+Jaccard have no device scorer and are not concerned.
+
+**Mitigation in place**: the choice is made in one function
+(`HnswIndex::row_scores`), which every search and every reader of a
+search's rows asks, so a reader never assumes a scorer the search did not
+run. `docs/VELESQL_SPEC.md` ("Order by Similarity") states the guarantee as
+it is: the same bits in a default build, and in a `gpu` build while both
+reads pick the same scorer. No test covers the device path of this rule:
+the test suite runs without a device.
+
+**Post-seed resolution**: make the scorer of a statement a property of the
+statement, not of the number of rows one of its reads rescored — either
+the host for every rescoring a `NEAR` returns scores from, or the device
+for every read once the whole-index read would pick it — and pin it with a
+test that runs where a device is available.
+
+**When to revisit**: before the `gpu` feature is documented as a supported
+production configuration for `ORDER BY similarity()` pagination.
+
+---
 Last updated: 2026-07-25 · Applies to: velesdb-core 8.2.0
