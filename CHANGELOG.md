@@ -2603,6 +2603,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   retrievers read their bounds through `velesdb_common.graph.read_retriever_numbers`
   and traverse through one `traverse_graph_native`).
 
+- **Agent hooks: the installer's client half is its own module** (tooling,
+  2026-12-14). `scripts/sync-agent-hooks.py` had grown past the 500-line
+  file budget. Each client's root, hook table and matchers, the handler the
+  installer owns for an event, and the reading, merging and atomic writing
+  of the client's JSON registry now live in `scripts/agent_hooks_registry.py`,
+  which the installer imports from beside itself. The install wizard bundles
+  it (`BUNDLED_RESOURCES`), so the source bundle carries it and a PyInstaller
+  build takes it, and its imports, as hidden imports. Behaviour is unchanged:
+  every mode, run under a scratch HOME before and after the move, prints the
+  same output and leaves the same files. A copy of the installer made by
+  hand needs the module beside it.
+
 - **Agent hooks: `--stage` honours `--dry-run` and `--client`** (tooling,
   2026-12-14). `python3 scripts/sync-agent-hooks.py --stage DIR --dry-run`
   wrote all four host trees, and `--stage DIR --client codex` staged every

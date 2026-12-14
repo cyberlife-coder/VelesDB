@@ -1,0 +1,457 @@
+"""Where each agent client keeps its hooks, and what its registry holds.
+
+The client half of `sync-agent-hooks.py`: each client's root, hook table and
+matchers, the exact handler this installer owns for an event, and the
+reading, merging and atomic writing of the client's JSON registry
+(`settings.json`, `hooks.json` or Devin's `config.json`). Nothing here
+touches a hook script; the installer owns the trees and the composed
+library and imports this module, which it ships beside (in a checkout, the
+source bundle and the packaged wizard alike: `BUNDLED_RESOURCES`).
+
+The registry belongs to its owner. Only handlers whose command names this
+installer's tree are ours (`is_ours`); every merge and strip works at hook
+granularity so a foreign hook in the same group survives, and the document
+is never printed.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import shutil
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+
+SOURCE = REPO / "integrations" / "agent-hooks" / "claude-code" / "hooks"
+CODEX_SOURCE = REPO / "integrations" / "agent-hooks" / "codex" / "hooks"
+WINDSURF_SOURCE = REPO / "integrations" / "agent-hooks" / "windsurf" / "hooks"
+DEVIN_SOURCE = REPO / "integrations" / "agent-hooks" / "devin" / "hooks"
+
+
+#: Installer client -> host directory under `integrations/agent-hooks/`.
+#: `only:` regions name directories, not clients, so a marker's spelling is
+#: the same one a reader sees in the tree.
+HOST_DIRS = {
+    "claude": "claude-code",
+    "codex": "codex",
+    "windsurf": "windsurf",
+    "devin": "devin",
+}
+
+
+#: `(settings.json event, script file)`. An explicit list, not a scan of the
+#: source directory: `lib/` and `update-daemon.sh` ship with the hooks but are
+#: not themselves events, and inventing an entry for them would register a
+#: library as a hook.
+HOOKS: "tuple[tuple[str, str], ...]" = (
+    ("SessionStart", "session-start.sh"),
+    ("Stop", "stop.sh"),
+    ("PreCompact", "pre-compact.sh"),
+    ("PreToolUse", "pre-tool-use.sh"),
+    ("PostToolUse", "post-tool-use.sh"),
+    ("PostToolUseFailure", "post-tool-use-failure.sh"),
+)
+
+
+CODEX_HOOKS: "tuple[tuple[str, str], ...]" = (
+    ("SessionStart", "session-start.sh"),
+    ("Stop", "stop.sh"),
+    ("PreToolUse", "pre-tool-use.sh"),
+    ("PostToolUse", "post-tool-use.sh"),
+)
+
+
+#: Windsurf's registry is `~/.codeium/windsurf/hooks.json`, and its per-event
+#: value is a flat list of handlers — `{"command": …, "show_output": true}` —
+#: not the matcher/group/hooks nesting Claude Code and Codex share.
+WINDSURF_HOOKS: "tuple[tuple[str, str], ...]" = (
+    ("pre_user_prompt", "pre-user-prompt.sh"),
+)
+
+
+#: Devin's registry is `~/.config/devin/config.json` under a top-level
+#: `hooks` key with the same group/matcher nesting Claude uses — but its
+#: lifecycle differs: no PreCompact (PostCompaction instead, after the fact)
+#: and no PostToolUseFailure (one PostToolUse carries `success`).
+DEVIN_HOOKS: "tuple[tuple[str, str], ...]" = (
+    ("SessionStart", "session-start.sh"),
+    ("Stop", "stop.sh"),
+    ("PostCompaction", "post-compaction.sh"),
+    ("PreToolUse", "pre-tool-use.sh"),
+    ("PostToolUse", "post-tool-use.sh"),
+)
+
+
+#: The installed directory name. Ownership is resolved from the client's
+#: actual root so a non-default CODEX_HOME is checked instead of ~/.codex.
+INSTALL_DIR = "velesdb-memory"
+
+
+CODEX_STATUS_MESSAGES: "dict[str, str]" = {
+    "SessionStart": "velesdb-memory: resume working context",
+    "Stop": "velesdb-memory: save working context",
+    "PreToolUse": "velesdb-memory: require recall before edit",
+    "PostToolUse": "velesdb-memory: record recall and working context",
+}
+
+
+def claude_root() -> Path:
+    """`~/.claude`, resolved through the running HOME so the whole tool can be
+    exercised against a fake one."""
+    return Path.home() / ".claude"
+
+
+def codex_root() -> Path:
+    """Codex's configured home, defaulting to `~/.codex`."""
+    override = os.environ.get("CODEX_HOME")
+    if override:
+        root = Path(override).expanduser()
+        if not root.is_absolute():
+            raise SystemExit("CODEX_HOME must be an absolute path")
+        return root
+    return Path.home() / ".codex"
+
+
+def windsurf_root() -> Path:
+    """`~/.codeium/windsurf`, resolved through the running HOME."""
+    return Path.home() / ".codeium" / "windsurf"
+
+
+def devin_root() -> Path:
+    """Devin's config home: `~/.config/devin` (`%APPDATA%\\devin` on Windows),
+    overridable for tests through DEVIN_CONFIG_HOME."""
+    override = os.environ.get("DEVIN_CONFIG_HOME")
+    if override:
+        root = Path(override).expanduser()
+        if not root.is_absolute():
+            raise SystemExit("DEVIN_CONFIG_HOME must be an absolute path")
+        return root
+    appdata = os.environ.get("APPDATA")
+    if sys.platform == "win32" and appdata:
+        return Path(appdata) / "devin"
+    return Path.home() / ".config" / "devin"
+
+
+def client_root(client: str) -> Path:
+    return {
+        "claude": claude_root,
+        "codex": codex_root,
+        "windsurf": windsurf_root,
+        "devin": devin_root,
+    }[client]()
+
+
+def source_for(client: str) -> Path:
+    return {
+        "claude": SOURCE,
+        "codex": CODEX_SOURCE,
+        "windsurf": WINDSURF_SOURCE,
+        "devin": DEVIN_SOURCE,
+    }[client]
+
+
+def hooks_for(client: str) -> "tuple[tuple[str, str], ...]":
+    return {
+        "claude": HOOKS,
+        "codex": CODEX_HOOKS,
+        "windsurf": WINDSURF_HOOKS,
+        "devin": DEVIN_HOOKS,
+    }[client]
+
+
+def marker_for(client: str) -> str:
+    return f"{hooks_target(client)}/"
+
+
+#: The edit tools a `PreToolUse` guard watches, per client (any other
+#: client: the default).
+PRE_TOOL_MATCHERS = {
+    "claude": "^(Edit|Write)$",
+    "devin": "^(edit|write|notebook_edit|apply_patch|Edit|Write)$",
+}
+
+
+DEFAULT_PRE_TOOL_MATCHER = "^(apply_patch|Edit|Write)$"
+
+
+#: The matcher of every other `(client, event)` entry that has one.
+EVENT_MATCHERS = {
+    # Only a failed shell command is a check outcome; every other tool's
+    # failure costs the hook nothing.
+    ("claude", "PostToolUseFailure"): "^Bash$",
+    ("codex", "PostToolUse"): "^mcp__velesdb[-_]memory__(recall|recall_fused|recall_where|compile_context|entity|why|save_working_context|load_working_context)$",
+    # exec carries check outcomes; the velesdb-memory tools carry recall
+    # evidence and working-context sessions. Everything else is skipped
+    # before the hook spawns.
+    ("devin", "PostToolUse"): "^(exec|mcp__velesdb[-_]memory__.*)$",
+}
+
+
+def matcher_for(client: str, event: str) -> "str | None":
+    if event == "PreToolUse":
+        return PRE_TOOL_MATCHERS.get(client, DEFAULT_PRE_TOOL_MATCHER)
+    return EVENT_MATCHERS.get((client, event))
+
+
+def hooks_target(client: str = "claude") -> Path:
+    return client_root(client) / "hooks" / INSTALL_DIR
+
+
+def hooks_write_target(client: str = "claude") -> Path:
+    """Refuse a managed-tree symlink before any recursive replacement.
+
+    Following an arbitrary directory link would let a mistaken dotfile target
+    widen the atomic swap to a home directory or even the repository source.
+    Replacing the link itself would silently break dotfile management. Neither
+    is within this installer's ownership boundary.
+    """
+    target = hooks_target(client)
+    if target.is_symlink():
+        raise SystemExit(f"refusing symlinked hook tree {target}")
+    if target.exists() and not target.is_dir():
+        raise SystemExit(
+            f"refusing hook tree {target}: existing target is not a directory"
+        )
+    if target.is_dir():
+        linked = [path for path in target.rglob("*") if path.is_symlink()]
+        if linked:
+            raise SystemExit(f"refusing linked path inside hook tree {linked[0]}")
+    return target
+
+
+def settings_path(client: str = "claude") -> Path:
+    if client == "claude":
+        name = "settings.json"
+    elif client == "devin":
+        # Devin's hooks live under the top-level "hooks" key of its general
+        # config file, beside "agent", "mcp_config" etc. — not a dedicated
+        # registry.
+        name = "config.json"
+    else:
+        name = "hooks.json"
+    return client_root(client) / name
+
+
+def _registry_file(path: Path) -> Path:
+    """The regular file the registry at PATH is, through one symlink."""
+    if not path.is_symlink():
+        if path.exists() and not path.is_file():
+            raise SystemExit(
+                f"refusing registry {path}: existing target is not a file"
+            )
+        return path
+    try:
+        target = path.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise SystemExit(f"refusing to replace broken registry symlink {path}: {exc}")
+    if not target.is_file():
+        raise SystemExit(f"refusing registry symlink {path}: target is not a file")
+    return target
+
+
+def _refuse_hook_tree_alias(path: Path, target: Path, client: str) -> None:
+    """Refuse a registry whose file lies inside the managed hook tree."""
+    resolved_hook_tree = hooks_target(client).resolve(strict=False)
+    try:
+        target.resolve(strict=False).relative_to(resolved_hook_tree)
+    except ValueError:
+        return
+    raise SystemExit(
+        f"refusing registry {path}: its target aliases managed hook tree "
+        f"{hooks_target(client)}"
+    )
+
+
+def settings_write_target(client: str = "claude") -> Path:
+    """Resolve a registry symlink without replacing the link itself.
+
+    Dotfile managers commonly link the client registry into another tree. A
+    direct ``os.replace(..., settings_path)`` would silently replace that link
+    with a regular file. Broken or non-file links are refused before any hook
+    tree is changed because there is no safe owner document to reconcile.
+    """
+    path = settings_path(client)
+    target = _registry_file(path)
+    _refuse_hook_tree_alias(path, target, client)
+    backup = target.with_name(target.name + ".velesdb-backup")
+    if backup.exists() and not backup.is_file() and not backup.is_symlink():
+        raise SystemExit(f"refusing registry backup {backup}: target is not replaceable")
+    return target
+
+
+def command_for(script: str, client: str = "claude") -> str:
+    """The exact command an entry must carry, built from the running HOME."""
+    return f"bash {shlex.quote(str(hooks_target(client) / script))}"
+
+
+def handler_for(event: str, script: str, client: str = "claude") -> dict:
+    """The exact handler fields this installer owns for one event."""
+    if client == "windsurf":
+        return {"command": command_for(script, client), "show_output": True}
+    handler: dict = {"type": "command", "command": command_for(script, client)}
+    if client == "codex":
+        handler.update(timeout=10, statusMessage=CODEX_STATUS_MESSAGES[event])
+    elif client == "devin":
+        handler["timeout"] = 10
+    return handler
+
+
+def read_settings(client: str = "claude") -> dict:
+    path = settings_path(client)
+    if not path.is_file():
+        return {}
+    # utf-8-sig: an editor-written registry may start with a BOM.
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def is_ours(hook: dict, client: str = "claude") -> bool:
+    command = hook.get("command", "")
+    # `<client>/hooks/velesdb-memory/` appears inside every installed path —
+    # `.claude/hooks/…`, `.codex/hooks/…` and `.codeium/windsurf/hooks/…` alike.
+    legacy = f"{client}/hooks/{INSTALL_DIR}/"
+    try:
+        arguments = shlex.split(command)
+    except ValueError:
+        arguments = []
+    installed_path = (
+        len(arguments) >= 2
+        and Path(arguments[1]).parent == hooks_target(client)
+    )
+    return installed_path or marker_for(client) in command or legacy in command
+
+
+def owned_hooks(entries: list, client: str = "claude") -> "list[tuple[dict | None, dict]]":
+    """`(group, handler)` for each handler of ours in one event's entries.
+
+    Windsurf lists handlers under the event directly (no group: `None`);
+    every other client lists matcher groups that hold handlers.
+    """
+    if client == "windsurf":
+        return [(None, hook) for hook in entries if is_ours(hook, client)]
+    return [
+        (group, hook)
+        for group in entries
+        for hook in group.get("hooks", [])
+        if is_ours(hook, client)
+    ]
+
+
+def entry_state(document: dict, event: str, script: str, client: str = "claude") -> str:
+    """Same three states for the `settings.json` entry."""
+    ours = owned_hooks(document.get("hooks", {}).get(event, []), client)
+    if not ours:
+        return "absent"
+    if len(ours) != 1:
+        return "drifted"
+    group, hook = ours[0]
+    if hook != handler_for(event, script, client):
+        return "drifted"
+    if group is not None and group.get("matcher") != matcher_for(client, event):
+        return "drifted"
+    return "in step"
+
+
+def unexpected_owned_entries(document: dict, client: str = "claude") -> list[str]:
+    """VelesDB handlers living under an event this version does not own."""
+    expected_events = {event for event, _script in hooks_for(client)}
+    unexpected = []
+    for event, entries in document.get("hooks", {}).items():
+        if event in expected_events:
+            continue
+        count = len(owned_hooks(entries, client))
+        if count:
+            unexpected.append(f"{event}: {count} unexpected owned entr(y/ies)")
+    return unexpected
+
+
+def merge_entries(document: dict, client: str = "claude") -> dict:
+    """Put this client's entries in, leaving every foreign hook untouched."""
+    document = strip_entries(document, client)
+    hooks = document.setdefault("hooks", {})
+    for event, script in hooks_for(client):
+        if client == "windsurf":
+            hooks.setdefault(event, []).append(handler_for(event, script, client))
+            continue
+        group: dict = {"hooks": [handler_for(event, script, client)]}
+        matcher = matcher_for(client, event)
+        if matcher is not None:
+            group["matcher"] = matcher
+        hooks.setdefault(event, []).append(group)
+    return document
+
+
+def strip_entries(document: dict, client: str = "claude") -> dict:
+    """Remove ours, and only ours. An event left with no hook at all loses its
+    key, so an uninstall does not leave empty scaffolding behind."""
+    hooks = document.get("hooks", {})
+    for event in list(hooks):
+        survivors = foreign_entries(hooks[event], client)
+        if survivors:
+            hooks[event] = survivors
+        else:
+            del hooks[event]
+    if not hooks:
+        document.pop("hooks", None)
+    return document
+
+
+def foreign_entries(entries: list, client: str = "claude") -> list:
+    """One event's entries without ours; a group left with no handler goes."""
+    if client == "windsurf":
+        return [hook for hook in entries if not is_ours(hook, client)]
+    groups = []
+    for group in entries:
+        survivors = [hook for hook in group.get("hooks", []) if not is_ours(hook, client)]
+        if survivors:
+            kept = dict(group)
+            kept["hooks"] = survivors
+            groups.append(kept)
+    return groups
+
+
+def write_settings(document: dict, client: str = "claude") -> None:
+    """Back up, then replace atomically.
+
+    The document is serialized consistently with two-space indentation and a
+    trailing newline. Semantic content outside this tool's entries is kept.
+    Existing permissions are preserved; a new registry starts private (0600).
+    """
+    registry = settings_path(client)
+    path = settings_write_target(client)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = stat.S_IMODE(path.stat().st_mode) if path.is_file() else 0o600
+    if path.is_file():
+        backup = path.with_name(path.name + ".velesdb-backup")
+        backup_fd, backup_staging_name = tempfile.mkstemp(
+            dir=path.parent,
+            prefix=f".{path.name}.backup-staging-",
+        )
+        backup_staging = Path(backup_staging_name)
+        try:
+            with path.open("rb") as source, os.fdopen(backup_fd, "wb") as target:
+                shutil.copyfileobj(source, target)
+            os.chmod(backup_staging, mode)
+            os.replace(backup_staging, backup)
+        finally:
+            backup_staging.unlink(missing_ok=True)
+    descriptor, staging_name = tempfile.mkstemp(
+        dir=path.parent,
+        prefix=f".{path.name}.staging-",
+    )
+    staging = Path(staging_name)
+    try:
+        # mkstemp creates mode 0600 before the first byte is written, avoiding
+        # a transient world-readable registry under a permissive umask.
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(document, indent=2, ensure_ascii=False) + "\n")
+        os.chmod(staging, mode)
+        os.replace(staging, path)
+    finally:
+        staging.unlink(missing_ok=True)
+    if registry.is_symlink() and not registry.samefile(path):
+        raise SystemExit(f"registry symlink changed during update: {registry}")

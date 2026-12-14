@@ -87,7 +87,8 @@ class PackagePlanTests(unittest.TestCase):
             self.assertNotIn("--version-file", linux)
 
     def test_imports_of_dynamically_loaded_scripts_are_hidden_imports(self):
-        # sync-agent-hooks.py imports shlex, which the wizard itself never does
+        # agent_hooks_registry.py (imported by sync-agent-hooks.py) imports
+        # shlex, which the wizard itself never does
         self.assertIn("shlex", pkg.resource_imports())
         self.assertNotIn("__future__", pkg.resource_imports())
         with tempfile.TemporaryDirectory() as d:

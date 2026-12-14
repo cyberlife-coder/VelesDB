@@ -47,6 +47,13 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "sync-agent-hooks.py"
+#: The client half the installer imports: each client's hook table and registry.
+REGISTRY = REPO / "scripts" / "agent_hooks_registry.py"
+
+
+def installer_source() -> str:
+    """The installer's text, both halves: what it declares is in one of them."""
+    return SCRIPT.read_text(encoding="utf-8") + REGISTRY.read_text(encoding="utf-8")
 SOURCE = REPO / "integrations" / "agent-hooks" / "claude-code" / "hooks"
 CODEX_SOURCE = REPO / "integrations" / "agent-hooks" / "codex" / "hooks"
 SHARED_LIB = (
@@ -286,7 +293,7 @@ class InstallerBehaviour(unittest.TestCase):
         )
 
     def test_the_registry_matches_the_scripts_own(self) -> None:
-        source = SCRIPT.read_text(encoding="utf-8")
+        source = installer_source()
         for event, script in EXPECTED_HOOKS:
             self.assertTrue(f'"{event}"' in source, f"installer registry omits {event}")
             self.assertTrue(script in source, f"installer registry omits {script}")
@@ -827,7 +834,7 @@ class BindingLoopInstallerContract(unittest.TestCase):
             (SOURCE / script).is_file(),
             "Claude Edit/Write cannot be gated: pre-tool-use.sh is not versioned",
         )
-        installer = SCRIPT.read_text(encoding="utf-8")
+        installer = installer_source()
         self.assertTrue(
             f'("{event}", "{script}")' in installer,
             f"the Claude registry omits {event} -> {script}",
@@ -846,7 +853,7 @@ class BindingLoopInstallerContract(unittest.TestCase):
                     )
 
     def test_installer_declares_a_codex_registry_not_only_claude(self) -> None:
-        installer = SCRIPT.read_text(encoding="utf-8")
+        installer = installer_source()
         self.assertTrue(".codex" in installer, "the hook installer has no Codex destination")
         self.assertTrue(
             "hooks.json" in installer, "the Codex hook registry is never reconciled"
@@ -1218,6 +1225,8 @@ class HarnessIsWired(unittest.TestCase):
             scripts = Path(tmp) / "repo" / "scripts"
             scripts.mkdir(parents=True)
             shutil.copy2(SCRIPT, scripts / SCRIPT.name)
+            # The installer imports its registry half from beside itself.
+            shutil.copy2(REGISTRY, scripts / REGISTRY.name)
             broken = copy / "claude-code" / "hooks" / "session-start.sh"
             broken.write_text("#!/usr/bin/env bash\necho '{}'\n", encoding="utf-8")
 
