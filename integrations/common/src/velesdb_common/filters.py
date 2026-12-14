@@ -47,6 +47,7 @@ __all__ = [
     "compare",
     "differs",
     "fields_read",
+    "given_filter",
     "is_not_null",
     "is_null",
     "member",
@@ -135,6 +136,29 @@ def fields_read(engine_filter: Optional[dict]) -> Set[str]:
     for child in children:
         found |= fields_read(child)
     return found
+
+
+def given_filter(value: Any, argument: str = "filter") -> Optional[dict]:
+    """An engine filter a caller passed, or ``None`` for "no filter".
+
+    The one rule of every search method that hands a caller's filter to the
+    engine: ``None`` (never a falsy test) is "no filter"; an empty dict or
+    anything that is not a dict filters nothing and is refused here, the
+    same way whether or not the store has a collection yet — not read as
+    "no filter" by one method and handed to the engine by the next.
+
+    Raises:
+        ValueError: ``value`` is ``{}`` or not a dict.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, dict) or not value:
+        raise ValueError(
+            f"{argument}={value!r} is no filter: leave {argument} out (or pass None) "
+            "for no filter, or give the engine's filter object "
+            "({'condition': {...}})."
+        )
+    return value
 
 
 def as_filter(condition: Optional[dict]) -> Optional[dict]:

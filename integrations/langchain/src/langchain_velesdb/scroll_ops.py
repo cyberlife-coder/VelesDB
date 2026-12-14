@@ -14,6 +14,7 @@ from langchain_core.documents import Document
 # the parity tests import/monkeypatch it. Implementation lives in
 # velesdb_common.scroll (shared with the LlamaIndex integration).
 from velesdb_common.scroll import scroll_one_batch as _scroll_one_batch
+from velesdb_common.filters import given_filter
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +59,7 @@ class ScrollOpsMixin:
             *next_cursor* is an ``int`` to pass on the next call, or ``None``
             when the collection is exhausted.
         """
+        filter = given_filter(filter)
         collection = self._open_existing_collection()  # type: ignore[attr-defined]
         if collection is None:
             return [], None

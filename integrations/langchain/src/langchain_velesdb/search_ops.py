@@ -15,6 +15,7 @@ from typing import Any, List, Optional, Tuple
 from langchain_core.documents import Document
 from langchain_core.runnables.config import run_in_executor
 from velesdb_common.arguments import refuse_unknown_kwargs, validate_score_threshold
+from velesdb_common.filters import given_filter
 from velesdb_common.scores import metric_higher_is_better, to_similarity
 from velesdb_common.search import resolve_search_quality, vector_search
 from velesdb_common.statements import (
@@ -104,6 +105,7 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
             scores (higher-is-better under every metric) rather than the
             metric's own.
         """
+        options["filter"] = given_filter(options.get("filter"))
         collection = self._open_existing_collection()
         if collection is None:
             return [], False
@@ -315,7 +317,17 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
             List of Documents matching the query and filter.
         """
         refuse_unknown_kwargs("similarity_search_with_filter", kwargs)
-        effective_filter = metadata_filter or filter
+        if metadata_filter is not None and filter is not None:
+            raise ValueError(
+                "similarity_search_with_filter takes one filter: metadata_filter and "
+                "filter (its alias) were both given"
+            )
+        validate_text(query)
+        validate_k(k)
+        effective_filter = given_filter(
+            filter if metadata_filter is None else metadata_filter,
+            "filter" if metadata_filter is None else "metadata_filter",
+        )
         query_embedding = self._embedding.embed_query(query)
         results = self._run_vector_search(query_embedding, k, filter=effective_filter)
         return _results_to_docs(results)
@@ -394,6 +406,7 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
         validate_text(query)
         validate_k(k)
         validate_weight(vector_weight, "vector_weight")
+        filter = given_filter(filter)
 
         collection = self._open_existing_collection()
         if collection is None:
@@ -406,7 +419,7 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
             "top_k": k,
             "vector_weight": vector_weight,
         }
-        if filter:
+        if filter is not None:
             search_kwargs["filter"] = filter
 
         results = collection.hybrid_search(**search_kwargs)
@@ -436,12 +449,13 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
         refuse_unknown_kwargs("text_search", kwargs)
         validate_text(query)
         validate_k(k)
+        filter = given_filter(filter)
 
         collection = self._open_existing_collection()
         if collection is None:
             return []
 
-        if filter:
+        if filter is not None:
             results = collection.text_search(query, top_k=k, filter=filter)
         else:
             results = collection.text_search(query, top_k=k)

@@ -487,8 +487,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   LangChain's indexing API passes), `require_one_per_item` (a `ValueError`
   before anything is embedded or written) and `validate_score_threshold`.
   **What to change:** pass filters in the VelesDB shape
-  (`{"condition": {...}}`) — a filter that was ignored is now applied, and
-  a malformed one is the engine's `ValueError`; remove keyword arguments
+  (`{"condition": {...}}`) — a filter that was ignored is now applied, an
+  empty one (`{}`) is refused by every search method with one `ValueError`
+  (`velesdb_common.filters.given_filter`; `batch_search`, `hybrid_search`,
+  `text_search` and `similarity_search_with_filter` read it as "no filter"),
+  and a malformed one is the engine's `ValueError`;
+  `similarity_search_with_filter` refuses `metadata_filter` and `filter`
+  together (it dropped `filter`) and validates `k` and the text like its
+  siblings; remove keyword arguments
   the method does not document; pass one metadata dict and one id per
   text.
 

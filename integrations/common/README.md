@@ -170,6 +170,7 @@ wheel and on the tree binding.
 | `differs` | function | The field does not hold the value; `absent_matches` says on which side a point without the field falls. Always guarded: the bare `neq` is the one comparison the engines already disagree on outside a negation |
 | `member` | function | The field holds one of a list of values; a `None` in the list selects the points without the field |
 | `fields_read` | function | Every payload field an engine filter reads |
+| `given_filter` | function | A caller's engine filter, or `None` for "no filter" (an `is not None` test, never truthiness): `{}` or a non-dict is refused with one `ValueError`, whether or not the store has a collection yet |
 | `is_null` / `is_not_null` | function | The field is absent or null / holds a value |
 | `never` / `always` | function | A condition no point / every point holds |
 | `all_of` / `any_of` / `negate` | function | `and` / `or` / `not`; what goes under `negate` is built with `exact=True` |

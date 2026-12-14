@@ -18,6 +18,7 @@ from langchain_velesdb._common import (
     _results_to_docs_with_score,
 )
 from velesdb_common.arguments import refuse_unknown_kwargs
+from velesdb_common.filters import given_filter
 from velesdb_common.fusion import build_fusion_strategy as _build_fusion_strategy_fn
 from langchain_velesdb.security import (
     validate_k,
@@ -79,11 +80,12 @@ class MultiQueryOpsMixin:
         Returns:
             Raw list-of-lists of result dicts from the collection.
         """
+        query_filter = given_filter(query_filter)
         query_embeddings, collection = self._validate_and_embed_queries(queries, k)
         if collection is None:
             return [[] for _ in queries]
         searches: List[dict] = [{"vector": emb, "top_k": k} for emb in query_embeddings]
-        if query_filter:
+        if query_filter is not None:
             for search in searches:
                 search["filter"] = query_filter
         return collection.batch_search(searches)
@@ -150,6 +152,7 @@ class MultiQueryOpsMixin:
         Returns:
             Raw list of search result dicts from the collection.
         """
+        query_filter = given_filter(query_filter)
         query_embeddings, collection = self._validate_and_embed_queries(queries, k)
         fusion_strategy = self._build_fusion_strategy(fusion, fusion_params)
         if collection is None:
