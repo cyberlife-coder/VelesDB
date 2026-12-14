@@ -41,6 +41,16 @@ direct use by end users.
 | `GraphOpsBase` | class | Base class for graph query helpers used by both integrations. Owns the rule for a store with no collection: a VelesQL statement (`query`, `match_query`, `explain`) raises a `ValueError` naming the collection, and refuses a keyword it does not read |
 | `MATCH_OPTIONS` | tuple | The keyword arguments an adapter's `match_query` forwards to the engine (`vector`, `threshold`); any other is refused |
 
+**VelesQL statements** (`velesdb_common.statements`)
+
+| Export | Type | Description |
+|--------|------|-------------|
+| `classify` | function | Parses a statement with the engine's grammar and returns a `Statement`: its `kind` (`READ`, `AGGREGATE`, `WRITE`, `DDL`, `OTHER`) and the collection it names |
+| `admit_read_statement` | function | Classifies a statement for a method that returns documents or rows and refuses a write, a schema change, a statement that is neither a `SELECT` nor a `MATCH`, and another collection's name |
+| `run_read_statement` | function | The one path of the adapters' `query()` / `velesql()` / `aggregate()`: admits, runs, and raises a `RuntimeError` when the wheel answers an aggregate with points |
+| `require_own_collection` | function | Refuses a collection name — a statement's `FROM`, a `collection=` argument — that is not the store's own |
+| `AGGREGATE` | constant | The kind of a `SELECT` with `COUNT`, `SUM`, `AVG`, `MIN`, `MAX` or `GROUP BY` |
+
 **Argument contracts** (`velesdb_common.arguments`)
 
 | Export | Type | Description |

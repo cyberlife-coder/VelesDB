@@ -11,7 +11,7 @@ from typing import Any, List, Optional
 from llama_index.core.schema import TextNode
 from llama_index.core.vector_stores.types import VectorStoreQueryResult
 
-from velesdb_common.aggregates import is_aggregate_row
+from velesdb_common.statements import AGGREGATE, admit_read_statement
 from velesdb_common.arguments import refuse_unknown_kwargs
 from velesdb_common.graph_ops_base import MATCH_OPTIONS, GraphOpsBase
 from llamaindex_velesdb.security import validate_query
@@ -46,22 +46,24 @@ class GraphOpsMixin(GraphOpsBase):
 
         Raises:
             SecurityError: If query fails validation.
-            ValueError: If the store's collection does not exist yet, or
-                if the query is an aggregate (``COUNT``, ``SUM``,
-                ``AVG``, ``MIN``, ``MAX`` or ``GROUP BY``): its rows are
-                values, not nodes with a similarity. Read them with
-                ``store.client.execute_query(query_str, params)``, which
-                returns them as dicts.
+            ValueError: If the store's collection does not exist yet; if
+                the statement is an aggregate (``COUNT``, ``SUM``, ``AVG``,
+                ``MIN``, ``MAX`` or ``GROUP BY``), whose rows are values,
+                not nodes with a similarity — :meth:`aggregate` returns
+                them; if it writes or changes the schema (those run through
+                ``Database.execute_query``) or is neither a ``SELECT`` nor
+                a ``MATCH``; or if it names another collection than the
+                store's.
         """
         refuse_unknown_kwargs("velesql", kwargs)
         validate_query(query_str)
-        results = self._statement_collection().query(query_str, params)
-        if any(is_aggregate_row(result) for result in results):
+        if admit_read_statement("velesql", query_str, self.collection_name).kind == AGGREGATE:
             raise ValueError(
                 "velesql() returns nodes, and an aggregate (COUNT, SUM, AVG, MIN, "
                 "MAX or GROUP BY) returns rows of values: read them with "
-                "store.client.execute_query(query_str, params)"
+                "store.aggregate(query_str, params)"
             )
+        _kind, results = self._run_statement("velesql", query_str, params)
         return self._build_query_result(
             results, higher_is_better=self._metric_higher_is_better()
         )

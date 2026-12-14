@@ -450,17 +450,26 @@ returned as (`d.category`).
 
 `velesql()` returns nodes with similarities, which an aggregate's rows are
 not: an aggregate (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX` or `GROUP BY`) raises
-`ValueError`. Read its rows with the database the store opened:
+`ValueError` there. `aggregate()` returns its rows:
 
+<!-- aggregate: needs a velesdb that returns an aggregate's rows -->
 ```python
-rows = vector_store.client.execute_query(
+rows = vector_store.aggregate(
     "SELECT category, COUNT(*) FROM my_docs GROUP BY category"
 )
 # [{"category": "ai", "count": 1}, ...]
 ```
 
-With a `velesdb` wheel that returns points for an aggregate (8.2.0 and older),
-`velesql()` returns those points' nodes instead.
+The published `velesdb` 8.2.0 wheel answers an aggregate with the
+collection's points: on it `aggregate()` raises a `RuntimeError` that says
+so, because those points are not the answer.
+
+`velesql()` and `aggregate()` run `SELECT` and `MATCH` statements on the
+store's own collection. A statement that writes or changes the schema
+(`INSERT`, `UPDATE`, `DELETE`, `DROP COLLECTION`, ...), one that is neither
+(`SHOW`, `FLUSH`, ...) and a `FROM` that names another collection are
+refused with a `ValueError` before anything runs; DDL and DML go through
+`velesdb.Database.execute_query`.
 
 > **Cross-collection `@collection` MATCH is not available through the LlamaIndex
 > integration.** `velesql()` delegates to a single `velesdb.Collection`, which

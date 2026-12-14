@@ -528,7 +528,7 @@ class TestVelesDBVectorStoreBatch:
         )
 
         # VelesQL query
-        results = vectorstore.query("SELECT * FROM vectors WHERE category = 'tech' LIMIT 5")
+        results = vectorstore.query("SELECT * FROM test_velesql WHERE category = 'tech' LIMIT 5")
 
         assert isinstance(results, list)
         assert len(results) >= 1

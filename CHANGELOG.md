@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — LangChain, LlamaIndex: a VelesQL method runs read statements
+  on the store's own collection, and says so on every `velesdb`**
+  (integrations, 2026-12-14). `query()` (LangChain) and `velesql()`
+  (LlamaIndex) handed any statement to `Collection.query`. On the published
+  8.2.0 wheel that ran `DELETE`, `UPDATE` and `DROP COLLECTION` from a method
+  documented as returning documents and answered `[]`; an aggregate came
+  back as the collection's points (the tests skipped there); and on every
+  binding a `FROM other_collection` was answered from the store's own
+  collection, as was `contains_text_search("other_collection", ...)`.
+  After: the statement is parsed first, by the engine's grammar
+  (`velesdb_common.statements`, one owner for both adapters). A statement
+  that writes or changes the schema, one that is neither a `SELECT` nor a
+  `MATCH` (`SHOW`, `DESCRIBE`, `EXPLAIN`, `FLUSH`, `TRAIN`), and a name
+  that is not the store's collection are refused with a `ValueError` before
+  anything runs. An aggregate returns its rows — as `Document`s from
+  LangChain's `query()`, as dicts from the new `aggregate()` of both
+  stores — and where the installed wheel answers it with points, a
+  `RuntimeError` says so instead of returning them; LlamaIndex's
+  `velesql()` refuses an aggregate on every binding and names
+  `store.aggregate`.
+  **What to change:** run DDL and DML through
+  `velesdb.Database.execute_query`; read a plan with `explain()`; put the
+  store's own collection name in `FROM` (and in
+  `contains_text_search(collection, ...)`); read a LlamaIndex aggregate with
+  `store.aggregate(query, params)` instead of `store.client.execute_query`.
+
 - **CI: each Python integration suite runs in an environment of its own, and
   `pip check` is part of the job** (tooling, 2026-12-14). The propagation
   guard's "Python Integrations Check" installed `velesdb-common` and the
@@ -597,11 +623,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `page_content` the row as `column: value` lines; LlamaIndex's `velesql()`,
   which returns nodes with similarities, raises `ValueError` for an
   aggregate and names `store.client.execute_query`, which returns the rows
-  (`velesdb_common.aggregates.is_aggregate_row` tells the rows apart). With
-  a wheel that returns points for an aggregate (velesdb 8.2.0 and older),
-  both return those points as before. Migration: read LangChain's
-  aggregate values from `doc.metadata`; run a LlamaIndex aggregate through
-  `store.client.execute_query(query, params)`.
+  (`velesdb_common.aggregates.is_aggregate_row` tells the rows apart). The
+  published 8.2.0 wheel answers an aggregate with points: there both raise
+  instead (see "a VelesQL method runs read statements" above). Migration:
+  read LangChain's aggregate values from `doc.metadata`; run a LlamaIndex
+  aggregate through `store.aggregate(query, params)`.
 
 - **BREAKING (core, REST server, every binding): a text `MATCH` means one
   thing wherever a WHERE is evaluated — the row is a BM25 hit for its

@@ -8,7 +8,10 @@ come from ``Settings`` as in any LlamaIndex program: the session sets
 LlamaIndex's own mocks there, where a reader has their provider.
 
 A block that cannot run carries ``<!-- not run: <reason> -->`` on the line
-above its fence; that set is pinned below.
+above its fence; that set is pinned below. A block that reads an aggregate
+carries ``<!-- aggregate: <reason> -->``: it runs on every binding, and on a
+``velesdb`` that answers an aggregate with points the store's
+``RuntimeError`` is what it must raise — no block is skipped.
 """
 
 from __future__ import annotations
@@ -25,7 +28,8 @@ from llama_index.core.llms import MockLLM
 
 README = Path(__file__).resolve().parents[1] / "README.md"
 BLOCK = re.compile(
-    r"^(?:<!-- not run: (?P<reason>[^\n]*?) -->\n)?(?P<quote>> )?```python\n(?P<source>.*?)^(?:> )?```$",
+    r"^(?:<!-- (?P<mark>not run|aggregate): (?P<reason>[^\n]*?) -->\n)?"
+    r"(?P<quote>> )?```python\n(?P<source>.*?)^(?:> )?```$",
     re.S | re.M,
 )
 
@@ -34,6 +38,7 @@ class Block(NamedTuple):
     line: int
     source: str
     not_run: Optional[str]
+    aggregate: bool = False
 
 
 def _unquoted(source: str) -> str:
@@ -47,7 +52,8 @@ def readme_blocks() -> List[Block]:
         Block(
             text.count("\n", 0, match.start("source")),
             _unquoted(match.group("source")) if match.group("quote") else match.group("source"),
-            match.group("reason"),
+            match.group("reason") if match.group("mark") == "not run" else None,
+            match.group("mark") == "aggregate",
         )
         for match in BLOCK.finditer(text)
     ]
@@ -99,8 +105,12 @@ def test_the_readme_has_examples():
 
 
 @pytest.mark.parametrize("block", RUN, ids=lambda block: f"line-{block.line}")
-def test_the_block_runs_as_written(session, block):
+def test_the_block_runs_as_written(session, block, answers_aggregates):
     error = session.failures.get(block.line)
+    if block.aggregate and not answers_aggregates:
+        assert isinstance(error, RuntimeError), f"README.md:{block.line} raised {error!r}"
+        assert "answered the aggregate statement with points" in str(error)
+        return
     assert error is None, f"README.md:{block.line} raised {error!r}\n{block.source}"
 
 
@@ -159,11 +169,12 @@ def test_the_match_block_returns_nodes_carrying_the_projection(session):
     assert matched.nodes[0].metadata["d.category"] == "ai"
 
 
-def test_the_aggregate_block_returns_rows(session):
+def test_the_aggregate_block_returns_rows(session, answers_aggregates):
+    if not answers_aggregates:
+        assert "rows" not in session.names, "the block raised before binding its result"
+        return
     rows = session.names["rows"]
     assert rows
-    if not all("count" in row for row in rows):
-        pytest.skip("this velesdb wheel returns points for an aggregate")
     assert sum(row["count"] for row in rows) >= 2
 
 

@@ -18,6 +18,7 @@ from velesdb_common.arguments import refuse_unknown_kwargs, validate_score_thres
 from velesdb_common.fusion import build_fusion_strategy as _build_fusion_strategy_fn
 from velesdb_common.scores import fused_higher_is_better
 from velesdb_common.search import resolve_search_quality, vector_search
+from velesdb_common.statements import require_own_collection
 
 from llamaindex_velesdb.query_contract import (
     DENSE_OPTIONS,
@@ -328,7 +329,7 @@ class SearchOpsMixin:
         Builds and executes a VelesQL CONTAINS_TEXT query.
 
         Args:
-            collection: Collection name for the FROM clause.
+            collection: The store's own collection name; any other is refused.
             column: Column name to search.
             keyword: Substring to match (case-sensitive).
             k: Maximum number of results. Defaults to 10.
@@ -337,11 +338,14 @@ class SearchOpsMixin:
             VectorStoreQueryResult with matching nodes.
 
         Raises:
-            ValueError: If k < 1.
+            ValueError: If k < 1, or ``collection`` is not the store's collection.
             SecurityError: If the built query fails validation.
         """
         if k < 1:
             raise ValueError("k must be a positive integer")
+        require_own_collection(
+            "contains_text_search", validate_collection_name(collection), self.collection_name
+        )
         stored = self._open_existing_collection()
         if stored is None:
             return _empty_result()

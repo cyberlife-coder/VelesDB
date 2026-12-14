@@ -345,6 +345,7 @@ An aggregate (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX` or `GROUP BY`) returns one
 it — whose `metadata` is the row and whose `page_content` lists it as
 `column: value` lines:
 
+<!-- aggregate: needs a velesdb that returns an aggregate's rows -->
 ```python
 docs = vectorstore.query(
     "SELECT category, COUNT(*) FROM knowledge_base GROUP BY category"
@@ -354,9 +355,16 @@ for doc in docs:
 ```
 
 Each group's values are in `doc.metadata` (`doc.metadata["category"]`,
-`doc.metadata["count"]`). With a `velesdb` wheel that returns points for an
-aggregate (8.2.0 and older), `query()` returns those points' Documents
-instead, and their metadata is the documents' own.
+`doc.metadata["count"]`); `vectorstore.aggregate(...)` returns the rows
+themselves, as dicts. The published `velesdb` 8.2.0 wheel answers an
+aggregate with the collection's points: on it `query()` and `aggregate()`
+raise a `RuntimeError` that says so, because those points are not the answer.
+
+`query()` runs `SELECT` and `MATCH` statements on the store's own collection.
+A statement that writes or changes the schema (`INSERT`, `UPDATE`, `DELETE`,
+`DROP COLLECTION`, ...), one that is neither (`SHOW`, `FLUSH`, ...) and a
+`FROM` that names another collection are refused with a `ValueError` before
+anything runs; DDL and DML go through `velesdb.Database.execute_query`.
 
 > **Cross-collection `@collection` MATCH is not available through the LangChain
 > integration.** `vectorstore.query()` delegates to a single `velesdb.Collection`,

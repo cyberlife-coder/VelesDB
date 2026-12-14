@@ -44,15 +44,23 @@ class GraphOpsMixin(GraphOpsBase):
             ``SUM``, ``AVG``, ``MIN``, ``MAX`` or ``GROUP BY``) returns one
             Document per row of values — one without ``GROUP BY``, one per
             group with it — whose ``metadata`` is the row and whose
-            ``page_content`` lists it as ``column: value`` lines.
+            ``page_content`` lists it as ``column: value`` lines
+            (:meth:`aggregate` returns the rows themselves).
 
         Raises:
             SecurityError: If query fails validation.
-            ValueError: If the store's collection does not exist yet.
+            ValueError: If the store's collection does not exist yet, if
+                the statement writes or changes the schema (``INSERT``,
+                ``UPDATE``, ``DELETE``, DDL — those run through
+                ``Database.execute_query``) or is neither a ``SELECT`` nor
+                a ``MATCH``, or if it names another collection than the
+                store's.
+            RuntimeError: If the statement is an aggregate and the
+                installed ``velesdb`` answers it with points (the
+                published 8.2.0 wheel does).
         """
         refuse_unknown_kwargs("query", kwargs)
-        validate_query(query_str)
-        results = self._statement_collection().query(query_str, params)
+        _kind, results = self._run_statement("query", query_str, params)
         return [query_row_to_doc(result) for result in results]
 
     def match_query(

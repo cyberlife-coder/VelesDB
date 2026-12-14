@@ -486,7 +486,7 @@ class TestVelesDBVectorStoreBatch:
         ]
         store.add(nodes)
 
-        results = store.velesql("SELECT * FROM vectors WHERE category = 'tech' LIMIT 5")
+        results = store.velesql("SELECT * FROM velesql_test WHERE category = 'tech' LIMIT 5")
 
         assert results.nodes is not None
         assert len(results.nodes) >= 1
