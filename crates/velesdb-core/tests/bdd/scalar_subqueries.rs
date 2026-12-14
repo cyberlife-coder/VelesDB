@@ -399,3 +399,20 @@ fn having_scalar_subquery_yielding_null_keeps_no_group() {
 
     assert_eq!(json, serde_json::json!([]), "NULL matches no group");
 }
+
+/// `(SELECT id FROM …)` reads the point id, as `id` does in every other
+/// clause — not a payload field named `id`, which these rows do not carry.
+#[test]
+fn where_scalar_subquery_selecting_id_reads_the_point_id() {
+    let (_dir, db) = create_test_db();
+    setup_orders(&db);
+
+    // The subquery is point 3 (amount 30); amounts above 3 are all five rows.
+    let results = execute_sql(
+        &db,
+        "SELECT * FROM orders WHERE amount > (SELECT id FROM orders WHERE amount = 30)",
+    )
+    .expect("scalar subquery selecting id should execute");
+
+    assert_eq!(result_ids(&results), (1..=5).collect());
+}

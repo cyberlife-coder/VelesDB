@@ -1348,6 +1348,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`(SELECT id FROM …)` as a scalar subquery reads the point id** (core,
+  2026-12-14). The subquery read its one column from the payload alone, so
+  `SELECT * FROM docs WHERE parent = (SELECT id FROM docs WHERE slug =
+  'root')` resolved the subquery to `NULL` and returned no row — or compared
+  against a payload field that happened to be called `id`. After: the
+  column is read as every other clause reads it (`json_path::column_value`):
+  `id` is the point id, anything else the payload path.
+
 - **A streaming BFS that outgrows its visited set ends on a cyclic graph**
   (core, Python, 2026-12-14). Past `max_visited_size` reached nodes the
   iterator dropped its visited set and accepted every edge target, including

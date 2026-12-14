@@ -353,15 +353,7 @@ fn scalar_from_aggregate(json: &serde_json::Value) -> Result<Value> {
 fn scalar_from_rows(results: &[crate::SearchResult], column: &str) -> Result<Value> {
     match results {
         [] => Ok(Value::Null),
-        [single] => {
-            let cell = single
-                .point
-                .payload
-                .as_ref()
-                .and_then(|p| crate::velesql::json_path::payload_path(p, column))
-                .unwrap_or(&serde_json::Value::Null);
-            json_to_value(cell)
-        }
+        [single] => json_to_value(&crate::velesql::json_path::column_value(single, column)),
         _ => Err(Error::Query(format!(
             "scalar subquery returned {} rows but must return at most one row",
             results.len()
