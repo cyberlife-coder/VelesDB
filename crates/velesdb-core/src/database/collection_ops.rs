@@ -12,12 +12,31 @@ use super::name_locks::NameLock;
 use super::registration::{Dropped, Reservation};
 use super::Database;
 
-/// Removes the collection directory at `path` with everything in it.
-/// Nothing at `path` is not an error.
+/// Removes the collection directory at `path` with everything in it. A
+/// path that is a link to a directory loses the directory it leads to,
+/// then the link: a delete removes the collection, wherever its
+/// directory was put. Nothing at `path` is not an error.
 fn remove_collection_directory(path: &std::path::Path) -> std::io::Result<()> {
-    match std::fs::remove_dir_all(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+    let is_link = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta.file_type().is_symlink(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if !is_link {
+        return std::fs::remove_dir_all(path);
+    }
+    remove_directory_behind(path)?;
+    // A link to a directory is a file on Unix and a directory on Windows.
+    std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))
+}
+
+/// Removes the directory `link` leads to; a link that leads nowhere has
+/// none.
+fn remove_directory_behind(link: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::canonicalize(link) {
+        Ok(target) => std::fs::remove_dir_all(target),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
     }
 }
 
@@ -504,6 +523,9 @@ impl Database {
 
     /// Deletes a collection by name: its directory, with everything in it,
     /// and its registry entries.
+    ///
+    /// A collection directory that is a link — to another disk — is deleted
+    /// too: the directory the link leads to, then the link.
     ///
     /// # A collection that cannot be opened
     ///

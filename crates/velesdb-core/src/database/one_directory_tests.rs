@@ -98,3 +98,27 @@ fn a_create_over_a_link_finds_the_name_taken() {
     );
 }
 
+/// A collection whose directory is a link — to another disk — is deleted
+/// like any other: the directory the link leads to, then the link.
+#[test]
+fn a_delete_of_a_collection_behind_a_link_removes_the_directory_and_the_link() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let elsewhere = tempfile::tempdir().expect("test: tempdir");
+    let db = Database::open(dir.path()).expect("test: database");
+    create(&db, "docs").expect("test: collection");
+    drop(db);
+    let target = elsewhere.path().join("docs-data");
+    std::fs::rename(dir.path().join("docs"), &target).expect("test: move");
+    symlink(&target, dir.path().join("docs")).expect("test: link");
+    let db = Database::open(dir.path()).expect("test: database");
+    assert!(db.get_vector_collection("docs").is_some(), "test: open");
+
+    db.delete_collection("docs").expect("the delete");
+
+    assert!(!target.exists(), "the collection's files are removed");
+    assert!(
+        std::fs::symlink_metadata(dir.path().join("docs")).is_err(),
+        "and so is the link"
+    );
+    create(&db, "docs").expect("the name is free");
+}
