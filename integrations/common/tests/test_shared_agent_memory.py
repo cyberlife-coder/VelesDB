@@ -65,6 +65,25 @@ def test_the_clock_is_shared_so_stamps_never_tie(tmp_path):
     assert stamps == sorted(set(stamps))
 
 
+def test_opening_the_clock_again_never_moves_it_back(tmp_path, monkeypatch):
+    """A new user opens the clock on a memory that already stamped events
+    the store does not hold yet (they are stamped before they are written).
+    No test pinned that ``open_clock`` keeps the later of the two (review r3
+    L6): reset to the store's newest stamp, the next event tied an earlier
+    one. The wall clock is frozen so the stamps run ahead of it."""
+    import velesdb_common.memory as memory_module
+
+    monkeypatch.setattr(memory_module.time, "time", lambda: 1_000_000)
+    shared = open_agent_memory(str(tmp_path / "db"), dimension=4)
+    shared.open_clock()
+    stamped = [shared.next_timestamp() for _ in range(3)]
+
+    shared.open_clock()
+
+    assert stamped == [1_000_000, 1_000_001, 1_000_002]
+    assert shared.next_timestamp() == 1_000_003
+
+
 def test_opening_the_clock_starts_after_the_newest_stored_event(tmp_path):
     shared = open_agent_memory(str(tmp_path / "db"), dimension=4)
     future = 4_000_000_000
