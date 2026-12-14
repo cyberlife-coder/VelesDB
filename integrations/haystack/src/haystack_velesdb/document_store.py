@@ -15,6 +15,15 @@ from haystack.document_stores.errors import DuplicateDocumentError
 from haystack.document_stores.types import DuplicatePolicy
 
 import velesdb
+from haystack_velesdb.document_fields import (
+    BLOB_FIELD,
+    blob_from_payload,
+    blob_payload,
+    embedding_of,
+    fill_embeddings,
+    refuse_unstorable_fields,
+    sparse_embedding_of,
+)
 from haystack_velesdb.filters import translate_filters
 from velesdb_common.arguments import in_batches, require_count, require_one_per_item
 from velesdb_common.collection_admin import CollectionAdminMixin, Setting
@@ -44,21 +53,26 @@ _DEFAULT_DIMENSION = 768
 _DEFAULT_METRIC = "cosine"
 _DEFAULT_SCROLL_LIMIT = 10_000
 # Reserved keys stored by this integration in the VelesDB payload.
-_RESERVED_PAYLOAD_KEYS = frozenset({"_doc_id", "content"})
+_RESERVED_PAYLOAD_KEYS = frozenset({"_doc_id", "content", BLOB_FIELD})
 
 
 def _doc_payload(doc: Document) -> dict:
     """The payload of *doc*: the store's own fields, and the meta whole.
 
+    The store's own fields are ``_doc_id``, ``content`` and, when the
+    document has a ``blob``, :data:`~haystack_velesdb.document_fields.BLOB_FIELD`.
+
     Raises:
         ValueError: If a ``meta`` key is one of the store's payload fields
-            (``_doc_id``, ``content``) — the one rule of
+            (``_doc_id``, ``content``, ``_blob``) — the one rule of
             :func:`velesdb_common.payload.merge_metadata`, shared with the
             LangChain and LlamaIndex stores. It used to be dropped.
     """
     fields: dict = {"_doc_id": doc.id}
     if doc.content is not None:
         fields["content"] = doc.content
+    if doc.blob is not None:
+        fields[BLOB_FIELD] = blob_payload(doc.blob)
     return merge_metadata(fields, doc.meta, reserved=_RESERVED_PAYLOAD_KEYS)
 
 
@@ -136,8 +150,12 @@ def _result_to_doc(
     scale_score: bool = False,
     metric: str = "cosine",
     higher_is_better: Optional[bool] = None,
+    embedding: Optional[List[float]] = None,
 ) -> Document:
     """Convert a VelesDB search or scroll result to a Haystack Document.
+
+    *embedding* is the document's, when the caller read it (a search result
+    carries no vector); the ``blob`` is decoded from the payload.
 
     The document id is the payload's ``_doc_id``, which every point written
     by :meth:`VelesDBDocumentStore.write_documents` carries. A point without
@@ -156,7 +174,14 @@ def _result_to_doc(
         metric=metric,
         higher_is_better=higher_is_better,
     )
-    return Document(id=doc_id, content=content, meta=meta, score=score)
+    return Document(
+        id=doc_id,
+        content=content,
+        meta=meta,
+        score=score,
+        embedding=embedding,
+        blob=blob_from_payload(payload.get(BLOB_FIELD)),
+    )
 
 
 def _refuse_unselectable(collection: Any, veles_filter: Optional[dict]) -> None:
@@ -171,8 +196,13 @@ def _refuse_unselectable(collection: Any, veles_filter: Optional[dict]) -> None:
 
 
 def _refuse_reserved_meta(documents: List[Document]) -> None:
-    """Refuse a write whose meta shadows a payload field, before it starts."""
+    """Refuse a write the store cannot keep whole, before it starts.
+
+    A meta that shadows a payload field, or a document field the store has
+    nowhere to keep (:func:`~haystack_velesdb.document_fields.refuse_unstorable_fields`).
+    """
     for doc in documents:
+        refuse_unstorable_fields(doc)
         _doc_payload(doc)
 
 
@@ -255,19 +285,30 @@ def _build_sparse_by_id(
 ) -> Dict[str, dict]:
     """Map each document id to its validated sparse vector.
 
-    Keying by document id (rather than list position) keeps the sparse
+    A document's sparse vector is its ``sparse_embedding`` or its entry in
+    *sparse_vectors*, never both. Keying by document id (rather than list position) keeps the sparse
     vectors aligned with their documents even when ``DuplicatePolicy.SKIP``
     drops a subset before upsert. Each entry is validated as a flat
     ``dict[int, float]`` or a named ``dict[str, dict[int, float]]`` mapping.
 
     Raises:
-        ValueError: If ``sparse_vectors`` is not one per document.
+        ValueError: If ``sparse_vectors`` is not one per document, or is
+            given for a document that has a ``sparse_embedding``.
     """
     require_one_per_item("document", len(documents), sparse_vectors=sparse_vectors)
-    return {
-        doc.id: validate_named_sparse_vector(sparse_vector)
-        for doc, sparse_vector in zip(documents, sparse_vectors or ())
-    }
+    given = list(sparse_vectors or [None] * len(documents))
+    sparse_by_id: Dict[str, dict] = {}
+    for doc, sparse_vector in zip(documents, given):
+        own = sparse_embedding_of(doc)
+        if own is not None and sparse_vector is not None:
+            raise ValueError(
+                f"Document '{doc.id}' has a sparse_embedding and an entry in "
+                "sparse_vectors: give one of them; nothing was written."
+            )
+        chosen = own if own is not None else sparse_vector
+        if chosen is not None:
+            sparse_by_id[doc.id] = validate_named_sparse_vector(chosen)
+    return sparse_by_id
 
 
 def _documents_to_points(
@@ -456,6 +497,9 @@ class VelesDBDocumentStore(CollectionAdminMixin):
     ) -> List[Document]:
         """Return documents matching *filters*, or all documents when *None*.
 
+        Each comes back as it was written: content, meta, ``blob`` and
+        ``embedding`` (as Haystack's own stores return it here).
+
         *filters* must follow the standard Haystack 2.x filter dict shape
         (see https://docs.haystack.deepset.ai/docs/metadata-filtering).
         It is translated to the VelesDB native filter format before being
@@ -484,7 +528,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
             for raw in batch:
                 if len(documents) >= self._scroll_limit:
                     return documents
-                documents.append(_result_to_doc(raw))
+                documents.append(_result_to_doc(raw, embedding=embedding_of(raw)))
         return documents
 
     def write_documents(
@@ -668,6 +712,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         scale_score: bool = True,
         fusion: Optional[str] = None,
         fusion_params: Optional[dict] = None,
+        return_embedding: bool = False,
     ) -> List[Document]:
         """Return the *top_k* documents most similar to *query_embedding*.
 
@@ -698,6 +743,10 @@ class VelesDBDocumentStore(CollectionAdminMixin):
                 that strategy reads (see
                 :func:`velesdb_common.fusion.build_fusion_strategy`); refused
                 without *fusion*.
+            return_embedding: Whether each document comes back with its
+                ``embedding`` (Haystack's convention, off by default as in
+                its own stores). A search result carries none: the vectors
+                are fetched by id, one more call.
 
         Raises:
             NotImplementedError: When *filters* uses an operator VelesDB
@@ -714,15 +763,15 @@ class VelesDBDocumentStore(CollectionAdminMixin):
             return []
         _refuse_unselectable(collection, veles_filter)
         if strategy is not None:
-            return self._fusion_retrieval(query_embedding, top_k, veles_filter, fusion, strategy)
-        results: List[dict] = collection.search_request(
-            velesdb.SearchOptions(
-                vector=query_embedding,
-                k=top_k,
-                filter=veles_filter,
+            documents = self._fusion_retrieval(query_embedding, top_k, veles_filter, fusion, strategy)
+        else:
+            results: List[dict] = collection.search_request(
+                velesdb.SearchOptions(vector=query_embedding, k=top_k, filter=veles_filter)
             )
-        )
-        return [_result_to_doc(r, scale_score=scale_score, metric=self._metric) for r in results]
+            documents = [
+                _result_to_doc(r, scale_score=scale_score, metric=self._metric) for r in results
+            ]
+        return fill_embeddings(collection, documents) if return_embedding else documents
 
     def _fusion_retrieval(
         self,

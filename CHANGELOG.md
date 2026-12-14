@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — Haystack: nothing a `Document` carries is dropped**
+  (integrations, 2026-12-14). `write_documents` kept a document's id,
+  content, meta and embedding, and wrote its `sparse_embedding` and `blob`
+  as if they were absent; no read returned an embedding, so
+  `filter_documents` gave back documents that were not the ones written.
+  After: a document's `sparse_embedding` is written to the default sparse
+  index (the one `sparse_vectors` writes; both for one document is a
+  `ValueError` naming it); its `blob` is stored under the payload key
+  `_blob` and read back as the same `ByteStream`; a `dataframe`
+  (haystack-ai 2.x) or `multivector_embedding` (3.x), which the store
+  cannot keep, is a `ValueError` naming the document and the field, and
+  nothing is written. `filter_documents` returns each document's
+  `embedding`; `embedding_retrieval` and `VelesDBEmbeddingRetriever` take
+  `return_embedding` (default `False`, as in Haystack's own stores). The
+  floor is `haystack-ai>=2.0.1`, the first whose `Document` has
+  `sparse_embedding`.
+  **What to change:** a `meta` key named `_blob` is now refused: rename it.
+  Pass a sparse vector either as `sparse_embedding` or in `sparse_vectors`,
+  not both. Drop a `dataframe` or `multivector_embedding` before writing.
+  Code that compared `filter_documents` output against documents without
+  embeddings now sees the embeddings. On haystack-ai 2.0.0, upgrade it.
+
 - **BREAKING — LlamaIndex: a node read back is the node written**
   (integrations, 2026-12-14). The store kept a node's text, id, source
   document and metadata, and rebuilt every node read back as a `TextNode`
@@ -40,8 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key); `langgraph-velesdb` declared `langgraph>=0.2.0`, which does not
   install beside its own `langchain-core>=0.3.0`. After:
   `langchain-core>=0.2.30` and `langchain>=0.2.0` (dev/chat memory),
-  `llama-index-core>=0.14.23`, `langgraph>=0.2.17` (dev); `haystack-ai>=2.0.0`
-  holds as declared. The propagation guard's "Python Integrations Check"
+  `llama-index-core>=0.14.23`, `langgraph>=0.2.17` (dev); `haystack-ai`
+  moves to 2.0.1 for the document fields (below). The propagation guard's "Python Integrations Check"
   runs each adapter's whole suite at its lowest declared versions on the
   floor wheel (`scripts/run-integration-suite.py --lowest`), and
   `integrations/README.md` lists the floors.
@@ -505,7 +527,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for: a boolean is not a number (a difference from the reference before
   haystack-ai 3.6.0, which reads it as the store does), and strings are
   compared as text and not as dates (for equality, a difference from
-  haystack-ai 3.1.0 on). The suite passes on haystack-ai 2.0.0 and on 3.6.0;
+  haystack-ai 3.1.0 on). The suite passes on haystack-ai 2.0.1 and on 3.6.0;
   one helper in the tests knows which side the installed reference is on.
   **What to change:** nothing for a filter
   that meant what Haystack defines; a filter written against the old

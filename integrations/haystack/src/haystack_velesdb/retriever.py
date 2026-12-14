@@ -17,6 +17,8 @@ class VelesDBEmbeddingRetriever:
     so callers no longer have to hand-roll a ``@component`` wrapper: connect an
     embedder's ``embedding`` output to this component's ``query_embedding`` input.
     ``top_k`` / ``filters`` set at construction can be overridden per ``run``.
+    ``return_embedding`` (off by default, as in Haystack's own retrievers)
+    returns each document with its ``embedding``.
     """
 
     def __init__(
@@ -25,11 +27,13 @@ class VelesDBEmbeddingRetriever:
         top_k: int = 10,
         filters: Optional[Dict[str, Any]] = None,
         scale_score: bool = True,
+        return_embedding: bool = False,
     ) -> None:
         self._document_store = document_store
         self._top_k = top_k
         self._filters = filters
         self._scale_score = scale_score
+        self._return_embedding = return_embedding
 
     @component.output_types(documents=List[Document])
     def run(
@@ -44,6 +48,7 @@ class VelesDBEmbeddingRetriever:
             top_k=self._top_k if top_k is None else top_k,
             filters=self._filters if filters is None else filters,
             scale_score=self._scale_score,
+            return_embedding=self._return_embedding,
         )
         return {"documents": documents}
 
@@ -55,6 +60,7 @@ class VelesDBEmbeddingRetriever:
             top_k=self._top_k,
             filters=self._filters,
             scale_score=self._scale_score,
+            return_embedding=self._return_embedding,
         )
 
     @classmethod

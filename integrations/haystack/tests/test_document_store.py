@@ -41,6 +41,14 @@ class Document:
     embedding: Optional[List[float]] = None
     meta: Dict[str, Any] = field(default_factory=dict)
     score: Optional[float] = None
+    blob: Optional["ByteStream"] = None
+
+
+@dataclass
+class ByteStream:
+    data: bytes = b""
+    meta: Dict[str, Any] = field(default_factory=dict)
+    mime_type: Optional[str] = None
 
 
 class DuplicatePolicy(Enum):
@@ -307,6 +315,7 @@ def _haystack_stubs() -> Dict[str, Any]:
     )
     dc_mod = types.ModuleType("haystack.dataclasses")
     dc_mod.Document = Document  # type: ignore[attr-defined]
+    dc_mod.ByteStream = ByteStream  # type: ignore[attr-defined]
     types_mod = types.ModuleType("haystack.document_stores.types")
     types_mod.DuplicatePolicy = DuplicatePolicy  # type: ignore[attr-defined]
     errors_mod = types.ModuleType("haystack.document_stores.errors")

@@ -24,7 +24,7 @@ its **own payload schema** — a collection populated through one framework is
 |-----------|----------|----------------------|----------|
 | LangChain | `text` | `_doc_id` | stored whole beside them; `text` and `_doc_id` are the store's and refused as metadata keys |
 | LlamaIndex | `text` | `node_id`, `ref_doc_id` (a node with a source document) | stored whole beside them; `text`, `node_id` and `ref_doc_id` are the store's and refused as metadata keys |
-| Haystack | `content` | `_doc_id` | stored whole beside them; `_doc_id` and `content` are the store's and refused as `meta` keys |
+| Haystack | `content` | `_doc_id` (and `_blob`, a document's `blob`) | stored whole beside them; `_doc_id`, `content` and `_blob` are the store's and refused as `meta` keys |
 
 For example, a Haystack-written collection opened from LangChain yields
 documents with empty `page_content` (LangChain reads the `text` key, Haystack
@@ -50,7 +50,7 @@ suite passes on, and CI runs the suite at exactly those versions (the
 |---------|-----------------|
 | `langchain-velesdb` | `langchain-core>=0.2.30` (the first whose `add_documents` passes `Document.id` on); `langchain>=0.2.0` for the chat memory |
 | `llama-index-vector-stores-velesdb` | `llama-index-core>=0.14.23` (the first whose in-memory filter treats `!=` on a missing key as the store does) |
-| `haystack-velesdb` | `haystack-ai>=2.0.0` |
+| `haystack-velesdb` | `haystack-ai>=2.0.1` (the first whose `Document` has the `sparse_embedding` the store writes) |
 | `langgraph-velesdb` | `langchain-core>=0.3.0`; `langgraph>=0.2.17` (the first that installs beside that `langchain-core`) |
 
 Python 3.9 is **not supported** since v1.14.4 — the underlying core packages
