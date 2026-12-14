@@ -90,7 +90,7 @@ VelesDBVectorStore(
     path: str = "./velesdb_data",
     collection_name: str = "langchain",
     metric: str = "cosine",         # "cosine", "euclidean", "dot" (aliases: "dotproduct", "inner", "ip"), "hamming", "jaccard"
-    storage_mode: str = "full",     # "full"/"f32", "sq8"/"int8" (4× compression), "binary"/"bit" (32× compression), "pq" (2 × dim / m compression), "rabitq" (32× with scalar correction)
+    storage_mode: str = None,       # None: the stored one, "full" for a new collection; "full"/"f32", "sq8"/"int8" (4× compression), "binary"/"bit" (32× compression), "pq" (2 × dim / m compression), "rabitq" (32× with scalar correction)
     search_quality: str = None,     # "fast", "balanced", "accurate", "perfect", "autotune", "custom:N", "adaptive:MIN:MAX"
 )
 ```
@@ -98,7 +98,9 @@ VelesDBVectorStore(
 `metric` and `storage_mode` create the collection. On a collection that
 already exists they must be its own (any alias of it is accepted): a store
 built with another value raises a `ValueError` on first use, naming the
-stored value and the argument to pass.
+stored value and the argument to pass. `storage_mode=None` (the default)
+asks for no mode: the store opens a stored collection whatever its mode
+(`sq8`, `pq`, …) and creates a new one in `"full"`.
 
 #### Methods
 

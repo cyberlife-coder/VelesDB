@@ -740,10 +740,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accepted silently too — the store searched and wrote, and
   `get_collection_info()` still reported the stored mode. A mismatch is a
   `ValueError` naming each differing setting, both values and the argument
-  to pass. **What to change:** build the store with the settings the
-  collection was created with (`metric="euclidean"`, `storage_mode="full"`,
-  `embedding_dim=4`, or any alias core reads for them); code that relied on
-  a search to create the collection must write first.
+  to pass. `storage_mode` now defaults to `None`, which asks for no mode: a
+  store built without one opens a stored collection whatever its mode
+  (`sq8`, `binary`, `pq`, `rabitq`) and creates a new one in `"full"`, as
+  before; only a mode given by name is compared. **What to change:** build
+  the store with the metric the collection was created with
+  (`metric="euclidean"`), and with its `embedding_dim` (Haystack); pass
+  `storage_mode` only to create a collection in that mode, or give the
+  stored one (any alias core reads for it); code that relied on a search to
+  create the collection must write first. LlamaIndex
+  `VelesDBVectorStore.storage_mode` reads `None` for a store built without
+  one.
 
 - **BREAKING (Python integrations): one rule for the point a document id is
   stored under** (integrations, 2026-12-14). Three rules were in use.

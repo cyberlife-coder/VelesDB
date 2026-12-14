@@ -23,10 +23,11 @@ from pydantic import ConfigDict, PrivateAttr
 import velesdb
 
 from llamaindex_velesdb.security import (
+    DEFAULT_STORAGE_MODE,
     validate_path,
     validate_metric,
     validate_search_quality,
-    validate_storage_mode,
+    validate_optional_storage_mode,
     validate_batch_size,
     validate_collection_name,
     validate_named_sparse_vector,
@@ -142,7 +143,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         path: Path to the VelesDB database directory.
         collection_name: Name of the collection to use.
         metric: Distance metric (cosine, euclidean, dot).
-        storage_mode: Vector storage mode (full, sq8, binary, pq, rabitq) or alias (f32, int8, bit, product_quantization, product-quantization).
+        storage_mode: Vector storage mode (full, sq8, binary, pq, rabitq) or alias (f32, int8, bit, product_quantization, product-quantization); ``None`` when none was asked.
     """
 
     stores_text: bool = True
@@ -151,7 +152,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
     path: str = "./velesdb_data"
     collection_name: str = "llamaindex"
     metric: str = "cosine"
-    storage_mode: str = "full"
+    storage_mode: Optional[str] = None
     search_quality: Optional[str] = None
 
     _db: Optional[velesdb.Database] = PrivateAttr(default=None)
@@ -168,7 +169,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         path: str = "./velesdb_data",
         collection_name: str = "llamaindex",
         metric: str = "cosine",
-        storage_mode: str = "full",
+        storage_mode: Optional[str] = None,
         search_quality: Optional[str] = None,
         config: Optional[velesdb.VelesConfigOptions] = None,
         **kwargs: Any,
@@ -184,10 +185,13 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 - "dot": Dot product (inner product)
                 - "hamming": Hamming distance (for binary vectors)
                 - "jaccard": Jaccard similarity (for binary vectors)
-            storage_mode: Storage mode — canonical name or alias (case-insensitive).
-                Canonical names:
+            storage_mode: Storage mode — canonical name or alias
+                (case-insensitive), or ``None`` (default): ask for none,
+                open a stored collection whatever its mode and create a new
+                one in ``"full"``. A mode given by name must be the stored
+                collection's (``ValueError`` otherwise). Canonical names:
 
-                - "full": Full f32 precision (default). Alias: "f32".
+                - "full": Full f32 precision. Alias: "f32".
                 - "sq8": 8-bit scalar quantization (4x memory reduction). Alias: "int8".
                 - "binary": 1-bit binary quantization (32x memory reduction). Alias: "bit".
                 - "pq": Product quantization (compression of 2 × dim / m, dim/4
@@ -233,7 +237,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         validated_path = validate_path(path)
         validated_collection = validate_collection_name(collection_name)
         validated_metric = validate_metric(metric)
-        validated_storage_mode = validate_storage_mode(storage_mode)
+        validated_storage_mode = validate_optional_storage_mode(storage_mode)
         validated_quality: Optional[str] = None
         if search_quality is not None:
             validated_quality = validate_search_quality(search_quality)
@@ -399,7 +403,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 self.collection_name,
                 dimension=dimension,
                 metric=self.metric,
-                storage_mode=self.storage_mode,
+                storage_mode=self.storage_mode or DEFAULT_STORAGE_MODE,
             )
             self._collection = collection
             self._dimension = dimension

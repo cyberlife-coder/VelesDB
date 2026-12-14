@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import os
 import re
-from typing import Any
+from typing import Any, Optional
 
 from velesdb_common._binding import binding_names
 
@@ -309,6 +309,22 @@ def validate_metric(metric: str) -> str:
     return canonical
 
 
+#: The storage mode of a collection a store creates when it was built
+#: without one (``storage_mode=None``).
+DEFAULT_STORAGE_MODE = "full"
+
+
+def validate_optional_storage_mode(mode: Optional[str]) -> Optional[str]:
+    """``None``, or :func:`validate_storage_mode` of ``mode``.
+
+    A store built without a storage mode asks for none: it opens a stored
+    collection whatever its mode, and creates a new one in
+    :data:`DEFAULT_STORAGE_MODE`. Only a mode asked by name is compared
+    with the stored collection's.
+    """
+    return None if mode is None else validate_storage_mode(mode)
+
+
 def validate_storage_mode(mode: str) -> str:
     """Validate vector storage mode and resolve aliases to canonical names.
 
@@ -576,6 +592,7 @@ __all__ = [
     "ALLOWED_CONDITION_TYPES",
     "ALLOWED_STORAGE_MODES",
     "STORAGE_MODE_ALIASES",
+    "DEFAULT_STORAGE_MODE",
     "DEFAULT_TIMEOUT_MS",
     "MAX_BATCH_SIZE",
     "MAX_DIMENSION",
@@ -597,6 +614,7 @@ __all__ = [
     "validate_query",
     "validate_search_quality",
     "validate_sparse_vector",
+    "validate_optional_storage_mode",
     "validate_storage_mode",
     "validate_text",
     "validate_timeout",

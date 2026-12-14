@@ -81,7 +81,7 @@ VelesDBVectorStore(
     path: str = "./velesdb_data",      # Database directory
     collection_name: str = "llamaindex", # Collection name
     metric: str = "cosine",             # Distance metric
-    storage_mode: str = "full",         # Storage / quantization mode
+    storage_mode: str = None,           # Storage / quantization mode (None: the stored one)
     search_quality: str = None,         # Quality preset (see below)
 )
 ```
@@ -93,14 +93,16 @@ VelesDBVectorStore(
 | `path` | `str` | `"./velesdb_data"` | Path to database directory |
 | `collection_name` | `str` | `"llamaindex"` | Name of the collection |
 | `metric` | `str` | `"cosine"` | Distance metric: `cosine`, `euclidean`, `dot` (aliases: `dotproduct`, `inner`, `ip`), `hamming`, `jaccard` |
-| `storage_mode` | `str` | `"full"` | Storage mode: `full`/`f32`, `sq8`/`int8` (4× compression), `binary`/`bit` (32× compression), `pq` (2× dim/m compression), `rabitq` (32× compression with scalar correction) |
+| `storage_mode` | `str \| None` | `None` | `None` asks for no mode: the stored collection's is used, and a new collection is `full`. Storage mode: `full`/`f32`, `sq8`/`int8` (4× compression), `binary`/`bit` (32× compression), `pq` (2× dim/m compression), `rabitq` (32× compression with scalar correction) |
 | `search_quality` | `str \| None` | `None` | Quality preset: `fast`, `balanced`, `accurate`, `perfect`, `autotune`, `custom:N`, `adaptive:MIN:MAX` |
 
 `metric` and `storage_mode` create the collection. On a collection that
 already exists they must be its own (any alias of it is accepted): a store
 built with another value raises a `ValueError` on first use, naming the
 stored value and the argument to pass. A vector of another dimension than
-the stored collection's is refused the same way.
+the stored collection's is refused the same way. `storage_mode=None` (the
+default) is not compared: the store opens a stored collection whatever its
+mode.
 
 **Methods:**
 

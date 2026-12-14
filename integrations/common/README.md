@@ -135,6 +135,7 @@ direct use by end users.
 | `validate_dimension` | function | Within `MIN_DIMENSION`..=`MAX_DIMENSION` |
 | `validate_metric` | function | A metric name read by velesdb-core's alias table (`velesdb.metric_normalize`): returns the canonical name (`"l2"` → `"euclidean"`, `"ip"` → `"dot"`), refuses a name core does not know |
 | `validate_storage_mode` | function | Against `ALLOWED_STORAGE_MODES` / `STORAGE_MODE_ALIASES` |
+| `validate_optional_storage_mode` | function | `None` (no mode asked: a store opens a stored collection whatever its mode, and creates `DEFAULT_STORAGE_MODE`), else `validate_storage_mode` |
 | `validate_path` | function | Filesystem path bounds + character rules |
 | `validate_k` | function | k value in `[1, MAX_K_VALUE]` |
 | `validate_batch_size` | function | Batch size in `[1, MAX_BATCH_SIZE]` |
@@ -152,6 +153,7 @@ direct use by end users.
 | `ALLOWED_STORAGE_MODES` | set | Canonical storage modes (full, sq8, binary, pq, rabitq); single-sourced from `velesdb.STORAGE_MODES` |
 | `ALLOWED_CONDITION_TYPES` | set | Canonical procedural condition types; single-sourced from `velesdb.CONDITION_TYPES` |
 | `STORAGE_MODE_ALIASES` | dict | Alias → canonical mapping (e.g. `int8` → `sq8`) |
+| `DEFAULT_STORAGE_MODE` | str | The storage mode (`"full"`) of a collection a store creates when it was built with `storage_mode=None` |
 | `DEFAULT_TIMEOUT_MS` | int | Default timeout used when callers don't specify one |
 | `MIN_DIMENSION` / `MAX_DIMENSION` | int | Vector dimension bounds |
 | `MAX_BATCH_SIZE` | int | Hard cap on per-call batch operations |

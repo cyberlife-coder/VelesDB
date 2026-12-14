@@ -27,11 +27,12 @@ from langchain_core.vectorstores import VectorStore
 import velesdb
 
 from langchain_velesdb.security import (
+    DEFAULT_STORAGE_MODE,
     validate_path,
     validate_search_quality,
     validate_text,
     validate_metric,
-    validate_storage_mode,
+    validate_optional_storage_mode,
     validate_batch_size,
     validate_collection_name,
     validate_named_sparse_vector,
@@ -90,7 +91,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         path: str = "./velesdb_data",
         collection_name: str = "langchain",
         metric: str = "cosine",
-        storage_mode: str = "full",
+        storage_mode: Optional[str] = None,
         search_quality: Optional[str] = None,
         config: Optional[velesdb.VelesConfigOptions] = None,
         **kwargs: Any,
@@ -107,10 +108,13 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 - "dot": Dot product (inner product)
                 - "hamming": Hamming distance (for binary vectors)
                 - "jaccard": Jaccard similarity (for binary vectors)
-            storage_mode: Storage mode — canonical name or alias (case-insensitive).
-                Canonical names:
+            storage_mode: Storage mode — canonical name or alias
+                (case-insensitive), or ``None`` (default): ask for none,
+                open a stored collection whatever its mode and create a new
+                one in ``"full"``. A mode given by name must be the stored
+                collection's (``ValueError`` otherwise). Canonical names:
 
-                - "full": Full f32 precision (default). Alias: "f32".
+                - "full": Full f32 precision. Alias: "f32".
                 - "sq8": 8-bit scalar quantization (4x memory reduction). Alias: "int8".
                 - "binary": 1-bit binary quantization (32x memory reduction). Alias: "bit".
                 - "pq": Product quantization (compression of 2 × dim / m, dim/4
@@ -146,7 +150,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         self._path = validate_path(path)
         self._collection_name = validate_collection_name(collection_name)
         self._metric = validate_metric(metric)
-        self._storage_mode = validate_storage_mode(storage_mode)
+        self._storage_mode = validate_optional_storage_mode(storage_mode)
         self._search_quality: Optional[str] = None
         if search_quality is not None:
             self._search_quality = validate_search_quality(search_quality)
@@ -201,7 +205,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 self._collection_name,
                 dimension=dimension,
                 metric=self._metric,
-                storage_mode=self._storage_mode,
+                storage_mode=self._storage_mode or DEFAULT_STORAGE_MODE,
             )
             self._collection = collection
         return collection

@@ -49,7 +49,8 @@ def check_persisted_config(collection: Any, name: str, settings: Iterable[Settin
         name: The collection's name, for the message.
         settings: ``(field, argument, value)`` for each setting the store
             keeps; values are canonical (``validate_metric`` /
-            ``validate_storage_mode`` output, so any alias is resolved).
+            ``validate_storage_mode`` output, so any alias is resolved). A
+            ``None`` value asks for nothing and is not compared.
 
     Raises:
         ValueError: naming, for each differing setting, both values and the
@@ -61,7 +62,7 @@ def check_persisted_config(collection: Any, name: str, settings: Iterable[Settin
     differences = [
         (field, argument, info[field], asked)
         for field, argument, asked in settings
-        if info[field] != asked
+        if asked is not None and info[field] != asked
     ]
     if differences:
         raise ValueError(_mismatch_message(name, differences))

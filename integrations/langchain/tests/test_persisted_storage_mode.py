@@ -43,3 +43,33 @@ def test_the_stored_storage_mode_under_any_of_its_names_is_accepted(make_store, 
     found = make_store(storage_mode=mode).similarity_search("alpha", k=1)
 
     assert [d.page_content for d in found] == ["alpha"]
+
+
+QUANTIZED = ["sq8", "binary", "pq", "rabitq"]
+
+
+@pytest.mark.parametrize("mode", QUANTIZED)
+def test_a_store_that_asks_no_storage_mode_opens_any_stored_one(make_store, mode):
+    """The default asks nothing: review r2 L1 (``"full"`` refused every other)."""
+    writer = make_store(storage_mode=mode)
+    writer.add_texts(["alpha", "beta"], ids=["1", "2"])
+
+    reader = make_store()
+
+    assert [d.page_content for d in reader.get_by_ids(["1"])] == ["alpha"]
+    reader.add_texts(["gamma"], ids=["3"])
+    assert reader.get_collection_info()["storage_mode"] == mode
+
+
+def test_a_store_that_asks_no_storage_mode_creates_full(make_store):
+    store = make_store()
+    store.add_texts(["alpha"], ids=["1"])
+
+    assert store.get_collection_info()["storage_mode"] == "full"
+
+
+def test_full_asked_by_name_is_still_compared(make_store):
+    make_store(storage_mode="sq8").add_texts(["alpha"], ids=["1"])
+
+    with pytest.raises(ValueError, match="storage_mode='sq8'"):
+        make_store(storage_mode="full").get_by_ids(["1"])
