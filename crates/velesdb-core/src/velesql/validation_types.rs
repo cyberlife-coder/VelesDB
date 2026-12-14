@@ -193,167 +193,67 @@ pub enum ValidationErrorKind {
     UnrankableNear,
 }
 
-/// What a kind says about itself: its stable code and its default message.
-struct KindText {
-    kind: ValidationErrorKind,
-    code: &'static str,
-    message: &'static str,
+/// Writes the one `match` from each kind to its stable code and default
+/// message, from the rows below: a kind with no row is a non-exhaustive
+/// `match` (a compile error), a second row for one kind an unreachable
+/// pattern. The rows are the data; the macro only spells the `match` out.
+macro_rules! kind_texts {
+    ($($kind:ident => $code:literal, $message:literal;)*) => {
+        impl ValidationErrorKind {
+            /// What the kind says about itself: its code and its message.
+            const fn text(self) -> (&'static str, &'static str) {
+                match self {
+                    $(Self::$kind => ($code, $message),)*
+                }
+            }
+        }
+
+        /// Every kind, in the rows' order, for the sibling test file.
+        #[cfg(test)]
+        pub(super) const ALL_KINDS: &[ValidationErrorKind] = &[$(ValidationErrorKind::$kind),*];
+    };
 }
 
-const fn text(kind: Kind, code: &'static str, message: &'static str) -> KindText {
-    KindText {
-        kind,
-        code,
-        message,
-    }
+// `validation_types_tests` checks the rows follow the declaration order
+// and the codes run `V001..` without a gap.
+kind_texts! {
+    MultipleSimilarity => "V001", "Multiple similarity() conditions not supported";
+    SimilarityWithOr => "V002", "OR operator not supported with similarity()";
+    NotSimilarity => "V003", "NOT similarity() requires full scan";
+    ReservedKeyword => "V004", "Reserved keyword requires escaping";
+    StringEscaping => "V005", "Invalid string escaping";
+    SimilarityWithoutContext => "V006", "similarity() requires a vector search context (NEAR or similarity() in WHERE)";
+    UndeclaredAlias => "V007", "Qualified wildcard references an undeclared alias";
+    UnsupportedArithmeticSimilarity => "V008", "Parameterized similarity(field, $vec) inside arithmetic expressions is not yet supported";
+    InvalidLetBinding => "V009", "LET bindings are not supported with DDL or DML statements";
+    SubqueryNotExecutable => "V010", "Subqueries are parsed but not yet executable";
+    GraphMatchAnchorMismatch => "V011", "MATCH predicate anchor must be an alias declared in FROM/JOIN";
+    FusionMisconfigured => "V012", "USING FUSION clause is misconfigured";
+    InvalidSearchMode => "V013", "Invalid search mode";
+    InvalidEfSearch => "V014", "Invalid ef_search value";
+    UnsupportedMatchOrderBy => "V015", "Unsupported MATCH ORDER BY expression";
+    OrderByNotInResult => "V016", "ORDER BY names no column of the grouped rows";
+    DuplicateOutputColumn => "V017", "Two output columns share a name";
+    InvalidHaving => "V018", "Invalid HAVING clause";
+    CompoundAggregation => "V019", "An aggregation cannot be an operand of a compound query";
+    UnscoredOuterGroup => "V020", "Vector GROUP BY with RIGHT or FULL JOIN cannot rank rows without a base point";
+    UnsupportedMatchPredicate => "V021", "Vector or graph predicate a MATCH WHERE cannot run";
+    InvalidWithOption => "V022", "WITH option the statement does not read, or a value it cannot take";
+    UnrankableNear => "V023", "vector NEAR that cannot rank the rows";
 }
-
-use ValidationErrorKind as Kind;
-
-/// One row per kind, in declaration order: a kind reads its row by
-/// discriminant, so a new kind is one variant and one row, and no branch
-/// anywhere. The build checks every row sits at the index of the kind it
-/// names; `validation_types_tests` checks the codes are `V001..` without a gap.
-const KIND_TEXTS: [KindText; 23] = [
-    text(
-        Kind::MultipleSimilarity,
-        "V001",
-        "Multiple similarity() conditions not supported",
-    ),
-    text(
-        Kind::SimilarityWithOr,
-        "V002",
-        "OR operator not supported with similarity()",
-    ),
-    text(
-        Kind::NotSimilarity,
-        "V003",
-        "NOT similarity() requires full scan",
-    ),
-    text(
-        Kind::ReservedKeyword,
-        "V004",
-        "Reserved keyword requires escaping",
-    ),
-    text(Kind::StringEscaping, "V005", "Invalid string escaping"),
-    text(
-        Kind::SimilarityWithoutContext,
-        "V006",
-        "similarity() requires a vector search context (NEAR or similarity() in WHERE)",
-    ),
-    text(
-        Kind::UndeclaredAlias,
-        "V007",
-        "Qualified wildcard references an undeclared alias",
-    ),
-    text(
-        Kind::UnsupportedArithmeticSimilarity,
-        "V008",
-        "Parameterized similarity(field, $vec) inside arithmetic expressions is not yet supported",
-    ),
-    text(
-        Kind::InvalidLetBinding,
-        "V009",
-        "LET bindings are not supported with DDL or DML statements",
-    ),
-    text(
-        Kind::SubqueryNotExecutable,
-        "V010",
-        "Subqueries are parsed but not yet executable",
-    ),
-    text(
-        Kind::GraphMatchAnchorMismatch,
-        "V011",
-        "MATCH predicate anchor must be an alias declared in FROM/JOIN",
-    ),
-    text(
-        Kind::FusionMisconfigured,
-        "V012",
-        "USING FUSION clause is misconfigured",
-    ),
-    text(Kind::InvalidSearchMode, "V013", "Invalid search mode"),
-    text(Kind::InvalidEfSearch, "V014", "Invalid ef_search value"),
-    text(
-        Kind::UnsupportedMatchOrderBy,
-        "V015",
-        "Unsupported MATCH ORDER BY expression",
-    ),
-    text(
-        Kind::OrderByNotInResult,
-        "V016",
-        "ORDER BY names no column of the grouped rows",
-    ),
-    text(
-        Kind::DuplicateOutputColumn,
-        "V017",
-        "Two output columns share a name",
-    ),
-    text(Kind::InvalidHaving, "V018", "Invalid HAVING clause"),
-    text(
-        Kind::CompoundAggregation,
-        "V019",
-        "An aggregation cannot be an operand of a compound query",
-    ),
-    text(
-        Kind::UnscoredOuterGroup,
-        "V020",
-        "Vector GROUP BY with RIGHT or FULL JOIN cannot rank rows without a base point",
-    ),
-    text(
-        Kind::UnsupportedMatchPredicate,
-        "V021",
-        "Vector or graph predicate a MATCH WHERE cannot run",
-    ),
-    text(
-        Kind::InvalidWithOption,
-        "V022",
-        "WITH option the statement does not read, or a value it cannot take",
-    ),
-    text(
-        Kind::UnrankableNear,
-        "V023",
-        "vector NEAR that cannot rank the rows",
-    ),
-];
-
-// Every row sits at the index of the kind it names: checked when the crate
-// is built, so a row out of place cannot ship.
-const _: () = {
-    let mut index = 0;
-    while index < KIND_TEXTS.len() {
-        assert!(
-            KIND_TEXTS[index].kind as usize == index,
-            "a KIND_TEXTS row is not at the index of its kind"
-        );
-        index += 1;
-    }
-};
 
 impl ValidationErrorKind {
-    const fn text(self) -> &'static KindText {
-        &KIND_TEXTS[self as usize]
-    }
-
     #[must_use]
     /// Stable error code.
     pub const fn code(&self) -> &'static str {
-        self.text().code
+        self.text().0
     }
 
     #[must_use]
     /// Human-readable default message.
     pub const fn message(&self) -> &'static str {
-        self.text().message
+        self.text().1
     }
-}
-
-/// The table as `(kind, code, message)`, for the sibling test file.
-#[cfg(test)]
-pub(super) fn kind_texts_for_tests(
-) -> impl Iterator<Item = (ValidationErrorKind, &'static str, &'static str)> {
-    KIND_TEXTS
-        .iter()
-        .map(|row| (row.kind, row.code, row.message))
 }
 
 #[derive(Debug, Clone, PartialEq)]
