@@ -1807,6 +1807,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **LangChain: the README's examples run** (integrations, 2026-12-14).
+  Read as one session, four of the page's examples could not run: the RAG
+  chain imported `langchain.chains.RetrievalQA`, which the package does not
+  depend on; the filtered `similarity_search_with_ef` used an undefined
+  `flt`; the graph example called a private method on an undefined
+  `vector_store`; and the aggregate example subscripted a key that a wheel
+  returning points does not have. The page is now one session — the RAG
+  chain is written with `langchain-core` runnables, later examples continue
+  on the store it creates, and a "Streaming inserts" section shows
+  `enable_streaming()` before `add_texts_streaming`. A test reads every
+  `python` block out of the README and executes them in order against the
+  engine, with `langchain_openai` replaced by LangChain's deterministic
+  fakes; the one block not run (the constructor signature) is marked in
+  the page and pinned.
+
 - **Agent hooks: the install by hand copies hooks that can run, and can be
   repeated** (integrations, 2026-12-14). Both "by hand" blocks of
   `integrations/agent-hooks/README.md` copied `claude-code/hooks/` out of

@@ -37,35 +37,53 @@ for doc in results:
 ## Usage with RAG
 
 ```python
-from langchain_velesdb import VelesDBVectorStore
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.runnables import RunnablePassthrough
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
-from langchain.chains import RetrievalQA
+from langchain_velesdb import VelesDBVectorStore
 
 # Create vector store with documents
 vectorstore = VelesDBVectorStore.from_texts(
-    texts=["Document 1 content", "Document 2 content"],
+    texts=[
+        "VelesDB is a vector database written in Rust",
+        "HNSW is a graph index for nearest-neighbour search",
+        "Athens is the capital of Greece",
+    ],
+    metadatas=[{"category": "tech"}, {"category": "tech"}, {"category": "travel"}],
     embedding=OpenAIEmbeddings(),
     path="./rag_data",
-    collection_name="knowledge_base"
+    collection_name="knowledge_base",
 )
 
 # Create RAG chain
 retriever = vectorstore.as_retriever(search_kwargs={"k": 3})
-qa_chain = RetrievalQA.from_chain_type(
-    llm=ChatOpenAI(),
-    chain_type="stuff",
-    retriever=retriever
+prompt = ChatPromptTemplate.from_template(
+    "Answer from this context only:\n{context}\n\nQuestion: {question}"
+)
+chain = (
+    {
+        "context": retriever | (lambda docs: "\n".join(doc.page_content for doc in docs)),
+        "question": RunnablePassthrough(),
+    }
+    | prompt
+    | ChatOpenAI()
+    | StrOutputParser()
 )
 
 # Ask questions
-answer = qa_chain.run("What is VelesDB?")
+answer = chain.invoke("What is VelesDB?")
 print(answer)
 ```
+
+The examples below continue this session: `vectorstore` is the knowledge base
+created here.
 
 ## API Reference
 
 ### VelesDBVectorStore
 
+<!-- not run: a signature, not a statement -->
 ```python
 VelesDBVectorStore(
     embedding: Embeddings,
@@ -117,6 +135,7 @@ A keyword argument a method does not read is a `TypeError`, not a silent no-op: 
 **Utilities:**
 - `as_retriever(**kwargs)` - Convert to LangChain retriever
 - `from_texts(texts, embedding, ...)` - Create store from texts (class method)
+- `client` - The `velesdb.Database` the store reads and writes (property), for what the store does not wrap: creating a graph collection, listing collections
 - `get_collection_info()` - Get collection metadata (name, dimension, point_count)
 - `is_empty()` - Check if collection is empty
 - `scroll(batch_size=100, filter=None)` - Iterate over all points in stable batches without a query vector
@@ -183,16 +202,17 @@ parameter set at construction time or overridden per-call.
 
 ```python
 # Set once on the store — applies to every similarity_search call
-vectorstore = VelesDBVectorStore(
+tuned = VelesDBVectorStore(
     embedding=OpenAIEmbeddings(),
-    path="./data",
+    path="./tuned_data",
     search_quality="accurate",   # higher recall at the cost of latency
 )
+tuned.add_texts(["Gradient descent trains a machine learning model"])
 
-results = vectorstore.similarity_search("machine learning", k=10)
+results = tuned.similarity_search("machine learning", k=10)
 
 # Override per-call via kwargs
-results = vectorstore.similarity_search_with_score(
+results = tuned.similarity_search_with_score(
     "machine learning", k=10, search_quality="fast",
 )
 ```
@@ -249,7 +269,8 @@ results = vectorstore.similarity_search_with_ef(
 `search_with_quality_and_filter` entry point ([#2302](https://github.com/cyberlife-coder/VelesDB/issues/2302)):
 
 ```python
-vectorstore.similarity_search_with_ef("machine learning", ef_search=256, filter=flt)
+flt = {"condition": {"type": "eq", "field": "category", "value": "tech"}}
+results = vectorstore.similarity_search_with_ef("machine learning", ef_search=256, filter=flt)
 # Filtered search tuned at ef_search=256.
 ```
 
@@ -279,12 +300,29 @@ for doc, score in results:
 
 ```python
 # Search with filters
-results = vectorstore.similarity_search_with_filter(
+tech_docs = vectorstore.similarity_search_with_filter(
     query="database",
     k=5,
     filter={"condition": {"type": "eq", "field": "category", "value": "tech"}}
 )
 ```
+
+### Streaming inserts
+
+The streaming inserts go through the engine's bounded ingestion channel, which
+has to be enabled on the store first — once per open store, before the first
+streaming insert, including on a store that has no collection yet:
+
+```python
+vectorstore.enable_streaming()
+streamed_ids = vectorstore.add_texts_streaming(["gamma", "delta"])
+```
+
+`add_texts_streaming` returns the ids as soon as the texts are queued. The
+channel drains in the background, so a streamed text becomes readable shortly
+after the call returns, not before; use `add_texts` when the next line reads
+what was written. Without `enable_streaming()` the insert raises the engine's
+`RuntimeError` ("streaming is not configured on this collection").
 
 ### Cross-Collection MATCH
 
@@ -305,12 +343,17 @@ it — whose `metadata` is the row and whose `page_content` lists it as
 `column: value` lines:
 
 ```python
-docs = vectorstore.query("SELECT category, COUNT(*) FROM docs GROUP BY category")
-counts = {doc.metadata["category"]: doc.metadata["count"] for doc in docs}
+docs = vectorstore.query(
+    "SELECT category, COUNT(*) FROM knowledge_base GROUP BY category"
+)
+for doc in docs:
+    print(doc.page_content)   # category: tech / count: 2
 ```
 
-With a `velesdb` wheel that returns points for an aggregate (8.2.0 and older),
-`query()` returns those points' Documents instead.
+Each group's values are in `doc.metadata` (`doc.metadata["category"]`,
+`doc.metadata["count"]`). With a `velesdb` wheel that returns points for an
+aggregate (8.2.0 and older), `query()` returns those points' Documents
+instead, and their metadata is the documents' own.
 
 > **Cross-collection `@collection` MATCH is not available through the LangChain
 > integration.** `vectorstore.query()` delegates to a single `velesdb.Collection`,
@@ -329,16 +372,16 @@ store's database, so create the graph collection there first:
 ```python
 from langchain_velesdb import GraphRetriever
 
-vector_store._get_db().create_graph_collection("kg")  # once, then add nodes and edges
-retriever = GraphRetriever(
-    vector_store=vector_store,
+vectorstore.client.create_graph_collection("kg")  # once, then add nodes and edges
+graph_retriever = GraphRetriever(
+    vector_store=vectorstore,
     mode="native",
     graph_collection_name="kg",
     seed_k=3,      # vector hits the graph is expanded from
     expand_k=10,   # max documents returned, seeds included
     max_depth=2,   # BFS traversal depth
 )
-docs = retriever.invoke("What is VelesDB?")
+graph_docs = graph_retriever.invoke("What is VelesDB?")
 ```
 
 The result holds the `seed_k` vector hits first, best score first, then the
