@@ -42,17 +42,6 @@ impl Transformer {
 
         point
     }
-
-    /// Normalize a vector to unit length.
-    #[must_use]
-    pub fn normalize_vector(vector: &[f32]) -> Vec<f32> {
-        let norm: f32 = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
-        if norm > 0.0 {
-            vector.iter().map(|x| x / norm).collect()
-        } else {
-            vector.to_vec()
-        }
-    }
 }
 
 impl Default for Transformer {

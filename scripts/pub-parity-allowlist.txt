@@ -87,6 +87,9 @@ crates/velesdb-core/src/velesql/error.rs fn missing_parameter
 # storage format; quantized storage is `destination.storage_mode`.
 crates/velesdb-migrate/src/transform.rs fn quantize_binary
 crates/velesdb-migrate/src/transform.rs fn quantize_sq8
+# A unit-length helper no command, flag or pipeline step called: the engine
+# normalises where the metric needs it (cosine), so the migrator does not.
+crates/velesdb-migrate/src/transform.rs fn normalize_vector
 # Moved to velesdb-core/src/collection/traversal_defaults.rs, which compiles
 # without `persistence` so the cost model can read it, and re-exported from
 # graph::traversal by `pub use`: the public path is unchanged, not a removal.

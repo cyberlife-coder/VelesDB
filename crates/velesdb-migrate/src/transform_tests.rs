@@ -33,26 +33,6 @@ fn test_transform_point_with_mapping() {
 }
 
 #[test]
-fn test_normalize_vector() {
-    let vec = vec![3.0, 4.0];
-    let normalized = Transformer::normalize_vector(&vec);
-
-    assert!((normalized[0] - 0.6).abs() < 0.001);
-    assert!((normalized[1] - 0.8).abs() < 0.001);
-
-    // Check unit length
-    let norm: f32 = normalized.iter().map(|x| x * x).sum::<f32>().sqrt();
-    assert!((norm - 1.0).abs() < 0.001);
-}
-
-#[test]
-fn test_normalize_zero_vector() {
-    let vec = vec![0.0, 0.0, 0.0];
-    let normalized = Transformer::normalize_vector(&vec);
-    assert_eq!(normalized, vec![0.0, 0.0, 0.0]);
-}
-
-#[test]
 fn test_transform_batch() {
     let transformer = Transformer::default();
 

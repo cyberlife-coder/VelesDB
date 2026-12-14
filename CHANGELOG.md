@@ -228,6 +228,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `velesdb-core` stores; a caller that wants quantized storage sets
   `destination.storage_mode` and lets the engine quantize.
 
+- **BREAKING (`velesdb-migrate`): `Transformer::normalize_vector` is
+  removed** (migrate, 2026-12-14). Like the quantizers above, it was a
+  public helper no command, flag or pipeline step called: a migration never
+  rescaled a vector through it, and the engine normalises where the metric
+  needs it (cosine). Migration from 8.2.0: a library caller that wants unit
+  vectors divides each component by the vector's Euclidean norm before
+  handing the point on; `velesdb-migrate` itself behaves exactly as before.
+
+- **Deprecated (core): `WithClause::get_quantization` and
+  `WithClause::get_oversampling`** (core, 2026-12-14). The validator refuses
+  `quantization` and `oversampling` in `WITH` (`V022`), so neither accessor
+  returns a value on a statement that runs. Both stay for 8.2.0
+  compatibility; quantization is a property of the collection, set at
+  `CREATE COLLECTION`.
+
 - **BREAKING (core, WASM, every binding): the join kinds VelesQL does not
   have are not bare aliases** (core, 2026-12-14). `SELECT * FROM a CROSS
   JOIN b ON a.id = b.id` parsed as `FROM a AS cross JOIN b`: an inner join

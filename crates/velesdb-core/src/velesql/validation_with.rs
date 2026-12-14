@@ -20,6 +20,7 @@
 
 use super::ast::{Condition, SelectStatement, WithClause, WithOption, WithValue};
 use super::condition_tree::count_matching_leaves;
+use super::grouping::group_budget;
 use super::similarity_route::needs_exact_similarity_scan;
 use super::validation_types::{ValidationError, ValidationErrorKind};
 
@@ -197,8 +198,9 @@ const VALUE_RULES: [ValueRule; 4] = [
     ("group_limit", is_a_group_budget, "an integer of at least 1"),
 ];
 
+/// A value the grouping reads as a budget ([`group_budget`], its one owner).
 fn is_a_group_budget(value: &WithValue) -> bool {
-    matches!(value, WithValue::Integer(groups) if *groups >= 1)
+    group_budget(value).is_some()
 }
 
 /// The values `timeout_ms`, `rerank` and the group budget take; a value of

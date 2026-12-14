@@ -5,7 +5,7 @@
 use serde_json::{json, Value as Json};
 
 use super::ast::{WithClause, WithValue};
-use super::grouping::{max_groups, DEFAULT_MAX_GROUPS, SERVER_MAX_GROUPS_CEILING};
+use super::grouping::{group_budget, max_groups, DEFAULT_MAX_GROUPS, SERVER_MAX_GROUPS_CEILING};
 use super::{GroupInput, GroupOutput, Grouper, Parser, SelectStatement};
 
 fn select(sql: &str) -> SelectStatement {
@@ -282,4 +282,27 @@ fn test_a_vector_group_by_honours_the_budget_it_names() {
             .expect("test: no budget of its own");
     }
     assert_eq!(grouper.finish().len(), 2);
+}
+
+/// The group budget's lower bound has one owner: `group_budget` reads an
+/// integer of at least 1, and the validator refuses (`V022`) every value it
+/// reads as none, so the grouping no longer turns `0` or `-1` into `1`.
+#[test]
+fn test_a_group_budget_is_an_integer_of_at_least_one() {
+    assert_eq!(
+        group_budget(&WithValue::Integer(1)).map(std::num::NonZeroUsize::get),
+        Some(1)
+    );
+    assert_eq!(
+        group_budget(&WithValue::Integer(500)).map(std::num::NonZeroUsize::get),
+        Some(500)
+    );
+    for refused in [
+        WithValue::Integer(0),
+        WithValue::Integer(-1),
+        WithValue::String("many".to_string()),
+        WithValue::Boolean(true),
+    ] {
+        assert_eq!(group_budget(&refused), None, "{refused:?}");
+    }
 }

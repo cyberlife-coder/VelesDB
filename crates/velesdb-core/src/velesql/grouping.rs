@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::Hasher;
+use std::num::NonZeroUsize;
 
 use rustc_hash::FxHasher;
 
@@ -62,9 +63,24 @@ pub(crate) const DEFAULT_MAX_GROUPS: usize = 10_000;
 /// `WITH (max_groups = N)` can lower its budget, never raise it past this.
 pub(crate) const SERVER_MAX_GROUPS_CEILING: usize = 1_000_000;
 
+/// The group budget a `max_groups` / `group_limit` value names: an integer
+/// of at least 1, `None` for any other value. The one owner of that bound:
+/// the validator refuses a value this reads as `None` (`V022`), and
+/// [`named_max_groups`] budgets by what it returns, so no later step clamps.
+pub(crate) fn group_budget(value: &WithValue) -> Option<NonZeroUsize> {
+    match value {
+        WithValue::Integer(n) => u64::try_from(*n)
+            .ok()
+            .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
+            .and_then(NonZeroUsize::new),
+        _ => None,
+    }
+}
+
 /// The group budget a statement names: `WITH (max_groups = N)` (or
-/// `group_limit`, either key in any letter case, the first given), at least
-/// 1 and clamped to [`SERVER_MAX_GROUPS_CEILING`]; `None` when it names none.
+/// `group_limit`, either key in any letter case, the first given), as
+/// [`group_budget`] reads it, clamped to [`SERVER_MAX_GROUPS_CEILING`];
+/// `None` when it names none.
 fn named_max_groups(with: Option<&WithClause>) -> Option<usize> {
     let names_the_budget = |key: &str| {
         key.eq_ignore_ascii_case("max_groups") || key.eq_ignore_ascii_case("group_limit")
@@ -72,11 +88,8 @@ fn named_max_groups(with: Option<&WithClause>) -> Option<usize> {
     with.into_iter()
         .flat_map(|with| &with.options)
         .find(|opt| names_the_budget(&opt.key))
-        .and_then(|opt| match opt.value {
-            WithValue::Integer(n) => Some(usize::try_from(n.max(1)).unwrap_or(usize::MAX)),
-            _ => None,
-        })
-        .map(|limit| limit.min(SERVER_MAX_GROUPS_CEILING))
+        .and_then(|opt| group_budget(&opt.value))
+        .map(|limit| limit.get().min(SERVER_MAX_GROUPS_CEILING))
 }
 
 /// The group budget of a GROUP BY: the one the statement names
