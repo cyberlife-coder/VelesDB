@@ -17,7 +17,11 @@ from langchain_core.runnables.config import run_in_executor
 from velesdb_common.arguments import refuse_unknown_kwargs, validate_score_threshold
 from velesdb_common.scores import metric_higher_is_better, to_similarity
 from velesdb_common.search import resolve_search_quality, vector_search
-from velesdb_common.statements import require_own_collection
+from velesdb_common.statements import (
+    quote_column,
+    quote_identifier,
+    require_own_collection,
+)
 
 from langchain_velesdb._common import (
     _results_to_docs,
@@ -477,15 +481,15 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
         if stored is None:
             return []
 
-        collection = validate_collection_name(collection)
-        column = validate_column_name(column)
         keyword_escaped = keyword.replace("'", "''")
         # nosemgrep: python.lang.security.audit.formatted-sql-query.formatted-sql-query
-        # All identifiers validated: collection→[a-zA-Z0-9_-]+, column→[a-zA-Z0-9_.]+,
-        # keyword_escaped has single-quotes doubled. Not a real SQL engine — VelesQL only.
+        # Both names are validated (collection→[a-zA-Z0-9_-]+, column→[a-zA-Z0-9_.]+)
+        # and rendered as quoted identifiers; keyword_escaped has its single
+        # quotes doubled. Not a real SQL engine — VelesQL only.
         query_str = (
-            f"SELECT * FROM {collection} "
-            f"WHERE {column} CONTAINS_TEXT '{keyword_escaped}' "
+            f"SELECT * FROM {quote_identifier(self.collection_name)} "
+            f"WHERE {quote_column(validate_column_name(column))} "
+            f"CONTAINS_TEXT '{keyword_escaped}' "
             f"LIMIT {k}"
         )
         validate_query(query_str)

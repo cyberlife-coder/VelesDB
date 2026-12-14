@@ -160,3 +160,26 @@ def test_an_aggregate_the_binding_answers_with_points_is_an_error_naming_it():
     message = str(refusal.value)
     assert "answered the aggregate statement with points" in message
     assert velesdb.__version__ in message
+
+
+# ---------------------------------------------------------------------------
+# identifiers in a statement an adapter writes
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["plain", "my-docs", "9lives", "select", "order", 'a"b', "été"])
+def test_a_quoted_identifier_parses_back_to_the_name(name):
+    from velesdb_common.statements import quote_identifier
+
+    statement = f"SELECT * FROM {quote_identifier(name)} LIMIT 1"
+
+    assert classify(statement).collection == name
+
+
+def test_an_identifier_is_double_quoted_and_its_quotes_doubled():
+    from velesdb_common.statements import quote_column, quote_identifier
+
+    assert quote_identifier("my-docs") == '"my-docs"'
+    assert quote_identifier('a"b') == '"a""b"'
+    assert quote_column("meta.lang") == '"meta"."lang"'
+    assert quote_column("text") == '"text"'

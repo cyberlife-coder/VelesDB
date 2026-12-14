@@ -1964,6 +1964,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **LlamaIndex, LangChain: a collection name the engine admits works in the
+  statements the store writes** (integrations, 2026-12-14). The engine
+  admits a hyphen or a leading digit in a collection name; VelesQL does not
+  admit them in a bare identifier. LlamaIndex's `delete(ref_doc_id)` and
+  both adapters' `contains_text_search` wrote the name bare, so on a
+  collection called `my-docs` the standard `VectorStoreIndex` paths that
+  delete by source document — `delete_ref_doc`, `refresh_ref_docs`,
+  `update_ref_doc`, `adelete` — raised `VelesQL parse error at position 16`,
+  while `add`, `query` and `delete_nodes` worked on the same store. After:
+  every name an adapter writes into a statement goes through one renderer
+  (`velesdb_common.statements.quote_identifier` / `quote_column`), which
+  quotes it; a column named like a VelesQL word (`order`) is read too.
+
 - **Integrations: a `batch_size`, `top_k` or `max_depth` that means nothing
   is refused by name** (integrations, 2026-12-14). `add_texts_streaming`
   (LangChain), `add_streaming` (LlamaIndex) and `write_documents_streaming`

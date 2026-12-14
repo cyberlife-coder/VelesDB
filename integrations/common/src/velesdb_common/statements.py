@@ -176,6 +176,22 @@ def run_read_statement(
     return statement.kind, rows
 
 
+def quote_identifier(name: str) -> str:
+    """Render ``name`` as one VelesQL identifier, whatever it holds.
+
+    The engine admits collection names the grammar does not admit bare — a
+    hyphen (``my-docs``), a leading digit, a VelesQL word — so every name an
+    adapter writes into a statement goes through here: double-quoted, its
+    own double quotes doubled.
+    """
+    return '"' + name.replace('"', '""') + '"'
+
+
+def quote_column(path: str) -> str:
+    """Render a payload path (``meta.lang``) as a VelesQL column, each key quoted."""
+    return ".".join(quote_identifier(key) for key in path.split("."))
+
+
 __all__ = [
     "AGGREGATE",
     "DDL",
@@ -185,6 +201,8 @@ __all__ = [
     "Statement",
     "admit_read_statement",
     "classify",
+    "quote_column",
+    "quote_identifier",
     "require_own_collection",
     "run_read_statement",
 ]

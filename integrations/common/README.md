@@ -49,6 +49,8 @@ direct use by end users.
 | `admit_read_statement` | function | Classifies a statement for a method that returns documents or rows and refuses a write, a schema change, a statement that is neither a `SELECT` nor a `MATCH`, and another collection's name |
 | `run_read_statement` | function | The one path of the adapters' `query()` / `velesql()` / `aggregate()`: admits, runs, and raises a `RuntimeError` when the wheel answers an aggregate with points |
 | `require_own_collection` | function | Refuses a collection name — a statement's `FROM`, a `collection=` argument — that is not the store's own |
+| `quote_identifier` | function | Renders a collection or field name as one VelesQL identifier — double-quoted, its quotes doubled — so a name the engine admits and the grammar does not admit bare (`my-docs`, a leading digit, a VelesQL word) works in a statement an adapter writes |
+| `quote_column` | function | Renders a payload path (`meta.lang`) as a VelesQL column, each key quoted |
 | `AGGREGATE` | constant | The kind of a `SELECT` with `COUNT`, `SUM`, `AVG`, `MIN`, `MAX` or `GROUP BY` |
 
 **Argument contracts** (`velesdb_common.arguments`)

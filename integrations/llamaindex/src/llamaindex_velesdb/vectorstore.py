@@ -34,6 +34,7 @@ from llamaindex_velesdb.security import (
 from velesdb_common.arguments import refuse_unknown_kwargs
 from velesdb_common.collection_admin import CollectionAdminMixin
 from velesdb_common.scores import metric_higher_is_better, to_similarity
+from velesdb_common.statements import quote_identifier
 from llamaindex_velesdb._common import open_database as _open_database, point_id
 from llamaindex_velesdb.filter_ops import metadata_filters_to_core_filter
 from llamaindex_velesdb.node_builder import (
@@ -454,9 +455,10 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         # Parameter binding ($ref) keeps the user value out of the query text
         # entirely. It was a no-op on published wheels <= 1.18.0 (scalar-equality
         # bug); the velesdb floor in pyproject.toml is far above it. The only
-        # interpolated token is collection_name, regex-validated at construction.
+        # interpolated token is collection_name, regex-validated at construction
+        # and rendered as a quoted identifier (a hyphen is not one bare).
         query_str = (
-            f"SELECT * FROM {self.collection_name} "  # nosec B608 — identifier regex-validated
+            f"SELECT * FROM {quote_identifier(self.collection_name)} "  # nosec B608
             f"WHERE ref_doc_id = $ref LIMIT {_REF_DOC_SCAN_BATCH}"
         )
         while True:
