@@ -1,5 +1,6 @@
 //! The graph walk restricted to a bitmap of admitted ids.
 
+use super::tied_cut::Walked;
 use super::{HnswIndex, IndexRowScores, NativeSearch};
 use crate::index::hnsw::params::SearchQuality;
 use crate::scored_result::ScoredResult;
@@ -15,39 +16,54 @@ impl HnswIndex {
     /// Graph connectivity is preserved: the HNSW traversal explores all
     /// nodes for navigation, but only bitmap-matching nodes appear in the
     /// output. This maintains recall quality.
-    pub(crate) fn search_hnsw_only_filtered(
+    ///
+    /// Under a metric whose graph score can tie rows their stored vectors
+    /// tell apart, the walk reads one node past its cut, admitted or not:
+    /// that node's score is the [`Walked::cut`] the tie rule compares with
+    /// the last row kept, so a walk that merely stops on an admitted row is
+    /// not read as a cut inside a tie.
+    pub(in crate::index::hnsw) fn search_hnsw_only_filtered(
         &self,
         query: &[f32],
         candidates_k: usize,
         ef_search: usize,
         allowed_ids: &roaring::RoaringBitmap,
-    ) -> Vec<ScoredResult> {
+    ) -> Walked {
+        let ahead = usize::from(self.stored_score_splits_graph_ties());
+        // `ef_search` bounds what a walk returns, whatever `candidates_k`.
+        let read = candidates_k.min(ef_search);
         let inner = self.inner.read();
         // GPU-aware entry point (falls back to CPU for < 500K vectors, RaBitQ,
         // or GPU errors). See `search_hnsw_only` for rationale.
-        let neighbours = inner.search_auto(query, candidates_k, ef_search);
-
-        let mut results: Vec<ScoredResult> = Vec::new();
-        for &(node_id, raw_dist) in &neighbours {
-            if let Some(id) = self.mappings.get_id(node_id) {
-                // Bitmap uses u32 keys. IDs in the bitmap must match.
-                // IDs > u32::MAX cannot be represented in the bitmap, so they
-                // are passed through unconditionally to the post-filter.
-                let in_bitmap = u32::try_from(id).is_ok_and(|id32| allowed_ids.contains(id32));
-                let exceeds_bitmap_range = u32::try_from(id).is_err();
-                if in_bitmap || exceeds_bitmap_range {
-                    let score = inner.transform_score(raw_dist);
-                    results.push(ScoredResult::new(id, score));
-                }
-            }
-        }
+        let neighbours = inner.search_auto(
+            query,
+            candidates_k.saturating_add(ahead),
+            ef_search.saturating_add(ahead),
+        );
+        let rows = neighbours
+            .iter()
+            .take(read)
+            .filter_map(|&(node_id, raw_dist)| {
+                let id = self.mappings.get_id(node_id)?;
+                // Bitmap uses u32 keys. IDs > u32::MAX cannot be represented
+                // in the bitmap, so they are passed through unconditionally
+                // to the post-filter.
+                let admitted = u32::try_from(id).map_or(true, |id32| allowed_ids.contains(id32));
+                admitted.then(|| ScoredResult::new(id, inner.transform_score(raw_dist)))
+            })
+            .collect();
+        let cut = neighbours
+            .get(read)
+            .map(|&(_, raw_dist)| inner.transform_score(raw_dist));
         drop(inner);
-        results
+        Walked { rows, cut }
     }
 
     /// The `k` nearest rows of `allowed_ids`: an exact scan of the bitmap
     /// when the search reads every row, else the bitmap walk, its rows
-    /// scored as [`Self::row_scores`] says a bitmap walk scores them.
+    /// scored as [`Self::row_scores`] says a bitmap walk scores them — every
+    /// admitted candidate on its stored vector, the walk read past a cut
+    /// that splits a tie of the graph ([`Self::read_past_tied_cut`]).
     ///
     /// # Errors
     ///
@@ -67,39 +83,52 @@ impl HnswIndex {
         if self.scans_bitmap_rows(quality) {
             return self.full_scan_with_bitmap(query, k, allowed_ids);
         }
-        let mut rows = self.bitmap_walk(query, k, quality, allowed_ids);
-        if self.row_scores(NativeSearch::Bitmap, quality, rows.len()) != IndexRowScores::Graph {
-            rows = self.rerank_candidates_simd(query, &rows);
-            for row in &mut rows {
-                row.score = self.metric.clamp_score(row.score);
-            }
+        if self.row_scores(NativeSearch::Bitmap, quality, self.len()) == IndexRowScores::Graph {
+            let mut rows = self.bitmap_walk(query, k, 1, quality, allowed_ids).rows;
+            self.metric.top_k_scored_results(&mut rows, k);
+            return Ok(rows);
         }
-        self.metric.top_k_scored_results(&mut rows, k);
+        let walk = |scale: usize| self.bitmap_walk(query, k, scale, quality, allowed_ids);
+        let mut rows = self.read_past_tied_cut(k, walk);
+        self.rescore_and_sort(query, &mut rows);
+        rows.truncate(k);
         Ok(rows)
     }
 
-    /// Every admitted candidate the bitmap walk for `k` rows reads,
-    /// graph-scored, in no defined order.
+    /// `rows`, each with the score of its stored vector, clamped to the
+    /// metric's range as the scan of a bitmap's rows scores, best first.
+    fn rescore_and_sort(&self, query: &[f32], rows: &mut Vec<ScoredResult>) {
+        *rows = self.rerank_candidates_simd(query, rows);
+        for row in rows.iter_mut() {
+            row.score = self.metric.clamp_score(row.score);
+        }
+        self.metric.sort_scored_results(rows);
+    }
+
+    /// Every admitted candidate the bitmap walk for `k` rows reads, at
+    /// `scale` times its `ef_search`.
     fn bitmap_walk(
         &self,
         query: &[f32],
         k: usize,
+        scale: usize,
         quality: SearchQuality,
         allowed_ids: &roaring::RoaringBitmap,
-    ) -> Vec<ScoredResult> {
+    ) -> Walked {
         let (ef_search, max_ef) = self.bitmap_ef_range(quality, k);
+        let ef_search = ef_search.saturating_mul(scale);
         // Over-fetch to compensate for bitmap filtering
         let candidates_k = k.saturating_mul(4).max(ef_search);
 
-        let mut results =
+        let mut walked =
             self.search_hnsw_only_filtered(query, candidates_k, ef_search, allowed_ids);
 
         // Adaptive/AutoTune phase 2: a scattered spread marks the query as
         // hard, so ef widens the same way the unfiltered path escalates —
         // filtered, because the bitmap contract must survive escalation.
-        if let Some(ef) = self.escalated_bitmap_ef(ef_search, max_ef, &results) {
+        if let Some(ef) = self.escalated_bitmap_ef(ef_search, max_ef, &walked.rows) {
             let escalated_k = candidates_k.saturating_mul(2).min(10_000);
-            results = self.search_hnsw_only_filtered(query, escalated_k, ef, allowed_ids);
+            walked = self.search_hnsw_only_filtered(query, escalated_k, ef, allowed_ids);
         }
 
         // Adaptive retry: if too few results survived the bitmap filter,
@@ -110,20 +139,26 @@ impl HnswIndex {
         // same ef re-runs the identical traversal and returns the same
         // candidate set — the pre-fix behavior, which made this retry pure
         // cost.)
-        if results.len() < k && candidates_k < 10_000 {
+        if walked.rows.len() < k && candidates_k < 10_000 {
             let retry_k = (candidates_k.saturating_mul(2)).min(10_000);
             let retry_ef = (ef_search.saturating_mul(2)).min(10_000);
-            let retry_results =
-                self.search_hnsw_only_filtered(query, retry_k, retry_ef, allowed_ids);
-            // Merge retry results, deduplicating by ID
-            let existing_ids: rustc_hash::FxHashSet<u64> = results.iter().map(|r| r.id).collect();
-            for r in retry_results {
-                if !existing_ids.contains(&r.id) {
-                    results.push(r);
-                }
-            }
+            let retry = self.search_hnsw_only_filtered(query, retry_k, retry_ef, allowed_ids);
+            walked = self.merged(walked, retry);
         }
-        results
+        walked
+    }
+
+    /// The rows of a walk and of its deeper retry, each id once, best first
+    /// by the graph's score, cut where the retry was.
+    fn merged(&self, first: Walked, retry: Walked) -> Walked {
+        let mut rows = first.rows;
+        let seen: rustc_hash::FxHashSet<u64> = rows.iter().map(|row| row.id).collect();
+        rows.extend(retry.rows.into_iter().filter(|row| !seen.contains(&row.id)));
+        self.metric.sort_scored_results(&mut rows);
+        Walked {
+            rows,
+            cut: retry.cut,
+        }
     }
 
     fn bitmap_ef_range(&self, quality: SearchQuality, k: usize) -> (usize, usize) {
@@ -149,7 +184,7 @@ impl HnswIndex {
         let [first, .., last] = results else {
             return None;
         };
-        (next > current && super::search::should_escalate(self.metric, first.score, last.score))
-            .then_some(next)
+        let scattered = super::search::should_escalate(self.metric, first.score, last.score);
+        (next > current && scattered).then_some(next)
     }
 }

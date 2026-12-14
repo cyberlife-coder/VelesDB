@@ -1,0 +1,271 @@
+//! A walk's cut inside a tie of the graph: the rows the graph ties compete
+//! for the page by their stored scores, the walk read deeper to find them.
+
+use crate::distance::DistanceMetric;
+use crate::index::hnsw::auto_walks;
+use crate::index::hnsw::index::HnswIndex;
+use crate::index::VectorIndex;
+use crate::scored_result::ScoredResult;
+use crate::SearchQuality;
+
+use super::{Walked, DEEPER_WALKS};
+
+const QUERY: [f32; 2] = [1.0, 0.0];
+
+const ADAPTIVE: SearchQuality = SearchQuality::Adaptive {
+    min_ef: 32,
+    max_ef: 512,
+};
+
+/// `rows` rows the Jaccard graph ties at zero, and whose stored vectors rank
+/// them by id, highest first.
+fn tied(rows: u16) -> HnswIndex {
+    let index = HnswIndex::new(2, DistanceMetric::Jaccard).expect("test: index");
+    for id in 0..rows {
+        index.insert(u64::from(id), &[1e-12 * f32::from(id + 1), 0.0]);
+    }
+    index
+}
+
+/// The same under Cosine, whose stored form is the normalized vector.
+fn tied_under_cosine() -> HnswIndex {
+    let index = HnswIndex::new(2, DistanceMetric::Cosine).expect("test: index");
+    for id in 0..128_u16 {
+        index.insert(u64::from(id), &[1e-10 * f32::from(id), 1.0]);
+    }
+    index
+}
+
+/// 128 rows no two of which the Cosine graph ties, nearest first by id.
+fn separated() -> HnswIndex {
+    let index = HnswIndex::new(2, DistanceMetric::Cosine).expect("test: index");
+    for id in 1..=128_u16 {
+        index.insert(u64::from(id), &[1.0, 0.01 * f32::from(id)]);
+    }
+    index
+}
+
+fn bits(rows: &[ScoredResult]) -> Vec<(u64, u32)> {
+    rows.iter().map(|r| (r.id, r.score.to_bits())).collect()
+}
+
+fn ids_where(rows: u32, admit: impl Fn(u32) -> bool) -> roaring::RoaringBitmap {
+    (0..rows).filter(|&id| admit(id)).collect()
+}
+
+/// The best `k` of `rows` by the score of their stored vectors.
+fn best_by_stored(index: &HnswIndex, rows: &[ScoredResult], k: usize) -> Vec<(u64, u32)> {
+    let mut rescored = index.rerank_candidates_simd(&QUERY, rows);
+    index.metric.sort_scored_results(&mut rescored);
+    rescored.truncate(k);
+    bits(&rescored)
+}
+
+#[test]
+fn the_graph_ties_rows_their_stored_vectors_tell_apart() {
+    for index in [tied(128), tied_under_cosine()] {
+        let walked = index.search_hnsw_only(&QUERY, 128, 512);
+        assert_eq!(walked.len(), 128);
+        let first = walked[0].score.to_bits();
+        assert!(walked.iter().all(|row| row.score.to_bits() == first));
+        let ranked: Vec<u64> = best_by_stored(&index, &walked, 128)
+            .iter()
+            .map(|&(id, _)| id)
+            .collect();
+        assert_eq!(ranked, (0..128).rev().collect::<Vec<u64>>());
+    }
+}
+
+#[test]
+fn a_cut_inside_a_tie_is_read_past_until_the_walk_covers_the_index() {
+    for index in [tied(128), tied_under_cosine()] {
+        let exact = bits(&index.brute_force_search_rayon(&QUERY, 70));
+        for quality in [
+            SearchQuality::Fast,
+            SearchQuality::Balanced,
+            SearchQuality::Accurate,
+            SearchQuality::Custom(64),
+            ADAPTIVE,
+        ] {
+            let rows = index
+                .search_with_quality(&QUERY, 70, quality)
+                .expect("test: search");
+            assert_eq!(bits(&rows), exact, "{quality:?}");
+            let batch = index
+                .search_batch_parallel(&[&QUERY], 70, quality)
+                .expect("test: batch");
+            assert_eq!(bits(&batch[0]), exact, "batch {quality:?}");
+        }
+    }
+}
+
+#[test]
+fn a_bitmap_walk_that_covers_the_index_returns_the_exact_page() {
+    let index = tied(128);
+    let evens = ids_where(128, |id| id % 2 == 0);
+    for quality in [
+        SearchQuality::Fast,
+        SearchQuality::Balanced,
+        SearchQuality::Accurate,
+        SearchQuality::Custom(64),
+        ADAPTIVE,
+    ] {
+        for k in [3, 20, 40] {
+            let rows = index
+                .search_with_quality_and_bitmap(&QUERY, k, quality, &evens)
+                .expect("test: bitmap search");
+            let exact = index
+                .full_scan_with_bitmap(&QUERY, k, &evens)
+                .expect("test: scan");
+            assert_eq!(bits(&rows), bits(&exact), "{quality:?} k={k}");
+        }
+    }
+}
+
+/// Fewer admitted rows than the page asks for: the last admitted row is the
+/// one the cut is compared with.
+#[test]
+fn a_bitmap_walk_left_short_reads_on_to_the_rest_of_its_tie() {
+    let index = tied(128);
+    let eighths = ids_where(128, |id| id % 8 == 0);
+    let rows = index
+        .search_with_quality_and_bitmap(&QUERY, 10, SearchQuality::Custom(16), &eighths)
+        .expect("test: bitmap search");
+    let exact = index
+        .full_scan_with_bitmap(&QUERY, 10, &eighths)
+        .expect("test: scan");
+    assert_eq!(bits(&rows), bits(&exact));
+}
+
+#[test]
+fn a_cut_that_splits_no_tie_costs_no_second_walk() {
+    let index = separated();
+    let before = auto_walks();
+    let rows = index
+        .search_with_quality(&QUERY, 70, SearchQuality::Balanced)
+        .expect("test: search");
+    assert_eq!(auto_walks() - before, 1);
+    assert_eq!(rows.len(), 70);
+    assert_eq!(bits(&rows), best_by_stored(&index, &rows, 70));
+}
+
+/// The under-filled first walk runs its one retry, which stops on the only
+/// admitted row: the row read past it does not tie it, and nothing is read
+/// deeper.
+#[test]
+fn a_walk_that_stops_on_an_admitted_row_is_not_read_deeper() {
+    let index = separated();
+    let only = ids_where(129, |id| id == 32);
+    let before = auto_walks();
+    let rows = index
+        .search_with_quality_and_bitmap(&QUERY, 1, SearchQuality::Custom(16), &only)
+        .expect("test: bitmap search");
+    assert_eq!(auto_walks() - before, 2);
+    assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [32]);
+}
+
+/// The premise of reading past a tie under Cosine and Jaccard only: under
+/// the other metrics the graph's score is the stored vector's, bit for bit.
+#[test]
+fn the_other_metrics_score_a_row_in_the_graph_as_its_stored_vector_does() {
+    for metric in [
+        DistanceMetric::Euclidean,
+        DistanceMetric::DotProduct,
+        DistanceMetric::Hamming,
+    ] {
+        for dimension in [4_u64, 16, 67] {
+            let spread = |id: u64| -> Vec<f32> {
+                (0..dimension)
+                    .map(|axis| {
+                        let mixed = (id * 31 + axis * 17).wrapping_mul(2_654_435_761) % 1_000;
+                        f32::from(u16::try_from(mixed).expect("test: below 1000")) / 1_000.0
+                    })
+                    .collect()
+            };
+            let size = usize::try_from(dimension).expect("test: dimension");
+            let index = HnswIndex::new(size, metric).expect("test: index");
+            for id in 0..150 {
+                index.insert(id, &spread(id));
+            }
+            let query = spread(1_000);
+            let walked = index.search_hnsw_only(&query, 150, 600);
+            assert!(walked.len() > 100, "{metric:?} {dimension}");
+            let stored = index.rerank_candidates_simd(&query, &walked);
+            assert_eq!(bits(&walked), bits(&stored), "{metric:?} {dimension}");
+        }
+    }
+}
+
+/// A tie wider than the escalation reads: two deeper walks, then the best
+/// rows by stored score among those the last walk read — not a scan of the
+/// index.
+#[test]
+fn the_escalation_stops_after_two_deeper_walks() {
+    let index = tied(2_000);
+    let rows = index
+        .search_with_quality(&QUERY, 20, ADAPTIVE)
+        .expect("test: search");
+    let deepest = (20 << DEEPER_WALKS) + 1;
+    let read = index.graph_candidates(&QUERY, ADAPTIVE, deepest, deepest, deepest);
+    assert_eq!(read.len(), deepest);
+    assert_eq!(bits(&rows), best_by_stored(&index, &read, 20));
+    // An approximation, as the walk is: the tie reaches past what it read.
+    let exact = index.brute_force_search_rayon(&QUERY, 20);
+    assert_ne!(bits(&rows), bits(&exact));
+}
+
+#[test]
+fn a_bitmap_walk_stops_after_two_deeper_walks() {
+    let index = tied(2_000);
+    let every = ids_where(2_000, |_| true);
+    let before = auto_walks();
+    let rows = index
+        .search_with_quality_and_bitmap(&QUERY, 3, SearchQuality::Custom(16), &every)
+        .expect("test: bitmap search");
+    assert_eq!(auto_walks() - before, 1 + DEEPER_WALKS);
+    let deepest = 16 << DEEPER_WALKS;
+    let read = index
+        .search_hnsw_only_filtered(&QUERY, deepest, deepest, &every)
+        .rows;
+    assert_eq!(read.len(), deepest);
+    assert_eq!(bits(&rows), best_by_stored(&index, &read, 3));
+}
+
+#[test]
+fn a_walk_is_read_deeper_only_while_its_cut_ties_the_last_row_kept() {
+    let index = tied(128);
+    let row = |id: u64, score: f32| ScoredResult::new(id, score);
+    let scales = |walks: &[Walked]| -> Vec<usize> {
+        let mut asked = Vec::new();
+        index.read_past_tied_cut(2, |scale| {
+            asked.push(scale);
+            let walk = &walks[asked.len() - 1];
+            Walked {
+                rows: walk.rows.clone(),
+                cut: walk.cut,
+            }
+        });
+        asked
+    };
+    let walk = |scores: &[f32], cut: Option<f32>| Walked {
+        rows: (0..)
+            .zip(scores)
+            .map(|(id, &score)| row(id, score))
+            .collect(),
+        cut,
+    };
+    // No tie at the cut, a walk that ran out, no row kept: one walk.
+    assert_eq!(scales(&[walk(&[0.9, 0.8], Some(0.7))]), [1]);
+    assert_eq!(scales(&[walk(&[0.9, 0.8], None)]), [1]);
+    assert_eq!(scales(&[walk(&[], Some(0.7))]), [1]);
+    // A tie the second walk reads past.
+    let tie = || walk(&[0.9, 0.8], Some(0.8));
+    assert_eq!(scales(&[tie(), walk(&[0.9, 0.8, 0.8], Some(0.7))]), [1, 2]);
+    // Fewer rows than the page: the last one is the row kept.
+    assert_eq!(
+        scales(&[walk(&[0.8], Some(0.8)), walk(&[0.8], None)]),
+        [1, 2]
+    );
+    // A tie no walk reads past: two deeper walks, no more.
+    assert_eq!(scales(&[tie(), tie(), tie(), tie()]), [1, 2, 4]);
+}

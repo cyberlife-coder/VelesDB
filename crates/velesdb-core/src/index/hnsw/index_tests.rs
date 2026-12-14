@@ -3527,8 +3527,12 @@ fn bitmap_underfill_retry_widens_ef_and_finds_more_matches() {
     // Mechanism pin: doubling candidates_k at the SAME ef returns the exact
     // same survivor set — candidates_k beyond ef only raises a truncation
     // limit the ef-bounded heap never reaches.
-    let base = index.search_hnsw_only_filtered(&query, candidates_k, ef, &bitmap);
-    let same_ef_double_k = index.search_hnsw_only_filtered(&query, candidates_k * 2, ef, &bitmap);
+    let base = index
+        .search_hnsw_only_filtered(&query, candidates_k, ef, &bitmap)
+        .rows;
+    let same_ef_double_k = index
+        .search_hnsw_only_filtered(&query, candidates_k * 2, ef, &bitmap)
+        .rows;
     let base_ids: Vec<u64> = base.iter().map(|r| r.id).collect();
     let double_k_ids: Vec<u64> = same_ef_double_k.iter().map(|r| r.id).collect();
     assert_eq!(

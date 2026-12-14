@@ -197,6 +197,12 @@ impl HnswIndex {
     /// them. An index built without exact distances
     /// ([`Self::new_fast_insert`]) returns the graph's score.
     ///
+    /// Under Cosine and Jaccard the graph can tie rows their stored vectors
+    /// tell apart. When the walk's cut falls inside such a tie it runs
+    /// again, twice as deep, at most twice; the page then holds the best
+    /// rows by stored score among those read — every row of the tie when
+    /// the walk reached its end, an approximation otherwise.
+    ///
     /// Over-fetches candidates (4× `k`) from the HNSW graph to compensate
     /// for bitmap filtering. If the initial search yields fewer than `k`
     /// bitmap-matching results, retries once with doubled `candidates_k`
@@ -353,7 +359,8 @@ impl HnswIndex {
     /// The `fetch` nearest rows a graph walk at `quality` finds, each scored
     /// on its stored vector: the best `fetch` of an oversampled pool while
     /// the index is large enough for one ([`Self::oversampled_pool`]), the
-    /// `fetch` rows the walk read past that.
+    /// `fetch` rows the walk read past that — read past a cut that splits a
+    /// tie of the graph ([`Self::rows_read_past_tied_cut`]).
     ///
     /// Only an oversampled rescoring feeds the rerank latency average: it is
     /// the one whose pool the average adapts.
@@ -369,8 +376,7 @@ impl HnswIndex {
             let walked = self.graph_candidates(query, quality, fetch, pool, needed);
             return self.rerank_sort_and_truncate(query, &walked, fetch);
         }
-        let walked = self.graph_candidates(query, quality, fetch, fetch, needed);
-        self.rerank_sort_and_truncate_timed(query, &walked, fetch).0
+        self.rows_read_past_tied_cut(query, fetch, needed, quality)
     }
 
     /// The `pool` nearest rows the graph walk of `quality` for `k` results

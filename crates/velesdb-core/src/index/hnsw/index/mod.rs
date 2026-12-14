@@ -38,6 +38,7 @@ mod rerank;
 mod search;
 #[cfg(feature = "internal-bench")]
 pub(crate) mod swap_count;
+mod tied_cut;
 mod trait_impl;
 mod vacuum;
 

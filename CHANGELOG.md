@@ -56,6 +56,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row this way takes no lock of the index. Migration: a caller that kept
   such Cosine scores and compares them bit for bit re-reads them.
 
+- **BREAKING (core, REST server, CLI, Tauri, Python, mobile): a `NEAR` page
+  cut among rows the graph ties holds the best of them by stored score**
+  (core, 2026-12-14). Under Cosine and Jaccard the graph's score is a
+  rounded `1 - distance`: it can tie rows their stored vectors tell apart.
+  A page whose cut falls inside such a tie kept whichever of the tied rows
+  the graph walk met first — in 8.2.0 with the graph's score, which hid it;
+  with the stored vector's score on every row, the page would rank rows the
+  cut did not choose by that score. After: the walk reads one row past its
+  cut, and while that row ties the last row kept it runs again twice as
+  deep, at most twice; the page then holds the best rows by stored score
+  among those read. When the walk reached the end of the index, or of the
+  rows a filter admits, that is every row of the tie and the page is exact;
+  a wider tie is cut where the last walk stopped — an approximation, as the
+  walk itself is. The rule applies to a page deeper than half the index, to
+  `mode='adaptive'` and `mode='autotune'`, and to a `NEAR` an indexed
+  filter or graph anchors restrict. A search that scores an oversampled
+  candidate pool (the other modes on a shorter page) and a
+  product-quantized search keep their pool as their approximation. Nothing
+  changes under Euclidean, DotProduct and Hamming, whose graph score is the
+  stored vector's. Cost under Cosine and Jaccard: one more row asked of each
+  such walk; up to two more walks when the cut splits a tie; and a walk
+  restricted to a bitmap scores on its stored vector every candidate it
+  admits, not only the rows it returns. Migration: none, unless a caller
+  relied on which rows of a graph tie a page returned.
+
 - **BREAKING (core, REST server, CLI, Tauri, Python, WASM): a compound one
   of whose operands is an aggregation is refused** (core, 2026-11-20).
   `SELECT COUNT(*) FROM a UNION ALL SELECT COUNT(*) FROM b` — or a `UNION`
