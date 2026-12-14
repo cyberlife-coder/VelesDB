@@ -363,6 +363,9 @@ Get collection info. Returns `null` if not found.
 List all collections. Returns an array of `Collection` objects. The wire
 carries names only (`string[]`); the SDK hydrates each name into a rich
 `Collection` via `GET /collections/{name}` (same shape as `getCollection`).
+An entry that is not a name (nor an object with a `name`) is refused with a
+`VelesDBError` coded `INVALID_RESPONSE`, not dropped; a collection deleted
+between the two calls is left out.
 
 ---
 
