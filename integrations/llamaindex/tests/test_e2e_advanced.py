@@ -32,7 +32,6 @@ try:
         VectorStoreQuery,
         VectorStoreQueryResult,
     )
-    from llamaindex_velesdb.errors import VelesDBCapabilityError
 
     VELESDB_LLAMAINDEX_AVAILABLE = True
 except ImportError:
@@ -238,16 +237,8 @@ class TestE2EAdvancedQueries:
     # Edge tests
     # ------------------------------------------------------------------
 
-    def test_query_with_hybrid_mode_falls_back_gracefully(self, temp_dir):
-        """hybrid_query does not raise a bare Exception; shape is always valid.
-
-        GIVEN: a store with 3 nodes.
-        WHEN: hybrid_query is called.
-        THEN: if hybrid is supported, returns a valid VectorStoreQueryResult
-              with matching nodes/similarities/ids lengths.
-              If hybrid is NOT supported, raises VelesDBCapabilityError, which
-              is a subclass of NotImplementedError — never a bare Exception.
-        """
+    def test_hybrid_query_returns_a_result_of_consistent_shape(self, temp_dir):
+        """hybrid_query returns nodes, similarities and ids of one length."""
         store = VelesDBVectorStore(
             path=temp_dir,
             collection_name="hybrid_fallback_adv",
@@ -263,19 +254,14 @@ class TestE2EAdvancedQueries:
         ]
         store.add(nodes)
 
-        # WHEN: attempt hybrid query
-        try:
-            result = store.hybrid_query(
-                query_str="hybrid test",
-                query_embedding=_make_vec(30),
-                similarity_top_k=3,
-                vector_weight=0.6,
-            )
-            # THEN (hybrid supported): result shape is correct
-            assert isinstance(result, VectorStoreQueryResult)
-            assert len(result.similarities) == len(result.nodes)
-            assert len(result.ids) == len(result.nodes)
-        except VelesDBCapabilityError as exc:
-            # THEN (hybrid not supported): typed error, not a bare Exception
-            assert isinstance(exc, NotImplementedError)
-            assert exc.capability  # capability attribute must be non-empty
+        result = store.hybrid_query(
+            query_str="hybrid test",
+            query_embedding=_make_vec(30),
+            similarity_top_k=3,
+            vector_weight=0.6,
+        )
+
+        assert isinstance(result, VectorStoreQueryResult)
+        assert len(result.nodes) == 3
+        assert len(result.similarities) == len(result.nodes)
+        assert len(result.ids) == len(result.nodes)

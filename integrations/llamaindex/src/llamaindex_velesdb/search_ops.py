@@ -7,8 +7,7 @@ file size under the 500 NLOC limit (US-006).
 from __future__ import annotations
 
 import logging
-import warnings
-from typing import Any, List, Optional, Tuple
+from typing import Any, List, Optional
 
 from llama_index.core.vector_stores.types import (
     VectorStoreQuery,
@@ -17,11 +16,10 @@ from llama_index.core.vector_stores.types import (
 
 from velesdb_common.fusion import build_fusion_strategy as _build_fusion_strategy_fn
 from velesdb_common.scores import fused_higher_is_better
+from velesdb_common.search import resolve_search_quality, vector_search
 
-from llamaindex_velesdb.errors import VelesDBCapabilityError
 from llamaindex_velesdb.security import (
     validate_k,
-    validate_search_quality,
     validate_text,
     validate_batch_size,
     validate_weight,
@@ -31,8 +29,6 @@ from llamaindex_velesdb.security import (
     validate_column_name,
 )
 
-from velesdb import SearchOptions as _SearchOptions
-from velesdb import VelesDBError as _VelesDBError
 
 logger = logging.getLogger(__name__)
 
@@ -123,149 +119,23 @@ class SearchOpsMixin:
             validate_sparse_vector(sparse_vector)
         sparse_index_name = kwargs.get("sparse_index_name")
 
-        quality = kwargs.get("search_quality", getattr(self, "_search_quality", None))
-        if quality is not None:
-            quality = validate_search_quality(quality)
-
-        core_filter = self._metadata_filters_to_core_filter(query.filters)
-
-        if sparse_vector is not None and core_filter is not None:
-            raise ValueError(
-                "sparse_vector cannot be combined with metadata filters. "
-                "Apply filters separately or omit the sparse_vector."
-            )
-
-        results, higher_is_better = self._execute_query(
+        quality = resolve_search_quality(
+            kwargs.get("search_quality"),
+            getattr(self, "_search_quality", None),
+            sparse_vector,
+        )
+        # The dispatch is velesdb_common.search's, shared with the LangChain
+        # store: quality and sparse vector apply next to a filter, and an
+        # engine failure propagates instead of a dense-only answer.
+        results, fused = vector_search(
             collection, query.query_embedding, k,
+            filter=self._metadata_filters_to_core_filter(query.filters),
+            search_quality=quality,
             sparse_vector=sparse_vector,
             sparse_index_name=sparse_index_name,
-            core_filter=core_filter,
-            search_quality=quality,
         )
-
+        higher_is_better = fused or self._metric_higher_is_better()
         return self._build_query_result(results, higher_is_better=higher_is_better)
-
-    def _execute_query(
-        self,
-        collection: Any,
-        query_embedding: List[float],
-        k: int,
-        *,
-        sparse_vector: Optional[dict] = None,
-        sparse_index_name: Optional[str] = None,
-        core_filter: Optional[dict] = None,
-        search_quality: Optional[str] = None,
-    ) -> Tuple[List[dict], bool]:
-        """Execute the appropriate search variant on the collection.
-
-        Dispatch order: filtered → sparse → quality-aware → plain dense.
-        *search_quality* is ignored when *core_filter* or *sparse_vector*
-        is set so those paths are not affected.
-
-        Args:
-            collection: VelesDB collection object.
-            query_embedding: Dense query vector.
-            k: Number of results to return.
-            sparse_vector: Optional sparse vector dict for hybrid search.
-            sparse_index_name: Optional named sparse index to query.
-            core_filter: Optional metadata filter dict.
-            search_quality: Optional quality preset string.
-
-        Returns:
-            The search result dicts, and whether their scores are
-            higher-is-better.
-        """
-        if core_filter is not None:
-            search_with_filter = getattr(collection, "search_with_filter", None)
-            if search_with_filter is None:
-                # Capability gap: the backing collection is either a
-                # legacy type (GraphCollection, MetadataCollection) or
-                # the python binding version predates the
-                # search_with_filter surface. Raise a typed exception
-                # so callers that wrap the query in a try/except can
-                # branch on it — `NotImplementedError` was too generic
-                # for integration code that also treats "method not
-                # yet wired" as a runtime failure.
-                raise VelesDBCapabilityError(
-                    capability="search_with_filter",
-                    remediation=(
-                        "MetadataFilters require a vector collection that "
-                        "exposes search_with_filter. Recreate the collection "
-                        "with collection_type='vector' (or upgrade the "
-                        "velesdb python binding), or remove the filter from "
-                        "the VectorStoreQuery to fall back to dense search."
-                    ),
-                )
-            results = search_with_filter(query_embedding, top_k=k, filter=core_filter)
-            return results, self._metric_higher_is_better()
-
-        if sparse_vector is not None:
-            return self._run_sparse_search(
-                collection, query_embedding, sparse_vector, k,
-                sparse_index_name=sparse_index_name,
-            )
-
-        if search_quality is not None:
-            results = collection.search_with_quality(
-                query_embedding, quality=search_quality, top_k=k,
-            )
-            return results, self._metric_higher_is_better()
-
-        results = collection.search_request(_SearchOptions(vector=query_embedding, k=k))
-        return results, self._metric_higher_is_better()
-
-    def _run_sparse_search(
-        self,
-        collection: Any,
-        query_embedding: List[float],
-        sparse_vector: dict,
-        k: int,
-        *,
-        sparse_index_name: Optional[str] = None,
-    ) -> Tuple[List[dict], bool]:
-        """Run hybrid dense+sparse search, degrading to dense-only on failure.
-
-        Args:
-            collection: VelesDB collection object.
-            query_embedding: Dense query vector.
-            sparse_vector: Sparse vector dict mapping int term IDs to float weights.
-            k: Number of results to return.
-            sparse_index_name: Optional named sparse index to target.
-
-        Returns:
-            The search result dicts, and whether their scores are
-            higher-is-better: always for the fused dense+sparse results, the
-            metric's direction for the dense-only fallback.
-        """
-        search_kwargs: dict[str, Any] = {
-            "vector": query_embedding,
-            "sparse_vector": sparse_vector,
-            "k": k,
-        }
-        if sparse_index_name is not None:
-            search_kwargs["sparse_index_name"] = sparse_index_name
-
-        try:
-            # A sparse branch is higher-is-better, so the fused scores never
-            # stay in a distance metric's units (core's
-            # FusionStrategy::fused_direction over mixed branches).
-            return collection.search_request(_SearchOptions(**search_kwargs)), True
-        except (RuntimeError, ValueError, _VelesDBError):
-            # Since Wave 3 Commit 2, `VELES-015 SearchNotSupported` is
-            # routed to `ValueError` and other sparse-search failures
-            # from the Rust layer surface as `VelesDBError` subclasses
-            # rather than flat `RuntimeError`. Catching all three keeps
-            # the dense-only fallback path intact.
-            warnings.warn(
-                "sparse_vector was provided but the collection does not have a sparse "
-                "index (no sparse vectors have been inserted). Falling back to "
-                "dense-only search. Insert points with sparse_vectors to enable "
-                "hybrid dense+sparse retrieval.",
-                UserWarning,
-                stacklevel=2,
-            )
-            results = collection.search_request(_SearchOptions(vector=query_embedding, k=k))
-            return results, self._metric_higher_is_better()
 
     def query_with_score_threshold(
         self,

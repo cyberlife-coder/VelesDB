@@ -10,7 +10,6 @@ from llama_index.core.vector_stores.types import (
     MetadataFilter,
     MetadataFilters,
     VectorStoreQuery,
-    VectorStoreQueryResult,
 )
 
 try:
@@ -165,11 +164,6 @@ class _RecordingCollection:
         return []
 
 
-class _SearchOnlyCollection:
-    def search(self, vector, top_k=10):
-        return []
-
-
 class _RecordingDatabase:
     def __init__(self, collection_to_create):
         self.collection = None
@@ -216,24 +210,6 @@ class TestQueryFilterTranslation:
         assert recording_collection.search_filter == {
             "condition": {"type": "eq", "field": "language", "value": "python"}
         }
-
-    def test_query_with_filters_fails_if_search_with_filter_is_missing(self, temp_dir):
-        """Regression for Sprint 1.5 S1.5-04: typed capability error."""
-        from llamaindex_velesdb.errors import VelesDBCapabilityError
-
-        store = VelesDBVectorStore(path=temp_dir, collection_name="filter_missing_method")
-        store._collection = _SearchOnlyCollection()
-        store._dimension = 3
-
-        query = VectorStoreQuery(
-            query_embedding=[0.1, 0.2, 0.3],
-            similarity_top_k=5,
-            filters=MetadataFilters(filters=[MetadataFilter(key="language", value="python")]),
-        )
-
-        with pytest.raises(VelesDBCapabilityError, match="search_with_filter") as excinfo:
-            store.query(query)
-        assert excinfo.value.capability == "search_with_filter"
 
 
 class TestVelesDBVectorStoreAdvanced:
@@ -755,8 +731,7 @@ class TestV15Features:
         assert "dense2" in ids
 
     def test_query_with_sparse_vector_kwarg(self, vector_store):
-        """Test query() accepts sparse_vector kwarg and degrades gracefully when no sparse index exists."""
-        # Add nodes first
+        """query() fuses the dense and the sparse ranking."""
         nodes = [
             TextNode(
                 text="Hybrid search test",
@@ -764,21 +739,17 @@ class TestV15Features:
                 embedding=[0.1, 0.2, 0.3] + [0.0] * 765,
             ),
         ]
-        vector_store.add(nodes)
+        vector_store.add(nodes, sparse_vectors=[{0: 1.0}])
 
         query = VectorStoreQuery(
             query_embedding=[0.1, 0.2, 0.3] + [0.0] * 765,
             similarity_top_k=5,
         )
 
-        # sparse_vector on a collection without a sparse index either warns and
-        # falls back to dense, or succeeds silently — both are correct outcomes.
         result = vector_store.query(query, sparse_vector={0: 1.0})
 
-        assert isinstance(result, VectorStoreQueryResult)
-        assert len(result.nodes) >= 1
-        assert "hybrid1" in result.ids
-        assert len(result.similarities) == len(result.nodes)
+        assert result.ids == ["hybrid1"]
+        assert len(result.similarities) == len(result.nodes) == 1
 
     def test_train_pq_calls_db_train_pq(self, temp_dir):
         """Test that train_pq delegates to db.train_pq with correct args."""

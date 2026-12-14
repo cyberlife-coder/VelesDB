@@ -803,23 +803,20 @@ class TestV15Features:
         assert isinstance(ids[0], str)
 
     def test_similarity_search_with_sparse_vector_kwarg(self, temp_db_path, embeddings):
-        """Test similarity_search accepts sparse_vector kwarg."""
+        """similarity_search fuses the dense and the sparse ranking."""
         vectorstore = VelesDBVectorStore(
             embedding=embeddings,
             path=temp_db_path,
             collection_name="test_sparse_search",
         )
 
-        vectorstore.add_texts(["Hello world", "Sparse test"])
-
-        # Should run without error -- hybrid dense+sparse via RRF
-        results = vectorstore.similarity_search(
-            "test", k=2, sparse_vector={0: 1.0},
+        vectorstore.add_texts(
+            ["Hello world", "Sparse test"], sparse_vectors=[{0: 1.0}, {3: 1.0}]
         )
 
-        assert isinstance(results, list)
-        assert len(results) >= 1  # dense fallback returns matching nodes
-        assert all(isinstance(doc, Document) for doc in results)
+        results = vectorstore.similarity_search("test", k=2, sparse_vector={0: 1.0})
+
+        assert sorted(doc.page_content for doc in results) == ["Hello world", "Sparse test"]
 
     def test_add_texts_with_named_sparse_vectors(self, temp_db_path, embeddings):
         """add_texts accepts named sparse vectors (dict[str, dict[int, float]]),

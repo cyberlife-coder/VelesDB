@@ -208,6 +208,28 @@ Accepted values:
 | `"custom:N"` | Explicit ef_search (e.g. `"custom:256"`) |
 | `"adaptive:MIN:MAX"` | Adaptive ef range (e.g. `"adaptive:32:512"`) |
 
+The preset applies next to a filter too. A dense + sparse search
+(`sparse_vector=...`) takes no preset: the store's default is not applied to
+it, and a `search_quality` passed in the same call is refused with a
+`ValueError`.
+
+#### Dense + sparse search
+
+```python
+vectorstore.add_texts(["alpha", "beta"], sparse_vectors=[{4: 1.0}, {7: 0.5}])
+
+results = vectorstore.similarity_search(
+    "alpha", k=2, sparse_vector={4: 1.0}, filter=None,
+)
+```
+
+The two rankings are fused by the engine (the scores are fused scores, higher
+is better under every metric), and `filter` restricts both. A search that cannot run
+— the collection holds no sparse vectors, `sparse_index_name` names an index
+that does not exist — raises the engine's error (`ValueError`, `VELES-009`):
+the dense results are not returned in its place. `sparse_index_name` without
+`sparse_vector` is refused.
+
 #### `similarity_search_with_ef(query, ef_search, k)`
 
 Search with an explicit HNSW `ef_search` parameter to trade query latency for recall.

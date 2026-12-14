@@ -124,6 +124,13 @@ wheel and on the tree binding.
 | `all_of` / `any_of` / `negate` | function | `and` / `or` / `not`; what goes under `negate` is built with `exact=True` |
 | `as_filter` | function | Wraps a condition as the filter object the binding takes; `None` stays "no filter" |
 
+**Search dispatch** (`velesdb_common.search`)
+
+| Export | Type | Description |
+|--------|------|-------------|
+| `vector_search` | function | Runs the engine search a set of options asks for (`filter`, `ef_search`, `search_quality`, `sparse_vector`, `sparse_index_name`) and says whether the scores are fused. An engine error propagates; `search_quality` / `ef_search` next to `sparse_vector`, and `sparse_index_name` without one, are refused |
+| `resolve_search_quality` | function | The preset of one search: the one asked for in the call, else the store's default — which a dense + sparse search does not take |
+
 **Graph helpers**
 
 | Export | Type | Description |

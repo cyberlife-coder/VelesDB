@@ -18,7 +18,6 @@ under euclidean/hamming), as LangChain's contract for that method allows.
 import asyncio
 import shutil
 import tempfile
-import warnings
 from typing import Dict, List
 
 import pytest
@@ -114,17 +113,6 @@ def test_fused_hybrid_scores_pass_through(db_dir):
     )
     assert relevance == fused
     assert _texts(relevance)[0] == "near"
-
-
-@pytest.mark.parametrize("metric", ["euclidean", "cosine"])
-def test_a_sparse_search_that_falls_back_to_dense_is_scored_as_dense(db_dir, metric):
-    store = _store(db_dir, metric)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        fallback = store.similarity_search_with_relevance_scores(
-            QUERY, k=3, sparse_vector={1: 1.0}
-        )
-    assert fallback == store.similarity_search_with_relevance_scores(QUERY, k=3)
 
 
 def test_graph_retriever_threshold_keeps_the_closest_seeds(db_dir):

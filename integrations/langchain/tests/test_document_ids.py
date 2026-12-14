@@ -10,7 +10,6 @@ stored ``_int_id`` as if it were the caller's metadata.
 from __future__ import annotations
 
 import pytest
-from langchain_core.documents import Document
 
 from velesdb_common.ids import point_id
 

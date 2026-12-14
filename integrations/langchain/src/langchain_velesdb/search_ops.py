@@ -16,6 +16,7 @@ from langchain_core.documents import Document
 from langchain_core.runnables.config import run_in_executor
 from velesdb_common.arguments import refuse_unknown_kwargs, validate_score_threshold
 from velesdb_common.scores import metric_higher_is_better, to_similarity
+from velesdb_common.search import resolve_search_quality, vector_search
 
 from langchain_velesdb._common import (
     _results_to_docs,
@@ -25,7 +26,6 @@ from langchain_velesdb.mmr import MMRSearchMixin
 from langchain_velesdb.multi_query_ops import MultiQueryOpsMixin
 from langchain_velesdb.security import (
     validate_k,
-    validate_search_quality,
     validate_text,
     validate_weight,
     validate_sparse_vector,
@@ -34,8 +34,6 @@ from langchain_velesdb.security import (
     validate_column_name,
 )
 
-from velesdb import SearchOptions as _SearchOptions
-from velesdb import VelesDBError as _VelesDBError
 
 logger = logging.getLogger(__name__)
 
@@ -78,29 +76,23 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
         query_embedding: List[float],
         k: int,
         *,
-        filter: Optional[dict] = None,
-        ef_search: Optional[int] = None,
         ids_only: bool = False,
-        sparse_vector: Optional[dict] = None,
-        sparse_index_name: Optional[str] = None,
-        search_quality: Optional[str] = None,
+        **options: Any,
     ) -> Tuple[List[dict], bool]:
-        """Run the appropriate core vector search variant.
+        """Run the engine search the options ask for.
 
-        Dispatch order: sparse → ids_only → quality → ef_search → filtered
-        → plain.  ``filter`` combines with ``search_quality`` / ``ef_search``
-        through the binding's ``search_with_quality_and_filter``; see
-        :meth:`_run_dense_search` for the ef/filter sub-path.
+        The dispatch — which binding call honours ``filter``, ``ef_search``,
+        ``search_quality``, ``sparse_vector`` and ``sparse_index_name`` — is
+        :func:`velesdb_common.search.vector_search`'s, shared with the
+        LlamaIndex store. An engine failure propagates: a dense+sparse search
+        that cannot run is not answered with the dense results.
 
         Args:
             query_embedding: Dense query vector.
             k: Number of results to return.
-            filter: Optional metadata filter dict.
-            ef_search: Optional custom HNSW ef_search parameter.
-            ids_only: If True, return only IDs and scores.
-            sparse_vector: Optional sparse vector dict for hybrid search.
-            sparse_index_name: Optional name of the sparse index to query.
-            search_quality: Optional quality preset string.
+            ids_only: If True, return only IDs and scores (``filter`` is the
+                one option read then).
+            **options: The keyword options of ``vector_search``.
 
         Returns:
             The result dicts, and whether their scores are fused dense+sparse
@@ -110,53 +102,11 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
         collection = self._open_existing_collection()
         if collection is None:
             return [], False
-
-        if sparse_vector is not None:
-            return self._run_sparse_search(
-                collection, query_embedding, sparse_vector, k,
-                filter=filter, sparse_index_name=sparse_index_name,
-            )
-
-        results = self._run_unfused_search(
-            collection, query_embedding, k,
-            filter=filter, ef_search=ef_search, ids_only=ids_only,
-            search_quality=search_quality,
-        )
-        return results, False
-
-    def _run_unfused_search(
-        self,
-        collection: Any,
-        query_embedding: List[float],
-        k: int,
-        *,
-        filter: Optional[dict],
-        ef_search: Optional[int],
-        ids_only: bool,
-        search_quality: Optional[str],
-    ) -> List[dict]:
-        """The dense-only variants of :meth:`_run_scored_vector_search`."""
         if ids_only:
-            return self._run_ids_search(collection, query_embedding, k, filter)
-
-        if search_quality is not None and filter is not None:
-            # The binding's filtered-quality leaf honours both, and resolves
-            # ef_search over the preset exactly like the unfiltered dispatch
-            # below (#2302).
-            return collection.search_with_quality_and_filter(
-                query_embedding, top_k=k, filter=filter,
-                ef_search=ef_search, quality=search_quality,
-            )
-
-        if search_quality is not None and ef_search is None:
-            return collection.search_with_quality(
-                query_embedding, quality=search_quality, top_k=k,
-            )
-
-        # ef_search given alongside search_quality: the explicit ef_search wins
-        # (same precedence as the core read gate); quality is not applied.
-        return self._run_dense_search(collection, query_embedding, k,
-                                      ef_search=ef_search, filter=filter)
+            return self._run_ids_search(
+                collection, query_embedding, k, options.get("filter")
+            ), False
+        return vector_search(collection, query_embedding, k, **options)
 
     def _run_ids_search(
         self,
@@ -172,91 +122,6 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
             )
             return [{"id": r["id"], "score": r["score"]} for r in results]
         return collection.search_ids(query_embedding, top_k=k)
-
-    def _run_dense_search(
-        self,
-        collection: Any,
-        query_embedding: List[float],
-        k: int,
-        *,
-        ef_search: Optional[int] = None,
-        filter: Optional[dict] = None,
-    ) -> List[dict]:
-        """Run plain dense search, optionally with ef_search and/or filter.
-
-        ``ef_search`` combined with ``filter`` routes through the binding's
-        ``search_with_quality_and_filter`` (#2302).
-        """
-        if ef_search is not None:
-            if filter is not None:
-                return collection.search_with_quality_and_filter(
-                    query_embedding, top_k=k, filter=filter, ef_search=ef_search,
-                )
-            return collection.search_with_ef(query_embedding, top_k=k, ef_search=ef_search)
-        if filter is not None:
-            return collection.search_with_filter(query_embedding, top_k=k, filter=filter)
-        return collection.search_request(_SearchOptions(vector=query_embedding, k=k))
-
-    def _run_sparse_search(
-        self,
-        collection: Any,
-        query_embedding: List[float],
-        sparse_vector: dict,
-        k: int,
-        *,
-        filter: Optional[dict] = None,
-        sparse_index_name: Optional[str] = None,
-    ) -> Tuple[List[dict], bool]:
-        """Run hybrid dense+sparse search, degrading to dense-only on failure.
-
-        The PyO3 ``search()`` method accepts ``sparse_vector`` and
-        ``sparse_index_name`` as keyword arguments for hybrid RRF fusion.
-
-        Args:
-            collection: VelesDB collection object.
-            query_embedding: Dense query vector.
-            sparse_vector: Sparse vector dict mapping int term IDs to float weights.
-            k: Number of results to return.
-            filter: Optional metadata filter dict.
-            sparse_index_name: Optional named sparse index to query (e.g. for
-                BGE-M3 multi-model embeddings). ``None`` uses the default index.
-
-        Returns:
-            The search result dicts, and whether they are fused: ``True`` for
-            the hybrid results, ``False`` for the dense-only fallback, whose
-            scores are the metric's own.
-        """
-        search_kwargs: dict[str, Any] = {
-            "vector": query_embedding,
-            "sparse_vector": sparse_vector,
-            "k": k,
-        }
-        if sparse_index_name is not None:
-            search_kwargs["sparse_index_name"] = sparse_index_name
-        if filter is not None:
-            search_kwargs["filter"] = filter
-
-        try:
-            # A sparse branch is higher-is-better, so the fused scores never
-            # stay in a distance metric's units (core's
-            # FusionStrategy::fused_direction over mixed branches).
-            return collection.search_request(_SearchOptions(**search_kwargs)), True
-        except (RuntimeError, TypeError, ValueError, _VelesDBError) as exc:
-            # Since Wave 3 Commit 2, `VELES-015 SearchNotSupported` is
-            # routed to `ValueError`, and other sparse-search failures
-            # from the Rust layer surface as `VelesDBError` subclasses
-            # rather than flat `RuntimeError`. Catching all three keeps
-            # the dense-only fallback path intact.
-            logger.warning(
-                "Hybrid sparse search failed (%s); falling back to dense-only search. "
-                "Ensure the collection was indexed with sparse vectors to enable hybrid search.",
-                exc,
-            )
-            if filter is not None:
-                results = collection.search_with_filter(query_embedding, top_k=k, filter=filter)
-            else:
-                results = collection.search_request(_SearchOptions(vector=query_embedding, k=k))
-            return results, False
 
     def similarity_search(
         self,
@@ -341,9 +206,11 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
         if sparse_vector is not None:
             validate_sparse_vector(sparse_vector)
         sparse_index_name = kwargs.get("sparse_index_name")
-        quality = kwargs.get("search_quality", getattr(self, "_search_quality", None))
-        if quality is not None:
-            quality = validate_search_quality(quality)
+        quality = resolve_search_quality(
+            kwargs.get("search_quality"),
+            getattr(self, "_search_quality", None),
+            sparse_vector,
+        )
         query_embedding = self._embedding.embed_query(query)
         results, fused = self._run_scored_vector_search(
             query_embedding, k,

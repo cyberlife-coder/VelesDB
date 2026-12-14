@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — LangChain, LlamaIndex: a dense + sparse search that cannot
+  run raises; the dense results are no longer returned in its place**
+  (integrations, 2026-12-14). Any failure of a search with `sparse_vector` —
+  the collection holds no sparse vectors, `sparse_index_name` names an index
+  that does not exist, any other engine error — was caught and answered
+  with the dense-only results: LangChain logged the error, LlamaIndex
+  replaced it by a warning that "the collection does not have a sparse
+  index", true or not. A caller that asked for a hybrid ranking got another
+  one and no error. After: both stores run the search through one dispatch,
+  `velesdb_common.search.vector_search`, and the engine's error propagates
+  (`ValueError`, `[VELES-009] ... Sparse index '<name>' not found`).
+  `sparse_index_name` without `sparse_vector` is refused, and so is a
+  `search_quality` passed next to a `sparse_vector` — the dense + sparse
+  search of the admitted `velesdb` releases takes no preset; the store's
+  default preset is simply not applied to it. `llamaindex_velesdb.errors`
+  and its `VelesDBCapabilityError` are removed: it was raised only for a
+  binding without `search_with_filter`, which the declared floor has.
+  **What to change:** write the sparse vectors before searching with one
+  (`add_texts(..., sparse_vectors=...)`, `add(nodes, sparse_vectors=...)`),
+  or drop `sparse_vector` from a search on a dense-only collection; drop an
+  `except VelesDBCapabilityError`.
+
 - **BREAKING — LlamaIndex: a `MetadataFilters` selects what LlamaIndex's
   reference filter selects, on every `velesdb` the package admits**
   (integrations, 2026-12-14). Each comparison was handed to the engine as it
@@ -1601,6 +1623,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file. Anything else is now a usage error (exit 2).
 
 ### Fixed
+
+- **LlamaIndex: `search_quality` and `sparse_vector` apply to a filtered
+  query** (integrations, 2026-12-14). `query()` had its own dispatch to the
+  binding: as soon as the query had `filters`, the quality preset — the
+  store's default as well as the one passed in the call — was dropped
+  without a word, and a `sparse_vector` was refused ("cannot be combined
+  with metadata filters") although the engine takes both, as the LangChain
+  store already did. The dispatch is now `velesdb_common.search`'s, shared
+  by the two stores: a filtered query runs at the preset asked for, and a
+  dense + sparse query keeps its filter.
 
 - **LangChain: MMR ranks by the collection's metric** (integrations,
   2026-12-14). `max_marginal_relevance_search` and its `_by_vector`

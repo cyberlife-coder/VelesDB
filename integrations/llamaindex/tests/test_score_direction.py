@@ -16,7 +16,6 @@ differ.
 
 import shutil
 import tempfile
-import warnings
 
 import pytest
 from llama_index.core.schema import TextNode
@@ -45,22 +44,6 @@ def store():
             TextNode(text="gardening", id_="far", embedding=[10.0, 0.0, 0.0, 0.0]),
         ],
         sparse_vectors=[{1: 1.0, 2: 0.5}, {1: 0.5}, {7: 1.0}],
-    )
-    yield store
-    shutil.rmtree(path, ignore_errors=True)
-
-
-@pytest.fixture
-def dense_only_store():
-    path = tempfile.mkdtemp()
-    store = VelesDBVectorStore(
-        path=path, collection_name="dense_only", dimension=4, metric="euclidean"
-    )
-    store.add(
-        [
-            TextNode(text="near", id_="near", embedding=[0.0, 0.0, 0.0, 0.0]),
-            TextNode(text="far", id_="far", embedding=[10.0, 0.0, 0.0, 0.0]),
-        ]
     )
     yield store
     shutil.rmtree(path, ignore_errors=True)
@@ -129,15 +112,6 @@ def test_a_sparse_term_no_node_carries_still_yields_fused_scores(store):
     query = VectorStoreQuery(query_embedding=QUERY, similarity_top_k=3)
     result = store.query(query, sparse_vector={99: 1.0})
     _assert_closest_first(result)
-
-
-def test_a_sparse_query_that_falls_back_to_dense_maps_the_distances(dense_only_store):
-    query = VectorStoreQuery(query_embedding=QUERY, similarity_top_k=2)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", UserWarning)
-        result = dense_only_store.query(query, sparse_vector={1: 1.0})
-    _assert_closest_first(result)
-    assert all(0.0 < s <= 1.0 for s in result.similarities)
 
 
 @pytest.mark.parametrize("run", ["query", "batch", "ef"])
