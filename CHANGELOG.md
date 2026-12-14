@@ -1516,6 +1516,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the ids until the delete is over; once the rows are removed every later
   step runs, and the first error is returned at the end.
 
+- **A bulk write that fails after it stored its points indexes them as
+  stored** (core, 2026-12-14). On a collection with the asynchronous index
+  builder, an `upsert_bulk` whose vectors could not be placed in the
+  graph's arena returned the error at once: the points were stored and
+  durable, but no search found them until the collection was opened again,
+  their sparse vectors were in no index, and the plan cache kept serving
+  plans made before the write. A bulk write whose sparse WAL refused the
+  batch likewise returned before the write generation moved. After: the
+  ids of the stored points are queued for the builder, which places them
+  itself, the sparse batch is applied and the write generation moves; the
+  error is returned once that is done.
+
 - **A create, a delete and a first use of one collection name no longer
   run into each other** (core, 2026-12-14). What a name stands for was
   decided from the registries and the directory with no lock across the

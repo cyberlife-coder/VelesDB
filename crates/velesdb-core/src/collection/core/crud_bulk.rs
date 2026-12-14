@@ -159,16 +159,7 @@ impl Collection {
         let entries = Self::payload_entries(points);
         let stored_payloads = self.store_vectors_and_payloads(vector_refs, &entries)?;
 
-        // Place each vector in the graph's ContiguousVectors, where rerank and
-        // brute force see it at once, and queue its id for the builder to link
-        // that slot; until then every search scores it through the builder.
-        // An index with its exact-distance features off gives the writer no
-        // slot to fill: the builder then places the vectors itself.
-        let writer = DirectVectorWriter::new(&self.storage.index);
-        let needs_flush = match writer.write_batch_direct(vector_refs)? {
-            Some(_) => aib.enqueue_placed(vector_refs.iter().map(|&(id, _)| id)),
-            None => aib.enqueue(points.iter().map(|p| p.id)),
-        };
+        let (placed, needs_flush) = self.place_and_queue(aib, vector_refs, points);
 
         // Buffer reached merge_threshold — flush synchronously. Its ids the
         // flush keeps stay queued, and searchable, for the next one: the
@@ -179,7 +170,7 @@ impl Collection {
             .then(|| aib.flush_sync(&self.storage.index, &|ids| self.index_current(ids)));
 
         let count = vector_refs.len();
-        self.finalize_bulk_upsert(points, stored_payloads, sparse_batch)?;
+        let finalized = self.finalize_bulk_upsert(points, stored_payloads, sparse_batch);
 
         // Track inserts for periodic HNSW save (Issue #423 Component 3).
         #[allow(clippy::cast_possible_truncation)]
@@ -191,8 +182,41 @@ impl Collection {
             "upsert_bulk V2 path: inserted {count} vectors via DirectVectorWriter + AsyncIndexBuilder"
         );
 
+        placed?;
         flushed.transpose()?;
-        Ok(count)
+        finalized.map(|()| count)
+    }
+
+    /// Places each vector in the graph's `ContiguousVectors`, where rerank
+    /// and brute force see it at once, and queues its id for the builder to
+    /// link that slot; until then every search scores it through the
+    /// builder. An index with its exact-distance features off gives the
+    /// writer no slot to fill: the builder then places the vectors itself.
+    ///
+    /// A placement that failed left the arena as it was, and the points are
+    /// stored all the same: their ids are queued for the builder to place,
+    /// every search finds them through it, and the caller does its
+    /// bookkeeping before it returns the error. Returned at once, the error
+    /// left stored points no search could find and no sparse index held.
+    ///
+    /// Returns the placement's outcome, and whether the builder's queue
+    /// reached its merge threshold.
+    fn place_and_queue(
+        &self,
+        aib: &crate::collection::streaming::AsyncIndexBuilder,
+        vector_refs: &[(u64, &[f32])],
+        points: &[Point],
+    ) -> (Result<()>, bool) {
+        let place = || DirectVectorWriter::new(&self.storage.index).write_batch_direct(vector_refs);
+        #[cfg(test)]
+        let placed = super::write_hooks::placement(place);
+        #[cfg(not(test))]
+        let placed = place();
+        let needs_flush = match &placed {
+            Ok(Some(_)) => aib.enqueue_placed(vector_refs.iter().map(|&(id, _)| id)),
+            Ok(None) | Err(_) => aib.enqueue(points.iter().map(|p| p.id)),
+        };
+        (placed.map(|_| ()), needs_flush)
     }
 
     /// Standard path: synchronous HNSW insertion.
@@ -216,6 +240,10 @@ impl Collection {
     /// size themselves ([`Self::write_vector_store`],
     /// [`Self::write_payload_store`]).
     ///
+    /// The points are stored, so the caches are invalidated whatever the
+    /// sparse batch did: a sparse WAL that refuses it fails the write, and
+    /// a plan cached before it must still not be served over the new rows.
+    ///
     /// `payload_count` is how many of `points` stored a payload: a bulk point
     /// without one leaves the stored payload as it is.
     fn finalize_bulk_upsert(
@@ -224,7 +252,7 @@ impl Collection {
         payload_count: usize,
         sparse_batch: &BTreeMap<String, Vec<(u64, crate::index::sparse::SparseVector)>>,
     ) -> Result<()> {
-        self.apply_sparse_batch_bulk(sparse_batch)?;
+        let sparse = self.apply_sparse_batch_bulk(sparse_batch);
         if payload_count == points.len() {
             self.bump_generation_with_mirror_upserts(points);
         } else {
@@ -232,7 +260,7 @@ impl Collection {
             // empty row, which a point that kept its payload is not.
             self.invalidate_caches_and_bump_generation();
         }
-        Ok(())
+        sparse
     }
 
     /// Writes payloads and vectors, each store paying one durability barrier

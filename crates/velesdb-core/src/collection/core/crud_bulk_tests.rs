@@ -10,13 +10,13 @@ use crate::distance::DistanceMetric;
 use crate::point::Point;
 use std::path::PathBuf;
 
-const DIM: usize = 8;
+pub(super) const DIM: usize = 8;
 
 /// A builder batch larger than any load here: the builder holds every point
 /// until a drain.
-const HOLD_ALL: usize = 100_000;
+pub(super) const HOLD_ALL: usize = 100_000;
 
-fn v2_collection(path: PathBuf, merge_threshold: usize) -> Collection {
+pub(super) fn v2_collection(path: PathBuf, merge_threshold: usize) -> Collection {
     Collection::create_with_async_builder(
         path,
         DIM,
@@ -39,7 +39,7 @@ fn vector(id: u64) -> Vec<f32> {
         .collect()
 }
 
-fn points(ids: std::ops::Range<u64>) -> Vec<Point> {
+pub(super) fn points(ids: std::ops::Range<u64>) -> Vec<Point> {
     ids.map(|id| Point::without_payload(id, vector(id)))
         .collect()
 }
@@ -53,7 +53,7 @@ fn bulk_loaded(n: u64) -> (tempfile::TempDir, Collection) {
 }
 
 /// The arena's slots and the graph's nodes.
-fn slots_and_nodes(coll: &Collection) -> (usize, usize) {
+pub(super) fn slots_and_nodes(coll: &Collection) -> (usize, usize) {
     let index = &coll.storage.index;
     (index.graph_vector_count(), index.inner.read().len())
 }
@@ -228,7 +228,7 @@ fn a_bulk_load_into_an_index_with_exact_features_off_is_indexed_at_the_drain() {
 }
 
 /// The id of `id`'s own vector's nearest neighbour, by graph search.
-fn first_hit(coll: &Collection, id: u64) -> Option<u64> {
+pub(super) fn first_hit(coll: &Collection, id: u64) -> Option<u64> {
     coll.search(&vector(id), 1)
         .expect("test: search")
         .first()
@@ -512,7 +512,7 @@ fn fast_insert_v2_collection_flushing_at(
     (dir, coll)
 }
 
-fn builder_pending(coll: &Collection) -> Vec<u64> {
+pub(super) fn builder_pending(coll: &Collection) -> Vec<u64> {
     coll.streaming
         .async_index_builder
         .load()

@@ -24,6 +24,9 @@
 //!   released its storage guards — from here on a write may store one of
 //!   its ids again, and what the delete still does must not undo that
 //!   write (`Collection::delete_counted`).
+//! - [`refuse_next_placement`]: fails the placement of a bulk write's
+//!   vectors in the graph's arena, once its stores hold the points
+//!   (`Collection::upsert_bulk`).
 //! - [`pause_after_index_visible`]: a secondary index a `CREATE INDEX` builds,
 //!   once readers can see it — what they read there must be every row's.
 //!
@@ -43,6 +46,7 @@ thread_local! {
     static AFTER_ROW_WRITE: Pause = const { Slot::new() };
     static AFTER_INDEX_VISIBLE: Pause = const { Slot::new() };
     static AFTER_DELETE_STORES: Pause = const { Slot::new() };
+    static REFUSED_PLACEMENT: Slot<()> = const { Slot::new() };
 }
 
 fn arm(
@@ -150,6 +154,25 @@ pub(crate) fn pause_after_delete_stores(pause: impl FnOnce() + 'static) -> Armed
 /// Runs the closure [`pause_after_delete_stores`] set on this thread, once.
 pub(crate) fn after_delete_stores() {
     fire(&AFTER_DELETE_STORES);
+}
+
+/// Fails the next placement of a bulk write's vectors on this thread, as an
+/// arena that cannot grow does.
+pub(crate) fn refuse_next_placement() -> Armed {
+    Slot::required(&REFUSED_PLACEMENT, "a bulk write's placement", ())
+}
+
+/// What `place` returns, or — without running it — the failure
+/// [`refuse_next_placement`] set on this thread.
+pub(crate) fn placement<T>(
+    place: impl FnOnce() -> crate::error::Result<T>,
+) -> crate::error::Result<T> {
+    if REFUSED_PLACEMENT.with(Slot::take).is_some() {
+        return Err(crate::error::Error::AllocationFailed(
+            "test: the arena cannot grow".to_owned(),
+        ));
+    }
+    place()
 }
 
 /// Runs `pause` in the next secondary index this thread builds, once readers
