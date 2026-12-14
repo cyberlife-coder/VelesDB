@@ -3,12 +3,15 @@
 A field is read, or the query is refused: LlamaIndex's retriever fills the
 same ``VectorStoreQuery`` for every store, and a store that silently skips
 ``mode`` or ``doc_ids`` answers another question than the one asked. One
-field is the exception, as for LlamaIndex's other text-storing stores:
-``node_ids`` restricts nothing. ``VectorStoreIndex.as_retriever()`` fills it
-from the index's ``nodes_dict``, which for a store that keeps the text holds
-only the nodes LlamaIndex keeps itself (an ``IndexNode``, an ``ImageNode``),
-so the list is partial by construction; restricting to it hid every text
-node. ``doc_ids``, or a filter on the ``node_id`` key, restricts a query.
+field is the exception: ``node_ids`` restricts nothing. Some LlamaIndex
+stores restrict a query to it; this one cannot tell the list
+``VectorStoreIndex.as_retriever()`` fills in from a restriction the caller
+asked for. The retriever fills it from the index's ``nodes_dict``, which
+for a store that keeps the text holds only the nodes LlamaIndex keeps
+itself (an ``IndexNode``, an ``ImageNode``), so the list is partial by
+construction; restricting to it hid every text node. The trade-off: a
+caller's own ``node_ids`` is not honoured either. ``doc_ids``, or a filter
+on the ``node_id`` key, restricts a query.
 This module holds the reading of the fields that do not depend on the
 search that follows; :mod:`llamaindex_velesdb.search_ops` runs the search.
 """

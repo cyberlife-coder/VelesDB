@@ -671,10 +671,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `VelesDBVectorStore(dimension=...)` did nothing. After: `mode` runs
   `DEFAULT`, `HYBRID` (`alpha` as the vector weight, `hybrid_top_k` as the
   number of results) or `TEXT_SEARCH`, with `filters` and `doc_ids`
-  applied together in each; `node_ids` restricts nothing, as before and as
-  in LlamaIndex's other text-storing stores, because
-  `VectorStoreIndex.as_retriever()` fills it with a partial list (a filter
-  on the `node_id` key restricts a query to given nodes); any other mode, a field the mode does
+  applied together in each; `node_ids` restricts nothing, as before. Some
+  LlamaIndex stores restrict a query to it; this one cannot tell the
+  partial list `VectorStoreIndex.as_retriever()` fills in from a caller's
+  restriction, so it honours neither (a filter on the `node_id` key
+  restricts a query to given nodes); any other mode, a field the mode does
   not read (`sparse_top_k`, `mmr_threshold`, `output_fields`,
   `embedding_field`; `alpha` / `hybrid_top_k` outside `HYBRID`), a missing
   `query_embedding` or `query_str`, and a `similarity_top_k` below 1 are a

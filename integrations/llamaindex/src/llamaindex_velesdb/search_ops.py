@@ -129,8 +129,10 @@ class SearchOpsMixin:
         * ``filters`` and ``doc_ids`` restrict the query together, in every
           mode;
         * ``node_ids`` restricts nothing: ``VectorStoreIndex.as_retriever()``
-          fills it with a partial list for a store that keeps the text. A
-          filter on the ``node_id`` key restricts a query to given nodes.
+          fills it with a partial list for a store that keeps the text, and
+          the store cannot tell that list from a caller's restriction, so a
+          caller's ``node_ids`` is not honoured either. A filter on the
+          ``node_id`` key restricts a query to given nodes.
 
         Args:
             query: The query.
