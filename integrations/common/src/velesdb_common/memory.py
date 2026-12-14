@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 import warnings
+from collections.abc import Mapping
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from velesdb_common.arguments import require_count
@@ -70,10 +71,18 @@ def refuse_unkept_metadata(method: str, kept: str, metadata: Any) -> None:
         metadata: The caller's argument.
 
     Raises:
-        ValueError: ``metadata`` is neither ``None`` nor an empty dict.
+        ValueError: ``metadata`` is neither ``None`` nor an empty mapping;
+            the message says which: a mapping with entries would be
+            dropped, anything else is no metadata at all.
     """
-    if metadata is None or metadata == {}:
+    if metadata is None or (isinstance(metadata, Mapping) and not metadata):
         return
+    if not isinstance(metadata, Mapping):
+        raise ValueError(
+            f"{method}(metadata=...) takes None or a dict, got "
+            f"{type(metadata).__name__}; velesdb keeps {kept} and no metadata, "
+            "so leave metadata out."
+        )
     raise ValueError(
         f"{method}(metadata=...) is refused: velesdb keeps {kept} and no "
         "metadata, so it would be dropped. Leave metadata out, or keep it "

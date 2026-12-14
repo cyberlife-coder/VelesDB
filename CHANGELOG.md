@@ -120,7 +120,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   text and embedding, and a procedure's name, steps, embedding and
   confidence, and no metadata. After: a metadata other than `None` or `{}`
   raises `ValueError` naming the method, before anything is stored (and,
-  in LangChain, before the name is embedded). `record_event` keeps storing
+  in LangChain, before the name is embedded). A dict with entries is
+  refused as a metadata that would be dropped; a value that is no mapping
+  at all (`[]`, `0`, a string) is refused as such, naming its type.
+  `record_event` keeps storing
   its metadata with the event. **What to change:** stop passing `metadata`
   to `add_fact` / `learn`; keep it yourself under the fact or procedure id,
   or put what must be searchable in the fact's text.

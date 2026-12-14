@@ -130,7 +130,7 @@ direct use by end users.
 | `open_event_clock` | function | `newest_event_timestamp` for a store being opened, with one `UserWarning` when that stamp is in milliseconds |
 | `format_procedural_results` | function | Normalizes raw procedural-memory recall output into a stable result list |
 | `parse_event_entry` | function | Parses a JSON event description into `(role, content)` |
-| `refuse_unkept_metadata` | function | Refuses a `metadata` argument the engine's semantic or procedural memory has no room for (anything but `None` or `{}`), naming the method and what the engine keeps, so it is refused before anything is stored instead of dropped |
+| `refuse_unkept_metadata` | function | Refuses a `metadata` argument the engine's semantic or procedural memory has no room for (anything but `None` or an empty mapping), naming the method and what the engine keeps, so it is refused before anything is stored instead of dropped; a value that is no mapping is refused as such, naming its type |
 | `resolve_procedure_id` | function | Resolves a procedure name or numeric ID for `reinforce()`; a numeric ID goes through `memory_id` |
 | `store_procedure` | function | Inserts a procedural-memory entry with the canonical schema used by both integrations; reads `confidence` through `memory_confidence` first |
 | `memory_count` | function | A memory method's count argument (`k`, `top_k`, `window`, `limit`) read by `validate_k` under its own name: a whole number in `[1, MAX_K_VALUE]`, never a `bool` or `2.0` |
