@@ -11,9 +11,8 @@
 //!   fails — whole entries in the file, behind no durability barrier.
 //!   [`fail_fsync_after`] lets a number of appends through first: what a
 //!   change that appends to several WALs needs to fail at one of them.
-//! - [`fail_next_rollback`]: the truncation that takes a failed append back
-//!   off the file fails too — the double fault. [`fail_rollbacks`] fails
-//!   every one while it is armed.
+//! - [`fail_rollbacks`]: the truncation that takes a failed append back off
+//!   the file fails too — the double fault — for as long as it is armed.
 //! - [`fail_next_truncate_sync`]: a truncation — a rollback's or a cut's —
 //!   shortens the file and its fsync fails: the file is as it should be,
 //!   and nothing says so durably.
@@ -116,7 +115,6 @@ type ForContext = Slot<&'static str>;
 
 thread_local! {
     static NEXT: Slot<(&'static str, Fault)> = const { Slot::new() };
-    static ROLLBACK: ForContext = const { Slot::new() };
     static ROLLBACKS: ForContext = const { Slot::new() };
     static CUT: ForContext = const { Slot::new() };
     static TRUNCATE_SYNC: ForContext = const { Slot::new() };
@@ -149,26 +147,20 @@ pub(crate) fn fail_fsync_after(context: &'static str, appends: usize) -> Armed {
     Slot::required(&NEXT, "a WAL fsync that fails", fault)
 }
 
-/// Fails the next rollback of a failed append to a `context` WAL on this
-/// thread: the bytes the append left stay in the file. Armed beside the
-/// fault that fails the append itself.
-pub(crate) fn fail_next_rollback(context: &'static str) -> Armed {
-    Slot::required(&ROLLBACK, "a WAL rollback that fails", context)
-}
-
-/// Fails every rollback of a `context` WAL on this thread for as long as
-/// the guard lives: a fault that persists. What a test of the ways a
-/// refusal ends without a rollback needs — a file that was emptied or
-/// replaced takes appends while its rollbacks would still fail.
+/// Fails every rollback of a failed append to a `context` WAL on this
+/// thread for as long as the guard lives: the bytes the append left stay
+/// in the file. Armed beside the fault that fails the append itself. It
+/// persists, which is what a test of the ways a refusal ends without a
+/// rollback needs — a file that was emptied or replaced takes appends
+/// while its rollbacks would still fail.
 pub(crate) fn fail_rollbacks(context: &'static str) -> Armed {
     Slot::optional(&ROLLBACKS, "WAL rollbacks that fail", context)
 }
 
-/// The rollback failure [`fail_next_rollback`] armed for `context`, once,
-/// or the one [`fail_rollbacks`] keeps armed.
+/// The rollback failure [`fail_rollbacks`] keeps armed for `context`.
 pub(super) fn rollback(context: &str) -> std::io::Result<()> {
-    let lasting = ROLLBACKS.with(|all| all.read(|armed| *armed == context));
-    if due(&ROLLBACK, context) || lasting == Some(true) {
+    let armed = ROLLBACKS.with(|all| all.read(|armed| *armed == context));
+    if armed == Some(true) {
         return Err(std::io::Error::other("test: WAL rollback failed"));
     }
     Ok(())
