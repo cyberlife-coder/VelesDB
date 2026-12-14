@@ -35,8 +35,15 @@ collection_directory/
 ├── sparse[-name].snapshot             # Sparse generation manifest (commit point)
 ├── sparse[-name].wal                  # Generation-tagged sparse WAL
 ├── sparse[-name].{idx,terms,meta}      # Sparse slot 0 / legacy layout
-└── .sparse[-name].next.{idx,terms,meta} # Hidden sparse slot 1
+├── .sparse[-name].next.{idx,terms,meta} # Hidden sparse slot 1
+├── sparse[-name].moving-aside         # Marker of a sparse index being moved aside (transient)
+└── <file>.unreadable-<unix ms>[-<n>]  # Bytes an open could not read, kept (see Quarantine Files)
 ```
+
+A data directory can also hold `<collection>.unreadable-<unix ms>[-<n>]`
+directories beside its collections: collections that could not be opened
+and were dropped (see Quarantine Files). They are no collections: start-up
+skips them.
 
 ## Configuration File (config.json)
 
@@ -285,6 +292,44 @@ and the headerless WAL is replayed as before. The first manifested compaction
 uses the hidden slot so loss of that first manifest still leaves the legacy
 slot and WAL available.
 
+A sparse index that is on disk and does not load is never left out of an
+open collection — the collection would write a new index over its files.
+What the open does depends on why the load failed:
+
+| What the open finds | What it does |
+|---------------------|--------------|
+| A file that was read and does not decode (a damaged `idx`, `terms` or `meta`, a manifest naming a slot or a generation no version writes, a WAL header cut short, a framed WAL entry whose body is not an entry) | Moves **every** file of the index aside, each to `<file name>.unreadable-<unix ms>`, logs an error with the paths, and opens the collection without the index |
+| A file the manifest or the directory names that is not there; a WAL that carries a generation where no manifest is | Fails the collection's open; no file is moved or changed |
+| A file that cannot be read; a manifest, `meta` file or WAL header of a format version this build does not read; a WAL tail that cannot be kept or cut; a compaction that fails | Fails the collection's open; no file is moved or changed |
+
+The move aside is marked. `sparse[-name].moving-aside`, holding the time
+of the move in milliseconds, is written durably before the first rename
+and removed after the last; the files are renamed manifest first. An open
+that finds the marker finishes that move, under the marker's time, before
+it loads the index. Nothing else makes an open move a file it did not
+itself find undecodable: a quarantine file lying beside an index says
+nothing of the files that are there now.
+
+A named index is discovered by its manifest, its `meta` file, its WAL or
+its marker — an index written to and never flushed has a WAL and nothing
+else.
+
+## Quarantine Files
+
+Bytes the database cannot read are never removed and never written over:
+they are kept beside where they were, under `<name>.unreadable-<unix
+milliseconds>`, with a `-<n>` suffix while that name is taken. The name
+is reserved exclusively first, so an earlier quarantine is never
+replaced. Nothing under such a name is read again by the database; it is
+there for a manual recovery and can be removed.
+
+| Name | What it holds | Written by |
+|------|---------------|------------|
+| `edge_store.bin.unreadable-<ms>` | An edge snapshot that could not be decoded, whole | `open()` (see Graph Edge Snapshot) |
+| `edges.wal.unreadable-<ms>`, `bm25.wal.unreadable-<ms>`, `sparse[-name].wal.unreadable-<ms>` | The tail of the WAL that a replay could not read — what a crash tore, and whatever lay behind it | `open()`, which writes and syncs the copy, then cuts the WAL where its replay stopped, so the next append is read back. An open that can neither keep nor cut the tail fails, and leaves the WAL as it was |
+| `sparse[-name].*.unreadable-<ms>`, `.sparse[-name].next.*.unreadable-<ms>` | Every file of a sparse index that could not be decoded, under one time | `open()` (see Sparse Index Snapshots) |
+| `<collection>.unreadable-<ms>/` (in the data directory) | The whole directory of a collection that could not be opened | `Database::delete_collection` / `DROP COLLECTION` on that name: the directory is renamed, nothing in it is removed, and the name is free again |
+
 ## Graph Edge Snapshot (edge_store.bin)
 
 Every edge of the collection, written whole by `flush()` as a postcard
@@ -330,8 +375,10 @@ highest id + 1) may reuse ids the quarantined file holds, which a recovery
 that merges it back must resolve. A snapshot that cannot be read at all
 (permissions, I/O), or cannot be moved aside, fails the collection's open
 with an I/O error (`VELES-011`) and is left untouched; `Database::open` then
-leaves that collection out with a warning, as it does for any collection
-that fails to open.
+leaves that collection out and logs the reason as an error, as it does for
+any collection that fails to open. Such a collection is in no registry: a
+create of its name is refused with the reason, and a delete moves its
+directory aside whole (see Quarantine Files).
 
 ## Endianness
 
@@ -492,7 +539,8 @@ VelesDB handles corruption gracefully:
 
 | Corruption Type | Behavior |
 |-----------------|----------|
-| Truncated WAL (torn tail) | Replay up to last valid entry, then stop cleanly |
+| Truncated WAL (torn tail) | Replay up to last valid entry, then stop cleanly. In `edges.wal`, `bm25.wal` and a sparse WAL the tail is then copied to `<wal>.unreadable-<ms>` and cut off the file, so later appends are read back; an open that can do neither fails |
+| Graph, BM25 or sparse WAL append that fails midway | The file is cut back to the length the append started from, and the cut synced, before the error returns; if the cut fails too, the WAL refuses appends until it could be cut back, or a flush emptied or replaced it |
 | Payload WAL append that fails midway (e.g. `ENOSPC`) | The fragment is truncated before the error returns (`log_payload_io::append_record`), so no later record lands behind it; if that truncation fails too, the error is logged and replay stops at the fragment on the next open |
 | Mid-stream WAL CRC failure | Skip the bad record, emit a metric, continue replaying later valid entries |
 | Invalid snapshot CRC | Fall back to full WAL replay |
@@ -500,6 +548,10 @@ VelesDB handles corruption gracefully:
 | Bitflip in vector data (`vectors.dat`) | **Not detected** — the raw vector file carries no checksum; CRC32 protection covers WAL records and snapshots only |
 | Out-of-range length/count field | Rejected at load (`InvalidData`); never used to size an allocation |
 | Undecodable `edge_store.bin` | Renamed to `edge_store.bin.unreadable-<ms>`, error logged, collection opened with the edges `edges.wal` holds |
+| Undecodable sparse index (any of its files) | Every file of the index renamed to `<file>.unreadable-<ms>`, error logged, collection opened without the index |
+| Missing sparse index file (one the manifest or the directory names) | The collection's open fails; nothing is moved. A quarantine file beside the index changes nothing |
+| Sparse index file of a format version this build does not read, or that cannot be read | The collection's open fails; nothing is moved |
+| Collection that fails to open | Left out of the database, the reason logged as an error; a create of its name is refused with the reason (`VELES-006`), `DROP COLLECTION` moves its directory to `<name>.unreadable-<ms>` and frees the name |
 
 See `tests/crash_recovery/corruption.rs` for comprehensive corruption tests.
 

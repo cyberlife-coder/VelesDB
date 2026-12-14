@@ -9,6 +9,120 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (core): an open cuts the unreadable tail of a graph, BM25 or
+  sparse WAL, and fails when it can neither keep nor cut it** (core,
+  2026-12-14). `edges.wal`, `bm25.wal` and a sparse index's `.wal` are
+  length-prefixed: a replay stops at the first entry it cannot read whole —
+  the tail a crash tore. The open left those bytes in the file, every later
+  append went behind them, and every following open stopped at the same
+  place: `add_edge`, an upsert's BM25 terms or its sparse vector returned
+  `Ok` and were gone after a restart. After: the open cuts the WAL where
+  its replay stopped, so the next append is read back. The bytes it cuts
+  are first written, and synced, to `<wal file>.unreadable-<unix
+  milliseconds>` beside the WAL (a `-<n>` suffix while the name is taken);
+  nothing in that file is read again by the database, and it can be
+  removed. An open that cannot write that file, or cannot cut the WAL,
+  fails — with `Error::Index` for `edges.wal` and `bm25.wal`,
+  `Error::SparseIndexError` for a sparse WAL — where 8.2.0 opened the
+  collection: the WAL is left as it was. What the caller changes: make the
+  collection directory writable (or free disk space) and open again.
+
+- **BREAKING (core, REST server): a collection on disk that cannot be
+  opened is reported and can be dropped, and a create of its name says why
+  it is refused** (core, REST server, 2026-12-14). Through 8.2.0 a
+  collection directory whose collection failed to open — a WAL that cannot
+  be replayed or cut, a file of another format version, a `config.json`
+  that cannot be read or parsed — was skipped at start-up behind a
+  warning, and a first use of its name returned `None` and logged
+  nothing. The name was then neither usable nor free:
+  `delete_collection` and `DROP COLLECTION` answered `CollectionNotFound`
+  (REST `DELETE /collections/{name}`: 404), every create
+  `CollectionExists` (REST `POST /collections`: 409), and the only way out
+  was to move files by hand. Now the failed open is logged at error
+  level, once per directory and reason, at start-up and at first use
+  alike, and the reason is kept for the directory. On such a name:
+  - **a delete drops the collection.** `Database::delete_collection`,
+    `DROP COLLECTION` with or without `IF EXISTS`, and REST `DELETE` (200,
+    where it was 404) move the directory aside whole, to
+    `<name>.unreadable-<unix ms>` in the data directory, remove nothing in
+    it, and free the name. The observer is told of the delete. A
+    directory under such a name is no collection: start-up skips it.
+  - **a create is refused with `Error::Storage`** (`VELES-006`; REST 500,
+    where it was 409). The message gives the reason the open failed and
+    the two ways out: repair the directory, or drop the collection.
+  - **a delete is refused with `Error::Storage`** (REST 500, where it was
+    404) when the name's directory is a link: what a link leads to is not
+    the database's to rename. Nothing is moved or removed.
+  - a getter still returns `None` (REST 404) and tries the open again on
+    every call, so a directory repaired in place is usable without a
+    restart.
+
+  A create or a delete does not answer from what was remembered: it opens
+  the directory again first. A collection repaired in between is opened
+  and registered — the create then answers `CollectionExists`, the delete
+  removes it — and a directory removed in between is forgotten: the
+  delete answers `CollectionNotFound`, the create creates. A directory no
+  open was ever tried on — copied in while the database runs and never
+  asked for — is not touched by a delete, which answers
+  `CollectionNotFound`. Migration: a client that took 404 on the delete or
+  409 on the create of such a name for the final answer now gets 200 and
+  500; to use the name again, drop the collection, then recover by hand
+  what is wanted from the `.unreadable-<unix ms>` directory.
+
+- **BREAKING (core): a sparse index that cannot be loaded is moved aside
+  or fails the collection's open; it is no longer left out and written
+  over** (core, 2026-12-14). Through 8.2.0 an open logged "Skipping" for
+  any sparse index it could not load and opened the collection without
+  it. The collection then held no index of that name: the next sparse
+  upsert under it created an empty one that appended to the old WAL, and
+  the flushes that followed wrote new snapshots into both slots — the
+  index's vectors were destroyed two flushes after an open that had only
+  failed to read them. A named index written to and never flushed was
+  left out the same way, because an index was discovered by its snapshot
+  files alone (`sparse-<name>.snapshot`, `.meta`): every sparse vector
+  acknowledged under that name since its creation was missing after a
+  restart. Now a named index is discovered by its WAL too, and:
+  - an index **whose files were read and cannot be decoded** — a damaged
+    snapshot, a manifest that names a slot no version writes, a WAL header
+    cut short — has every one of its files renamed to
+    `<file name>.unreadable-<unix ms>` before the collection opens without
+    it, and an error is logged with the paths. The move is marked:
+    `<prefix>.moving-aside`, holding the time of the move, is written
+    durably before the first rename and removed after the last. An open
+    that finds the marker finishes that move, under the marker's time,
+    before it loads the index. Nothing else makes an open move files it
+    did not itself find undecodable — a quarantine file lying beside an
+    index says nothing of the files that are there now.
+  - **these on-disk states fail the collection's open with
+    `Error::SparseIndexError`, where 8.2.0 opened it without the index**,
+    and every file is left as it is: a file the manifest or the directory
+    names that is not there; a manifest, a `meta` file or a WAL header of
+    a format version this build does not read (the error names the
+    version found, and damage that reaches a version field reads the
+    same); a WAL that names a snapshot generation where the snapshot
+    manifest is not there; a file that cannot be read; a WAL whose
+    unreadable tail cannot be kept or cut; a compaction at load that
+    fails. A collection directory that cannot be listed fails the open
+    too (`Error::Io`).
+
+  What the caller changes: an open that fails on a sparse index names the
+  file in its error. Restore the missing file, or open the collection with
+  the build that wrote the newer format; to give the index up instead,
+  move its files (`sparse[-<name>].*`, `.sparse[-<name>].next.*`) out of
+  the collection directory and open again. Through `Database`, such a
+  collection is one that cannot be opened: dropping it moves its whole
+  directory aside.
+
+- **BREAKING (core): deleting a collection whose directory is a link
+  removes the collection's files** (core, 2026-12-14).
+  `delete_collection` and `DROP COLLECTION` on a collection whose
+  directory in the data directory is a link to a directory elsewhere — a
+  collection kept on another disk — removed the link and left every file
+  where it was, while reporting the collection deleted. Now the directory
+  the link leads to is removed with everything in it, then the link. What
+  the caller changes: a caller that relied on the data surviving the
+  delete copies it before deleting.
+
 - **BREAKING (core, REST server, CLI, Tauri, Python, WASM): a compound one
   of whose operands is an aggregation is refused** (core, 2026-11-20).
   `SELECT COUNT(*) FROM a UNION ALL SELECT COUNT(*) FROM b` — or a `UNION`
@@ -1347,6 +1461,86 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file. Anything else is now a usage error (exit 2).
 
 ### Fixed
+
+- **A graph, BM25 or sparse WAL append that fails leaves nothing in the
+  file** (core, 2026-12-14). An `add_edge`, `remove_edge`, a node delete's
+  edge cascade, an upsert's BM25 terms or sparse vectors is appended to its
+  WAL before it is applied. An append that failed part-way left a fragment
+  in the file in front of every later entry, which the next open's replay
+  never read past; one whose fsync failed left whole entries of a write
+  the caller had been told was refused, replayed after a restart. After:
+  every append to `edges.wal`, `bm25.wal` and a sparse index's `.wal` is
+  made under the WAL's append lock, and on any failure the file is cut
+  back to the length the append started from, and the cut synced, before
+  the error is returned. When that cut fails too, the WAL refuses appends
+  (the write fails with an `Error::Index` that says so) until the file could
+  be cut back, or a flush emptied or replaced it; a process that stops
+  before then can replay the unacknowledged entry. The file an append
+  creates has its directory synced before the append is acknowledged; an
+  append is never acknowledged on a WAL whose directory entry is not known
+  to be durable. A write that stores sparse vectors in several indexes
+  takes its entries back off the other WALs when one refuses, so a
+  restart cannot load the point into some of the indexes only. BM25 and
+  sparse appends of one collection made from several threads no longer
+  interleave their frames.
+
+- **An edge refused for its id is not replayed after a restart** (core,
+  2026-12-14). `add_edge` and `add_edges_batch` logged an edge to
+  `edges.wal` before the store refused it for an id it already holds
+  (`EdgeExists`). The refused edge stayed in the WAL, and a restart that
+  replayed the WAL onto a snapshot no longer holding the first edge — its
+  node deleted, a flush, a crash before the WAL was emptied — created the
+  refused one. After: the id is checked under the WAL's append lock and a
+  refused edge is never logged; a batch logs only the edges the store
+  takes.
+
+- **A flush no longer loses an edge added while it writes the edge
+  snapshot** (core, 2026-12-14). A flush wrote `edge_store.bin` and then
+  emptied
+  `edges.wal` without holding a lock across the two: an edge added in
+  between was acknowledged, cut out of the WAL, and in no snapshot — gone
+  after a restart. After: the flush holds the edge WAL's append lock from
+  before the snapshot reads the store until the WAL is emptied.
+
+- **A create, a delete and a first use of one collection name no longer
+  run into each other** (core, 2026-12-14). What a name stands for was
+  decided from the registries and the directory with no lock across the
+  look and the act. Two creates of one name could both find it free and
+  write one directory; a first use of a name could open the directory a
+  create was still writing or a delete was removing; two first uses could
+  open one directory twice — two handles over one set of files, each
+  appending to the same WALs from its own offsets. Creates that ran
+  together all took the last place under `limits.max_collections`. A
+  collection directory reached under two names (a link beside it, another
+  spelling on a file system that folds case) was opened once for each.
+  After: each name has its own lock, held across the whole decision by a
+  create, a delete, a first use that opens from disk, and
+  `Database::load_collections`; creates count themselves under the cap
+  before they make anything; a directory is opened under one name only —
+  a getter of another name that leads to it returns `None` and says so in
+  the log once. A create that fails removes the directory it left empty.
+  The observer is still told of each create and delete, after the name is
+  released.
+
+- **A graph traversal that runs while the edge snapshot is rebuilt finds
+  every acknowledged edge** (core, 2026-12-14). The edge store's CSR
+  snapshot is rebuilt lazily, and its dirty flag was clear from the moment
+  a rebuild began: a BFS on another thread took the flag for a current
+  snapshot and walked the one being replaced, missing an edge added
+  before the traversal started. An edge added while a full rebuild read
+  the store (after a flush or a bulk write) was in no snapshot and no
+  longer pending; two rebuilds could install in the wrong order; and a
+  rebuild that failed or panicked left the old snapshot marked current.
+  After: the snapshot is read only when it is not marked stale and no
+  rebuild is in progress — the traversal reads the store otherwise — and
+  a rebuild that ends without installing a snapshot marks it stale again.
+
+- **A flush rewrites a sparse index's snapshot only when the index
+  changed** (core, 2026-12-14). Since a sparse WAL carries the generation
+  of the snapshot it follows, it is never empty after the first flush, and
+  every flush rewrote the whole postings snapshot and published a new
+  generation whether or not a sparse vector had been written. After: a
+  flush compacts a sparse index only when its WAL holds an entry.
 
 - **A vector write behind an unreplayable WAL survives the next open** (core,
   2026-12-13). A `vectors.wal` in which the scan from its first byte

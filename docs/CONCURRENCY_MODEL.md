@@ -50,6 +50,93 @@ FUSE mounts) are weaker than on local disks — the same caveat any
 flock-based scheme carries. Deleting `velesdb.lock` while a holder is live
 breaks the exclusion for *future* openers; nothing in-tree does this.
 
+## Collection Names: Create, Delete, Lazy Open, Load
+
+`Database` keeps three registries (`vector_colls`, `graph_colls`,
+`metadata_colls`), each a map behind its own `RwLock`. A getter of a
+registered name takes one registry's read lock and nothing else.
+
+Four operations decide, from a look at the registries, to change which
+collection a name stands for: a **lazy open** (a `get_*_collection` on a
+name no registry holds, which opens it from disk and registers it), a
+**create**, a **delete**, and the **load** of a collection directory
+(`Database::load_collections`, which `Database::open` runs and a caller
+may still run on a database in use). Each holds the **lock of the
+collection's name** (`database/name_locks.rs`) from that look to its
+registry update:
+
+| Operation | Holds the name's lock from … to … |
+|-----------|-----------------------------------|
+| lazy open | a second look at the registries … the registry insert |
+| create | the name check (registries, then disk) … the registry insert |
+| delete | the registry check … the directory removed (or, for a collection that cannot be opened, moved aside), the registry entries removed and the directory's claim given back |
+| load | the registry check … the registry insert |
+
+The second of two such operations on one name waits, then acts on what the
+first left: a second getter takes the registered instance, a second create
+is refused `CollectionExists`, a delete racing a create deletes the created
+collection, a create that waited for a delete finds the name free. The
+observer is told of a create or a delete, and the schema version moves,
+after the name's lock is released: an observer that calls back into the
+database does not find the name locked, and a getter can see a created
+collection before the observer hears of it.
+
+Names do not wait for each other, and a registry's write lock is held for
+the map update only — never across the write of a collection's files.
+
+**Lock order.** A name's lock is taken before every other lock of the
+database, one thread holds one name at a time, and the lock is not
+reentrant. Under it:
+
+- a create takes `creating` (the count of creates that passed the cap
+  check and have not registered yet) and, under it, reads the three
+  registries one at a time for the count; makes and claims its directory
+  under `open_dirs`; then, to register, takes `guardrail_limits` (read),
+  under it `creating`, and under that its registry's write lock — the
+  create's place under `limits.max_collections` moves from `creating` to
+  the registry in one step;
+- a delete takes `open_dirs` when no registry holds the name (was an open
+  of this directory tried, and did it fail?), then, one at a time, the
+  write locks of the three registries, `collection_stats` and
+  `join_store_cache`, and `open_dirs` again to give the claim back;
+- a lazy open and a load take `open_dirs` for the claim, then
+  `guardrail_limits` (read) and under it the registry's write lock;
+- every one of them reads the three registries, one at a time, for its
+  name check; and a create or a delete that looks again at a directory
+  whose open failed takes there what a lazy open takes.
+
+So the order is: name → `guardrail_limits` → `creating` → one registry;
+`open_dirs`, `collection_stats` and `join_store_cache` are taken with
+none of the others held. Nothing that runs under a name's lock calls a
+create, a delete or a getter of the same name.
+
+**One directory, one open collection.** Two names can lead to one
+directory — a link beside it, another spelling on a file system that
+folds case — and each name has its own lock. A collection directory is
+therefore **claimed** for the name that opens or makes it
+(`database/open_dirs.rs`), by the directory's identity (device and inode
+on Unix, the canonical path elsewhere). A create makes its directory and
+claims it in one step under the claims' lock, so a getter of another name
+never finds the directory there and unclaimed; a getter whose directory is
+claimed by another name is refused — it answers `None` — and the refusal
+is logged once per name. A claim is given back by the delete of the name
+that holds it, or by the operation that took it when its open fails.
+
+**Accepted limit.** A directory's identity is read once, when it is
+claimed. A file system that gives a new directory the inode number of a
+removed one (synthetic inodes, some network and FUSE mounts) can make a
+directory made later look claimed; the getter of that name is then
+refused until the holder's collection is deleted or the database is
+reopened. Nothing is opened twice.
+
+**A collection that cannot be opened** is in no registry. Its failed
+open — at start-up or on a getter's path, a `config.json` that cannot be
+read or parsed included — is logged once per directory and reason, at
+error level, and remembered for the directory. A create of the name is
+refused with the reason; a delete moves the directory aside whole and
+frees the name. Both open the directory again, under the name's lock,
+before they answer from what was remembered.
+
 ## Architecture
 
 ### Sharding Strategy
@@ -411,6 +498,42 @@ While such a writer waits, a new reader of the same store — a search on
 `vector_storage`, a `get` on `payload_storage` — queues behind it: the
 locks prefer a waiting writer, so the stall reaches reads for that one
 `fsync` too.
+
+#### The append lock of a length-prefixed WAL
+
+`edge_wal_lock` is a `WalAppender` (`index/wal_appender.rs`), and so are
+the lock of a collection's `bm25.wal` (inside `text_wal`) and the one of
+its sparse indexes' WALs (`sparse_wal`, position **9a**, taken only under
+`sparse_indexes` held exclusively). Every append to one of these files,
+every cut of one and every reset goes through the guard of its appender
+(`WalTail`): the length an append starts from is read, and the file cut
+back to it when the append fails, with no other append in between. The
+sparse persistence functions that take only a path share one appender
+for the process.
+
+Three rules follow from it:
+
+- **An edge the store would refuse is never logged.** `add_edge` and
+  `add_edges_batch` check the edge's id under `edge_wal_lock`, which
+  every change of the store's edges holds; what the WAL holds is what the
+  store applied.
+- **A flush holds `edge_wal_lock` from before the edge snapshot reads the
+  store until `edges.wal` is emptied.** An edge added in between would be
+  acknowledged, cut out of the WAL and in no snapshot.
+- **A WAL with something unsettled refuses appends.** The guard remembers,
+  per file, a tail that could not be cut back after a failed append and a
+  directory entry that could not be synced (a file just created, or a WAL
+  replaced by a compaction whose directory sync failed). The next append
+  settles it first — cuts the tail, syncs the directory — and is refused
+  while it cannot. A flush or a compaction that empties or replaces the
+  file settles the tail.
+
+**Accepted limit.** The memory of an unsettled tail is the process's. When
+an append failed, its rollback failed too, and the process stops before
+the next append or flush could settle the file, the next open reads the
+entry of a write the caller was told had failed, if it is whole. The
+window needs two I/O failures and a stop in a row; closing it would take
+a second durable record per append.
 
 **Known limitation (accepted)**: this only protects edges written through
 `Collection::add_edge`/`add_edges_batch`. Edges loaded from a pre-existing
@@ -936,30 +1059,49 @@ rebuild clears the dirty flag and resets the counter to 0.
 
 **Thread safety** (ConcurrentEdgeStore): The read snapshot is **not** stored
 under the shard `RwLock`s. It lives in a lock-free `ArcSwap<CsrSnapshot>`
-(`csr_snapshot`) paired with an `AtomicBool` dirty flag (`csr_dirty`) and an
-`AtomicU64` write counter (`pending_writes`). Readers `load()` the current
+(`csr_snapshot`) paired with an `AtomicBool` dirty flag (`csr_dirty`), an
+`AtomicU64` write counter (`pending_writes`), a count of the rebuilds in
+progress (`csr_rebuilding`) and the mutex a rebuild holds from its read of
+the shards to its install (`csr_build`). Readers `load()` the current
 `Arc<CsrSnapshot>` with zero contention. Every mutation (`add_edge`,
 `remove_edge`, `remove_node_edges`) sets `csr_dirty` and bumps `pending_writes`;
 the rebuild is deferred (issue #905 debounce) and `store`s a fresh snapshot into
-the `ArcSwap`. Two rebuild paths clear the dirty flag under different
-guarantees, and both are correct:
+the `ArcSwap`.
 
-- `build_read_snapshot()` (`snapshot.rs`) holds `edge_ids.read()` for the whole
-  build **and across the flag clear** — it walks every edge under that one read
-  guard, `store`s the snapshot, and only afterwards resets `pending_writes` to 0
-  and clears `csr_dirty`, all while still holding the guard. No writer can
-  interleave, so a blanket reset is sound.
-- `ensure_csr_fresh()` (`query.rs`) holds **no** such lock. It therefore *clears
-  the dirty flag first* (`csr_dirty.swap(false, AcqRel)`), snapshots the observed
-  `pending_writes` **before** reading the shards, rebuilds, then subtracts only
-  that observed count (`fetch_update` with `saturating_sub`). A concurrent
-  `fetch_add` landing during the rebuild is preserved rather than clobbered, so
-  the next reader still observes the snapshot as due for rebuild.
+**When the snapshot is authoritative.** The dirty flag alone does not say
+that the snapshot is current: a rebuild clears it *before* it reads the
+shards, so that a write landing during the read sets it again. Between
+that clear and the install the flag is clear and the installed snapshot is
+the old one. A rebuild therefore counts itself in `csr_rebuilding` before
+it clears the flag, and the snapshot is authoritative only when **the flag
+is clear and no rebuild is counted**, the flag read first
+(`csr_is_authoritative`, `authoritative_csr`). The collection's BFS asks
+`authoritative_csr()` and reads the shards when it answers `None`.
+`get_csr_snapshot`, `traverse_bfs_csr`, `traverse_bfs_filtered` and
+`label_count` rebuild a due snapshot first but can still return the one a
+concurrent rebuild is replacing; their rustdoc says so.
 
-The deferred rebuild path acquires `edge_ids` **read-only** (never write) and
-releases per-shard read locks promptly, so it never violates the
+Both rebuild paths — `ensure_csr_fresh()` (`query.rs`, the lazy one) and
+`build_read_snapshot()` (`snapshot.rs`, after a load, a flush or a bulk
+write) — follow one protocol, carried by an RAII guard (`Rebuilding`):
+
+1. count the rebuild, then clear the dirty flag;
+2. snapshot the observed `pending_writes`, take `csr_build`, read the
+   shards and install the new snapshot under it — two rebuilds cannot
+   install in the wrong order;
+3. subtract only the observed count (`fetch_update` with
+   `saturating_sub`): a concurrent `fetch_add` landing during the rebuild
+   is preserved, so the next reader still sees the snapshot as due;
+4. on the way out — returned, failed or panicked — uncount the rebuild,
+   and **set the dirty flag again unless a snapshot was installed**. A
+   rebuild that fails or panics never leaves a stale snapshot looking
+   current; the next reader retries it.
+
+The rebuild acquires `edge_ids` **read-only** (never write) and releases
+per-shard read locks promptly, so it never violates the
 `edge_ids → shards` ordering and the caller must not hold an `edge_ids` write
-lock across it.
+lock across it. `csr_build` is taken with no shard lock held and is the
+outermost lock of a rebuild.
 
 ## Performance vs Safety Tradeoffs
 
