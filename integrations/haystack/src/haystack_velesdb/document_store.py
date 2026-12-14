@@ -66,9 +66,9 @@ _DEFAULT_SCROLL_LIMIT = 10_000
 DOT_PRODUCT_SCALING_FACTOR = 100
 
 
-def _scaled_dot(raw: float) -> float:
-    """``expit(raw / DOT_PRODUCT_SCALING_FACTOR)``, without overflow."""
-    scaled = raw / DOT_PRODUCT_SCALING_FACTOR
+def _scaled_dot(sim: float) -> float:
+    """``expit(sim / DOT_PRODUCT_SCALING_FACTOR)``, without overflow."""
+    scaled = sim / DOT_PRODUCT_SCALING_FACTOR
     if scaled >= 0.0:
         return 1.0 / (1.0 + math.exp(-scaled))
     grown = math.exp(scaled)
@@ -97,8 +97,8 @@ def _doc_score(
     joins documents by descending score. A plain search score is scaled to
     ``[0, 1]`` when *scale_score* is set, each metric by a function that
     keeps the order: cosine from ``[-1, 1]`` linearly, a euclidean or hamming
-    distance ``d`` to ``1 / (1 + d)``, an inner product ``s`` to
-    ``expit(s / 100)`` as Haystack's own stores do, Jaccard as it is.
+    distance ``d`` to ``1 / (1 + d)``, an inner product ``sim`` to
+    ``expit(sim / 100)`` as Haystack's own stores do, Jaccard as it is.
     """
     if raw is None:
         return None
@@ -505,8 +505,8 @@ class VelesDBDocumentStore(CollectionAdminMixin):
             scale_score: When ``True``, scores are in ``[0, 1]`` and
                 higher-is-closer: cosine normalised from ``[-1, 1]``, a
                 ``euclidean`` or ``hamming`` distance ``d`` mapped to
-                ``1 / (1 + d)``, an inner product ``s`` (``dot``) to
-                ``expit(s / 100)`` as Haystack's own stores scale it, Jaccard
+                ``1 / (1 + d)``, an inner product ``sim`` (``dot``) to
+                ``expit(sim / 100)`` as Haystack's own stores scale it, Jaccard
                 unchanged. When ``False``, raw scores are returned. A fused
                 (``fusion``) score is the engine's and is not scaled to
                 ``[0, 1]``; a distance it keeps (``average``, ``maximum`` or
@@ -564,7 +564,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         ``sparse_vectors`` entry) is written to, or the named one
         *sparse_index_name* names. The score is the sparse inner product;
         *scale_score* maps it to ``[0, 1]`` as Haystack's stores map an inner
-        product (``expit(s / 100)``). *filters* restrict the search where
+        product ``sim`` (``expit(sim / 100)``). *filters* restrict the search where
         the engine filters a sparse-only search (velesdb 8.2.0 refuses them
         with a ``ValueError``). *return_embedding* as in
         :meth:`embedding_retrieval`.
