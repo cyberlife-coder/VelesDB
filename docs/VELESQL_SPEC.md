@@ -287,7 +287,10 @@ and is required for self-joins. The `AS` keyword is optional: `FROM documents d`
 and `FROM documents AS d` are strictly equivalent. A bare alias may not be a
 reserved clause keyword (`WHERE`, `GROUP`, `HAVING`, `ORDER`, `LIMIT`, `OFFSET`,
 `WITH`, `USING`, `UNION`, `INTERSECT`, `EXCEPT`, `INNER`, `LEFT`, `RIGHT`,
-`FULL`, `OUTER`, `JOIN`, `ON`, `AS`); quote it (`` `limit` ``) to use one anyway.
+`FULL`, `OUTER`, `JOIN`, `ON`, `AS`) nor one of the join kinds VelesQL does
+not have (`CROSS`, `NATURAL`, `LATERAL`, `SEMI`, `ANTI`, `ASOF`), so
+`FROM a CROSS JOIN b` is a parse error at the keyword rather than a join
+under the alias `cross`; quote it (`` `limit` ``) to use one anyway.
 `FROM` names exactly one collection: a comma-separated list (`FROM a, b`, an
 implicit cross join) is a parse error — combine collections with `JOIN ... ON`.
 

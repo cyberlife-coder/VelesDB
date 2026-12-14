@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (core, WASM, every binding): the join kinds VelesQL does not
+  have are not bare aliases** (core, 2026-12-14). `SELECT * FROM a CROSS
+  JOIN b ON a.id = b.id` parsed as `FROM a AS cross JOIN b`: an inner join
+  under a table alias named `cross`, where the statement asked for a join
+  kind VelesQL does not have. `ANTI JOIN` read the same way and returned the
+  rows an anti join excludes; so did `NATURAL`, `LATERAL`, `SEMI` and `ASOF`.
+  After: the six words are reserved where a bare alias is read, in FROM and
+  in JOIN, so each of these statements is a parse error at the keyword.
+  Migration from 8.2.0: an alias really named `cross`, `natural`, `lateral`,
+  `semi`, `anti` or `asof` is quoted (`AS "cross"`, `` `anti` ``).
+
 - **BREAKING (core, REST server, CLI, Tauri, Python, WASM): a compound one
   of whose operands is an aggregation is refused** (core, 2026-11-20).
   `SELECT COUNT(*) FROM a UNION ALL SELECT COUNT(*) FROM b` — or a `UNION`

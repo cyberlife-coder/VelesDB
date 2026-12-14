@@ -236,8 +236,10 @@ VelesQL is a SQL-like query language with vector and graph extensions. It suppor
 | `ORDER BY` (columns, expressions) | Yes | Yes |
 | `LIMIT` / `OFFSET` | Yes | Yes |
 | `GROUP BY` / `HAVING` | Yes | Yes |
-| `DISTINCT` / `DISTINCT ON` | Yes | Yes |
-| `JOIN` (INNER, LEFT, CROSS) | Yes | Yes |
+| `DISTINCT` | Yes | Yes |
+| `DISTINCT ON` | No (a parse error) | No (a PostgreSQL extension) |
+| `JOIN` (INNER, LEFT, RIGHT, FULL, with `ON` or `USING`) | Yes | Yes |
+| `CROSS` / `NATURAL` / `LATERAL` / `SEMI` / `ANTI` / `ASOF` JOIN | No (a parse error at the keyword) | Partly |
 | `UNION` / `INTERSECT` / `EXCEPT` | Yes | Yes |
 | Aggregations (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`) | Yes | Yes |
 | `vector NEAR $v` (similarity search) | Yes | No |
@@ -250,7 +252,7 @@ VelesQL is a SQL-like query language with vector and graph extensions. It suppor
 | CTEs | No | Yes |
 | `INSERT` / `UPDATE` | Yes | Yes |
 | `DELETE` | Yes | Yes |
-| `CREATE TABLE` / DDL | No | Yes |
+| DDL | `CREATE` / `ALTER` / `DROP COLLECTION`, `CREATE` / `DROP INDEX`; no `CREATE TABLE` | Yes |
 | Window functions (`ROW_NUMBER`, `RANK`, `DENSE_RANK` with `OVER`, `PARTITION BY`, `ORDER BY`) | Yes (v1.13.0) | Yes |
 | Stored procedures | No | Yes |
 
