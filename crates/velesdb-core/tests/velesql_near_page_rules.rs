@@ -83,3 +83,65 @@ fn a_page_cut_among_rows_the_graph_ties_holds_the_best_by_stored_score() {
         }
     }
 }
+
+const ROWS: u64 = 300;
+
+/// A row of pseudo-random coordinates: no two rows tie.
+fn spread(id: u64) -> Vec<f32> {
+    (0..8_u64)
+        .map(|axis| {
+            let mixed = (id * 31 + axis * 17).wrapping_mul(2_654_435_761) % 1_000;
+            f32::from(u16::try_from(mixed).expect("below 1000")) / 1_000.0 + 0.001
+        })
+        .collect()
+}
+
+/// `ROWS` rows: `wide` matches them all and has no index, `half` one in two,
+/// `rank` one alone, both indexed.
+fn filterable(metric: DistanceMetric) -> (TempDir, Database) {
+    let points = (1..=ROWS)
+        .map(|id| {
+            let payload = json!({ "wide": 1, "half": id % 2, "rank": id });
+            Point::new(id, spread(id), Some(payload))
+        })
+        .collect();
+    let (dir, db) = database(metric, points);
+    let rows = db.get_vector_collection("rows").expect("collection");
+    rows.create_index("half").expect("index half");
+    rows.create_index("rank").expect("index rank");
+    (dir, db)
+}
+
+/// `rerank` chooses the score of a filtered `NEAR` as of an unfiltered one:
+/// the graph's under `rerank=false`, the stored vector's under
+/// `rerank=true` — whether the filter is judged after the search, restricts
+/// the graph walk through its index, or is scanned row by row.
+#[test]
+fn a_filtered_near_honours_its_rerank_option() {
+    let (_dir, db) = filterable(DistanceMetric::Cosine);
+    let q = spread(1_000);
+    let every = format!("ORDER BY similarity() DESC LIMIT {ROWS}");
+    let scores = |rerank: bool| -> HashMap<u64, u32> {
+        page(&db, &q, &format!("{every} WITH (rerank={rerank})"))
+            .into_iter()
+            .collect()
+    };
+    let (graph, stored) = (scores(false), scores(true));
+    assert_eq!(graph.len(), 300);
+    assert_ne!(
+        graph, stored,
+        "the graph rounds what the stored vectors score"
+    );
+    for filter in ["wide = 1", "half = 0", "rank = 7"] {
+        for key in ["similarity() DESC", "similarity() DESC, id ASC"] {
+            for (rerank, expected) in [(false, &graph), (true, &stored)] {
+                let tail = format!("AND {filter} ORDER BY {key} LIMIT 20 WITH (rerank={rerank})");
+                let rows = page(&db, &q, &tail);
+                assert!(!rows.is_empty(), "{tail}");
+                for (id, score) in rows {
+                    assert_eq!(expected[&id], score, "row {id}: {tail}");
+                }
+            }
+        }
+    }
+}

@@ -312,7 +312,7 @@ impl Collection {
         }
         if rounded {
             extracted.ordered_index_scores = Some(super::options::OrderedIndexScores::Index(
-                self.near_index_scores(path, extracted, search_opts),
+                self.near_index_scores(extracted, search_opts),
             ));
         }
         Some(pq)
@@ -361,7 +361,6 @@ impl Collection {
 
     fn near_index_scores(
         &self,
-        path: NearPath,
         extracted: &ExtractedComponents,
         opts: &QuerySearchOptions,
     ) -> crate::index::hnsw::index::IndexRowScores {
@@ -373,10 +372,9 @@ impl Collection {
         {
             return self.filtered_row_scores(bitmap, opts, quality);
         }
-        let rerank = (path == NearPath::Search)
-            .then_some(opts.force_rerank)
-            .flatten();
-        self.storage.index.full_depth_row_scores(quality, rerank)
+        self.storage
+            .index
+            .full_depth_row_scores(quality, opts.force_rerank)
     }
 
     fn near_score_path(

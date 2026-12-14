@@ -81,6 +81,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   admits, not only the rows it returns. Migration: none, unless a caller
   relied on which rows of a graph tie a page returned.
 
+- **BREAKING (core, REST server, CLI, Tauri, Python, mobile): `WITH
+  (rerank=...)` chooses the scores of a filtered `NEAR` too** (core,
+  2026-12-14). In 8.2.0 `rerank` was read by an unfiltered `NEAR` only: a
+  `NEAR` with a metadata filter accepted the option and ignored it, whether
+  the filter was judged after the search, restricted the graph walk through
+  a secondary index, or was scanned row by row. After: the option means the
+  same with or without a filter, under one sort key or several —
+  `rerank=false` returns the graph's own score, `rerank=true` the score of
+  the row's stored vector. A row written and not yet indexed carries its
+  stored vector's score under either value: the graph has none for it.
+  Still not read: a `NEAR` restricted to graph anchors runs at the
+  collection's configured quality and reads none of `mode`, `ef_search`
+  and `rerank`. Migration: a filtered statement that carried
+  `WITH (rerank=false)` now returns the graph's score, under Cosine and
+  Jaccard a rounded `1 - distance`; drop the option to keep the stored
+  vector's score.
+
 - **BREAKING (core, REST server, CLI, Tauri, Python, WASM): a compound one
   of whose operands is an aggregation is refused** (core, 2026-11-20).
   `SELECT COUNT(*) FROM a UNION ALL SELECT COUNT(*) FROM b` — or a `UNION`

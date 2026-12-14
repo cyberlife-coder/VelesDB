@@ -12,7 +12,6 @@
 //! rows asks it which scorer ran.
 
 use super::HnswIndex;
-#[cfg(feature = "persistence")]
 use crate::scored_result::ScoredResult;
 use crate::SearchQuality;
 
@@ -44,6 +43,10 @@ pub(crate) enum NativeSearch {
     /// The caller asked for the graph's scores (`rerank = false`).
     #[cfg(feature = "persistence")]
     GraphOnly,
+    /// The exact scan of a bitmap's rows, and a bitmap walk whose caller
+    /// asked for the stored vectors' scores.
+    #[cfg(feature = "persistence")]
+    BitmapScan,
 }
 
 #[cfg(feature = "persistence")]
@@ -56,6 +59,16 @@ impl NativeSearch {
             Some(false) => Self::GraphOnly,
         }
     }
+
+    /// The search restricted to a bitmap a `rerank` option asks for: the
+    /// exact `scan` of its rows, or the graph walk among them.
+    pub(crate) const fn within_bitmap(rerank: Option<bool>, scan: bool) -> Self {
+        match (rerank, scan) {
+            (Some(false), _) => Self::GraphOnly,
+            (Some(true), _) | (None, true) => Self::BitmapScan,
+            (None, false) => Self::Bitmap,
+        }
+    }
 }
 
 impl HnswIndex {
@@ -66,6 +79,7 @@ impl HnswIndex {
     /// |---|---|
     /// | `GraphOnly` | the graph |
     /// | `Reranked` | the stored vectors, rescored |
+    /// | `BitmapScan` | the stored vectors, clamped |
     /// | `Bitmap` | the stored vectors, clamped; the graph with exact distances off, `Perfect` aside |
     /// | `Automatic` | the graph with exact distances off; the exhaustive scan under `Perfect` or on an index small enough to scan; the stored vectors, rescored, otherwise |
     ///
@@ -82,6 +96,8 @@ impl HnswIndex {
             NativeSearch::GraphOnly => IndexRowScores::Graph,
             #[cfg(feature = "persistence")]
             NativeSearch::Reranked => self.rerank_row_scores(pool),
+            #[cfg(feature = "persistence")]
+            NativeSearch::BitmapScan => IndexRowScores::Bitmap,
             NativeSearch::Bitmap => self.bitmap_walk_scores(quality),
             NativeSearch::Automatic => self.automatic_scores(quality, pool),
         }
@@ -127,6 +143,26 @@ impl HnswIndex {
             false
         };
         IndexRowScores::Rerank { device }
+    }
+
+    /// `rows`, each with the score the graph gives the vector it stores for
+    /// it, in their order. A row the index no longer maps is dropped.
+    pub(super) fn graph_scored(&self, query: &[f32], rows: &[ScoredResult]) -> Vec<ScoredResult> {
+        let inner = self.inner.read();
+        let graph = inner.scoring_graph();
+        let scored = graph.with_prepared_query(query, |prepared| {
+            graph.with_vectors_read(|vectors| {
+                rows.iter()
+                    .filter_map(|row| {
+                        let stored = vectors.get(self.mappings.get_idx(row.id)?)?;
+                        let distance = graph.compute_distance(prepared, stored);
+                        Some(ScoredResult::new(row.id, graph.transform_score(distance)))
+                    })
+                    .collect::<Vec<_>>()
+            })
+        });
+        drop(inner);
+        scored
     }
 }
 

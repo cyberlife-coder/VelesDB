@@ -61,6 +61,16 @@ impl FilteredIndexSearch<'_> {
             Self::BitmapScan(bitmap) | Self::BitmapHnsw(bitmap) => want.within(bitmap.len()),
         }
     }
+
+    /// The index search this one runs under a `rerank` option.
+    fn native(self, rerank: Option<bool>) -> crate::index::hnsw::index::NativeSearch {
+        use crate::index::hnsw::index::NativeSearch;
+        match self {
+            Self::PostFilter => NativeSearch::of(rerank),
+            Self::BitmapScan(_) => NativeSearch::within_bitmap(rerank, true),
+            Self::BitmapHnsw(_) => NativeSearch::within_bitmap(rerank, false),
+        }
+    }
 }
 
 impl Collection {
@@ -112,21 +122,9 @@ impl Collection {
         self.enforce_perfect_mode_limit(quality)?;
 
         let bitmap = prepared.resolve(self, filter);
-        let search = match bitmap.as_deref() {
-            Some(bitmap) if bitmap.is_empty() => {
-                // The bitmap answers the query exactly: nothing matches.
-                opts.record_executed_strategy(FilterStrategy::PreFilterExact);
-                return Ok(Vec::new());
-            }
-            Some(bitmap) => {
-                let (strategy, search) = self.bitmap_search(bitmap);
-                opts.record_executed_strategy(strategy);
-                search
-            }
-            None => {
-                opts.record_executed_strategy(FilterStrategy::PostFilter);
-                FilteredIndexSearch::PostFilter
-            }
+        let Some(search) = self.recorded_search(bitmap.as_deref(), opts) else {
+            // The bitmap answers the query exactly: nothing matches.
+            return Ok(Vec::new());
         };
         let budget = match search {
             FilteredIndexSearch::BitmapScan(_) => k,
@@ -135,8 +133,34 @@ impl Collection {
         self.nearest_live_where(
             &search.restrict(Nearest::judging(query, metric, k, budget)),
             |id, payload| filter.matches_point(id, payload),
-            |n| self.run_filtered_index_search(search, query, n, quality, metric),
+            |n| {
+                let rerank = opts.force_rerank;
+                self.run_filtered_index_search(search, query, n, quality, metric, rerank)
+            },
         )
+    }
+
+    /// The index search a filtered query runs given its prefilter bitmap,
+    /// the strategy recorded for `EXPLAIN ANALYZE`; `None` when the bitmap
+    /// is empty and answers the query by itself.
+    fn recorded_search<'b>(
+        &self,
+        bitmap: Option<&'b roaring::RoaringBitmap>,
+        opts: &crate::collection::search::query::QuerySearchOptions,
+    ) -> Option<FilteredIndexSearch<'b>> {
+        let (strategy, search) = match bitmap {
+            Some(bitmap) if bitmap.is_empty() => (FilterStrategy::PreFilterExact, None),
+            Some(bitmap) => {
+                let (strategy, search) = self.bitmap_search(bitmap);
+                (strategy, Some(search))
+            }
+            None => (
+                FilterStrategy::PostFilter,
+                Some(FilteredIndexSearch::PostFilter),
+            ),
+        };
+        opts.record_executed_strategy(strategy);
+        search
     }
 
     /// [`Self::search_with_filter_and_opts`] for callers that carry a bare
@@ -172,18 +196,13 @@ impl Collection {
         opts: &crate::collection::search::query::QuerySearchOptions,
         quality: crate::SearchQuality,
     ) -> crate::index::hnsw::index::IndexRowScores {
-        use crate::index::hnsw::index::IndexRowScores;
-        let native = self.storage.index.full_depth_row_scores(quality, None);
         let search = if opts.has_quality_overrides() {
             self.bitmap_search(bitmap).1
         } else {
             FilteredIndexSearch::BitmapHnsw(bitmap)
         };
-        match search {
-            FilteredIndexSearch::BitmapScan(_) => IndexRowScores::Bitmap,
-            FilteredIndexSearch::BitmapHnsw(_) => self.storage.index.bitmap_row_scores(quality),
-            FilteredIndexSearch::PostFilter => native,
-        }
+        let index = &self.storage.index;
+        index.row_scores(search.native(opts.force_rerank), quality, index.len())
     }
 
     /// Chooses the strategy and index search for a non-empty prefilter bitmap.
@@ -209,8 +228,10 @@ impl Collection {
         (strategy, search)
     }
 
-    /// Asks the index for its `n` nearest candidates by `search`, the
-    /// pending points merged under the matching restriction.
+    /// Asks the index for its `n` nearest candidates by `search` as the
+    /// `rerank` option of the statement makes it
+    /// ([`FilteredIndexSearch::native`]), the pending points merged under
+    /// the matching restriction.
     fn run_filtered_index_search(
         &self,
         search: FilteredIndexSearch<'_>,
@@ -218,29 +239,34 @@ impl Collection {
         n: usize,
         quality: crate::SearchQuality,
         metric: crate::DistanceMetric,
+        rerank: Option<bool>,
     ) -> Result<Vec<ScoredResult>> {
         let index = &self.storage.index;
+        let native = search.native(rerank);
         match search {
             FilteredIndexSearch::PostFilter => self.search_merging_pending(
                 query,
                 n,
                 metric,
                 PendingRestriction::post_filtered(),
-                |m| index.search_with_quality(query, m, quality),
+                |m| index.search_as(query, m, quality, rerank),
             ),
             FilteredIndexSearch::BitmapScan(bitmap) => self.search_merging_pending(
                 query,
                 n,
                 metric,
                 PendingRestriction::within(bitmap).and_post_filtered(),
-                |m| index.full_scan_with_bitmap(query, m, bitmap),
+                |m| {
+                    let scorer = index.row_scores(native, quality, index.len());
+                    index.scan_bitmap(query, m, bitmap, scorer)
+                },
             ),
             FilteredIndexSearch::BitmapHnsw(bitmap) => self.search_merging_pending(
                 query,
                 n,
                 metric,
                 PendingRestriction::within(bitmap).and_post_filtered(),
-                |m| index.search_with_quality_and_bitmap(query, m, quality, bitmap),
+                |m| index.search_bitmap(query, m, quality, bitmap, native),
             ),
         }
     }

@@ -218,7 +218,41 @@ impl HnswIndex {
         quality: SearchQuality,
         allowed_ids: &roaring::RoaringBitmap,
     ) -> crate::error::Result<Vec<ScoredResult>> {
-        self.search_bitmap(query, k, quality, allowed_ids)
+        self.search_bitmap(query, k, quality, allowed_ids, NativeSearch::Bitmap)
+    }
+
+    /// The unrestricted search a `rerank` option asks for, at `quality`:
+    /// the default search without one, the graph's scores under
+    /// `Some(false)` — the walk alone, at the `ef_search` the quality gives
+    /// `k` — and the stored vectors' scores of a wider candidate pool under
+    /// `Some(true)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::DimensionMismatch`] if the query dimension does not
+    /// match the index dimension.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn search_as(
+        &self,
+        query: &[f32],
+        k: usize,
+        quality: SearchQuality,
+        rerank: Option<bool>,
+    ) -> crate::error::Result<Vec<ScoredResult>> {
+        match rerank {
+            None => self.search_with_quality(query, k, quality),
+            Some(true) => {
+                let pool = k.saturating_mul(4).max(k.saturating_add(32));
+                self.search_with_rerank_quality(query, k, pool, quality)
+            }
+            Some(false) => {
+                self.validate_dimension(query)?;
+                // Issue #699 follow-up: the scaled ef of the quality, so "no
+                // rerank" suppresses the rescoring and not the walk's budget.
+                let ef_search = quality.ef_search_for_scale(k, self.len()).max(k);
+                Ok(self.search_hnsw_only(query, k, ef_search))
+            }
+        }
     }
 
     /// The candidate pool of a default search's oversampled rescoring: the

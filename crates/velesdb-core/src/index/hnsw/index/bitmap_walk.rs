@@ -59,9 +59,11 @@ impl HnswIndex {
         Walked { rows, cut }
     }
 
-    /// The `k` nearest rows of `allowed_ids`: an exact scan of the bitmap
-    /// when the search reads every row, else the bitmap walk, its rows
-    /// scored as [`Self::row_scores`] says a bitmap walk scores them — every
+    /// The `k` nearest rows of `allowed_ids` by `search` — the bitmap walk,
+    /// or what a `rerank` option makes of it
+    /// ([`NativeSearch::within_bitmap`]): an exact scan of the bitmap when
+    /// the search reads every row, else the bitmap walk, its rows scored as
+    /// [`Self::row_scores`] says `search` scores them — every
     /// admitted candidate on its stored vector, the walk read past a cut
     /// that splits a tie of the graph ([`Self::read_past_tied_cut`]).
     ///
@@ -74,16 +76,18 @@ impl HnswIndex {
         k: usize,
         quality: SearchQuality,
         allowed_ids: &roaring::RoaringBitmap,
+        search: NativeSearch,
     ) -> crate::error::Result<Vec<ScoredResult>> {
         self.validate_dimension(query)?;
+        let scorer = self.row_scores(search, quality, self.len());
         // Special-quality modes must not be flattened into a single ef pass
         // (#2268): Perfect and small collections get the filtered exact scan,
         // Adaptive and AutoTune get the two-phase escalation — filtered, so
         // an escalated phase still respects `allowed_ids`.
         if self.scans_bitmap_rows(quality) {
-            return self.full_scan_with_bitmap(query, k, allowed_ids);
+            return self.scan_bitmap(query, k, allowed_ids, scorer);
         }
-        if self.row_scores(NativeSearch::Bitmap, quality, self.len()) == IndexRowScores::Graph {
+        if scorer == IndexRowScores::Graph {
             let mut rows = self.bitmap_walk(query, k, 1, quality, allowed_ids).rows;
             self.metric.top_k_scored_results(&mut rows, k);
             return Ok(rows);
@@ -92,6 +96,28 @@ impl HnswIndex {
         let mut rows = self.read_past_tied_cut(k, walk);
         self.rescore_and_sort(query, &mut rows);
         rows.truncate(k);
+        Ok(rows)
+    }
+
+    /// The `k` nearest rows of `allowed_ids` by an exact scan of them,
+    /// scored by `scorer`: when the caller asked for the graph's scores, the
+    /// rows the scan keeps carry them, best first by them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::DimensionMismatch`] if query dimension is wrong.
+    pub(crate) fn scan_bitmap(
+        &self,
+        query: &[f32],
+        k: usize,
+        allowed_ids: &roaring::RoaringBitmap,
+        scorer: IndexRowScores,
+    ) -> crate::error::Result<Vec<ScoredResult>> {
+        let mut rows = self.full_scan_with_bitmap(query, k, allowed_ids)?;
+        if scorer == IndexRowScores::Graph {
+            rows = self.graph_scored(query, &rows);
+            self.metric.sort_scored_results(&mut rows);
+        }
         Ok(rows)
     }
 

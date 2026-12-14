@@ -353,21 +353,25 @@ impl Collection {
         k: usize,
         quality: crate::SearchQuality,
     ) -> Result<Vec<SearchResult>> {
-        self.search_at_quality(query, k, quality)
+        self.search_at_quality(query, k, quality, None)
     }
 
+    /// The search at `quality` a `rerank` option asks the index for
+    /// (`HnswIndex::search_as`): the graph's scores under `Some(false)`, a
+    /// wider candidate pool scored on its stored vectors under `Some(true)`.
     fn search_at_quality<T: LiveHit>(
         &self,
         query: &[f32],
         k: usize,
         quality: crate::SearchQuality,
+        rerank: Option<bool>,
     ) -> Result<Vec<T>> {
         let metric = self.validate_query_and_read_metric(query)?;
         self.enforce_perfect_mode_limit(quality)?;
 
         self.nearest_live(&Nearest::rows(query, metric, k), |asked| {
             self.search_merging_pending(query, asked, metric, PendingRestriction::NONE, |n| {
-                self.storage.index.search_with_quality(query, n, quality)
+                self.storage.index.search_as(query, n, quality, rerank)
             })
         })
     }
@@ -410,58 +414,7 @@ impl Collection {
         // forced-rerank / no-rerank branches that bypass `search_with_quality`.
         self.enforce_perfect_mode_limit(quality)?;
 
-        match opts.force_rerank {
-            Some(true) => self.search_with_forced_rerank(query, k, quality),
-            Some(false) => self.search_with_quality_no_rerank(query, k, quality),
-            None => self.search_at_quality(query, k, quality),
-        }
-    }
-
-    /// Searches with forced SIMD reranking regardless of quality mode.
-    fn search_with_forced_rerank<T: LiveHit>(
-        &self,
-        query: &[f32],
-        k: usize,
-        quality: crate::SearchQuality,
-    ) -> Result<Vec<T>> {
-        let metric = self.validate_query_and_read_metric(query)?;
-
-        self.nearest_live(&Nearest::rows(query, metric, k), |asked| {
-            self.search_merging_pending(query, asked, metric, PendingRestriction::NONE, |n| {
-                let rerank_k = n.saturating_mul(4).max(n.saturating_add(32));
-                self.storage
-                    .index
-                    .search_with_rerank_quality(query, n, rerank_k, quality)
-            })
-        })
-    }
-
-    /// Searches with a quality profile but suppresses two-stage reranking.
-    ///
-    /// Uses `search_hnsw_only` via the ef_search derived from the quality profile,
-    /// skipping the automatic reranking that `search_with_quality` would enable.
-    fn search_with_quality_no_rerank<T: LiveHit>(
-        &self,
-        query: &[f32],
-        k: usize,
-        quality: crate::SearchQuality,
-    ) -> Result<Vec<T>> {
-        let metric = self.validate_query_and_read_metric(query)?;
-
-        // Issue #699 follow-up: align with HnswIndex::search_with_quality which
-        // uses ef_search_for_scale. Without scaling, this no-rerank path produced
-        // a smaller ef than search_with_quality on >10K datasets, breaking the
-        // implicit contract that "no rerank" only suppresses reranking, not the
-        // candidate-pool sizing.
-        let ef_search = quality.ef_search_for_scale(k, self.storage.index.len());
-        self.nearest_live(&Nearest::rows(query, metric, k), |asked| {
-            self.search_merging_pending(query, asked, metric, PendingRestriction::NONE, |n| {
-                Ok(self
-                    .storage
-                    .index
-                    .search_hnsw_only(query, n, ef_search.max(n)))
-            })
-        })
+        self.search_at_quality(query, k, quality, opts.force_rerank)
     }
 
     /// Performs fast vector similarity search returning only IDs and scores.
