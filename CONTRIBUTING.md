@@ -55,6 +55,11 @@ This project follows **Git Flow**. Feature and fix branches must target `develop
 | `refactor/*`, `chore/*`, `ci/*`, `docs/*`, `style/*`, `perf/*`, `test/*`, `build/*` | `develop` | `docs/update-api-guide` |
 | `release/*`, `hotfix/*`, `support/*` | `main` | `release/1.2.0` |
 
+The gate that reads the branch name is the `pr-governance` job; its own lists
+are `DEVELOP_PREFIXES` and `MAIN_PREFIXES` in
+[`scripts/check-pr-governance.py`](scripts/check-pr-governance.py), and they win
+over this table.
+
 1. Fork the repository
 2. Create a feature branch (`git checkout -b feature/amazing-feature`)
 3. Make your changes
