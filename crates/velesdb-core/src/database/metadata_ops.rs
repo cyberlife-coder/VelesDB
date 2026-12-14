@@ -11,34 +11,27 @@ impl Database {
     /// # Errors
     ///
     /// Returns an error if a collection with the same name already exists.
+    ///
+    /// Returns [`Error::Storage`](crate::Error::Storage) if the name's directory holds a
+    /// collection that could not be opened; the message says why, and
+    /// [`Database::delete_collection`] is the way out.
     pub fn create_metadata_collection(&self, name: &str) -> Result<()> {
-        self.ensure_collection_name_available(name)?;
-        let path = self.collection_dir(name)?;
+        let mut reserved = self.reserve_collection_name(name)?;
+        let path = reserved.directory()?;
         let coll = MetadataCollection::create(path, name)?;
-        // Parity item E: thread the live LimitsConfig caps into the collection.
-        self.admit_collection(name, &coll.inner, || {
-            self.metadata_colls
-                .write()
-                .insert(name.to_string(), coll.clone());
-        });
-
-        if let Some(ref obs) = self.observer {
-            obs.on_collection_created(name, &CollectionType::MetadataOnly);
-        }
-
-        self.schema_version
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-
+        self.register_created(reserved, &coll, || CollectionType::MetadataOnly);
         Ok(())
     }
 
     /// Returns a `MetadataCollection` by name.
     ///
-    /// Checks the typed registry first.  Falls back to opening from disk for
-    /// collections created before the typed API existed or after a restart.
-    /// The instance is cached to avoid repeated disk reads.
-    ///
-    /// Returns `None` if the collection does not exist on disk.
+    /// A name its registry does not hold is looked for on disk, under the
+    /// name's lock: a collection directory put there while the database
+    /// runs is opened once, registered, and returned from the registry
+    /// afterwards. `None` when there is no such collection, when the one
+    /// on disk is of another kind or cannot be opened (logged once as an
+    /// error, and remembered: see [`Database::delete_collection`]), or
+    /// when its directory is open under another name.
     #[must_use]
     pub fn get_metadata_collection(&self, name: &str) -> Option<MetadataCollection> {
         // Bound before the `if let` — see `get_vector_collection`: the disk
@@ -47,22 +40,6 @@ impl Database {
         if let Some(c) = cached {
             return Some(c);
         }
-        self.open_metadata_collection_from_disk(name)
-    }
-
-    /// Disk fallback for `get_metadata_collection`.
-    fn open_metadata_collection_from_disk(&self, name: &str) -> Option<MetadataCollection> {
-        let cfg = self.read_collection_config(name)?;
-        if !cfg.metadata_only {
-            return None;
-        }
-        let coll = MetadataCollection::open(self.collection_dir(name).ok()?).ok()?;
-        // Parity item E: re-push runtime limits on disk-open (not persisted).
-        self.admit_collection(name, &coll.inner, || {
-            self.metadata_colls
-                .write()
-                .insert(name.to_string(), coll.clone());
-        });
-        Some(coll)
+        self.open_from_disk(name)
     }
 }

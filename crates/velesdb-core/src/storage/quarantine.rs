@@ -9,6 +9,10 @@
 //! a `-<n>` suffix while that name is taken: an earlier quarantine is never
 //! replaced.
 //!
+//! A collection directory whose collection cannot be opened is moved aside
+//! whole under the same name scheme when the collection is dropped
+//! ([`move_directory_aside`]).
+//!
 //! Nothing here is ever removed by the database.
 
 use std::io::Write;
@@ -95,6 +99,52 @@ pub(crate) fn keep_bytes_beside(file: &Path, bytes: &[u8]) -> std::io::Result<Pa
     hooks::written();
     sync_parent_directory(&target)?;
     Ok(target)
+}
+
+/// Moves the directory `dir` aside whole, to
+/// `<directory name>.unreadable-<unix milliseconds>` beside it, with a
+/// `-<n>` suffix while that name is taken, and returns the new path.
+///
+/// Nothing in the directory is read, changed or removed. The rename is
+/// made durable as [`move_aside_at`] makes its own (the parent directory
+/// synced; a failed sync is logged and the move kept).
+///
+/// # Errors
+///
+/// Returns the I/O error of the rename; `dir` is then where it was.
+pub(crate) fn move_directory_aside(dir: &Path) -> std::io::Result<PathBuf> {
+    move_directory_aside_at(dir, unix_millis())
+}
+
+/// [`move_directory_aside`] at a given time, for tests.
+///
+/// A name is free when nothing answers to it, a dangling link included. A
+/// directory created under it since is not replaced unless it is empty:
+/// a rename onto a directory that holds anything fails.
+pub(crate) fn move_directory_aside_at(dir: &Path, millis: u128) -> std::io::Result<PathBuf> {
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    let base = format!("{name}.unreadable-{millis}");
+    let mut target = dir.with_file_name(&base);
+    let mut taken: u64 = 0;
+    while std::fs::symlink_metadata(&target).is_ok() {
+        taken += 1;
+        target = dir.with_file_name(format!("{base}-{taken}"));
+    }
+    std::fs::rename(dir, &target)?;
+    if let Err(error) = sync_parent_directory(&target) {
+        tracing::warn!(
+            quarantined = %target.display(),
+            %error,
+            "a directory moved aside is not synced to disk yet"
+        );
+    }
+    Ok(target)
+}
+
+/// Whether `name` is one this module gives to what it moves aside or
+/// keeps: `<name>.unreadable-<…>`.
+pub(crate) fn is_quarantine_name(name: &std::ffi::OsStr) -> bool {
+    name.to_string_lossy().contains(".unreadable-")
 }
 
 #[cfg(test)]

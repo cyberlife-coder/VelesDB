@@ -84,6 +84,10 @@ impl Database {
     /// # Errors
     ///
     /// Returns an error if a collection with the same name already exists.
+    ///
+    /// Returns [`Error::Storage`](crate::Error::Storage) if the name's directory holds a
+    /// collection that could not be opened; the message says why, and
+    /// [`Database::delete_collection`] is the way out.
     pub fn create_vector_collection(
         &self,
         name: &str,
@@ -99,6 +103,10 @@ impl Database {
     ///
     /// Returns an error if a collection with the same name already exists
     /// or if the dimension exceeds the configured `max_dimensions` limit.
+    ///
+    /// Returns [`Error::Storage`](crate::Error::Storage) if the name's directory holds a
+    /// collection that could not be opened; the message says why, and
+    /// [`Database::delete_collection`] is the way out.
     pub fn create_vector_collection_with_options(
         &self,
         name: &str,
@@ -106,9 +114,9 @@ impl Database {
         metric: DistanceMetric,
         storage_mode: StorageMode,
     ) -> Result<()> {
-        self.ensure_collection_name_available(name)?;
+        let mut reserved = self.reserve_collection_name(name)?;
         self.enforce_vector_dimension_limit(dimension)?;
-        let path = self.collection_dir(name)?;
+        let path = reserved.directory()?;
         // #2087: no per-collection HNSW argument here, so the `[hnsw]` section
         // is the strongest level that applies. An untouched section resolves
         // to `None` and takes the original constructor, so this path is
@@ -124,7 +132,11 @@ impl Database {
             )?,
             None => VectorCollection::create(path, name, dimension, metric, storage_mode)?,
         };
-        self.register_vector_collection(name, &coll, dimension, metric, storage_mode);
+        self.register_created(reserved, &coll, || CollectionType::Vector {
+            dimension,
+            metric,
+            storage_mode,
+        });
         Ok(())
     }
 
@@ -152,9 +164,9 @@ impl Database {
         m: Option<usize>,
         ef_construction: Option<usize>,
     ) -> Result<()> {
-        self.ensure_collection_name_available(name)?;
+        let mut reserved = self.reserve_collection_name(name)?;
         self.enforce_vector_dimension_limit(dimension)?;
-        let path = self.collection_dir(name)?;
+        let path = reserved.directory()?;
         // #2087: each argument is resolved on its own — a caller that pins
         // only `m` still picks up `ef_construction` from `[hnsw]`.
         //
@@ -173,7 +185,11 @@ impl Database {
             params,
             None,
         )?;
-        self.register_vector_collection(name, &coll, dimension, metric, storage_mode);
+        self.register_created(reserved, &coll, || CollectionType::Vector {
+            dimension,
+            metric,
+            storage_mode,
+        });
         Ok(())
     }
 
@@ -251,6 +267,10 @@ impl Database {
     ///
     /// Returns an error if a collection with the same name already exists
     /// or if the underlying directory cannot be created.
+    ///
+    /// Returns [`Error::Storage`](crate::Error::Storage) if the name's directory holds a
+    /// collection that could not be opened; the message says why, and
+    /// [`Database::delete_collection`] is the way out.
     pub fn create_vector_collection_with_params(
         &self,
         name: &str,
@@ -260,9 +280,9 @@ impl Database {
         hnsw_params: HnswParams,
         pq_rescore_oversampling: Option<u32>,
     ) -> Result<()> {
-        self.ensure_collection_name_available(name)?;
+        let mut reserved = self.reserve_collection_name(name)?;
         self.enforce_vector_dimension_limit(dimension)?;
-        let path = self.collection_dir(name)?;
+        let path = reserved.directory()?;
         let coll = VectorCollection::create_with_params(
             path,
             dimension,
@@ -271,77 +291,33 @@ impl Database {
             hnsw_params,
             pq_rescore_oversampling,
         )?;
-        self.register_vector_collection(name, &coll, dimension, metric, storage_mode);
-        Ok(())
-    }
-
-    /// Registers a vector collection in the typed registry,
-    /// notifies the observer, and bumps the schema version.
-    fn register_vector_collection(
-        &self,
-        name: &str,
-        coll: &VectorCollection,
-        dimension: usize,
-        metric: DistanceMetric,
-        storage_mode: StorageMode,
-    ) {
-        // Parity item E: thread the live LimitsConfig caps and guard-rails
-        // into the collection as it is shared, so direct Collection::upsert /
-        // search paths (used by every SDK/REST handler) enforce them.
-        self.admit_collection(name, &coll.inner, || {
-            self.vector_colls
-                .write()
-                .insert(name.to_string(), coll.clone());
+        self.register_created(reserved, &coll, || CollectionType::Vector {
+            dimension,
+            metric,
+            storage_mode,
         });
-
-        if let Some(ref obs) = self.observer {
-            let kind = CollectionType::Vector {
-                dimension,
-                metric,
-                storage_mode,
-            };
-            obs.on_collection_created(name, &kind);
-        }
-
-        self.schema_version
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 
     /// Returns a `VectorCollection` by name.
     ///
-    /// Checks the typed registry first.  If not found there, falls back to
-    /// opening the collection directory from disk (e.g. for collections created
-    /// via the legacy `create_collection` API that were not registered in the
-    /// typed registry).  The opened instance is cached back into the registry
-    /// so subsequent calls avoid the disk round-trip.
-    ///
-    /// Returns `None` if the collection does not exist on disk.
+    /// A name its registry does not hold is looked for on disk, under the
+    /// name's lock: a collection directory put there while the database
+    /// runs is opened once, registered, and returned from the registry
+    /// afterwards. `None` when there is no such collection, when the one
+    /// on disk is of another kind or cannot be opened (logged once as an
+    /// error, and remembered: see [`Database::delete_collection`]), or
+    /// when its directory is open under another name.
     #[must_use]
     pub fn get_vector_collection(&self, name: &str) -> Option<VectorCollection> {
         // Bound before the `if let`: the guard would otherwise stay alive for
         // the whole expression, and the disk fallback below takes `vector_colls`
         // for WRITE — one refactor away from a self-deadlock on a non-reentrant
-        // `parking_lot` lock.
+        // `parking_lot` lock. A registered name is returned without its lock.
         let cached = self.vector_colls.read().get(name).cloned();
         if let Some(c) = cached {
             return Some(c);
         }
-        self.open_vector_collection_from_disk(name)
-    }
-
-    /// Disk fallback for `get_vector_collection`.
-    fn open_vector_collection_from_disk(&self, name: &str) -> Option<VectorCollection> {
-        let cfg = self.read_collection_config(name)?;
-        if cfg.graph_schema.is_some() || cfg.metadata_only {
-            return None;
-        }
-        let coll = VectorCollection::open(self.collection_dir(name).ok()?).ok()?;
-        // Parity item E: re-push runtime limits on disk-open (not persisted).
-        self.admit_collection(name, &coll.inner, || {
-            self.vector_colls
-                .write()
-                .insert(name.to_string(), coll.clone());
-        });
-        Some(coll)
+        self.open_from_disk(name)
     }
 }

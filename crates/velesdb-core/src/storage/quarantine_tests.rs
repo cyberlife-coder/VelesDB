@@ -1,6 +1,9 @@
 //! Tests for the quarantine names: nothing kept is ever replaced.
 
-use super::{keep_bytes_beside, move_aside_at};
+use super::{
+    is_quarantine_name, keep_bytes_beside, move_aside_at, move_directory_aside,
+    move_directory_aside_at,
+};
 use crate::storage::atomic_write::{AtomicWriteBoundary, FaultGuard};
 
 #[test]
@@ -39,13 +42,57 @@ fn test_bytes_kept_beside_a_file_are_durable_before_they_are_reported_kept() {
     let kept = keep_bytes_beside(&file, b"tail").unwrap();
 
     assert_eq!(std::fs::read(&kept).unwrap(), b"tail");
-    let name = kept.file_name().unwrap().to_string_lossy().into_owned();
-    assert!(name.starts_with("edges.wal.unreadable-"), "{name}");
-    assert_eq!(std::fs::read(&file).unwrap(), b"entries", "the file is left");
+    assert!(is_quarantine_name(kept.file_name().unwrap()));
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        b"entries",
+        "the file is left"
+    );
 
     let _sync = FaultGuard::inject(AtomicWriteBoundary::ParentDirectorySync);
     assert!(
         keep_bytes_beside(&file, b"tail").is_err(),
         "bytes whose name may not be on disk are not reported kept"
     );
+}
+
+#[test]
+fn test_a_directory_is_moved_aside_whole() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = data.path().join("docs");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("config.json"), b"{}").unwrap();
+
+    let moved = move_directory_aside(&dir).unwrap();
+
+    assert!(!dir.exists());
+    assert!(is_quarantine_name(moved.file_name().unwrap()));
+    assert_eq!(std::fs::read(moved.join("config.json")).unwrap(), b"{}");
+}
+
+#[test]
+fn test_a_directory_moved_aside_never_replaces_an_earlier_one() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = data.path().join("docs");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("a"), b"first").unwrap();
+    let first = move_directory_aside_at(&dir, 7).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("a"), b"second").unwrap();
+
+    let second = move_directory_aside_at(&dir, 7).unwrap();
+
+    assert_eq!(first, data.path().join("docs.unreadable-7"));
+    assert_eq!(second, data.path().join("docs.unreadable-7-1"));
+    assert_eq!(std::fs::read(first.join("a")).unwrap(), b"first");
+    assert_eq!(std::fs::read(second.join("a")).unwrap(), b"second");
+}
+
+#[test]
+fn test_a_directory_that_is_not_there_is_not_moved_aside() {
+    let data = tempfile::tempdir().unwrap();
+
+    assert!(move_directory_aside(&data.path().join("docs")).is_err());
+
+    assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0);
 }

@@ -33,6 +33,8 @@ mod introspection_executor;
 mod join_pushdown;
 mod match_query;
 mod metadata_ops;
+mod name_locks;
+mod open_dirs;
 mod persistence;
 mod query_engine;
 mod query_engine_agg;
@@ -40,6 +42,7 @@ mod query_engine_dml;
 mod query_engine_join;
 mod query_join;
 mod read_authorization;
+mod registration;
 mod stats;
 mod subquery_resolver;
 mod training;
@@ -47,6 +50,9 @@ mod vector_ops;
 
 #[cfg(feature = "persistence")]
 mod database_helpers;
+
+#[cfg(test)]
+mod open_hooks;
 
 #[cfg(all(test, feature = "persistence"))]
 mod circuit_breaker_contract_tests;
@@ -59,6 +65,8 @@ mod database_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod ddl_executor_tests;
 #[cfg(all(test, feature = "persistence"))]
+mod failed_open_tests;
+#[cfg(all(test, feature = "persistence"))]
 mod gated_search_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod graph_ops_tests;
@@ -69,6 +77,10 @@ mod hnsw_config_wiring_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod metrics_wiring_tests;
 #[cfg(all(test, feature = "persistence"))]
+mod name_lock_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod one_directory_tests;
+#[cfg(all(test, feature = "persistence"))]
 mod query_compound_aggregate_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod query_engine_tests;
@@ -76,6 +88,8 @@ mod query_engine_tests;
 mod query_join_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod query_qualifier_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod recreated_collection_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod stats_tests;
 #[cfg(all(test, feature = "persistence"))]
@@ -162,6 +176,26 @@ pub struct Database {
     /// registration either ran first (the registration pushes its value) or
     /// waits until the collection is in a registry (the update reaches it).
     guardrail_limits: parking_lot::RwLock<crate::guardrails::QueryLimits>,
+    /// One lock per collection name, held by whatever decides what the
+    /// name is: a create, a delete, the open of a collection found on disk
+    /// by a getter or by the load ([`Database::load_collections`]).
+    ///
+    /// Taken before every other lock of the database. Under it, a create
+    /// takes `creating` and under that the registries, to count;
+    /// `open_dirs`, alone; then `guardrail_limits`, under it `creating`,
+    /// and under that its registry. An open takes `open_dirs`, alone, then
+    /// `guardrail_limits` and under it its registry. A delete takes
+    /// `open_dirs`, each registry, `collection_stats` and
+    /// `join_store_cache`, one at a time.
+    names: name_locks::NameLocks,
+    /// The creates that found their name free and have not registered
+    /// their collection yet. Counted with the registries against
+    /// `limits.max_collections`, under this lock, so creates that run
+    /// together cannot all see the last free place.
+    creating: parking_lot::Mutex<usize>,
+    /// The collection directories that are open, each under the name that
+    /// claimed it, and the ones whose open failed (`open_dirs`).
+    open_dirs: open_dirs::OpenDirs,
 }
 
 #[cfg(feature = "persistence")]
@@ -293,6 +327,9 @@ impl Database {
                 timeout_ms: seeded_timeout_ms,
                 ..crate::guardrails::QueryLimits::default()
             }),
+            names: name_locks::NameLocks::default(),
+            creating: parking_lot::Mutex::new(0),
+            open_dirs: open_dirs::OpenDirs::default(),
         };
 
         // Auto-load all existing collections from disk (replaces manual load_collections()).

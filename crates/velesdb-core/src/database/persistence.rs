@@ -3,6 +3,7 @@
 use crate::collection::{GraphCollection, MetadataCollection, VectorCollection};
 use crate::Result;
 
+use super::registration::OnDisk;
 use super::Database;
 
 impl Database {
@@ -14,16 +15,20 @@ impl Database {
     /// There is no need to call it manually. It is kept public only for
     /// backward compatibility with code that relied on the old two-step pattern.
     ///
+    /// Called on a database in use, it opens the collection directories no
+    /// registry holds, each under its name's lock, as a getter of that
+    /// name would: it waits for a create, a delete or a lazy open of the
+    /// name in progress, and then leaves alone a name that is registered.
+    ///
     /// # Errors
     ///
     /// Returns an error if collection directories cannot be read.
     pub fn load_collections(&self) -> Result<()> {
         let mut loaded_count: usize = 0;
 
-        for entry in std::fs::read_dir(&self.data_dir)? {
-            let entry = entry?;
-            if let Some(name) = self.loadable_collection_name(&entry) {
-                if self.try_load_single_collection(&entry.path(), &name) {
+        for entry in self.data_dir_entries()? {
+            if let Some(name) = Self::loadable_collection_name(&entry) {
+                if self.load_collection(&name) {
                     loaded_count += 1;
                 }
             }
@@ -43,21 +48,37 @@ impl Database {
         Ok(())
     }
 
-    /// Returns the collection name if the directory entry is a loadable collection.
+    /// The entries of the data directory in the order they are loaded:
+    /// directories before links to directories, each by name.
     ///
-    /// A directory is loadable when it contains `config.json`, has a valid
-    /// collection name, and is not already registered in any typed registry.
-    /// Directories with invalid names are skipped with a warning.
-    fn loadable_collection_name(&self, entry: &std::fs::DirEntry) -> Option<String> {
+    /// Two entries can lead to one directory — a collection and a link to
+    /// it. It is loaded once, under the first that claims it
+    /// (the `open_dirs` field): the directory's own name, whatever order
+    /// the file system lists them in.
+    fn data_dir_entries(&self) -> Result<Vec<std::fs::DirEntry>> {
+        let mut entries =
+            std::fs::read_dir(&self.data_dir)?.collect::<std::io::Result<Vec<_>>>()?;
+        entries.sort_by_cached_key(|entry| {
+            let link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
+            (link, entry.file_name())
+        });
+        Ok(entries)
+    }
+
+    /// Returns the collection name if the directory entry may hold a
+    /// collection to load: a directory that contains `config.json` and has
+    /// a valid collection name. Directories with invalid names are skipped
+    /// with a warning — except a collection directory a delete moved aside
+    /// (`storage::quarantine`), which is no collection and is expected.
+    fn loadable_collection_name(entry: &std::fs::DirEntry) -> Option<String> {
         let path = entry.path();
         if !path.is_dir() || !path.join("config.json").exists() {
             return None;
         }
-        let name = Self::validated_collection_name(&path)?;
-        if self.is_already_registered(&name) {
+        if crate::storage::quarantine::is_quarantine_name(&entry.file_name()) {
             return None;
         }
-        Some(name)
+        Self::validated_collection_name(&path)
     }
 
     /// Extracts and validates the collection name from a directory path.
@@ -77,99 +98,30 @@ impl Database {
         Some(name)
     }
 
-    /// Checks whether a collection name is already registered in any typed registry.
-    fn is_already_registered(&self, name: &str) -> bool {
-        self.vector_colls.read().contains_key(name)
-            || self.graph_colls.read().contains_key(name)
-            || self.metadata_colls.read().contains_key(name)
-    }
-
-    /// Attempts to load a single collection directory, returning `true` on success.
-    fn try_load_single_collection(&self, path: &std::path::Path, name: &str) -> bool {
-        let config_path = path.join("config.json");
-
-        // Read config to determine the concrete type before opening.
-        let cfg_data = match std::fs::read_to_string(&config_path) {
-            Ok(d) => d,
-            Err(e) => {
-                tracing::warn!(error = %e, name, "Cannot read config.json — skipping");
-                return false;
-            }
-        };
-        let cfg = match serde_json::from_str::<crate::collection::CollectionConfig>(&cfg_data) {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::warn!(error = %e, name, "Cannot parse config.json — skipping");
-                return false;
-            }
-        };
-
-        if cfg.graph_schema.is_some() {
-            self.load_graph_collection(path, name)
-        } else if cfg.metadata_only {
-            self.load_metadata_collection(path, name)
-        } else {
-            self.load_vector_collection(path, name)
-        }
-    }
-
-    /// Loads a graph collection from disk, registering it in the typed registry.
-    fn load_graph_collection(&self, path: &std::path::Path, name: &str) -> bool {
-        self.try_open_and_register(path, name, "graph", |p| {
-            GraphCollection::open(p).map(TypedColl::Graph)
-        })
-    }
-
-    /// Loads a metadata collection from disk, registering it in the typed registry.
-    fn load_metadata_collection(&self, path: &std::path::Path, name: &str) -> bool {
-        self.try_open_and_register(path, name, "metadata", |p| {
-            MetadataCollection::open(p).map(TypedColl::Metadata)
-        })
-    }
-
-    /// Loads a vector collection from disk, registering it in the typed registry.
-    fn load_vector_collection(&self, path: &std::path::Path, name: &str) -> bool {
-        self.try_open_and_register(path, name, "vector", |p| {
-            VectorCollection::open(p).map(TypedColl::Vector)
-        })
-    }
-
-    /// Opens a collection from disk and registers it in the typed registry.
+    /// Loads the collection in the directory of `name`, under the name's
+    /// lock, unless a registry holds the name; `true` when it was opened
+    /// and registered.
     ///
-    /// The `open_fn` closure returns a `TypedColl` variant.
-    /// Returns `true` on success, `false` on failure (logged as warning).
-    fn try_open_and_register(
-        &self,
-        path: &std::path::Path,
-        name: &str,
-        kind: &str,
-        open_fn: impl FnOnce(std::path::PathBuf) -> crate::Result<TypedColl>,
-    ) -> bool {
-        match open_fn(path.to_path_buf()) {
-            Ok(typed) => {
-                // Parity item E: thread the live LimitsConfig caps into the
-                // startup-loaded collection (not persisted — re-pushed here).
-                // `Collection` clones share every `Arc`, so the limits pushed
-                // into this handle are the ones the registered value carries.
-                let inner = typed.inner().clone();
-                self.admit_collection(name, &inner, || {
-                    typed.insert_into(
-                        &self.vector_colls,
-                        &self.graph_colls,
-                        &self.metadata_colls,
-                        name,
-                    );
-                });
-                true
-            }
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    name = %path.display(),
-                    "Failed to load {kind} collection"
+    /// The open is the one a create or a delete runs when it looks again
+    /// at a directory (`Database::open_any_from_disk`): a directory open
+    /// under another name already is left to that name, and a collection
+    /// that cannot be opened — its `config.json` included — is logged as
+    /// an error and remembered for a later delete or create of the name.
+    fn load_collection(&self, name: &str) -> bool {
+        let _loading = self.names.lock(name);
+        if self.collection_exists_in_registry(name) {
+            return false;
+        }
+        match self.open_any_from_disk(name) {
+            OnDisk::Opened => true,
+            OnDisk::OpenAs(holder) => {
+                tracing::error!(
+                    name,
+                    "Not loaded: its directory is open as collection '{holder}'"
                 );
                 false
             }
+            OnDisk::Nothing | OnDisk::Unopenable(_) => false,
         }
     }
 
@@ -194,48 +146,6 @@ impl Database {
         failures += flush_registry(&self.metadata_colls, "metadata");
 
         failures
-    }
-}
-
-/// Discriminated union for the three typed collection registries.
-///
-/// Used by [`Database::try_open_and_register`] to route a freshly opened
-/// collection into the correct registry without duplicating match arms.
-enum TypedColl {
-    Vector(VectorCollection),
-    Graph(GraphCollection),
-    Metadata(MetadataCollection),
-}
-
-impl TypedColl {
-    /// Returns the wrapped `Collection` so the caller can push runtime limits
-    /// before the typed handle is moved into its registry (parity item E).
-    fn inner(&self) -> &crate::collection::Collection {
-        match self {
-            Self::Vector(c) => &c.inner,
-            Self::Graph(c) => &c.inner,
-            Self::Metadata(c) => &c.inner,
-        }
-    }
-
-    fn insert_into(
-        self,
-        vectors: &parking_lot::RwLock<std::collections::HashMap<String, VectorCollection>>,
-        graphs: &parking_lot::RwLock<std::collections::HashMap<String, GraphCollection>>,
-        metadata: &parking_lot::RwLock<std::collections::HashMap<String, MetadataCollection>>,
-        name: &str,
-    ) {
-        match self {
-            Self::Vector(c) => {
-                vectors.write().insert(name.to_string(), c);
-            }
-            Self::Graph(c) => {
-                graphs.write().insert(name.to_string(), c);
-            }
-            Self::Metadata(c) => {
-                metadata.write().insert(name.to_string(), c);
-            }
-        }
     }
 }
 

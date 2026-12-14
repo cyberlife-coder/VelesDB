@@ -11,17 +11,24 @@ impl Database {
     /// # Errors
     ///
     /// Returns an error if a collection with the same name already exists.
-    #[allow(clippy::needless_pass_by_value)] // Public API — changing to &ref would be breaking.
+    ///
+    /// Returns [`Error::Storage`](crate::Error::Storage) if the name's directory holds a
+    /// collection that could not be opened; the message says why, and
+    /// [`Database::delete_collection`] is the way out.
     pub fn create_graph_collection(
         &self,
         name: &str,
         schema: crate::collection::GraphSchema,
     ) -> Result<()> {
-        self.ensure_collection_name_available(name)?;
-        let path = self.collection_dir(name)?;
+        let mut reserved = self.reserve_collection_name(name)?;
+        let path = reserved.directory()?;
         let coll =
             GraphCollection::create(path, name, None, DistanceMetric::Cosine, schema.clone())?;
-        self.register_graph_collection(name, &coll, None, DistanceMetric::Cosine, &schema);
+        self.register_created(reserved, &coll, || CollectionType::Graph {
+            dimension: None,
+            metric: DistanceMetric::Cosine,
+            schema,
+        });
         Ok(())
     }
 
@@ -38,7 +45,10 @@ impl Database {
     /// # Errors
     ///
     /// Returns an error if a collection with the same name already exists.
-    #[allow(clippy::needless_pass_by_value)] // Public API — changing to &ref would be breaking.
+    ///
+    /// Returns [`Error::Storage`](crate::Error::Storage) if the name's directory holds a
+    /// collection that could not be opened; the message says why, and
+    /// [`Database::delete_collection`] is the way out.
     pub fn create_graph_collection_with_embeddings(
         &self,
         name: &str,
@@ -46,9 +56,9 @@ impl Database {
         dimension: usize,
         metric: DistanceMetric,
     ) -> Result<()> {
-        self.ensure_collection_name_available(name)?;
+        let mut reserved = self.reserve_collection_name(name)?;
         self.enforce_vector_dimension_limit(dimension)?;
-        let path = self.collection_dir(name)?;
+        let path = reserved.directory()?;
         // #2087: node embeddings mean a real HNSW index, so the `[hnsw]`
         // section applies here exactly as it does to a vector collection.
         let params = self.resolve_hnsw_params(dimension, None, None);
@@ -60,7 +70,11 @@ impl Database {
             schema.clone(),
             params,
         )?;
-        self.register_graph_collection(name, &coll, Some(dimension), metric, &schema);
+        self.register_created(reserved, &coll, || CollectionType::Graph {
+            dimension: Some(dimension),
+            metric,
+            schema,
+        });
         Ok(())
     }
 
@@ -72,11 +86,11 @@ impl Database {
         metric: DistanceMetric,
         schema: &crate::collection::GraphSchema,
     ) -> Result<()> {
-        self.ensure_collection_name_available(name)?;
+        let mut reserved = self.reserve_collection_name(name)?;
         if let Some(d) = dimension {
             self.enforce_vector_dimension_limit(d)?;
         }
-        let path = self.collection_dir(name)?;
+        let path = reserved.directory()?;
         // #2087: only a graph collection that carries embeddings has an HNSW
         // index to configure; without a dimension there is nothing to apply.
         let params = dimension.and_then(|d| self.resolve_hnsw_params(d, None, None));
@@ -88,48 +102,23 @@ impl Database {
             schema.clone(),
             params,
         )?;
-        self.register_graph_collection(name, &coll, dimension, metric, schema);
-        Ok(())
-    }
-
-    /// Registers a graph collection in the typed registry,
-    /// notifies the observer, and bumps the schema version.
-    fn register_graph_collection(
-        &self,
-        name: &str,
-        coll: &GraphCollection,
-        dimension: Option<usize>,
-        metric: DistanceMetric,
-        schema: &crate::collection::GraphSchema,
-    ) {
-        // Parity item E: thread the live LimitsConfig caps into the collection.
-        self.admit_collection(name, &coll.inner, || {
-            self.graph_colls
-                .write()
-                .insert(name.to_string(), coll.clone());
+        self.register_created(reserved, &coll, || CollectionType::Graph {
+            dimension,
+            metric,
+            schema: schema.clone(),
         });
-
-        if let Some(ref obs) = self.observer {
-            let kind = CollectionType::Graph {
-                dimension,
-                metric,
-                schema: schema.clone(),
-            };
-            obs.on_collection_created(name, &kind);
-        }
-
-        self.schema_version
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 
     /// Returns a `GraphCollection` by name.
     ///
-    /// Checks the typed registry first.  Falls back to opening from disk if the
-    /// collection was not registered in-memory (e.g. after a restart or when
-    /// the collection was auto-created by a graph handler).  The instance is
-    /// cached into the registry so subsequent calls are free.
-    ///
-    /// Returns `None` if the collection does not exist on disk.
+    /// A name its registry does not hold is looked for on disk, under the
+    /// name's lock: a collection directory put there while the database
+    /// runs is opened once, registered, and returned from the registry
+    /// afterwards. `None` when there is no such collection, when the one
+    /// on disk is of another kind or cannot be opened (logged once as an
+    /// error, and remembered: see [`Database::delete_collection`]), or
+    /// when its directory is open under another name.
     #[must_use]
     pub fn get_graph_collection(&self, name: &str) -> Option<GraphCollection> {
         // Bound before the `if let` — see `get_vector_collection`: the disk
@@ -138,20 +127,6 @@ impl Database {
         if let Some(c) = cached {
             return Some(c);
         }
-        self.open_graph_collection_from_disk(name)
-    }
-
-    /// Disk fallback for `get_graph_collection`.
-    fn open_graph_collection_from_disk(&self, name: &str) -> Option<GraphCollection> {
-        let cfg = self.read_collection_config(name)?;
-        cfg.graph_schema.as_ref()?;
-        let coll = GraphCollection::open(self.collection_dir(name).ok()?).ok()?;
-        // Parity item E: re-push runtime limits on disk-open (not persisted).
-        self.admit_collection(name, &coll.inner, || {
-            self.graph_colls
-                .write()
-                .insert(name.to_string(), coll.clone());
-        });
-        Some(coll)
+        self.open_from_disk(name)
     }
 }

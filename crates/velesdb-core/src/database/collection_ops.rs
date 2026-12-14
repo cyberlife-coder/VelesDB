@@ -8,19 +8,45 @@
 use crate::collection::AnyCollection;
 use crate::{CollectionType, DistanceMetric, Error, Result, StorageMode};
 
+use super::name_locks::NameLock;
+use super::registration::{Dropped, Reservation};
 use super::Database;
 
+/// Removes the collection directory at `path` with everything in it.
+/// Nothing at `path` is not an error.
+fn remove_collection_directory(path: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 impl Database {
-    /// Ensures a collection name is valid, free in memory, and free on disk.
+    /// Reserves `name` for a create: validates it, locks it (the `names`
+    /// field), and checks that it is free — in the registries and on disk
+    /// — and that the database has room for one more collection.
     ///
-    /// Validates the name against path traversal and forbidden characters
-    /// **before** any filesystem operation, then checks that no collection
-    /// with the same name already exists in any registry or on disk, and
-    /// finally enforces the `LimitsConfig::max_collections` cap so that
-    /// callers are refused cleanly instead of filling the registry past
-    /// the configured ceiling.
-    pub(super) fn ensure_collection_name_available(&self, name: &str) -> Result<()> {
+    /// The name is validated against path traversal and forbidden
+    /// characters **before** any filesystem operation. The error precedence
+    /// is: invalid name, name taken, then the `LimitsConfig::max_collections`
+    /// cap — callers that want to detect "too many collections" rely on the
+    /// `GuardRail` variant.
+    ///
+    /// The reservation holds the name's lock until the create registered
+    /// its collection, or failed: a second create of the name, a getter
+    /// that would open what the create is writing, and a delete wait for
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// `Error::InvalidCollectionName`; `Error::CollectionExists` when a
+    /// registry holds the name or something is at its directory's path;
+    /// `Error::Storage` when that directory holds a collection that could
+    /// not be opened (`Database::taken_on_disk_error`); `Error::GuardRail`
+    /// at the cap.
+    pub(super) fn reserve_collection_name<'a>(&'a self, name: &'a str) -> Result<Reservation<'a>> {
         crate::validation::validate_collection_name(name)?;
+        let lock = self.names.lock(name);
 
         if self.collection_exists_in_registry(name) {
             return Err(Error::CollectionExists(name.to_string()));
@@ -28,20 +54,31 @@ impl Database {
 
         let collection_path = self.collection_dir(name)?;
         if collection_path.exists() {
-            return Err(Error::CollectionExists(name.to_string()));
+            return Err(self.taken_on_disk_error(name));
         }
 
-        // Wave 3 Commit 7 — enforce `LimitsConfig::max_collections`.
-        //
-        // Counted across every typed registry (vector + graph + metadata)
-        // because the limit is tenant-wide, not per-type. Evaluated after
-        // the name validation and duplicate checks so the typed error
-        // precedence stays unchanged: invalid name and duplicate still
-        // win over the cap — callers that want to detect "too many
-        // collections" specifically rely on the `GuardRail` variant.
+        let reserved = self.count_under_the_cap(lock)?;
+        #[cfg(test)]
+        super::open_hooks::reached(super::open_hooks::At::NameFree);
+        Ok(reserved)
+    }
+
+    /// Counts the create that holds `lock` against
+    /// `LimitsConfig::max_collections`.
+    ///
+    /// The limit is tenant-wide, not per type: every typed registry counts,
+    /// and so does every create that passed here and has not registered
+    /// its collection yet (the `creating` field). The count and the
+    /// increment are one step under `creating`, and a create moves its
+    /// place from `creating` to its registry under the same lock
+    /// (`Reservation::register`): creates that run together cannot take
+    /// the same last place, and none is counted twice.
+    fn count_under_the_cap<'a>(&'a self, lock: NameLock<'a>) -> Result<Reservation<'a>> {
+        let mut creating = self.creating.lock();
         let total_collections = self.vector_colls.read().len()
             + self.graph_colls.read().len()
-            + self.metadata_colls.read().len();
+            + self.metadata_colls.read().len()
+            + *creating;
         let cap = self.config.limits.max_collections;
         if total_collections >= cap {
             return Err(Error::GuardRail {
@@ -52,8 +89,9 @@ impl Database {
                 ),
             });
         }
-
-        Ok(())
+        *creating += 1;
+        drop(creating);
+        Ok(Reservation::counted(self, lock))
     }
 
     /// Pushes the live [`LimitsConfig`](crate::config::LimitsConfig) ingest/
@@ -90,6 +128,8 @@ impl Database {
         coll: &crate::collection::Collection,
         insert: impl FnOnce(),
     ) {
+        #[cfg(test)]
+        super::open_hooks::reached(super::open_hooks::At::Registering);
         self.push_runtime_limits(coll);
         if let Some(observer) = &self.observer {
             coll.attach_upsert_observer(name, std::sync::Arc::clone(observer));
@@ -100,8 +140,68 @@ impl Database {
         drop(limits);
     }
 
+    /// The disk fallback of a `get_*_collection` whose registry held no such
+    /// name: runs `open` — which opens the collection and admits it into
+    /// its registry — unless a registry holds the name, holding the name's
+    /// lock across the look and the open (the `names` field).
+    ///
+    /// Without the lock, two getters of one name would both find it in no
+    /// registry and both open its directory: two handles over one set of
+    /// files. So would a getter and the create that is writing the
+    /// collection, or the delete that is removing it.
+    ///
+    /// The directory is claimed for the name before it is opened (the
+    /// `open_dirs` field). One that another name holds — a link to it, or
+    /// another spelling of its name on a file system that folds case — is
+    /// not opened a second time: the getter answers `None`, and says why
+    /// in the log, once for the name and its holder.
+    pub(super) fn open_once<C>(
+        &self,
+        name: &str,
+        registered: impl Fn() -> Option<C>,
+        open: impl FnOnce() -> Option<C>,
+    ) -> Option<C> {
+        let path = self.collection_dir(name).ok()?;
+        let _opening = self.names.lock(name);
+        if let Some(found) = registered() {
+            return Some(found);
+        }
+        if self.collection_exists_in_registry(name) {
+            // Registered as another kind: nothing of this kind to open.
+            return None;
+        }
+        #[cfg(test)]
+        super::open_hooks::reached(super::open_hooks::At::Claiming);
+        let claim = match self.open_dirs.claim(name, &path) {
+            Ok(Ok(claim)) => claim,
+            Ok(Err(holder)) => {
+                self.log_refusal(name, &holder);
+                return None;
+            }
+            Err(_) => return None,
+        };
+        let opened = open()?;
+        claim.keep();
+        Some(opened)
+    }
+
+    /// Logs that `name` was not opened because `holder` has its directory
+    /// open. Once for a name and its holder: a getter asked again and
+    /// again — `get_any_collection` alone asks each kind — does not fill
+    /// the log.
+    fn log_refusal(&self, name: &str, holder: &str) {
+        if self.open_dirs.refusal_is_news(name, holder) {
+            #[cfg(test)]
+            super::open_hooks::count(super::open_hooks::Counted::RefusalsLogged);
+            tracing::warn!(
+                collection = name,
+                "not opened: its directory is open as collection '{holder}'"
+            );
+        }
+    }
+
     /// Checks whether a collection name exists in any of the typed registries.
-    fn collection_exists_in_registry(&self, name: &str) -> bool {
+    pub(super) fn collection_exists_in_registry(&self, name: &str) -> bool {
         self.vector_colls.read().contains_key(name)
             || self.graph_colls.read().contains_key(name)
             || self.metadata_colls.read().contains_key(name)
@@ -158,6 +258,10 @@ impl Database {
     /// db.create_collection("documents", 768, DistanceMetric::Cosine)?;
     /// # Ok::<(), velesdb_core::Error>(())
     /// ```
+    ///
+    /// Returns [`Error::Storage`](crate::Error::Storage) if the name's directory holds a
+    /// collection that could not be opened; the message says why, and
+    /// [`Database::delete_collection`] is the way out.
     pub fn create_collection(
         &self,
         name: &str,
@@ -172,6 +276,10 @@ impl Database {
     /// # Errors
     ///
     /// Returns an error if a collection with the same name already exists.
+    ///
+    /// Returns [`Error::Storage`](crate::Error::Storage) if the name's directory holds a
+    /// collection that could not be opened; the message says why, and
+    /// [`Database::delete_collection`] is the way out.
     pub fn create_collection_with_options(
         &self,
         name: &str,
@@ -394,25 +502,32 @@ impl Database {
         result
     }
 
-    /// Deletes a collection by name.
+    /// Deletes a collection by name: its directory, with everything in it,
+    /// and its registry entries.
+    ///
+    /// # A collection that cannot be opened
+    ///
+    /// A collection on disk whose open failed is in no registry, and is
+    /// still dropped by this call: its directory is moved aside whole, to
+    /// `<name>.unreadable-<unix milliseconds>` beside it, nothing in it is
+    /// removed, and the name is free again. The call succeeds, and so does
+    /// `DROP COLLECTION`, with or without `IF EXISTS`. Before that, the
+    /// directory is opened once more: one repaired by hand since is a
+    /// collection like any other, and is deleted.
     ///
     /// # Errors
     ///
-    /// Returns an error if the name is invalid or the collection does not
-    /// exist in any registry.
+    /// - [`Error::InvalidCollectionName`] if the name is invalid.
+    /// - [`Error::CollectionNotFound`] if no registry holds the name and no
+    ///   open of its directory failed. A directory copied in while the
+    ///   database runs, which no getter has asked for yet, is not found.
+    /// - [`Error::Storage`] if the collection cannot be opened and its
+    ///   directory is a link: nothing is moved or removed, and the message
+    ///   says why the open failed.
+    /// - [`Error::Io`] if the directory cannot be removed, or moved aside.
     pub fn delete_collection(&self, name: &str) -> Result<()> {
         crate::validation::validate_collection_name(name)?;
-
-        if !self.collection_exists_in_registry(name) {
-            return Err(Error::CollectionNotFound(name.to_string()));
-        }
-
-        let collection_path = self.collection_dir(name)?;
-        if collection_path.exists() {
-            std::fs::remove_dir_all(&collection_path)?;
-        }
-
-        self.remove_from_all_registries(name);
+        self.remove_collection(name)?;
 
         if let Some(ref obs) = self.observer {
             obs.on_collection_deleted(name);
@@ -421,6 +536,36 @@ impl Database {
         self.schema_version
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
+        Ok(())
+    }
+
+    /// Removes a collection's directory and its registry entries, under
+    /// its name's lock (the `names` field): a create or a lazy open of the
+    /// name in progress finishes first, and the delete then finds the
+    /// collection it registered. The lock is held until the directory is
+    /// gone, the registries no longer hold the name and the directory's
+    /// claim is given back: a create that waited finds the name free.
+    ///
+    /// A name no registry holds is settled by
+    /// `Database::drop_unregistered`: not found, or a collection that
+    /// cannot be opened, whose directory is moved aside. A getter of a
+    /// registered name takes no lock: during the delete it still returns
+    /// the collection.
+    fn remove_collection(&self, name: &str) -> Result<()> {
+        let _deleting = self.names.lock(name);
+        if !self.collection_exists_in_registry(name)
+            && self.drop_unregistered(name)? == Dropped::MovedAside
+        {
+            return Ok(());
+        }
+        let collection_path = self.collection_dir(name)?;
+        #[cfg(test)]
+        super::open_hooks::reached(super::open_hooks::At::Deleting);
+        remove_collection_directory(&collection_path)?;
+        #[cfg(test)]
+        super::open_hooks::reached(super::open_hooks::At::Unregistering);
+        self.remove_from_all_registries(name);
+        self.open_dirs.release(name);
         Ok(())
     }
 
@@ -438,6 +583,10 @@ impl Database {
     /// # Errors
     ///
     /// Returns an error if a collection with the same name already exists.
+    ///
+    /// Returns [`Error::Storage`](crate::Error::Storage) if the name's directory holds a
+    /// collection that could not be opened; the message says why, and
+    /// [`Database::delete_collection`] is the way out.
     pub fn create_collection_typed(
         &self,
         name: &str,
@@ -458,26 +607,6 @@ impl Database {
                 schema,
             } => self.create_graph_collection_from_type(name, *dimension, *metric, schema),
         }
-    }
-
-    /// Reads and parses `config.json` from a collection directory.
-    ///
-    /// Returns `None` if the name is invalid, the config file does not exist,
-    /// or the config cannot be parsed.
-    pub(super) fn read_collection_config(
-        &self,
-        name: &str,
-    ) -> Option<crate::collection::CollectionConfig> {
-        if crate::validation::validate_collection_name(name).is_err() {
-            return None;
-        }
-        let path = self.collection_dir(name).ok()?;
-        let config_path = path.join("config.json");
-        if !config_path.exists() {
-            return None;
-        }
-        let data = std::fs::read_to_string(&config_path).ok()?;
-        serde_json::from_str(&data).ok()
     }
 
     /// Returns the live query guard-rails: the last value

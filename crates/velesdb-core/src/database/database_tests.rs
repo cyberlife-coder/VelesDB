@@ -415,12 +415,17 @@ fn test_create_collection_rejects_existing_on_disk_dir_not_loaded() {
     let dir = tempdir().unwrap();
     let coll_dir = dir.path().join("orphaned");
     std::fs::create_dir_all(&coll_dir).unwrap();
-    // Simulate a corrupted collection that load_collections() skips.
+    // A corrupted collection, which the start-up load cannot open.
     std::fs::write(coll_dir.join("config.json"), "{invalid json").unwrap();
 
     let db = Database::open(dir.path()).unwrap();
     let result = db.create_collection("orphaned", 8, DistanceMetric::Cosine);
-    assert!(matches!(result, Err(Error::CollectionExists(_))));
+    // The name is taken, and the refusal says by what: a collection that
+    // could not be opened, and why.
+    assert!(
+        matches!(&result, Err(Error::Storage(why)) if why.contains("config.json")),
+        "{result:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
