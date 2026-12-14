@@ -405,8 +405,19 @@ impl Collection {
 
     /// Writes the edge snapshot when the edge WAL holds a change, and
     /// empties the WAL behind it.
+    ///
+    /// The edge WAL's append lock is held from before the snapshot reads
+    /// the store to after the WAL is emptied. Every change of the store's
+    /// edges holds that lock across its WAL append and its apply, so the
+    /// snapshot holds exactly the changes the WAL does, and none lands in
+    /// the WAL between the snapshot and the truncation — one that did
+    /// would be acknowledged, in no snapshot, and cut out of the WAL.
+    ///
+    /// LOCK ORDER: edge_wal_lock(3b) alone, then the edge store's own
+    /// locks under it, as every edge change takes them.
     fn flush_edge_store(&self) -> Result<()> {
         let edge_store_path = self.storage.path.join("edge_store.bin");
+        let mut edge_changes = self.graph.edge_wal_lock.lock();
         if !self.graph.edge_store.is_empty() || edge_store_path.exists() {
             // Skip the full-store clone + serialize when nothing changed:
             // every edge mutation WAL-appends before applying and the WAL is
@@ -425,10 +436,10 @@ impl Collection {
                 // redundant — truncate it AFTER the snapshot is durably written so
                 // a crash between the two still replays the edges (never loses
                 // them). Mirrors the BM25 snapshot → wal_truncate contract.
-                crate::collection::graph::edge_wal::wal_truncate(
-                    &mut self.graph.edge_wal_lock.lock(),
-                    &wal_path,
-                )?;
+                #[cfg(test)]
+                flush_hooks::edge_snapshot_saved();
+                crate::collection::graph::edge_wal::wal_truncate(&mut edge_changes, &wal_path)?;
+                drop(edge_changes);
                 // Rebuild CSR read snapshot after flush so that subsequent reads
                 // benefit from zero-copy neighbor lookups (EPIC-020 US-004).
                 self.graph.edge_store.build_read_snapshot();
