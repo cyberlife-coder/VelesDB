@@ -16,6 +16,7 @@
 //! |--------|-----------------------|
 //! | `timeout_ms` | returns rows, or aggregates over a `JOIN`: an aggregation over one collection runs without a time budget |
 //! | `mode`, `quality`, `ef_search`, `rerank` | returns rows from an HNSW search that applies them: a `NEAR` — alone, beside metadata filters, a text `MATCH` or a graph `MATCH` — or, without one, a `similarity(vector, $v) > t` (or `>=`) that the index bounds. The exact scan reads none of them: a `similarity()` under `NOT`, under `OR` beside a filter, on a named vector or bounded the other way, and an `ORDER BY similarity()` with no such search. Nor does a `SPARSE_NEAR` (alone, or beside a `NEAR`) or a `NEAR_FUSED`, whose dense branches run at the configured quality |
+//! | `rerank` | as above, unless the statement asks for `mode = 'perfect'` (or `quality`): the exhaustive scan scores every vector exactly, so a rerank has nothing to change and is refused beside it |
 //! | `max_groups`, `group_limit` | has a `GROUP BY` |
 
 use super::ast::{Condition, SelectStatement, WithClause, WithOption, WithValue};
@@ -109,11 +110,51 @@ fn has(condition: &Condition, is: fn(&Condition) -> bool) -> bool {
     count_matching_leaves(condition, is) > 0
 }
 
+/// Why `stmt` does not read the `WITH` option `key`, or `None` when it
+/// does: the one rule [`reads_with_option`] answers and [`validate_with`]
+/// refuses by.
+fn unread_reason(stmt: &SelectStatement, key: &str) -> Option<String> {
+    let Some(reader) = Reader::of(key) else {
+        return Some(
+            "no statement reads this option; the options are timeout_ms, mode (or \
+             quality), ef_search, rerank and max_groups (or group_limit)"
+                .to_string(),
+        );
+    };
+    if !reader.reads(stmt) {
+        return Some(format!(
+            "this statement does not read it: the option needs {}",
+            reader.needs()
+        ));
+    }
+    if key.eq_ignore_ascii_case("rerank") && runs_perfect(stmt) {
+        return Some(
+            "rerank has nothing to change beside mode = 'perfect', whose exhaustive \
+             scan scores every vector exactly: keep one of the two"
+                .to_string(),
+        );
+    }
+    None
+}
+
+/// Whether the statement asks for the exhaustive `perfect` search, under
+/// `mode` or `quality`. The exhaustive scan scores every vector exactly, so
+/// `rerank` has nothing to change there and is refused beside it.
+fn runs_perfect(stmt: &SelectStatement) -> bool {
+    stmt.with_clause.as_ref().is_some_and(|with| {
+        matches!(
+            with.search_quality(),
+            Ok(Some(crate::SearchQuality::Perfect))
+        )
+    })
+}
+
 /// Whether `stmt` reads the `WITH` option `key` (module docs): `false` for a
-/// key no statement reads, and for an option of another statement shape.
+/// key no statement reads, for an option of another statement shape, and for
+/// a `rerank` beside `mode = 'perfect'`.
 #[must_use]
 pub fn reads_with_option(stmt: &SelectStatement, key: &str) -> bool {
-    Reader::of(key).is_some_and(|reader| reader.reads(stmt))
+    unread_reason(stmt, key).is_none()
 }
 
 /// Refuses a `WITH` option the statement does not read, or a value the
@@ -132,22 +173,8 @@ pub(super) fn validate_with(stmt: &SelectStatement) -> Result<(), ValidationErro
     };
     validate_search_values(with)?;
     for option in &with.options {
-        let Some(reader) = Reader::of(&option.key) else {
-            return Err(refused(
-                option,
-                "no statement reads this option; the options are timeout_ms, mode (or \
-                 quality), ef_search, rerank and max_groups (or group_limit)"
-                    .to_string(),
-            ));
-        };
-        if !reader.reads(stmt) {
-            return Err(refused(
-                option,
-                format!(
-                    "this statement does not read it: the option needs {}",
-                    reader.needs()
-                ),
-            ));
+        if let Some(reason) = unread_reason(stmt, &option.key) {
+            return Err(refused(option, reason));
         }
         check_value(option)?;
     }

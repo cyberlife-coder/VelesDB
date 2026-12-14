@@ -26,6 +26,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where you read `results[0].columnData` for a `GROUP BY`; an ungrouped
   aggregate is unchanged.
 
+- **BREAKING (core, WASM, every binding): `rerank` beside `mode = 'perfect'`
+  is refused** (core, 2026-12-14). `mode = 'perfect'` (or `quality`) scores
+  every vector exactly, yet an explicit `rerank = true` or `rerank = false`
+  beside it turned that exhaustive scan into an HNSW walk on the unfiltered
+  and post-filtered paths, and changed nothing on the bitmap paths: one
+  statement, two searches, by plan. After: the `WITH` reader
+  (`velesql::reads_with_option`, the validator's one rule) does not read
+  `rerank` beside a `perfect` mode, so the statement fails with `V022`
+  naming `rerank`, in core and in the WASM executor alike. The CLI REPL asks
+  the same reader before it adds a session option: a session `rerank` is not
+  added to a statement at `perfect` (its own mode or the session's), and a
+  session `\set mode perfect` is not added to a statement that writes its
+  own `rerank`, so a session setting still never turns a valid statement
+  into a refused one. Migration from 8.2.0: drop `rerank` from a statement
+  that asks for `mode = 'perfect'`; the exhaustive scan is exact without it.
+
 - **BREAKING (VelesQL): a `SELECT` ranks by one `vector NEAR`; a second
   `NEAR`, or a `NEAR` under `NOT`, is refused (`V023`)** (core, WASM,
   2026-12-14). `WHERE vector NEAR $a AND vector NEAR $b` ranked by `$a` and

@@ -47,7 +47,12 @@ fn test_an_option_is_read_or_refused() {
         let statement = format!("{NEAR} WITH ({option})");
         validate(&statement).unwrap_or_else(|e| panic!("{statement}: {e}"));
     }
-    for option in ["quantization = 'dual'", "max_groups = 10", "ef_serach = 64"] {
+    for option in [
+        "quantization = 'dual'",
+        "max_groups = 10",
+        "ef_serach = 64",
+        "mode = 'perfect', rerank = true",
+    ] {
         let statement = format!("{NEAR} WITH ({option})");
         let refusal = validate(&statement).expect_err(&statement);
         assert!(refusal.contains("[V022]"), "{statement}: {refusal}");

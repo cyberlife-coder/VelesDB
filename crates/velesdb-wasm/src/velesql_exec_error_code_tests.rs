@@ -604,3 +604,21 @@ fn a_text_match_in_a_select_is_refused_never_dropped() {
     assert_eq!(core.code(), "VELES-010", "{sql}: {core}");
     assert!(core.to_string().contains("MATCH"), "{sql}: {core}");
 }
+
+/// `rerank` beside `mode = 'perfect'` is core's V022 refusal here too: the
+/// exhaustive scan scores every vector exactly, so a rerank cannot change it.
+#[test]
+fn a_rerank_beside_a_perfect_mode_is_v022() {
+    for option in [
+        "mode = 'perfect', rerank = true",
+        "rerank = false, quality = 'perfect'",
+    ] {
+        let sql =
+            format!("SELECT * FROM vecs WHERE vector NEAR [1.0, 0.0] LIMIT 2 WITH ({option})");
+        let message = core_error(query_refusal(&sql, None)).to_string();
+        assert!(message.contains("V022"), "{sql}: {message}");
+        assert!(message.contains("rerank has nothing"), "{sql}: {message}");
+    }
+    let sql = "SELECT * FROM vecs WHERE vector NEAR [1.0, 0.0] LIMIT 2 WITH (mode = 'perfect')";
+    execute(&mut db(), sql, None).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+}

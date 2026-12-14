@@ -90,6 +90,16 @@ struct SessionOption {
     inline: &'static [&'static str],
 }
 
+impl SessionOption {
+    /// The option as the statement's `WITH` clause carries it.
+    fn to_with_option(&self) -> velesdb_core::velesql::WithOption {
+        velesdb_core::velesql::WithOption {
+            key: self.key.to_string(),
+            value: self.value.clone(),
+        }
+    }
+}
+
 /// The options this session adds, from what was `\set`: its search quality
 /// (its `ef_search` when set — `\set mode` resets it — else its `mode`), its
 /// `timeout_ms`, its `rerank`. A session that set none of them adds nothing,
@@ -136,11 +146,18 @@ fn session_with_options(session: &SessionSettings) -> Vec<SessionOption> {
 /// session's (#2267, #2274): an inline `mode`, `quality` or `ef_search`
 /// stands for the whole search quality, so no statement the REPL rewrites
 /// carries two of them and none depends on which wins.
+///
+/// Nor does the session make an option the statement already carries one
+/// the validator refuses: `rerank` is not read beside `mode = 'perfect'`
+/// (an exhaustive exact scan has nothing to rerank), so a session `rerank`
+/// is not added next to a `perfect` mode, the statement's or the session's,
+/// and a session `perfect` is not added next to an inline `rerank`, which
+/// then runs at the configured quality.
 fn inject_session_with_options(
     select: &mut velesdb_core::velesql::SelectStatement,
     options: &[SessionOption],
 ) {
-    use velesdb_core::velesql::{reads_with_option, WithClause, WithOption};
+    use velesdb_core::velesql::{reads_with_option, WithClause};
 
     for option in options {
         let named = select.with_clause.as_ref().is_some_and(|with| {
@@ -150,14 +167,20 @@ fn inject_session_with_options(
         if named || !reads_with_option(select, option.key) {
             continue;
         }
-        select
+        let mut injected = select.clone();
+        injected
             .with_clause
             .get_or_insert_with(WithClause::new)
             .options
-            .push(WithOption {
-                key: option.key.to_string(),
-                value: option.value.clone(),
-            });
+            .push(option.to_with_option());
+        let still_read = select
+            .with_clause
+            .iter()
+            .flat_map(|with| &with.options)
+            .all(|own| reads_with_option(&injected, &own.key));
+        if still_read {
+            *select = injected;
+        }
     }
 }
 

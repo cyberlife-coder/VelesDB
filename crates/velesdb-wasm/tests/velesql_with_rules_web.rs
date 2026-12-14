@@ -63,6 +63,15 @@ fn an_option_no_statement_reads_is_refused() {
 }
 
 #[wasm_bindgen_test]
+fn a_rerank_beside_a_perfect_mode_is_refused() {
+    let mut db = vecs();
+    let sql = format!("{NEAR} WITH (mode = 'perfect', rerank = true)");
+    let message = refusal(&mut db, &sql);
+    assert!(message.contains("V022"), "{sql}: {message}");
+    assert!(message.contains("rerank"), "{sql}: {message}");
+}
+
+#[wasm_bindgen_test]
 fn a_time_budget_is_refused_by_name() {
     let mut db = vecs();
     let sql = format!("{NEAR} WITH (timeout_ms = 500)");

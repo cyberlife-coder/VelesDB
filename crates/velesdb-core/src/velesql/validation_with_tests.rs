@@ -204,3 +204,42 @@ fn test_a_similarity_reads_the_search_options_only_where_the_index_bounds_it() {
         }
     }
 }
+
+/// `mode = 'perfect'` scores every vector exactly; a `rerank` beside it has
+/// nothing to change, yet `true` and `false` both turned the exhaustive scan
+/// into an HNSW walk on some paths. It is refused there, in either order, by
+/// the one reader the CLI REPL asks too.
+#[test]
+fn test_a_rerank_beside_a_perfect_mode_is_refused() {
+    for option in [
+        "mode = 'perfect', rerank = true",
+        "rerank = false, mode = 'perfect'",
+        "quality = 'PERFECT', rerank = true",
+        "rerank = true, quality = 'perfect'",
+    ] {
+        let statement = format!("{NEAR} WITH ({option})");
+        let err = refusal(&statement);
+        assert_eq!(
+            err.kind,
+            ValidationErrorKind::InvalidWithOption,
+            "{statement}"
+        );
+        assert!(err.to_string().contains("rerank has nothing"), "{err}");
+        assert!(err.to_string().contains("perfect"), "{err}");
+        assert!(
+            !reads_with_option(&parse(&statement).select, "rerank"),
+            "{statement}"
+        );
+        assert!(
+            reads_with_option(&parse(&statement).select, "mode"),
+            "{statement}"
+        );
+    }
+    for read in [
+        format!("{NEAR} WITH (mode = 'perfect')"),
+        format!("{NEAR} WITH (mode = 'accurate', rerank = true)"),
+        format!("{NEAR} WITH (ef_search = 64, rerank = false)"),
+    ] {
+        QueryValidator::validate(&parse(&read)).unwrap_or_else(|e| panic!("{read}: {e}"));
+    }
+}

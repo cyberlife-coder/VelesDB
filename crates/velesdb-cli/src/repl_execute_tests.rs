@@ -424,6 +424,45 @@ fn test_inline_timeout_and_rerank_win_over_the_session() {
     );
 }
 
+/// `rerank` is not read beside `mode = 'perfect'` (`V022`): the exhaustive
+/// scan has nothing to rerank. A session holding both adds the mode alone; an
+/// inline `perfect` keeps the session's `rerank` out; an inline `rerank`
+/// keeps the session's `perfect` out. Every rewritten statement still runs.
+#[test]
+fn test_a_session_never_pairs_rerank_with_a_perfect_mode() {
+    use velesdb_core::velesql::WithValue;
+    let mut session = session_with_timeout_and_rerank();
+    session.set("mode", "perfect").expect("set mode");
+    let perfect = || ("mode".to_string(), WithValue::String("perfect".to_string()));
+    let timeout = || ("timeout_ms".to_string(), WithValue::Integer(250));
+    assert_eq!(
+        with_options_after(NEAR, &session),
+        [vec![perfect(), timeout()]]
+    );
+    let inline_perfect = format!("{NEAR} WITH (mode = 'perfect')");
+    assert_eq!(
+        with_options_after(&inline_perfect, &session),
+        [vec![perfect(), timeout()]]
+    );
+    let inline_rerank = format!("{NEAR} WITH (rerank = true)");
+    assert_eq!(
+        with_options_after(&inline_rerank, &session),
+        [vec![
+            ("rerank".to_string(), WithValue::Boolean(true)),
+            timeout(),
+        ]]
+    );
+    let dir = TempDir::new().expect("temp dir");
+    let db = seed_docs(&dir, 5);
+    for query in [
+        "SELECT * FROM docs WHERE vector NEAR [1.0, 2.0] LIMIT 2",
+        "SELECT * FROM docs WHERE vector NEAR [1.0, 2.0] LIMIT 2 WITH (rerank = false)",
+    ] {
+        execute_query(&db, query, None, Some(&session))
+            .unwrap_or_else(|e| panic!("`{query}` must run under the session: {e:#}"));
+    }
+}
+
 /// The session reaches every operand of a compound, and each is given only
 /// what it reads: the time budget goes to both, the search quality and the
 /// rerank to the vector search alone. The second operand would be refused
