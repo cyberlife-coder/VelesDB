@@ -6,7 +6,6 @@
 //! - `len()`, `is_empty()`, `all_ids()` — collection-level accessors
 
 use super::crud_indexing::TextWalShared;
-use super::size::StoreEffect;
 use crate::collection::expiry::{is_payload_expired, now_unix_secs};
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
@@ -241,13 +240,18 @@ impl Collection {
     /// the BM25 removes — O(1) fsyncs per batch under the write locks, not
     /// O(N) (finding C3).
     ///
+    /// The node locks of `ids` are held throughout, as every delete holds
+    /// them ([`Self::write_both_stores`]): a row write of one of them, which
+    /// holds them from its payload store through its sparse vectors
+    /// ([`Self::write_rows`]), lands wholly before or after the delete.
+    ///
     /// LOCK ORDER: text_wal(1a, shared, held by the caller) →
-    /// payload_storage(3) → edge_wal_lock(3b), released → as
-    /// [`Self::index_payload_writes`], released → sparse_indexes(9) →
-    /// sparse_wal(9a).
+    /// node_locks(1c) → vector_storage(2) → payload_storage(3) →
+    /// edge_wal_lock(3b), released → as [`Self::index_payload_writes`],
+    /// released → sparse_indexes(9) → sparse_wal(9a).
     fn delete_metadata_only(&self, ids: &[u64], text_wal: &TextWalShared<'_>) -> Result<Deleted> {
         let rows = RowUniverse::Payloads;
-        self.write_payload_store(rows, ids, StoreEffect::StoresOrRemoves, |payload_storage| {
+        self.write_both_stores(rows, ids, |_, payload_storage| {
             // The edges go before the rows (`cascade_delete_node_edges`).
             self.cascade_delete_node_edges(ids)?;
             // Old payloads must be read before the tombstones land — they feed

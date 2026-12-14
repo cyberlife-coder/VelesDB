@@ -137,10 +137,12 @@ pub(crate) use super::runtime_limits::RuntimeLimits;
 //   1a. text_wal         (BM25 WAL append + apply vs the BM25 snapshot;
 //                          see below)
 //   1b. payload_mirror   (held while acquiring 2 and 3 during the lazy build)
-//   1c. node_locks       (a graph's writes that may change its nodes, and a
-//                          vector collection's row writes, payload write to
-//                          its rows and deletes; held while acquiring 2 or 3
-//                          — collection/core/size.rs)
+//   1c. node_locks       (every row write, from its first store through
+//                          its sparse vectors, and every delete; a graph's
+//                          writes that may change its nodes; a vector
+//                          collection's payload write to its rows; held
+//                          while acquiring 2, 3 and 9 —
+//                          collection/core/size.rs)
 //   2. vector_storage
 //   3. payload_storage
 //   3b. edge_wal_lock    (see below — sometimes nested inside 2 and 3,
@@ -196,10 +198,10 @@ pub(crate) use super::runtime_limits::RuntimeLimits;
 // `text_wal` (1a) is taken shared by every BM25 change, across its WAL
 // append and its in-memory apply, always with no collection lock held
 // (`Collection::text_wal_shared` checks it in every unit test): by a write's
-// payload effects once its storage guards are released; by a vector
-// collection's row write and by a delete before their node locks and storage
-// guards (1c, 2, 3, 4, 7), which they then take under it and release before
-// they release `text_wal` (`Collection::write_rows`). `flush_full` takes it
+// payload effects once its storage guards are released; by every row write
+// and by a delete before their node locks and storage guards (1c, 2, 3, 4,
+// 7, 9), which they then take under it and release before they release
+// `text_wal` (`Collection::write_rows`). `flush_full` takes it
 // exclusively, holding no other collection lock, across the BM25 snapshot
 // and the WAL truncate; a graph's flush reads the payload log position it
 // records beforehand, under `payload_storage` (3) alone. So a write waiting

@@ -22,6 +22,10 @@ use crate::storage::VectorStorage;
 
 use std::collections::BTreeMap;
 
+/// The sparse vectors of a bulk write, by index name
+/// ([`Collection::collect_sparse_batch`]).
+pub(super) type SparseBatch = BTreeMap<String, Vec<(u64, crate::index::sparse::SparseVector)>>;
+
 /// The payload entries a bulk write stored, and each one's pre-batch
 /// payload, in order ([`Collection::store_payload_entries`]).
 type StoredEntries<'e> = (
@@ -153,11 +157,12 @@ impl Collection {
         aib: &crate::collection::streaming::AsyncIndexBuilder,
         vector_refs: &[(u64, &[f32])],
         points: &[Point],
-        sparse_batch: &BTreeMap<String, Vec<(u64, crate::index::sparse::SparseVector)>>,
+        sparse_batch: &SparseBatch,
     ) -> Result<usize> {
         // WAL + payload write (same durability guarantees as standard path).
         let entries = Self::payload_entries(points);
-        let stored_payloads = self.store_vectors_and_payloads(vector_refs, &entries)?;
+        let (stored_payloads, sparse) =
+            self.store_vectors_and_payloads(vector_refs, &entries, sparse_batch)?;
 
         let (placed, needs_flush) = self.place_and_queue(aib, vector_refs, points);
 
@@ -170,7 +175,7 @@ impl Collection {
             .then(|| aib.flush_sync(&self.storage.index, &|ids| self.index_current(ids)));
 
         let count = vector_refs.len();
-        let finalized = self.finalize_bulk_upsert(points, stored_payloads, sparse_batch);
+        let finalized = self.finalize_bulk_upsert(points, stored_payloads, sparse);
 
         // Track inserts for periodic HNSW save (Issue #423 Component 3).
         #[allow(clippy::cast_possible_truncation)]
@@ -224,21 +229,23 @@ impl Collection {
         &self,
         vector_refs: &[(u64, &[f32])],
         points: &[Point],
-        sparse_batch: &BTreeMap<String, Vec<(u64, crate::index::sparse::SparseVector)>>,
+        sparse_batch: &SparseBatch,
     ) -> Result<usize> {
         let entries = Self::payload_entries(points);
-        let stored_payloads = self.store_vectors_and_payloads(vector_refs, &entries)?;
+        let (stored_payloads, sparse) =
+            self.store_vectors_and_payloads(vector_refs, &entries, sparse_batch)?;
 
         let inserted = self.bulk_index_or_defer(vector_refs);
-        self.finalize_bulk_upsert(points, stored_payloads, sparse_batch)?;
+        self.finalize_bulk_upsert(points, stored_payloads, sparse)?;
 
         Ok(inserted)
     }
 
     /// Post-write bookkeeping shared by the V2 and standard bulk paths:
-    /// applies the sparse batch and invalidates caches. The writes moved the
-    /// size themselves ([`Self::write_vector_store`],
-    /// [`Self::write_payload_store`]).
+    /// invalidates caches, then returns what the sparse batch answered
+    /// ([`Self::store_vectors_and_payloads`] applied it under the row
+    /// write's locks). The writes moved the size themselves
+    /// ([`Self::write_vector_store`], [`Self::write_payload_store`]).
     ///
     /// The points are stored, so the caches are invalidated whatever the
     /// sparse batch did: a sparse WAL that refuses it fails the write, and
@@ -250,9 +257,8 @@ impl Collection {
         &self,
         points: &[Point],
         payload_count: usize,
-        sparse_batch: &BTreeMap<String, Vec<(u64, crate::index::sparse::SparseVector)>>,
+        sparse: Result<()>,
     ) -> Result<()> {
-        let sparse = self.apply_sparse_batch_bulk(sparse_batch);
         if payload_count == points.len() {
             self.bump_generation_with_mirror_upserts(points);
         } else {
@@ -269,10 +275,11 @@ impl Collection {
     /// `upsert_bulk` and `upsert_bulk_from_raw`.
     ///
     /// The stores follow the rule of every row write ([`Self::write_rows`]):
-    /// the payloads, then the vectors, then the BM25 change — on a vector
-    /// collection under the node locks of the batch's ids, so a delete of one
-    /// of them lands wholly before or after, and no payload is left that no
-    /// row owns, for a later payload-less bulk write of the id to bring back.
+    /// the payloads, then the vectors, then the BM25 change, then the sparse
+    /// batch — under the node locks of the batch's ids, so a delete or
+    /// another write of one of them lands wholly before or after, and no
+    /// payload is left that no row owns, for a later payload-less bulk write
+    /// of the id to bring back.
     ///
     /// The two stores run one after the other, on this thread, and both
     /// complete even when one fails. Each holds its storage's write guard
@@ -286,16 +293,22 @@ impl Collection {
     /// label and range indexes follow them under the payload write guard
     /// ([`Self::store_entries_in`]).
     ///
-    /// LOCK ORDER: as [`Self::write_rows`] — on a vector collection
-    /// text_wal(1a) → node_locks(1c) → payload_storage(3) → as
-    /// [`Self::index_payload_writes`], all but the first two released;
-    /// vector_storage(2), released; the BM25 index — then, with every one of
-    /// them released, stats_io_mutex(12).
+    /// The sparse batch is applied last, under the same locks, once the
+    /// payloads, the vectors and BM25 all took the batch; what it answered
+    /// is returned beside the count, for the caller to return once its
+    /// bookkeeping ran.
+    ///
+    /// LOCK ORDER: as [`Self::write_rows`] — text_wal(1a) → node_locks(1c)
+    /// → payload_storage(3) → as [`Self::index_payload_writes`], all but the
+    /// first two released; vector_storage(2), released; the BM25 index;
+    /// sparse_indexes(9) → sparse_wal(9a) — then, with every one of them
+    /// released, stats_io_mutex(12).
     pub(super) fn store_vectors_and_payloads(
         &self,
         vector_refs: &[(u64, &[f32])],
         entries: &[(u64, &serde_json::Value)],
-    ) -> Result<usize> {
+        sparse_batch: &SparseBatch,
+    ) -> Result<(usize, Result<()>)> {
         let ids: Vec<u64> = vector_refs.iter().map(|&(id, _)| id).collect();
         let (stored, vectors_stored, text_changed) =
             self.write_rows(self.row_universe(), &ids, |stores| -> Result<_> {
@@ -308,14 +321,21 @@ impl Collection {
                 let text_changed = self.apply_payload_text(&writes, &old_payloads, |a, r| {
                     stores.change_text_index(a, r)
                 });
-                Ok(((stored, old_payloads), vectors_stored, text_changed))
+                let sparse = (vectors_stored.is_ok() && text_changed.is_ok())
+                    .then(|| self.apply_sparse_batch_bulk(sparse_batch));
+                Ok((
+                    (stored, old_payloads),
+                    vectors_stored,
+                    text_changed.map(|()| sparse),
+                ))
             })?;
         #[cfg(test)]
         super::write_hooks::after_row_write();
         let (stored, old_payloads) = stored;
         self.apply_payload_histograms(&stored_writes(&stored), &old_payloads);
-        text_changed?;
-        vectors_stored.map(|()| stored.len())
+        let sparse = text_changed?;
+        vectors_stored?;
+        Ok((stored.len(), sparse.unwrap_or(Ok(()))))
     }
 
     /// The `(id, payload)` of every point that carries a payload, in order.

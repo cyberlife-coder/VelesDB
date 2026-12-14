@@ -9,6 +9,8 @@ use crate::collection::types::Collection;
 use crate::error::{Error, Result};
 use crate::validation::{validate_dimension_match, validate_vector_is_finite};
 
+use std::collections::BTreeMap;
+
 impl Collection {
     /// Bulk insert from contiguous flat slices (zero-copy from numpy / FFI).
     ///
@@ -88,7 +90,10 @@ impl Collection {
             })
             .collect();
 
-        self.store_vectors_and_payloads(&vector_refs, &payload_entries)?;
+        // The raw buffer carries no sparse vectors.
+        let (_, sparse) =
+            self.store_vectors_and_payloads(&vector_refs, &payload_entries, &BTreeMap::new())?;
+        sparse?;
 
         let inserted = self.bulk_index_or_defer(&vector_refs);
         self.invalidate_caches_and_bump_generation();

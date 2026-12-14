@@ -454,20 +454,28 @@ this section only narrates one addition to it: position **3b**,
 - the delete-cascade path (`collection/core/crud_read_delete.rs`'s
   `cascade_delete_node_edges`) acquires it **under the delete's storage
   write guards**, before the delete removes the rows — the same order as
-  `add_edge`, `vector_storage(2) → payload_storage(3) → edge_wal_lock(3b)`
-  (a metadata collection's delete holds the payload store's guard alone).
+  `add_edge`, `vector_storage(2) → payload_storage(3) → edge_wal_lock(3b)`.
   No edge can be added to the deleted ids from the cascade to the end of
   the delete, so the cascade never removes an edge of a node that was
   stored again in between; a cascade the edge WAL refuses fails the delete
   with nothing removed; and a stop between the two leaves a node without
   edges, never an edge without its node.
 
-A delete removes the sparse vectors of its ids last, still under its
-storage write guards (`delete_from_sparse_indexes`):
-`vector_storage(2) → payload_storage(3) → sparse_indexes(9) →
-sparse_wal(9a)`. A write that stores one of the ids again waits on those
-guards, so its sparse vectors land after the delete's removal and are
-never taken by it.
+A row write and a delete each change the sparse vectors of their ids last,
+under the node locks (1c) of those ids. A row write — of a vector row, a
+bulk write, a metadata row or a graph node, embedded or not — holds them
+from its payload store through its sparse change (`Collection::write_rows`):
+`text_wal(1a) → node_locks(1c) → payload_storage(3), released →
+vector_storage(2), released → sparse_indexes(9) → sparse_wal(9a)`. A delete
+removes the sparse vectors under them and its storage write guards
+(`delete_from_sparse_indexes`): `text_wal(1a) → node_locks(1c) →
+vector_storage(2) → payload_storage(3) → sparse_indexes(9) →
+sparse_wal(9a)`. So any two of these operations on one id land wholly one
+before the other: a delete never takes the sparse vectors of a point stored
+again after it, a write never leaves sparse vectors on a row a delete
+removed after it, and of two writes the row keeps the payload and the
+sparse vectors of the same one, the last (`delete_cascade_tests`,
+`row_sparse_span_tests`).
 
 An edge endpoint is a **stored node**: an id under which the collection
 stores a vector, a payload or both, whether or not its TTL has passed
@@ -691,19 +699,20 @@ while a full flush runs, and finds the change after a reopen.
 `config().point_count`) is a lock-free counter beside the storages, moved by
 every write that changes which ids a store holds while that write's storage
 guard is held (`collection/core/size.rs`). On a vector or metadata
-collection a write to one store takes no guard of the other. A vector
-collection's writes follow one rule of **node locks** (position **1c**): a
-row write — `upsert`, `write_back`, `upsert_bulk`, `upsert_bulk_from_raw`,
-and the streaming drain and the DML writes that run through them — takes `text_wal`
-(1a) shared, then the node locks of its ids, and holds both across its
-payload store, its vector store (payloads first) and its BM25 change
-(`Collection::write_rows`); a payload write to its rows alone
-(`upsert_metadata`) checks that its ids store vectors through the vector
-store's shared id index under those locks
-(`Collection::write_payloads_where_vectors`); and a delete takes them before
-its storage guards. So a delete of an id lands wholly before or after a
-write of it — the row keeps its vector and its payload or loses both, and
-its BM25 document follows whichever came last
+collection a write to one store takes no guard of the other. Every
+collection's row writes follow one rule of **node locks** (position
+**1c**): a row write — `upsert`, `write_back`, `upsert_bulk`,
+`upsert_bulk_from_raw`, `store_node_payloads`, and the streaming drain and
+the DML writes that run through them, on every kind of collection — takes
+`text_wal` (1a) shared, then the node locks of its ids, and holds both
+across its payload store, its vector store (payloads first), its BM25
+change and its sparse vectors (`Collection::write_rows`); on a vector
+collection a payload write to its rows alone (`upsert_metadata`) checks
+that its ids store vectors through the vector store's shared id index under
+those locks (`Collection::write_payloads_where_vectors`); and a delete takes
+them before its storage guards. So a delete of an id lands wholly before or
+after a write of it — the row keeps its vector, its payload and its sparse
+vectors or loses them all, and its BM25 document follows whichever came last
 (`a_delete_racing_an_upsert_of_its_row_waits_for_both_stores`) — while no
 vector guard is held across a payload store and sync. The histograms are
 changed once the node locks are released: their I/O lock (12) is taken with
@@ -712,7 +721,8 @@ whose size is `|vectors ∪ payloads|`, a write that only stores into ids its
 store already holds — an overwrite of existing nodes — cannot change the
 size and runs under its store's write guard alone (`StoreEffect::Stores`).
 Any other graph write first takes the **node locks** of its ids (position
-**1c**: 64 stripes, taken in ascending stripe order), reads which of those
+**1c**: 64 stripes, taken in ascending stripe order) — a row write holds
+them already, and its stores do not take them again — reads which of those
 ids the other store holds through that store's shared id index (the
 index's own internal lock — no store guard), then takes its own store's
 write guard and counts the nodes among its ids before and after writing. Every write that can change an id's

@@ -91,15 +91,14 @@ impl Collection {
         storage_mode: StorageMode,
         absent: AbsentFields,
     ) -> Result<()> {
-        let text_changed = self.upsert_storage_and_index(points, storage_mode)?;
-        // The rows are stored and indexed. The sparse vectors, the payload
-        // mirror and the write generation follow them whatever failed: a
-        // write that returned here served the old payloads from the mirror
-        // and plans cached before it. The first error is returned at the
-        // end.
-        let sparse = self.write_row_sparse(points, absent);
+        let indexed = self.upsert_storage_and_index(points, storage_mode, absent)?;
+        // The rows are stored and indexed, sparse vectors included. The
+        // payload mirror and the write generation follow them whatever
+        // failed: a write that returned here served the old payloads from
+        // the mirror and plans cached before it. The first error is returned
+        // at the end.
         self.bump_generation_with_mirror_upserts(points);
-        text_changed.and(sparse)
+        indexed
     }
 
     /// The checks [`Self::upsert`] runs on its points before any write, by
@@ -253,8 +252,9 @@ impl Collection {
     /// Three-phase pipeline to minimize lock contention and I/O:
     /// 1. Batch storage, by the rule every row write follows
     ///    ([`Self::write_rows`]): the payloads, then the vectors (one fsync
-    ///    each), then the BM25 change — on a vector collection all three
-    ///    under the node locks of the batch's ids, so a delete of one of them
+    ///    each), then the BM25 change, then the sparse vectors as `absent`
+    ///    says ([`Self::write_row_sparse`]) — all four under the node locks
+    ///    of the batch's ids, so a delete or another write of one of them
     ///    lands wholly before or after
     /// 2. The histograms ([`Self::apply_payload_histograms`]), then the
     ///    per-point quantization (the secondary, label and range indexes
@@ -268,32 +268,33 @@ impl Collection {
     /// detection compares storage IDs against HNSW mappings and re-indexes
     /// any missing vectors. The recovery window is bounded by one batch.
     ///
-    /// Sparse vectors are not phase work: the caller writes them afterwards
-    /// ([`Self::write_row_sparse`]).
-    ///
     /// # Errors
     ///
     /// The outer error is the stores': the rows were not all stored. Once
-    /// they are, the phases after them run, and the value is what the BM25
-    /// change answered — a refusal of its WAL the caller returns when it has
-    /// finished the write.
+    /// they are, the phases after them run, and the value is the first
+    /// error of the BM25 change and the sparse write — a refusal of a WAL
+    /// the caller returns when it has finished the write.
     fn upsert_storage_and_index(
         &self,
         points: &[Point],
         storage_mode: StorageMode,
+        absent: AbsentFields,
     ) -> Result<Result<()>> {
         let ids: Vec<u64> = points.iter().map(|p| p.id).collect();
         let writes = payload_writes(points);
-        // Phase 1: the stores and the BM25 change, under the row write's
-        // locks. The payloads are stored and flushed before the BM25 change,
-        // so the BM25 WAL never leads their durability.
-        let (old_payloads, text_changed) =
+        // Phase 1: the stores, the BM25 change and the sparse vectors,
+        // under the row write's locks. The payloads are stored and flushed
+        // before the BM25 change, so the BM25 WAL never leads their
+        // durability; the sparse vectors follow the stored rows whatever
+        // BM25 answered.
+        let (old_payloads, indexed) =
             self.write_rows(self.row_universe(), &ids, |stores| -> Result<_> {
                 let old_payloads = self.batch_store_all(stores, points)?;
                 let text_changed = self.apply_payload_text(&writes, &old_payloads, |a, r| {
                     stores.change_text_index(a, r)
                 });
-                Ok((old_payloads, text_changed))
+                let sparse = self.write_row_sparse(points, absent);
+                Ok((old_payloads, text_changed.and(sparse)))
             })?;
         #[cfg(test)]
         super::write_hooks::after_row_write();
@@ -310,7 +311,7 @@ impl Collection {
         let vector_refs: Vec<(u64, &[f32])> =
             points.iter().map(|p| (p.id, p.vector.as_slice())).collect();
         self.bulk_index_or_defer(&vector_refs);
-        Ok(text_changed)
+        Ok(indexed)
     }
 
     /// Phase 1: Batch-stores payloads, then vectors, through `stores`.

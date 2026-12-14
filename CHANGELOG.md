@@ -1525,6 +1525,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   under the delete's storage write guards, after the rows, so a write of
   one of its ids waits for the delete to be over.
 
+- **A row write's sparse vectors belong to the row it stored** (core,
+  2026-12-14). Every row write — `upsert`, `write_back`, `upsert_bulk`,
+  `upsert_bulk_from_raw` and the streaming drain and DML writes that run
+  through them, on a vector collection, a metadata collection or a graph —
+  wrote a point's sparse vectors after it had released the locks it stored
+  the row under. A delete of the id in between removed the row and then got
+  the sparse vectors back: no row, but a posting in the sparse index, which
+  a later `write_back` of the id turned into a hit and which survived a
+  reopen. Two writes of one id in between could leave the row with the
+  payload of one and the sparse vectors of the other, also after a reopen.
+  After: a row write stores its sparse vectors under the node locks it
+  stores the row under, and a delete — on every kind of collection — holds
+  the same locks, so a delete or another write of one of its ids lands
+  wholly before or after it.
+
 - **A bulk write that fails after it stored its points indexes them as
   stored** (core, 2026-12-14). On a collection with the asynchronous index
   builder, an `upsert_bulk` whose vectors could not be placed in the
