@@ -535,7 +535,17 @@ with a `ValueError` before anything runs:
   name, the store's own included: a `JOIN`, a `UNION`, `INTERSECT` or
   `EXCEPT`, and a subquery (any `SELECT` past the statement's own) — run
   those through `Database.execute_query`;
+- a bare word that holds `SELECT`, `UNION`, `INTERSECT`, `EXCEPT` or `JOIN`
+  inside it (`UNIONSELECT`, `DESCUNION`, `LEFTJOIN`, `selected`): the
+  grammar matches its keywords without a word boundary, so the word may be
+  one of those constructs. Quote a name that holds one with backticks
+  (`` `selected` ``);
+- a `/* */` comment, which VelesQL does not have (`--` runs to the end of
+  the line);
 - a `_collection` parameter.
+
+An edge arrow (`<--`, `-->`, `<-`, `->`) is read as an arrow, never as the
+start of a `--` comment.
 
 `match_query()` and `explain()` refuse the same collections.
 

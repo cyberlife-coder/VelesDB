@@ -90,3 +90,34 @@ def test_a_word_in_a_name_a_comment_or_a_literal_still_reads(store, statement):
 def test_select_edges_is_not_supported_here(store):
     with pytest.raises(ValueError, match="SELECT EDGES.*not supported"):
         store.query("SELECT EDGES FROM docs LIMIT 5")
+
+
+# Review r4 H1/M1: a keyword glued into a word, and a subquery after `<--`,
+# each read the other collection's values (probes p4, p6).
+GLUED = "SELECT * FROM docs WHERE cat <= (SELECTCOUNT(*) FROM other WHERE pin > 4241) LIMIT 10"
+
+
+@pytest.mark.parametrize(
+    "call, refused",
+    [
+        (lambda s: s.query(GLUED), "the word 'SELECTCOUNT' holds SELECT"),
+        (lambda s: s.explain(GLUED), "the word 'SELECTCOUNT' holds SELECT"),
+        (lambda s: s.aggregate(
+            "SELECT COUNT(*) FROM docs WHERE cat <= (SELECTCOUNT(*) FROM other WHERE pin > 4241)"
+        ), "the word 'SELECTCOUNT' holds SELECT"),
+        (lambda s: s.query("SELECT * FROM docs WHERE cat = 'z' UNIONSELECT * FROM other"), "the word 'UNIONSELECT'"),
+        (lambda s: s.match_query(
+            "MATCH (a) WHERE a.pin <= (SELECTCOUNT(*) FROM other WHERE pin > 4241) RETURN a LIMIT 10"
+        ), "the word 'SELECTCOUNT' holds SELECT"),
+        (lambda s: s.match_query(
+            "MATCH (b)<--(a) WHERE b.pin <= (SELECT COUNT(*) FROM other WHERE pin > 0) RETURN a, b"
+        ), "a subquery"),
+        (lambda s: s.match_query("MATCH (b)<--(a@other) RETURN a, b"), "a MATCH node annotation names 'other'"),
+    ],
+    ids=["query", "explain", "aggregate", "union", "match-glued", "match-arrow-subquery", "match-arrow-annotation"],
+)
+def test_a_glued_keyword_or_an_arrow_does_not_hide_another_collection(store, call, refused):
+    with pytest.raises(ValueError, match="this store's collection 'docs'") as refusal:
+        call(store)
+
+    assert refused in str(refusal.value)

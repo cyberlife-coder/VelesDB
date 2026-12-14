@@ -345,14 +345,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   statement that may read another collection than the store's are refused
   with a `ValueError` before anything runs. The collections are read from
   the statement's tokens (`velesdb_common.statements.lex`: `'...'` literals
-  with `''`, `"..."` and backtick-quoted names, `--` and `/* */` comments),
+  with `''`, `"..."` and backtick-quoted names, `--` comments, and the edge
+  arrows `<--`, `-->`, `<-`, `->`, read as arrows before a `--` is read as a
+  comment; a `/*` is refused, since VelesQL has no `/* */` comment),
   never from its text: a `FROM` or a `MATCH` node annotation (`(a@name)`)
   naming another collection; every construct whose collections the parse
   does not name on any binding, whatever they name, the store's own
   included — a `JOIN`, a `UNION`, `INTERSECT` or `EXCEPT`, and a subquery
   (any `SELECT` past the statement's own: `WHERE n < (SELECT COUNT(*) FROM
   other ...)` read the other collection's values into the answer); and a
-  `_collection` parameter. `SELECT EDGES` is refused as not supported here
+  `_collection` parameter. The grammar matches its keywords without a word
+  boundary (`UNIONSELECT` is `UNION` then `SELECT`; `DESCUNION`, `trueUNION`
+  and `LEFTJOIN` end a clause and start a compound query or a join), so a
+  bare word that holds `SELECT`, `UNION`, `INTERSECT`, `EXCEPT` or `JOIN`
+  is refused too, and the message names the backtick escape for a name
+  that holds one (`` `selected` ``). `SELECT EDGES` is refused as not supported here
   (it reads edges, not points). `match_query()` and `explain()` refuse the
   same collections. A word inside a literal, a quoted name or a comment
   (``WHERE `union` = 1``, `-- no union here`) is not a clause and is
@@ -364,7 +371,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `store.aggregate`.
   **What to change:** run DDL and DML, `SELECT EDGES`, a `JOIN`, a
   compound query, a subquery and a `MATCH` annotating another collection
-  through `velesdb.Database.execute_query`; drop a `_collection`
+  through `velesdb.Database.execute_query`; backtick-quote a bare name that
+  holds `SELECT`, `UNION`, `INTERSECT`, `EXCEPT` or `JOIN`; write a comment
+  as `--`, not `/* */`; drop a `_collection`
   parameter; read a plan with `explain()`; put the
   store's own collection name in `FROM` (and in
   `contains_text_search(collection, ...)`); read a LlamaIndex aggregate with

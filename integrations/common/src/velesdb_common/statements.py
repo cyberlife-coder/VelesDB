@@ -40,15 +40,17 @@ _NOT_A_READ = {
 
 # VelesQL's lexical forms (the engine's ``grammar.pest``): a ``'...'``
 # literal with ``''`` for a quote, a ``"..."`` name with ``""`` for one, a
-# backtick-quoted name, a ``$name`` parameter and a ``--`` comment. A
-# ``/* */`` comment is read as one too, so that no word inside one is ever
-# taken for a clause. No alternative can match one text two ways, so a scan
-# is linear in the statement's length.
+# backtick-quoted name, a ``$name`` parameter, a ``--`` comment, and the
+# edge arrows ``<-``, ``->`` (``<--`` is ``<-`` then ``-``, which the grammar
+# reads as an edge, never as a ``<`` and a comment). Arrows are read before
+# comments: the lexer may show a word the engine skips, never the reverse.
+# VelesQL has no ``/* */`` comment. No alternative can match one text two
+# ways, so a scan is linear in the statement's length.
 _TOKEN = re.compile(
     r"""
     (?P<space>\s+)
+    |(?P<arrow><--|-->|<-|->)
     |(?P<line_comment>--[^\n]*)
-    |(?P<block_comment>/\*.*?\*/)
     |(?P<string>'(?:[^']|'')*')
     |(?P<quoted>"(?:[^"]|"")*")
     |(?P<backticked>`[^`]*`)
@@ -59,8 +61,13 @@ _TOKEN = re.compile(
     """,
     re.VERBOSE | re.DOTALL,
 )
-_SKIPPED = frozenset({"space", "line_comment", "block_comment"})
-_OPENED = {"'": "literal", '"': "quoted name", "`": "quoted name", "/": "comment"}
+_SKIPPED = frozenset({"space", "line_comment"})
+_OPENED = {"'": "literal", '"': "quoted name", "`": "quoted name"}
+#: The keywords of every construct whose collections the parse does not name.
+#: The grammar matches a keyword without a word boundary (``UNIONSELECT`` is
+#: ``UNION`` then ``SELECT``, ``DESCUNION`` is ``DESC`` then ``UNION``), so a
+#: bare word holding one anywhere may be that construct.
+_READING_KEYWORDS = ("SELECT", "UNION", "INTERSECT", "EXCEPT", "JOIN")
 
 
 @dataclass(frozen=True)
@@ -96,28 +103,37 @@ def _token(found: "re.Match[str]") -> Optional[Token]:
         return Token("name", text[1:-1])
     if kind == "parameter":
         return Token("parameter", text[1:])
+    if kind == "arrow":
+        return Token("symbol", text)
     return Token(kind, text)
 
 
 def lex(query_str: str) -> List[Token]:
-    """Split ``query_str`` into VelesQL tokens; comments are dropped.
+    """Split ``query_str`` into VelesQL tokens; ``--`` comments are dropped.
 
     Every own-collection check reads these tokens, so a word inside a
     literal, a quoted name or a comment is never taken for a clause, and a
-    clause after a quote inside a comment is never hidden.
+    clause after a quote inside a comment is never hidden. An edge arrow
+    (``<--``, ``-->``, ``<-``, ``->``) is one symbol, read before a comment.
 
     Raises:
-        ValueError: a literal, a quoted name or a ``/*`` comment is not closed.
+        ValueError: a literal or a quoted name is not closed, or the
+            statement holds ``/*``: VelesQL has no ``/* */`` comment.
     """
     tokens: List[Token] = []
     position = 0
     while position < len(query_str):
         found = _TOKEN.match(query_str, position)
-        if found is None or (found.lastgroup == "symbol" and query_str.startswith("/*", position)):
+        if found is None:
             opened = _OPENED.get(query_str[position], "construct")
             raise ValueError(
                 f"the statement has an unterminated {opened} at offset {position}, "
                 "so it cannot be checked"
+            )
+        if query_str.startswith("/*", position):
+            raise ValueError(
+                f"the statement holds '/*' at offset {position}, and VelesQL has no "
+                "/* */ comment (only '--' to the end of the line), so it cannot be checked"
             )
         token = _token(found)
         if token is not None:
@@ -250,7 +266,10 @@ def admit_collections(method: str, query_str: str, collection_name: str) -> None
     whatever it names — a ``UNION``, ``INTERSECT`` or ``EXCEPT``, a
     ``JOIN``, and a subquery (any ``SELECT`` past the statement's own).
     A ``MATCH`` node annotation (``(a@name)``) is admitted when it names the
-    store's collection. Those statements run through
+    store's collection. The grammar matches its keywords without a word
+    boundary (``UNIONSELECT`` is ``UNION`` then ``SELECT``), so a bare word
+    holding one of those keywords is refused as well; the message names the
+    backtick escape for a name. Those statements run through
     ``Database.execute_query``.
 
     Raises:
@@ -264,6 +283,7 @@ def _admit_tokens(method: str, tokens: List[Token], parsed: Any, collection_name
     require_own_collection(method, parsed.collection_name, collection_name, "the statement")
     for named in _annotations(tokens):
         require_own_collection(method, named, collection_name, "a MATCH node annotation")
+    _refuse_glued_keyword(method, tokens, collection_name)
     construct = _unchecked_construct(tokens, own_selects=0 if parsed.is_match() else 1)
     if construct is not None:
         raise ValueError(
@@ -271,6 +291,30 @@ def _admit_tokens(method: str, tokens: List[Token], parsed: Any, collection_name
             f"{construct} may read a collection the statement's parse does not name, "
             "so it cannot be checked: run it through Database.execute_query"
         )
+
+
+def _glued_keyword(text: str) -> Optional[str]:
+    """The first keyword of :data:`_READING_KEYWORDS` a longer bare word holds."""
+    upper = text.upper()
+    held = [(upper.find(keyword), keyword) for keyword in _READING_KEYWORDS if keyword in upper]
+    if not held or upper in _READING_KEYWORDS:
+        return None
+    return min(held)[1]
+
+
+def _refuse_glued_keyword(method: str, tokens: List[Token], collection_name: str) -> None:
+    """Refuse a bare word the grammar may read as a keyword and more."""
+    for token in tokens:
+        keyword = _glued_keyword(token.text) if token.kind == "word" else None
+        if keyword is not None:
+            raise ValueError(
+                f"{method}() runs on this store's collection {collection_name!r}, and "
+                f"the word {token.text!r} holds {keyword}, which VelesQL reads as a "
+                "keyword even inside a word, so the statement may read a collection "
+                "its parse does not name and cannot be checked: quote a name that "
+                f"holds it with backticks (`{token.text}`), or run the statement "
+                "through Database.execute_query"
+            )
 
 
 def _annotations(tokens: List[Token]) -> Iterator[str]:

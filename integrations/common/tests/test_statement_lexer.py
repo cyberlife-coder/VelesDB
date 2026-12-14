@@ -129,7 +129,7 @@ def test_an_aggregate_is_read_from_the_tokens(statement, kind):
 
 def test_the_lexer_reads_every_quoting_and_comment_form():
     tokens = lex(
-        "SELECT `a b`, \"c\"\"d\" FROM docs /* union */ WHERE t = 'it''s' -- join\n"
+        "SELECT `a b`, \"c\"\"d\" FROM docs WHERE t = 'it''s' -- join\n"
         "AND $v > 1.5"
     )
 
@@ -153,7 +153,7 @@ def test_the_lexer_reads_every_quoting_and_comment_form():
 
 @pytest.mark.parametrize(
     "statement",
-    ["SELECT * FROM docs WHERE t = 'open", "SELECT `open FROM docs", 'SELECT "open FROM docs', "SELECT * FROM docs /* open"],
+    ["SELECT * FROM docs WHERE t = 'open", "SELECT `open FROM docs", 'SELECT "open FROM docs'],
 )
 def test_an_unterminated_quote_is_refused(statement):
     with pytest.raises(ValueError, match="unterminated"):
