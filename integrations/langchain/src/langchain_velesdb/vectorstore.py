@@ -561,13 +561,14 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         self._validate_texts_and_sparse(
             texts_list, sparse_vectors, metadatas=metadatas, ids=ids
         )
+        # Before the embedding: a refused call embeds nothing.
+        self._refuse_unconfigured_streaming()
 
         embeddings = self._embedding.embed_documents(texts_list)
         _result_ids, points = self._texts_to_points(
             texts_list, embeddings, metadatas, ids, sparse_vectors,
         )
 
-        self._refuse_unconfigured_streaming()
         self._write_points(
             embeddings,
             lambda collection: self._with_streaming(collection).stream_insert(points),
@@ -620,13 +621,14 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         self._validate_texts_and_sparse(
             texts_list, metadatas=metadatas, ids=ids, embeddings=embeddings
         )
+        # Before the embedding: a refused call embeds nothing.
+        self._refuse_unconfigured_streaming()
 
         if embeddings is None:
             embeddings = self._embedding.embed_documents(texts_list)
 
         result_ids, points = self._texts_to_points(texts_list, embeddings, metadatas, ids)
 
-        self._refuse_unconfigured_streaming()
         self._write_points(
             embeddings,
             lambda collection: _flush_stream_batches(

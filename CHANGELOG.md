@@ -2443,7 +2443,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accepted by `velesdb` 8.2.0 and never stored. After: `batch_size` is
   checked first (`TypeError` / `ValueError` naming it, nothing embedded);
   a streaming insert with no streaming request on a store with no
-  collection raises `RuntimeError` before anything is created; every
+  collection raises `RuntimeError` before anything is created (and, in
+  LangChain's `stream_insert` and `add_texts_streaming`, before the texts
+  are embedded: the refusal came after `embed_documents` until review r3);
+  every
   vector of a write must have the first one's length and the stored
   collection's (`velesdb.DimensionMismatchError`, nothing sent, on both
   bindings and for every write method); and when the engine refuses the

@@ -51,12 +51,17 @@ def test_a_bad_batch_size_is_refused_before_anything_is_written(make_store, batc
     ids=["add_texts_streaming", "stream_insert"],
 )
 def test_a_streaming_write_without_streaming_creates_no_collection(make_store, write):
+    # Review r3 L1: the refusal came after ``embed_documents``, so a refused
+    # call still paid for (and, with a hosted model, billed) the embedding.
     store = make_store()
+    counting = _CountingEmbeddings(store._embedding)
+    store._embedding = counting
 
     with pytest.raises(RuntimeError, match="streaming is not configured"):
         write(store)
 
     assert store.client.list_collections() == []
+    assert counting.calls == 0, "a refused streaming write embeds nothing"
 
 
 def test_streaming_enabled_on_the_stored_collection_is_the_engines_to_judge(make_store):
