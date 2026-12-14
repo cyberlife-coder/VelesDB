@@ -1425,6 +1425,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/tests/test_crate_contract_pages.py` now holds the eleven crate
   pages to the links, lints, CI legs and dependents they name.
 
+- **The graph patterns guide creates every collection its REST examples
+  use** (docs, 2026-12-14). `docs/guides/GRAPH_PATTERNS.md` said its REST
+  examples use the collection `knowledge`, and two of them did not: the
+  parallel traversal posted to a `kg` and the cross-collection query read
+  `catalog_graph` and `inventory`, none of which the guide created. Each is
+  now created before its example, with the nodes, edges and the inventory
+  row the example reads, and the response each returns is shown. Run top to
+  bottom on an empty server, the guide's nineteen `curl` commands answer
+  `2xx`.
 - **The curl guard no longer loses a command behind an earlier apostrophe**
   (tooling, 2026-12-14). In a shell block, `echo it's ready` above a curl
   command opens a quote that the first quote of the body closes. The body's
