@@ -1995,6 +1995,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **LangChain, LlamaIndex: a REST graph answer without a traversal raises**
+  (integrations, 2026-12-14). `GraphRetriever(mode="rest")` read an HTTP
+  200 body without a `results` list (`{"unexpected": 1}`, a proxy's page) as
+  "no neighbour" and returned the seeds alone. After:
+  `velesdb_common.graph.parse_graph_traverse_results` raises a
+  `RuntimeError` for a 200 body that holds no `results` list of
+  `target_id` / `depth` items, as it does for a non-200 answer.
+
 - **LlamaIndex, Haystack: a point written outside the store has one id on
   every path** (integrations, 2026-12-14). A point without the store's id
   field (`node_id`, `_doc_id`) — written by the binding's `upsert`, a REST

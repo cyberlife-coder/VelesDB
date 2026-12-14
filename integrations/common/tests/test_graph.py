@@ -267,3 +267,18 @@ def test_a_bound_that_means_nothing_is_refused_by_name(bounds, message):
 
     with pytest.raises(ValueError, match=message):
         validate_expansion(*bounds)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"unexpected": 1}, {"results": None}, {"results": "x"}, [], {"results": [{"depth": 1}]}],
+    ids=["no-results", "null-results", "text-results", "a-list", "no-target"],
+)
+def test_a_200_body_that_is_not_a_traversal_raises(body):
+    """Before: a 200 body without ``results`` was read as "no neighbour" (review L4)."""
+    with pytest.raises(RuntimeError, match="not a traversal response"):
+        parse_graph_traverse_results(_Response(200, body))
+
+
+def test_an_empty_traversal_is_no_neighbour():
+    assert parse_graph_traverse_results(_Response(200, {"results": []})) == []

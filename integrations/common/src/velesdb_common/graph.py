@@ -98,8 +98,9 @@ def parse_graph_traverse_results(response: Any) -> List[Tuple[int, int]]:
     Raises:
         RuntimeError: when the server answers anything but 200 — a
             traversal it refused or failed is not a node without
-            neighbours. The message carries the status and the start of
-            the body.
+            neighbours — or a 200 whose body holds no ``results`` list of
+            ``target_id`` / ``depth`` items. The message carries the status
+            and the start of the body.
     """
     if response.status_code != 200:
         body = str(getattr(response, "text", "") or "")[:200]
@@ -107,10 +108,22 @@ def parse_graph_traverse_results(response: Any) -> List[Tuple[int, int]]:
             f"Graph traversal failed: the server answered HTTP "
             f"{response.status_code}: {body}"
         )
-    return [
-        (int(r["target_id"]), int(r["depth"]))
-        for r in response.json().get("results", [])
-    ]
+    body = response.json()
+    results = body.get("results") if isinstance(body, dict) else None
+    if not isinstance(results, list):
+        raise RuntimeError(_not_a_traversal(body))
+    try:
+        return [(int(r["target_id"]), int(r["depth"])) for r in results]
+    except (KeyError, TypeError, ValueError) as error:
+        raise RuntimeError(_not_a_traversal(body)) from error
+
+
+def _not_a_traversal(body: Any) -> str:
+    """The message of a 200 answer that holds no traversal."""
+    return (
+        "Graph traversal failed: the server answered HTTP 200 with a body that is "
+        f"not a traversal response (a 'results' list of target_id/depth): {str(body)[:200]}"
+    )
 
 
 def parse_graph_traverse_response(response: Any) -> List[int]:
