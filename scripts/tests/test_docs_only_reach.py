@@ -44,6 +44,11 @@ FILTER_JOB = "code-changed"
 JOB_IF_RE = re.compile(r"^ {4}if:\s*(.+)$", re.MULTILINE)
 
 
+def on_the_way(steps: "list[str]", script: str) -> "list[str]":
+    """The steps a run must go through to judge with ``script``: its checkouts, and the steps that run it."""
+    return [step for step in steps if script in step or gates.CHECKOUT_STEP_RE.search(step)]
+
+
 def conditions_before(workflow_text: str, job: str, script: str) -> "list[str]":
     """Every `if:` a run of ``job`` must satisfy to reach ``script``.
 
@@ -53,11 +58,10 @@ def conditions_before(workflow_text: str, job: str, script: str) -> "list[str]":
     """
     block = gates.strip_comments(gates.job_block(workflow_text, job))
     steps = gates.step_blocks(block)
-    if not any(script in step for step in steps):
+    if script not in "".join(steps):
         raise AssertionError(f"no step of `{job}` runs {script}")
-    on_the_way = [step for step in steps if script in step or gates.CHECKOUT_STEP_RE.search(step)]
     found = [condition for condition in JOB_IF_RE.findall(block) if FILTER_JOB in condition]
-    found += [gates.step_condition(step) for step in on_the_way]
+    found += map(gates.step_condition, on_the_way(steps, script))
     return list(filter(None, found))
 
 
