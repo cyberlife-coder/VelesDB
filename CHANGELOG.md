@@ -1175,12 +1175,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/check-curl-openapi.py` compares the body of the `curl` commands in
   `README.md` and `docs/` with the request schema of their operation in
   `docs/openapi.json`. The server ignores a field it does not know, so an
-  example with a renamed field answered 200 and did nothing: five examples
-  were in that case or sent to a route that does not exist
-  (`docs/getting-started.md` wrote `type` for `collection_type`, twice;
-  `docs/guides/GRAPH_PATTERNS.md` created an edge without its required `id`;
-  `docs/guides/SEARCH_MODES.md` posted to `/search/sparse`, which is not a
-  route, and wrote a sparse vector with unquoted keys, which is not JSON).
+  example with a renamed field is not refused for it: the request runs as if
+  the field were absent. Five examples did not match their schema or their
+  route, and none did what its page said. `docs/getting-started.md` wrote
+  `type` for `collection_type` twice: the first answered `201` and created a
+  vector collection where the page asked for a graph, the second, which gave
+  no dimension, answered `400`. `docs/guides/GRAPH_PATTERNS.md` created an
+  edge without its required `id` (`422`). `docs/guides/SEARCH_MODES.md`
+  posted to `/search/sparse`, which is not a route (`404`), and wrote a
+  sparse vector with unquoted keys, which is not JSON (`400`).
   They are corrected. The guard reads each code region of a page command by
   command with a small shell lexer (`scripts/doc_shell_lexer.py`: POSIX shell,
   PowerShell and cmd quoting by fence language, substitutions, arithmetic,
@@ -1635,9 +1638,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that goes back, which is what a branch cut before a release looks like
   against the released base, covers nothing. `docs/contributing/RELEASE.md`
   states the rule.
-- **Six guide pages no longer describe what the engine does not do** (docs,
-  2026-12-14). `docs/guides/SERVER_REST_TOUR.md` queried a sparse index no
-  earlier step had written, on a collection the tour had not created; the
+- **Seven pages corrected against the engine** (docs, 2026-12-14): four
+  guides, the VelesQL specification, the API reference and the README of
+  the icon pack. `docs/guides/SERVER_REST_TOUR.md` queried a sparse index no
+  earlier step had written, on a collection the tour had deleted; the
   section now upserts a point carrying both `sparse_vector` and a named
   `sparse_vectors` entry (the index is created by that upsert), queries
   each, and states the `400` / `VELES-009` answer for an index that does

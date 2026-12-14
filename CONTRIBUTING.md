@@ -423,7 +423,8 @@ docs(readme): update quick start guide
   `scripts/check-curl-openapi.py` reads every code block of `README.md` and
   `docs/` command by command and holds each `curl` body to the request schema
   of its operation in `docs/openapi.json`: the server ignores a field it does
-  not know, so a renamed one in an example answers 200 and does nothing. Write
+  not know, so a renamed one in an example is not refused: the request runs
+  as if the field were absent. Write
   the JSON in the command (`-d '{...}'`) or, for a long body, in a
   here-document that feeds `-d @-`. A body kept in a file, in a variable or
   behind a pipe is refused on a local host, a correct one included, because

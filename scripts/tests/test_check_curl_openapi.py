@@ -1,8 +1,8 @@
 """Tests for scripts/check-curl-openapi.py, and above all its refusals.
 
 A `curl ... -d '{...}'` example is a second copy of a request schema, and the
-server ignores a field it does not know: an example with a renamed field
-answers 200. The guard compares each documented body with `docs/openapi.json`.
+server ignores a field it does not know: an example with a renamed field is
+not refused for it. The guard compares each documented body with `docs/openapi.json`.
 These tests hand it pages of their own, because the repository, once correct,
 can no longer show it refusing anything.
 

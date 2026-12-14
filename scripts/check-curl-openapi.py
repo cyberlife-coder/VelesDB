@@ -4,7 +4,8 @@
 Why. A `curl ... -d '{...}'` example in README.md or under docs/ is a second
 copy of a request schema whose first copy is the spec, and nothing compared
 them. No request type of the server refuses an unknown field, so an example
-with a renamed field answers 200 and ignores what the reader asked for.
+with a renamed field is not refused for it: the request runs as if the field
+were absent, and the reader gets something other than what the page says.
 
 What is read
 ============
