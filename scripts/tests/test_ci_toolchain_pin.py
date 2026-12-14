@@ -63,7 +63,9 @@ and every Dockerfile, this suite holds that:
   resolve or read is a finding; a nested name holding ``$`` is not followed.
   Not read: heredoc bodies, wrapper words (``source``, ``.``, ``exec``,
   ``sudo``, ``timeout``, ``env <options>``, ``xargs``), ``python -m`` and what
-  an installed module loads;
+  an installed module loads. The patterns of a ``case`` arm are no command,
+  whatever path they spell: the word the ``case`` tests and the body of each
+  arm are read like any other line;
 * an install under an ``if:`` covers only calls under the identical ``if:``
   (``${{ }}`` and spacing aside), and ``success()`` is no condition. An install
   under ``always()`` covers every later call. An install with no ``if:`` covers
@@ -611,6 +613,45 @@ def _segments(words: list[str]) -> list[list[str]]:
     return out + ([current] if current else [])
 
 
+ARM_ENDS = frozenset({";;", ";&", ";;&"})
+
+
+class _CaseArms:
+    """The patterns of `case` arms, told from the commands of a script across its lines.
+
+    A pattern is what stands between `case <word> in`, or the end of an arm, and
+    the `)` that closes it: it runs nothing, though it may spell the path of a
+    file of the repository. A `)` anywhere else closes no pattern.
+    """
+
+    def __init__(self) -> None:
+        self.open = 0
+        self.subject = self.patterns = False
+
+    def commands(self, words: list[str]) -> list[str]:
+        """The words of one shell line without its patterns; a `;` stands where a pattern list closed."""
+        out, start = [], True
+        for word in words:
+            out += self._pattern(word) if self.patterns else self._word(word, start)
+            start = word in SEPARATORS or word in SHELL_KEYWORDS
+        return out
+
+    def _pattern(self, word: str) -> list[str]:
+        self.patterns = word not in (")", "esac")
+        self.open -= word == "esac"
+        return [] if self.patterns else [";"]
+
+    def _word(self, word: str, start: bool) -> list[str]:
+        if start and word == "case":
+            self.open, self.subject = self.open + 1, True
+        elif self.subject and word == "in":
+            self.subject, self.patterns = False, True
+        elif self.open:
+            self.patterns = word in ARM_ENDS
+            self.open -= word == "esac"
+        return [word]
+
+
 def _command(segment: list[str]) -> list[str]:
     index = 0
     while index < len(segment) and segment[index] in SHELL_KEYWORDS:
@@ -854,8 +895,9 @@ class _Walk:
         shell = _Shell(directory=_resolve(step.directory or self.job.directory or self.workflow.directory))
         lines, problems = _logical_lines(step.run)
         self.found += [f"{where} {problem}" for problem in problems]
+        arms = _CaseArms()
         for offset, words in lines:
-            for segment in _segments(words):
+            for segment in _segments(arms.commands(words)):
                 self._visit_segment(where, step, step.run_line + offset, _command(segment), shell)
 
     def _visit_uses(self, where: str, step: Step) -> None:
@@ -1946,6 +1988,67 @@ class ScriptAndConditionTests(unittest.TestCase):
 AUTO_INSTALL_ENV = 'env:\n  RUSTUP_AUTO_INSTALL: "0"\n'
 AUTO_INSTALL_JOB = AUTO_INSTALL_ENV + ONE_JOB + CHECKOUT
 OUTSIDE_TOP_LEVEL = AUTO_INSTALL_PAST_TOP_LEVEL
+
+
+# A page whose text names cargo, as the pattern of a `case` arm: the path filter of
+# ci.yml tells one page from the other docs this way.
+PAGE = {"docs/page.md": "Build it with `cargo build`.\n", **SCRIPTS}
+
+
+def _case(*lines: str) -> list[str]:
+    """Findings for a step whose `run` is `lines`, over a repository holding PAGE."""
+    return _in_repository("      - run: |\n" + "".join(f"          {line}\n" for line in lines), PAGE)
+
+
+class CaseArmTests(unittest.TestCase):
+    """The patterns of a `case` arm run nothing; everything else of the statement is still read."""
+
+    def test_a_pattern_that_names_a_file_of_the_repository_is_no_command(self) -> None:
+        for arm in ("docs/page.md) relevant=true ;;", "README.md|docs/page.md) relevant=true ;;",
+                    "(docs/page.md) relevant=true ;;", "docs/page.md) ;&", "scripts/gates.sh) ;;"):
+            with self.subTest(arm=arm):
+                self.assertEqual([], _case('case "$f" in', f"  {arm}", "  docs/*) ;;", "esac"))
+        self.assertEqual([], _case('case "$f" in docs/page.md) relevant=true ;; scripts/gates.sh) ;; esac'))
+        self.assertEqual([], _case('case "$f" in', "  docs/*) ;&", "  docs/page.md) ;;&", "  scripts/gates.sh) ;;", "esac"))
+        self.assertEqual([], _case('if true; then case "$f" in', "  docs/page.md) ;;", "esac; fi"))
+
+    def test_the_body_of_an_arm_is_still_read(self) -> None:
+        for body in ("./scripts/gates.sh", "cargo build", "relevant=true; ./scripts/gates.sh"):
+            with self.subTest(body=body):
+                found = _case('case "$f" in', f"  docs/page.md) {body} ;;", "esac")
+                self.assertTrue(_has(found, f"j: step 1 {REACHES_THE_FILE}"), found)
+                found = _case(f'case "$f" in docs/page.md) {body} ;; esac')
+                self.assertTrue(_has(found, f"j: step 1 {REACHES_THE_FILE}"), found)
+        found = _case('case "$f" in', "  docs/page.md)", "    ./scripts/gates.sh", "    ;;", "esac")
+        self.assertTrue(_has(found, f"j: step 1 {REACHES_THE_FILE}"), found)
+
+    def test_the_word_a_case_tests_is_still_read(self) -> None:
+        found = _case('case "$(cargo metadata)" in', "  docs/page.md) ;;", "esac")
+        self.assertTrue(_has(found, f"j: step 1 {REACHES_THE_FILE}"), found)
+
+    def test_what_follows_the_statement_is_still_read(self) -> None:
+        for after in (("esac", "./scripts/gates.sh"), ("esac; ./scripts/gates.sh",), ("esac && ./scripts/gates.sh",)):
+            with self.subTest(after=after):
+                found = _case('case "$f" in', "  docs/page.md) ;;", *after)
+                self.assertTrue(_has(found, f"j: step 1 {REACHES_THE_FILE}"), found)
+
+    def test_an_arm_of_a_nested_case_and_the_arm_after_it_are_read(self) -> None:
+        nested = ('case "$f" in', "  docs/*)", '    case "$g" in', "      docs/page.md) ;;", "    esac")
+        self.assertEqual([], _case(*nested, "    ;;", "  docs/page.md) ;;", "esac"))
+        found = _case(*nested, "    ./scripts/gates.sh ;;", "esac")
+        self.assertTrue(_has(found, f"j: step 1 {REACHES_THE_FILE}"), found)
+        found = _case(*nested, "    ;;", "  docs/page.md) ./scripts/gates.sh ;;", "esac")
+        self.assertTrue(_has(found, f"j: step 1 {REACHES_THE_FILE}"), found)
+
+    def test_a_closing_parenthesis_outside_a_case_ends_no_pattern(self) -> None:
+        for lines in (("( cd scripts &&", "  ./gates.sh )"), ("echo case in", "./scripts/gates.sh )"),
+                      ("for f in docs/page.md; do", "  ./scripts/gates.sh )", "done"),
+                      ('case "$f" in', "  docs/*) ;;", "esac", "docs/page.md )"), (";;", "docs/page.md )"),
+                      ('case "$f" in', "  docs/*) ;;", "esac", ";;", "docs/page.md )"),
+                      ('case "$f" in', "  docs/*) true", "esac", ";;", "docs/page.md )")):
+            with self.subTest(lines=lines):
+                found = _case(*lines)
+                self.assertTrue(_has(found, f"j: step 1 {REACHES_THE_FILE}"), found)
 
 
 class RuntimeBackstopTests(unittest.TestCase):

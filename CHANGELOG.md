@@ -1428,6 +1428,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/tests/test_crate_contract_pages.py` now holds the eleven crate
   pages to the links, lints, CI legs and dependents they name.
 
+- **The toolchain gate no longer reads a `case` pattern as a command**
+  (test, 2026-12-14). `scripts/tests/test_ci_toolchain_pin.py` split a
+  workflow `run` at parentheses and took the first word of each piece for a
+  command, so the pattern of a `case` arm that spells a file of the
+  repository was a script the step runs. The path filter of `ci.yml` now
+  has such an arm (`docs/guides/SERVER_REST_TOUR.md)`), the page names
+  `cargo`, and the gate reported that the filter step reaches cargo before
+  the toolchain is installed. The reader now follows `case … in`, the end
+  of each arm and `esac` across the lines of a step and drops the patterns
+  only; the word the `case` tests, the body of each arm and a `)` outside a
+  `case` are read as before, each held by a test.
 - **The API reference no longer shows an upsert a metadata-only collection
   refuses** (docs, 2026-12-14). `docs/reference/api-reference.md` told the
   reader to fill a `metadata_only` collection through
