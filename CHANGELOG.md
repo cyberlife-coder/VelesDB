@@ -2567,7 +2567,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a handle is released when its last user goes. A second, different engine
   `config` for a database that is already open is refused with a
   `ValueError`; configurations are compared by value, so two
-  `VelesConfigOptions` with the same values share the database. A
+  `VelesConfigOptions` with the same values share the database, and one
+  that sets nothing (`VelesConfigOptions()`, or one whose sections set
+  nothing) is no configuration, as `config=None` is: it shares a database
+  opened without one, and the reverse (it was "another engine
+  configuration" until review r3). A
   directory has one owner of one kind: a `MemoryService` (the LangGraph
   tools) on a directory a store holds open, or a store on the tools'
   directory, is refused with a `ValueError` that names both kinds and asks

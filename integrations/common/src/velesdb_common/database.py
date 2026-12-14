@@ -84,8 +84,10 @@ def _settings_value(settings: Any) -> Any:
     """``settings`` as a value two equal settings share.
 
     A binding options object (``velesdb.VelesConfigOptions`` and its
-    sections) compares by identity, so it is read field by field; a mapping
-    or a sequence is read item by item; anything else is itself.
+    sections) compares by identity, so it is read field by field; one that
+    sets no field (``VelesConfigOptions()``, or one whose sections set
+    nothing) is ``None``, the engine's defaults, as ``config=None`` is. A
+    mapping or a sequence is read item by item; anything else is itself.
     """
     if isinstance(settings, dict):
         return tuple(sorted((key, _settings_value(item)) for key, item in settings.items()))
@@ -93,9 +95,15 @@ def _settings_value(settings: Any) -> Any:
         return tuple(_settings_value(item) for item in settings)
     if type(settings).__module__ != "velesdb":
         return settings
-    return (type(settings).__name__,) + tuple(
-        (name, _settings_value(value)) for name, value in _fields(settings)
-    )
+    return _options_value(settings)
+
+
+def _options_value(options: Any) -> Any:
+    """A binding options object as a value; ``None`` when it sets no field."""
+    fields = tuple((name, _settings_value(value)) for name, value in _fields(options))
+    if all(value is None for _name, value in fields):
+        return None
+    return (type(options).__name__,) + fields
 
 
 def _fields(options: Any) -> Iterator[Tuple[str, Any]]:
@@ -118,7 +126,10 @@ def _refuse_other_kind(path: Any, kind: str, held: str) -> None:
 
 
 def _refuse_other_settings(path: Any, what: str, asked: Any, opened_with: Any) -> None:
-    if asked is not None and _settings_value(asked) != _settings_value(opened_with):
+    """Refuse settings that differ from the open handle's; ones that ask for
+    nothing (``None``, or an options object that sets no field) never do."""
+    value = _settings_value(asked)
+    if value is not None and value != _settings_value(opened_with):
         raise ValueError(
             f"The database at {os.fspath(path)!r} is already open in this process "
             f"with another {what}: a database is opened once per process, so "

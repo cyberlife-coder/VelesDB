@@ -82,7 +82,7 @@ def test_another_configuration_for_an_open_database_is_refused(tmp_path):
     first = open_database(path)
 
     with pytest.raises(ValueError) as refusal:
-        open_database(path, velesdb.VelesConfigOptions())
+        open_database(path, _limits(512))
 
     assert "is already open in this process" in str(refusal.value)
     assert "configuration" in str(refusal.value)
@@ -145,6 +145,28 @@ def test_a_configuration_equal_in_value_shares_the_open_database(tmp_path):
     first = open_database(path, _limits(512))
 
     assert open_database(path, _limits(512)) is first
+
+
+@pytest.mark.parametrize(
+    "empty",
+    [
+        lambda: velesdb.VelesConfigOptions(),
+        lambda: velesdb.VelesConfigOptions(limits=velesdb.LimitsOptions()),
+    ],
+    ids=["no-section", "an-empty-section"],
+)
+def test_a_configuration_that_sets_nothing_is_no_configuration(tmp_path, empty):
+    """Before: ``VelesConfigOptions()`` was "another engine configuration"
+    than ``config=None``, in either order, although it sets nothing the
+    engine's defaults do not (review r3 L4)."""
+    first = open_database(str(tmp_path / "a"))
+    assert open_database(str(tmp_path / "a"), empty()) is first
+
+    second = open_database(str(tmp_path / "b"), empty())
+    assert open_database(str(tmp_path / "b")) is second
+    assert open_database(str(tmp_path / "b"), empty()) is second
+    with pytest.raises(ValueError, match="another engine configuration"):
+        open_database(str(tmp_path / "b"), _limits(512))
 
 
 def test_a_configuration_with_another_value_is_refused(tmp_path):
