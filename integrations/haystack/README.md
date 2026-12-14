@@ -259,7 +259,7 @@ remain depend on the haystack-ai you run:
   reference followed Python's `True == 1` and selected them: there it is a
   difference.
 - **An ordering against a boolean value is refused** (`meta.flag > False`
-  raises `ValueError`): the releases the package admits do not order booleans
+  raises `FilterError`): the releases the package admits do not order booleans
   the same way. Compare with `==` / `!=`.
 - **Strings are compared as text.** For `==`, `!=`, `in` and `not in`,
   haystack-ai 3.1.0 and later parse ISO dates on both sides, so two
@@ -272,10 +272,19 @@ remain depend on the haystack-ai you run:
   are not dates; the store orders them as text.
 - **What the reference refuses for the data it meets** (ordering a number
   against a stored string, for instance) selects nothing here instead. Refused
-  like the reference, with a `ValueError`: a comparison without a `value`, an
-  ordering against a list, `in` / `not in` without a list. Refused here only:
-  an empty `conditions` list, and the `Document` attributes that are not
-  `meta` or `content` (`embedding`, `sparse_embedding`, `score`, `blob`).
+  like the reference, with a `FilterError`: a comparison without a `value`, an
+  ordering against a list, `in` / `not in` without a list, a node without an
+  `operator`. Refused here only: an empty `conditions` list, and the
+  `Document` attributes that are not `meta` or `content` (`embedding`,
+  `sparse_embedding`, `score`, `blob`).
+
+Every filter the store refuses raises Haystack's `FilterError`: an
+`InvalidFilterError` (also a `ValueError`, the type raised before) or, for an
+operator Haystack does not define, an `UnsupportedFilterError` (also a
+`NotImplementedError`), both in `haystack_velesdb.filters`. The package's
+tests run Haystack's own conformance suite (`DocumentStoreBaseTests`); the
+tests of it that fail are the differences above, each listed with its reason
+in `tests/test_real_haystack_conformance.py`.
 
 **Note on document IDs:** a Haystack string ID is stored under the point id
 `velesdb_common.ids.point_id` gives it, the rule of every VelesDB Python
@@ -289,8 +298,8 @@ without this store (no `_doc_id` in its payload) is read back as the
 document whose ID is the decimal of its point id, and `delete_documents`
 reaches it by that ID. A filter on `id` cannot select it — the engine's
 filter reads payload fields and has no point-id field — so on a collection
-that holds such a point a filter on `id` is refused with a `ValueError`
-instead of answering wrong.
+that holds such a point a filter on `id` is refused with a `FilterError`
+(an `InvalidFilterError`) instead of answering wrong.
 
 **Note on `meta`:** A document's `meta` is stored whole next to its content,
 flat in the point's payload. The store writes `_doc_id` and `content` itself,

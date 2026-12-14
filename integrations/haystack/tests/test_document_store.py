@@ -62,6 +62,10 @@ class DuplicateDocumentError(Exception):
     pass
 
 
+class FilterError(Exception):
+    pass
+
+
 # ---------------------------------------------------------------------------
 # Fake VelesDB objects — deterministic, no I/O
 # ---------------------------------------------------------------------------
@@ -320,12 +324,15 @@ def _haystack_stubs() -> Dict[str, Any]:
     types_mod.DuplicatePolicy = DuplicatePolicy  # type: ignore[attr-defined]
     errors_mod = types.ModuleType("haystack.document_stores.errors")
     errors_mod.DuplicateDocumentError = DuplicateDocumentError  # type: ignore[attr-defined]
+    haystack_errors = types.ModuleType("haystack.errors")
+    haystack_errors.FilterError = FilterError  # type: ignore[attr-defined]
     return {
         "haystack": haystack_pkg,
         "haystack.dataclasses": dc_mod,
         "haystack.document_stores": types.ModuleType("haystack.document_stores"),
         "haystack.document_stores.types": types_mod,
         "haystack.document_stores.errors": errors_mod,
+        "haystack.errors": haystack_errors,
     }
 
 

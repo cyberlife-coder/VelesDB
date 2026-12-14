@@ -2174,6 +2174,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Haystack: refusals have Haystack's error types, and Haystack's own
+  conformance suite runs in the package tests** (integrations,
+  2026-12-14). A filter the store refused raised `ValueError` or
+  `NotImplementedError`, where Haystack's stores raise `FilterError`
+  (13 of the conformance tests failed on the type alone), and
+  `write_documents(["not a document"])` failed with an `AttributeError`
+  (a string was iterated character by character). After: every filter
+  refusal — in the translation, and a filter on `id` the store cannot
+  answer — raises `haystack_velesdb.filters.InvalidFilterError` (a
+  `FilterError` and a `ValueError`) or `UnsupportedFilterError` (a
+  `FilterError` and a `NotImplementedError`), so an `except` written for
+  the old types still catches them; a node without an `operator` is an
+  `InvalidFilterError`. The three write methods refuse anything but a list
+  of `Document` with a `ValueError`. `tests/test_real_haystack_conformance.py`
+  runs `haystack.testing.document_store.DocumentStoreBaseTests`; each test
+  that still fails is a strict expected failure with its documented reason
+  (ordering a number against a string, and, on haystack-ai 2.x, filtering
+  on a `dataframe`, which the store does not keep).
+
 - **LangChain: a `Document` without an id gets one, beside documents that
   have theirs** (integrations, 2026-12-14). `add_documents` with only some
   `Document.id` set — LangChain then passes `ids=[..., None]` — raised

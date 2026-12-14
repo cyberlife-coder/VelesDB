@@ -31,6 +31,7 @@ from velesdb_common.security import validate_named_sparse_vector
 
 __all__ = [
     "RESERVED_PAYLOAD_KEYS",
+    "require_documents",
     "batch_under_policy",
     "build_int_id_map",
     "build_sparse_by_id",
@@ -81,6 +82,25 @@ def _doc_to_point(doc: Document, sparse_vector: Optional[dict] = None) -> dict:
     if sparse_vector is not None:
         point["sparse_vector"] = sparse_vector
     return point
+
+
+def require_documents(documents: Any) -> None:
+    """Refuse anything but a list of ``Document`` objects, before it is read.
+
+    Haystack's contract for ``write_documents``: a ``ValueError``. A string
+    used to be iterated character by character, and an item that is not a
+    ``Document`` to fail on its missing ``id``.
+
+    Raises:
+        ValueError: naming what was given.
+    """
+    if not isinstance(documents, list):
+        raise ValueError(f"documents must be a list of Document, got {type(documents).__name__}")
+    for document in documents:
+        if not isinstance(document, Document):
+            raise ValueError(
+                f"documents must be a list of Document, got an item of type {type(document).__name__}"
+            )
 
 
 def refuse_unwritable(documents: List[Document]) -> None:

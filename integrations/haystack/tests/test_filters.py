@@ -155,3 +155,25 @@ def test_a_logical_operator_needs_conditions(operator, children):
 def test_a_comparison_needs_a_field():
     with pytest.raises(ValueError, match="non-empty 'field'"):
         translate_filters({"operator": "==", "value": 1})
+
+
+@pytest.mark.parametrize(
+    "filters, old_type",
+    [
+        ({"field": "meta.x", "operator": "regex", "value": "a"}, NotImplementedError),
+        ({"field": "meta.x", "value": "a"}, NotImplementedError),
+        ({"field": "meta.x", "operator": ">", "value": [1]}, ValueError),
+        ({"field": "meta.x", "operator": "in", "value": "a"}, ValueError),
+        ({"field": "meta.x", "operator": "=="}, ValueError),
+        ({"operator": "AND"}, ValueError),
+        ({"field": "embedding", "operator": "==", "value": 1}, ValueError),
+        ({"field": "meta.flag", "operator": ">", "value": False}, ValueError),
+    ],
+)
+def test_every_refusal_is_haystacks_filter_error_and_its_old_type(filters, old_type):
+    from haystack.errors import FilterError
+
+    with pytest.raises(FilterError) as refusal:
+        translate_filters(filters)
+
+    assert isinstance(refusal.value, old_type)

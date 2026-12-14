@@ -16,9 +16,32 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, Optional
 
+from haystack.errors import FilterError
+
 from velesdb_common import filters as conditions
 
-__all__ = ["payload_field", "translate_filters"]
+__all__ = [
+    "InvalidFilterError",
+    "UnsupportedFilterError",
+    "payload_field",
+    "translate_filters",
+]
+
+
+class InvalidFilterError(FilterError, ValueError):
+    """A filter the store refuses: malformed, or asking what it cannot answer.
+
+    Haystack's ``FilterError``, the type its stores raise; still a
+    ``ValueError``, the type this store raised before.
+    """
+
+
+class UnsupportedFilterError(FilterError, NotImplementedError):
+    """A filter operator Haystack does not define.
+
+    Haystack's ``FilterError``; still a ``NotImplementedError``, the type
+    this store raised before.
+    """
 
 _ORDERINGS = {">": "gt", ">=": "gte", "<": "lt", "<=": "lte"}
 _LOGICAL = ("AND", "OR", "NOT")
@@ -150,13 +173,22 @@ def translate_filters(filters: Optional[Dict[str, Any]]) -> Optional[Dict[str, A
 
     ``None`` and ``{}`` both mean "no filter" and give ``None``.
 
+    Every refusal is Haystack's ``FilterError``:
+
     Raises:
-        NotImplementedError: For an operator Haystack does not define.
-        ValueError: For a malformed filter (no ``field``, no ``value``, an
-            empty ``conditions`` list, ``in`` without a list), an ordering
-            against a list or a boolean, or a ``Document`` attribute that is
-            not a payload field.
+        UnsupportedFilterError: For an operator Haystack does not define (a
+            ``NotImplementedError`` too).
+        InvalidFilterError: For a malformed filter (no ``operator``, no
+            ``field``, no ``value``, an empty ``conditions`` list, ``in``
+            without a list), an ordering against a list or a boolean, or a
+            ``Document`` attribute that is not a payload field (a
+            ``ValueError`` too).
     """
     if filters is None or filters == {}:
         return None
-    return conditions.as_filter(_node(filters, exact=False))
+    try:
+        return conditions.as_filter(_node(filters, exact=False))
+    except NotImplementedError as error:
+        raise UnsupportedFilterError(str(error)) from error
+    except ValueError as error:
+        raise InvalidFilterError(str(error)) from error

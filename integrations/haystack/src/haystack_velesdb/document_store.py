@@ -21,7 +21,7 @@ from haystack_velesdb.document_fields import (
     fill_embeddings,
     sparse_vector_of,
 )
-from haystack_velesdb.filters import translate_filters
+from haystack_velesdb.filters import InvalidFilterError, translate_filters
 from haystack_velesdb.writes import (
     RESERVED_PAYLOAD_KEYS,
     batch_under_policy,
@@ -30,6 +30,7 @@ from haystack_velesdb.writes import (
     documents_to_points,
     flush_stream_batches,
     refuse_unwritable,
+    require_documents,
     resolve_survivors_for_policy,
     row_writer,
 )
@@ -154,10 +155,15 @@ def _refuse_unselectable(collection: Any, veles_filter: Optional[dict]) -> None:
 
     Such a point is read under its point id (:func:`_result_to_doc`); a
     filter on ``id`` reads the payload's ``_doc_id`` and cannot see it
-    (:func:`velesdb_common.ids.refuse_filtered_ids_without_field`).
+    (:func:`velesdb_common.ids.refuse_filtered_ids_without_field`). The
+    refusal is Haystack's ``FilterError`` (an ``InvalidFilterError``).
     """
-    if "_doc_id" in fields_read(veles_filter):
+    if "_doc_id" not in fields_read(veles_filter):
+        return
+    try:
         refuse_filtered_ids_without_field(collection, "_doc_id")
+    except ValueError as error:
+        raise InvalidFilterError(str(error)) from error
 
 
 class VelesDBDocumentStore(CollectionAdminMixin):
@@ -337,6 +343,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
                 collection is metadata-only, or when a ``meta`` key is a
                 payload field the store writes itself (nothing is written then).
         """
+        require_documents(documents)
         if not documents:
             return 0
         documents, sparse_vectors = batch_under_policy(documents, sparse_vectors, policy)
@@ -386,6 +393,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
                 stores vectors, or carries a vector and the collection is
                 metadata-only (nothing is written then).
         """
+        require_documents(documents)
         if not documents:
             return 0
         refuse_unwritable(documents)
@@ -432,6 +440,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
                 or carries a vector and the collection is metadata-only
                 (nothing is written then).
         """
+        require_documents(documents)
         if not documents:
             return 0
         documents, sparse_vectors = batch_under_policy(documents, sparse_vectors, policy)

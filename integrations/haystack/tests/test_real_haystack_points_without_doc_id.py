@@ -54,8 +54,11 @@ def test_a_filter_on_id_is_refused_not_answered_wrong(store, filters, method):
         else:
             store.embedding_retrieval(embed("raw"), filters=filters)
 
+    from haystack.errors import FilterError
+
     message = str(refusal.value)
     assert "'_doc_id'" in message and "point id" in message
+    assert isinstance(refusal.value, FilterError)
 
 
 def test_a_filter_on_another_field_still_runs(store):
