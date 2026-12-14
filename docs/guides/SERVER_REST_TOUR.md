@@ -248,17 +248,35 @@ curl -X POST http://localhost:8080/v1/collections/documents/search/text \
 
 ### Sparse vectors (learned sparse / SPLADE-style)
 
-`sparse_vector` accepts the parallel-array form shown here or the
-Qdrant-compatible dict form `{"42": 0.5, "1337": 1.2}`.
+A sparse index exists once an upsert has written to it. A point carries its
+sparse vector beside the dense one: in `sparse_vector` (the default index), in
+`sparse_vectors` (a map of named indexes), or in both. Each accepts the
+parallel-array form shown here or the Qdrant-compatible dict form
+`{"42": 0.5, "1337": 1.2}`.
 
 ```bash
-curl -X POST http://localhost:8080/v1/collections/documents/search \
+# Write the default sparse index and one named `splade`
+curl -X POST http://localhost:8080/v1/collections/demo/points \
+  -H "Content-Type: application/json" \
+  -d '{
+        "points": [
+          {
+            "id": 3,
+            "vector": [0.0, 1.0, 0.0, 0.0],
+            "sparse_vector": {"indices": [42, 1337], "values": [0.5, 1.2]},
+            "sparse_vectors": {"splade": {"indices": [42], "values": [0.9]}}
+          }
+        ]
+      }'
+
+# Query the default index
+curl -X POST http://localhost:8080/v1/collections/demo/search \
   -H "Content-Type: application/json" \
   -d '{"sparse_vector": {"indices": [42, 1337], "values": [0.5, 1.2]}, "top_k": 10}'
 
-# Named sparse indexes: send `sparse_vectors` (a map) plus `sparse_index`
-# to select which one to query when more than one is defined.
-curl -X POST http://localhost:8080/v1/collections/documents/search \
+# Query a named index: send `sparse_vectors` (a map) plus `sparse_index`,
+# which says which index to search.
+curl -X POST http://localhost:8080/v1/collections/demo/search \
   -H "Content-Type: application/json" \
   -d '{
         "sparse_vectors": {"splade": {"indices": [42], "values": [0.9]}},
@@ -266,6 +284,10 @@ curl -X POST http://localhost:8080/v1/collections/documents/search \
         "top_k": 10
       }'
 ```
+
+A sparse query on an index no upsert has written is a `400` with code
+`VELES-009` (`Sparse index 'splade' not found`; the default index is shown as
+`<default>`).
 
 ### Hybrid, batch, multi-query fusion
 
@@ -412,9 +434,6 @@ curl -X POST http://localhost:8080/v1/collections/kg/graph/edges \
   -H "Content-Type: application/json" \
   -d '{"id": 1, "source": 1, "target": 2, "label": "KNOWS"}'
 
-# Remove an edge by ID
-curl -X DELETE http://localhost:8080/v1/collections/kg/graph/edges/1
-
 # Total edge count
 curl http://localhost:8080/v1/collections/kg/graph/edges/count
 
@@ -482,6 +501,14 @@ Response format:
     "projected": {"a.name": "Alice", "b.name": "Bob"}
   }
 ]
+```
+
+Removing an edge comes last in this section: a traversal or a `MATCH` sent
+after this call no longer sees it.
+
+```bash
+# Remove an edge by ID
+curl -X DELETE http://localhost:8080/v1/collections/kg/graph/edges/1
 ```
 
 More patterns: [GRAPH_PATTERNS.md](GRAPH_PATTERNS.md).
