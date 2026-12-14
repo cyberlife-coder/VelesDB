@@ -9,7 +9,7 @@ use super::super::csr_snapshot::SnapshotBuilder;
 use super::super::edge::EdgeStore;
 use super::ConcurrentEdgeStore;
 use crate::error::Result;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 impl ConcurrentEdgeStore {
@@ -98,6 +98,10 @@ impl ConcurrentEdgeStore {
     /// Returns `Error::SnapshotBuildFailed` if the merge or build fails.
     #[allow(clippy::unnecessary_wraps)] // Reason: Result kept for future allocation-failure propagation
     pub(crate) fn rebuild_snapshot(&self) -> Result<()> {
+        // Rebuilds install in the order they read the shards.
+        let _building = self.csr_build.lock();
+        #[cfg(test)]
+        super::csr_hooks::rebuild_starts()?;
         // Build a merged EdgeStore from all shards (outgoing edges only).
         // We iterate shards directly instead of using `to_merged_edge_store()`
         // to avoid acquiring `edge_ids` (which may already be write-locked
@@ -112,8 +116,43 @@ impl ConcurrentEdgeStore {
             }
         }
         let new_snapshot = SnapshotBuilder::build(&merged);
+        #[cfg(test)]
+        super::csr_hooks::reached(super::csr_hooks::At::ShardsRead);
         self.csr_snapshot.store(Arc::new(new_snapshot));
         Ok(())
+    }
+
+    /// Rebuilds the CSR snapshot from the shards as they are now, for the
+    /// rebuild `rebuilding` that cleared the dirty flag (or found it
+    /// clear).
+    ///
+    /// The flag was cleared before the shards are read: a mutation that
+    /// arrives during the read sets it again, and its write stays counted
+    /// in `pending_writes` — only the writes counted before the read are
+    /// subtracted. A rebuild that fails, or panics, installs nothing, and
+    /// `rebuilding` puts the flag back as it goes: the next reader
+    /// retries.
+    pub(super) fn rebuild_csr_for(&self, rebuilding: &mut Rebuilding<'_>) {
+        // Snapshot the write count *before* reading the shards. The
+        // rebuild below reflects exactly these writes; any writer that
+        // bumps the counter while we walk the shards must stay counted so
+        // the next reader still rebuilds (issue #905 follow-up — a blind
+        // `store(0)` after the rebuild would silently drop that increment).
+        let observed = self.pending_writes.load(Ordering::Acquire);
+        if let Err(e) = self.rebuild_snapshot() {
+            tracing::warn!("CSR snapshot rebuild failed: {e}");
+            return;
+        }
+        rebuilding.installed();
+        // Subtract only the writes accounted for, saturating at zero so two
+        // rebuilds cannot underflow the counter — a plain `fetch_sub` could
+        // wrap to ~`u64::MAX` and wedge `csr_rebuild_due` permanently true
+        // (forcing a rebuild on every read).
+        let _ = self
+            .pending_writes
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                Some(cur.saturating_sub(observed))
+            });
     }
 
     /// Builds a CSR-like read snapshot from current shard state.
@@ -153,20 +192,65 @@ impl ConcurrentEdgeStore {
 
         *self.clustered_snapshot.write() = Some(snapshot);
 
-        // Also rebuild the lock-free CSR snapshot.
-        let _ = self.rebuild_snapshot();
-
-        // The freshly built snapshot reflects all edges, so clear the dirty
-        // flag and reset the debounce counter (issue #905). Without this the
-        // next reader would needlessly rebuild again even though the snapshot
-        // is already authoritative.
-        self.pending_writes.store(0, Ordering::Release);
-        self.csr_dirty.store(false, Ordering::Release);
+        // Also rebuild the lock-free CSR snapshot. The dirty flag is
+        // cleared before the shards are read, not after: an edge added
+        // while they are read sets it again, and the next reader rebuilds.
+        // Cleared afterwards, the flag would call a snapshot current that
+        // lacks that edge.
+        let mut rebuilding = Rebuilding::enter(&self.csr_rebuilding, &self.csr_dirty);
+        rebuilding.clear_stale_flag();
+        self.rebuild_csr_for(&mut rebuilding);
     }
 
     /// Returns `true` if a CSR read snapshot is currently available.
     #[must_use]
     pub fn has_read_snapshot(&self) -> bool {
         self.clustered_snapshot.read().is_some()
+    }
+}
+
+/// A CSR rebuild in progress: counted in `csr_rebuilding` from before it
+/// clears the dirty flag until it is dropped, so that a reader never takes
+/// a clear flag for a current snapshot while the snapshot is being
+/// replaced.
+///
+/// Dropped without having [`installed`](Self::installed) a snapshot — the
+/// rebuild failed, or panicked — it sets the flag it cleared again: the
+/// snapshot is still stale, and the next reader rebuilds.
+pub(super) struct Rebuilding<'a> {
+    count: &'a AtomicU64,
+    stale: &'a AtomicBool,
+    owes_a_csr: bool,
+}
+
+impl<'a> Rebuilding<'a> {
+    pub(super) fn enter(count: &'a AtomicU64, stale: &'a AtomicBool) -> Self {
+        count.fetch_add(1, Ordering::AcqRel);
+        Self {
+            count,
+            stale,
+            owes_a_csr: false,
+        }
+    }
+
+    /// Clears the dirty flag; `true` when it was set — the snapshot is
+    /// stale and this rebuild owes a new one.
+    pub(super) fn clear_stale_flag(&mut self) -> bool {
+        self.owes_a_csr = self.stale.swap(false, Ordering::AcqRel);
+        self.owes_a_csr
+    }
+
+    /// The rebuild installed its snapshot.
+    pub(super) fn installed(&mut self) {
+        self.owes_a_csr = false;
+    }
+}
+
+impl Drop for Rebuilding<'_> {
+    fn drop(&mut self) {
+        if self.owes_a_csr {
+            self.stale.store(true, Ordering::Release);
+        }
+        self.count.fetch_sub(1, Ordering::AcqRel);
     }
 }

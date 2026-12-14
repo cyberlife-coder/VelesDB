@@ -698,15 +698,13 @@ impl Collection {
     ) -> Vec<TraversalResult> {
         use crate::collection::graph::{concurrent_bfs_stream, StreamingConfig, MAX_VISITED_SIZE};
 
-        // Issue #905 debounce: only pay for the O(N+E) CSR rebuild when the
-        // snapshot is already authoritative (no pending writes) or enough
-        // writes have accumulated to make the rebuild worthwhile. While the
-        // snapshot is stale-but-below-threshold we serve from the
-        // authoritative per-shard streaming path instead of rebuilding on
-        // every read — correct results, no stale data, no rebuild.
-        if self.graph.edge_store.csr_is_authoritative() || self.graph.edge_store.csr_rebuild_due() {
-            // Prefer the lock-free CSR snapshot path when available (Issue #491).
-            let snapshot = self.graph.edge_store.get_csr_snapshot();
+        // Issue #905 debounce: the CSR snapshot is read only when it is
+        // authoritative — no write pending and no rebuild replacing it —
+        // and a rebuild is paid for only once enough writes have
+        // accumulated. While the snapshot is stale below the threshold, or
+        // another thread is rebuilding it, we serve from the per-shard
+        // streaming path instead: correct results, no stale data.
+        if let Some(snapshot) = self.graph.edge_store.authoritative_csr() {
             // Guard: only use the CSR path when the snapshot has been populated
             // (node_count > 0). An empty snapshot means no edges have been
             // ingested yet, so we fall through to the per-shard streaming BFS.

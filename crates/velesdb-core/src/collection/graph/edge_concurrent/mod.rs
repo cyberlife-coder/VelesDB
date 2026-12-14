@@ -11,6 +11,8 @@
 #![allow(clippy::cast_possible_truncation)]
 
 mod cascade;
+#[cfg(test)]
+pub(crate) mod csr_hooks;
 mod persistence;
 mod query;
 mod snapshot;
@@ -89,10 +91,26 @@ pub struct ConcurrentEdgeStore {
     ///
     /// Set to `true` by every mutation (`add_edge`, `remove_edge`,
     /// `remove_node_edges`). The next read via `get_csr_snapshot()` or
-    /// `traverse_bfs_csr()` rebuilds the snapshot and clears the flag.
-    /// This eliminates O(N+E) rebuilds on every mutation, deferring the
-    /// cost to the next read.
+    /// `traverse_bfs_csr()` rebuilds the snapshot. This eliminates O(N+E)
+    /// rebuilds on every mutation, deferring the cost to the next read.
+    ///
+    /// A rebuild clears the flag *before* it reads the shards, so that a
+    /// mutation that arrives while it reads sets the flag again and is
+    /// not lost. The flag alone therefore does not say the snapshot is
+    /// current: while a rebuild runs the flag is clear and the snapshot is
+    /// still the one being replaced (`csr_rebuilding`).
     csr_dirty: AtomicBool,
+    /// The number of CSR rebuilds that cleared `csr_dirty` and have not
+    /// installed their snapshot yet. The snapshot is authoritative only
+    /// when the flag is clear **and** this is zero
+    /// ([`Self::csr_is_authoritative`]).
+    csr_rebuilding: AtomicU64,
+    /// Held by a rebuild from before it reads the shards until its
+    /// snapshot is installed: rebuilds install in the order they read, so
+    /// one that read earlier never replaces the snapshot of one that read
+    /// later. Taken with no shard lock held; shard read locks are taken
+    /// under it, one at a time.
+    csr_build: parking_lot::Mutex<()>,
     /// Number of edge mutations accumulated since the last CSR rebuild.
     ///
     /// Used to debounce the lazy rebuild (issue #905): the next reader only
@@ -143,6 +161,8 @@ impl ConcurrentEdgeStore {
             clustered_snapshot: RwLock::new(None),
             csr_snapshot: ArcSwap::from_pointee(SnapshotBuilder::empty()),
             csr_dirty: AtomicBool::new(false),
+            csr_rebuilding: AtomicU64::new(0),
+            csr_build: parking_lot::Mutex::new(()),
             pending_writes: AtomicU64::new(0),
             metrics: GraphMetrics::new(),
         })
