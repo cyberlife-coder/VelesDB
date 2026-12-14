@@ -9,6 +9,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — LlamaIndex: a `MetadataFilters` selects what LlamaIndex's
+  reference filter selects, on every `velesdb` the package admits**
+  (integrations, 2026-12-14). Each comparison was handed to the engine as it
+  stood, so the answer followed the installed engine's reading of an absent
+  key: on `velesdb` 8.2.0 a node without the key matched `!=`, on a later
+  engine it did not. `FilterCondition.NOT` was refused, `CONTAINS` was
+  translated to a substring test, `TEXT_MATCH` to the same test, and a
+  nested `MetadataFilters` was refused with a message about its key. After:
+  the translation is built by `velesdb_common.filters` and selects the nodes
+  `llama_index.core.vector_stores.utils.build_metadata_filter_fn` selects —
+  a node without the key matches `!=` and nothing else,
+  `FilterCondition.NOT` selects the nodes none of its filters selects,
+  nested `MetadataFilters` are translated, `CONTAINS` is membership of a
+  list-valued metadata field and `TEXT_MATCH` a substring of a string-valued
+  one. `NIN`, `ANY`, `ALL`, `TEXT_MATCH_INSENSITIVE` and `IS_EMPTY` raise a
+  `ValueError` that names the operator. The differences from the reference
+  that remain (a boolean is not a number, `CONTAINS` on a string, orderings
+  across types) are listed in the README. **What to change:** replace a
+  `CONTAINS` on a string field by `TEXT_MATCH`; a caller that relied on
+  `!=` skipping the nodes without the key adds the positive condition it
+  meant (for instance an `IN` over the admitted values).
+
+- **BREAKING — Haystack: a filter selects what
+  `haystack.utils.filters.document_matches_filter` selects, on every
+  `velesdb` the package admits** (integrations, 2026-12-14). Each comparison
+  was handed to the engine as it stood. On `velesdb` 8.2.0 that happened to
+  agree with the reference for `!=`, `not in` and `NOT`; on a later engine,
+  whose comparison with an absent field is neither true nor false, the same
+  three no longer selected the documents without the field. On both,
+  `== None` missed the documents without the field, a `None` inside an `in`
+  / `not in` list was read as a value no document holds, `NOT` over several
+  conditions was refused, `id` was not the document id, `filters={}` was
+  refused, and a comparison without a `value` was read as `== None`.
+  After: the translation lives in `haystack_velesdb.filters`, is built by
+  `velesdb_common.filters`, and selects the reference's documents — the
+  tests compare generated filters with the reference on the floor wheel and
+  on the current engine. An ordering against `None` selects nothing (and its
+  `NOT` everything), `id` and `content` are the document's own, `{}` is no
+  filter. Refused with a `ValueError`: a comparison without a `value`, an
+  ordering against a list (both as the reference refuses them), an ordering
+  against a boolean value — the admitted engines do not order booleans
+  alike — and a `Document` attribute that is not a payload field
+  (`embedding`, `score`, `blob`, `sparse_embedding`). The differences that
+  remain (a boolean is not a number, strings are compared as text and not as
+  dates) are listed in the README. **What to change:** nothing for a filter
+  that meant what Haystack defines; a filter written against the old
+  `== None` (explicit nulls only) or against `meta.flag > False` is
+  rewritten with `==` / `!=`.
+
 - **BREAKING — LangChain: a document comes back with its id in
   `Document.id`, and without `_int_id` in its metadata** (integrations,
   2026-12-14). The store kept only the point id: a `Document` returned by
@@ -1335,6 +1384,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   explicit error summary instead of silence.
 
 ### Added
+
+- **`velesdb_common.filters`: comparison conditions that mean the same on
+  every engine the floor admits** (integrations, 2026-12-14). One owner for
+  what the LlamaIndex and Haystack filter translations share: `compare`,
+  `differs`, `member`, the null tests, `all_of` / `any_of` / `negate`. A
+  comparison that goes under a negation is guarded by `is_not_null`
+  (`exact=True`), "differs" is guarded whatever the caller asks and says on
+  which side an absent field falls, and an ordering against a boolean is
+  refused. The module runs against a real collection on the published
+  8.2.0 wheel and on the tree binding.
 
 - **`velesql::{parse_projection_item, ProjectionItem, parse_property_path}`** (#2797):
   the MATCH RETURN item parser is also exported from `velesdb_core::velesql`,

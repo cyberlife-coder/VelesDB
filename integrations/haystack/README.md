@@ -113,7 +113,7 @@ print(result["retriever"]["documents"])
 | `stream_insert(documents, sparse_vectors=None)` | Insert documents through VelesDB's streaming ingestion channel in one call (append-only, no `DuplicatePolicy` check); returns count inserted. See "Note on streaming ingestion" below |
 | `write_documents_streaming(documents, policy, sparse_vectors=None, batch_size=100)` | Same `DuplicatePolicy` semantics as `write_documents`, but sent through the streaming channel in `batch_size`-sized chunks — better throughput for large bulk loads. See "Note on streaming ingestion" below |
 | `flush()` | Flush pending changes to disk. See "Note on streaming ingestion" below |
-| `filter_documents(filters)` | Scroll documents matching a VelesDB filter dict, up to `scroll_limit` |
+| `filter_documents(filters)` | Scroll the documents a Haystack filter selects, up to `scroll_limit`. See "Note on filters" below |
 | `embedding_retrieval(query_embedding, top_k, filters, scale_score, fusion=None, fusion_params=None)` | Vector similarity search. `fusion` selects a `velesdb.FusionStrategy` (`"average"`, `"maximum"`, `"rrf"`, `"weighted_rrf"`, `"weighted"`, `"relative_score"` / `"rsf"`) applied via `Collection.multi_query_search`, changing the ranking; `fusion_params` configures it (e.g. `{"dense_weight": 0.7, "sparse_weight": 0.3}` for `"rsf"`, `{"weights": [...]}` for `"weighted_rrf"`). `filters` cannot be combined with `fusion` |
 | `count_documents()` | Total document count |
 | `delete_documents(document_ids)` | Delete by Haystack string IDs |
@@ -130,6 +130,38 @@ already exists and writes only the new subset. `FAIL` is fully enforced: a
 pre-scan is performed before writing and `DuplicateDocumentError` is raised if
 any document already exists (prefer `OVERWRITE` or `NONE` for bulk loads to
 skip the scan cost).
+
+**Note on filters:** `filters` is a standard Haystack filter (comparison
+leaves on `id`, `content` and `meta.<key>`, combined with `AND` / `OR` /
+`NOT`; `None` or `{}` for no filter). It selects the documents Haystack's own
+reference, `haystack.utils.filters.document_matches_filter`, selects — a
+document without the field holds `None` there, so `!=` and `not in` select it,
+`== None` and a `None` inside an `in` list select it, an ordering against
+`None` selects nothing, and `NOT` is the plain negation of its conditions
+(all of them together when there are several). That holds on every `velesdb`
+the package admits: the translation does not lean on the engine's own reading
+of an absent field, which is not the same from one release to the next. The
+tests compare generated filters with the reference on the floor wheel and on
+the current engine. The differences that remain:
+
+- **Booleans are not numbers.** Python has `True == 1`; the engine keeps them
+  apart, so `meta.flag == 1` does not select a document whose flag is `True`,
+  and an ordering of a boolean field against a number selects nothing.
+- **An ordering against a boolean value is refused** (`meta.flag > False`
+  raises `ValueError`): the releases the package admits do not order booleans
+  the same way. Compare with `==` / `!=`.
+- **Strings are compared as text.** The reference parses ISO dates on both
+  sides: two spellings of one instant (`"2024-01-01"` and
+  `"2024-01-01T00:00:00"`) are equal for it and different here, and `>` / `<`
+  follow text order — date order when every value has the same spelling. The
+  reference refuses to order strings that are not dates; the store orders
+  them as text.
+- **What the reference refuses for the data it meets** (ordering a number
+  against a stored string, for instance) selects nothing here instead. Refused
+  like the reference, with a `ValueError`: a comparison without a `value`, an
+  ordering against a list, `in` / `not in` without a list. Refused here only:
+  an empty `conditions` list, and the `Document` attributes that are not
+  stored as payload fields (`embedding`, `sparse_embedding`, `score`, `blob`).
 
 **Note on document IDs:** a Haystack string ID is stored under the point id
 `velesdb_common.ids.point_id` gives it, the rule of every VelesDB Python

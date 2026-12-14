@@ -15,6 +15,7 @@ Shared utilities for [VelesDB](https://github.com/cyberlife-coder/VelesDB) Pytho
 - **Security validators** — input sanitization for collection names, dimensions, queries, URLs
 - **ID generation** — deterministic hashing and sequential ID counters
 - **Score direction** — whether a metric's score is a similarity or a distance, from core
+- **Filter conditions** — comparison conditions that select the same points on every `velesdb` the floor admits
 - **Graph helpers** — REST payload builders and native graph bindings
 - **Memory formatting** — procedural memory result formatting
 
@@ -102,6 +103,26 @@ direct use by end users.
 | `MAX_QUERY_LENGTH` | int | VelesQL query length cap |
 | `MAX_SPARSE_VECTOR_SIZE` | int | Sparse vector non-zero entry cap |
 | `MAX_TEXT_LENGTH` | int | Free-text query length cap |
+
+**Filter conditions** (`velesdb_common.filters`)
+
+The `velesdb` releases the packages admit do not read a comparison with an
+absent (or null) field the same way: 8.2.0 answers false (true for `neq`) and a
+`not` turns that into true; later engines answer SQL's *unknown*, which a `not`
+leaves unknown. The adapters build every comparison here, so a framework
+filter selects the same points whatever engine is installed. `None` stands
+for "no value". The module is exercised against a real collection on the floor
+wheel and on the tree binding.
+
+| Export | Type | Description |
+|--------|------|-------------|
+| `compare` | function | `eq` / `neq` / `gt` / `gte` / `lt` / `lte` / `contains` (substring) / `array_contains` (list member) of a field with a value. False on an absent field, `neq` included. `exact=True` guards the comparison with `is_not_null` so that it can go under `negate`; `exact=False` is the engine's own condition, for use outside a negation. Refuses an ordering against a boolean (the admitted engines do not order booleans alike) |
+| `differs` | function | The field does not hold the value; `absent_matches` says on which side a point without the field falls. Always guarded: the bare `neq` is the one comparison the engines already disagree on outside a negation |
+| `member` | function | The field holds one of a list of values; a `None` in the list selects the points without the field |
+| `is_null` / `is_not_null` | function | The field is absent or null / holds a value |
+| `never` / `always` | function | A condition no point / every point holds |
+| `all_of` / `any_of` / `negate` | function | `and` / `or` / `not`; what goes under `negate` is built with `exact=True` |
+| `as_filter` | function | Wraps a condition as the filter object the binding takes; `None` stays "no filter" |
 
 **Graph helpers**
 

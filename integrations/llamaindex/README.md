@@ -238,6 +238,68 @@ ids = vector_store.query_ids(query_embedding=embedding, top_k=50)
 # ["abc", "def", ...]  -- flat list of node-id strings, ordered by descending similarity
 ```
 
+### Metadata Filters
+
+`VectorStoreQuery.filters` takes a LlamaIndex `MetadataFilters`, nested ones
+included:
+
+```python
+from llama_index.core.vector_stores.types import (
+    FilterCondition, FilterOperator, MetadataFilter, MetadataFilters, VectorStoreQuery,
+)
+
+filters = MetadataFilters(
+    filters=[
+        MetadataFilter(key="category", operator=FilterOperator.NE, value="draft"),
+        MetadataFilters(
+            filters=[
+                MetadataFilter(key="tags", operator=FilterOperator.CONTAINS, value="ai"),
+                MetadataFilter(key="title", operator=FilterOperator.TEXT_MATCH, value="vector"),
+            ],
+            condition=FilterCondition.OR,
+        ),
+    ],
+)
+result = vector_store.query(
+    VectorStoreQuery(query_embedding=embedding, similarity_top_k=5, filters=filters)
+)
+```
+
+A filter selects the nodes LlamaIndex's own reference
+(`llama_index.core.vector_stores.utils.build_metadata_filter_fn`) selects: a
+node without the key is selected by `!=` and by no other operator, and
+`FilterCondition.NOT` selects the nodes none of its filters selects. That
+holds on every `velesdb` the package admits — the translation does not lean on
+the engine's own reading of an absent field, which is not the same from one
+release to the next; the tests compare generated filters with the reference on
+the floor wheel and on the current engine.
+
+| Operator | Meaning |
+|----------|---------|
+| `EQ`, `NE`, `GT`, `GTE`, `LT`, `LTE` | Comparison with the metadata value |
+| `IN` | The metadata value is one of the list |
+| `CONTAINS` | The metadata value is a **list** that has the value as a member |
+| `TEXT_MATCH` | The metadata value is a **string** that has the value as a substring |
+
+What differs from the reference:
+
+- `CONTAINS` is list membership only. On a string metadata value the
+  reference tests a substring; here that is `TEXT_MATCH`.
+- A boolean is not a number: Python has `True == 1`, the engine keeps them
+  apart, so `flag == 1` does not select a node whose `flag` is `True`.
+  `MetadataFilter` takes no boolean value; a filter object of another type
+  that orders a field against a boolean is refused, because the releases the
+  package admits do not order booleans the same way.
+- An ordering against a metadata value of another type (a list, a string
+  against a number) selects nothing where the reference raises `TypeError`.
+- `NIN`, `ANY`, `ALL`, `TEXT_MATCH_INSENSITIVE` and `IS_EMPTY` are not
+  translated: they raise a `ValueError` that names the operator.
+
+A plain `{key: value}` dict is one equality per key. A dict with a
+`"condition"` key is an engine filter and is passed through as it is, for
+what `MetadataFilters` cannot say (`{"condition": {"type": "ilike", "field":
+"title", "pattern": "vec%"}}`) — its meaning is then the installed engine's.
+
 ### Hybrid Search (Vector + BM25)
 
 ```python
