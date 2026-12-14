@@ -1730,8 +1730,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   title-edit guard (three do not, and `CI Success` mirrors the real run's
   verdict instead), and another said `gate-contracts.yml` is not in
   `CI Success`'s needs (it is).
-- **A local workspace sweep covers what the workflows' sweep of that tool
-  covers** (docs + tooling, 2026-12-14). `.githooks/pre-push` left
+- **A local workspace sweep leaves out the crates the workflows' sweep of
+  that tool leaves out, and no others** (docs + tooling, 2026-12-14). This
+  is about which crates a run covers, not about its flags: the hooks are
+  fast subsets by design (the pre-push clippy run passes no feature and no
+  pedantic lint, the pre-commit one lints `--lib --bins` only), and the
+  local runs that mirror the `lint` job's two sweeps flag for flag are
+  `scripts/local-ci.sh`, which reads the job's `run:` blocks, and the
+  `cargo make` tasks, the `cargo lint` alias and `scripts/local-ci.ps1`
+  (see the entry above). `.githooks/pre-push` left
   `velesdb-node` out of its clippy run for "N-API link on --all-targets",
   and `.githooks/pre-commit` gave a link failure as the reason to leave it
   out of the tests. Neither holds: napi's `dyn-symbols` feature resolves
