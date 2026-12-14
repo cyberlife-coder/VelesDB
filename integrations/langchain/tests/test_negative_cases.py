@@ -307,14 +307,13 @@ class TestInvalidSparseVectors:
 # ---------------------------------------------------------------------------
 
 class TestUninitializedCollection:
-    def test_text_search_before_add_raises(self, temp_db_path, embeddings):
+    def test_text_search_before_add_finds_nothing(self, temp_db_path, embeddings):
         vs = VelesDBVectorStore(
             embedding=embeddings,
             path=temp_db_path,
             collection_name="uninit-text",
         )
-        with pytest.raises(ValueError, match="Collection not initialized"):
-            vs.text_search("query", k=2)
+        assert vs.text_search("query", k=2) == []
 
     def test_delete_without_collection_returns_none_or_false(self, temp_db_path, embeddings):
         vs = VelesDBVectorStore(

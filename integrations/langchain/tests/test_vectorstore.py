@@ -382,16 +382,14 @@ class TestVelesDBVectorStoreAdvanced:
             assert isinstance(score, float)
 
     def test_text_search_on_uninitialized_collection(self, temp_db_path, embeddings):
-        """Test text search raises error on uninitialized collection."""
+        """A text search on a store with no collection finds nothing, like every search."""
         vectorstore = VelesDBVectorStore(
             embedding=embeddings,
             path=temp_db_path,
             collection_name="test_text_empty",
         )
 
-        # Should raise ValueError since collection not initialized
-        with pytest.raises(ValueError, match="Collection not initialized"):
-            vectorstore.text_search("query", k=2)
+        assert vectorstore.text_search("query", k=2) == []
 
 
 class TestVelesDBVectorStoreBatch:

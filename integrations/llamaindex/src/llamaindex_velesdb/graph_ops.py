@@ -46,7 +46,8 @@ class GraphOpsMixin(GraphOpsBase):
 
         Raises:
             SecurityError: If query fails validation.
-            ValueError: If the query is an aggregate (``COUNT``, ``SUM``,
+            ValueError: If the store's collection does not exist yet, or
+                if the query is an aggregate (``COUNT``, ``SUM``,
                 ``AVG``, ``MIN``, ``MAX`` or ``GROUP BY``): its rows are
                 values, not nodes with a similarity. Read them with
                 ``store.client.execute_query(query_str, params)``, which
@@ -54,10 +55,7 @@ class GraphOpsMixin(GraphOpsBase):
         """
         refuse_unknown_kwargs("velesql", kwargs)
         validate_query(query_str)
-        collection = self._open_existing_collection()
-        if collection is None:
-            return VectorStoreQueryResult(nodes=[], similarities=[], ids=[])
-        results = collection.query(query_str, params)
+        results = self._statement_collection().query(query_str, params)
         if any(is_aggregate_row(result) for result in results):
             raise ValueError(
                 "velesql() returns nodes, and an aggregate (COUNT, SUM, AVG, MIN, "
@@ -88,13 +86,11 @@ class GraphOpsMixin(GraphOpsBase):
 
         Raises:
             SecurityError: If query fails validation.
+            ValueError: If the store's collection does not exist yet.
         """
         refuse_unknown_kwargs("match_query", kwargs, MATCH_OPTIONS)
         validate_query(query_str)
-        collection = self._open_existing_collection()
-        if collection is None:
-            return VectorStoreQueryResult(nodes=[], similarities=[], ids=[])
-
+        collection = self._statement_collection()
         results = collection.match_query(query_str, params=params, **kwargs)
         nodes: List[TextNode] = []
         similarities: List[float] = []

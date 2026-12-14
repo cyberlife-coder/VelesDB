@@ -434,7 +434,7 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
 
         collection = self._open_existing_collection()
         if collection is None:
-            raise ValueError("Collection not initialized. Add documents first.")
+            return []
 
         if filter:
             results = collection.text_search(query, top_k=k, filter=filter)
@@ -464,14 +464,14 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
             List of LangChain Documents matching the query.
 
         Raises:
-            ValueError: If collection is not initialized or k < 1.
+            ValueError: If k < 1.
             SecurityError: If the built query fails validation.
         """
         if k < 1:
             raise ValueError("k must be a positive integer")
         stored = self._open_existing_collection()
         if stored is None:
-            raise ValueError("Collection not initialized. Add documents first.")
+            return []
 
         collection = validate_collection_name(collection)
         column = validate_column_name(column)

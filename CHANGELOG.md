@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — LlamaIndex: a VelesQL statement on a store with no
+  collection raises, as in LangChain; LangChain's text searches find
+  nothing there, as in LlamaIndex** (integrations, 2026-12-14). The two
+  adapters disagreed on a store whose collection does not exist yet:
+  LangChain's `query` / `match_query` raised "Collection not initialized"
+  where LlamaIndex's `velesql` / `match_query` returned an empty result
+  (`explain` raised in both), and LangChain's `text_search` /
+  `contains_text_search` raised where every other search of that store,
+  and LlamaIndex's `text_query` / `contains_text_search`, returned nothing.
+  After, one rule for both, owned by `velesdb_common.graph_ops_base`: a
+  search on a store with no collection finds nothing; a statement has no
+  such answer (`SELECT COUNT(*)` on a collection that does not exist is
+  not zero rows), so `query` / `velesql`, `match_query`, `explain` and
+  `explain_query` raise the same `ValueError`, "Collection '<name>' does
+  not exist: a VelesQL statement needs a stored collection to run on.
+  Write to the store first."
+  **What to change:** in LlamaIndex, write to the store before
+  `velesql()` / `match_query()`, or catch the `ValueError` where an empty
+  store is expected; in LangChain, an `except ValueError` around
+  `text_search` / `contains_text_search` on an empty store no longer
+  fires — test the result for emptiness — and code that matched the old
+  "Collection not initialized" text must match the new one.
+
 - **BREAKING — LangChain, LlamaIndex: the VelesQL methods refuse a keyword
   they do not read** (integrations, 2026-12-14). `query`, `explain` and
   `explain_query` ended in `**kwargs` and read nothing from it; LangChain's

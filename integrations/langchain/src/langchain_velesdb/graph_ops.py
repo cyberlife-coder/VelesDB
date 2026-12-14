@@ -48,15 +48,11 @@ class GraphOpsMixin(GraphOpsBase):
 
         Raises:
             SecurityError: If query fails validation.
+            ValueError: If the store's collection does not exist yet.
         """
         refuse_unknown_kwargs("query", kwargs)
         validate_query(query_str)
-
-        collection = self._open_existing_collection()
-        if collection is None:
-            raise ValueError("Collection not initialized. Add documents first.")
-
-        results = collection.query(query_str, params)
+        results = self._statement_collection().query(query_str, params)
         return [query_row_to_doc(result) for result in results]
 
     def match_query(
@@ -73,14 +69,14 @@ class GraphOpsMixin(GraphOpsBase):
             **kwargs: ``vector`` and ``threshold``, forwarded to the
                 engine's ``match_query``. Any other keyword is a
                 ``TypeError``.
+
+        Raises:
+            SecurityError: If query fails validation.
+            ValueError: If the store's collection does not exist yet.
         """
         refuse_unknown_kwargs("match_query", kwargs, MATCH_OPTIONS)
         validate_query(query_str)
-
-        collection = self._open_existing_collection()
-        if collection is None:
-            raise ValueError("Collection not initialized. Add documents first.")
-
+        collection = self._statement_collection()
         results = collection.match_query(query_str, params=params, **kwargs)
         documents: List[Document] = []
         for result in results:
