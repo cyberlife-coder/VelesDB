@@ -278,7 +278,8 @@ export interface IVelesDBBackend {
    * Batch upsert points via the NDJSON streaming endpoint.
    *
    * Sends all documents as a single NDJSON request to
-   * `POST /collections/{name}/points/stream` (up to 100 MB).
+   * `POST /collections/{name}/points/stream`. That route has no body
+   * limit, only a per-line bound (`[server] max_body_size`).
    * Returns server-side processing statistics.
    */
   streamUpsertPoints(collection: string, docs: VectorDocument[]): Promise<StreamUpsertResponse>;

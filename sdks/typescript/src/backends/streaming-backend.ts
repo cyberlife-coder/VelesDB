@@ -213,7 +213,10 @@ function requireSafeRangeId(restId: RestPointId): number {
  * Batch upsert points via the NDJSON streaming endpoint.
  *
  * Sends all documents as a single `application/x-ndjson` POST to
- * `POST /collections/{name}/points/stream` (100 MB body limit on the server).
+ * `POST /collections/{name}/points/stream`. The server reads that body line
+ * by line and never buffers it whole, so the route has no body limit: what
+ * `[server] max_body_size` (100 MiB by default) bounds there is one line. A
+ * longer line is dropped and counted in `malformed`; the batch goes on.
  * Each document is serialised as one JSON line (NDJSON format) matching the
  * server-side `Point` schema: `{ "id": <u64>, "vector": [...], "payload": {...} }`.
  *
