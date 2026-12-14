@@ -11,8 +11,10 @@ So the two lists are confronted here, in both directions:
   * every production file that holds `unsafe` is named on the page, by its
     path under `crates/velesdb-core/src/` or, for another crate, by
     `<crate>/src/<path>`;
-  * every file or directory the page's inventory names (the `Files` column
-    of the Overview table, and each `### Module` heading) holds `unsafe`;
+  * every code span of the page's inventory (the `Files` column of the
+    Overview table, and each `### Module` heading) names a file or a directory
+    of the tree, in that same spelling, and that file or directory holds
+    `unsafe`: a name that is neither is a file that was moved or removed;
   * the count the page states is the count of the tree, and the crates it
     lists are the crates those files are in.
 
@@ -26,6 +28,7 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import tempfile
 import unittest
 from pathlib import Path
 from types import ModuleType
@@ -81,6 +84,16 @@ def resolved(name: str, files: "list[str]", root: Path = ROOT) -> "list[str] | N
     return None
 
 
+def stale_names(page: str, root: Path = ROOT) -> "dict[str, list[str]]":
+    """The inventory names that are no path of the tree, and those without `unsafe`."""
+    files = unsafe_files(root)
+    found = {name: resolved(name, files, root) for name in inventory_names(page)}
+    return {
+        "no such path": [name for name, held in found.items() if held is None],
+        "no unsafe": [name for name, held in found.items() if held == []],
+    }
+
+
 def inventory_names(page: str) -> "list[str]":
     """The code spans of the Overview `Files` column and of the `### Module` headings."""
     names: "list[str]" = []
@@ -113,6 +126,38 @@ class DetectionTests(unittest.TestCase):
         self.assertEqual(page_name("crates/velesdb-node/src/tasks.rs"), "velesdb-node/src/tasks.rs")
 
 
+class InventoryTests(unittest.TestCase):
+    """A tree of three files, and a page that names them rightly or not."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        for name, source in (("simd/dot.rs", "unsafe { k() }"), ("simd/mod.rs", "fn f() {}"), ("plain.rs", "fn g() {}")):
+            path = self.root / CORE / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(source + "\n", encoding="utf-8")
+
+    def stale(self, heading: str) -> "dict[str, list[str]]":
+        return stale_names(f"# Page\n\n### Modules: {heading}\n\nText.\n", self.root)
+
+    def test_a_file_and_a_directory_that_hold_unsafe_are_accepted(self) -> None:
+        self.assertEqual(self.stale("`simd/dot.rs` and `simd/`"), {"no such path": [], "no unsafe": []})
+
+    def test_a_name_that_is_neither_a_file_nor_a_directory_is_refused(self) -> None:
+        self.assertEqual(self.stale("`simd/dot.rs` and `simd/removed_long_ago.rs`")["no such path"], ["simd/removed_long_ago.rs"])
+
+    def test_a_name_cut_short_is_no_path(self) -> None:
+        self.assertEqual(self.stale("`simd/dot.rs` and `mod.rs`")["no such path"], ["mod.rs"])
+
+    def test_a_file_without_unsafe_is_refused(self) -> None:
+        self.assertEqual(self.stale("`simd/mod.rs`, `plain.rs`")["no unsafe"], ["simd/mod.rs", "plain.rs"])
+
+    def test_the_overview_files_column_is_read_too(self) -> None:
+        page = "## Overview\n\n| Category | Usage | Files |\n|---|---|---|\n| **K** | `kernel` | `simd/gone.rs` |\n\n## Next\n"
+        self.assertEqual(stale_names(page, self.root)["no such path"], ["simd/gone.rs"])
+
+
 class CoverageTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -123,11 +168,13 @@ class CoverageTests(unittest.TestCase):
         missing = [path for path in self.files if page_name(path) not in self.page]
         self.assertEqual(missing, [], "production files with `unsafe` that docs/SOUNDNESS.md does not name")
 
-    def test_every_file_the_inventory_names_holds_unsafe(self) -> None:
-        names = inventory_names(self.page)
-        self.assertGreater(len(names), 30, "the Overview table and the Module headings were not read")
-        empty = [name for name in names if resolved(name, self.files) == []]
-        self.assertEqual(empty, [], "named in the inventory of docs/SOUNDNESS.md, and without `unsafe` in production code")
+    def test_every_name_of_the_inventory_is_a_path_that_holds_unsafe(self) -> None:
+        self.assertGreater(len(inventory_names(self.page)), 30, "the Overview table and the Module headings were not read")
+        self.assertEqual(
+            stale_names(self.page),
+            {"no such path": [], "no unsafe": []},
+            "code spans of the inventory of docs/SOUNDNESS.md that name no file or directory, or one without `unsafe`",
+        )
 
     def test_the_count_the_page_states_is_the_count_of_the_tree(self) -> None:
         stated = COUNT.findall(self.page)

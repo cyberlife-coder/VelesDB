@@ -33,10 +33,10 @@ VelesDB uses `unsafe` code in the following categories:
 | Category | Purpose | Files |
 |----------|---------|-------|
 | **SIMD (consolidated)** | AVX-512/AVX2/NEON distance kernels | `simd_native/x86_avx512.rs`, `simd_native/x86_avx512/hamming_jaccard.rs`, `simd_native/x86_avx2/`, `simd_native/x86_avx2_similarity.rs`, `simd_native/neon.rs`, `simd_native/neon_hamming_jaccard.rs` |
-| **SIMD (dispatch)** | Runtime feature detection + dispatch to ISA kernels | `simd_native/dispatch/` (`mod.rs`, `dot.rs`, `euclidean.rs`, `cosine.rs`, `hamming.rs`) |
+| **SIMD (dispatch)** | Runtime feature detection + dispatch to ISA kernels | `simd_native/dispatch/dot.rs`, `simd_native/dispatch/euclidean.rs`, `simd_native/dispatch/cosine.rs`, `simd_native/dispatch/hamming.rs` |
 | **SIMD (reduction)** | Horizontal sum helpers for accumulator registers | `simd_native/reduction.rs` |
 | **SIMD (ADC)** | Asymmetric Distance Computation for PQ search | `simd_native/adc.rs` |
-| **SIMD (RaBitQ)** | AVX-512 VPOPCNTDQ for binary Hamming distance | `simd_native/x86_avx512/hamming_jaccard.rs` (kernels consolidated; `quantization/rabitq*.rs` contains no `unsafe`) |
+| **SIMD (RaBitQ)** | AVX-512 VPOPCNTDQ for binary Hamming distance | `simd_native/x86_avx512/hamming_jaccard.rs` (kernels consolidated; the RaBitQ quantizer files hold none) |
 | **SIMD (trigram)** | AVX2/AVX-512 trigram extraction | `index/trigram/simd.rs` |
 | **SIMD (bench helpers)** | Direct kernel calls behind runtime feature detection | `internal_bench.rs` |
 | **Prefetch (x86)** | Software prefetch hints (`_mm_prefetch`) | `simd_native/prefetch.rs`, `perf_optimizations.rs` |
@@ -45,7 +45,7 @@ VelesDB uses `unsafe` code in the following categories:
 | **Mmap** | Memory-mapped file I/O | `storage/mmap.rs`, `storage/mmap_capacity.rs`, `storage/mmap/wal_replay.rs`, `storage/guard.rs`, `contiguous_file_arena.rs` |
 | **Pointers** | Raw pointer operations for performance | `storage/vector_bytes.rs`, `storage/compaction.rs` |
 | **OS handles (Windows)** | Reopening a file by handle to truncate an append-only log | `storage/log_payload_io.rs` |
-| **HNSW unchecked** | `get_unchecked` on hot-path vector access | `index/hnsw/native/graph/neighbors.rs`, `search.rs`, `search_state.rs` |
+| **HNSW unchecked** | `get_unchecked` on hot-path vector access | `index/hnsw/native/graph/neighbors.rs`, `index/hnsw/native/graph/search.rs`, `index/hnsw/native/graph/search_state.rs` |
 | **HNSW drop order** | `ManuallyDrop::drop` for field ordering | `index/hnsw/index/mod.rs`, `index/hnsw/index/vacuum.rs` |
 | **Send/Sync** | Manual `Send`/`Sync` impls | `perf_optimizations.rs`, `alloc_guard.rs`, `storage/guard.rs`, `contiguous_file_arena.rs` |
 | **FFI** | WASM byte reinterpretation; a napi trait method that is `unsafe` by signature | `velesdb-wasm/src/serialization.rs`, `velesdb-node/src/tasks.rs` |
@@ -58,7 +58,7 @@ VelesDB uses `unsafe` code in the following categories:
 
 ## SIMD Intrinsics
 
-### Modules: `crates/velesdb-core/src/simd_native/x86_avx512.rs` and `x86_avx512/hamming_jaccard.rs`
+### Modules: `crates/velesdb-core/src/simd_native/x86_avx512.rs` and `simd_native/x86_avx512/hamming_jaccard.rs`
 
 **Functions** (all `unsafe fn` with `#[target_feature(enable = "avx512f")]`):
 - `dot_product_avx512()` / `dot_product_avx512_4acc()` / `dot_product_avx512_8acc()`
@@ -105,7 +105,7 @@ are re-exported under the `x86_avx512::` paths callers already use.
 **Invariants**: Same as AVX2 dot/L2 above. `hamming_binary_avx2` operates on `&[u64]`
 slices with popcount via `_mm256_set_epi8` LUT.
 
-### Modules: `crates/velesdb-core/src/simd_native/neon.rs` and `neon_hamming_jaccard.rs`
+### Modules: `crates/velesdb-core/src/simd_native/neon.rs` and `simd_native/neon_hamming_jaccard.rs`
 
 **Functions** (`#[cfg(target_arch = "aarch64")]`; NEON is mandatory on AArch64,
 so there is no `#[target_feature]` and no runtime detection):
@@ -152,7 +152,7 @@ let vb = vld1q_f32(b.as_ptr().add(offset));
 sum = vfmaq_f32(sum, va, vb);
 ```
 
-### Module: `crates/velesdb-core/src/simd_native/dispatch/` (4 files with `unsafe`)
+### Module: `crates/velesdb-core/src/simd_native/dispatch/` (4 files hold unsafe code)
 
 **Files**:
 - `simd_native/dispatch/mod.rs` — no `unsafe`: holds `DistanceEngine`, see below

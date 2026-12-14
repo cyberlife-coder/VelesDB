@@ -1461,7 +1461,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   code does. `scripts/tests/test_soundness_coverage.py` derives the list of
   production files with `unsafe` (36, in three crates) and fails when one is
   not named on the page, when the page's inventory names a file that holds
-  none, or when the count or the crate list it states drifts.
+  none or a path the tree does not have (the inventory now spells every
+  file by its full path, so a moved or removed file is told from a short
+  name), or when the count or the crate list it states drifts.
   `docs/reference/ARCHITECTURE.md` no longer says each `unsafe` block is
   justified there, and its concurrency row names what uses `DashMap`, what
   is sharded 16 ways, and that the collection registries are
