@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (Python): the three `GraphStore` traversals take one calling
+  form** (python, 2026-12-14). `traverse_bfs` and `traverse_dfs` were
+  keyword-only (`source=`, `max_depth=`, …) while `traverse_bfs_streaming`
+  took `(start_node, config)`, and the guide called all three with a
+  `StreamingConfig`: `store.traverse_dfs(100, config)` raised `TypeError`.
+  After: each is `(source, config=None, *, max_depth=None, limit=None,
+  relationship_types=None, timeout_ms=None)` (`traverse_bfs` keeps
+  `direction=`) — a `StreamingConfig`, or the keyword options, an option
+  left out taking `StreamingConfig`'s default (the values the keyword form
+  already used); a config and keyword options together raise `TypeError`
+  rather than drop one. Migration from 8.2.0: the first parameter of
+  `traverse_bfs_streaming` is named `source`, so a call that passed it by
+  keyword — `traverse_bfs_streaming(start_node=1, config=cfg)` — becomes
+  `traverse_bfs_streaming(source=1, config=cfg)` or passes it positionally.
+  Every other call form of 8.2.0 keeps working.
+
 - **BREAKING (Python): `VelesQL.parse` and `VelesQL.is_valid` are the
   engine's parser** (python, 2026-12-14). The facade rewrote a query with
   three regular expressions before parsing it — a bare `USING FUSION rrf`

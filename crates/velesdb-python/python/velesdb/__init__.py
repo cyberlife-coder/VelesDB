@@ -144,41 +144,82 @@ class GraphStore:
 
     def traverse_bfs(
         self,
-        *,
         source: int,
-        max_depth: int = 3,
-        limit: int = 10_000,
+        config: StreamingConfig | None = None,
+        *,
+        max_depth: int | None = None,
+        limit: int | None = None,
         relationship_types: list[str] | None = None,
         direction: str = "forward",
         timeout_ms: int | None = None,
     ) -> list[TraversalResult]:
-        cfg = StreamingConfig(
-            max_depth=max_depth,
-            max_visited=limit,
-            relationship_types=relationship_types,
-            deadline_ms=timeout_ms,
-        )
+        """BFS from ``source``: a ``StreamingConfig``, or the keyword options."""
+        cfg = _traversal_config(config, max_depth, limit, relationship_types, timeout_ms)
         if direction == "forward":
             return self._inner.traverse_bfs_streaming(source, cfg)
         # reverse / both run core's eager direction-aware BFS
         return self._inner.traverse_bfs(source, cfg, direction)
 
-    def traverse_dfs(
+    def traverse_bfs_streaming(
         self,
-        *,
         source: int,
-        max_depth: int = 3,
-        limit: int = 10_000,
+        config: StreamingConfig | None = None,
+        *,
+        max_depth: int | None = None,
+        limit: int | None = None,
         relationship_types: list[str] | None = None,
         timeout_ms: int | None = None,
     ) -> list[TraversalResult]:
-        cfg = StreamingConfig(
-            max_depth=max_depth,
-            max_visited=limit,
-            relationship_types=relationship_types,
-            deadline_ms=timeout_ms,
-        )
+        """Forward BFS from ``source``: a ``StreamingConfig``, or the keyword options."""
+        cfg = _traversal_config(config, max_depth, limit, relationship_types, timeout_ms)
+        return self._inner.traverse_bfs_streaming(source, cfg)
+
+    def traverse_dfs(
+        self,
+        source: int,
+        config: StreamingConfig | None = None,
+        *,
+        max_depth: int | None = None,
+        limit: int | None = None,
+        relationship_types: list[str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> list[TraversalResult]:
+        """DFS from ``source``: a ``StreamingConfig``, or the keyword options."""
+        cfg = _traversal_config(config, max_depth, limit, relationship_types, timeout_ms)
         return self._inner.traverse_dfs(source, cfg)
+
+
+def _traversal_config(
+    config: StreamingConfig | None,
+    max_depth: int | None,
+    limit: int | None,
+    relationship_types: list[str] | None,
+    timeout_ms: int | None,
+) -> StreamingConfig:
+    """The one calling form of the three ``GraphStore`` traversals.
+
+    A caller passes a ``StreamingConfig``, or keyword options this builds one
+    from; an option left out takes ``StreamingConfig``'s own default. Both at
+    once is refused: one of the two would be dropped without a word.
+    """
+    given = {
+        key: value
+        for key, value in (
+            ("max_depth", max_depth),
+            ("max_visited", limit),
+            ("relationship_types", relationship_types),
+            ("deadline_ms", timeout_ms),
+        )
+        if value is not None
+    }
+    if config is None:
+        return StreamingConfig(**given)
+    if given:
+        raise TypeError(
+            "a traversal takes a StreamingConfig or the keyword options "
+            "max_depth, limit, relationship_types and timeout_ms, not both"
+        )
+    return config
 
 
 def _legacy_edge_to_dict(

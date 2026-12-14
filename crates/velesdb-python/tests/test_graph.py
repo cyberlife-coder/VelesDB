@@ -340,6 +340,63 @@ class TestDfsTraversal:
         assert sorted(r.target for r in dfs) == sorted(r.target for r in bfs) == [1, 2]
 
 
+@_SKIP_NO_BINDINGS
+class TestTraversalCallingConvention:
+    """The three ``GraphStore`` traversals take one calling form.
+
+    ``traverse_bfs`` and ``traverse_dfs`` were keyword-only while
+    ``traverse_bfs_streaming`` took ``(start_node, config)``, and the guide
+    called all three with a ``StreamingConfig``.
+    """
+
+    NAMES = ["traverse_bfs", "traverse_bfs_streaming", "traverse_dfs"]
+
+    @staticmethod
+    def _chain():
+        from velesdb import GraphStore
+
+        store = GraphStore()
+        for edge_id, (source, target) in enumerate([(1, 2), (2, 3), (3, 4)], start=1):
+            store.add_edge(
+                {"id": edge_id, "source": source, "target": target, "label": "NEXT"}
+            )
+        return store
+
+    @pytest.mark.parametrize("name", NAMES)
+    def test_a_config_is_accepted_positionally(self, name):
+        from velesdb import StreamingConfig
+
+        traverse = getattr(self._chain(), name)
+        results = traverse(1, StreamingConfig(max_depth=2))
+        assert sorted(r.target for r in results) == [2, 3]
+
+    @pytest.mark.parametrize("name", NAMES)
+    def test_keyword_options_are_accepted(self, name):
+        traverse = getattr(self._chain(), name)
+        results = traverse(1, max_depth=2)
+        assert sorted(r.target for r in results) == [2, 3]
+        assert sorted(r.target for r in traverse(source=1, max_depth=1)) == [2]
+        assert len(traverse(1, limit=1)) == 1
+
+    @pytest.mark.parametrize("name", NAMES)
+    def test_defaults_are_the_config_defaults(self, name):
+        from velesdb import StreamingConfig
+
+        store = self._chain()
+        by_default = getattr(store, name)(1)
+        by_config = getattr(store, name)(1, StreamingConfig())
+        assert [r.target for r in by_default] == [r.target for r in by_config]
+        assert sorted(r.target for r in by_default) == [2, 3, 4]
+
+    @pytest.mark.parametrize("name", NAMES)
+    def test_a_config_and_keyword_options_together_are_refused(self, name):
+        from velesdb import StreamingConfig
+
+        traverse = getattr(self._chain(), name)
+        with pytest.raises(TypeError, match="not both"):
+            traverse(1, StreamingConfig(max_depth=1), max_depth=2)
+
+
 @pytest.mark.skipif(GraphStore is None, reason="bindings not built")
 def test_graph_store_refuses_bad_arguments_with_value_error():
     """A bad argument is the caller's to fix: ValueError, as everywhere else

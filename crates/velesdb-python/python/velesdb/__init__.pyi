@@ -1986,8 +1986,21 @@ class GraphStore:
     def get_outgoing_by_label(self, node_id: int, label: str) -> List[GraphEdgeDict]: ...
 
     def traverse_bfs_streaming(
-        self, start_node: int, config: StreamingConfig
-    ) -> List[TraversalResult]: ...
+        self,
+        source: int,
+        config: Optional[StreamingConfig] = None,
+        *,
+        max_depth: Optional[int] = None,
+        limit: Optional[int] = None,
+        relationship_types: Optional[List[str]] = None,
+        timeout_ms: Optional[int] = None,
+    ) -> List[TraversalResult]:
+        """Run a forward BFS from ``source``.
+
+        Same calling form as :meth:`traverse_bfs`: a ``StreamingConfig``, or
+        the keyword options.
+        """
+        ...
 
     def get_incoming_by_label(self, node_id: int, label: str) -> List[GraphEdgeDict]: ...
     def get_edge(self, edge_id: int) -> Optional[GraphEdgeDict]:
@@ -2003,15 +2016,22 @@ class GraphStore:
 
     def traverse_bfs(
         self,
-        *,
         source: int,
-        max_depth: int = 3,
-        limit: int = 10000,
+        config: Optional[StreamingConfig] = None,
+        *,
+        max_depth: Optional[int] = None,
+        limit: Optional[int] = None,
         relationship_types: Optional[List[str]] = None,
         direction: str = "forward",
         timeout_ms: Optional[int] = None,
     ) -> List[TraversalResult]:
-        """Run a BFS traversal from ``source`` (keyword-only arguments).
+        """Run a BFS traversal from ``source``.
+
+        The three traversals share one calling form: pass a
+        ``StreamingConfig`` as ``config``, or the keyword options
+        ``max_depth``, ``limit``, ``relationship_types`` and ``timeout_ms``
+        (an option left out takes ``StreamingConfig``'s default: depth 3,
+        10000 results). Passing both raises ``TypeError``.
 
         ``direction`` is ``"forward"`` (outgoing edges, default),
         ``"reverse"`` (incoming) or ``"both"``; ``timeout_ms`` is a
@@ -2021,14 +2041,15 @@ class GraphStore:
 
     def traverse_dfs(
         self,
-        *,
         source: int,
-        max_depth: int = 3,
-        limit: int = 10000,
+        config: Optional[StreamingConfig] = None,
+        *,
+        max_depth: Optional[int] = None,
+        limit: Optional[int] = None,
         relationship_types: Optional[List[str]] = None,
         timeout_ms: Optional[int] = None,
     ) -> List[TraversalResult]:
-        """Run core's DFS from ``source`` (keyword-only arguments).
+        """Run core's DFS from ``source``, in :meth:`traverse_bfs`'s calling form.
 
         One result per node reached, in depth-first order, describing the
         edge that reached it; ``limit`` caps the results, as for

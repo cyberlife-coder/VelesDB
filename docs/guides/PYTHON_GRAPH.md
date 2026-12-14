@@ -212,6 +212,14 @@ for r in results:
     print(f"Depth {r.depth}: {r.source} -> {r.target}")
 ```
 
+`traverse_bfs`, `traverse_bfs_streaming` and `traverse_dfs` share one calling
+form: the start node, then either a `StreamingConfig` or the keyword options
+`max_depth`, `limit`, `relationship_types` and `timeout_ms`
+(`store.traverse_dfs(100, max_depth=2, limit=500)`); an option left out takes
+`StreamingConfig`'s default. Passing a config and keyword options together
+raises `TypeError`. `traverse_bfs` also takes `direction="forward"` (default),
+`"reverse"` or `"both"`.
+
 `TraversalResult` attributes:
 
 | Attribute | Type | Description |
