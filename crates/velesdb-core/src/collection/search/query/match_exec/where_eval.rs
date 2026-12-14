@@ -152,11 +152,25 @@ impl Collection {
         use crate::velesql::Condition;
 
         match condition {
-            Condition::Comparison(cmp) => self.evaluate_comparison_condition(ctx, cmp),
             Condition::And(left, right) => self.eval_match_and(ctx, left, right),
             Condition::Or(left, right) => self.eval_match_or(ctx, left, right),
             Condition::Not(inner) => Ok(self.eval_match_condition(ctx, inner)?.map(|known| !known)),
             Condition::Group(inner) => self.eval_match_condition(ctx, inner),
+            leaf => self.eval_match_leaf(ctx, leaf),
+        }
+    }
+
+    /// Evaluates one predicate of a MATCH WHERE tree: everything
+    /// [`Self::eval_match_condition`] does not combine.
+    fn eval_match_leaf(
+        &self,
+        ctx: &MatchWhereCtx<'_>,
+        leaf: &crate::velesql::Condition,
+    ) -> Result<Option<bool>> {
+        use crate::velesql::Condition;
+
+        match leaf {
+            Condition::Comparison(cmp) => self.evaluate_comparison_condition(ctx, cmp),
             Condition::Similarity(sim) => {
                 // Audit 2026-06 F2: resolve the alias prefix of the similarity
                 // field (e.g. `a.embedding`) against the bound node so the
@@ -174,7 +188,7 @@ impl Collection {
             | Condition::ContainsText(_)
             | Condition::Contains(_)
             | Condition::GeoDistance(_)
-            | Condition::GeoBbox(_) => self.evaluate_metadata_condition_for_node(ctx, condition),
+            | Condition::GeoBbox(_) => self.evaluate_metadata_condition_for_node(ctx, leaf),
             // The one `vector NEAR` a MATCH runs is AND-required and ranks
             // the rows (`match_exec::near`): as a filter it admits every row.
             Condition::VectorSearch(_) => Ok(Some(true)),
@@ -186,6 +200,10 @@ impl Collection {
                 "a MATCH WHERE vector or graph predicate reached row evaluation unvalidated"
                     .to_string(),
             )),
+            // The operators are combined by `eval_match_condition`.
+            Condition::And(..) | Condition::Or(..) | Condition::Not(_) | Condition::Group(_) => {
+                self.eval_match_condition(ctx, leaf)
+            }
         }
     }
 
