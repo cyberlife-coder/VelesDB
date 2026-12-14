@@ -246,3 +246,16 @@ def test_two_tool_sets_on_one_path_share_one_memory():
     hits = second["recall"].invoke({"query": "the deploy key rotates every Monday", "k": 1})
 
     assert [hit["content"] for hit in hits] == ["the deploy key rotates every Monday"]
+
+
+def test_a_store_on_the_memory_tools_path_is_refused_by_name():
+    """Before: a store opening the memory tools' directory failed in the
+    engine with ``[VELES-031] ... another process`` (review r2 L5)."""
+    from velesdb_common.database import open_database
+
+    path = tempfile.mkdtemp()
+    tools = make_memory_tools(path)
+
+    with pytest.raises(ValueError, match="velesdb.MemoryService"):
+        open_database(path)
+    assert tools[0] is not None

@@ -12,6 +12,13 @@ The registry holds the handles weakly: a handle is released, and the
 engine's lock with it, when its last user goes. Across processes the
 engine's lock remains — one process per database directory.
 
+A directory has one owner of one kind: a ``velesdb.Database`` (every
+store, memory and graph helper) or a ``velesdb.MemoryService`` (the
+LangGraph memory tools). The binding cannot build one on the other's
+handle, so asking a path held by the other kind is refused by name, not
+left to the engine's ``[VELES-031]``. Settings are compared by value: two
+``VelesConfigOptions`` with the same values ask for the same database.
+
 The engine also gives every ``Database.agent_memory()`` call its own view of
 the episodic store: what one view records, another does not read until the
 database is reopened. So the registry owns one agent memory per database
@@ -24,17 +31,18 @@ from __future__ import annotations
 import os
 import threading
 import weakref
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional, Tuple
 
 from velesdb_common._binding import load_binding
 from velesdb_common.memory import next_event_timestamp, open_event_clock
 
 _LOCK = threading.RLock()
-_DATABASES: "weakref.WeakValueDictionary[str, Any]" = weakref.WeakValueDictionary()
-_SERVICES: "weakref.WeakValueDictionary[str, Any]" = weakref.WeakValueDictionary()
+# One registry for every kind of handle: a directory has one owner.
+_HANDLES: "weakref.WeakValueDictionary[str, Any]" = weakref.WeakValueDictionary()
 _MEMORIES: "weakref.WeakValueDictionary[str, SharedAgentMemory]" = weakref.WeakValueDictionary()
-# What each open handle was opened with: a second user that asks for
-# something else cannot have it, the handle is open already.
+# What each open handle is and was opened with, as ``(kind, settings)``: a
+# second user that asks for something else cannot have it, the handle is
+# open already.
 _OPENED_WITH: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDictionary()
 # A graph collection keeps the engine handle open after the Python
 # ``Database`` is gone; holding the ``Database`` for as long as the graph
@@ -67,9 +75,45 @@ class _SharedHandle:
         return repr(self._target)
 
 
-def _refuse_other_settings(path: Any, what: str, asked: Any, handle: Any) -> None:
-    opened_with = _OPENED_WITH.get(handle)
-    if asked is not None and asked != opened_with:
+def _settings_value(settings: Any) -> Any:
+    """``settings`` as a value two equal settings share.
+
+    A binding options object (``velesdb.VelesConfigOptions`` and its
+    sections) compares by identity, so it is read field by field; a mapping
+    or a sequence is read item by item; anything else is itself.
+    """
+    if isinstance(settings, dict):
+        return tuple(sorted((key, _settings_value(item)) for key, item in settings.items()))
+    if isinstance(settings, (list, tuple)):
+        return tuple(_settings_value(item) for item in settings)
+    if type(settings).__module__ != "velesdb":
+        return settings
+    return (type(settings).__name__,) + tuple(
+        (name, _settings_value(value)) for name, value in _fields(settings)
+    )
+
+
+def _fields(options: Any) -> Iterator[Tuple[str, Any]]:
+    """The public data fields of a binding options object, by name."""
+    for name in dir(options):
+        if not name.startswith("_"):
+            value = getattr(options, name)
+            if not callable(value):
+                yield name, value
+
+
+def _refuse_other_kind(path: Any, kind: str, held: str) -> None:
+    if kind != held:
+        raise ValueError(
+            f"The database at {os.fspath(path)!r} is open in this process as a "
+            f"{held}, and a {kind} was asked for: the engine admits one handle per "
+            f"directory and the binding cannot build a {kind} on a {held}, so give "
+            f"the {kind} another directory"
+        )
+
+
+def _refuse_other_settings(path: Any, what: str, asked: Any, opened_with: Any) -> None:
+    if asked is not None and _settings_value(asked) != _settings_value(opened_with):
         raise ValueError(
             f"The database at {os.fspath(path)!r} is already open in this process "
             f"with another {what}: a database is opened once per process, so "
@@ -78,18 +122,18 @@ def _refuse_other_settings(path: Any, what: str, asked: Any, handle: Any) -> Non
         )
 
 
-def _shared(
-    registry: Any, path: Any, what: str, asked: Any, opener: Callable[[], Any]
-) -> Any:
+def _shared(kind: str, path: Any, what: str, asked: Any, opener: Callable[[], Any]) -> Any:
     key = database_key(path)
     with _LOCK:
-        handle = registry.get(key)
+        handle = _HANDLES.get(key)
         if handle is not None:
-            _refuse_other_settings(path, what, asked, handle)
+            held, opened_with = _OPENED_WITH[handle]
+            _refuse_other_kind(path, kind, held)
+            _refuse_other_settings(path, what, asked, opened_with)
             return handle
         handle = opener()
-        registry[key] = handle
-        _OPENED_WITH[handle] = asked
+        _HANDLES[key] = handle
+        _OPENED_WITH[handle] = (kind, asked)
         return handle
 
 
@@ -107,14 +151,15 @@ def open_database(path: Any, config: Any = None) -> Any:
 
     Raises:
         ValueError: ``config`` is given and the database is already open
-            with another one (or with none).
+            with another one (or with none) — configurations are compared
+            by value — or the path is held by a ``velesdb.MemoryService``.
     """
 
     def _open() -> Any:
         database = load_binding().Database
         return database(path) if config is None else database(path, config=config)
 
-    return _shared(_DATABASES, path, "engine configuration", config, _open)
+    return _shared("velesdb.Database", path, "engine configuration", config, _open)
 
 
 def open_memory_service(path: Any, **options: Any) -> Any:
@@ -131,13 +176,14 @@ def open_memory_service(path: Any, **options: Any) -> Any:
 
     Raises:
         ValueError: ``options`` are given and the service is already open
-            with other ones.
+            with other ones, or the path is held by a ``velesdb.Database``
+            (a store, a memory or a graph helper).
     """
 
     def _open() -> Any:
         return _SharedHandle(load_binding().MemoryService(path, **options))
 
-    return _shared(_SERVICES, path, "set of options", options or None, _open)
+    return _shared("velesdb.MemoryService", path, "set of options", options or None, _open)
 
 
 class SharedAgentMemory:

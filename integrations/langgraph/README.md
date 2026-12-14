@@ -98,7 +98,10 @@ tools["recall_fused"].invoke({"query": "what changed this week", "date_field": "
 
 **One database directory, one process.** Within a process, every set of tools built by `make_memory_tools(path)`
 on the same `path` shares one `MemoryService` (`velesdb_common.database`, which this package depends on):
-two agents in one program read and write the same memory. Across processes the engine's lock
+two agents in one program read and write the same memory. A LangChain, LlamaIndex or Haystack
+store cannot open the tools' directory too, nor the tools a store's: the binding builds a
+`MemoryService` on its own handle, so the second one raises a `ValueError` that says so — give
+each its own directory. Across processes the engine's lock
 remains — a second process that opens the directory gets
 `[VELES-031] Database is already opened by another process`; serve several
 processes from one `velesdb-server` instead.

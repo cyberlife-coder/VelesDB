@@ -48,8 +48,8 @@ direct use by end users.
 
 | Export | Type | Description |
 |--------|------|-------------|
-| `open_database` | function | The process's one `velesdb.Database` on a path, opened on first use and shared by every store, memory and graph helper that asks for it; released when its last user goes. A second, different `config` for an open database is refused |
-| `open_memory_service` | function | The same for `velesdb.MemoryService` (the LangGraph tools) |
+| `open_database` | function | The process's one `velesdb.Database` on a path, opened on first use and shared by every store, memory and graph helper that asks for it; released when its last user goes. A second `config` with other values for an open database is refused (compared by value), and so is a path a `MemoryService` holds |
+| `open_memory_service` | function | The same for `velesdb.MemoryService` (the LangGraph tools); a path a `velesdb.Database` holds is refused by name — one owner per directory |
 | `open_agent_memory` | function | The one agent memory of a database (`SharedAgentMemory`: `memory`, `database`, and the event clock every chat and episodic memory on that database stamps from). The engine gives each `Database.agent_memory()` call its own view of the episodic store, so every memory adapter takes it from here. Another `dimension` for an open one is refused |
 | `keep_database_for` | function | Holds a database handle for as long as one of its collections lives |
 | `database_key` | function | The registry's key for a path: resolved, so two spellings are one database |

@@ -142,7 +142,9 @@ A node's metadata is stored whole next to its text, in one flat payload: lists, 
 
 **One database directory, one process.** Within a process, every store, graph loader, graph retriever and memory
 on the same `path` shares one database handle (`velesdb_common.database`):
-`VelesDBVectorStore.from_dict(store.to_dict())` beside the first store, or one store per collection, work side by side. Across processes the engine's lock
+`VelesDBVectorStore.from_dict(store.to_dict())` beside the first store, or one store per collection, work side by side. The same engine `config`, by value, may be given to each; another one is
+refused. The LangGraph memory tools (`make_memory_tools`) need a directory of their own: a
+store on theirs, or they on a store's, raises a `ValueError` that says so. Across processes the engine's lock
 remains — a second process that opens the directory gets
 `[VELES-031] Database is already opened by another process`; serve several
 processes from one `velesdb-server` instead.

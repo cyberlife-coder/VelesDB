@@ -132,3 +132,61 @@ def test_a_memory_service_is_opened_once_per_path_and_released(tmp_path):
     gc.collect()
     assert gone() is None
     assert open_memory_service(path) is not None, "the engine's lock is free"
+
+
+def _limits(max_dimensions):
+    return velesdb.VelesConfigOptions(limits=velesdb.LimitsOptions(max_dimensions=max_dimensions))
+
+
+def test_a_configuration_equal_in_value_shares_the_open_database(tmp_path):
+    """Before: the registry compared configurations by identity, so a second
+    ``VelesConfigOptions`` with the same values was "another" (review r2 L5)."""
+    path = str(tmp_path / "db")
+    first = open_database(path, _limits(512))
+
+    assert open_database(path, _limits(512)) is first
+
+
+def test_a_configuration_with_another_value_is_refused(tmp_path):
+    path = str(tmp_path / "db")
+    first = open_database(path, _limits(512))
+
+    with pytest.raises(ValueError, match="another engine configuration"):
+        open_database(path, _limits(256))
+    assert open_database(path) is first
+
+
+def test_a_memory_service_on_an_open_database_is_refused_by_name(tmp_path):
+    """Before: the two kinds of handle had a registry each, and the second one
+    failed in the engine with ``[VELES-031] ... another process`` (review r2 L5)."""
+    path = str(tmp_path / "db")
+    database = open_database(path)
+
+    with pytest.raises(ValueError) as refusal:
+        open_memory_service(path)
+
+    message = str(refusal.value)
+    assert "velesdb.Database" in message and "velesdb.MemoryService" in message
+    assert "another directory" in message
+    assert open_database(path) is database
+
+
+def test_a_database_on_an_open_memory_service_is_refused_by_name(tmp_path):
+    path = str(tmp_path / "db")
+    service = open_memory_service(path)
+
+    with pytest.raises(ValueError) as refusal:
+        open_database(path)
+
+    message = str(refusal.value)
+    assert "velesdb.MemoryService" in message and "velesdb.Database" in message
+    assert open_memory_service(path) is service
+
+
+def test_the_path_is_free_for_another_kind_once_its_handle_is_released(tmp_path):
+    path = str(tmp_path / "db")
+    service = open_memory_service(path)
+    del service
+    gc.collect()
+
+    assert isinstance(open_database(path), velesdb.Database)

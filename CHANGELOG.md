@@ -2389,7 +2389,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `open_memory_service`), keyed by the resolved path, used by every adapter;
   a handle is released when its last user goes. A second, different engine
   `config` for a database that is already open is refused with a
-  `ValueError`. `GraphRetriever(db_path=...)` (LangChain, LlamaIndex) is now
+  `ValueError`; configurations are compared by value, so two
+  `VelesConfigOptions` with the same values share the database. A
+  directory has one owner of one kind: a `MemoryService` (the LangGraph
+  tools) on a directory a store holds open, or a store on the tools'
+  directory, is refused with a `ValueError` that names both kinds and asks
+  for another directory — the binding cannot build one on the other's
+  handle, and the engine answered `[VELES-031] ... another process`. `GraphRetriever(db_path=...)` (LangChain, LlamaIndex) is now
   honoured when the vector store opens its own database — it names the
   database the graph is read from, and was ignored; without it the graph is
   read from the store's database as before. `langgraph-velesdb` now depends

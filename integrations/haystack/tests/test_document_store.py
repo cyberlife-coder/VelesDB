@@ -412,7 +412,7 @@ def _the_registry_opens_the_stand_in(monkeypatch):
     from velesdb_common import database
 
     monkeypatch.setattr(database, "load_binding", lambda: _MOD.velesdb)
-    monkeypatch.setattr(database, "_DATABASES", weakref.WeakValueDictionary())
+    monkeypatch.setattr(database, "_HANDLES", weakref.WeakValueDictionary())
 
 
 def test_loading_the_store_against_stand_ins_leaves_sys_modules_alone() -> None:
