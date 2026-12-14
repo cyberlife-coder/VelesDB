@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — LlamaIndex: `GraphLoader` stores node metadata as the
+  vector store does, and `get_edges("")` is one answer** (integrations,
+  2026-12-14). `load_from_nodes` kept only the scalar metadata of a node —
+  a list, a dict or a `None` vanished — and let a metadata key replace the
+  loader's own fields (`label`, `node_id`, `text_preview`); `add_node` let
+  one replace `label`, and silently overwrote `_labels`. `get_edges("")`
+  returned every edge in memory and none on a native graph. After: the
+  payload is `velesdb_common.payload.merge_metadata`'s, the rule of the
+  three stores — metadata whole, a key the loader writes (`label`,
+  `_labels`, and for `load_from_nodes` `node_id`, `text_preview`) a
+  `ValueError`, checked for every node before the first is written.
+  `get_edges("")` selects the edges labelled `""` (none) in both modes.
+  **What to change:** rename a node metadata key named `label`, `_labels`,
+  `node_id` or `text_preview`; call `get_edges()` for every edge.
+
 - **BREAKING — Haystack: `policy` is a `DuplicatePolicy`, applied inside
   the batch too** (integrations, 2026-12-14). `write_documents` and
   `write_documents_streaming` compared `policy` against the enum, so

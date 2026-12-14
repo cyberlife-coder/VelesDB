@@ -707,15 +707,16 @@ class TestLoadFromNodesExtractRelations:
 
         assert native_store.get_nodes(["chunk-a"])[0].get_content() == "chunk a"
 
-    def test_given_metadata_labels_when_added_natively_then_loader_label_wins(
-        self, native_store
-    ):
+    def test_given_metadata_labels_when_added_natively_then_refused(self, native_store):
+        """A ``_labels`` key cannot replace the loader's label: it is refused
+        (the shared payload rule), where it used to be overwritten."""
         from llamaindex_velesdb import GraphLoader
 
         loader = GraphLoader(native_store, graph_collection_name="kg")
-        loader.add_node(node_id=1, label="PERSON", metadata={"_labels": ["SPOOFED"]})
+        with pytest.raises(ValueError, match="_labels"):
+            loader.add_node(node_id=1, label="PERSON", metadata={"_labels": ["SPOOFED"]})
 
-        assert loader._native_graph.get_node_payload(1)["_labels"] == ["PERSON"]
+        assert 1 not in loader._native_graph
 
     def test_given_edge_added_concurrently_when_extracted_then_counted_as_held(self):
         """``has_edge`` said no, then another writer added it: the graph holds it."""

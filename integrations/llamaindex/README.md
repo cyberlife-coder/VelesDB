@@ -533,7 +533,15 @@ a vector collection — is a `ValueError` when the loader is built, not a
 silent switch to the in-memory store. An edge the graph refuses (an empty
 label, an endpoint that is not a node, an id in use by another edge) raises
 what the engine raised and is not kept; the identical edge added again is
-not an error. `get_edges` reads the graph collection, or raises if it cannot.
+not an error. `get_edges` reads the graph collection, or raises if it cannot;
+`get_edges("")` selects the edges labelled `""` — none — in both modes, and
+`get_edges()` all of them.
+
+A node's payload follows the vector store's rule: `add_node(metadata=...)` is
+stored whole (lists, dicts and `None` included), and a key the loader writes
+itself — `label`, `_labels` — is a `ValueError`. `load_from_nodes` adds
+`node_id` and `text_preview` to a node's metadata the same way, refusing
+those keys too, and checks every node before it writes the first.
 
 `load_from_nodes` loads LlamaIndex nodes as graph nodes in one call, labelled
 `node_label` (stored in `_labels`, so `MATCH (n:DOCUMENT)` finds them). In

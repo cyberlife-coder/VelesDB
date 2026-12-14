@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple, TYPE_CHECKIN
 import logging
 
 from velesdb_common.ids import stable_hash_id
+from velesdb_common.payload import merge_metadata
 
 from velesdb import EdgeExistsError as _EdgeExistsError
 from velesdb import GraphStore as _GraphStore
@@ -147,19 +148,28 @@ def _normalise_edge(raw: Any) -> Dict[str, Any]:
     }
 
 
+#: The payload field ``add_node`` writes itself, and the one a native graph
+#: node carries for ``MATCH (n:LABEL)``: a metadata key with either name is
+#: refused (:func:`velesdb_common.payload.merge_metadata`).
+_NODE_FIELD = "label"
+_NATIVE_LABELS = "_labels"
+
+
 def _extract_graph_metadata(node: Any) -> Dict[str, Any]:
-    """Build metadata dict from a LlamaIndex node for graph loading."""
+    """The metadata ``load_from_nodes`` gives ``add_node`` for a LlamaIndex node.
+
+    The loader's fields (``node_id``, ``text_preview``) and the node's
+    metadata whole — lists, dicts and ``None`` included — under the shared
+    payload rule: a metadata key the loader writes is refused.
+
+    Raises:
+        ValueError: naming a metadata key that is one of the loader's fields.
+    """
     content = node.get_content() if hasattr(node, "get_content") else None
-    metadata: Dict[str, Any] = {
-        "node_id": node.node_id,
-        "text_preview": content[:200] if content else "",
-    }
-    if hasattr(node, "metadata") and node.metadata:
-        metadata.update({
-            k: v for k, v in node.metadata.items()
-            if isinstance(v, (str, int, float, bool))
-        })
-    return metadata
+    fields = {"node_id": node.node_id, "text_preview": content[:200] if content else ""}
+    return merge_metadata(
+        fields, getattr(node, "metadata", None), reserved=(_NODE_FIELD, _NATIVE_LABELS)
+    )
 
 
 def _related_node_ids(related: Any) -> List[str]:
@@ -284,7 +294,8 @@ class GraphLoader:
         Args:
             node_id: Unique node ID.
             label: Node label (type, e.g., "PERSON", "DOCUMENT").
-            metadata: Optional node properties.
+            metadata: Optional node properties, stored whole. A key the
+                loader writes (``label``, ``_labels``) is a ``ValueError``.
             vector: Optional embedding vector for the node. An empty one is
                 no vector: the node is stored as one without (core refuses
                 an empty vector where it requires one, ``VELES-016``). A
@@ -298,7 +309,7 @@ class GraphLoader:
             ...     metadata={"name": "John", "age": 30}
             ... )
         """
-        payload = {"label": label, **(metadata or {})}
+        payload = merge_metadata({_NODE_FIELD: label}, metadata, reserved=(_NATIVE_LABELS,))
         vector = vector or None
         if self._native_graph is not None:
             self._add_native_node(node_id, label, payload, vector)
@@ -351,8 +362,8 @@ class GraphLoader:
         collection (``NodeNotFound``, issue #1470), so nodes go where their
         edges go: one graph collection, as the LangChain loader writes it.
         ``_labels`` is what ``MATCH (n:LABEL)`` matches on; it is set from
-        ``label`` after the metadata, so a ``_labels`` key in the node's
-        metadata cannot replace it.
+        ``label``, and a ``_labels`` key in the node's metadata is refused
+        before this (``add_node``).
         """
         if not self._native_graph.has_embeddings:
             vector = None
@@ -448,7 +459,7 @@ class GraphLoader:
         """
         if self._native_graph is not None:
             return [_normalise_edge(e) for e in self._native_graph.get_edges(label)]
-        if label:
+        if label is not None:
             return [_normalise_edge(e) for e in self._edges if e.get("label") == label]
         return [_normalise_edge(e) for e in self._edges]
 
@@ -517,16 +528,18 @@ class GraphLoader:
     ) -> List[Tuple[Any, int]]:
         """Add each node to the graph; return ``(node, graph id)`` for each.
 
-        A failed write raises: a node silently left out would leave the
-        relationships to it skipped and the counts wrong.
+        Every node's payload is built first, so a metadata key the loader
+        refuses raises before any node is written. A failed write raises: a
+        node silently left out would leave the relationships to it skipped
+        and the counts wrong.
         """
-        loaded: List[Tuple[Any, int]] = []
-        for node in nodes:
-            node_id = self._graph_node_id(node.node_id, node_label)
-            metadata = _extract_graph_metadata(node)
+        prepared = [
+            (node, self._graph_node_id(node.node_id, node_label), _extract_graph_metadata(node))
+            for node in nodes
+        ]
+        for _, node_id, metadata in prepared:
             self.add_node(node_id=node_id, label=node_label, metadata=metadata)
-            loaded.append((node, node_id))
-        return loaded
+        return [(node, node_id) for node, node_id, _ in prepared]
 
     def _resolve_target(self, target: str, graph_ids: Dict[str, int]) -> Optional[int]:
         """The graph node id of relationship target ``target``, or ``None``.
