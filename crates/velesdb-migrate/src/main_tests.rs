@@ -169,3 +169,34 @@ fn test_a_command_that_runs_no_migration_refuses_the_run_flags() {
         assert_eq!(parsed(&plain).refuse_unread_flags(), Ok(()), "{name}");
     }
 }
+
+/// A batch of 0 rows is no batch: `--batch-size 0` is refused when the
+/// command line is parsed, on every form that reads it, instead of reaching
+/// a pipeline (`run` refused it only once its file loaded; the wizard never).
+#[test]
+fn test_a_batch_size_of_zero_is_refused_at_parse_time() {
+    for args in [
+        &[
+            "velesdb-migrate",
+            "run",
+            "--config",
+            "m.yaml",
+            "--batch-size",
+            "0",
+        ][..],
+        &["velesdb-migrate", "--batch-size", "0", "wizard"][..],
+        &["velesdb-migrate", "wizard", "--batch-size", "0"][..],
+        &["velesdb-migrate", "--config", "m.yaml", "--batch-size", "0"][..],
+    ] {
+        let Err(err) = parse(args) else {
+            panic!("{args:?} must be refused");
+        };
+        assert_eq!(
+            err.kind(),
+            clap::error::ErrorKind::ValueValidation,
+            "{args:?}"
+        );
+        assert!(err.to_string().contains("--batch-size"), "{err}");
+    }
+}
+

@@ -10,6 +10,7 @@
 mod templates;
 
 use clap::{CommandFactory, Parser, Subcommand};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use tracing::{error, info, Level};
 use tracing_subscriber::FmtSubscriber;
@@ -38,9 +39,10 @@ struct Cli {
     #[arg(short, long, global = true)]
     verbose: bool,
 
-    /// Batch size override; read by `run`, `wizard` and the bare `--config` form
+    /// Batch size override, 1 or more; read by `run`, `wizard` and the bare
+    /// `--config` form
     #[arg(long, global = true)]
-    batch_size: Option<usize>,
+    batch_size: Option<NonZeroUsize>,
 }
 
 impl Cli {
@@ -48,7 +50,7 @@ impl Cli {
     fn overrides(&self) -> RunOverrides {
         RunOverrides {
             dry_run: self.dry_run,
-            batch_size: self.batch_size,
+            batch_size: self.batch_size.map(NonZeroUsize::get),
         }
     }
 

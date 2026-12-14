@@ -54,7 +54,7 @@ Global options:
 | `-c, --config <FILE>` | Config file; runs the migration when no subcommand is given |
 | `--dry-run` | Extract and transform, never write to the destination (`run`, `wizard`, bare `--config`) |
 | `-v, --verbose` | Raise the log level from `INFO` to `DEBUG` |
-| `--batch-size <N>` | Override `options.batch_size` from the config, or the wizard's own batch size (`run`, `wizard`, bare `--config`) |
+| `--batch-size <N>` | Override `options.batch_size` from the config, or the wizard's own batch size (`run`, `wizard`, bare `--config`); 1 or more, `0` is refused when the command line is parsed |
 | `-h, --help` / `-V, --version` | Help / version (`velesdb-migrate 8.2.0`) |
 
 Signatures are generated on

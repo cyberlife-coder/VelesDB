@@ -16,7 +16,8 @@ use super::WizardConfig;
 /// rendered to the console); it is threaded through as a separate argument.
 /// `overrides` is what the command line asked of this run (`--dry-run`,
 /// `--batch-size`): the wizard has no configuration file, so they are applied
-/// to the options it would otherwise use.
+/// to the options it would otherwise use. The result is validated as `run`
+/// validates the configuration it loads.
 pub(crate) fn build_migration_config(
     config: &WizardConfig,
     schema: &SourceSchema,
@@ -58,10 +59,12 @@ pub(crate) fn build_migration_config(
     };
     overrides.apply(&mut options);
 
-    Ok(MigrationConfig {
+    let built = MigrationConfig {
         source,
         destination,
         options,
         relations: vec![],
-    })
+    };
+    built.validate()?;
+    Ok(built)
 }

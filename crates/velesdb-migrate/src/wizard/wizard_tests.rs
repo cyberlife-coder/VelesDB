@@ -575,3 +575,21 @@ fn test_wizard_without_overrides_keeps_its_own_options() {
     assert!(!built.options.dry_run);
     assert_eq!(built.options.batch_size, 1000);
 }
+
+/// The wizard validates the configuration it built, as `run` validates the
+/// one it loaded: a batch size of 0 reaching it by the library's
+/// `RunOverrides` is refused before any pipeline starts.
+#[test]
+fn test_the_wizard_validates_the_configuration_it_builds() {
+    let (config, schema) = wizard_config_for_overrides();
+    let wizard = Wizard::new().with_overrides(crate::RunOverrides {
+        dry_run: false,
+        batch_size: Some(0),
+    });
+
+    let err = wizard
+        .build_migration_config(&config, &schema, None)
+        .expect_err("a batch size of 0 must be refused");
+
+    assert!(err.to_string().contains("batch_size"), "{err}");
+}
