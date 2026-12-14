@@ -58,7 +58,24 @@ the number of places it changed:
 An existing file whose pattern matches nothing is printed as `MISS` and the
 script exits 1. It does not write `docs/openapi.{json,yaml}`, which the next
 command regenerates, nor the versions of `velesdb-memory` and of its Node
-addon, which move on their own cadence.
+addon, which move on their own cadence: a memory release runs the same script
+on that train,
+
+```bash
+python3 scripts/bump_version.py --memory X.Y.Z
+python3 scripts/check-version-sync.py  # must report: All versions match
+```
+
+which writes `crates/velesdb-memory/Cargo.toml`, every line
+`check-version-sync.py` holds to the memory crate (its `MEMORY_TARGETS`, each
+read there and written here under the same format name: the Node addon's
+manifest, lockfile and README footer, the memory crate's README, their entries
+in `Cargo.lock`, `server.json`, the header of the parity matrix, the memory
+line of `ROADMAP.md` and of `ARCHITECTURE.md`, the crates.io row of the
+channel table below), and the memory claims the docs freshness guard reads as current, such
+as the `Applies to: velesdb-memory X.Y.Z` footers of the guides. A line that
+names a memory version as history (the release a change came in, the version
+a benchmark measured) is no target of either run.
 
 A third thing it does not write is the supported-versions table of
 [`SECURITY.md`](../../SECURITY.md): which rows follow the first one is a support
@@ -73,48 +90,43 @@ on every push to either branch that starts CI. What it reads is one diff: the
 whole pull request against its base, or the whole push against the commit the
 branch was on, however many commits that is.
 
-A stamp line of the workspace is a line of a Markdown page that the script
-above rewrites. The guard does not keep its own description of one: it loads
-`bump_version.py`, applies to each changed page the rules a release applies
-there (the page's `TARGETS` entries, and the sweep's rules when the docs
-freshness guard reads the page), and keeps the lines they change. A rule added
-to the script is a line the guard holds, with nothing else to edit. The
-`velesdb-memory` train has no bumper, so its stamps are read by name: one of
-its package names directly followed by a version, or the `` `velesdb-memory
-vX.Y.Z` · Last updated: `` footer of its README. A line no rule rewrites and no
-memory name stamps is prose, edited like any other.
+A stamp line is a line of a Markdown page that a bumper rewrites: the script
+above for the workspace train, the same script with `--memory` for the memory
+train. The guard does not keep its own description of one: it loads
+`bump_version.py`, applies to each changed page the rules each release applies
+there (the page's targets, and the sweep's rules when the docs freshness guard
+reads the page), and keeps the lines they change. A rule added to the script
+is a line the guard holds, with nothing else to edit. A line that names a
+memory version no bumper writes, history, is held as well: no edit may move
+it. A line no rule rewrites and no memory name stamps is prose, edited like
+any other.
 
-A changed stamp line, on either side of the diff, is accepted when four things
-hold in that diff: an owning version moves forward — the workspace version of
-the root `Cargo.toml`, or the version `crates/velesdb-memory/Cargo.toml`
-declares for the memory train; the line is the one the script writes for the
-workspace version the tree now declares (its date aside on a line the script
-dates, with the day it runs; on a line it writes no date on, such as a guide's
-`*Version X.Y.Z -- Last updated: …*` header, the date stays the one the page
-had); every version on the line that one of our package names
-introduces is the one its train declares, a workspace crate being held to the
-workspace version and `velesdb-memory` with its Node addon to theirs; and the
-line carries the new value. That is what the script above writes, so the
-release passes.
+A changed stamp line, on either side of the diff, is accepted if and only if
+it is the line the bumpers write there, from the page as the base has it, for
+the version each owner declares at the head: the workspace version of the
+root `Cargo.toml`, and the version `crates/velesdb-memory/Cargo.toml` declares
+for the memory train. On a line both trains write (the Node addon's README
+footer names both), the two runs are composed. Its date is set aside on a line
+a rule dates, with the day the bumper runs; on a line it writes no date on,
+such as a guide's `*Version X.Y.Z -- Last updated: …*` header, the date stays
+the one the page had. Lines are paired by place, so a stamp line moved is not
+the line the bumper writes there. A release of either train is therefore
+accepted, since it is what the script writes.
 
-One edit of a stamp line needs no release: a catch-up. A stamp line that is
-stale against an owner the diff does not move, because a release missed it,
-may be rewritten with the version that owner declares and nothing else, into a
-line that carries no other stray version. The memory line of `ROADMAP.md` was
-one: the release to 0.18.0 left it naming 0.17.1, and no later release
-rewrites it, so the catch-up is the only fix it has. A wrong value, any other
-change to the line, an edit of a line that is already current, and a line
-current at the base whose owner goes back in the diff are not catch-ups.
-
-Any other edit of a stamp line is refused, on `main` and on `develop` alike: a
-stamp set by hand to any value but its owner's, a date changed on a stamped line
-(the `*Version X.Y.Z -- Last updated: …*` header of a guide included), a stamp
-line removed or reworded until no rule matches it, a stamp set to the other
-train's version, stamps that arrive in a diff where no owning version moves —
-a new sample pinning `velesdb-core = "X.Y.Z"` or a new sentence naming the
-current `VelesDB X.Y.Z` on a page the sweep reads among them, since the release
-rewrites both. So the manifest and the stamps go in the same pull request or
-push.
+So is a stale stamp line brought up to date by running the bumper at the
+current version: a line a release missed is fixed by the tool that owns it,
+never by hand. The memory line of `ROADMAP.md` was one: the memory release to
+0.18.0, done by hand before the memory train had a bumper, left it naming
+0.17.1. Any other edit of a stamp line is refused, on `main` and on `develop`
+alike: a stamp set by hand to any value but the one its bumper writes, half of
+a line brought up, a date changed on a stamped line (the `*Version X.Y.Z --
+Last updated: …*` header of a guide included), a stamp line moved, removed or
+reworded until no rule matches it, a stamp set to the other train's version,
+a line that names a memory version as history, an owner going back, stamps
+that arrive in a diff where no owning version moves — a new sample pinning
+`velesdb-core = "X.Y.Z"` or a new sentence naming the current `VelesDB X.Y.Z`
+on a page the sweep reads among them, since the release rewrites both. So the
+manifest and the stamps go in the same pull request or push.
 
 A stamp the bump leaves on the previous version sits on a line the diff does
 not touch, so it is caught where it stands, by the guards that read the whole
@@ -123,11 +135,10 @@ tree on that same pull request:
 for every current-version claim of the pages it sweeps (a footer, `workspace
 X.Y.Z`, a package name beside its version in a sentence or a table),
 `check-version-sync.py` for the `covers vX.Y.Z` of `ROADMAP.md`, the
-manifests it lists and the memory train's lines it holds (`MEMORY_TARGETS`:
-the memory line of `ROADMAP.md` and of `ARCHITECTURE.md`, the crates.io row
-of the channel table below, the READMEs and lockfiles), and the stamp guard's
-own pass over the tree for an `Applies to: velesdb-core X.Y.Z` footer. A stamp
-found stale that way is fixed by a catch-up.
+manifests it lists and the memory train's lines it holds (`MEMORY_TARGETS`),
+and the stamp guard's own pass over the tree for an `Applies to: velesdb-core
+X.Y.Z` footer. A stamp found stale that way is fixed by running its bumper at
+the current version; history is left as it is.
 
 ### 2. Update CHANGELOG.md
 

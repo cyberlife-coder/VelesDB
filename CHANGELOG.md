@@ -1652,6 +1652,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that names a memory version as history (`since velesdb-memory 0.14.1`, the
   version a benchmark measured) is no target. The reader of the release
   guide's row no longer reads the line after the row.
+  `docs/contributing/RELEASE.md` gives the memory release its command, and
+  fixes a line a release left stale by running the bumper at the current
+  version, history left as it is; it no longer says the memory train has no
+  bumper or that no later release rewrites such a line.
 - **A stamp line is accepted only as the line a bumper writes, on both
   trains** (tooling, 2026-12-14). `scripts/check-version-stamps.py --base`
   refused every edit of a stamp line outside a release, so a line a release
