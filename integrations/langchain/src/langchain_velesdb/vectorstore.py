@@ -272,8 +272,13 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
     def _resolve_point_id(
         self, ids: Optional[List[str]], index: int
     ) -> tuple[str, int]:
-        """Return (doc_id, int_id) from explicit ids or auto-generate."""
-        if ids is not None:
+        """Return (doc_id, int_id) from explicit ids or auto-generate.
+
+        An entry of ``ids`` that is ``None`` is no id: LangChain's
+        ``add_documents`` passes one for each ``Document`` without an ``id``,
+        and gets a generated one back in its place, as its own stores do.
+        """
+        if ids is not None and ids[index] is not None:
             doc_id = ids[index]
             return doc_id, self._to_point_id(doc_id)
         return self._generate_auto_id()

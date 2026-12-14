@@ -2004,6 +2004,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **LangChain: a `Document` without an id gets one, beside documents that
+  have theirs** (integrations, 2026-12-14). `add_documents` with only some
+  `Document.id` set — LangChain then passes `ids=[..., None]` — raised
+  `TypeError: A point id is a string or an integer, got NoneType`. After:
+  a `None` entry of `ids` is no id, and gets a generated one, as
+  LangChain's own stores do; the returned ids line up with the inputs.
+
 - **LangChain, LlamaIndex: a REST graph answer without a traversal raises**
   (integrations, 2026-12-14). `GraphRetriever(mode="rest")` read an HTTP
   200 body without a `results` list (`{"unexpected": 1}`, a proxy's page) as
