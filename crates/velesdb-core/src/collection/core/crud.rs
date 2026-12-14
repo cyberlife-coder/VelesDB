@@ -91,10 +91,15 @@ impl Collection {
         storage_mode: StorageMode,
         absent: AbsentFields,
     ) -> Result<()> {
-        self.upsert_storage_and_index(points, storage_mode)?;
-        self.write_row_sparse(points, absent)?;
+        let text_changed = self.upsert_storage_and_index(points, storage_mode)?;
+        // The rows are stored and indexed. The sparse vectors, the payload
+        // mirror and the write generation follow them whatever failed: a
+        // write that returned here served the old payloads from the mirror
+        // and plans cached before it. The first error is returned at the
+        // end.
+        let sparse = self.write_row_sparse(points, absent);
         self.bump_generation_with_mirror_upserts(points);
-        Ok(())
+        text_changed.and(sparse)
     }
 
     /// The checks [`Self::upsert`] runs on its points before any write, by
@@ -265,7 +270,18 @@ impl Collection {
     ///
     /// Sparse vectors are not phase work: the caller writes them afterwards
     /// ([`Self::write_row_sparse`]).
-    fn upsert_storage_and_index(&self, points: &[Point], storage_mode: StorageMode) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// The outer error is the stores': the rows were not all stored. Once
+    /// they are, the phases after them run, and the value is what the BM25
+    /// change answered — a refusal of its WAL the caller returns when it has
+    /// finished the write.
+    fn upsert_storage_and_index(
+        &self,
+        points: &[Point],
+        storage_mode: StorageMode,
+    ) -> Result<Result<()>> {
         let ids: Vec<u64> = points.iter().map(|p| p.id).collect();
         let writes = payload_writes(points);
         // Phase 1: the stores and the BM25 change, under the row write's
@@ -285,14 +301,16 @@ impl Collection {
         // Phase 2 (no lock held): the histograms describe the stored
         // payloads, whatever BM25 did.
         self.apply_payload_histograms(&writes, &old_payloads);
-        text_changed?;
         self.per_point_updates(points, storage_mode);
 
-        // Phase 3: Batch HNSW insert
+        // Phase 3: Batch HNSW insert. The vectors are stored whatever BM25
+        // did with the payloads' text, so they are indexed before its
+        // refusal is handed back: returned first, it left stored points no
+        // search found until the collection was opened again.
         let vector_refs: Vec<(u64, &[f32])> =
             points.iter().map(|p| (p.id, p.vector.as_slice())).collect();
         self.bulk_index_or_defer(&vector_refs);
-        Ok(())
+        Ok(text_changed)
     }
 
     /// Phase 1: Batch-stores payloads, then vectors, through `stores`.

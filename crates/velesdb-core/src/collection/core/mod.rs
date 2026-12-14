@@ -69,6 +69,8 @@ mod rayon_caller_tests;
 mod recovery;
 #[cfg(all(test, feature = "persistence"))]
 mod recovery_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod row_write_fault_tests;
 mod rows;
 #[cfg(all(test, feature = "persistence"))]
 mod rows_tests;

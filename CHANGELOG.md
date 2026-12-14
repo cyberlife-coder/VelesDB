@@ -1528,6 +1528,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   itself, the sparse batch is applied and the write generation moves; the
   error is returned once that is done.
 
+- **An upsert that fails after it stored its rows indexes them as stored**
+  (core, 2026-12-14). An `upsert` whose BM25 WAL refused the text of its
+  payloads returned there, with the rows stored and durable: the vectors
+  were not in the vector index until the collection was opened again, the
+  sparse vectors were in no index, the payload mirror still held the old
+  payloads and the write generation had not moved. One whose sparse WAL
+  refused its sparse vectors likewise left the mirror and the generation
+  behind. After: the vector index, the sparse indexes, the mirror and the
+  generation follow the stored rows, and the first error is returned once
+  they have.
+
 - **A create, a delete and a first use of one collection name no longer
   run into each other** (core, 2026-12-14). What a name stands for was
   decided from the registries and the directory with no lock across the
