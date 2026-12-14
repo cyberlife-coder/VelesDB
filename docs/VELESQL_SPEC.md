@@ -262,10 +262,11 @@ Every engine groups the same way:
 - A group key normalises a number (`1.0` is the key `1`); a number nested in
   an array or object key is compared as JSON, so `[1]` and `[1.0]` are two
   groups.
-- A SQL `GROUP BY` holds at most `WITH (max_groups = N)` groups, 10,000 by
-  default and 1,000,000 at most, in every engine; one more group fails the
-  query (`Too many groups`). A vector `GROUP BY` groups its search results,
-  which its LIMIT already bounds.
+- A `GROUP BY` holds at most `WITH (max_groups = N)` groups, 1,000,000 at
+  most, in every engine; one more group fails the query (`Too many
+  groups`). A SQL `GROUP BY` that names no budget holds 10,000; a vector
+  `GROUP BY` that names none has no budget of its own — it groups its
+  search results, which its LIMIT already bounds.
 
 ### Similarity Score in SELECT
 
@@ -2015,14 +2016,42 @@ WITH (mode = 'accurate', ef_search = 512, timeout_ms = 5000)
 
 | Option | Type | Values | Description |
 |--------|------|--------|-------------|
-| `mode` | string | `fast`, `balanced`, `accurate`, `perfect`, `autotune`, `custom:<ef>`, `adaptive:<min_ef>:<max_ef>` | Search quality preset: `fast`/`balanced`/`accurate` map to ef_search 96/160/512, `perfect` is an exhaustive scan capped by `limits.max_perfect_mode_vectors`, `autotune` derives an ef range from the collection's size, `custom:<ef>` sets the ef, `adaptive:<min_ef>:<max_ef>` runs the two-phase adaptive search, with `min_ef` at most `max_ef`. `custom`'s `ef` and `adaptive`'s `min_ef`/`max_ef` are each bounded to the same 16--4096 range as the dedicated `ef_search` option: an integer outside it fails the query with `V013`, naming the value (#2275). Names match in any letter case. Every value given for the mode is checked, even one another `mode` or `quality` entry shadows: any other value, or one that is not a string, fails the query with `V013`, naming the accepted forms, whatever the query's shape, in every build with `persistence` (the server, the CLI, Python, Tauri); the WASM executor reads no `WITH` option (#2267) |
+| `mode` | string | `fast`, `balanced`, `accurate`, `perfect`, `autotune`, `custom:<ef>`, `adaptive:<min_ef>:<max_ef>` | Search quality preset: `fast`/`balanced`/`accurate` map to ef_search 96/160/512, `perfect` is an exhaustive scan capped by `limits.max_perfect_mode_vectors`, `autotune` derives an ef range from the collection's size, `custom:<ef>` sets the ef, `adaptive:<min_ef>:<max_ef>` runs the two-phase adaptive search, with `min_ef` at most `max_ef`. `custom`'s `ef` and `adaptive`'s `min_ef`/`max_ef` are each bounded to the same 16--4096 range as the dedicated `ef_search` option: an integer outside it fails the query with `V013`, naming the value (#2275). Names match in any letter case. Every value given for the mode is checked, even one another `mode` or `quality` entry shadows: any other value, or one that is not a string, fails the query with `V013`, naming the accepted forms, whatever the query's shape, in every engine (#2267) |
 | `quality` | string | same as `mode` | Alias for `mode` (v3.5+). If both are set, `mode` takes precedence, and a repeated key's first value applies; every value given is checked as `mode`'s are. |
-| `ef_search` | integer | 16--4096 | HNSW ef_search parameter (overrides `mode`). Enforced, for every value a repeated key gives: a value that is not an integer, or one outside this range — a negative literal included, which the grammar accepts and a plain cast would wrap to near `usize::MAX` — fails the query with `V014`, in every build with `persistence`; the WASM executor reads no `WITH` option (#2274) |
-| `timeout_ms` | integer | `0` or any positive integer (no minimum is enforced) | Per-query timeout in milliseconds. It can shorten the server's limit (`QueryLimits::timeout_ms`), never lengthen it; `0` keeps the server's limit. The REST search's `timeout_ms` resolves the same way. A timeout under a budget tighter than the limit is the client's: it never counts toward the circuit breaker, and `/query` answers it `422` |
-| `rerank` | boolean | `true`/`false` | Two-stage SIMD reranking (retrieves 4x candidates, re-ranks with exact distance) |
-| `quantization` | string | `f32`, `int8`, `dual`, `auto` | Quantization mode for search |
-| `oversampling` | float | >= 1.0 | Oversampling ratio for dual-precision mode |
-| `max_groups` (alias `group_limit`) | integer | 1 .. 1,000,000 | GROUP BY group budget. Lowers the default (10,000); **clamped down** to the server ceiling of 1,000,000 — cannot raise it. See [GROUP BY](#group-by-clause-v20). |
+| `ef_search` | integer | 16--4096 | HNSW ef_search parameter (overrides `mode`). Enforced, for every value a repeated key gives: a value that is not an integer, or one outside this range — a negative literal included, which the grammar accepts and a plain cast would wrap to near `usize::MAX` — fails the query with `V014`, in every engine (#2274) |
+| `timeout_ms` | integer | `0` or any positive integer (no minimum is enforced) | Per-query timeout in milliseconds. It can shorten the server's limit (`QueryLimits::timeout_ms`), never lengthen it; `0` keeps the server's limit. The REST search's `timeout_ms` resolves the same way. A timeout under a budget tighter than the limit is the client's: it never counts toward the circuit breaker, and `/query` answers it `422`. An integer of 0 or more: any other value is refused (`V022`) |
+| `rerank` | boolean | `true`/`false` | Forces two-stage reranking on or off (on: retrieves 4x candidates, re-ranks with exact distance); unset, the engine decides. A value that is not a boolean is refused (`V022`) |
+| `max_groups` (alias `group_limit`) | integer | 1 .. 1,000,000 | GROUP BY group budget, of a SQL `GROUP BY` and of a vector `GROUP BY` alike. Lowers the default of a SQL `GROUP BY` (10,000); a value above 1,000,000 is **clamped down** to that server ceiling — it cannot raise it; a value below 1, or one that is not an integer, is refused (`V022`). See [GROUP BY](#group-by-clause-v20). |
+
+An option does what it says or the statement is refused: `WITH` accepts
+the options of this table only, each on the statements that read it, and
+refuses any other with `V022` (`InvalidWithOption`), before any row is
+read. A key matches in any letter case.
+
+| Option | Read by a `SELECT` that |
+|--------|-------------------------|
+| `timeout_ms` | returns rows, or aggregates over a `JOIN`. An aggregation over one collection runs without a time budget, so the option is refused there |
+| `mode`, `quality`, `ef_search`, `rerank` | returns rows from a vector search that applies them (`vector NEAR`) or is exact and so meets them (`similarity()`, a `SPARSE_NEAR` alone). `NEAR_FUSED`, and a `NEAR` beside a `SPARSE_NEAR`, run their dense branches at the configured quality: the options are refused there, as on an aggregation |
+| `max_groups`, `group_limit` | has a `GROUP BY` |
+
+Each `SELECT` of a `UNION` / `INTERSECT` / `EXCEPT` carries its own `WITH`
+and is checked alone. A `MATCH` statement takes no `WITH`. The keys
+`quantization` and `oversampling`, which earlier versions of this table
+listed, were never read by a query: they are refused like any unknown key
+(quantization is a property of the collection, set at `CREATE COLLECTION`).
+
+A recall hint is read by the search, which is not a promise that every plan
+applies it: a `NEAR` the planner serves from graph anchors (a graph `MATCH`
+predicate AND-ed beside it) searches at the configured quality, as
+[Search Modes](guides/SEARCH_MODES.md) details.
+
+**Engines.** These rules are the validator's and hold in every engine. The
+WASM executor differs in two ways, both from how it runs: it accepts the
+recall hints (`mode`, `quality`, `ef_search`, `rerank`) where core reads
+them and changes nothing for them — every search there is an exact scan,
+which meets any of them — and it refuses `timeout_ms` by name, since a
+statement runs to completion on the calling thread and the executor keeps
+no clock for it.
 
 > **Query guard-rails.** Two hard limits protect the server from adversarial
 > queries. (1) A query is rejected before parsing if its length exceeds the
@@ -2046,10 +2075,6 @@ SELECT * FROM docs WHERE vector NEAR $v LIMIT 10 WITH (ef_search = 512)
 -- Combined options
 SELECT * FROM docs WHERE vector NEAR $v LIMIT 10
 WITH (mode = 'balanced', ef_search = 256, rerank = true)
-
--- Dual quantization with oversampling
-SELECT * FROM docs WHERE vector NEAR $v LIMIT 10
-WITH (quantization = 'dual', oversampling = 2)
 
 -- quality alias for mode (v3.5+)
 SELECT * FROM docs WHERE vector NEAR $v LIMIT 10 WITH (quality = 'accurate')

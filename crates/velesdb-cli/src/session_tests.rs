@@ -14,8 +14,18 @@ fn test_session_defaults() {
         session.get("ef_search", SearchQuality::Fast).as_deref(),
         Some("auto (96)")
     );
-    assert_eq!(session.timeout_ms(), 30000);
-    assert!(session.rerank());
+    // No budget and no rerank of its own: nothing is added to a query, and
+    // `\show` says what applies instead.
+    assert_eq!(session.timeout_ms(), None);
+    assert_eq!(session.rerank(), None);
+    assert_eq!(
+        session.get("timeout_ms", SearchQuality::Fast).as_deref(),
+        Some("unset (the collection's limit)")
+    );
+    assert_eq!(
+        session.get("rerank", SearchQuality::Fast).as_deref(),
+        Some("unset (the engine decides)")
+    );
     assert_eq!(session.max_results(), 100);
     assert!(session.active_collection().is_none());
 }
@@ -54,16 +64,28 @@ fn test_set_ef_search_invalid_range() {
 fn test_set_timeout() {
     let mut session = SessionSettings::new();
     session.set("timeout_ms", "5000").unwrap();
-    assert_eq!(session.timeout_ms(), 5000);
+    assert_eq!(session.timeout_ms(), Some(5000));
+    session.set("timeout", "250").unwrap();
+    assert_eq!(session.timeout_ms(), Some(250));
+    assert_eq!(
+        session.get("timeout", SearchQuality::Fast).as_deref(),
+        Some("250")
+    );
+    assert!(session.set("timeout_ms", "99").is_err());
+    session.reset(Some("timeout")).unwrap();
+    assert_eq!(session.timeout_ms(), None);
 }
 
 #[test]
 fn test_set_rerank() {
     let mut session = SessionSettings::new();
     session.set("rerank", "off").unwrap();
-    assert!(!session.rerank());
+    assert_eq!(session.rerank(), Some(false));
     session.set("rerank", "true").unwrap();
-    assert!(session.rerank());
+    assert_eq!(session.rerank(), Some(true));
+    assert!(session.set("rerank", "maybe").is_err());
+    session.reset(Some("rerank")).unwrap();
+    assert_eq!(session.rerank(), None);
 }
 
 #[test]
@@ -77,7 +99,7 @@ fn test_use_collection() {
 fn test_reset_single() {
     let mut session = SessionSettings::new();
     session.set("mode", "fast").unwrap();
-    session.reset(Some("mode"));
+    session.reset(Some("mode")).unwrap();
     assert_eq!(session.search_quality(), None);
 }
 
@@ -86,7 +108,7 @@ fn test_reset_all() {
     let mut session = SessionSettings::new();
     session.set("mode", "fast").unwrap();
     session.set("ef_search", "512").unwrap();
-    session.reset(None);
+    session.reset(None).unwrap();
     assert_eq!(session.search_quality(), None);
 }
 
@@ -108,14 +130,47 @@ fn test_get_setting() {
     assert!(session.get("unknown", SearchQuality::Balanced).is_none());
 }
 
+/// A key that names no setting is refused: `\set` used to store it, and
+/// `\show` to print it, though nothing read it. `collection` is one of them
+/// (the active collection is chosen with `\use`), and the refusal says so.
 #[test]
-fn test_custom_setting() {
+fn test_an_unknown_setting_is_refused() {
     let mut session = SessionSettings::new();
-    session.set("custom_key", "custom_value").unwrap();
+    for key in ["custom_key", "ef_serach", "collection"] {
+        let refusal = session
+            .set(key, "42")
+            .expect_err("a setting nothing reads must not be stored");
+        assert!(
+            refusal.contains(key) && refusal.contains("ef_search") && refusal.contains("\\use"),
+            "the refusal names the key, the settings and \\use; got: {refusal}"
+        );
+        assert_eq!(
+            session.get(key, SearchQuality::Balanced),
+            SessionSettings::new().get(key, SearchQuality::Balanced),
+            "a refused key leaves what `\\show` prints for it as it was"
+        );
+    }
     assert_eq!(
-        session.get("custom_key", SearchQuality::Balanced),
-        Some("custom_value".to_string())
+        session.all_settings(SearchQuality::Balanced).len(),
+        SessionSettings::new()
+            .all_settings(SearchQuality::Balanced)
+            .len(),
+        "a refused key adds no row to \\show"
     );
+}
+
+/// `\reset` of a key that names no setting says so instead of printing
+/// `Reset <key>` for nothing.
+#[test]
+fn test_reset_of_an_unknown_setting_is_refused() {
+    let mut session = SessionSettings::new();
+    let refusal = session
+        .reset(Some("ef_serach"))
+        .expect_err("no such setting to reset");
+    assert!(refusal.contains("ef_serach"), "got: {refusal}");
+    session.use_collection(Some("docs".to_string()));
+    session.reset(Some("collection")).unwrap();
+    assert!(session.active_collection().is_none());
 }
 
 #[test]

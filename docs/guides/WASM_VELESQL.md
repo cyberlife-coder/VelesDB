@@ -237,9 +237,16 @@ messages): multi-pattern and variable-length `MATCH`, scalar subqueries, `LET`,
 BM25 `MATCH` / `CONTAINS` / geospatial predicates in `WHERE`,
 `ALTER COLLECTION`, graph collections in DDL and `TRAIN QUANTIZER`. A
 weight-sensitive `USING FUSION` beside a single `NEAR` is refused too (D013):
-its only second branch in WASM would be synthetic. One divergence is silent:
-`WITH (mode = …, ef_search = …)` is not read, since WASM searches exactly by
-brute force and has no HNSW recall to tune.
+its only second branch in WASM would be synthetic.
+
+`WITH` options follow core's rule — an option on a statement that does not
+read it, or an unknown key, is refused with `V022` — with two differences
+that follow from how this engine runs. The recall hints (`mode`, `quality`,
+`ef_search`, `rerank`) are accepted where core reads them and change
+nothing: every search here is an exact scan, which meets any of them; their
+values are still checked (`V013`, `V014`). `timeout_ms` is refused by name:
+a statement runs to completion on the calling thread and the executor keeps
+no clock for it. `max_groups` is honoured as in core.
 
 Outside VelesQL, two JavaScript entry points differ from core by design:
 `VectorStore.textSearch` is a case-insensitive substring match with no score,
@@ -252,10 +259,11 @@ Every query first goes through `velesdb-core`'s own `QueryValidator`, the one
 the server and the CLI run, so a query core refuses is refused here with the
 same `[Vnnn]` message rather than answered differently.
 
-Every unsupported shape is a **loud rejection**. WASM never returns a
-quietly-wrong result for a query it cannot honour, with one exception: the
-executor reads no `WITH` option (`mode`, `ef_search`, `rerank`, …), so a query
-carrying one runs as if it had none. The messages below are a historical
+Every unsupported shape is a **loud rejection**: WASM never returns a
+quietly-wrong result for a query it cannot honour. A `WITH (timeout_ms = …)`
+is one of them (`WITH (timeout_ms = ...) is not available in the browser
+engine`); the recall hints are accepted because an exact scan meets them
+(see above). The messages below are a historical
 reference from `@wiscale/velesdb-wasm@4.0.0`.
 
 | Shape | Message |

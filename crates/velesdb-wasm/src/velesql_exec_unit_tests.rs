@@ -39,6 +39,49 @@ fn test_execute_rejects_train() {
     assert!(err.expect_err("test: err").to_string().contains("TRAIN"));
 }
 
+/// `timeout_ms` was accepted and bound nothing: the executor keeps no clock.
+/// It is refused, by name, on the statement and on a compound's operand.
+#[test]
+fn test_execute_refuses_a_time_budget_it_cannot_keep() {
+    let mut db = new_db_with_metadata();
+    for sql in [
+        "SELECT * FROM docs WITH (timeout_ms = 500)",
+        "SELECT * FROM docs UNION SELECT * FROM docs WITH (TIMEOUT_MS = 500)",
+    ] {
+        let err = execute(&mut db, sql, None).expect_err(sql);
+        assert!(err.to_string().contains("timeout_ms"), "{sql}: {err}");
+        assert!(err.code().is_none(), "{sql}: the executor's own refusal");
+    }
+}
+
+/// The recall hints are accepted (an exact search meets them), and their
+/// values are checked as core checks them: `V013` and `V014` were compiled
+/// only with `persistence`, so `mode = 'warp'` ran here. An option no
+/// statement reads is refused as in core (`V022`).
+#[test]
+fn test_execute_accepts_recall_hints_and_checks_their_values() {
+    const NEAR: &str = "SELECT * FROM vecs WHERE vector NEAR [1.0, 0.0] LIMIT 2";
+    let mut db = DatabaseInner::new();
+    execute(
+        &mut db,
+        "CREATE COLLECTION vecs (dimension = 2, metric = 'cosine')",
+        None,
+    )
+    .expect("test: ddl");
+    let hinted = format!("{NEAR} WITH (mode = 'fast', ef_search = 64, rerank = true)");
+    execute(&mut db, &hinted, None).expect("test: recall hints are accepted");
+    for (option, code) in [
+        ("mode = 'warp'", "V013"),
+        ("ef_search = -1", "V014"),
+        ("quantization = 'dual'", "V022"),
+        ("max_groups = 5", "V022"),
+    ] {
+        let sql = format!("{NEAR} WITH ({option})");
+        let err = execute(&mut db, &sql, None).expect_err(&sql);
+        assert!(err.to_string().contains(code), "{sql}: {err}");
+    }
+}
+
 #[test]
 fn test_execute_accepts_union() {
     let mut db = new_db_with_metadata();

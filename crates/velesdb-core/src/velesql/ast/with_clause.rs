@@ -126,7 +126,6 @@ impl WithClause {
     ///
     /// Returns the message to report for the first value given for the mode
     /// that is not a string or names none of the accepted forms.
-    #[cfg(feature = "persistence")]
     pub fn search_quality(&self) -> Result<Option<crate::SearchQuality>, String> {
         let qualities = self
             .mode_values()
@@ -136,7 +135,6 @@ impl WithClause {
     }
 
     /// Reads one value given for the mode as a search quality.
-    #[cfg(feature = "persistence")]
     fn parse_mode_value(value: &WithValue) -> Result<crate::SearchQuality, String> {
         let Some(mode) = value.as_str() else {
             return Err(format!(

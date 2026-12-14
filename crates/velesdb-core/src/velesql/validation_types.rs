@@ -168,6 +168,12 @@ pub enum ValidationErrorKind {
     /// a `SPARSE_NEAR`, or a graph `MATCH (...)` predicate. A single AND-ed
     /// `NEAR` over a one-node pattern ranks the rows and is not refused.
     UnsupportedMatchPredicate,
+    /// A `WITH` option the statement does not read — a key no statement
+    /// reads, or an option of another statement shape (`max_groups` without
+    /// a `GROUP BY`, `ef_search` without a vector search) — or a value the
+    /// option cannot take. `mode` and `ef_search` values keep `V013` and
+    /// `V014`.
+    InvalidWithOption,
 }
 
 /// What a kind says about itself: its stable code and its default message.
@@ -191,7 +197,7 @@ use ValidationErrorKind as Kind;
 /// discriminant, so a new kind is one variant and one row, and no branch
 /// anywhere. The build checks every row sits at the index of the kind it
 /// names; `validation_types_tests` checks the codes are `V001..` without a gap.
-const KIND_TEXTS: [KindText; 21] = [
+const KIND_TEXTS: [KindText; 22] = [
     text(
         Kind::MultipleSimilarity,
         "V001",
@@ -280,6 +286,11 @@ const KIND_TEXTS: [KindText; 21] = [
         Kind::UnsupportedMatchPredicate,
         "V021",
         "Vector or graph predicate a MATCH WHERE cannot run",
+    ),
+    text(
+        Kind::InvalidWithOption,
+        "V022",
+        "WITH option the statement does not read, or a value it cannot take",
     ),
 ];
 

@@ -1,0 +1,143 @@
+//! V022: a `WITH` option is read by the statement, or refused.
+
+use super::validation_with::reads_with_option;
+use crate::velesql::{Parser, Query, QueryValidator, ValidationError, ValidationErrorKind};
+
+fn parse(statement: &str) -> Query {
+    Parser::parse(statement).unwrap_or_else(|e| panic!("{statement}: {e}"))
+}
+
+fn refusal(statement: &str) -> ValidationError {
+    QueryValidator::validate(&parse(statement)).expect_err(statement)
+}
+
+const NEAR: &str = "SELECT * FROM docs WHERE vector NEAR $v LIMIT 5";
+const SCAN: &str = "SELECT * FROM docs WHERE category = 'x' LIMIT 5";
+const GROUPED: &str = "SELECT category, COUNT(*) FROM docs GROUP BY category";
+const FUSED: &str = "SELECT * FROM docs WHERE vector NEAR_FUSED [$v, $w] LIMIT 5";
+const HYBRID: &str = "SELECT * FROM docs WHERE vector NEAR $v AND vector SPARSE_NEAR $s LIMIT 5";
+const SPARSE: &str = "SELECT * FROM docs WHERE vector SPARSE_NEAR $s LIMIT 5";
+const COUNTED: &str = "SELECT COUNT(*) FROM docs WHERE similarity(vector, $v) > 0.5";
+
+#[test]
+fn test_an_option_no_statement_reads_is_refused() {
+    for option in [
+        "quantization = 'dual'",
+        "oversampling = 4",
+        "ef_serach = 64",
+    ] {
+        let statement = format!("{NEAR} WITH ({option})");
+        let err = refusal(&statement);
+        assert_eq!(err.kind, ValidationErrorKind::InvalidWithOption, "{option}");
+        assert_eq!(err.kind.code(), "V022");
+        assert!(err.to_string().contains("no statement reads"), "{err}");
+    }
+}
+
+#[test]
+fn test_an_option_of_another_statement_shape_is_refused() {
+    for (statement, needs) in [
+        (format!("{SCAN} WITH (ef_search = 64)"), "a NEAR"),
+        (format!("{SCAN} WITH (mode = 'fast')"), "a NEAR"),
+        (format!("{SCAN} WITH (rerank = true)"), "a NEAR"),
+        // The fused searches run their dense branches at the configured
+        // quality: a recall hint there was dropped.
+        (format!("{FUSED} WITH (mode = 'fast')"), "NEAR_FUSED"),
+        (format!("{FUSED} WITH (ef_search = 64)"), "NEAR_FUSED"),
+        (format!("{HYBRID} WITH (rerank = false)"), "SPARSE_NEAR"),
+        // An aggregation over one collection runs no search and no clock.
+        (format!("{COUNTED} WITH (ef_search = 64)"), "an aggregation"),
+        (format!("{COUNTED} WITH (timeout_ms = 500)"), "time budget"),
+        (format!("{GROUPED} WITH (timeout_ms = 500)"), "time budget"),
+        (format!("{NEAR} WITH (max_groups = 10)"), "a GROUP BY"),
+        (format!("{SCAN} WITH (group_limit = 10)"), "a GROUP BY"),
+        (
+            format!("{NEAR} UNION {SCAN} WITH (ef_search = 64)"),
+            "a NEAR",
+        ),
+    ] {
+        let err = refusal(&statement);
+        assert_eq!(
+            err.kind,
+            ValidationErrorKind::InvalidWithOption,
+            "{statement}"
+        );
+        assert!(err.to_string().contains(needs), "{statement}: {err}");
+    }
+}
+
+#[test]
+fn test_an_option_the_statement_reads_is_accepted_in_any_letter_case() {
+    for statement in [
+        format!("{NEAR} WITH (ef_search = 64, mode = 'fast', rerank = false, timeout_ms = 500)"),
+        format!("{NEAR} WITH (EF_SEARCH = 64, Quality = 'fast')"),
+        format!("{SCAN} WITH (timeout_ms = 500)"),
+        format!("{GROUPED} WITH (max_groups = 10)"),
+        format!("{GROUPED} WITH (GROUP_LIMIT = 10)"),
+        format!("{SPARSE} WITH (mode = 'accurate', timeout_ms = 0)"),
+        format!("{FUSED} WITH (timeout_ms = 500)"),
+        "SELECT c.name, COUNT(*) FROM orders AS o JOIN customers AS c ON o.cid = c.id \
+         GROUP BY c.name WITH (timeout_ms = 500, max_groups = 10)"
+            .to_string(),
+        "SELECT category, COUNT(*) FROM docs WHERE vector NEAR $v GROUP BY category \
+         WITH (max_groups = 3, ef_search = 64)"
+            .to_string(),
+        "SELECT * FROM docs WHERE similarity(vector, $v) > 0.5 WITH (ef_search = 64)".to_string(),
+    ] {
+        QueryValidator::validate(&parse(&statement)).unwrap_or_else(|e| panic!("{statement}: {e}"));
+    }
+}
+
+#[test]
+fn test_a_value_the_option_cannot_take_is_refused() {
+    for (option, expected) in [
+        ("timeout_ms = 'soon'", "milliseconds"),
+        ("timeout_ms = -5", "milliseconds"),
+        ("rerank = 1", "true or false"),
+    ] {
+        let err = refusal(&format!("{NEAR} WITH ({option})"));
+        assert_eq!(err.kind, ValidationErrorKind::InvalidWithOption, "{option}");
+        assert!(err.to_string().contains(expected), "{option}: {err}");
+    }
+    for option in ["max_groups = 0", "max_groups = -1", "group_limit = 'many'"] {
+        let err = refusal(&format!("{GROUPED} WITH ({option})"));
+        assert_eq!(err.kind, ValidationErrorKind::InvalidWithOption, "{option}");
+        assert!(err.to_string().contains("at least 1"), "{option}: {err}");
+    }
+}
+
+/// The search-option values keep their own codes, on every build: the two
+/// rules were compiled only with `persistence`, so the browser build
+/// accepted `WITH (mode = 'warp')`.
+#[test]
+fn test_mode_and_ef_search_values_keep_their_codes() {
+    let mode = refusal(&format!("{NEAR} WITH (mode = 'warp')"));
+    assert_eq!(mode.kind.code(), "V013");
+    let ef_search = refusal(&format!("{NEAR} WITH (ef_search = -1)"));
+    assert_eq!(ef_search.kind.code(), "V014");
+}
+
+#[test]
+fn test_reads_with_option_is_the_validator_s_answer() {
+    let near = parse(NEAR);
+    let scan = parse(SCAN);
+    let grouped = parse(GROUPED);
+    for (statement, key, reads) in [
+        (&near, "ef_search", true),
+        (&near, "RERANK", true),
+        (&near, "max_groups", false),
+        (&scan, "ef_search", false),
+        (&scan, "timeout_ms", true),
+        (&grouped, "max_groups", true),
+        (&grouped, "mode", false),
+        (&grouped, "timeout_ms", false),
+        (&parse(FUSED), "ef_search", false),
+        (&parse(FUSED), "timeout_ms", true),
+        (&parse(HYBRID), "mode", false),
+        (&parse(SPARSE), "mode", true),
+        (&parse(COUNTED), "rerank", false),
+        (&near, "quantization", false),
+    ] {
+        assert_eq!(reads_with_option(&statement.select, key), reads, "{key}");
+    }
+}

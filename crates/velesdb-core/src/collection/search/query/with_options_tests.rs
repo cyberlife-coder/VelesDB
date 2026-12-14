@@ -247,7 +247,10 @@ fn test_with_unknown_mode_returns_query_error() {
 /// A bad mode fails every query shape, including those that return before
 /// the main search (union, `NEAR_FUSED`), the `quality` alias, and a bad mode
 /// an earlier, valid one shadows; so does a mode that is not a string. The
-/// same queries with a good mode run (#2267).
+/// same queries with a good mode run (#2267) where the search reads its
+/// mode; a `NEAR_FUSED` runs its branches at the configured quality, so a
+/// good mode there is refused as an option the statement does not read
+/// (`V022`) where it was accepted and dropped.
 #[test]
 fn test_with_bad_mode_fails_every_query_shape() {
     let (_dir, col) = setup_with_options_collection();
@@ -266,8 +269,13 @@ fn test_with_bad_mode_fails_every_query_shape() {
         "SELECT * FROM docs WHERE vector NEAR_FUSED [$v, $w] LIMIT 5 WITH (mode = {m})",
     ] {
         let good = shape.replace("{m}", "'fast'");
-        col.execute_query_str(&good, &params)
-            .unwrap_or_else(|e| panic!("{good}: {e}"));
+        let ran = col.execute_query_str(&good, &params);
+        if shape.contains("NEAR_FUSED") {
+            let err = ran.expect_err(&good);
+            assert!(err.to_string().contains("V022"), "{good}: {err}");
+        } else {
+            ran.unwrap_or_else(|e| panic!("{good}: {e}"));
+        }
         for bad in ["'acurate'", "5", "true"] {
             let query = shape.replace("{m}", bad);
             let err = col.execute_query_str(&query, &params).expect_err(&query);
@@ -827,19 +835,20 @@ fn test_rerank_true_with_mode_fast() {
 
 // --- E2E edge cases ---
 
+/// A `WITH` key no statement reads is refused (`V022`) where it was
+/// accepted and ignored: a misspelt `ef_search` ran at the default.
 #[test]
-fn test_with_unknown_option_key_ignored() {
+fn test_with_unknown_option_key_refused() {
     let (_dir, col) = setup_with_options_collection();
     let mut params = HashMap::new();
     params.insert("v".to_string(), serde_json::json!([0.5, 0.5, 0.5, 0.3]));
-    // Unknown WITH options should be silently ignored
-    let results = col
-        .execute_query_str(
-            "SELECT * FROM docs WHERE vector NEAR $v LIMIT 5 WITH (ef_search=128, bogus_option=42)",
-            &params,
-        )
-        .expect("unknown options should not cause errors");
-    assert_eq!(results.len(), 5);
+    for option in ["bogus_option=42", "ef_serach=128", "quantization='dual'"] {
+        let query = format!(
+            "SELECT * FROM docs WHERE vector NEAR $v LIMIT 5 WITH (ef_search=128, {option})"
+        );
+        let err = col.execute_query_str(&query, &params).expect_err(&query);
+        assert!(err.to_string().contains("[V022]"), "{query}: {err}");
+    }
 }
 
 #[test]
@@ -972,17 +981,24 @@ fn test_fusion_k_parameter_passed_to_hybrid_search() {
     );
 }
 
+/// A search option on a statement that runs no vector search is refused
+/// (`V022`): it was accepted and steered nothing. The time budget, which
+/// every SELECT reads, is still accepted there.
 #[test]
-fn test_metadata_only_query_ignores_with_mode() {
+fn test_metadata_only_query_refuses_a_search_option() {
     let (_dir, col) = setup_with_options_collection();
     let params = HashMap::new();
-    // Metadata-only query (no vector search) — WITH mode should be harmless
+    for option in ["mode='accurate'", "ef_search=128", "rerank=true"] {
+        let query = format!("SELECT * FROM docs WHERE idx > 10 LIMIT 5 WITH ({option})");
+        let err = col.execute_query_str(&query, &params).expect_err(&query);
+        assert!(err.to_string().contains("[V022]"), "{query}: {err}");
+    }
     let results = col
         .execute_query_str(
-            "SELECT * FROM docs WHERE idx > 10 LIMIT 5 WITH (mode='accurate')",
+            "SELECT * FROM docs WHERE idx > 10 LIMIT 5 WITH (timeout_ms=30000)",
             &params,
         )
-        .expect("metadata query with mode should not error");
+        .expect("a metadata query reads its time budget");
     assert!(!results.is_empty());
 }
 
@@ -1092,11 +1108,15 @@ fn test_collection_aggregate_rejects_a_bad_mode() {
     let (_dir, col) = setup_with_options_collection();
     let params = HashMap::new();
     let parse = |q: &str| crate::velesql::Parser::parse(q).unwrap_or_else(|e| panic!("{q}: {e}"));
-    col.execute_aggregate(
-        &parse("SELECT COUNT(*) FROM docs WITH (mode = 'fast')"),
-        &params,
-    )
-    .expect("a good mode runs");
+    // A mode the parser reads, on an aggregation that runs no vector
+    // search and so reads none (`V022`).
+    let unread = col
+        .execute_aggregate(
+            &parse("SELECT COUNT(*) FROM docs WITH (mode = 'fast')"),
+            &params,
+        )
+        .expect_err("an aggregation with no vector search reads no mode");
+    assert!(unread.to_string().contains("V022"), "{unread}");
     for bad in ["'acurate'", "5"] {
         let query = format!("SELECT COUNT(*) FROM docs WITH (mode = {bad})");
         let err = col

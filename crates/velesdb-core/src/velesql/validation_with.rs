@@ -1,0 +1,222 @@
+//! V022: the options of a `WITH (...)` clause, and which statement reads
+//! which.
+//!
+//! `WITH` took any `key = value`: an option nothing reads — a misspelt key,
+//! `quantization`, `oversampling`, or a real option on a statement of
+//! another shape (`max_groups` without a `GROUP BY`, `ef_search` without a
+//! vector search) — was accepted and ignored. An option now does what it
+//! says or is refused.
+//!
+//! [`reads_with_option`] is the one answer to "does this statement read this
+//! option": the validator refuses the rest, and a client that adds options
+//! on the caller's behalf (the CLI REPL's `\set`) asks it first, so it never
+//! builds a statement the validator then refuses.
+//!
+//! | Option | Read by a SELECT that |
+//! |--------|-----------------------|
+//! | `timeout_ms` | returns rows, or aggregates over a `JOIN`: an aggregation over one collection runs without a time budget |
+//! | `mode`, `quality`, `ef_search`, `rerank` | returns rows from a vector search that applies them (a `NEAR`) or is exact and so meets them (a `similarity()`, a `SPARSE_NEAR` alone). A `NEAR_FUSED`, and a `NEAR` beside a `SPARSE_NEAR`, run their dense branches at the configured quality and read none |
+//! | `max_groups`, `group_limit` | has a `GROUP BY` |
+
+use super::ast::{Condition, SelectStatement, WithClause, WithOption, WithValue};
+use super::condition_tree::count_matching_leaves;
+use super::validation_types::{ValidationError, ValidationErrorKind};
+
+/// What reads an option.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reader {
+    /// The statement's time budget.
+    Timeout,
+    /// The vector search.
+    Search,
+    /// The `GROUP BY`.
+    Groups,
+}
+
+/// Every option a statement can read, with what reads it. Keys match in any
+/// letter case, as `WithClause::get` reads them.
+const OPTIONS: [(&str, Reader); 7] = [
+    ("timeout_ms", Reader::Timeout),
+    ("mode", Reader::Search),
+    ("quality", Reader::Search),
+    ("ef_search", Reader::Search),
+    ("rerank", Reader::Search),
+    ("max_groups", Reader::Groups),
+    ("group_limit", Reader::Groups),
+];
+
+impl Reader {
+    fn of(key: &str) -> Option<Self> {
+        OPTIONS
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(key))
+            .map(|(_, reader)| *reader)
+    }
+
+    fn reads(self, stmt: &SelectStatement) -> bool {
+        match self {
+            Self::Timeout => !stmt.is_aggregation_query() || !stmt.joins.is_empty(),
+            Self::Search => !stmt.is_aggregation_query() && search_reads_its_options(stmt),
+            Self::Groups => stmt.group_by.is_some(),
+        }
+    }
+
+    /// What a statement must be for the option to be read.
+    const fn needs(self) -> &'static str {
+        match self {
+            Self::Timeout => {
+                "a SELECT that returns rows, or an aggregation over a JOIN: an aggregation \
+                 over one collection runs without a time budget"
+            }
+            Self::Search => {
+                "a SELECT that returns rows from a NEAR, a similarity() or a SPARSE_NEAR \
+                 alone: an aggregation runs no such search, and a NEAR_FUSED or a NEAR \
+                 beside a SPARSE_NEAR runs its dense branches at the configured quality"
+            }
+            Self::Groups => "a GROUP BY",
+        }
+    }
+}
+
+/// Whether the statement's `WHERE` runs a vector search that reads the
+/// search options: a dense `NEAR` applies them; a `similarity()` and a
+/// `SPARSE_NEAR` alone are exact, which meets any of them. The fused
+/// searches — `NEAR_FUSED`, and a `NEAR` beside a `SPARSE_NEAR` — run each
+/// dense branch at the configured quality, whatever the statement asks.
+fn search_reads_its_options(stmt: &SelectStatement) -> bool {
+    let Some(condition) = stmt.where_clause.as_ref() else {
+        return false;
+    };
+    let dense = has(condition, |leaf| matches!(leaf, Condition::VectorSearch(_)));
+    let sparse = has(condition, |leaf| {
+        matches!(leaf, Condition::SparseVectorSearch(_))
+    });
+    let fused = has(condition, |leaf| {
+        matches!(leaf, Condition::VectorFusedSearch(_))
+    });
+    let similarity = has(condition, |leaf| matches!(leaf, Condition::Similarity(_)));
+    if fused || (dense && sparse) {
+        return false;
+    }
+    dense || sparse || similarity
+}
+
+fn has(condition: &Condition, is: fn(&Condition) -> bool) -> bool {
+    count_matching_leaves(condition, is) > 0
+}
+
+/// Whether `stmt` reads the `WITH` option `key` (module docs): `false` for a
+/// key no statement reads, and for an option of another statement shape.
+#[must_use]
+pub fn reads_with_option(stmt: &SelectStatement, key: &str) -> bool {
+    Reader::of(key).is_some_and(|reader| reader.reads(stmt))
+}
+
+/// Refuses a `WITH` option the statement does not read, or a value the
+/// option cannot take. `mode` and `ef_search` values keep their own codes
+/// (`V013`, `V014`) and are checked first, on every statement shape and
+/// every build, so a value reported under one of them before is still.
+///
+/// # Errors
+///
+/// [`ValidationErrorKind::InvalidSearchMode`] (`V013`),
+/// [`ValidationErrorKind::InvalidEfSearch`] (`V014`), then
+/// [`ValidationErrorKind::InvalidWithOption`] (`V022`).
+pub(super) fn validate_with(stmt: &SelectStatement) -> Result<(), ValidationError> {
+    let Some(with) = stmt.with_clause.as_ref() else {
+        return Ok(());
+    };
+    validate_search_values(with)?;
+    for option in &with.options {
+        let Some(reader) = Reader::of(&option.key) else {
+            return Err(refused(
+                option,
+                "no statement reads this option; the options are timeout_ms, mode (or \
+                 quality), ef_search, rerank and max_groups (or group_limit)"
+                    .to_string(),
+            ));
+        };
+        if !reader.reads(stmt) {
+            return Err(refused(
+                option,
+                format!(
+                    "this statement does not read it: the option needs {}",
+                    reader.needs()
+                ),
+            ));
+        }
+        check_value(option)?;
+    }
+    Ok(())
+}
+
+/// The search mode (`V013`), then `ef_search` (`V014`): a mode the parser
+/// rejects never runs at the default quality (#2267), and an `ef_search`
+/// that is not an integer of the documented range — `-1`, which casts to
+/// near `usize::MAX` — never reaches a search (#2274). The browser build
+/// applies neither option, and checks both like the native one.
+fn validate_search_values(with: &WithClause) -> Result<(), ValidationError> {
+    with.search_quality().map_err(|message| {
+        ValidationError::new(
+            ValidationErrorKind::InvalidSearchMode,
+            None,
+            "mode",
+            message,
+        )
+    })?;
+    with.ef_search().map_err(|message| {
+        ValidationError::new(
+            ValidationErrorKind::InvalidEfSearch,
+            None,
+            "ef_search",
+            message,
+        )
+    })?;
+    Ok(())
+}
+
+/// What a value must be, for the options whose value has no code of its
+/// own: the option, the test its value passes, and the words for a refusal.
+type ValueRule = (&'static str, fn(&WithValue) -> bool, &'static str);
+
+const VALUE_RULES: [ValueRule; 4] = [
+    (
+        "timeout_ms",
+        |value| matches!(value, WithValue::Integer(ms) if *ms >= 0),
+        "an integer number of milliseconds, 0 or more",
+    ),
+    (
+        "rerank",
+        |value| matches!(value, WithValue::Boolean(_)),
+        "true or false",
+    ),
+    ("max_groups", is_a_group_budget, "an integer of at least 1"),
+    ("group_limit", is_a_group_budget, "an integer of at least 1"),
+];
+
+fn is_a_group_budget(value: &WithValue) -> bool {
+    matches!(value, WithValue::Integer(groups) if *groups >= 1)
+}
+
+/// The values `timeout_ms`, `rerank` and the group budget take; a value of
+/// another type was dropped as though the option were absent.
+fn check_value(option: &WithOption) -> Result<(), ValidationError> {
+    let rule = VALUE_RULES
+        .iter()
+        .find(|(key, _, _)| key.eq_ignore_ascii_case(&option.key));
+    match rule {
+        Some((_, accepts, expected)) if !accepts(&option.value) => {
+            Err(refused(option, format!("its value must be {expected}")))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn refused(option: &WithOption, suggestion: String) -> ValidationError {
+    ValidationError::new(
+        ValidationErrorKind::InvalidWithOption,
+        None,
+        format!("WITH ({} = ...)", option.key),
+        suggestion,
+    )
+}

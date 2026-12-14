@@ -438,20 +438,22 @@ WITH (mode = 'accurate');
 
 SELECT * FROM docs WHERE vector NEAR $v LIMIT 10
 WITH (ef_search = 512, timeout_ms = 5000, rerank = true);
-
--- Quantization hints for dual-precision search
-SELECT * FROM docs WHERE vector NEAR $v LIMIT 10
-WITH (quantization = 'dual', oversampling = 4);
 ```
 
 | Option | Type | Description |
 |--------|------|-------------|
 | `mode` | string | `fast`, `balanced`, `accurate`, `perfect`, `autotune`, `custom:<ef>`, `adaptive:<min_ef>:<max_ef>` (min ≤ max; each ef in 16–4096) |
 | `ef_search` | integer | HNSW ef_search (16–4096) |
-| `timeout_ms` | integer | Query timeout in milliseconds |
-| `rerank` | boolean | Enable reranking after quantized search |
-| `quantization` | string | Quantization precision: `f32`, `int8`, `dual`, `auto` |
-| `oversampling` | integer | Oversampling ratio for dual-precision mode (>= 1) |
+| `timeout_ms` | integer | Time budget in milliseconds; shortens the collection's limit, never extends it |
+| `rerank` | boolean | Force reranking after quantized search on or off |
+| `max_groups` | integer | Group budget of a `GROUP BY` (1 to 1,000,000) |
+
+An option is accepted on the statements that read it and refused elsewhere
+(`V022`): `mode`, `ef_search` and `rerank` on a `SELECT` that returns rows
+from a `NEAR`, a `similarity()` or a `SPARSE_NEAR` alone; `timeout_ms` on a
+`SELECT` that returns rows; `max_groups` beside a `GROUP BY`. Any other key
+is refused. The full table is in the
+[VelesQL specification](../VELESQL_SPEC.md#with-clause-search-options).
 
 See also [SEARCH_MODES.md](SEARCH_MODES.md).
 

@@ -387,10 +387,10 @@ Session settings control REPL search behaviour. Set with `\set`, view with
 |---------|---------------|---------|-------------|
 | `mode` | `fast`, `balanced`, `accurate`, `perfect`, `autotune` (or `auto`, `auto_tune`), `custom:<ef>`, `adaptive:<min>:<max>` | unset: the `[search]` default of the `--config`/`VELESDB_CONFIG` file, else of `./velesdb.toml` when it exists (#2400), else `balanced` | Search quality preset (sets `ef_search` automatically); a session that set neither `mode` nor `ef_search` adds no quality to a query, so the configured default applies wherever the engine honours it (see [Configuration](CONFIGURATION.md), #2430), and `\show` prints it marked `(configured default)` (#2303); `adaptive` needs `min` ≤ `max`, and `\set mode` refuses any mode a query would refuse (#2267) |
 | `ef_search` | 16–4096 (or `auto` from mode) | auto | HNSW graph exploration factor |
-| `timeout_ms` | >= 100 | 30000 | Query timeout in milliseconds. Also accepts the alias `timeout`. |
-| `rerank` | `true`/`false`, `on`/`off`, `1`/`0`, `yes`/`no` | `true` | Reranking after quantized search |
+| `timeout_ms` | >= 100 | unset: the collection's own limit | Time budget in milliseconds, added as `WITH (timeout_ms = ...)` to every `SELECT` that returns rows (or aggregates over a `JOIN`) and names none, each operand of a `UNION` / `INTERSECT` / `EXCEPT` included; an aggregation over one collection runs without a time budget and gets none. It can shorten the collection's limit, never extend it. Also accepts the alias `timeout`. |
+| `rerank` | `true`/`false`, `on`/`off`, `1`/`0`, `yes`/`no` | unset: the engine decides | Forces reranking on or off, added as `WITH (rerank = ...)` to every `SELECT` that reads it and names none: one that returns rows from a `NEAR`, a `similarity()` or a `SPARSE_NEAR` alone. A `NEAR_FUSED`, a `NEAR` beside a `SPARSE_NEAR` and an aggregation run at the configured quality and get none; the same holds for `mode` and `ef_search` |
 | `max_results` | 1–10000 | 100 | Maximum results per query |
-| `collection` | collection name | (none) | Active collection for `\use` |
+| `collection` | collection name | (none) | Active collection, shown by `\show` and cleared by `\reset collection`; it is chosen with `\use`, not `\set` |
 
 ```
 velesdb> \set mode accurate
@@ -436,7 +436,7 @@ UNION/INTERSECT/EXCEPT, JOIN.
 `similarity()` threshold.
 
 **Supported modifiers:** `LIMIT`, `OFFSET`, `ORDER BY`, `GROUP BY`, `HAVING`,
-`DISTINCT`, `WITH (mode, ef_search, timeout_ms, rerank, quantization)`,
+`DISTINCT`, `WITH (mode, ef_search, timeout_ms, rerank, max_groups)`,
 `USING FUSION (rrf, rsf, weighted, maximum)`.
 
 > **Limitation:** bind parameters (`$v`, `$query`) are not supported in the REPL

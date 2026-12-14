@@ -62,20 +62,34 @@ pub(crate) const DEFAULT_MAX_GROUPS: usize = 10_000;
 /// `WITH (max_groups = N)` can lower its budget, never raise it past this.
 pub(crate) const SERVER_MAX_GROUPS_CEILING: usize = 1_000_000;
 
-/// The group budget of a SQL GROUP BY: `WITH (max_groups = N)` (or
-/// `group_limit`), at least 1 and clamped to [`SERVER_MAX_GROUPS_CEILING`],
-/// else [`DEFAULT_MAX_GROUPS`].
-pub(crate) fn max_groups(with: Option<&WithClause>) -> usize {
+/// The group budget a statement names: `WITH (max_groups = N)` (or
+/// `group_limit`, either key in any letter case, the first given), at least
+/// 1 and clamped to [`SERVER_MAX_GROUPS_CEILING`]; `None` when it names none.
+fn named_max_groups(with: Option<&WithClause>) -> Option<usize> {
+    let names_the_budget = |key: &str| {
+        key.eq_ignore_ascii_case("max_groups") || key.eq_ignore_ascii_case("group_limit")
+    };
     with.into_iter()
         .flat_map(|with| &with.options)
-        .find(|opt| opt.key == "max_groups" || opt.key == "group_limit")
+        .find(|opt| names_the_budget(&opt.key))
         .and_then(|opt| match opt.value {
             WithValue::Integer(n) => Some(usize::try_from(n.max(1)).unwrap_or(usize::MAX)),
             _ => None,
         })
-        .map_or(DEFAULT_MAX_GROUPS, |limit| {
-            limit.min(SERVER_MAX_GROUPS_CEILING)
-        })
+        .map(|limit| limit.min(SERVER_MAX_GROUPS_CEILING))
+}
+
+/// The group budget of a GROUP BY: the one the statement names
+/// ([`named_max_groups`]), whatever feeds the groups. A statement that
+/// names none gets [`DEFAULT_MAX_GROUPS`] for a SQL GROUP BY, and no budget
+/// for a vector GROUP BY, whose search results its `LIMIT` already bounds.
+pub(crate) fn max_groups(with: Option<&WithClause>, vector: bool) -> usize {
+    let unnamed = if vector {
+        usize::MAX
+    } else {
+        DEFAULT_MAX_GROUPS
+    };
+    named_max_groups(with).unwrap_or(unnamed)
 }
 
 /// The columns a statement's aggregates read, and how a row is read for
@@ -142,9 +156,10 @@ impl AggregateColumns {
 ///   as a search ranks; other groups by GROUP BY key, ascending, in ORDER BY's
 ///   value order ([`compare_json_values`]), then by id where keys compare
 ///   equal (two arrays do).
-/// - **Budget.** A SQL GROUP BY holds at most `WITH (max_groups = N)` groups,
-///   10 000 by default and 1 000 000 at most; a vector GROUP BY groups search
-///   results, already bounded by its LIMIT.
+/// - **Budget.** A GROUP BY holds at most `WITH (max_groups = N)` groups,
+///   1 000 000 at most. A SQL GROUP BY that names none holds 10 000; a
+///   vector GROUP BY that names none has no budget of its own, its search
+///   results being bounded by its LIMIT.
 #[derive(Debug)]
 pub struct Grouper<'s> {
     group_columns: &'s [String],
@@ -201,11 +216,7 @@ impl<'s> Grouper<'s> {
             first_columns: FirstColumns::new(selected, having),
             higher_is_better,
             average_score: vector && vector_group_score_is_average(selected),
-            max_groups: if vector {
-                usize::MAX
-            } else {
-                max_groups(stmt.with_clause.as_ref())
-            },
+            max_groups: max_groups(stmt.with_clause.as_ref(), vector),
             index: HashMap::new(),
             groups: Vec::new(),
         })

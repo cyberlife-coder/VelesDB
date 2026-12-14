@@ -160,6 +160,27 @@ fn reject_unsupported_top_level(query: &Query) -> Result<(), ExecError> {
             "TRAIN QUANTIZER requires the persistence feature; not available in WASM",
         ));
     }
+    reject_time_budget(query)
+}
+
+/// Refuses `WITH (timeout_ms = N)`, on the statement or on an operand of
+/// its compound: a statement runs to completion on the calling thread and
+/// this executor keeps no clock, so the option would be accepted and bound
+/// nothing. The recall hints (`mode`, `quality`, `ef_search`, `rerank`) are
+/// accepted, their values checked as core checks them: every search here is
+/// exact, which meets any of them.
+fn reject_time_budget(query: &Query) -> Result<(), ExecError> {
+    let operands = query.compound.iter().flat_map(|c| &c.operations);
+    let named = std::iter::once(&query.select)
+        .chain(operands.map(|(_, select)| select))
+        .filter_map(|select| select.with_clause.as_ref())
+        .any(|with| with.get("timeout_ms").is_some());
+    if named {
+        return Err(ExecError::refused(
+            "WITH (timeout_ms = ...) is not available in the browser engine: a statement \
+             runs to completion on the calling thread, with no time budget. Remove the option",
+        ));
+    }
     Ok(())
 }
 

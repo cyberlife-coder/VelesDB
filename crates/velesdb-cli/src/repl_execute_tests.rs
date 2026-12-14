@@ -351,27 +351,120 @@ fn test_session_max_results_caps_limit() {
     );
 }
 
-/// Regression (parity backlog #19): `\set` on an unwired key (`timeout_ms`,
-/// `rerank`) must warn that the setting is display-only, instead of silently
-/// claiming success.
+/// The `WITH` options of each SELECT of `query` — the statement, then every
+/// operand of its compound — once the REPL has applied `session` to it.
+fn with_options_after(
+    query: &str,
+    session: &SessionSettings,
+) -> Vec<Vec<(String, velesdb_core::velesql::WithValue)>> {
+    let mut parsed = velesdb_core::velesql::Parser::parse(query).expect("parse");
+    crate::repl_execute::apply_session_settings(&mut parsed, session);
+    let operands = parsed.compound.into_iter().flat_map(|c| c.operations);
+    std::iter::once(parsed.select)
+        .chain(operands.map(|(_, select)| select))
+        .map(|select| {
+            let options = select.with_clause.map(|with| with.options);
+            options
+                .unwrap_or_default()
+                .into_iter()
+                .map(|opt| (opt.key, opt.value))
+                .collect()
+        })
+        .collect()
+}
+
+/// A session that set a time budget and a rerank choice.
+fn session_with_timeout_and_rerank() -> SessionSettings {
+    let mut session = SessionSettings::new();
+    session.set("timeout_ms", "250").expect("set timeout_ms");
+    session.set("rerank", "off").expect("set rerank");
+    session
+}
+
+/// `\set timeout_ms` and `\set rerank` were stored and shown, with a note
+/// that nothing applied them. They now reach the statement: both go into
+/// the `WITH` options of a vector search that names neither.
 #[test]
-fn test_unwired_set_keys_are_flagged() {
-    assert!(
-        crate::session::is_unwired_setting("timeout_ms"),
-        "timeout_ms has no channel into Database::execute_query and must warn"
+fn test_session_timeout_and_rerank_are_injected_into_ast() {
+    use velesdb_core::velesql::WithValue;
+    let options = with_options_after(NEAR, &session_with_timeout_and_rerank());
+    assert_eq!(
+        options,
+        [vec![
+            ("timeout_ms".to_string(), WithValue::Integer(250)),
+            ("rerank".to_string(), WithValue::Boolean(false)),
+        ]]
     );
-    assert!(
-        crate::session::is_unwired_setting("rerank"),
-        "rerank has no channel into Database::execute_query and must warn"
+    // A session that set neither adds neither: the collection's limit and
+    // the engine's own rerank choice stay in force.
+    assert_eq!(with_options_after(NEAR, &SessionSettings::new()), [vec![]]);
+}
+
+/// An inline `timeout_ms` or `rerank` is the statement's own, in whatever
+/// case it is written (the parser reads option keys in lower case): the
+/// session adds only the one the statement does not name.
+#[test]
+fn test_inline_timeout_and_rerank_win_over_the_session() {
+    use velesdb_core::velesql::WithValue;
+    let query = format!("{NEAR} WITH (TIMEOUT_MS = 9000, rerank = true)");
+    assert_eq!(
+        with_options_after(&query, &session_with_timeout_and_rerank()),
+        [vec![
+            ("timeout_ms".to_string(), WithValue::Integer(9000)),
+            ("rerank".to_string(), WithValue::Boolean(true)),
+        ]]
     );
-    assert!(
-        !crate::session::is_unwired_setting("ef_search"),
-        "ef_search IS wired and must not warn"
+    let query = format!("{NEAR} WITH (rerank = true)");
+    assert_eq!(
+        with_options_after(&query, &session_with_timeout_and_rerank()),
+        [vec![
+            ("rerank".to_string(), WithValue::Boolean(true)),
+            ("timeout_ms".to_string(), WithValue::Integer(250)),
+        ]]
     );
-    assert!(
-        !crate::session::is_unwired_setting("max_results"),
-        "max_results IS wired and must not warn"
+}
+
+/// The session reaches every operand of a compound, and each is given only
+/// what it reads: the time budget goes to both, the search quality and the
+/// rerank to the vector search alone. The second operand would be refused
+/// (`V022`) with a `mode` it does not read.
+#[test]
+fn test_session_settings_reach_every_operand_that_reads_them() {
+    use velesdb_core::velesql::WithValue;
+    let mut session = session_with_timeout_and_rerank();
+    session.set("mode", "fast").expect("set mode");
+    let query = format!("{NEAR} UNION SELECT * FROM docs WHERE category = 'a'");
+    assert_eq!(
+        with_options_after(&query, &session),
+        [
+            vec![
+                ("mode".to_string(), WithValue::String("fast".to_string())),
+                ("timeout_ms".to_string(), WithValue::Integer(250)),
+                ("rerank".to_string(), WithValue::Boolean(false)),
+            ],
+            vec![("timeout_ms".to_string(), WithValue::Integer(250))],
+        ]
     );
+}
+
+/// A statement the session rewrote still runs: a plain `SELECT`, an
+/// aggregation and a compound under a session holding every setting, none of
+/// them given a search option it would be refused for.
+#[test]
+fn test_a_session_holding_every_setting_refuses_no_valid_statement() {
+    let dir = TempDir::new().expect("temp dir");
+    let db = seed_docs(&dir, 5);
+    let mut session = session_with_timeout_and_rerank();
+    session.set("mode", "fast").expect("set mode");
+    for query in [
+        "SELECT category FROM docs",
+        "SELECT category, COUNT(*) FROM docs GROUP BY category",
+        "SELECT category FROM docs UNION SELECT category FROM docs",
+        "SELECT * FROM docs WHERE vector NEAR [1.0, 2.0] LIMIT 2",
+    ] {
+        execute_query(&db, query, None, Some(&session))
+            .unwrap_or_else(|e| panic!("`{query}` must run under the session: {e:#}"));
+    }
 }
 
 /// An observer that scopes every read of `orders` to category `a`, or denies

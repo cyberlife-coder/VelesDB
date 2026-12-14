@@ -9,6 +9,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (CLI REPL): `\set timeout_ms` and `\set rerank` reach the
+  query, and `\set <unknown key>` is refused** (cli, 2026-12-14). The REPL
+  stored `timeout_ms` and `rerank`, printed them in `\show` and noted that
+  nothing applied them; any other key was stored too (`\set ef_serach 512`
+  printed `ef_serach = 512` and changed nothing), and the session's `mode`
+  was added to the first `SELECT` of a statement only, whatever it was.
+  After: each setting the session holds is added as a `WITH` option to
+  every `SELECT` of the statement that reads it and names none of its own
+  — each operand of a `UNION` / `INTERSECT` / `EXCEPT` included —
+  `timeout_ms` to a `SELECT` that returns rows (or aggregates over a
+  `JOIN`), the search quality (`ef_search`, else `mode`) and `rerank` to a
+  `SELECT` that returns rows from a `NEAR`, a `similarity()` or a
+  `SPARSE_NEAR` alone, as core's `velesql::reads_with_option` answers, so
+  a session setting never turns a
+  valid statement into one refused with `V022`. A session that set no
+  `timeout_ms` or `rerank` adds none: `\show` prints
+  `unset (the collection's limit)` and `unset (the engine decides)` where
+  it printed `30000` and `true`. `\set` and `\reset` refuse a key that
+  names no setting, naming the settings. A MATCH takes no `WITH` and is
+  left as written. Migration from 8.2.0: remove `\set` lines for keys other
+  than `mode`, `ef_search`, `timeout_ms` (or `timeout`), `rerank` and
+  `max_results` from REPL scripts — they exit with an error now; a script
+  that set `timeout_ms` or `rerank` for display only now changes how its
+  queries run.
+
+- **BREAKING (VelesQL): a `WITH` option is read by its statement or
+  refused (`V022`)** (core, WASM, 2026-12-14). `WITH` took any
+  `key = value`: a misspelt key (`ef_serach = 512`), `quantization` and
+  `oversampling` (documented, read by no query), and a real option on a
+  statement that does not read it (`max_groups` without a `GROUP BY`,
+  `ef_search` on a `SELECT` with no vector search, `mode` on a
+  `NEAR_FUSED`, `timeout_ms` on an aggregation over one collection) were
+  accepted and changed nothing; `rerank = 1` and `timeout_ms = 'soon'` were
+  read as absent, `max_groups = 0` as 1. After: validation refuses each
+  with `V022` (`InvalidWithOption`), naming the option and what reads it,
+  before any row is read. The accepted options are `timeout_ms` (a `SELECT`
+  that returns rows, or an aggregation over a `JOIN`), `mode` / `quality` /
+  `ef_search` / `rerank` (a `SELECT` that returns rows from a `NEAR`, a
+  `similarity()` or a `SPARSE_NEAR` alone) and `max_groups` / `group_limit`
+  (a `GROUP BY`); core's `velesql::reads_with_option` (additive) answers for
+  one statement. Also: `max_groups` is honoured on a vector `GROUP BY`
+  (`NEAR` + `GROUP BY`), which dropped it, and its key is read in any
+  letter case like every other option (`MAX_GROUPS = 5` applied the
+  default); the `mode` and `ef_search` value rules (`V013`, `V014`) are
+  compiled into every build, so the WASM executor no longer runs
+  `WITH (mode = 'warp')`. WASM accepts the recall hints where core reads
+  them (its exact scan meets them) and refuses `timeout_ms` by name, having
+  no clock to keep it. Migration from 8.2.0: remove `quantization`,
+  `oversampling` and any other key from `WITH`; remove `mode`, `ef_search`
+  and `rerank` from statements that run no vector search, from aggregations
+  and from `NEAR_FUSED` or `NEAR` + `SPARSE_NEAR` statements (they run at
+  the configured quality, as before); remove `timeout_ms` from an
+  aggregation over one collection (it never applied) and from any statement
+  sent to the WASM executor; a `max_groups` on a `NEAR` + `GROUP BY` now
+  fails the query past its budget (`Too many groups`).
+
 - **BREAKING (mobile, Python): a collection handle's `query` is one core
   rule — read-only, scoped to its collection at every level, an aggregation
   returned as one** (core, mobile, Python, Tauri, 2026-12-14). Mobile

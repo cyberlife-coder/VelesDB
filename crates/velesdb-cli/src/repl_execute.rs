@@ -41,8 +41,9 @@ pub fn execute_query(
         return Err(param_vector_unsupported_error());
     }
 
-    // Apply REPL session settings (the session's search quality into the AST
-    // WITH-options, max_results as a LIMIT cap). Inline overrides always win.
+    // Apply REPL session settings (the session's search quality, timeout_ms
+    // and rerank into the AST WITH-options of the SELECTs that read them,
+    // max_results as a LIMIT cap). Inline overrides always win.
     if let Some(session) = session {
         apply_session_settings(&mut parsed, session);
     }
@@ -59,11 +60,11 @@ pub fn execute_query(
 
 /// Applies REPL session settings to a parsed query before execution.
 ///
-/// The session's search quality (its `ef_search` when set, else its `mode`
-/// when set) goes into the SELECT `WITH` options of a query that names none of its own
-/// (an inline `mode`, `quality` or `ef_search` always wins), and
-/// `max_results` caps the effective `LIMIT`. Match/aggregate queries are not
-/// touched (those clauses only steer the vector-search pipeline).
+/// Every SELECT of the statement — the statement itself and each operand of
+/// a `UNION` / `INTERSECT` / `EXCEPT` — is given the session's options it
+/// reads ([`inject_session_with_options`]), and `max_results` caps the
+/// effective `LIMIT`. A MATCH takes no `WITH` clause, so the session adds
+/// nothing to one.
 pub fn apply_session_settings(
     parsed: &mut velesdb_core::velesql::Query,
     session: &SessionSettings,
@@ -71,51 +72,93 @@ pub fn apply_session_settings(
     if parsed.is_match_query() {
         return;
     }
-    inject_session_with_options(&mut parsed.select, session);
+    if parsed.is_select_query() {
+        let options = session_with_options(session);
+        let operands = parsed.compound.iter_mut().flat_map(|c| &mut c.operations);
+        for select in std::iter::once(&mut parsed.select).chain(operands.map(|(_, s)| s)) {
+            inject_session_with_options(select, &options);
+        }
+    }
     cap_limit_to_max_results(&mut parsed.select, session.max_results());
 }
 
-/// Injects the session's search quality into the SELECT `WITH` options of a
-/// query that names none of its own. An inline `mode`, `quality` or
-/// `ef_search` of any value is the query's own, so the session adds nothing
-/// next to it, and one the validator refuses still fails the query instead
-/// of running at the session's (#2267, #2274). Otherwise the session adds
-/// the one setting it holds: its `ef_search` when set (`\set mode` resets
-/// it), else its `mode` when set. No query the REPL rewrites carries both, so
-/// none depends on which of the two wins. A session that set neither adds no
-/// quality, so the configured default applies wherever the engine honours it
-/// (the `[search]` of the `--config`/`VELESDB_CONFIG` file, else of
+/// One option a session adds to a statement's `WITH`: its key and value, and
+/// the inline keys that are the statement's own choice of the same thing.
+struct SessionOption {
+    key: &'static str,
+    value: velesdb_core::velesql::WithValue,
+    inline: &'static [&'static str],
+}
+
+/// The options this session adds, from what was `\set`: its search quality
+/// (its `ef_search` when set — `\set mode` resets it — else its `mode`), its
+/// `timeout_ms`, its `rerank`. A session that set none of them adds nothing,
+/// so the configured default applies wherever the engine honours it (the
+/// `[search]` of the `--config`/`VELESDB_CONFIG` file, else of
 /// `./velesdb.toml` when it exists, #2400; see #2430), as the configuration
 /// priority order says (#2303).
+fn session_with_options(session: &SessionSettings) -> Vec<SessionOption> {
+    use velesdb_core::velesql::WithValue;
+
+    const QUALITY: &[&str] = &["mode", "quality", "ef_search"];
+    let integer = |n: u64| WithValue::Integer(i64::try_from(n).unwrap_or(i64::MAX));
+    let quality = match (session.ef_search(), session.mode_str()) {
+        (Some(ef), _) => Some(("ef_search", integer(ef as u64))),
+        (None, Some(mode)) => Some(("mode", WithValue::String(mode))),
+        (None, None) => None,
+    };
+    let quality = quality.map(|(key, value)| SessionOption {
+        key,
+        value,
+        inline: QUALITY,
+    });
+    let timeout = session.timeout_ms().map(|ms| SessionOption {
+        key: "timeout_ms",
+        value: integer(ms),
+        inline: &["timeout_ms"],
+    });
+    let rerank = session.rerank().map(|rerank| SessionOption {
+        key: "rerank",
+        value: WithValue::Boolean(rerank),
+        inline: &["rerank"],
+    });
+    quality.into_iter().chain(timeout).chain(rerank).collect()
+}
+
+/// Adds to one SELECT the session options it reads and does not name.
+///
+/// "Reads" is core's answer (`velesql::reads_with_option`), the one the
+/// validator refuses an option by: a search quality or a `rerank` goes to a
+/// vector search only, so a session at `\set mode fast` does not turn a plain
+/// `SELECT` into a statement the engine refuses. An inline option of any
+/// value is the statement's own, so the session adds nothing next to it, and
+/// one the validator refuses still fails the query instead of running at the
+/// session's (#2267, #2274): an inline `mode`, `quality` or `ef_search`
+/// stands for the whole search quality, so no statement the REPL rewrites
+/// carries two of them and none depends on which wins.
 fn inject_session_with_options(
     select: &mut velesdb_core::velesql::SelectStatement,
-    session: &SessionSettings,
+    options: &[SessionOption],
 ) {
-    use velesdb_core::velesql::{WithClause, WithOption, WithValue};
+    use velesdb_core::velesql::{reads_with_option, WithClause, WithOption};
 
-    let names_its_own = select
-        .with_clause
-        .as_ref()
-        .is_some_and(|with| with.mode_value().is_some() || with.ef_search_value().is_some());
-    if names_its_own {
-        return;
-    }
-    let (key, value) = match (session.ef_search(), session.mode_str()) {
-        (Some(ef), _) => (
-            "ef_search",
-            WithValue::Integer(i64::try_from(ef).unwrap_or(i64::MAX)),
-        ),
-        (None, Some(mode)) => ("mode", WithValue::String(mode)),
-        (None, None) => return,
-    };
-    select
-        .with_clause
-        .get_or_insert_with(WithClause::new)
-        .options
-        .push(WithOption {
-            key: key.to_string(),
-            value,
+    for option in options {
+        let named = select.with_clause.as_ref().is_some_and(|with| {
+            let own = |key: &&str| with.get(key).is_some();
+            option.inline.iter().any(own)
         });
+        if named || !reads_with_option(select, option.key) {
+            continue;
+        }
+        select
+            .with_clause
+            .get_or_insert_with(WithClause::new)
+            .options
+            .push(WithOption {
+                key: option.key.to_string(),
+                value: option.value.clone(),
+            });
+    }
 }
 
 /// Caps the effective `LIMIT` at the session `max_results`: a missing `LIMIT`

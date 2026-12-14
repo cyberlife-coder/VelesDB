@@ -32,7 +32,7 @@ A feature can be **Parsed** (the grammar + AST accept it) without being
 | `USING FUSION(strategy=...)` | `ast/fusion.rs:FusionClause` | `search/query/sparse_dispatch.rs:resolve_fusion_strategy` + `hybrid_sparse.rs` | Honored: RRF, RSF, average, maximum, weighted (RSF/weighted use `dense_weight`/`sparse_weight`) |
 | `WHERE vector NEAR_FUSED [...]` | `grammar.pest:vector_fused_search` | `search/query/fused_dispatch.rs` | Executable multi-vector fusion via `multi_query_search`; honors `rrf`/`average`/`maximum` (others fall back to RRF). Must be the only vector predicate, `AND`-able with a metadata filter only |
 | `ALTER COLLECTION ... SET (auto_reindex=...)` | `ast/ddl.rs` | `database/ddl_executor.rs:execute_alter_collection` | Applies and persists the auto-reindex policy (restored on next open) |
-| `WITH (key=value)` hints | `ast/with_clause.rs:WithClause` | `query_engine.rs` | ef_search, mode, quantization |
+| `WITH (key=value)` options | `ast/with_clause.rs:WithClause`, `velesql/validation_with.rs` | `search/query/options.rs` (`mode`, `quality`, `ef_search`, `rerank`), `search/query/query_pipeline.rs` (`timeout_ms`), `velesql/grouping.rs` (`max_groups`, `group_limit`) | Each option on the statements that read it (`reads_with_option`); any other key, an option of another statement shape or a value it cannot take is refused with V022 (`rejected_cases` R043, R046–R048). `mode` and `ef_search` values keep V013 / V014 in every engine (R049) |
 | `TRAIN QUANTIZER ON <coll>` | `ast/train.rs` | `database/training.rs` | PQ training |
 | `MATCH (a)-[r]->(b)` | `ast/mod.rs:MatchClause` | `search/query/match_exec.rs` | Graph traversal |
 | `similarity()` function | `grammar.pest:similarity_expr` | `search/query/` | In WHERE + ORDER BY |

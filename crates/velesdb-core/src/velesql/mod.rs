@@ -174,6 +174,9 @@ mod validation_tests;
 mod validation_types;
 #[cfg(test)]
 mod validation_types_tests;
+mod validation_with;
+#[cfg(test)]
+mod validation_with_tests;
 pub mod window_evaluator;
 #[cfg(test)]
 mod window_function_tests;
@@ -387,3 +390,4 @@ pub use planner::{
 pub use projection_item::{parse_projection_item, parse_property_path, ProjectionItem};
 pub use validation::{QueryValidator, ValidationConfig, ValidationError, ValidationErrorKind};
 pub use validation_match_where::{match_near, refuse_vector_beside_near};
+pub use validation_with::reads_with_option;

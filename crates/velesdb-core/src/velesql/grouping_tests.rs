@@ -213,17 +213,73 @@ fn test_a_sql_group_by_refuses_a_group_past_its_budget() {
 #[test]
 fn test_max_groups_is_clamped_to_the_server_ceiling() {
     let with = WithClause::new().with_option("max_groups", WithValue::Integer(i64::MAX));
-    assert_eq!(max_groups(Some(&with)), SERVER_MAX_GROUPS_CEILING);
+    assert_eq!(max_groups(Some(&with), false), SERVER_MAX_GROUPS_CEILING);
 }
 
 #[test]
 fn test_max_groups_below_the_ceiling_is_honoured() {
     let with = WithClause::new().with_option("group_limit", WithValue::Integer(42));
-    assert_eq!(max_groups(Some(&with)), 42);
+    assert_eq!(max_groups(Some(&with), false), 42);
 }
 
 #[test]
 fn test_max_groups_defaults_well_below_the_ceiling() {
-    assert_eq!(max_groups(None), DEFAULT_MAX_GROUPS);
+    assert_eq!(max_groups(None, false), DEFAULT_MAX_GROUPS);
     assert!(DEFAULT_MAX_GROUPS < SERVER_MAX_GROUPS_CEILING);
+}
+
+/// `WithClause::get` reads a key in any letter case and the validator
+/// accepts it so; the budget compared the key exactly, so `MAX_GROUPS = 1`
+/// was accepted and the default budget applied.
+#[test]
+fn test_max_groups_key_is_read_in_any_case() {
+    for key in ["MAX_GROUPS", "Max_Groups", "GROUP_LIMIT"] {
+        let with = WithClause::new().with_option(key, WithValue::Integer(7));
+        assert_eq!(max_groups(Some(&with), false), 7, "{key}");
+    }
+    let stmt = select("SELECT k, COUNT(*) AS n FROM docs GROUP BY k WITH (MAX_GROUPS = 1)");
+    let mut grouper = Grouper::new(&stmt, None, true).expect("test: grouper");
+    let (a, b) = (json!({"k": "a"}), json!({"k": "b"}));
+    grouper
+        .push(GroupInput::new(1, 0.0, Some(&a)))
+        .expect("test: first group");
+    let err = grouper
+        .push(GroupInput::new(2, 0.0, Some(&b)))
+        .expect_err("test: second group");
+    assert!(
+        err.to_string().contains("Too many groups (limit: 1)"),
+        "got: {err}"
+    );
+}
+
+/// A vector GROUP BY that names a budget holds it: the option was accepted
+/// and dropped, the groups being bounded by the search's `LIMIT` alone. One
+/// that names none still has no budget of its own.
+#[test]
+fn test_a_vector_group_by_honours_the_budget_it_names() {
+    const VECTOR_GROUP_BY: &str = "SELECT k FROM docs WHERE vector NEAR $v GROUP BY k LIMIT 10";
+    let (a, b) = (json!({"k": "a"}), json!({"k": "b"}));
+    let named = select(&format!("{VECTOR_GROUP_BY} WITH (max_groups = 1)"));
+    assert!(named.is_vector_group_by());
+    let mut grouper = Grouper::new(&named, None, true).expect("test: grouper");
+    grouper
+        .push(GroupInput::new(1, 0.9, Some(&a)))
+        .expect("test: first group");
+    let err = grouper
+        .push(GroupInput::new(2, 0.8, Some(&b)))
+        .expect_err("test: second group");
+    assert!(
+        err.to_string().contains("Too many groups (limit: 1)"),
+        "got: {err}"
+    );
+
+    assert_eq!(max_groups(None, true), usize::MAX);
+    let unnamed = select(VECTOR_GROUP_BY);
+    let mut grouper = Grouper::new(&unnamed, None, true).expect("test: grouper");
+    for (id, row) in [(1, &a), (2, &b)] {
+        grouper
+            .push(GroupInput::new(id, 0.5, Some(row)))
+            .expect("test: no budget of its own");
+    }
+    assert_eq!(grouper.finish().len(), 2);
 }

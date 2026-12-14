@@ -290,17 +290,7 @@ pub fn print_help() {
         "`query execute <sql>` runs the SQL; unmappable ones get a hint.".dimmed()
     );
     println!();
-    println!("{}", "Session Settings:".bold().underline());
-    println!();
-    println!(
-        "  {} fast, balanced, accurate, perfect (unset: [search] of the --config file)",
-        "mode".cyan()
-    );
-    println!("  {} 16-4096 (or auto from mode)", "ef_search".cyan());
-    println!("  {} Query timeout in ms", "timeout_ms".cyan());
-    println!("  {} Enable reranking (true/false)", "rerank".cyan());
-    println!("  {} Max results per query", "max_results".cyan());
-    println!();
+    print_session_settings_help();
     println!("{}", "VelesQL (type any SQL directly):".bold().underline());
     println!();
     println!(
@@ -361,5 +351,26 @@ pub fn print_help() {
         "  {}",
         "Note: $parameter vectors require REST API. Use literal [0.1, ...] in REPL.".dimmed()
     );
+    println!();
+}
+
+/// The `\set` settings, as `.help` lists them.
+fn print_session_settings_help() {
+    println!("{}", "Session Settings:".bold().underline());
+    println!();
+    println!(
+        "  {} fast, balanced, accurate, perfect (unset: [search] of the --config file)",
+        "mode".cyan()
+    );
+    println!("  {} 16-4096 (or auto from mode)", "ef_search".cyan());
+    println!(
+        "  {} Time budget in ms for every SELECT that returns rows (unset: the collection's limit)",
+        "timeout_ms".cyan()
+    );
+    println!(
+        "  {} Force reranking of a NEAR / similarity() search (true/false; unset: the engine decides)",
+        "rerank".cyan()
+    );
+    println!("  {} Max results per query", "max_results".cyan());
     println!();
 }
