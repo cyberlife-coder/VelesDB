@@ -32,6 +32,7 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "doc-contract.yml"
 SOURCES = (
     "scripts/check-curl-openapi.py",
     "scripts/doc_shell_lexer.py",
+    "scripts/doc_code_regions.py",
     "scripts/tests/test_check_curl_openapi.py",
     "scripts/tests/test_doc_shell_lexer.py",
     "scripts/tests/curl_openapi_fixture.py",

@@ -34,6 +34,7 @@ on:
       # scripts/tests/test_check_curl_openapi.py fails when one is missing here.
       - 'scripts/check-curl-openapi.py'
       - 'scripts/doc_shell_lexer.py'
+      - 'scripts/doc_code_regions.py'
       - 'scripts/tests/test_check_curl_openapi.py'
       - 'scripts/tests/test_doc_shell_lexer.py'
       - 'scripts/tests/curl_openapi_fixture.py'
