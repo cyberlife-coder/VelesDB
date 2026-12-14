@@ -403,6 +403,13 @@ What differs from the reference:
   package admits do not order booleans the same way.
 - An ordering against a metadata value of another type (a list, a string
   against a number) selects nothing where the reference raises `TypeError`.
+- An ordering of a list against a list (`tags < ["y"]`) selects nothing; the
+  reference compares the two lists as Python does, item by item.
+- `CONTAINS` on a dict value selects nothing; the reference tests whether the
+  value is one of the dict's keys.
+- A key with a dot is a path into nested metadata: `a.b` reads `b` inside a
+  `{"a": {...}}` value, where the reference reads a key named `"a.b"`. A key
+  that holds a dot cannot be filtered on.
 - `NIN`, `ANY`, `ALL`, `TEXT_MATCH_INSENSITIVE` and `IS_EMPTY` are not
   translated: they raise a `ValueError` that names the operator.
 

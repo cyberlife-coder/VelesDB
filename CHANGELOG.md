@@ -2189,6 +2189,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **LlamaIndex: the README lists every filter difference from the
+  reference** (integrations, 2026-12-14). Three were missing from "What
+  differs from the reference": a key with a dot is read as a path into
+  nested metadata (the reference reads the literal key), an ordering of a
+  list against a list selects nothing (the reference compares the lists),
+  and `CONTAINS` on a dict value selects nothing (the reference tests the
+  dict's keys). The engine cannot answer them as the reference does; each
+  is now listed, and pinned on both sides by a test.
+
 - **LlamaIndex: the store's `search_quality` applies to `query_ids()`,
   and the docs say where it applies** (integrations, 2026-12-14). Only
   `query()` in the default mode read the store-level preset, while the
