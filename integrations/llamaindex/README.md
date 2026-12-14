@@ -122,7 +122,7 @@ the stored collection's is refused the same way.
 | **Search** | |
 | `query(query)` | Run a `VectorStoreQuery` — dense, hybrid or text, see [Query modes](#query-modes) |
 | `query_with_score_threshold(query, score_threshold=0.0)` | Query keeping only results with similarity ≥ threshold (every threshold is applied, `0.0` and negative ones included) |
-| `batch_query(queries)` | Run several dense queries in one engine call; each keeps its own top-k, filters and ids |
+| `batch_query(queries)` | Run several dense queries in one engine call; each keeps its own top-k, filters and `doc_ids` (`node_ids` restricts nothing, as in `query`) |
 | `multi_query_search(query_embeddings, ...)` | **Multi-query fusion search** ⭐ NEW |
 | `hybrid_query(query_str, query_embedding, ...)` | Hybrid vector+BM25 search |
 | `text_query(query_str, ...)` | Full-text BM25 search |
