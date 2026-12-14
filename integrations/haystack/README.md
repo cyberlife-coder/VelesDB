@@ -218,7 +218,7 @@ processes from one `velesdb-server` instead.
 | `flush()` | Flush pending changes to disk. See "Note on streaming ingestion" below |
 | `filter_documents(filters)` | Scroll the documents a Haystack filter selects, up to `scroll_limit`, each with its `embedding` and `blob`. See "Note on filters" below |
 | `embedding_retrieval(query_embedding, top_k, filters, scale_score, fusion=None, fusion_params=None, return_embedding=False)` | Vector similarity search; `return_embedding=True` returns each document with its `embedding` (off by default, as in Haystack's own stores; `VelesDBEmbeddingRetriever` takes it too). `fusion` selects a `velesdb.FusionStrategy` (`"average"`, `"maximum"`, `"rrf"`, `"weighted_rrf"`, `"weighted"`, `"relative_score"` / `"rsf"`) applied via `Collection.multi_query_search`, changing the ranking; `fusion_params` configures it (e.g. `{"dense_weight": 0.7, "sparse_weight": 0.3}` for `"rsf"`, `{"weights": [...]}` for `"weighted_rrf"`). `filters` restrict a fused search as they do a dense one. A `fusion_params` key the strategy does not read, or `fusion_params` without `fusion`, is refused with a `ValueError` |
-| `sparse_embedding_retrieval(query_sparse_embedding, top_k=10, filters=None, scale_score=False, return_embedding=False, sparse_index_name=None)` | Sparse search: the score is the sparse inner product, `scale_score=True` maps it to `[0, 1]` (`expit(s / 100)`). See "Sparse and hybrid retrieval" above |
+| `sparse_embedding_retrieval(query_sparse_embedding, top_k=10, filters=None, scale_score=False, return_embedding=False, sparse_index_name=None)` | Sparse search: the score is the sparse inner product, `scale_score=True` maps it to `[0, 1]` (`expit(sim / 100)`). See "Sparse and hybrid retrieval" above |
 | `hybrid_retrieval(query_embedding, query_sparse_embedding, top_k=10, filters=None, return_embedding=False, sparse_index_name=None)` | Dense and sparse search in one, fused by the engine (reciprocal rank fusion); the score is the fused one, higher for a closer document |
 | `count_documents()` | Total document count |
 | `delete_documents(document_ids)` | Delete by Haystack string IDs |
@@ -309,12 +309,12 @@ LlamaIndex stores (`velesdb_common.payload.merge_metadata`).
 
 **Note on `scale_score`:** When `True` (default), a score is in `[0, 1]` and
 higher-is-closer, as Haystack defines the option and as its `DocumentJoiner`
-and rankers expect:
+and rankers expect (`sim` is the raw score):
 
 | Metric | Raw score (`scale_score=False`) | Scaled score |
 |--------|---------------------------------|--------------|
-| `cosine` | similarity in `[-1, 1]` | `(s + 1) / 2` |
-| `dot` | inner product, unbounded | `expit(s / 100)`, the scaling of Haystack's own stores |
+| `cosine` | similarity in `[-1, 1]` | `(sim + 1) / 2` |
+| `dot` | inner product, unbounded | `expit(sim / 100)`, the scaling of Haystack's own stores |
 | `euclidean`, `hamming` | distance `d`, lower is closer | `1 / (1 + d)` |
 | `jaccard` | similarity in `[0, 1]` | unchanged |
 

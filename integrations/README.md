@@ -85,15 +85,15 @@ core package that lacked the API surface the connectors call into.
 | MMR search | ✅ `max_marginal_relevance_search` | ❌ | ❌ |
 
 **What the returned number is**, per metric (probed on the `velesdb` floor
-wheel and on the current engine; `s` is the engine's similarity, `d` its
+wheel and on the current engine; `sim` is the engine's similarity, `d` its
 distance):
 
 | Metric | LangChain `similarity_search_with_score` | LangChain `similarity_search_with_relevance_scores` | LlamaIndex `similarities` | Haystack `scale_score=True` | Haystack `scale_score=False` |
 |--------|------|------|------|------|------|
-| `cosine` | `(s + 1) / 2`, in [0,1] | `(s + 1) / 2`, in [0,1] | `s`, in [-1,1] | `(s + 1) / 2`, in [0,1] | `s`, in [-1,1] |
-| `dot` | `s`, unbounded | `s`, unbounded | `s`, unbounded | `expit(s / 100)`, in [0,1] | `s`, unbounded |
+| `cosine` | `(sim + 1) / 2`, in [0,1] | `(sim + 1) / 2`, in [0,1] | `sim`, in [-1,1] | `(sim + 1) / 2`, in [0,1] | `sim`, in [-1,1] |
+| `dot` | `sim`, unbounded | `sim`, unbounded | `sim`, unbounded | `expit(sim / 100)`, in [0,1] | `sim`, unbounded |
 | `euclidean`, `hamming` | `d` — a distance, **lower is closer** | `1 / (1 + d)`, in (0,1] | `1 / (1 + d)`, in (0,1] | `1 / (1 + d)`, in (0,1] | `d` — lower is closer |
-| `jaccard` | `s`, in [0,1] | `s`, in [0,1] | `s`, in [0,1] | `s`, in [0,1] | `s`, in [0,1] |
+| `jaccard` | `sim`, in [0,1] | `sim`, in [0,1] | `sim`, in [0,1] | `sim`, in [0,1] | `sim`, in [0,1] |
 
 Higher is closer in every cell but the two marked. A fused score (multi-query
 or hybrid fusion) is the engine's fused score, made higher-is-closer and not
