@@ -1,10 +1,16 @@
 """Maximal marginal relevance (MMR) and by-vector search operations.
 
 Implements the standard MMR selection in pure Python (no numpy dependency):
-candidates are greedily picked by ``lambda_mult * sim(query, candidate)
+candidates are greedily picked by ``lambda_mult * relevance(candidate)
 - (1 - lambda_mult) * max(sim(candidate, selected))`` until *k* documents
-are selected. Candidate vectors are fetched from VelesDB via
-``collection.get`` after the initial dense search.
+are selected.
+
+The relevance of a candidate is the score the engine ranked it with, read
+higher-is-closer through :mod:`velesdb_common.scores` — never recomputed
+here, so MMR ranks by the collection's metric and ``lambda_mult=1`` is the
+plain similarity search. The redundancy between two candidates is the
+cosine of their stored vectors, fetched via ``collection.get`` after the
+initial dense search.
 """
 
 from __future__ import annotations
@@ -14,7 +20,8 @@ from typing import Any, List, Optional, Sequence
 
 from langchain_core.documents import Document  # nosemgrep: ai.python.detect-langchain.detect-langchain  # this package IS the LangChain connector
 
-from velesdb_common.arguments import refuse_unknown_kwargs
+from velesdb_common.arguments import refuse_unknown_kwargs, require_one_per_item
+from velesdb_common.scores import metric_higher_is_better, to_similarity
 
 from langchain_velesdb.security import validate_k, validate_text
 
@@ -57,7 +64,7 @@ def _best_mmr_candidate(
 
 
 def mmr_select(
-    query_embedding: Sequence[float],
+    relevances: Sequence[float],
     candidate_embeddings: List[Sequence[float]],
     k: int,
     lambda_mult: float = 0.5,
@@ -65,7 +72,8 @@ def mmr_select(
     """Return candidate indices selected by maximal marginal relevance.
 
     Args:
-        query_embedding: Dense query vector.
+        relevances: The relevance of each candidate to the query, higher
+            is closer — one per candidate.
         candidate_embeddings: Candidate vectors, in retrieval order.
         k: Maximum number of candidates to select.
         lambda_mult: Diversity factor in ``[0, 1]`` — 1 means pure
@@ -74,10 +82,14 @@ def mmr_select(
     Returns:
         List of selected indices into *candidate_embeddings*, in
         selection order.
+
+    Raises:
+        ValueError: If there is not one relevance per candidate.
     """
+    require_one_per_item("candidate", len(candidate_embeddings), relevances=relevances)
     if k <= 0 or not candidate_embeddings:
         return []
-    query_sims = [cosine_similarity(query_embedding, c) for c in candidate_embeddings]
+    query_sims = list(relevances)
     selected: List[int] = []
     while len(selected) < min(k, len(candidate_embeddings)):
         best_idx = _best_mmr_candidate(
@@ -177,8 +189,12 @@ class MMRSearchMixin:
         validate_k(fetch_k, "fetch_k")
         results = self._run_vector_search(list(embedding), fetch_k, filter=filter)
         candidates = self._candidates_with_vectors(results)
+        higher_is_better = metric_higher_is_better(self._metric)
         selected = mmr_select(
-            embedding, [vector for _, vector in candidates], k, lambda_mult
+            [to_similarity(result["score"], higher_is_better) for result, _ in candidates],
+            [vector for _, vector in candidates],
+            k,
+            lambda_mult,
         )
         return [self._to_document(candidates[i][0]) for i in selected]
 

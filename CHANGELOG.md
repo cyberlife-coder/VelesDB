@@ -1477,6 +1477,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **LangChain: MMR ranks by the collection's metric** (integrations,
+  2026-12-14). `max_marginal_relevance_search` and its `_by_vector`
+  variant recomputed the relevance of each candidate as the cosine of the
+  query and the stored vector, whatever the collection's metric: on a
+  `euclidean`, `dot` or `hamming` collection MMR ranked by angle, and
+  `lambda_mult=1.0` — pure relevance — did not return the documents
+  `similarity_search` returns. After: the relevance is the score the
+  engine ranked the candidate with, read higher-is-closer through
+  `velesdb_common.scores`; only the redundancy between two candidates is
+  computed here (cosine of their stored vectors).
+  `langchain_velesdb.mmr.mmr_select` takes those relevances as its first
+  argument instead of the query vector — a caller of that helper passes
+  `relevances`, one per candidate.
+
 - **Python integrations: a metric name is read by core's alias table, and a
   name is the whole string** (integrations, 2026-12-14).
   `velesdb_common.security.validate_metric` compared the lowercased name
