@@ -1638,6 +1638,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request; `scripts/tests/test_docs_only_reach.py` fails if a condition
   comes back on the way to one of them. The compile and test steps of the
   job keep the filter.
+- **The memory train has a bumper: `bump_version.py --memory X.Y.Z`**
+  (tooling, 2026-12-14). `velesdb-memory` and its Node addon version on
+  their own, and no script wrote their lines: each memory release was done
+  by hand, and left lines behind (the roadmap and the architecture page at
+  0.17.1, the release guide at 0.1.0). `scripts/bump_version.py --memory`
+  now writes the owning manifest, every line `check-version-sync.py` holds
+  to the memory crate (its `MEMORY_TARGETS`, the one list of them: each is
+  read there and written here under the same format name, and a test
+  writes each line of the tree and reads it back), and the memory claims
+  the docs freshness guard reads as current, such as the `Applies to:
+  velesdb-memory X.Y.Z` footers of four guides, which no list named. A line
+  that names a memory version as history (`since velesdb-memory 0.14.1`, the
+  version a benchmark measured) is no target. The reader of the release
+  guide's row no longer reads the line after the row.
 - **A stamp a release missed can be brought up to its owner's version**
   (tooling, 2026-12-14). `scripts/check-version-stamps.py --base` refused
   every edit of a stamp line outside a release, so a line the release left

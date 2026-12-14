@@ -1,11 +1,20 @@
 #!/usr/bin/env python3
-"""Bump the workspace version across every policed manifest.
+"""Bump the workspace version, or the memory train's, across every policed manifest.
 
 The only version bumper (it replaced `bump-version.ps1`, which required pwsh
 and is no longer in the tree). The set of files and the per-format patterns
 are kept in lock-step with `check-version-sync.py`, which is the authoritative
 gate: run this script, then run `check-version-sync.py` to prove every location
 landed on the new version.
+
+Two trains. The workspace (`X.Y.Z`): the root manifest, `TARGETS` and the
+sweep of the workspace claims of the docs freshness guard. The memory train
+(`--memory X.Y.Z`): `velesdb-memory` and its Node addon, which version on their
+own; its targets are the owning manifest and the `MEMORY_TARGETS` of
+`check-version-sync.py`, the one table that names each line held to the memory
+crate, read there and written here under the same format name; and the sweep
+of the memory claims. A line that names a memory version as history (`since
+velesdb-memory 0.14.1`) is no target and is left as it is.
 
 `docs/openapi.{json,yaml}` are intentionally NOT rewritten here — they are
 generated from the crate version. Regenerate them after bumping Cargo.toml with:
@@ -14,6 +23,7 @@ generated from the crate version. Regenerate them after bumping Cargo.toml with:
 
 Usage:
     python3 scripts/bump_version.py 1.17.0 [2026-06-05]
+    python3 scripts/bump_version.py --memory 0.19.0 [2026-06-05]
 
 The optional second argument is the bump date (ISO) stamped onto
 `Last updated:` lines; it defaults to today.
@@ -81,8 +91,8 @@ TARGETS: "list[tuple[str, str]]" = [
     # The workspace root lockfile itself: rewriting its `velesdb-core` entry at
     # bump time keeps `cargo ... --locked` green without waiting for the next
     # build to refresh it, and check-version-sync's `cargo_lock_core` entry on
-    # the same file polices it (the memory/node entries ride MEMORY_TARGETS on
-    # the guard side only — no memory bumper exists to write them).
+    # the same file polices it (the memory/node entries are MEMORY_TARGETS,
+    # written by the memory train: `--memory`).
     ("Cargo.lock", "cargo_lock_core"),
     # The lockfiles of the crates built OUTSIDE the workspace (the fuzz targets,
     # the Rust examples, the Tauri demo) pin velesdb-core by path, so each
@@ -188,7 +198,7 @@ def _bump_last_updated(text: str, ver: str, date: "datetime.date") -> "tuple[str
 #: here (pinned by `GuardedClaimParityTests`): measured on 7.0.0, the three
 #: below were missing and eleven `6.0.0` stamps survived the bump, one of them
 #: in a `workspace 6.0.0` line the guard reads and nobody had automated.
-#: `velesdb-memory` claims move on their own cadence and are absent on purpose.
+#: `velesdb-memory` claims move on their own cadence: `MEMORY_RULE_FOR_CLAIM`.
 RULE_FOR_CLAIM = {
     "applies-to-core": "applies_to_stamp",
     "cargo-pin-core": "cargo_dep_pin",
@@ -197,11 +207,22 @@ RULE_FOR_CLAIM = {
     "prose-core-version": "prose_core_version",
 }
 
+#: The same for the memory train: every claim the guard compares to the
+#: version of `crates/velesdb-memory/Cargo.toml` (pinned by
+#: `MemoryTrainTests`). A reference the guard reads as history is left alone.
+MEMORY_RULE_FOR_CLAIM = {
+    "applies-to-memory": "applies_to_memory_stamp",
+    "cargo-pin-memory": "cargo_dep_pin_memory",
+    "memory-git-tag": "memory_git_tag",
+    "prose-memory-version": "prose_memory_version",
+}
+
 #: Formats that rewrite a claim by delegating the detection to the guard.
 GUARD_CLAIM_FORMATS = {
     "workspace_stamp": "workspace-version-stamp",
     "published_packages_core": "published-packages-core",
     "prose_core_version": "prose-core-version",
+    "prose_memory_version": "prose-memory-version",
 }
 
 _GUARD = None
@@ -353,6 +374,24 @@ PATTERN_RULES: "dict[str, tuple[_Sub, ...]]" = {
     # version moves: `Last updated:` records when the prose was revised, and
     # a release does not revise the prose.
     "applies_to_stamp": (_Sub(r"(Applies to:\s*velesdb-core\s+)" + VER, every=True),),
+    # The memory train. Each format is a reader of check-version-sync.py
+    # (MEMORY_TARGETS) or a memory claim of the docs freshness guard, and
+    # writes what that reader reads.
+    "mcp_server_json": (_Sub(r'("version"\s*:\s*")' + VER + r'(")', every=True),),
+    "npm_lock_pkg": (_Sub(r'("":\s*\{(?:[^{}])*?"version":\s*")' + VER + r'(")'),),
+    "node_readme_stamp": (
+        _Sub(r"(`velesdb-node v)" + VER + r"(`)", every=True),
+        _Sub(r"(@wiscale/velesdb-memory-node@)" + VER, every=True),
+    ),
+    "doc_last_updated_memory_version": (_Sub(r"(Last updated:[^\n]*velesdb-memory\s+)" + VER),),
+    "cargo_lock_memory": (_Sub(r'(name = "velesdb-memory"\nversion = ")' + VER + r'(")'),),
+    "cargo_lock_node": (_Sub(r'(name = "velesdb-node"\nversion = ")' + VER + r'(")'),),
+    "memory_cadence": (_Sub(r"(?m)(^\|\s*\*\*`velesdb-memory`\*\*[^\n]*?cadence \(currently )" + VER + r"(\))"),),
+    "roadmap_memory_line": (_Sub(r"(?m)(^`velesdb-memory` \()" + VER + r"(\) versions and releases on its own)"),),
+    "release_memory_cadence": (_Sub(r"(?m)(^\|[^\n]*\|[ \t]*velesdb-memory \()" + VER + r"( cadence, via)"),),
+    "applies_to_memory_stamp": (_Sub(r"(Applies to:\s*velesdb-memory\s+)" + VER, every=True),),
+    "cargo_dep_pin_memory": (_Sub(r'(velesdb-memory\s*=\s*(?:\{[^}\n]*?version\s*=\s*)?")' + VER + r'(")', every=True),),
+    "memory_git_tag": (_Sub(r"(velesdb-memory-v)" + VER, every=True),),
 }
 
 
@@ -398,6 +437,7 @@ SPECIAL_RULES: "dict[str, Callable[[str, _Bump], tuple[str, int]]]" = {
     "workspace_stamp": _bump_workspace_stamp,
     "published_packages_core": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["published_packages_core"], bump.ver),
     "prose_core_version": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["prose_core_version"], bump.ver),
+    "prose_memory_version": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["prose_memory_version"], bump.ver),
     "doc_last_updated_version": lambda text, bump: _bump_last_updated(text, bump.ver, bump.date),
 }
 
@@ -417,6 +457,33 @@ def _rewrite(text: str, fmt: str, bump: _Bump) -> "tuple[str, int]":
 
 #: The formats the sweep adds to every page the docs freshness guard reads.
 SWEPT_FORMATS: "tuple[str, ...]" = tuple(dict.fromkeys(RULE_FOR_CLAIM.values()))
+#: The same for the memory train.
+MEMORY_SWEPT_FORMATS: "tuple[str, ...]" = tuple(dict.fromkeys(MEMORY_RULE_FOR_CLAIM.values()))
+#: The manifest that declares the memory train's version.
+MEMORY_MANIFEST = "crates/velesdb-memory/Cargo.toml"
+
+_SYNC = None
+
+
+def load_version_sync():
+    """`check-version-sync.py` as a module, loaded once: its `MEMORY_TARGETS`
+    is the target list of the memory train, kept in one place."""
+    global _SYNC
+    if _SYNC is None:
+        import importlib.util
+
+        sync_path = REPO_ROOT / "scripts" / "check-version-sync.py"
+        spec = importlib.util.spec_from_file_location("check_version_sync_for_bump", sync_path)
+        if spec is None or spec.loader is None:  # pragma: no cover - defensive
+            raise RuntimeError(f"cannot load {sync_path}")
+        _SYNC = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_SYNC)
+    return _SYNC
+
+
+def memory_targets() -> "list[tuple[str, str]]":
+    """The owning manifest, then every line `check-version-sync.py` holds to it."""
+    return [(MEMORY_MANIFEST, "toml"), *load_version_sync().MEMORY_TARGETS]
 
 
 def swept_pages(root: Path) -> "set[str]":
@@ -433,6 +500,12 @@ def page_formats(names: "tuple[str, ...]", swept: "set[str]") -> "list[str]":
     """
     listed = [fmt for rel, fmt in TARGETS if rel in names]
     return listed + (list(SWEPT_FORMATS) if swept.intersection(names) else [])
+
+
+def memory_page_formats(names: "tuple[str, ...]", swept: "set[str]") -> "list[str]":
+    """Every format the memory release applies to the page known by any of `names`."""
+    listed = [fmt for rel, fmt in memory_targets() if rel in names]
+    return listed + (list(MEMORY_SWEPT_FORMATS) if swept.intersection(names) else [])
 
 
 def release_rewrite(text: str, path: Path, formats: "list[str]", ver: str, date: "datetime.date") -> str:
@@ -491,30 +564,38 @@ def swept_stamp_targets() -> "list[tuple[str, str]]":
     The guard module is loaded rather than reimplemented for the same reason: a
     second copy of the sweep is a second thing that can drift.
     """
-    guard = load_guard()
+    return _swept(RULE_FOR_CLAIM, set(TARGETS))
 
-    # Keyed by (file, RULE), never by file alone: one document can carry two
-    # different claims, and skipping it wholesale because TARGETS already names
-    # it under another rule leaves the second claim behind. Measured — that is
-    # exactly what kept docs/getting-started.md and SERVER_REST_TOUR.md red,
-    # both already listed under `doc_health_snippet`.
-    enumerated = set(TARGETS)
+
+def memory_swept_targets() -> "list[tuple[str, str]]":
+    """Every file the version guard sweeps, with each memory claim it holds current."""
+    return _swept(MEMORY_RULE_FOR_CLAIM, set(memory_targets()))
+
+
+def _swept(rule_for_claim: "dict[str, str]", enumerated: "set[tuple[str, str]]") -> "list[tuple[str, str]]":
+    """(file, rule) for each claim of one train a swept page holds as current.
+
+    Keyed by (file, RULE), never by file alone: one document can carry two
+    different claims, and skipping it wholesale because the target list
+    already names it under another rule leaves the second claim behind.
+    Measured — that is exactly what kept docs/getting-started.md and
+    SERVER_REST_TOUR.md red, both already listed under `doc_health_snippet`.
+    """
+    guard = load_guard()
     swept = []
     for path in guard.scanned_doc_files(REPO_ROOT):
         rel = path.relative_to(REPO_ROOT).as_posix()
         text = path.read_text(encoding="utf-8")
         for claim in guard.VERSION_CLAIMS:
-            rule = RULE_FOR_CLAIM.get(claim.name)
-            if rule is None:
-                continue  # velesdb-memory claims move on their own cadence.
+            rule = rule_for_claim.get(claim.name)
             # Only a file with a CURRENT claim is a target: one holding nothing
             # but historical references would come back as a MISS.
-            if claim_matches(text, claim) and (rel, rule) not in enumerated:
+            if rule is not None and claim_matches(text, claim) and (rel, rule) not in enumerated:
                 swept.append((rel, rule))
     return sorted(swept)
 
 
-USAGE = "usage: bump_version.py X.Y.Z [YYYY-MM-DD]  ({})"
+USAGE = "usage: bump_version.py [--memory] X.Y.Z [YYYY-MM-DD]  ({})"
 
 
 def _arguments(argv: "list[str]") -> "tuple[str, datetime.date]":
@@ -534,10 +615,10 @@ def _arguments(argv: "list[str]") -> "tuple[str, datetime.date]":
     return argv[1], date
 
 
-def _bump_targets(ver: str, date: "datetime.date") -> "tuple[int, list[str]]":
+def _bump_targets(targets: "list[tuple[str, str]]", ver: str, date: "datetime.date") -> "tuple[int, list[str]]":
     """Rewrite every target; the places moved, and the targets that matched nothing."""
     total, misses = 0, []
-    for rel, fmt in TARGETS + swept_stamp_targets():
+    for rel, fmt in targets:
         path = REPO_ROOT / rel
         if not path.exists():
             print(f"  SKIP {rel} (missing)")
@@ -552,22 +633,31 @@ def _bump_targets(ver: str, date: "datetime.date") -> "tuple[int, list[str]]":
 
 
 def main() -> int:
+    memory = sys.argv[1:2] == ["--memory"]
     try:
-        ver, date = _arguments(sys.argv)
+        ver, date = _arguments([sys.argv[0], *sys.argv[2:]] if memory else sys.argv)
     except ValueError as usage:
         print(usage, file=sys.stderr)
         return 2
 
+    if memory:
+        moved, misses = _bump_targets(memory_targets() + memory_swept_targets(), ver, date)
+        return _report(moved, misses, ver, "Next: run check-version-sync.py.")
     total = bump_cargo_workspace(ver)
     print(f"  Cargo.toml [workspace.package] + dep pins: {total} change(s)")
-    moved, misses = _bump_targets(ver, date)
-    print(f"\nBumped {total + moved} location(s) to {ver}.")
+    moved, misses = _bump_targets(TARGETS + swept_stamp_targets(), ver, date)
+    return _report(total + moved, misses, ver, "Next: regenerate OpenAPI, refresh Cargo.lock, then run check-version-sync.py.")
+
+
+def _report(moved: int, misses: "list[str]", ver: str, next_step: str) -> int:
+    """Print what a run moved; 1 when a target matched nothing."""
+    print(f"\nBumped {moved} location(s) to {ver}.")
     if misses:
         print("\nFAIL: pattern matched nothing in existing file(s) — likely format drift:")
         for m in misses:
             print(f"  - {m}")
         return 1
-    print("Next: regenerate OpenAPI, refresh Cargo.lock, then run check-version-sync.py.")
+    print(next_step)
     return 0
 
 

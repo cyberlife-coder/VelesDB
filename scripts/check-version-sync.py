@@ -431,7 +431,7 @@ def _read_roadmap_memory_line(path: Path) -> str:
 def _read_release_memory_cadence(path: Path) -> str:
     """The `X.Y.Z` of the `velesdb-memory` row of the release guide's channel table."""
     text = path.read_text(encoding="utf-8")
-    match = re.search(r"(?m)^\|[^\n]*\|\s*velesdb-memory \((\d+\.\d+\.\d+) cadence, via", text)
+    match = re.search(r"(?m)^\|[^\n]*\|[ \t]*velesdb-memory \((\d+\.\d+\.\d+) cadence, via", text)
     if not match:
         raise RuntimeError(f"No `velesdb-memory (X.Y.Z cadence, via ...)` row in {path}")
     return match.group(1)

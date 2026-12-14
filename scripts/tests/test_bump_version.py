@@ -379,6 +379,57 @@ class IntegrationCommonFloorTests(unittest.TestCase):
             self.assertEqual(guard._read_pip_common_floor(path), "4.0.0")
 
 
+class MemoryTrainTests(unittest.TestCase):
+    """The memory train has its bumper: `bump_version.py --memory X.Y.Z`.
+
+    `velesdb-memory` and its Node addon version on their own, and nothing
+    wrote their lines: each memory release left some behind (the roadmap and
+    the architecture page at 0.17.1, the release guide at 0.1.0), and the
+    stamp guard could only judge a hand edit by its pattern. The lines
+    `check-version-sync.py` holds to the memory crate are the targets, each
+    read by the sync check and written here under the same format name.
+    """
+
+    PROBE = "7.7.7"
+
+    def test_the_owning_manifest_leads_the_targets(self) -> None:
+        self.assertEqual(bump.memory_targets()[0], ("crates/velesdb-memory/Cargo.toml", "toml"))
+        self.assertEqual(bump.memory_targets()[1:], list(guard.MEMORY_TARGETS))
+
+    def test_every_memory_line_the_sync_check_reads_is_written_at_the_version_it_reads(self) -> None:
+        root = SCRIPTS.parent
+        for rel, fmt in guard.MEMORY_TARGETS:
+            with self.subTest(target=rel, fmt=fmt), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text((root / rel).read_text(encoding="utf-8"), encoding="utf-8")
+                self.assertGreater(bump.bump_file(path, fmt, self.PROBE, datetime.date(2027, 2, 3)), 0)
+                self.assertEqual(guard._READERS[fmt](path), self.PROBE)
+
+    def test_every_memory_claim_the_docs_guard_reads_has_a_bump_rule(self) -> None:
+        memory = {c.name for c in freshness.VERSION_CLAIMS if c.crate == "velesdb-memory"}
+        self.assertEqual(memory, set(bump.MEMORY_RULE_FOR_CLAIM))
+        self.assertTrue(set(bump.MEMORY_RULE_FOR_CLAIM).isdisjoint(bump.RULE_FOR_CLAIM))
+
+    def test_the_sweep_moves_a_current_claim_and_leaves_history(self) -> None:
+        page = (
+            "It came in velesdb-memory 0.12.0 (introduced), supported since velesdb-memory 0.14.1.\n\n"
+            "Last updated: 2026-11-02 · Applies to: velesdb-memory 0.18.0\n"
+        )
+        written = bump.release_rewrite(page, Path("docs/guides/G.md"), list(bump.MEMORY_SWEPT_FORMATS), "0.19.0", datetime.date(2027, 2, 3))
+        self.assertEqual(written, page.replace("velesdb-memory 0.18.0", "velesdb-memory 0.19.0"))
+
+    def test_the_sweep_of_this_tree_reads_the_memory_footers_of_the_guides(self) -> None:
+        swept = set(bump.memory_swept_targets())
+        for rel in ("docs/guides/CONTEXT_COMPILER.md", "docs/guides/MCP_SERVER_SETUP.md", "docs/reference/MCP_TOOLS.md"):
+            self.assertIn((rel, "applies_to_memory_stamp"), swept)
+
+    def test_the_memory_train_is_not_written_by_the_workspace_bump(self) -> None:
+        workspace = {fmt for _, fmt in bump.TARGETS} | set(bump.RULE_FOR_CLAIM.values())
+        memory_only = {fmt for _, fmt in guard.MEMORY_TARGETS} - {"toml", "json", "crate_footer_stamp"}
+        self.assertTrue(memory_only.isdisjoint(workspace))
+
+
 class SiblingCratePinTests(unittest.TestCase):
     def test_moves_every_workspace_crate_pin_and_no_other_crate(self) -> None:
         snippet = (

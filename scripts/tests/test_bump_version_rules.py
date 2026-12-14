@@ -234,6 +234,73 @@ CASES = {
         '**Last Updated**: February 3, 2027 — VelesDB v9.8.7 (v0.0.1 notes)\n',
     ),
     'doc_last_updated_version#none': Case(0, 'No stamp here, v1.2.3.\n', 'No stamp here, v1.2.3.\n'),
+    # The memory train: each format check-version-sync.py reads among its
+    # MEMORY_TARGETS, and the memory claims of the sweep.
+    'mcp_server_json': Case(
+        2,
+        '{\n  "version": "1.2.3",\n  "packages": [\n    {"identifier": "velesdb-memory", "version": "1.2.3"}\n  ]\n}\n',
+        '{\n  "version": "9.8.7",\n  "packages": [\n    {"identifier": "velesdb-memory", "version": "9.8.7"}\n  ]\n}\n',
+    ),
+    'npm_lock_pkg': Case(
+        1,
+        '{\n  "version": "1.2.3",\n  "packages": {\n    "": {\n      "version": "1.2.3"\n    },\n    "node_modules/x": {\n      "version": "1.2.3"\n    }\n  }\n}\n',
+        '{\n  "version": "1.2.3",\n  "packages": {\n    "": {\n      "version": "9.8.7"\n    },\n    "node_modules/x": {\n      "version": "1.2.3"\n    }\n  }\n}\n',
+    ),
+    'node_readme_stamp': Case(
+        2,
+        '`velesdb-node v1.2.3` (npm `@wiscale/velesdb-memory-node@1.2.3`) · Applies to: velesdb-core 4.5.6\n`velesdb-nodes v1.2.3`\n',
+        '`velesdb-node v9.8.7` (npm `@wiscale/velesdb-memory-node@9.8.7`) · Applies to: velesdb-core 4.5.6\n`velesdb-nodes v1.2.3`\n',
+    ),
+    'doc_last_updated_memory_version': Case(
+        1,
+        'Last updated: 2026-01-01 (v4.5.6; velesdb-memory 1.2.3)\nvelesdb-memory 1.2.3 shipped it.\n',
+        'Last updated: 2026-01-01 (v4.5.6; velesdb-memory 9.8.7)\nvelesdb-memory 1.2.3 shipped it.\n',
+    ),
+    'cargo_lock_memory': Case(
+        1,
+        '[[package]]\nname = "velesdb-memory"\nversion = "1.2.3"\n\n[[package]]\nname = "velesdb-node"\nversion = "1.2.3"\n',
+        '[[package]]\nname = "velesdb-memory"\nversion = "9.8.7"\n\n[[package]]\nname = "velesdb-node"\nversion = "1.2.3"\n',
+    ),
+    'cargo_lock_node': Case(
+        1,
+        '[[package]]\nname = "velesdb-memory"\nversion = "1.2.3"\n\n[[package]]\nname = "velesdb-node"\nversion = "1.2.3"\n',
+        '[[package]]\nname = "velesdb-memory"\nversion = "1.2.3"\n\n[[package]]\nname = "velesdb-node"\nversion = "9.8.7"\n',
+    ),
+    'memory_cadence': Case(
+        1,
+        '| **`velesdb-memory`** | MCP server | Independent `0.x` cadence (currently 1.2.3). Depends on 1.2.3. |\n',
+        '| **`velesdb-memory`** | MCP server | Independent `0.x` cadence (currently 9.8.7). Depends on 1.2.3. |\n',
+    ),
+    'roadmap_memory_line': Case(
+        1,
+        '`velesdb-memory` (1.2.3) versions and releases on its own 0.x cadence.\nIt was `velesdb-memory` (1.2.3) once.\n',
+        '`velesdb-memory` (9.8.7) versions and releases on its own 0.x cadence.\nIt was `velesdb-memory` (1.2.3) once.\n',
+    ),
+    'release_memory_cadence': Case(
+        1,
+        '| **crates.io (tag)** | velesdb-memory (1.2.3 cadence, via `release-memory.yml`) |\nvelesdb-memory (1.2.3 cadence, via x)\n',
+        '| **crates.io (tag)** | velesdb-memory (9.8.7 cadence, via `release-memory.yml`) |\nvelesdb-memory (1.2.3 cadence, via x)\n',
+    ),
+    'applies_to_memory_stamp': Case(
+        2,
+        'Applies to: velesdb-memory 1.2.3\nApplies to: velesdb-memory 1.2.3\nApplies to: velesdb-core 1.2.3\n',
+        'Applies to: velesdb-memory 9.8.7\nApplies to: velesdb-memory 9.8.7\nApplies to: velesdb-core 1.2.3\n',
+    ),
+    'cargo_dep_pin_memory': Case(
+        2,
+        'velesdb-memory = "1.2.3"\nvelesdb-memory = { version = "1.2.3", default-features = false }\nvelesdb-core = "1.2.3"\n',
+        'velesdb-memory = "9.8.7"\nvelesdb-memory = { version = "9.8.7", default-features = false }\nvelesdb-core = "1.2.3"\n',
+    ),
+    'memory_git_tag': Case(
+        2,
+        'git checkout velesdb-memory-v1.2.3, then velesdb-memory-v1.2.3 again; velesdb-v1.2.3 stays.\n',
+        'git checkout velesdb-memory-v9.8.7, then velesdb-memory-v9.8.7 again; velesdb-v1.2.3 stays.\n',
+    ),
+    'prose_memory_version': Case(
+        2,
+        'Install velesdb-memory 1.2.3 or `@wiscale/velesdb-memory-node@1.2.3`.\n\nThe envelope came in velesdb-memory 1.2.3 (introduced).\n',
+        'Install velesdb-memory 9.8.7 or `@wiscale/velesdb-memory-node@9.8.7`.\n\nThe envelope came in velesdb-memory 1.2.3 (introduced).\n',
+    ),
 }
 
 
@@ -260,6 +327,7 @@ class RewriteRuleTests(unittest.TestCase):
 
     def test_every_format_of_the_target_list_has_a_case(self) -> None:
         used = {fmt for _, fmt in bump.TARGETS} | set(bump.RULE_FOR_CLAIM.values())
+        used |= {fmt for _, fmt in bump.memory_targets()} | set(bump.MEMORY_RULE_FOR_CLAIM.values())
         self.assertEqual(used - {key.split("#")[0] for key in CASES}, set())
 
     def test_an_unknown_format_is_an_error_and_not_a_miss(self) -> None:
@@ -279,7 +347,7 @@ CARGO = (
     "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"1.2.3\"\n\n[workspace.dependencies]\n"
     "velesdb-core = { path = \"crates/velesdb-core\", version = \"1.2.3\" }\nserde = { version = \"1.2.3\" }\n"
 )
-USAGE = "usage: bump_version.py X.Y.Z [YYYY-MM-DD]  (release versions only, no pre-release suffix)\n"
+USAGE = "usage: bump_version.py [--memory] X.Y.Z [YYYY-MM-DD]  (release versions only, no pre-release suffix)\n"
 
 
 class RunTests(unittest.TestCase):
@@ -287,17 +355,19 @@ class RunTests(unittest.TestCase):
 
     FILES = {"Cargo.toml": CARGO, "a/pyproject.toml": 'version = "1.2.3"\n', "docs/G.md": "Applies to: velesdb-core 1.2.3\n"}
 
-    def run_main(self, argv: "list[str]", files: "dict[str, str]", targets=(), swept=()):
+    def run_main(self, argv: "list[str]", files: "dict[str, str]", targets=(), swept=(), memory=(), memory_swept=()):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         for name, text in files.items():
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text(text, encoding="utf-8")
-        saved = (bump.REPO_ROOT, bump.TARGETS, bump.swept_stamp_targets, sys.argv)
-        self.addCleanup(lambda: setattr(sys, "argv", saved[3]))
-        self.addCleanup(lambda: [setattr(bump, n, v) for n, v in zip(("REPO_ROOT", "TARGETS", "swept_stamp_targets"), saved)])
+        names = ("REPO_ROOT", "TARGETS", "swept_stamp_targets", "memory_targets", "memory_swept_targets")
+        saved = tuple(getattr(bump, n) for n in names) + (sys.argv,)
+        self.addCleanup(lambda: setattr(sys, "argv", saved[-1]))
+        self.addCleanup(lambda: [setattr(bump, n, v) for n, v in zip(names, saved)])
         bump.REPO_ROOT, bump.TARGETS, bump.swept_stamp_targets = root, list(targets), lambda: list(swept)
+        bump.memory_targets, bump.memory_swept_targets = lambda: list(memory), lambda: list(memory_swept)
         sys.argv = ["bump_version.py", *argv]
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -310,8 +380,36 @@ class RunTests(unittest.TestCase):
                 self.assertEqual(self.run_main(argv, self.FILES), (2, "", USAGE, self.FILES))
 
     def test_a_date_that_is_not_iso_is_a_usage_error_that_writes_nothing(self) -> None:
-        usage = "usage: bump_version.py X.Y.Z [YYYY-MM-DD]  (bump date must be ISO)\n"
+        usage = "usage: bump_version.py [--memory] X.Y.Z [YYYY-MM-DD]  (bump date must be ISO)\n"
         self.assertEqual(self.run_main(["9.8.7", "tomorrow"], self.FILES), (2, "", usage, self.FILES))
+
+    def test_a_memory_run_moves_the_memory_train_and_leaves_the_workspace(self) -> None:
+        files = {**self.FILES, "crates/velesdb-memory/Cargo.toml": 'version = "0.1.0"\n', "docs/M.md": "Applies to: velesdb-memory 0.1.0\n"}
+        code, out, err, after = self.run_main(
+            ["--memory", "0.2.0", "2027-02-03"],
+            files,
+            targets=[("a/pyproject.toml", "toml")],
+            swept=[("docs/G.md", "applies_to_stamp")],
+            memory=[("crates/velesdb-memory/Cargo.toml", "toml")],
+            memory_swept=[("docs/M.md", "applies_to_memory_stamp")],
+        )
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(
+            out,
+            "  OK   crates/velesdb-memory/Cargo.toml [toml]: 1\n"
+            "  OK   docs/M.md [applies_to_memory_stamp]: 1\n"
+            "\nBumped 2 location(s) to 0.2.0.\n"
+            "Next: run check-version-sync.py.\n",
+        )
+        self.assertEqual(
+            after,
+            {**files, "crates/velesdb-memory/Cargo.toml": 'version = "0.2.0"\n', "docs/M.md": "Applies to: velesdb-memory 0.2.0\n"},
+        )
+
+    def test_a_memory_run_takes_the_usage_of_a_workspace_run(self) -> None:
+        for argv in (["--memory"], ["--memory", "0.2"], ["--memory", "0.2.0-rc1"]):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.run_main(argv, self.FILES), (2, "", USAGE, self.FILES))
 
     def test_a_run_reports_each_target_and_skips_a_missing_file(self) -> None:
         code, out, err, after = self.run_main(

@@ -194,6 +194,14 @@ class ReleaseChannelMemoryCadenceTests(unittest.TestCase):
         self.addCleanup(path.unlink)
         self.assertEqual(cvs._read_release_memory_cadence(path), "0.18.0")
 
+    def test_the_version_is_read_in_the_row_and_not_on_the_line_after_it(self):
+        path = _readme(self.ROW.format(version="0.18.0").replace(" |\n", " |\nvelesdb-memory (0.1.0 cadence, via x)\n"))
+        self.addCleanup(path.unlink)
+        self.assertEqual(cvs._read_release_memory_cadence(path), "0.18.0")
+        path.write_text("| a | b |\nvelesdb-memory (0.1.0 cadence, via x)\n", encoding="utf-8")
+        with self.assertRaises(RuntimeError):
+            cvs._read_release_memory_cadence(path)
+
     def test_a_page_without_the_row_is_an_error_not_a_silent_skip(self):
         path = _readme("| Channel | Artifacts |\n|---|---|\n| **crates.io** | velesdb-core |\n")
         self.addCleanup(path.unlink)
