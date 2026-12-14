@@ -162,6 +162,12 @@ pub enum ValidationErrorKind {
     /// Vector groups need ranked base rows. A RIGHT or FULL JOIN can emit
     /// rows without a base point to score.
     UnscoredOuterGroup,
+    /// A vector or graph predicate in a MATCH `WHERE` that no MATCH runs: a
+    /// `vector NEAR` under `OR` / `NOT`, a second `NEAR`, a `NEAR` beside
+    /// `similarity()` or over a pattern with a relationship, a `NEAR_FUSED`,
+    /// a `SPARSE_NEAR`, or a graph `MATCH (...)` predicate. A single AND-ed
+    /// `NEAR` over a one-node pattern ranks the rows and is not refused.
+    UnsupportedMatchPredicate,
 }
 
 /// What a kind says about itself: its stable code and its default message.
@@ -185,7 +191,7 @@ use ValidationErrorKind as Kind;
 /// discriminant, so a new kind is one variant and one row, and no branch
 /// anywhere. The build checks every row sits at the index of the kind it
 /// names; `validation_types_tests` checks the codes are `V001..` without a gap.
-const KIND_TEXTS: [KindText; 20] = [
+const KIND_TEXTS: [KindText; 21] = [
     text(
         Kind::MultipleSimilarity,
         "V001",
@@ -269,6 +275,11 @@ const KIND_TEXTS: [KindText; 20] = [
         Kind::UnscoredOuterGroup,
         "V020",
         "Vector GROUP BY with RIGHT or FULL JOIN cannot rank rows without a base point",
+    ),
+    text(
+        Kind::UnsupportedMatchPredicate,
+        "V021",
+        "Vector or graph predicate a MATCH WHERE cannot run",
     ),
 ];
 

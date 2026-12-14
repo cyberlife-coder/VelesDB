@@ -9,6 +9,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (VelesQL): a `vector NEAR` in a MATCH `WHERE` ranks the rows,
+  and every other vector predicate there is refused (`V021`)** (core, WASM,
+  2026-12-14). A MATCH `WHERE` read each `vector NEAR`, `NEAR_FUSED`,
+  `SPARSE_NEAR` and graph `MATCH (...)` predicate as TRUE: `MATCH (d:Doc)
+  WHERE vector NEAR $q RETURN d LIMIT 5` returned five nodes in scan order,
+  whatever `$q` — on every surface, since the guide's Quick Start used it.
+  After: one `vector NEAR`, AND-ed with the rest of the `WHERE`, over a
+  pattern of one node, scores every node the pattern matches by its own
+  vector and returns them best first, each row carrying the score (a RETURN
+  `ORDER BY` overrides the order, `LIMIT` applies last), with the same ids
+  and scores on the core and WASM executors (`match_near_cases`). Every
+  other shape is refused at validation with the new code `V021`
+  (`UnsupportedMatchPredicate`) before any row is read: a `NEAR` under `OR`
+  / `NOT`, a second `NEAR`, a `NEAR` beside `similarity()`, a `NEAR` over a
+  pattern with a relationship, `NEAR_FUSED`, `SPARSE_NEAR` and a graph
+  `MATCH (...)` predicate. A text predicate (`d.title MATCH 'alpha'`) is not
+  refused. A request vector (REST `/match`'s `vector`, `match_query(...,
+  vector=)`) beside a `NEAR` is refused too: each would rank the rows.
+  Migration from 8.2.0: a MATCH that relied on the predicate being ignored
+  drops it; on a pattern with a relationship, write `similarity(alias.field,
+  $q) > threshold` to filter and `ORDER BY similarity()` to rank. The ranking
+  is a scan, not an index lookup: every node the pattern matches is scored,
+  so the statement is bounded by the `max_cardinality` guard-rail and fails
+  with `VELES-027` (`Cardinality exceeded`) past it instead of returning the
+  unranked rows it used to — narrow the pattern, or use `SELECT ... WHERE
+  vector NEAR $q`, which the index serves (the index-served MATCH path is
+  registered in `docs/TECH_DEBT_REGISTRY.md`). The WASM executor also stops
+  collapsing a one-node pattern with an unnamed node into one row: `MATCH
+  (:Doc) RETURN *` has a row per `Doc`, as in core.
+
 - **BREAKING (Python): the three `GraphStore` traversals take one calling
   form** (python, 2026-12-14). `traverse_bfs` and `traverse_dfs` were
   keyword-only (`source=`, `max_depth=`, …) while `traverse_bfs_streaming`

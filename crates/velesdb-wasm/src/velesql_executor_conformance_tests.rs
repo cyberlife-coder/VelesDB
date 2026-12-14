@@ -54,6 +54,8 @@ struct Fixture {
     setops_cases: Vec<Case>,
     #[serde(default)]
     match_cases: Vec<MatchCase>,
+    /// MATCH statements a `vector NEAR` ranks.
+    match_near_cases: Vec<MatchNearCase>,
     /// Vectors bound to `$name` in every vector, DML and projection case.
     #[serde(default)]
     query_params: Value,
@@ -98,6 +100,17 @@ struct Case {
     /// Per-row scores, in `expect_ids` order, for cases a vector ranks.
     #[serde(default)]
     expect_scores: Option<Vec<f32>>,
+}
+
+/// A MATCH whose `WHERE` ranks its rows by a `vector NEAR`: the flattened
+/// [`Case`] compares each row's id (the node the pattern binds) and score.
+#[derive(Deserialize)]
+struct MatchNearCase {
+    /// Bindings added to `query_params`: the `_collection` the MATCH reads.
+    #[serde(default)]
+    params: serde_json::Map<String, Value>,
+    #[serde(flatten)]
+    check: Case,
 }
 
 /// A query core refuses; the WASM executor must refuse it too.
@@ -477,6 +490,26 @@ fn test_wasm_velesql_executor_match_cases() {
             "WASM match conformance mismatch for case {}: query={:?}",
             case.id, case.query
         );
+    }
+}
+
+/// A `vector NEAR` in a MATCH `WHERE` ranks the rows as core ranks them:
+/// ids in order and each row's score, on both metric directions.
+#[test]
+fn test_wasm_velesql_executor_match_near_cases() {
+    let fixture = load_fixture();
+    let mut db = build_dataset(&fixture.dataset);
+    for extra in &fixture.extra_collections {
+        seed_dataset(&mut db, extra);
+    }
+    assert!(!fixture.match_near_cases.is_empty());
+    for case in &fixture.match_near_cases {
+        let mut bound = fixture.query_params.clone();
+        if let Value::Object(map) = &mut bound {
+            map.extend(case.params.clone());
+        }
+        let params = serde_json::to_string(&bound).expect("test: serialize case params");
+        assert_case(&mut db, &case.check, Some(&params));
     }
 }
 

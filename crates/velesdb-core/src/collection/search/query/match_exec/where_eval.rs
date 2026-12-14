@@ -175,12 +175,17 @@ impl Collection {
             | Condition::Contains(_)
             | Condition::GeoDistance(_)
             | Condition::GeoBbox(_) => self.evaluate_metadata_condition_for_node(ctx, condition),
-            // VectorSearch, VectorFusedSearch, SparseVectorSearch, and GraphMatch
-            // are handled separately in `execute_match_with_similarity`.
-            Condition::VectorSearch(_)
-            | Condition::VectorFusedSearch(_)
+            // The one `vector NEAR` a MATCH runs is AND-required and ranks
+            // the rows (`match_exec::near`): as a filter it admits every row.
+            Condition::VectorSearch(_) => Ok(Some(true)),
+            // `validate_match_clause` (V021) refuses these before any row is
+            // read; reading one as TRUE would ignore what the query asked.
+            Condition::VectorFusedSearch(_)
             | Condition::SparseVectorSearch(_)
-            | Condition::GraphMatch(_) => Ok(Some(true)),
+            | Condition::GraphMatch(_) => Err(crate::error::Error::Internal(
+                "a MATCH WHERE vector or graph predicate reached row evaluation unvalidated"
+                    .to_string(),
+            )),
         }
     }
 

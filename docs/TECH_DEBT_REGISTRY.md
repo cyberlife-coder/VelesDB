@@ -185,3 +185,38 @@ shared backing store is a deliberate, honest design choice, not residual debt.
 
 ---
 Last updated: 2026-07-25 · Applies to: velesdb-core 8.2.0
+
+---
+
+## MATCH `vector NEAR` — ranked scan, not served by the vector index
+
+**Audit finding**: H7 of the code-contract audit and its round-2 review item
+r1-2 (internal reports, not kept in this repository).
+
+**Summary**: `MATCH (d:Doc) WHERE vector NEAR $q RETURN d LIMIT k` ranks the
+nodes the pattern matches by scoring **every** one of them against `$q`
+(`Collection::match_rows_ranked`, `match_exec/near.rs`; the WASM walk does
+the same). The HNSW index is not consulted, so the cost follows the pattern's
+match count rather than `k`.
+
+**Why this shape exists**: before the audit fix the predicate read TRUE and
+the query returned unranked rows; making it rank, with the walk the
+`similarity()`-scored MATCH already used, closed the silent no-op without a
+second execution path. Serving it from the index needs a filtered top-k
+search whose filter is the pattern (label, inline properties, the rest of
+the `WHERE`) and a fallback when the filter is selective enough that the
+index returns fewer than `k` matching nodes.
+
+**Mitigation in place**: the walk is bounded by the `max_cardinality`
+guard-rail and refuses the first row past it with `VELES-027`
+(`Cardinality exceeded`) instead of ranking a truncated set; the
+specification, the multi-model guide and the CHANGELOG state that the
+predicate is a scan and point large collections at
+`SELECT ... WHERE vector NEAR $q`.
+
+**Remediation plan**: add an index-served strategy to the MATCH planner for
+the one-node `NEAR` shape — seed from the index nearest-first and grow the
+seed set until `LIMIT` rows pass the pattern and the `WHERE`, as the
+`VectorFirst` strategy does for a `similarity()` threshold — keeping the scan
+as the fallback; the conformance cases (`match_near_cases`) fix the rows both
+paths must return.

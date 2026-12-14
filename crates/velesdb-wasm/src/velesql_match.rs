@@ -8,46 +8,75 @@
 //! message.
 
 use velesdb_core::velesql::{
-    Condition, Direction, GraphPattern, NodePattern, Query, RelationshipPattern,
+    Condition, Direction, GraphPattern, MatchClause, NodePattern, Query, RelationshipPattern,
 };
 
 use crate::database::DatabaseInner;
 use crate::exec_error::ExecError;
 use crate::graph_store::{WasmEdge, WasmGraphNode, WasmGraphStore};
 use crate::velesql_match_nodes::MatchNodes;
-use crate::velesql_match_orderby::{
-    order_and_limit, BoundElement, MatchBinding, MatchCandidate, MatchOrder,
-};
+use crate::velesql_match_orderby::{order_and_limit, BoundElement, MatchCandidate, MatchOrder};
+use crate::velesql_match_rows::{build_match_row, row_signature, where_scope};
 use crate::velesql_match_score::{
     check_query_vectors, where_holds, where_score, BoundNode, MatchScoring,
 };
 use crate::velesql_match_sources::Annotations;
-use crate::velesql_result::QueryResultRow;
 use crate::velesql_value::Params;
 use velesdb_core::distance::rank_scores;
 
 /// Runs a MATCH and returns its rows as ordered, limited candidates — the
-/// alias-keyed row together with what it binds ([`MatchBinding`]). Callers
+/// alias-keyed row together with what it binds
+/// ([`crate::velesql_match_orderby::MatchBinding`]). Callers
 /// go through [`crate::velesql_graph::match_candidates_gated`], which puts
 /// the read gate in front.
 ///
-/// Only single-pattern MATCH is supported in the WASM executor. A query
-/// with multiple comma-separated patterns (e.g.
-/// `MATCH (a:X), (b:Y) RETURN a, b`) surfaces a clear error so callers
-/// know to use the persistent core backend (Devin Review Finding K) —
-/// rather than silently dropping all patterns after the first.
+/// Only single-pattern MATCH is supported in the WASM executor
+/// ([`single_pattern_clause`]).
+///
+/// A `vector NEAR` in WHERE ranks the rows as a request vector does: core's
+/// rule ([`velesdb_core::velesql::match_near`]) says which one, and the walk
+/// scores it through the same [`MatchScoring`].
 pub(crate) fn match_candidates(
     db: &mut DatabaseInner,
     query: &Query,
     params: &Params,
     scoring: Option<&MatchScoring>,
 ) -> Result<Vec<MatchCandidate>, ExecError> {
+    let Some(clause) = single_pattern_clause(query)? else {
+        return Ok(Vec::new());
+    };
+    // Inline pattern properties take the caller's `$name` values, as in core.
+    let clause = &velesdb_core::velesql::bind_match_clause(clause, params)?;
+    validate_pattern(&clause.patterns[0])?;
+    let near = MatchScoring::from_near(clause, params, scoring)?;
+    let annotations = Annotations::resolve(db, clause)?;
+    let (name, store) = inferred_graph_store(db, params)?;
+    let collection = db.get_shared_store(&name).ok();
+    let graph = store.borrow();
+    let points = collection.as_ref().map(|c| c.borrow());
+    let run = MatchRun {
+        clause,
+        params,
+        scoring: near.as_ref().or(scoring),
+    };
+    run.rows(
+        &name,
+        &MatchNodes::new(&graph, points.as_deref()),
+        annotations,
+    )
+}
+
+/// The clause of a MATCH with one pattern; `None` for a MATCH without a
+/// pattern, which has no row.
+///
+/// A query with several comma-separated patterns (e.g.
+/// `MATCH (a:X), (b:Y) RETURN a, b`) surfaces a clear error so callers
+/// know to use the persistent core backend (Devin Review Finding K) —
+/// rather than silently dropping all patterns after the first.
+fn single_pattern_clause(query: &Query) -> Result<Option<&MatchClause>, ExecError> {
     let Some(clause) = query.match_clause.as_ref() else {
         return Err(velesdb_core::Error::Internal("MATCH clause missing".to_string()).into());
     };
-    if clause.patterns.is_empty() {
-        return Ok(Vec::new());
-    }
     if clause.patterns.len() > 1 {
         return Err(ExecError::refused(format!(
             "Multi-pattern MATCH is not yet supported in WASM ({} patterns in this query). \
@@ -55,51 +84,63 @@ pub(crate) fn match_candidates(
             clause.patterns.len()
         )));
     }
-    // Inline pattern properties take the caller's `$name` values, as in core.
-    let clause = &velesdb_core::velesql::bind_match_clause(clause, params)?;
-    let pattern = &clause.patterns[0];
-    validate_pattern(pattern)?;
-    let annotations = Annotations::resolve(db, clause)?;
-    let (name, store) = inferred_graph_store(db, params)?;
-    let collection = db.get_shared_store(&name).ok();
-    let graph = store.borrow();
-    let points = collection.as_ref().map(|c| c.borrow());
-    let nodes = MatchNodes::new(&graph, points.as_deref());
-    check_query_vectors(&name, &nodes, clause, params, scoring)?;
-    let walk = PathWalk {
-        pattern,
-        where_clause: clause.where_clause.as_ref(),
-        params,
-        annotations,
-        scoring,
-        row_cap: row_cap(&clause.return_clause, scoring),
-        seen: std::cell::RefCell::default(),
-    };
-    let mut out = walk.walk_all(&nodes)?;
-    let higher_is_better = nodes
-        .vector_space()
-        .is_none_or(|(_, metric)| metric.higher_is_better());
-    if scoring.is_some() {
-        // REST `/match` with a query vector: rows by score, before ORDER BY.
-        sort_by_score(&mut out, higher_is_better);
+    Ok((!clause.patterns.is_empty()).then_some(clause))
+}
+
+/// One MATCH over its bound clause: what the walk reads and what ranks its
+/// rows.
+struct MatchRun<'a> {
+    clause: &'a MatchClause,
+    params: &'a Params,
+    /// The request's query vector, or the `vector NEAR` of WHERE.
+    scoring: Option<&'a MatchScoring>,
+}
+
+impl MatchRun<'_> {
+    /// Walks the pattern over `nodes` and returns the rows: by score when a
+    /// vector ranks them, then RETURN `ORDER BY` and `LIMIT`.
+    fn rows(
+        &self,
+        collection: &str,
+        nodes: &MatchNodes<'_>,
+        annotations: Annotations,
+    ) -> Result<Vec<MatchCandidate>, ExecError> {
+        check_query_vectors(collection, nodes, self.clause, self.params, self.scoring)?;
+        let walk = PathWalk {
+            pattern: &self.clause.patterns[0],
+            where_clause: self.clause.where_clause.as_ref(),
+            params: self.params,
+            annotations,
+            scoring: self.scoring,
+            row_cap: row_cap(&self.clause.return_clause, self.scoring),
+            seen: std::cell::RefCell::default(),
+        };
+        let mut out = walk.walk_all(nodes)?;
+        let higher_is_better = nodes
+            .vector_space()
+            .is_none_or(|(_, metric)| metric.higher_is_better());
+        if self.scoring.is_some() {
+            // Ranked by a vector: rows by score, before ORDER BY.
+            sort_by_score(&mut out, higher_is_better);
+        }
+        let order = MatchOrder {
+            higher_is_better,
+            nodes: Some(nodes),
+            params: self.params,
+        };
+        order_and_limit(
+            &mut out,
+            self.clause.return_clause.order_by.as_deref(),
+            self.clause.return_clause.limit,
+            &order,
+        )?;
+        Ok(out)
     }
-    let order = MatchOrder {
-        higher_is_better,
-        nodes: Some(&nodes),
-        params,
-    };
-    order_and_limit(
-        &mut out,
-        clause.return_clause.order_by.as_deref(),
-        clause.return_clause.limit,
-        &order,
-    )?;
-    Ok(out)
 }
 
 /// The row count the walk may stop at: `LIMIT`, when nothing reorders the
-/// rows before it applies — no RETURN `ORDER BY`, and no REST `/match`
-/// query vector, whose score sort runs first. [`order_and_limit`] then keeps
+/// rows before it applies — no RETURN `ORDER BY`, and no ranking vector
+/// (REST `/match`'s, or a `vector NEAR`), whose score sort runs first. [`order_and_limit`] then keeps
 /// the first `LIMIT` rows in walk order, which are exactly the rows the walk
 /// stopped at. Core's MATCH walk (its `RowBound`) stops at `LIMIT` on the
 /// same condition. Under an order every row is a candidate, so the walk runs
@@ -151,6 +192,17 @@ fn validate_pattern(pattern: &GraphPattern) -> Result<(), ExecError> {
     Ok(())
 }
 
+/// The bound nodes as WHERE and the scoring read them, in pattern order.
+fn bound_scope<'b>(bound: &'b [(&'b NodePattern, u64, WasmGraphNode)]) -> Vec<BoundNode<'b>> {
+    bound
+        .iter()
+        .map(|(pattern, id, _)| BoundNode {
+            alias: pattern.alias.as_deref(),
+            id: *id,
+        })
+        .collect()
+}
+
 /// The immutable inputs of one MATCH pattern walk.
 struct PathWalk<'p> {
     pattern: &'p GraphPattern,
@@ -158,12 +210,14 @@ struct PathWalk<'p> {
     params: &'p Params,
     /// The collections the pattern's `@collection` annotations name.
     annotations: Annotations,
-    /// REST `/match`'s query vector and threshold, when given.
+    /// The vector that ranks the rows — REST `/match`'s, with its threshold,
+    /// or a `vector NEAR`'s — when there is one.
     scoring: Option<&'p MatchScoring>,
     /// Stop once this many rows are collected ([`row_cap`]).
     row_cap: Option<usize>,
     /// Signatures of the rows already emitted: one row per distinct binding
-    /// of the named elements, as core dedups (`binding_signature`).
+    /// of the named elements, as core dedups (`binding_signature`) the rows
+    /// of a pattern with a relationship ([`Self::is_new_row`]).
     seen: std::cell::RefCell<std::collections::HashSet<Vec<(u8, String, u64)>>>,
 }
 
@@ -335,13 +389,7 @@ impl PathWalk<'_> {
             })
             .collect();
         let edges = self.bound_edges(nodes, path);
-        let scope: Vec<BoundNode<'_>> = bound
-            .iter()
-            .map(|(pattern, id, _)| BoundNode {
-                alias: pattern.alias.as_deref(),
-                id: *id,
-            })
-            .collect();
+        let scope = bound_scope(&bound);
         if !self.where_holds(nodes, &bound, &edges, &scope)? {
             return Ok(());
         }
@@ -350,7 +398,7 @@ impl PathWalk<'_> {
         let RowScore::Kept(score) = self.row_score(nodes, path, &scope)? else {
             return Ok(());
         };
-        if !self.seen.borrow_mut().insert(row_signature(&bound, &edges)) {
+        if !self.is_new_row(&bound, &edges) {
             return Ok(());
         }
         // Core's cardinality bound on the rows the walk holds before
@@ -360,8 +408,22 @@ impl PathWalk<'_> {
         Ok(())
     }
 
-    /// The row's score: REST `/match`'s query vector on the row's last node
-    /// when one is given, else the first WHERE `similarity()` leaf's.
+    /// Whether the row is one the walk has not emitted yet. A pattern of one
+    /// node emits a row per matching node, named or not, as core's one-node
+    /// walk does: `MATCH (:Doc) RETURN *` has a row for every `Doc`. Only the
+    /// paths of a pattern with a relationship share a binding signature.
+    fn is_new_row(
+        &self,
+        bound: &[(&NodePattern, u64, WasmGraphNode)],
+        edges: &[BoundElement],
+    ) -> bool {
+        self.pattern.relationships.is_empty()
+            || self.seen.borrow_mut().insert(row_signature(bound, edges))
+    }
+
+    /// The row's score: the ranking vector (REST `/match`'s, or a `vector
+    /// NEAR`'s) on the row's last node when there is one, else the first
+    /// WHERE `similarity()` leaf's.
     fn row_score(
         &self,
         nodes: &MatchNodes<'_>,
@@ -526,158 +588,6 @@ fn inferred_graph_store(
 
 /// Graph store a MATCH reads when nothing names one.
 const DEFAULT_GRAPH: &str = "graph";
-
-/// The payload a MATCH WHERE leaf reads, as core resolves its columns:
-///
-/// - `alias.prop` reads the element `alias` binds — a named node, or a named
-///   relationship's properties (core's `edge_targets`);
-/// - a bare column reads the walk's target, the last node bound (core's
-///   `resolve_target_id`), by its own payload `target_own` — an annotation is
-///   read through an alias only (core's `bound_alias`);
-/// - `id` reads the element's id, whatever its payload holds.
-///
-/// Unnamed elements are not addressable. An alias wins a collision with a
-/// target property of the same name.
-fn where_scope(
-    bound: &[(&NodePattern, u64, WasmGraphNode)],
-    edges: &[BoundElement],
-    target_own: Option<&serde_json::Value>,
-) -> serde_json::Value {
-    let mut map = match bound.last() {
-        Some((_, id, _)) => with_id(target_own, *id),
-        None => serde_json::Map::new(),
-    };
-    for (pattern, id, node) in bound {
-        if let Some(alias) = &pattern.alias {
-            map.insert(
-                alias.clone(),
-                serde_json::Value::Object(with_id(node.payload.as_ref(), *id)),
-            );
-        }
-    }
-    for edge in edges {
-        if let Some(alias) = &edge.alias {
-            map.insert(
-                alias.clone(),
-                serde_json::Value::Object(with_id(edge.payload.as_ref(), edge.id)),
-            );
-        }
-    }
-    serde_json::Value::Object(map)
-}
-
-/// The object of `payload` with `id` set to the element's id (a non-object
-/// payload reads as empty).
-fn with_id(
-    payload: Option<&serde_json::Value>,
-    id: u64,
-) -> serde_json::Map<String, serde_json::Value> {
-    let mut map = match payload {
-        Some(serde_json::Value::Object(map)) => map.clone(),
-        _ => serde_json::Map::new(),
-    };
-    map.insert("id".to_string(), crate::js_value::row_id_json(id));
-    map
-}
-
-/// What makes two rows the same row: the binding of every named node and
-/// named relationship, as core's `binding_signature` keys its dedup.
-fn row_signature(
-    bound: &[(&NodePattern, u64, WasmGraphNode)],
-    edges: &[BoundElement],
-) -> Vec<(u8, String, u64)> {
-    let mut signature: Vec<(u8, String, u64)> = bound
-        .iter()
-        .filter_map(|(pattern, id, _)| Some((0, pattern.alias.clone()?, *id)))
-        .chain(
-            edges
-                .iter()
-                .filter_map(|edge| Some((1, edge.alias.clone()?, edge.id))),
-        )
-        .collect();
-    signature.sort_unstable();
-    signature.dedup();
-    signature
-}
-
-// --- Row builders --------------------------------------------------------
-
-/// The row of a match, keyed as core orders and returns it:
-///
-/// - the alias-keyed JSON holds each *named* node as every clause read it
-///   (its annotated properties included);
-/// - the `executeQuery` row carries the walk's target as its id and, as its
-///   score, the row's score or else `1 / (hops + 1)` (core's
-///   `match_results_to_search_results`);
-/// - the ORDER BY tie-break baseline is core's `(target id, hops, edge ids)`
-///   (`sort_match_baseline`).
-fn build_match_row(
-    bound: &[(&NodePattern, u64, WasmGraphNode)],
-    edges: Vec<BoundElement>,
-    score: Option<f32>,
-) -> Result<MatchCandidate, ExecError> {
-    let mut map = serde_json::Map::new();
-    let mut nodes = Vec::with_capacity(bound.len());
-    for (pattern, id, data) in bound {
-        if let Some(alias) = &pattern.alias {
-            map.insert(alias.clone(), node_json(*id, data));
-        }
-        nodes.push(BoundElement {
-            alias: pattern.alias.clone(),
-            id: *id,
-            payload: data.payload.clone(),
-        });
-    }
-    let target = bound.last().map_or(0, |(_, id, _)| *id);
-    let hops = edges.len();
-    let baseline: Vec<u64> = [target, hops as u64]
-        .into_iter()
-        .chain(edges.iter().map(|edge| edge.id))
-        .collect();
-    // A pattern's hop count fits a u16 exactly (and an f32 from it).
-    let walk_score = 1.0 / (f32::from(u16::try_from(hops).unwrap_or(u16::MAX)) + 1.0);
-    let value = serde_json::Value::Object(map);
-    let row = QueryResultRow::synthetic(value.clone())?
-        .with_id(target)
-        .with_score(score.unwrap_or(walk_score));
-    Ok(MatchCandidate {
-        baseline,
-        value,
-        row,
-        binding: MatchBinding { nodes, edges },
-        score,
-    })
-}
-
-/// Builds the JSON shape returned for a single MATCH-bound node.
-///
-/// Layout: payload fields are flattened at the alias root so the returned
-/// object is symmetric with the MATCH WHERE scope (where `a.name` resolves
-/// at the root of the alias — see [`where_scope`]). Without this
-/// symmetry, `WHERE a.name = 'Alice'` filtered by root-level `name` but
-/// the returned JSON required `a.payload.name` — a scope mismatch for JS
-/// callers (Devin Review Finding O).
-///
-/// Collision rule: `id` and `labels` are reserved — the graph node id and
-/// the node's own label list always win over any same-named payload key.
-/// A MATCH targets the graph node identifier / label set, never a
-/// coincidentally-named payload field.
-fn node_json(id: u64, data: &WasmGraphNode) -> serde_json::Value {
-    let mut map = serde_json::Map::new();
-    if let Some(serde_json::Value::Object(obj)) = &data.payload {
-        for (k, v) in obj {
-            // Skip payload keys that would collide with reserved graph
-            // identifiers; they are re-inserted authoritatively below.
-            if k == "id" || k == "labels" {
-                continue;
-            }
-            map.insert(k.clone(), v.clone());
-        }
-    }
-    map.insert("id".to_string(), crate::js_value::row_id_json(id));
-    map.insert("labels".to_string(), serde_json::json!(data.labels.clone()));
-    serde_json::Value::Object(map)
-}
 
 #[cfg(test)]
 #[path = "velesql_match_path_tests.rs"]

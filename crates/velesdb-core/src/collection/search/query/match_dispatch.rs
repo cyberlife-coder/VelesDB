@@ -208,6 +208,12 @@ impl Collection {
         strategy: &crate::velesql::match_planner::MatchExecutionStrategy,
         sources: &super::match_exec::MatchSources,
     ) -> Result<Vec<super::match_exec::MatchResult>> {
+        // A `vector NEAR` in WHERE ranks the rows whatever the planner chose:
+        // they come back best first, and the finalizing steps keep that order
+        // unless RETURN has an ORDER BY.
+        if let Some(ranked) = self.match_near_ranked(match_clause, params, Some(ctx), sources)? {
+            return Ok(ranked);
+        }
         match strategy {
             crate::velesql::match_planner::MatchExecutionStrategy::VectorFirst {
                 top_k, ..

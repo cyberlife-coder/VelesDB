@@ -2263,6 +2263,50 @@ or arithmetic over a bare property identifier. An aggregate or a bare name
 validation with `V015`, before any traversal (see
 [Graph Patterns](guides/GRAPH_PATTERNS.md)).
 
+### Vector Predicates in WHERE
+
+A MATCH `WHERE` filters the rows the pattern binds. Two vector predicates run
+in it:
+
+| Predicate | What it does | Where |
+|-----------|--------------|-------|
+| `similarity(alias.field, $q) <op> t` | Compares one bound node's vector with a threshold; the row's score is its first `similarity()` leaf's | Any pattern, anywhere in the condition tree |
+| `vector NEAR $q` | **Ranks** the rows: every node the pattern and the rest of the `WHERE` keep is scored by its own vector in the collection's metric, best first | A pattern of one node, the `NEAR` AND-ed with the rest of the `WHERE`, once |
+
+```sql
+MATCH (d:Doc) WHERE d.category = 'tech' AND vector NEAR $q RETURN d LIMIT 10
+```
+
+A `NEAR` filters nothing by itself: without a `LIMIT` it returns every row,
+ordered. A RETURN `ORDER BY` overrides the score order and `LIMIT` applies
+last. A node that holds no vector is not returned.
+
+The ranking is a scan: the vector index does not serve it. Every node the
+pattern matches is scored, so the cost follows the pattern's match count, not
+`LIMIT`, and the walk is bounded by the `max_cardinality` guard-rail, which
+refuses the first row past it with `VELES-027` (`Cardinality exceeded`). On a
+large collection, narrow the pattern or use `SELECT ... WHERE vector NEAR $q`,
+which the index serves.
+
+Every other vector or graph predicate a MATCH `WHERE` can spell is refused at
+validation with `V021` (`UnsupportedMatchPredicate`), before any row is read,
+on both engines:
+
+- a `vector NEAR` under `OR` or `NOT`, a second `vector NEAR`, a `vector NEAR`
+  beside a `similarity()` (two rankings for one row), or a `vector NEAR` over
+  a pattern with a relationship or several nodes (`vector` does not say which
+  node it ranks);
+- `NEAR_FUSED` and `SPARSE_NEAR`;
+- a graph `MATCH (...)` predicate (a pattern belongs in the MATCH clause).
+
+A text `MATCH` (`d.title MATCH 'alpha'`) is not one of them: it filters,
+alone or beside a `NEAR`. Before this rule each refused predicate, and the
+`NEAR` itself, read TRUE and the query returned unranked rows.
+
+A request that carries its own query vector (REST `/match`'s `vector`, the
+SDKs' `vector=` argument) ranks the same way; giving one to a MATCH whose
+`WHERE` holds a `NEAR` is refused, since each would rank the rows.
+
 ### Pattern Syntax
 
 #### Node Patterns

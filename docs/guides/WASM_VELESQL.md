@@ -96,7 +96,9 @@ from `INSERT EDGE`. The walk is core's:
   RETURN alike; an annotation naming no collection refuses the MATCH.
 
 An `executeQuery` MATCH row carries the walk's target as its id and, as its
-score, the `similarity()` score or else `1 / (hops + 1)`, as core's rows do.
+score, the `similarity()` or `vector NEAR` score or else `1 / (hops + 1)`, as
+core's rows do. A pattern of one node has a row per matching node, named or
+not (`MATCH (:Doc) RETURN *` has a row for every `Doc`), as in core.
 
 `executeQuery` returns one alias-keyed object per MATCH row. `executeMatch`
 runs the same MATCH and returns a JSON string of rows in core's
@@ -122,6 +124,18 @@ a number.
 `projected` follows core's RETURN rules: `alias.property` under its `AS` alias or
 its text, `alias.id` for the element id, a bare alias as every `alias.key` plus
 `alias.id`, and `*` for every bound node.
+
+A `vector NEAR` in the WHERE ranks the rows, by core's rule
+(`velesql::match_near`): one `NEAR`, AND-ed with the rest of the WHERE, over a
+pattern of one node — `MATCH (d:Doc) WHERE vector NEAR $v AND d.year > 2020
+RETURN d LIMIT 5` — scores every node the pattern matches by its own vector
+and returns them best first; a RETURN `ORDER BY` overrides that order, and
+`executeMatch`'s own `vector` beside it is refused (two rankings). Every node
+the pattern matches is scored — no index serves the ranking — so the walk is
+bounded by the cardinality guard-rail (`VELES-027`), not by `LIMIT`. Any other
+vector predicate in a MATCH WHERE — a `NEAR` under `OR` / `NOT`, a second
+`NEAR`, a `NEAR` beside `similarity()` or over a pattern with a relationship,
+`NEAR_FUSED`, `SPARSE_NEAR` — is refused with `V021`, as in core.
 
 The nodes' vectors score `similarity()` as in core. `WHERE similarity(b.embedding,
 $v) > 0.8` scores the node `b` binds (a bare field: the row's last node), and
@@ -214,6 +228,7 @@ core's `QueryValidator` first, so a refusal carries the same `[Vnnn]` code.
 | `JOIN` (`INNER` / `LEFT` / `RIGHT` / `FULL`, any column) | Same joined rows | `join_cases` J001–J018 |
 | `INSERT` / `UPSERT` / `UPDATE` / `DELETE` | Same effect; a row and a `SET` list are bound by core's DML binder (`velesql::bind_insert_row`, `bind_update_assignments`), so the same refusals in the same words, an `UPDATE` or a `DELETE` resolves its collection, then refuses a WHERE holding a `similarity()`, `NEAR`, graph or full-text `MATCH` predicate with core's `VELES-010` before any `$name` is bound (`velesql::check_dml_where`), then an `UPDATE` binds before it reads a row (an unbound `$v` refuses it whatever its WHERE matches; a WHERE matching no row updates none), and a `DELETE` binds its WHERE before it reads the ids it names (`id = $id`, `id IN ($a, $b)`); a bound `vector` has the collection's dimension — one of another dimension refused with `VELES-004`, an empty one with `VELES-016`, every row of a vector collection storing a vector | `dml_cases` W001–W012, `velesql_exec_error_code_tests.rs` |
 | Fixed-length `MATCH`: hops, anonymous nodes, inline properties, `WHERE`, `ORDER BY` | Same rows; edges are stored beside the collection rather than on it (D004, storage only) | `match_cases` M001–M006; labels, relationship properties, repeated aliases and `@collection` against core's semantics in `velesql_match_parity_tests.rs` |
+| `vector NEAR` in a `MATCH` `WHERE` | Same ids and scores, on a similarity and on a distance metric; the same `V021` refusals | `match_near_cases` MN001–MN006, `rejected_cases` R034–R040 |
 | Shapes core's validator refuses; DML vector parameters of the wrong type; a query vector of another dimension, whatever the operator, boolean position, ORDER BY or MATCH plan; an unbound `DELETE … WHERE id = $id`; an `UPDATE` on a missing collection | Same `[Vnnn]` code; same `VELES-038` / `VELES-004` / `VELES-002`, carried as core's error | `rejected_cases` R001–R031 |
 | `NOW()` / `INTERVAL` | Same — `NOW()` reads the page's clock | `crates/velesdb-wasm/tests/velesql_temporal_web.rs` |
 

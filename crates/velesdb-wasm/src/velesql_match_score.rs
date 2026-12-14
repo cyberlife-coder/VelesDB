@@ -16,6 +16,12 @@
 //!   ([`velesdb_core::velesql::match_threshold_keeps`]), and rows are
 //!   ordered by score before any `ORDER BY`.
 //!
+//! - **`vector NEAR`** in WHERE ranks the rows as the query vector does,
+//!   without a threshold: core's rule
+//!   ([`velesdb_core::velesql::match_near`]) says which `NEAR` a MATCH runs
+//!   and refuses every other vector predicate (`V021`). As a filter the
+//!   `NEAR` admits every row.
+//!
 //! Every query vector — this one and each `similarity()`'s — is checked
 //! against the collection before the walk, by core's
 //! [`velesdb_core::velesql::QueryVectorTarget`] (`velesql_match`).
@@ -26,8 +32,9 @@ use crate::exec_error::ExecError;
 use crate::velesql_match_nodes::MatchNodes;
 use crate::velesql_value::Params;
 
-/// REST `/match`'s query vector and threshold, built only through
-/// [`MatchScoring::from_request`], which applies core's threshold rule once.
+/// The vector that ranks a MATCH's rows: REST `/match`'s query vector and
+/// threshold ([`MatchScoring::from_request`], which applies core's threshold
+/// rule once), or the `vector NEAR` of WHERE ([`MatchScoring::from_near`]).
 #[derive(Debug, Clone)]
 pub(crate) struct MatchScoring {
     vector: Vec<f32>,
@@ -52,6 +59,33 @@ impl MatchScoring {
     ) -> Result<Option<Self>, ExecError> {
         velesdb_core::velesql::validate_match_threshold(vector.as_deref(), threshold)?;
         Ok(vector.map(|vector| Self { vector, threshold }))
+    }
+
+    /// The scoring of the `vector NEAR` the clause's WHERE AND-requires
+    /// ([`velesdb_core::velesql::match_near`]): `None` when it holds none.
+    ///
+    /// # Errors
+    ///
+    /// Core's `V021` for a vector predicate no MATCH runs, its `Error::Query`
+    /// for a `NEAR` beside the request's own vector (`request`), and a
+    /// parameter error for a `NEAR` vector that is unbound or not a vector.
+    pub(crate) fn from_near(
+        clause: &MatchClause,
+        params: &Params,
+        request: Option<&Self>,
+    ) -> Result<Option<Self>, ExecError> {
+        if request.is_some() {
+            velesdb_core::velesql::refuse_vector_beside_near(clause)?;
+        }
+        let Some(near) =
+            velesdb_core::velesql::match_near(clause).map_err(velesdb_core::Error::from)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            vector: velesdb_core::velesql::bind_vector(near, params)?,
+            threshold: None,
+        }))
     }
 
     /// The query vector, which the walk checks against the collection
@@ -140,6 +174,9 @@ fn where_truth(
                 )
             },
         )),
+        // The one `vector NEAR` a MATCH runs ranks the rows
+        // (`MatchScoring::from_near`); core's validator refuses the others.
+        Condition::VectorSearch(_) => Ok(Some(true)),
         other => other_leaf(other),
     })
 }
@@ -197,3 +234,7 @@ fn leaf_score(
 #[cfg(test)]
 #[path = "velesql_match_score_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "velesql_match_near_tests.rs"]
+mod near_tests;

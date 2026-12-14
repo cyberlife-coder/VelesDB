@@ -107,9 +107,13 @@ impl QueryValidator {
     ///
     /// Returns [`ValidationErrorKind::UnsupportedMatchOrderBy`] (`V015`) for
     /// an `ORDER BY` the MATCH executor cannot sort by (the rule lives in
-    /// `validation_match_order.rs`).
+    /// `validation_match_order.rs`), and
+    /// [`ValidationErrorKind::UnsupportedMatchPredicate`] (`V021`) for a
+    /// vector or graph predicate in its `WHERE` that no MATCH runs
+    /// (`validation_match_where.rs`).
     pub fn validate_match_clause(clause: &super::MatchClause) -> Result<(), ValidationError> {
-        super::validation_match_order::validate_match_order_by(clause)
+        super::validation_match_order::validate_match_order_by(clause)?;
+        super::validation_match_where::match_near(clause).map(|_| ())
     }
 
     /// Validates a single SELECT statement (main or compound operand).

@@ -1,6 +1,8 @@
 //! The score order of a browser MATCH, before any RETURN ORDER BY.
 
 use super::*;
+use crate::velesql_match_orderby::MatchBinding;
+use crate::velesql_result::QueryResultRow;
 
 fn scored(node_id: u64, score: Option<f32>) -> MatchCandidate {
     let value = serde_json::json!({});

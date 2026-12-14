@@ -161,6 +161,9 @@ mod validation_fusion;
 mod validation_match_order;
 #[cfg(test)]
 mod validation_match_order_tests;
+mod validation_match_where;
+#[cfg(test)]
+mod validation_match_where_tests;
 #[cfg(test)]
 mod validation_parity_tests;
 #[cfg(test)]
@@ -379,3 +382,4 @@ pub use planner::{
 };
 pub use projection_item::{parse_projection_item, parse_property_path, ProjectionItem};
 pub use validation::{QueryValidator, ValidationConfig, ValidationError, ValidationErrorKind};
+pub use validation_match_where::{match_near, refuse_vector_beside_near};

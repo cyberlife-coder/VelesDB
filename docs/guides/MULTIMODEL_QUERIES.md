@@ -4,6 +4,10 @@ VelesDB supports **multi-model queries** that combine vector similarity, graph t
 
 ## Quick Start
 
+Each example ranks the `Doc` nodes of one collection by their own vector: a
+`vector NEAR` in the `WHERE` of a MATCH over a one-node pattern scores every
+node the pattern matches and returns them best first.
+
 ### Python
 ```python
 import velesdb
@@ -11,14 +15,13 @@ import velesdb
 db = velesdb.Database("./data")
 collection = db.get_collection("documents")
 
-# Multi-model query: vector similarity + graph context
-results = collection.query(
+rows = collection.match_query(
     "MATCH (d:Doc) WHERE vector NEAR $q RETURN d LIMIT 20",
-    params={"q": query_embedding}
+    params={"q": query_embedding},
 )
 
-for r in results:
-    print(f"Node: {r['node_id']}, Score: {r['fused_score']:.3f}")
+for row in rows:
+    print(f"Node: {row['node_id']}, Score: {row['score']:.3f}")
 ```
 
 ### TypeScript
@@ -28,13 +31,13 @@ import { VelesDB } from '@wiscale/velesdb-sdk';
 const db = new VelesDB({ url: 'http://localhost:8080', backend: 'rest' });
 await db.init();
 
-const response = await db.query('documents', 
+const response = await db.matchQuery('documents',
     'MATCH (d:Doc) WHERE vector NEAR $q RETURN d LIMIT 20',
     { q: queryVector }
 );
 
 response.results.forEach(r => {
-    console.log(`Node: ${r.nodeId}, Score: ${r.fusedScore.toFixed(3)}`);
+    console.log(`Node: ${r.bindings.d}, Score: ${r.score?.toFixed(3)}`);
 });
 ```
 
@@ -43,12 +46,16 @@ response.results.forEach(r => {
 use velesdb_core::{Database, velesql::Parser};
 
 let db = Database::open("./data")?;
-let collection = db.get_vector_collection("documents").unwrap();
 
 let query = Parser::parse("MATCH (d:Doc) WHERE vector NEAR $q RETURN d LIMIT 20")?;
-let params = [("q".to_string(), serde_json::json!(query_vector))].into();
+// A top-level MATCH has no FROM: `_collection` names the collection it reads.
+let params = [
+    ("q".to_string(), serde_json::json!(query_vector)),
+    ("_collection".to_string(), serde_json::json!("documents")),
+]
+.into();
 
-let results = collection.execute_query(&query, &params)?;
+let results = db.execute_query(&query, &params)?;
 for r in results {
     println!("Node: {}, Score: {:.3}", r.point.id, r.score);
 }
@@ -56,26 +63,60 @@ for r in results {
 
 ### Tauri (Desktop)
 ```typescript
-import { invoke } from '@tauri-apps/api/tauri';
+import { invoke } from '@tauri-apps/api/core';
 
-const results = await invoke('plugin:velesdb|query', {
-    query: 'MATCH (d:Doc) WHERE vector NEAR $q RETURN d LIMIT 20',
-    params: { q: queryVector }
+const response = await invoke('plugin:velesdb|query', {
+    request: {
+        query: 'MATCH (d:Doc) WHERE vector NEAR $q RETURN d LIMIT 20',
+        params: { q: queryVector },
+        collection: 'documents',
+    },
 });
 ```
 
+### What a `NEAR` in a MATCH does, and what bounds it
+
+- It **ranks**, it does not filter: every node the pattern and the rest of the
+  `WHERE` keep is scored against the vector, in the collection's metric, and
+  the rows come back best first. A RETURN `ORDER BY` overrides that order;
+  `LIMIT` applies after it.
+- It is a scan, not an index lookup: the vector index is not used, so the
+  cost grows with the number of nodes the pattern matches, not with `LIMIT`.
+  The walk is bounded by the `max_cardinality` guard-rail and refuses the
+  first row past it with `VELES-027` (`Cardinality exceeded`). Narrow the
+  pattern (a label, inline properties, a metadata condition) on a large
+  collection, or use `SELECT ... WHERE vector NEAR $q`, which is served by
+  the index.
+- One shape runs: a single `vector NEAR`, AND-ed with the rest of the
+  `WHERE`, over a pattern of one node. A `NEAR` under `OR` / `NOT`, a second
+  `NEAR`, a `NEAR` beside `similarity()`, a `NEAR` over a pattern with a
+  relationship, `NEAR_FUSED`, `SPARSE_NEAR` and a graph `MATCH (...)`
+  predicate are refused with `V021` before any row is read. On a path, score
+  a named node with `similarity(alias.field, $q) > threshold`.
+
 ## Result Format
 
-All SDKs return results in a unified **HybridResult** format:
+A MATCH row carries the node ids its pattern binds, its `score` when a
+`vector NEAR` or a `similarity()` scored it, its depth, and the properties
+`RETURN` projects. Each surface spells that row its own way:
+
+| Surface | Row |
+|---------|-----|
+| Python `match_query` | `dict` with `node_id`, `score`, `depth`, `bindings`, `projected` |
+| TypeScript `matchQuery`, REST `/match` | `{ bindings, score?, depth, projected }` |
+| Rust `execute_query` | `SearchResult` (`point.id`, `score`, payload) |
+| Tauri `query` | `HybridResult`, below |
+
+The Tauri plugin's `query` command returns **HybridResult** rows:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `nodeId` / `node_id` | u64 | Point/node identifier |
-| `vectorScore` / `vector_score` | f32? | Vector similarity score: the `vector_score` component core tagged the row with (every row a vector scored carries one); `null` on a row no vector scored |
-| `graphScore` / `graph_score` | f32? | Graph relevance score |
-| `fusedScore` / `fused_score` | f32 | Combined score |
+| `nodeId` | u64 | Point/node identifier |
+| `vectorScore` | f32? | Vector similarity score: the `vector_score` component core tagged the row with (every row a vector scored carries one); `null` on a row no vector scored |
+| `graphScore` | f32? | Reserved: no search path populates a graph component |
+| `fusedScore` | f32 | The row's score |
 | `bindings` | object? | Matched node properties |
-| `columnData` / `column_data` | object? | JOIN data (future) |
+| `columnData` | object? | JOIN data (future) |
 
 ## VelesQL Syntax
 
@@ -90,9 +131,15 @@ SELECT * FROM collection WHERE similarity(vector, $query) > 0.8 LIMIT 10
 
 ### Graph Traversal (MATCH)
 ```sql
--- Find connected nodes
+-- Rank the nodes of a one-node pattern by their vector
+MATCH (doc:Document)
+WHERE doc.year > 2020 AND vector NEAR $query
+RETURN doc
+LIMIT 20
+
+-- On a path, score a named node with similarity()
 MATCH (doc:Document)-[:REFERENCES]->(ref:Document)
-WHERE vector NEAR $query
+WHERE similarity(ref.embedding, $query) > 0.8
 RETURN doc, ref
 LIMIT 20
 ```
@@ -194,6 +241,8 @@ When combining vector and graph results:
 | `Collection not found` | Wrong collection name | Check collection exists with `db.list_collections()` |
 | `Unknown column` | Invalid field in WHERE | Verify field exists in payload |
 | `Dimension mismatch` | Vector size ≠ collection dimension | Check embedding dimension |
+| `[V021] Vector or graph predicate a MATCH WHERE cannot run` | A `NEAR` under `OR`/`NOT`, over a path, twice, or beside `similarity()`; `NEAR_FUSED`, `SPARSE_NEAR` or a `MATCH (...)` predicate in a MATCH `WHERE` | Keep one AND-ed `vector NEAR` over a one-node pattern, or score a named node with `similarity(alias.field, $q) > t` |
+| `VELES-027 Cardinality exceeded` on a MATCH with `NEAR` | The pattern matches more nodes than `max_cardinality`: the `NEAR` scores each of them | Narrow the pattern, or use `SELECT ... WHERE vector NEAR $q` |
 
 ### Performance Tips
 

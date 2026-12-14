@@ -17,7 +17,6 @@ use crate::distance::rank_scores;
 use crate::error::Result;
 use crate::point::SearchResult;
 use crate::storage::{PayloadStorage, VectorStorage};
-use crate::validation::validate_dimension_match;
 use std::collections::HashMap;
 
 /// Bundled invariant state for projecting one match result's RETURN items.
@@ -323,70 +322,19 @@ impl Collection {
         sources: &super::MatchSources,
     ) -> Result<Vec<MatchResult>> {
         self.validate_scored_match(match_clause, query_vector, similarity_threshold, params)?;
-        // Raw traversal results (no ORDER BY/LIMIT yet): the similarity score is
-        // computed below, then the shared finalize step applies ORDER BY + LIMIT.
-        // The score sort reorders the rows, so the walk reads every one of them
-        // instead of stopping at LIMIT.
-        let results = self.execute_match_reading(
-            match_clause,
-            params,
-            None,
-            sources,
-            super::RowOrder::Rescored,
-        )?;
-
-        if results.is_empty() {
-            return Ok(results);
-        }
-
-        let config = self.storage.config.read();
-        let metric = config.metric;
-        let expected_dimension = config.dimension;
-        drop(config);
-
-        // Hoist every storage lock once for the entire scoring loop, in the
-        // cross-collection order (vector_storage(2) before payload_storage(3)
-        // within a collection — see tests/tokio_blocking_lock_contention_repro.rs).
-        let reads = super::MatchReads::acquire(self, sources);
-        let memo = super::PayloadMemo::with_annotations(&reads.payload, reads.annotations());
-        let higher_is_better = metric.higher_is_better();
-
-        let mut scored_results = self.score_match_results(
-            results,
-            &reads.vector,
-            &memo,
-            match_clause,
+        self.match_rows_ranked(&super::near::RankedMatch {
+            clause: match_clause,
             query_vector,
-            expected_dimension,
-            metric,
-            similarity_threshold,
-            higher_is_better,
-        )?;
-
-        // Release every guard BEFORE ordering: the ORDER BY paths
-        // (`order_by.rs`) acquire `config`, `vector_storage` and
-        // `payload_storage` themselves, so keeping these guards alive across
-        // `apply_match_order_by` would re-acquire locks this thread already
-        // holds — a deadlock as soon as one writer queues (parking_lot
-        // task-fair semantics) — and take `config` (rank 1) under ranks 2/3.
-        drop(memo);
-        drop(reads);
-
-        Self::sort_by_score(&mut scored_results, higher_is_better);
-
-        // A RETURN ORDER BY (when present) overrides the implicit score sort;
-        // then apply the shared post-sort LIMIT so this vector branch matches
-        // the SQL `/query` pipeline instead of returning score-ordered results.
-        self.apply_match_order_by(&mut scored_results, match_clause, params, sources)?;
-        if let Some(limit) = super::super::match_dispatch::match_return_limit(match_clause) {
-            scored_results.truncate(limit);
-        }
-
-        Ok(scored_results)
+            threshold: similarity_threshold,
+            params,
+            ctx: None,
+            sources,
+        })
     }
 
     /// Refuses a scored MATCH before the walk: a threshold core cannot apply,
-    /// a clause `QueryValidator` refuses, then the scoring vector and every
+    /// a clause `QueryValidator` refuses, a `vector NEAR` beside the request's
+    /// own vector (two rankings), then the scoring vector and every
     /// `similarity()` query vector the collection cannot score — a walk that
     /// finds no row must not turn a refusal into `[]`.
     fn validate_scored_match(
@@ -398,53 +346,8 @@ impl Collection {
     ) -> Result<()> {
         crate::velesql::validate_match_threshold(Some(query_vector), similarity_threshold)?;
         super::super::match_dispatch::validate_match_clause(match_clause)?;
+        crate::velesql::refuse_vector_beside_near(match_clause)?;
         self.check_match_query_vectors(match_clause, params, Some(query_vector))
-    }
-
-    /// Scores each match result by vector similarity against the query vector.
-    ///
-    /// Filters results below the threshold and projects RETURN properties.
-    #[allow(clippy::too_many_arguments)]
-    fn score_match_results(
-        &self,
-        results: Vec<MatchResult>,
-        vector_storage: &crate::storage::MmapStorage,
-        memo: &super::PayloadMemo<'_>,
-        match_clause: &crate::velesql::MatchClause,
-        query_vector: &[f32],
-        expected_dimension: usize,
-        metric: crate::distance::DistanceMetric,
-        similarity_threshold: Option<f32>,
-        higher_is_better: bool,
-    ) -> Result<Vec<MatchResult>> {
-        let mut scored_results = Vec::new();
-
-        for mut result in results {
-            if let Ok(Some(node_vector)) = vector_storage.retrieve(result.node_id) {
-                validate_dimension_match(expected_dimension, node_vector.len())?;
-
-                let score = metric.calculate(&node_vector, query_vector);
-
-                if crate::velesql::match_threshold_keeps(
-                    similarity_threshold,
-                    score,
-                    higher_is_better,
-                ) {
-                    result.score = Some(score);
-                    result.projected = self.project_properties_with_score(
-                        &result.bindings,
-                        &result.edge_bindings,
-                        &result.edge_paths,
-                        &match_clause.return_clause,
-                        Some(score),
-                        memo,
-                    );
-                    scored_results.push(result);
-                }
-            }
-        }
-
-        Ok(scored_results)
     }
 
     /// Sorts scored results by similarity — descending for similarity metrics,
