@@ -717,7 +717,10 @@ old episodes, on one clock:
   database's episodic store, which the engine cannot scope to one
   conversation. A memory reopened or cleared therefore continues after what
   is already stored — and an event stamped in the future by anything else
-  writing that store moves the clock there. Give each conversation its own
+  writing that store moves the clock there. Every memory on one `db_path`
+  in a process shares one agent memory and one clock
+  (`velesdb_common.open_agent_memory`): two chat memories there read one
+  conversation, stamped in one sequence. Give each conversation its own
   `db_path`.
 - **A store stamped in milliseconds stays in milliseconds.** Opening one
   (written by another client) emits a `UserWarning`; new events continue its

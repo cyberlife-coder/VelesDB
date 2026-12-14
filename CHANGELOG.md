@@ -2204,6 +2204,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Integrations: memories on one database read and stamp one store**
+  (integrations, 2026-12-14). The engine gives every
+  `Database.agent_memory()` call its own view of the episodic store, and
+  each LangChain and LlamaIndex memory made that call: two
+  `VelesDBChatMemory` on one path in one process saw disjoint conversations
+  until the database was reopened, and each stamped from its own clock, so
+  their stamps interleaved and could tie. After: the handle registry owns
+  one agent memory per database, with the clock its events are stamped
+  from (`velesdb_common.database.open_agent_memory`), and every memory
+  takes both from there. Memories on one path in one process asking for
+  another `dimension` than the open one are refused with a `ValueError`.
+  The engine's separate views remain for a caller of
+  `Database.agent_memory()`; that is an engine matter.
+
 - **LlamaIndex: the refusal of a keyword in a text mode reads as a call**
   (integrations, 2026-12-14). `query(..., search_quality="fast")` on a
   `TEXT_SEARCH` or `HYBRID` query raised `query in mode 'text_search'() got

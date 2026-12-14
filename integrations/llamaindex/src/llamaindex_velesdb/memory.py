@@ -18,16 +18,11 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 import velesdb
 
-from llamaindex_velesdb._common import (
-    make_initial_id_counter,
-    open_database as _open_database,
-)
+from llamaindex_velesdb._common import make_initial_id_counter
+from velesdb_common.database import open_agent_memory
 from velesdb_common.memory import (
     chronological,
     format_procedural_results,
-    newest_event_timestamp,
-    next_event_timestamp,
-    open_event_clock,
     parse_event_entry,
     resolve_procedure_id,
     store_procedure,
@@ -51,9 +46,12 @@ class _VelesDBMemoryBase:
     ) -> None:
         if not db_path:
             raise ValueError("db_path must not be empty")
-        self._db = _open_database(db_path, config)
+        # One agent memory, and one event clock, per database: every memory
+        # on ``db_path`` reads and stamps the same episodic store.
+        self._shared = open_agent_memory(db_path, dimension=dimension, config=config)
+        self._db = self._shared.database
         self._dimension = dimension
-        self._memory = self._db.agent_memory(dimension=dimension)
+        self._memory = self._shared.memory
 
 
 class _EventClock:
@@ -65,21 +63,19 @@ class _EventClock:
     :func:`velesdb_common.next_event_timestamp`).
     """
 
-    _memory: Any
-    _last_timestamp: int
+    _shared: Any
 
     def _open_clock(self) -> None:
-        """Start the clock of a store being opened."""
-        self._last_timestamp = open_event_clock(self._memory.episodic)
+        """Start the database's clock after what the store holds."""
+        self._shared.open_clock()
 
     def _restart_clock(self) -> None:
-        """Start the clock again from what the store holds now."""
-        self._last_timestamp = newest_event_timestamp(self._memory.episodic)
+        """Start the database's clock again from what the store holds now."""
+        self._shared.restart_clock()
 
     def _next_timestamp(self) -> int:
-        """Return the stamp of the next event and advance the clock."""
-        self._last_timestamp = next_event_timestamp(self._last_timestamp)
-        return self._last_timestamp
+        """Return the stamp of the next event from the database's clock."""
+        return self._shared.next_timestamp()
 
 
 class VelesDBSemanticMemory(_VelesDBMemoryBase):
@@ -149,12 +145,11 @@ class VelesDBSemanticMemory(_VelesDBMemoryBase):
         return self._memory.semantic.query(embedding, top_k=top_k)
 
     def clear(self) -> None:
-        """Reinitialize the AgentMemory handle.
+        """Keep the stored facts: the memory is the database's, shared.
 
-        The underlying VelesDB collection is not deleted; only the
-        in-process memory handle is reset.
+        Nothing is deleted and nothing in the process is reset; kept for the
+        memory classes' common interface.
         """
-        self._memory = self._db.agent_memory(dimension=self._dimension)
 
 
 class VelesDBEpisodicMemory(_EventClock, _VelesDBMemoryBase):
@@ -284,14 +279,13 @@ class VelesDBEpisodicMemory(_EventClock, _VelesDBMemoryBase):
         return chronological(self._memory.episodic.recent(limit=limit))
 
     def clear(self) -> None:
-        """Reinitialize the AgentMemory handle and reset the event counter.
+        """Reset the event counter.
 
         The underlying VelesDB collection is not deleted; only the
         in-process state is reset. The clock starts again at the newest
         stored event, so the next one still sorts after it.
         """
         self._event_counter = make_initial_id_counter()
-        self._memory = self._db.agent_memory(dimension=self._dimension)
         self._restart_clock()
 
 
@@ -568,4 +562,3 @@ class VelesDBProceduralMemory(_VelesDBMemoryBase):
         """
         self._name_to_id = {}
         self._id_counter = make_initial_id_counter()
-        self._memory = self._db.agent_memory(dimension=self._dimension)

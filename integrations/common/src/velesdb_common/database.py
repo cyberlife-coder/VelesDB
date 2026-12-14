@@ -11,6 +11,12 @@ a path that is open gets the handle that is.
 The registry holds the handles weakly: a handle is released, and the
 engine's lock with it, when its last user goes. Across processes the
 engine's lock remains — one process per database directory.
+
+The engine also gives every ``Database.agent_memory()`` call its own view of
+the episodic store: what one view records, another does not read until the
+database is reopened. So the registry owns one agent memory per database
+handle too (:func:`open_agent_memory`), with the clock that stamps its
+events, and every memory adapter takes both from here.
 """
 
 from __future__ import annotations
@@ -18,13 +24,15 @@ from __future__ import annotations
 import os
 import threading
 import weakref
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 from velesdb_common._binding import load_binding
+from velesdb_common.memory import next_event_timestamp, open_event_clock
 
 _LOCK = threading.RLock()
 _DATABASES: "weakref.WeakValueDictionary[str, Any]" = weakref.WeakValueDictionary()
 _SERVICES: "weakref.WeakValueDictionary[str, Any]" = weakref.WeakValueDictionary()
+_MEMORIES: "weakref.WeakValueDictionary[str, SharedAgentMemory]" = weakref.WeakValueDictionary()
 # What each open handle was opened with: a second user that asks for
 # something else cannot have it, the handle is open already.
 _OPENED_WITH: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDictionary()
@@ -132,10 +140,91 @@ def open_memory_service(path: Any, **options: Any) -> Any:
     return _shared(_SERVICES, path, "set of options", options or None, _open)
 
 
+class SharedAgentMemory:
+    """The one agent memory of a database handle, and the clock of its events.
+
+    ``memory`` is the binding's ``AgentMemory``; ``database`` is the handle
+    it belongs to, held for as long as this object lives. The clock is
+    shared too: every memory that writes episodic events on the database
+    stamps through :meth:`next_timestamp`, so no two events tie and none
+    sorts before one recorded earlier.
+    """
+
+    def __init__(self, database: Any, dimension: int) -> None:
+        self.database = database
+        self.dimension = dimension
+        self.memory = database.agent_memory(dimension=dimension)
+        self._last = 0
+        self._clock_lock = threading.Lock()
+
+    def open_clock(self) -> None:
+        """Start the clock after the newest stored event, for a new user.
+
+        :func:`velesdb_common.open_event_clock` reads the store (and warns
+        for one stamped in milliseconds); the clock never moves back.
+        """
+        newest = open_event_clock(self.memory.episodic)
+        with self._clock_lock:
+            self._last = max(self._last, newest)
+
+    def restart_clock(self) -> None:
+        """Set the clock to the newest stored event, after events were deleted."""
+        newest = open_event_clock(self.memory.episodic)
+        with self._clock_lock:
+            self._last = newest
+
+    def next_timestamp(self) -> int:
+        """The stamp of the next event: :func:`velesdb_common.next_event_timestamp`."""
+        with self._clock_lock:
+            self._last = next_event_timestamp(self._last)
+            return self._last
+
+
+def open_agent_memory(path: Any, *, dimension: int, config: Any = None) -> SharedAgentMemory:
+    """The process's agent memory on ``path``, created on first use.
+
+    Args:
+        path: The database directory.
+        dimension: The memory's embedding dimension.
+        config: As for :func:`open_database`.
+
+    Returns:
+        The :class:`SharedAgentMemory` every memory on ``path`` shares; it
+        holds the database handle, and both are released with its last user.
+
+    Raises:
+        ValueError: the memory is open with another dimension, or the
+            database with another ``config``.
+    """
+    key = database_key(path)
+    with _LOCK:
+        shared: Optional[SharedAgentMemory] = _MEMORIES.get(key)
+        if shared is None:
+            shared = SharedAgentMemory(open_database(path, config), dimension)
+            _MEMORIES[key] = shared
+            return shared
+    open_database(path, config)  # refuses another configuration
+    if shared.dimension != dimension:
+        raise ValueError(
+            f"The agent memory at {os.fspath(path)!r} is open in this process with "
+            f"dimension {shared.dimension}, and dimension {dimension} was asked: "
+            "every memory on a database shares one agent memory, so give them the "
+            "same dimension"
+        )
+    return shared
+
+
 def keep_database_for(user: Any, database: Any) -> Any:
     """Hold ``database`` for as long as ``user`` — a collection of its — lives."""
     _KEPT_FOR[user] = database
     return user
 
 
-__all__ = ["database_key", "keep_database_for", "open_database", "open_memory_service"]
+__all__ = [
+    "SharedAgentMemory",
+    "database_key",
+    "keep_database_for",
+    "open_agent_memory",
+    "open_database",
+    "open_memory_service",
+]

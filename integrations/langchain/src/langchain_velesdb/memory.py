@@ -19,16 +19,13 @@ from typing import Any, Dict, List, Optional, Union
 
 from langchain_velesdb._common import (
     make_initial_id_counter,
-    open_database as _open_database,
     pydantic_field_names,
 )
 from velesdb_common.arguments import refuse_unknown_kwargs
+from velesdb_common.database import open_agent_memory
 from velesdb_common.memory import (
     chronological,
     format_procedural_results,
-    newest_event_timestamp,
-    next_event_timestamp,
-    open_event_clock,
     parse_event_entry,
     resolve_procedure_id,
     store_procedure,
@@ -125,12 +122,12 @@ class VelesDBChatMemory(BaseChatMemory):
     ai_prefix: str = "AI"
     return_messages: bool = False
 
+    _shared: Any = None
     _db: Any = None
     _memory: Any = None
     _embedding: Any = None
     _message_counter: int = 0
     _recorded_ids: List[int] = []
-    _last_ts: int = 0
 
     class Config:
         arbitrary_types_allowed = True
@@ -152,12 +149,15 @@ class VelesDBChatMemory(BaseChatMemory):
         # keyword that is not a field would be kept and never read.
         refuse_unknown_kwargs(type(self).__name__, kwargs, pydantic_field_names(type(self)))
         super().__init__(path=path, dimension=dimension, window=window, **kwargs)
-        self._db = _open_database(path, config)
-        self._memory = self._db.agent_memory(dimension=dimension)
+        # One agent memory, and one event clock, per database: every memory
+        # on ``path`` reads and stamps the same episodic store.
+        self._shared = open_agent_memory(path, dimension=dimension, config=config)
+        self._db = self._shared.database
+        self._memory = self._shared.memory
         self._embedding = embedding
         self._message_counter = make_initial_id_counter()
         self._recorded_ids = []
-        self._last_ts = open_event_clock(self._memory.episodic)
+        self._shared.open_clock()
 
     @property
     def memory_variables(self) -> List[str]:
@@ -216,9 +216,8 @@ class VelesDBChatMemory(BaseChatMemory):
             ) from None
 
     def _next_timestamp(self) -> int:
-        """Return the stamp of the next message and advance the clock."""
-        self._last_ts = next_event_timestamp(self._last_ts)
-        return self._last_ts
+        """Return the stamp of the next message from the database's clock."""
+        return self._shared.next_timestamp()
 
     def _record(self, role: str, content: str) -> None:
         """Record one episodic turn, embedding it when a model is configured."""
@@ -242,7 +241,7 @@ class VelesDBChatMemory(BaseChatMemory):
         for event_id in self._recorded_ids:
             self._memory.episodic.delete(event_id)
         self._recorded_ids = []
-        self._last_ts = newest_event_timestamp(self._memory.episodic)
+        self._shared.restart_clock()
         self._message_counter = make_initial_id_counter()
         super().clear()
 
@@ -304,8 +303,9 @@ class VelesDBSemanticMemory:
             dimension = len(sample)
 
         self.dimension = dimension
-        self._db = _open_database(path, config)
-        self._memory = self._db.agent_memory(dimension=dimension)
+        self._shared = open_agent_memory(path, dimension=dimension, config=config)
+        self._db = self._shared.database
+        self._memory = self._shared.memory
         self._fact_counter = make_initial_id_counter()
 
     def add_fact(self, fact: str, fact_id: Optional[int] = None) -> int:
@@ -405,8 +405,9 @@ class VelesDBProceduralMemory:
         config: Optional["velesdb.VelesConfigOptions"] = None,
     ) -> None:
         self.path = path
-        self._db = _open_database(path, config)
-        self._memory = self._db.agent_memory(dimension=dimension)
+        self._shared = open_agent_memory(path, dimension=dimension, config=config)
+        self._db = self._shared.database
+        self._memory = self._shared.memory
         self._procedural = self._memory.procedural
         self._embeddings = embeddings
         self._dimension = dimension
@@ -518,5 +519,3 @@ class VelesDBProceduralMemory:
         """
         self._name_to_id = {}
         self._id_counter = make_initial_id_counter()
-        self._memory = self._db.agent_memory(dimension=self._dimension)
-        self._procedural = self._memory.procedural

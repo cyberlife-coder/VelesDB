@@ -519,7 +519,10 @@ follow from how the clock works:
   database's episodic store, which the engine cannot scope to one
   conversation. A reopened memory therefore continues after the turns already
   stored — and an event stamped in the future by anything else writing that
-  store moves the clock there. Give each conversation its own `path`.
+  store moves the clock there. Every memory on one `path` in a process
+  shares one agent memory and one clock (`velesdb_common.open_agent_memory`):
+  two chat memories there read one conversation, stamped in one sequence.
+  Give each conversation its own `path`.
 - **A store written in milliseconds stays in milliseconds.** Stores created
   before this version stamped in milliseconds. Opening one emits a
   `UserWarning`; new turns continue its series (newest + 1, + 2, …) so the
