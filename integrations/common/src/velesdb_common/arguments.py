@@ -10,7 +10,7 @@ that live here, once.
 from __future__ import annotations
 
 import math
-from typing import Any, Iterable, Mapping, Optional, Sized
+from typing import Any, Iterable, Iterator, List, Mapping, Optional, Sequence, Sized
 
 
 def refuse_unknown_kwargs(
@@ -82,3 +82,39 @@ def require_one_per_item(item: str, count: int, **per_item: Optional[Sized]) -> 
                 f"{name} has {len(values)} entries for {count} {item}s: "
                 f"pass exactly one per {item}, or none"
             )
+
+
+def require_count(name: str, value: Any, *, minimum: int = 1) -> int:
+    """Return ``value`` if it is a whole number of at least ``minimum``.
+
+    The one check of ``batch_size``, ``top_k`` and ``max_depth``: a negative
+    one used to reach ``range()`` or the engine and come back as an empty
+    write or an ``OverflowError``.
+
+    Args:
+        name: The argument's name, for the message.
+        value: What the caller passed.
+        minimum: The smallest value that means something.
+
+    Raises:
+        TypeError: for anything but an ``int`` (a ``bool`` is not one here).
+        ValueError: below ``minimum``; names the argument and the value.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be an integer, got {type(value).__name__}")
+    if value < minimum:
+        raise ValueError(f"{name} must be at least {minimum}, got {value}")
+    return value
+
+
+def in_batches(items: Sequence[Any], batch_size: int) -> Iterator[List[Any]]:
+    """Cut ``items`` into lists of ``batch_size``, the last one shorter.
+
+    The one batching loop of the streaming writes. ``batch_size`` is checked
+    here, before the first batch, so a refusal writes nothing.
+
+    Raises:
+        TypeError, ValueError: from :func:`require_count`.
+    """
+    size = require_count("batch_size", batch_size)
+    return (list(items[start : start + size]) for start in range(0, len(items), size))

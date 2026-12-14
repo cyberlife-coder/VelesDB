@@ -167,3 +167,9 @@ def test_a_rest_traversal_sends_the_strategy_to_the_store_s_collection(store, mo
     assert [d.page_content for d in docs] == ["a", "c"]
     assert calls[0][0] == "http://localhost:8080/collections/docs/graph/traverse"
     assert calls[0][1]["strategy"] == "dfs"
+
+
+def test_a_negative_depth_is_refused_by_name(store):
+    """Before: the engine's ``OverflowError`` surfaced at the first retrieval."""
+    with pytest.raises(ValueError, match="max_depth must be at least 0, got -1"):
+        _retriever(store, max_depth=-1)

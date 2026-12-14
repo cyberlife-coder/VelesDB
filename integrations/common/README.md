@@ -48,6 +48,8 @@ direct use by end users.
 | `refuse_unknown_kwargs` | function | Raises a `TypeError` naming every keyword argument a method received and does not read, and the ones it does read |
 | `require_one_per_item` | function | Raises a `ValueError` when a per-item list (`metadatas`, `ids`, `sparse_vectors`) is not as long as the items written; `None` — not given — is not counted |
 | `validate_score_threshold` | function | A threshold a score can be compared with: a number, not a `bool`, not NaN or an infinity; `None` means no threshold |
+| `require_count` | function | A whole number of at least `minimum` (`batch_size`, `top_k`, `max_depth`): `TypeError` for anything but an `int`, `ValueError` naming the argument and the value below the minimum |
+| `in_batches` | function | Cuts a list into batches of `batch_size`, checked with `require_count` before the first batch: the one batching loop of the streaming writes |
 
 **Payloads and rows**
 
@@ -162,6 +164,8 @@ wheel and on the tree binding.
 | `parse_graph_traverse_response` | function | Decodes a graph traversal REST response into the integer ids it reached; raises `RuntimeError` on any status but 200 |
 | `parse_graph_traverse_results` | function | Decodes a graph traversal REST response into `(target_id, depth)` pairs, in the server's order |
 | `traverse_graph_rest` | function | The REST traversal of the graph retrievers: validates and quotes the collection name, posts, raises on any status but 200. Needs `requests` (`pip install 'velesdb-common[rest]'`) |
+| `traverse_graph_native` | function | The native traversal of the graph retrievers: `traverse_bfs` or `traverse_dfs` with the depth, the relationship types and twice `expand_k` as the limit |
+| `validate_expansion` | function | The bounds of a graph expansion, checked at construction: `seed_k` and `expand_k` at least 1, `max_depth` at least 0 |
 | `traversal_strategy` | function | Maps a retriever's `expansion_strategy` (`"breadth_first"` / `"depth_first"`) to the engine's `"bfs"` / `"dfs"`; refuses any other name |
 | `open_native_graph` | function | Opens (or attaches to) a native-backend graph collection |
 | `is_timeout_exception` | function | Cross-backend timeout-error predicate |

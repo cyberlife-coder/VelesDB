@@ -108,3 +108,32 @@ def test_one_sparse_vector_per_document_is_written(make_store):
     built = make_store()
 
     assert built.write_documents(_documents(), sparse_vectors=[SPARSE] * 4) == 4
+
+
+# ---------------------------------------------------------------------------
+# counts
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("batch_size", [0, -5])
+def test_a_streaming_batch_size_that_holds_nothing_is_refused(make_store, batch_size):
+    """Before: ``-5`` returned 1 and wrote nothing, ``0`` raised from ``range()``."""
+    store = make_store()
+    store.enable_streaming()
+    document = Document(id="a", content="a", embedding=embed("a"))
+
+    with pytest.raises(ValueError, match="batch_size must be at least 1"):
+        store.write_documents_streaming([document], batch_size=batch_size)
+
+    store.flush()
+    assert store.count_documents() == 0
+
+
+def test_a_negative_top_k_is_refused_by_name(store):
+    """Before: the engine's ``OverflowError``."""
+    with pytest.raises(ValueError, match="top_k must be at least 0, got -1"):
+        store.embedding_retrieval(embed("a"), top_k=-1)
+
+
+def test_top_k_zero_returns_nothing(store):
+    assert store.embedding_retrieval(embed("a"), top_k=0) == []

@@ -1938,6 +1938,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Integrations: a `batch_size`, `top_k` or `max_depth` that means nothing
+  is refused by name** (integrations, 2026-12-14). `add_texts_streaming`
+  (LangChain), `add_streaming` (LlamaIndex) and `write_documents_streaming`
+  (Haystack) each had their own copy of the batching loop: `batch_size=-1`
+  returned the ids (or a count) and wrote nothing, `batch_size=0` raised
+  from `range()`. A negative `top_k` in Haystack's `embedding_retrieval`
+  and a negative `max_depth` in LlamaIndex's `GraphRetriever` surfaced as
+  the engine's `OverflowError`. After: one check
+  (`velesdb_common.arguments.require_count`) and one batching loop
+  (`in_batches`) for the three adapters, `scroll(batch_size=...)` included —
+  `ValueError: batch_size must be at least 1, got -1`, before anything is
+  written; `top_k` and `max_depth` are refused below 0 (both graph
+  retrievers check their bounds through `velesdb_common.graph.validate_expansion`
+  and traverse through one `traverse_graph_native`).
+
 - **Agent hooks: `--stage` with an empty path no longer installs** (tooling,
   2026-12-14). `python3 scripts/sync-agent-hooks.py --stage ""` — what the
   README's by-hand blocks pass when `mktemp -d` failed — was read as "no

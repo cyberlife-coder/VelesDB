@@ -39,7 +39,9 @@ from velesdb_common.graph import (
     is_timeout_exception,
     open_native_graph,
     traversal_strategy,
+    traverse_graph_native,
     traverse_graph_rest,
+    validate_expansion,
 )
 from velesdb_common.ids import point_id
 
@@ -163,9 +165,7 @@ class GraphRetriever(BaseRetriever):
                 f"Invalid mode '{mode}'. Must be 'native' or 'rest'."
             )
 
-        from llamaindex_velesdb.security import validate_k
-        validate_k(seed_k, "seed_k")
-        validate_k(expand_k, "expand_k")
+        validate_expansion(seed_k, expand_k, max_depth)
 
         if mode == "rest":
             from llamaindex_velesdb.security import validate_url
@@ -430,15 +430,14 @@ class GraphRetriever(BaseRetriever):
         Returns:
             ``(node_id, depth)`` pairs in traversal order.
         """
-        graph = self._graph_collection
-        traverse = graph.traverse_dfs if self._strategy == "dfs" else graph.traverse_bfs
-        results = traverse(
+        return traverse_graph_native(
+            self._graph_collection,
             source_id,
             max_depth=self._max_depth,
-            limit=self._expand_k * 2,
+            expand_k=self._expand_k,
             rel_types=self._rel_types,
+            strategy=self._strategy,
         )
-        return [(r["target_id"], r["depth"]) for r in results]
 
     def _traverse_graph_rest(self, source_id: int) -> List[Tuple[int, int]]:
         """Traverse graph via the VelesDB REST API.

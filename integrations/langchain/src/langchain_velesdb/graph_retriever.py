@@ -41,7 +41,9 @@ from velesdb_common.graph import (
     is_timeout_exception,
     open_native_graph,
     traversal_strategy,
+    traverse_graph_native,
     traverse_graph_rest,
+    validate_expansion,
 )
 
 logger = logging.getLogger(__name__)
@@ -165,23 +167,19 @@ class GraphRetriever(BaseRetriever):
         object.__setattr__(self, "_graph_collection", None)
         traversal_strategy(self.expansion_strategy)
 
+        if self.mode not in ("native", "rest"):
+            raise ValueError(
+                f"Invalid mode '{self.mode}'. Must be 'native' or 'rest'."
+            )
+        validate_expansion(self.seed_k, self.expand_k, self.max_depth)
         if self.mode == "rest":
-            from langchain_velesdb.security import validate_url, validate_k
+            from langchain_velesdb.security import validate_url
             validate_url(self.server_url)
-            validate_k(self.seed_k, "seed_k")
-            validate_k(self.expand_k, "expand_k")
-        elif self.mode == "native":
-            from langchain_velesdb.security import validate_k
-            validate_k(self.seed_k, "seed_k")
-            validate_k(self.expand_k, "expand_k")
+        else:
             # low_latency mode never traverses the graph, so it must not
             # require a graph collection to exist (vector-only retrieval).
             if not self.low_latency:
                 object.__setattr__(self, "_graph_collection", self._init_native_graph())
-        else:
-            raise ValueError(
-                f"Invalid mode '{self.mode}'. Must be 'native' or 'rest'."
-            )
 
     def _init_native_graph(self) -> Any:
         """Resolve the shared Database and open the native graph collection.
@@ -401,16 +399,14 @@ class GraphRetriever(BaseRetriever):
         Returns:
             ``(node_id, depth)`` pairs in traversal order.
         """
-        graph = self._graph_collection
-        depth_first = traversal_strategy(self.expansion_strategy) == "dfs"
-        traverse = graph.traverse_dfs if depth_first else graph.traverse_bfs
-        results = traverse(
+        return traverse_graph_native(
+            self._graph_collection,
             source_id,
             max_depth=self.max_depth,
-            limit=self.expand_k * 2,
-            rel_types=self.rel_types or [],
+            expand_k=self.expand_k,
+            rel_types=self.rel_types,
+            strategy=traversal_strategy(self.expansion_strategy),
         )
-        return [(r["target_id"], r["depth"]) for r in results]
 
     def _traverse_graph_rest(self, source_id: int) -> List[Tuple[int, int]]:
         """Traverse graph via the VelesDB REST API.

@@ -7,7 +7,9 @@ import math
 import pytest
 
 from velesdb_common.arguments import (
+    in_batches,
     refuse_unknown_kwargs,
+    require_count,
     require_one_per_item,
     validate_score_threshold,
 )
@@ -61,3 +63,46 @@ def test_a_list_of_another_length_than_the_items_is_refused(count):
     assert str(refusal.value) == (
         f"metadatas has {count} entries for 2 texts: pass exactly one per text, or none"
     )
+
+
+# ---------------------------------------------------------------------------
+# counts: batch_size, top_k, max_depth
+# ---------------------------------------------------------------------------
+
+
+def test_a_count_at_or_above_its_minimum_is_returned():
+    assert require_count("batch_size", 1) == 1
+    assert require_count("max_depth", 0, minimum=0) == 0
+
+
+@pytest.mark.parametrize("value, minimum", [(0, 1), (-1, 1), (-1, 0)])
+def test_a_count_below_its_minimum_is_refused_by_name(value, minimum):
+    with pytest.raises(ValueError) as refusal:
+        require_count("batch_size", value, minimum=minimum)
+
+    assert str(refusal.value) == f"batch_size must be at least {minimum}, got {value}"
+
+
+@pytest.mark.parametrize("value", [True, 2.0, "3", None])
+def test_a_count_is_a_whole_number(value):
+    with pytest.raises(TypeError, match="top_k must be an integer, got " + type(value).__name__):
+        require_count("top_k", value)
+
+
+def test_items_come_in_batches_of_the_size_asked_the_last_one_shorter():
+    assert list(in_batches([1, 2, 3, 4, 5], 2)) == [[1, 2], [3, 4], [5]]
+    assert list(in_batches([], 3)) == []
+
+
+@pytest.mark.parametrize("batch_size", [0, -1])
+def test_a_batch_size_that_holds_nothing_is_refused_before_the_first_batch(batch_size):
+    with pytest.raises(ValueError, match="batch_size must be at least 1"):
+        in_batches([1, 2], batch_size)
+
+
+@pytest.mark.parametrize("batch_size", [0, -1])
+def test_a_scroll_batch_that_holds_nothing_is_refused_before_the_engine(batch_size):
+    from velesdb_common.scroll import scroll_one_batch
+
+    with pytest.raises(ValueError, match=f"batch_size must be at least 1, got {batch_size}"):
+        scroll_one_batch(object(), None, batch_size)

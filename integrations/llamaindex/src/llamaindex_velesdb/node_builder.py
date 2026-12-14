@@ -11,7 +11,7 @@ from typing import Any, List, Optional
 
 from llama_index.core.schema import BaseNode
 
-from velesdb_common.arguments import require_one_per_item
+from velesdb_common.arguments import in_batches, require_one_per_item
 from velesdb_common.payload import merge_metadata
 
 from llamaindex_velesdb._common import point_id
@@ -107,6 +107,10 @@ def flush_in_batches(collection: Any, points: list, batch_size: int) -> None:
         collection: VelesDB collection with a ``stream_insert`` method.
         points: List of point dicts to insert.
         batch_size: Maximum number of points per streaming batch.
+
+    Raises:
+        TypeError, ValueError: ``batch_size`` is not a whole number of at
+            least 1; nothing is sent.
     """
-    for start in range(0, len(points), batch_size):
-        collection.stream_insert(points[start : start + batch_size])
+    for batch in in_batches(points, batch_size):
+        collection.stream_insert(batch)

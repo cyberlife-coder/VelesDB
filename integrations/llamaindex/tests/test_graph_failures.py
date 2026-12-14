@@ -172,3 +172,27 @@ def test_a_rest_traversal_goes_to_the_store_s_collection(store, monkeypatch):
     assert _texts(retriever.retrieve("q")) == ["a", "c"]
     assert calls[0][0] == "http://localhost:8080/collections/docs/graph/traverse"
     assert calls[0][1]["strategy"] == "dfs"
+
+
+def test_a_negative_depth_is_refused_by_name(store):
+    """Before: the engine's ``OverflowError`` surfaced at the first retrieval."""
+    with pytest.raises(ValueError, match="max_depth must be at least 0, got -1"):
+        _retriever(store, max_depth=-1)
+
+
+def test_the_depth_asked_is_the_depth_traversed(store):
+    """``a -> b -> c``, ``a -> d``: one hop stops before ``c``, no hop reaches nobody."""
+    assert _texts(_retriever(store, max_depth=1).retrieve("q")) == ["a", "b", "d"]
+    assert _texts(_retriever(store, max_depth=0).retrieve("q")) == ["a"]
+
+
+def test_only_the_relationship_types_asked_are_followed(store):
+    graph = store.client.get_graph_collection("kg")
+    graph.add_edge(
+        {"id": 9, "source": point_id("a"), "target": point_id("c"), "label": "CITES"}
+    )
+
+    assert _texts(_retriever(store, max_depth=1, rel_types=["CITES"]).retrieve("q")) == ["a", "c"]
+    assert _texts(_retriever(store, max_depth=1, rel_types=["NEXT"]).retrieve("q")) == [
+        "a", "b", "d",
+    ]

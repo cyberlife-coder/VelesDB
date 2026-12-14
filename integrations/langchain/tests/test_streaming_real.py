@@ -75,3 +75,16 @@ def test_without_enable_streaming_the_engine_refusal_is_raised(make_store, name)
 
     with pytest.raises(RuntimeError, match="streaming is not configured"):
         STREAMS[name](store)
+
+
+@pytest.mark.parametrize("batch_size", [0, -1])
+def test_a_batch_size_that_holds_nothing_is_refused_and_nothing_is_written(make_store, batch_size):
+    """Before: ``-1`` returned the ids and wrote nothing, ``0`` raised from ``range()``."""
+    store = make_store()
+    store.enable_streaming()
+
+    with pytest.raises(ValueError, match="batch_size must be at least 1"):
+        store.add_texts_streaming(TEXTS, ids=IDS, batch_size=batch_size)
+
+    store.flush()
+    assert store.get_by_ids(IDS) == []

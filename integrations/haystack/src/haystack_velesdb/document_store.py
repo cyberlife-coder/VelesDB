@@ -16,7 +16,7 @@ from haystack.document_stores.types import DuplicatePolicy
 
 import velesdb
 from haystack_velesdb.filters import translate_filters
-from velesdb_common.arguments import require_one_per_item
+from velesdb_common.arguments import in_batches, require_count, require_one_per_item
 from velesdb_common.collection_admin import CollectionAdminMixin
 from velesdb_common.payload import merge_metadata
 from velesdb_common.fusion import build_fusion_strategy
@@ -342,14 +342,11 @@ def _flush_stream_batches(
 ) -> None:
     """Send *points* in batches of *batch_size* through *write*.
 
-    Mirrors ``langchain_velesdb.point_builder.flush_stream_batches`` and
-    ``llamaindex_velesdb.node_builder.flush_in_batches`` — kept local (rather
-    than imported cross-package) so this MIT-licensed integration does not
-    take on a dependency on the sibling LangChain/LlamaIndex distributions.
-    Only calls the ``velesdb`` binding; no core logic.
+    The batching, and the refusal of a ``batch_size`` that holds nothing,
+    are :func:`velesdb_common.arguments.in_batches`.
     """
-    for start in range(0, len(points), batch_size):
-        write(points[start : start + batch_size])
+    for batch in in_batches(points, batch_size):
+        write(batch)
 
 
 class VelesDBDocumentStore(CollectionAdminMixin):
@@ -686,8 +683,10 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         Raises:
             NotImplementedError: When *filters* uses an operator VelesDB
                 does not support.
-            ValueError: When *filters* is structurally malformed.
+            ValueError: When *filters* is structurally malformed, or
+                *top_k* is negative.
         """
+        require_count("top_k", top_k, minimum=0)
         veles_filter = translate_filters(filters)
         if fusion is not None:
             return self._fusion_retrieval(

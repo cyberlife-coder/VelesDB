@@ -6,7 +6,8 @@ from typing import Any, List, Optional, Tuple
 from urllib.parse import quote
 
 from velesdb_common._binding import load_binding
-from velesdb_common.security import validate_collection_name
+from velesdb_common.arguments import require_count
+from velesdb_common.security import validate_collection_name, validate_k
 
 # The retrievers' ``expansion_strategy`` names, and the traversal each one
 # asks the engine for (``traverse_bfs`` / ``traverse_dfs`` natively, the
@@ -28,6 +29,55 @@ def traversal_strategy(expansion_strategy: Any) -> str:
             f"expansion_strategy must be 'breadth_first' or 'depth_first', "
             f"got {expansion_strategy!r}"
         ) from None
+
+
+def validate_expansion(seed_k: Any, expand_k: Any, max_depth: Any) -> None:
+    """Refuse the bounds of a graph expansion that mean nothing.
+
+    The one check of both graph retrievers, at construction: ``seed_k`` and
+    ``expand_k`` are result counts, ``max_depth`` a number of hops (``0``
+    reaches no neighbour).
+
+    Raises:
+        ValueError: naming the argument (a negative ``max_depth`` used to
+            surface as the engine's ``OverflowError`` at the first retrieval).
+        TypeError: ``max_depth`` is not a whole number.
+    """
+    validate_k(seed_k, "seed_k")
+    validate_k(expand_k, "expand_k")
+    require_count("max_depth", max_depth, minimum=0)
+
+
+def traverse_graph_native(  # pylint: disable=too-many-arguments
+    graph: Any,
+    source_id: int,
+    *,
+    max_depth: int,
+    expand_k: int,
+    rel_types: Optional[List[str]] = None,
+    strategy: str = "bfs",
+) -> List[Tuple[int, int]]:
+    """Traverse a native graph collection from ``source_id``.
+
+    The one native traversal of the LangChain and LlamaIndex graph
+    retrievers; it asks for what :func:`traverse_graph_rest` asks the server.
+
+    Args:
+        graph: A ``velesdb`` graph collection.
+        source_id: Starting node id.
+        max_depth: Maximum traversal depth.
+        expand_k: Maximum neighbours wanted (the engine is asked for twice that).
+        rel_types: Relationship types to follow; none means all.
+        strategy: ``"bfs"`` or ``"dfs"`` (:func:`traversal_strategy`).
+
+    Returns:
+        ``(node_id, depth)`` pairs in the engine's order.
+    """
+    traverse = graph.traverse_dfs if strategy == "dfs" else graph.traverse_bfs
+    results = traverse(
+        source_id, max_depth=max_depth, limit=expand_k * 2, rel_types=rel_types or []
+    )
+    return [(result["target_id"], result["depth"]) for result in results]
 
 
 def parse_graph_traverse_results(response: Any) -> List[Tuple[int, int]]:
