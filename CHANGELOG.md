@@ -1178,7 +1178,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   index as covering the `Person` points stored before it: listed after
   those points, or after points written once it exists, an index declared
   over REST reports a `cardinality` of 0, so the section states the key the
-  calls declare and nothing about what the index holds.
+  calls declare and nothing about what the index holds, and its block runs
+  in the order its text gives: declare the index, list it, drop it.
   `scripts/replay-doc-commands.py` runs every `curl` command of the pages
   of its `PAGES` list (the tour, then `docs/guides/SEARCH_MODES.md`), in
   page order, against a server

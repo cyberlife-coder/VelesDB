@@ -628,13 +628,13 @@ and one of its properties. The calls below declare one on `name` for the label
 `Person` in `demo`, list the indexes of the collection, and drop the index.
 
 ```bash
-# List indexes on a collection
-curl http://localhost:8080/v1/collections/demo/indexes
-
 # Create an index
 curl -X POST http://localhost:8080/v1/collections/demo/indexes \
   -H "Content-Type: application/json" \
   -d '{"label": "Person", "property": "name"}'
+
+# List indexes on a collection: the one above is listed
+curl http://localhost:8080/v1/collections/demo/indexes
 
 # Delete an index
 curl -X DELETE http://localhost:8080/v1/collections/demo/indexes/Person/name
