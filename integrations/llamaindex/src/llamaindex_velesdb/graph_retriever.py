@@ -32,6 +32,9 @@ Example:
 from typing import Any, List, Optional, Tuple
 import logging
 
+from llama_index.core.retrievers import BaseRetriever
+from llama_index.core.schema import NodeWithScore, QueryBundle, TextNode
+
 from velesdb_common.graph import (
     is_timeout_exception,
     open_native_graph,
@@ -41,14 +44,6 @@ from velesdb_common.graph import (
 from velesdb_common.ids import point_id
 
 logger = logging.getLogger(__name__)
-
-try:
-    from llama_index.core.retrievers import BaseRetriever
-    from llama_index.core.schema import NodeWithScore, QueryBundle, TextNode
-except ImportError:
-    # Fallback for older llama-index versions
-    from llama_index.retrievers import BaseRetriever
-    from llama_index.schema import NodeWithScore, QueryBundle, TextNode
 
 
 def _infer_db_path(index: Any) -> Optional[str]:
@@ -254,13 +249,9 @@ class GraphRetriever(BaseRetriever):
             vs = self._index._vector_store
         except AttributeError:
             vs = None
-        config = getattr(vs, "_config", None)
-        if config is None:
-            # Keep the pre-config call shape so a velesdb-common that
-            # predates open_native_graph's ``config`` parameter (floor
-            # 3.8.0) stays compatible when the feature is unused.
-            return open_native_graph(resolved_path, collection_name)
-        return open_native_graph(resolved_path, collection_name, config=config)
+        return open_native_graph(
+            resolved_path, collection_name, config=getattr(vs, "_config", None)
+        )
 
     def _infer_collection_name(self) -> str:
         """Try to infer collection name from the index's vector store."""

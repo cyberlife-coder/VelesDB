@@ -1735,6 +1735,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **LangChain, LlamaIndex: nothing is kept for a dependency below the
+  declared floor** (integrations, 2026-12-14). Both `GraphRetriever`s kept
+  a second way of calling `velesdb_common.graph.open_native_graph`, for a
+  `velesdb-common` that predates its `config` parameter, and an import
+  fallback for `langchain` / `llama_index` layouts older than the
+  `langchain-core` and `llama-index-core` these packages require: code no
+  supported installation runs. They call it one way and import from one
+  place. The LlamaIndex README no longer says its memory classes can be
+  `None` when the `velesdb` extension is missing — the package does not
+  import without it.
+
 - **Haystack: `embedding_retrieval(filters=..., fusion=...)` runs the
   filtered fused search** (integrations, 2026-12-14). The call raised
   "fusion cannot be combined with filters" — for `filters={}` too, which

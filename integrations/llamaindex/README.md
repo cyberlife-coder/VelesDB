@@ -580,12 +580,11 @@ Source: `benchmarks/baseline.json` — not committed; the figures carry that run
 | Hybrid (vector + filter) | ~0.27 ms | Filtered vector search |
 | Batch insert (10K / 128D) | ~9 s total | Sequential HNSW build |
 
-## Agent Memory (optional)
+## Agent Memory
 
 `llama-index-vector-stores-velesdb` re-exports four agent-memory wrappers around VelesDB's
-native memory subsystems. They are imported lazily — if the underlying
-`velesdb` native extension isn't installed, the import becomes a no-op and
-the symbols are exposed as `None`.
+native memory subsystems. They need nothing beyond the package's own
+dependencies.
 
 ```python
 from llamaindex_velesdb import (

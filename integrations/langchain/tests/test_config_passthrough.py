@@ -170,24 +170,24 @@ class TestProceduralMemoryConfigPassthrough:
         assert recording_db.calls == [((str(tmp_path),), {})]
 
 
-class TestGraphRetrieverOldCommonCompat:
-    """The path fallback must stay callable against a velesdb-common that
-    predates ``open_native_graph``'s ``config`` parameter (floor 3.8.0):
-    when the store carries no config, the kwarg must not be passed at all."""
+class TestGraphRetrieverOneCallShape:
+    """The path fallback calls ``open_native_graph`` one way, with the store's
+    config or ``None``: this package requires a ``velesdb-common`` that takes
+    ``config``, so no second call shape is kept for one that does not."""
 
-    def test_no_config_works_with_old_common_signature(self, tmp_path, monkeypatch):
+    def test_no_config_is_handed_over_as_none(self, tmp_path, monkeypatch):
         import langchain_velesdb.graph_retriever as gr
 
         calls = []
 
-        def old_signature(db_path, collection_name):
-            calls.append((db_path, collection_name))
+        def recording(db_path, collection_name, config="not passed"):
+            calls.append((db_path, collection_name, config))
             return object()
 
-        monkeypatch.setattr(gr, "open_native_graph", old_signature)
+        monkeypatch.setattr(gr, "open_native_graph", recording)
         GraphRetriever(
             vector_store=_StoreWithoutGetDb(str(tmp_path)),
             mode="native",
             graph_collection_name="kg",
         )
-        assert calls == [(str(tmp_path), "kg")]
+        assert calls == [(str(tmp_path), "kg", None)]

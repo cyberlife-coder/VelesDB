@@ -33,6 +33,10 @@ import hashlib
 import logging
 
 from velesdb_common.ids import point_id
+from langchain_core.callbacks import CallbackManagerForRetrieverRun
+from langchain_core.documents import Document
+from langchain_core.retrievers import BaseRetriever
+
 from velesdb_common.graph import (
     is_timeout_exception,
     open_native_graph,
@@ -41,16 +45,6 @@ from velesdb_common.graph import (
 )
 
 logger = logging.getLogger(__name__)
-
-try:
-    from langchain_core.retrievers import BaseRetriever
-    from langchain_core.documents import Document
-    from langchain_core.callbacks import CallbackManagerForRetrieverRun
-except ImportError:
-    # Fallback for older langchain versions
-    from langchain.schema.retriever import BaseRetriever
-    from langchain.schema.document import Document
-    from langchain.callbacks.manager import CallbackManagerForRetrieverRun
 
 
 def _infer_db_path(vector_store: Any) -> Optional[str]:
@@ -234,14 +228,10 @@ class GraphRetriever(BaseRetriever):
                 "Native mode requires 'db_path' or a vector store with a "
                 "'_db_path' / '_path' attribute."
             )
-        config = getattr(self.vector_store, "_config", None)
-        if config is None:
-            # Keep the pre-config call shape so a velesdb-common that
-            # predates open_native_graph's ``config`` parameter (floor
-            # 3.8.0) stays compatible when the feature is unused.
-            return open_native_graph(resolved_path, self.graph_collection_name)
         return open_native_graph(
-            resolved_path, self.graph_collection_name, config=config
+            resolved_path,
+            self.graph_collection_name,
+            config=getattr(self.vector_store, "_config", None),
         )
 
     def _get_relevant_documents(
