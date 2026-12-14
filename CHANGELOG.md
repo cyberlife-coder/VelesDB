@@ -1408,6 +1408,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/check-curl-openapi.py` refuses a curl command with a data option
   in what an open quote, substitution or here-document cuts, wherever in it,
   and one that stands inside a quoted string running over a line break.
+- **The version-stamp guard reads a stamp where one of our names introduces
+  the version** (tooling, 2026-12-14). `scripts/check-version-stamps.py
+  --base` took for a stamp any version that followed a crate name, the word
+  `workspace` or `currently` anywhere on the line, so it refused a sentence
+  such as `velesdb-core requires tokio 1.40.0`, the version of the CI image
+  after `currently`, the toolchain after `workspace`, and the dependency
+  line of a code sample. A stamp is now a version that one of our packages
+  (every crate of the workspace, the memory crate and its Node addon), the
+  word `workspace`, `Applies to: <product>`, `currently` or `covers`
+  introduces directly. A dependency line of a sample is no longer one:
+  `check-doc-freshness.py --guard versions` holds its value.
 - **The curl guard answers 2, on one line, when it cannot read its input**
   (tooling, 2026-12-14). `scripts/check-curl-openapi.py` documents exit 2
   for input it cannot read and exit 1 for findings. A page that is not

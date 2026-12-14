@@ -42,27 +42,53 @@ from pathlib import Path
 #: crate name is no stamp.
 _TRIPLE = r"\d+\.\d+\.\d+\b(?!\.\d)"
 
-#: Three shapes, each one a line a release writes: `scripts/bump_version.py`
-#: for the workspace, the `velesdb-memory` release for the pages of its train.
+#: The two trains that own a version, and the packages of each by the name a
+#: page gives them: a crate that takes the workspace version, the word
+#: `workspace` itself, and the `velesdb-memory` crate with its Node addon,
+#: which declare their own (`StampPatternTests` reads the manifests).
+WORKSPACE, MEMORY = "workspace", "memory"
+PACKAGES = {
+    "velesdb-core": WORKSPACE,
+    "velesdb-server": WORKSPACE,
+    "velesdb-cli": WORKSPACE,
+    "velesdb-wasm": WORKSPACE,
+    "velesdb-python": WORKSPACE,
+    "velesdb-migrate": WORKSPACE,
+    "velesdb-mobile": WORKSPACE,
+    "velesdb-rustdoc-guard": WORKSPACE,
+    "tauri-plugin-velesdb": WORKSPACE,
+    "workspace": WORKSPACE,
+    "velesdb-memory": MEMORY,
+    "velesdb-memory-node": MEMORY,
+    "velesdb-node": MEMORY,
+}
+_NAME = r"\b(?:" + "|".join(sorted(PACKAGES, key=len, reverse=True)) + r")(?![\w-])"
+
+#: A stamp is a version one of our own names introduces: the name, then the
+#: version, with nothing between them but what a page puts there (a closing
+#: back-tick, a table border, blanks, an opening parenthesis) or the `@` of a
+#: package spec. Four shapes, each one a line a release writes:
 #:
-#:   * a crate name, `workspace`, `applies to` or `currently` followed on the
-#:     line by a bare triple. A triple glued to a letter is not one, which is
-#:     what keeps a release named by its tag in prose (`velesdb-core` pinned
-#:     by git tag `v3.9.0`) out of the pattern;
+#:   * a package of the list above, or `workspace`, and a bare triple right
+#:     after it. A triple glued to a letter is not one, which keeps a release
+#:     named by its tag in prose (`velesdb-core` pinned by git tag `v3.9.0`)
+#:     out of the pattern; and a version further on the line is not introduced
+#:     by the name: `velesdb-core requires tokio 1.40.0` holds no stamp;
+#:   * `Applies to: <product> X.Y.Z` and `currently X.Y.Z`;
 #:   * `covers vX.Y.Z`, the clause of the ROADMAP header (`roadmap_current`);
 #:   * `` `<crate> vX.Y.Z` · Last updated: `` at the start of a line, the
-#:     footer of a crate README (`crate_footer_stamp`). The footers of the
-#:     workspace crates also carry `Applies to: velesdb-core X.Y.Z` and were
-#:     stamps by the first shape; the one of `velesdb-memory` carries the
-#:     `v` form alone.
+#:     footer of a crate README (`crate_footer_stamp`).
 #:
 #: The `v` prefix is accepted in the last two only: they are anchored on the
-#: words a release writes around the version, not on a crate name that any
-#: sentence may carry.
+#: words a release writes around the version, not on a name any sentence may
+#: carry. A dependency line of a sample (`velesdb-core = "X.Y.Z"`) is not a
+#: stamp here: `check-doc-freshness.py --guard versions` holds its value, and
+#: a sample is added and reworded on develop like any other text.
 STAMP_RE = re.compile(
     r"(?im)(?:"
-    r"\b(?:velesdb-core|velesdb-memory|velesdb-node|velesdb-wasm|tauri-plugin-velesdb|"
-    r"workspace|applies to|currently)\b[^\n]*?(?<![\w.])(" + _TRIPLE + r")|"
+    + _NAME + r"(?:`?(?:[ \t]*\|)?[ \t]*\(?|@)(?<![\w.])(" + _TRIPLE + r")|"
+    r"\bapplies to:[ \t]*[\w-]+[ \t]+(" + _TRIPLE + r")|"
+    r"\bcurrently[ \t]+`?(" + _TRIPLE + r")|"
     r"\bcovers\s+v?(" + _TRIPLE + r")|"
     r"^\s*`[\w-]+ v(" + _TRIPLE + r")` · Last updated:"
     r")"

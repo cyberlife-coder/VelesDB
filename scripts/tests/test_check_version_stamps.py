@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import re
 import subprocess
 import sys
 import tempfile
@@ -146,6 +147,52 @@ class StampPatternTests(unittest.TestCase):
             "`velesdb-node v0.18.0` is the first release with the batch API.",
         ):
             self.assertIsNone(mod.STAMP_RE.search(line), line)
+
+    def test_a_version_the_name_does_not_introduce_is_not_a_stamp(self):
+        # Each line names one of our packages or keywords, and a version that
+        # is somebody else's: a dependency, the CI image, the toolchain.
+        for line in (
+            "velesdb-core requires tokio 1.40.0 or later.",
+            "The CI image is currently Ubuntu 24.04.1 based.",
+            "The workspace MSRV is Rust 1.89.0.",
+            "`velesdb-wasm` builds with wasm-bindgen 0.2.100.",
+            "Applies to the build cache: sccache 0.8.1",
+        ):
+            self.assertIsNone(mod.STAMP_RE.search(line), line)
+
+    def test_a_dependency_line_of_a_sample_is_not_a_stamp(self):
+        # `check-doc-freshness.py --guard versions` holds its value
+        # (`cargo-pin-core`): a sample may be added or reworded on develop.
+        for line in ('velesdb-core = "8.2.0"', 'velesdb-core = { version = "8.2.0", features = ["gpu"] }', 'tauri-plugin-velesdb = "8.2.0"  # Add VelesDB plugin'):
+            self.assertIsNone(mod.STAMP_RE.search(line), line)
+
+    def test_the_stamps_of_the_tree_are_stamps(self):
+        # One line of each shape a release writes in a page, as the tree has it.
+        for line, version in (
+            ("`velesdb-cli v8.2.0` · Last updated: 2026-09-02 · Applies to: velesdb-core 8.2.0 · [Report a docs error](https://example.test)", "8.2.0"),
+            ("*Last updated: 2026-11-11 · Applies to: velesdb-core 8.2.0*", "8.2.0"),
+            ("Last updated: 2026-09-02 · Applies to: VelesDB 8.2.0", "8.2.0"),
+            ("> **Last updated:** 2026-11-09 — applies to v8.x (workspace 8.2.0).", "8.2.0"),
+            ("| VelesDB database format | velesdb-core 8.2.0 | Same-version core is assumed |", "8.2.0"),
+            ("| VelesDB destination format | 8.0.0 | Written through `velesdb-core` 8.2.0 |", "8.2.0"),
+            ("| `velesdb-core` | 8.2.0 | Same workspace version |", "8.2.0"),
+            ("`velesdb-memory` (0.18.0) versions and releases on its own 0.x cadence.", "0.18.0"),
+            ("Last updated: 2026-11-09 (v8.2.0; velesdb-memory 0.18.0)", "0.18.0"),
+            ("<script src=\"https://unpkg.com/@wiscale/velesdb-wasm@8.2.0/velesdb_wasm.js\">", "8.2.0"),
+            ("`velesdb-node v0.18.0` (npm `@wiscale/velesdb-memory-node@0.18.0`) · Last updated: 2026-11-02", "0.18.0"),
+            ("> a newer release (currently `3.12.0`) so it keeps installing cleanly", "3.12.0"),
+        ):
+            self.assertEqual(mod.stamp_values(line)[:1], [version], line)
+
+    def test_every_crate_of_the_workspace_is_a_name_a_stamp_may_carry(self):
+        # A crate that takes the workspace version belongs to the workspace
+        # train, one that declares its own to the memory train.
+        root = SCRIPT_PATH.parent.parent
+        for manifest in sorted(root.glob("crates/*/Cargo.toml")):
+            package = manifest.read_text(encoding="utf-8").split("[package]", 1)[1].split("\n[", 1)[0]
+            inherited = re.search(r"(?m)^version(\.workspace\s*=\s*true|\s*=\s*\{\s*workspace\s*=\s*true)", package)
+            owner = mod.WORKSPACE if inherited else mod.MEMORY
+            self.assertEqual(mod.PACKAGES.get(manifest.parent.name), owner, manifest.parent.name)
 
     def test_a_version_glued_to_a_word_or_a_longer_dotted_run_is_not_one(self):
         for line in ("velesdb-core build x8.2.0", "workspace layout 1.2.3.4", "velesdb-core 10.8.2.0-rc"):
