@@ -21,6 +21,8 @@
 // The remaining collection submodules are storage/index-coupled and stay gated.
 pub mod query_cost;
 pub mod stats;
+// The traversal defaults the cost model reads; `graph` re-exports them.
+pub(crate) mod traversal_defaults;
 
 #[cfg(feature = "persistence")]
 pub mod auto_reindex;

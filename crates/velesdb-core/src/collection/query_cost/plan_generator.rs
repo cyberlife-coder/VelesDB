@@ -282,9 +282,10 @@ impl PlanGenerator {
         // An unbounded traversal is costed at the defaults it runs with.
         let max_depth = query
             .max_depth
-            .unwrap_or(crate::collection::graph::DEFAULT_MAX_DEPTH);
+            .unwrap_or(crate::collection::traversal_defaults::DEFAULT_MAX_DEPTH);
         let limit = query.limit.unwrap_or_else(|| {
-            u64::try_from(crate::collection::graph::DEFAULT_TRAVERSAL_LIMIT).unwrap_or(u64::MAX)
+            u64::try_from(crate::collection::traversal_defaults::DEFAULT_TRAVERSAL_LIMIT)
+                .unwrap_or(u64::MAX)
         });
 
         // Estimate average degree from stats
