@@ -53,26 +53,6 @@ fn test_normalize_zero_vector() {
 }
 
 #[test]
-fn test_quantize_sq8() {
-    let vec = vec![0.0, 0.5, 1.0];
-    let quantized = Transformer::quantize_sq8(&vec);
-
-    assert_eq!(quantized[0], 0);
-    assert_eq!(quantized[1], 127); // ~128
-    assert_eq!(quantized[2], 255);
-}
-
-#[test]
-fn test_quantize_binary() {
-    let vec = vec![1.0, -1.0, 0.5, -0.5, 1.0, -1.0, 0.1, -0.1];
-    let binary = Transformer::quantize_binary(&vec);
-
-    // First byte: 1 0 1 0 1 0 1 0 = 0xAA = 170
-    assert_eq!(binary.len(), 1);
-    assert_eq!(binary[0], 0b10101010);
-}
-
-#[test]
 fn test_transform_batch() {
     let transformer = Transformer::default();
 

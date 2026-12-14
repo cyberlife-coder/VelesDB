@@ -1,6 +1,8 @@
 //! Migration config builder for the wizard.
 
-use crate::config::{DestinationConfig, DistanceMetric, MigrationOptions, StorageMode};
+use crate::config::{
+    DestinationConfig, DistanceMetric, MigrationOptions, RunOverrides, StorageMode,
+};
 use crate::connectors::SourceSchema;
 use crate::error::Result;
 use crate::MigrationConfig;
@@ -12,10 +14,14 @@ use super::WizardConfig;
 ///
 /// `api_key` is kept out of [`WizardConfig`] on purpose (that struct is
 /// rendered to the console); it is threaded through as a separate argument.
+/// `overrides` is what the command line asked of this run (`--dry-run`,
+/// `--batch-size`): the wizard has no configuration file, so they are applied
+/// to the options it would otherwise use.
 pub(crate) fn build_migration_config(
     config: &WizardConfig,
     schema: &SourceSchema,
     api_key: Option<&str>,
+    overrides: RunOverrides,
 ) -> Result<MigrationConfig> {
     let params = crate::source_config_builder::SourceParams {
         source_type: config.source_type,
@@ -40,7 +46,7 @@ pub(crate) fn build_migration_config(
         graph_collection: None,
     };
 
-    let options = MigrationOptions {
+    let mut options = MigrationOptions {
         batch_size: 1000,
         workers: 4,
         dry_run: false,
@@ -50,6 +56,7 @@ pub(crate) fn build_migration_config(
         field_mappings: std::collections::HashMap::new(),
         allow_metric_mismatch: false,
     };
+    overrides.apply(&mut options);
 
     Ok(MigrationConfig {
         source,

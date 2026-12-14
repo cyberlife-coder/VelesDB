@@ -34,7 +34,7 @@ source without writing, estimates the extraction side on your own setup.
 
 Tuning checklist:
 
-1. Always start with `velesdb-migrate --dry-run run --config <file>`: it walks
+1. Always start with `velesdb-migrate run --config <file> --dry-run`: it walks
    the whole source and reports the point count without writing.
 2. Lower `batch_size` for managed sources; raise it for local ones.
 3. Larger batches hold more points in memory at once. Reduce `batch_size`
@@ -118,7 +118,7 @@ escape hatch. Checks 1 to 3 always apply.
 | `Configuration error: URL 'http://localhost:6333' targets reserved hostname 'localhost' ...` | Anti-SSRF policy refuses local hosts | `export VELESDB_MIGRATE_ALLOW_PRIVATE_NETWORKS=1` |
 | `Schema mismatch: Source dimension 4 != destination dimension 8` | `destination.dimension` differs from the source | Run `velesdb-migrate schema --config <file>` and copy the reported dimension |
 | `destination: missing field 'dimension' at line N` | `dimension` has no default | Add `dimension: <N>` under `destination` |
-| `error: unexpected argument '--dry-run' found` | `--dry-run` is a global flag | `velesdb-migrate --dry-run run --config <file>` |
+| ``error: `--dry-run` applies to a migration run; `init` runs none and does not read it`` | `--dry-run` / `--batch-size` given to `validate`, `schema`, `init` or `detect` | Drop the flag there; pass it to `run`, `wizard` or the bare `--config` form |
 | `Unknown source type: json_file` from `init` | Templates exist for six sources only | Copy a config from [the source reference](./MIGRATE_SOURCES.md) |
 | `Configuration error: URL '<url>' must not contain userinfo (user:pass@host)` | Credentials embedded in the URL | Move them to the connector's `api_key` / `username` / `password` fields |
 | Migrated points have no payload (Weaviate) | `properties` was empty, so only `_additional { id vector }` was requested | List every property to migrate |

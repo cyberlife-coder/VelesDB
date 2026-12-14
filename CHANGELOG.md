@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (`velesdb-migrate`): a run flag is read by the command it is
+  given to, or refused** (migrate, 2026-12-14). `--dry-run`, `--verbose` and
+  `--batch-size` were root-only options: `velesdb-migrate run --config
+  migration.yaml --dry-run` — the command `detect` itself prints as its next
+  step — was a parse error, and the docs carried the workaround. They are
+  now read on either side of the subcommand. The same flags were also
+  accepted and ignored: `velesdb-migrate --dry-run init --source qdrant`
+  wrote its file, and `velesdb-migrate --dry-run wizard` ran a real
+  migration with the wizard's fixed batch size. After: `run`, `wizard` and
+  the bare `--config` form honour `--dry-run` and `--batch-size` (one
+  `RunOverrides::apply`, used by both); `validate`, `schema`, `init` and
+  `detect` run no migration and refuse either flag with an error that names
+  the command. Migration from 8.2.0: drop `--dry-run` / `--batch-size` from
+  a `validate`, `schema`, `init` or `detect` invocation, where they never
+  did anything. Library: `Transformer::quantize_sq8` and
+  `Transformer::quantize_binary` are removed — a second, private quantizer
+  no command, flag or pipeline step called, whose bytes were not the ones
+  `velesdb-core` stores; a caller that wants quantized storage sets
+  `destination.storage_mode` and lets the engine quantize.
+
 - **BREAKING (core, WASM, every binding): the join kinds VelesQL does not
   have are not bare aliases** (core, 2026-12-14). `SELECT * FROM a CROSS
   JOIN b ON a.id = b.id` parsed as `FROM a AS cross JOIN b`: an inner join

@@ -375,6 +375,32 @@ pub struct MigrationOptions {
     pub allow_metric_mismatch: bool,
 }
 
+/// What a command line asks of one run, on top of the configuration's own options.
+///
+/// One owner for "the flag wins over the file": the `run` command and the
+/// wizard both apply it, so `--dry-run` and `--batch-size` mean the same thing
+/// on every path that runs a migration.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunOverrides {
+    /// Extract and transform, never write to the destination.
+    pub dry_run: bool,
+    /// Replaces `options.batch_size` when set.
+    pub batch_size: Option<usize>,
+}
+
+impl RunOverrides {
+    /// Applies the overrides to `options`. A flag can only turn the dry run
+    /// on: a configuration that asks for one keeps it.
+    pub fn apply(self, options: &mut MigrationOptions) {
+        if self.dry_run {
+            options.dry_run = true;
+        }
+        if let Some(batch_size) = self.batch_size {
+            options.batch_size = batch_size;
+        }
+    }
+}
+
 impl Default for MigrationOptions {
     fn default() -> Self {
         Self {

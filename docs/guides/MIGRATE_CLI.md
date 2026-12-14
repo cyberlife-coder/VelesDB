@@ -10,22 +10,31 @@ Related pages:
 
 ---
 
-## Flag placement matters
+## Where the flags go, and which command reads them
 
-`--dry-run`, `--verbose`, `--batch-size` and the bare `--config` are **global**
-options declared on the root command, not on `run`. They must appear *before*
-the subcommand:
+`--dry-run`, `--verbose` and `--batch-size` are read on either side of the
+subcommand:
 
 ```bash
-# Correct
-velesdb-migrate --dry-run run --config migration.yaml
-
-# Rejected: error: unexpected argument '--dry-run' found
 velesdb-migrate run --config migration.yaml --dry-run
+velesdb-migrate --dry-run run --config migration.yaml
 ```
 
 `velesdb-migrate --config migration.yaml` with no subcommand runs the migration
-directly, so `--config ... --dry-run` also works in that form.
+directly, so `--config ... --dry-run` also works in that form. The root
+`--config` belongs to that form only: a subcommand takes its own `--config`
+after its name.
+
+`--dry-run` and `--batch-size` describe a migration run. `run`, `wizard` and the
+bare `--config` form honour them; `validate`, `schema`, `init` and `detect` run
+no migration and refuse them rather than accept a flag they would not read:
+
+```text
+$ velesdb-migrate init --source qdrant --dry-run
+error: `--dry-run` applies to a migration run; `init` runs none and does not read it (use it with `run`, `wizard`, or `--config <FILE>` alone)
+```
+
+`--verbose` is read by every command.
 
 ## Commands
 
@@ -43,9 +52,9 @@ Global options:
 | Option | Effect |
 |---|---|
 | `-c, --config <FILE>` | Config file; runs the migration when no subcommand is given |
-| `--dry-run` | Extract and transform, never write to the destination |
+| `--dry-run` | Extract and transform, never write to the destination (`run`, `wizard`, bare `--config`) |
 | `-v, --verbose` | Raise the log level from `INFO` to `DEBUG` |
-| `--batch-size <N>` | Override `options.batch_size` from the config |
+| `--batch-size <N>` | Override `options.batch_size` from the config, or the wizard's own batch size (`run`, `wizard`, bare `--config`) |
 | `-h, --help` / `-V, --version` | Help / version (`velesdb-migrate 8.2.0`) |
 
 Signatures are generated on
@@ -148,9 +157,6 @@ velesdb-migrate detect \
    4. Run: velesdb-migrate run --config "migration.yaml"
 ```
 
-Ignore step 3 as printed: `--dry-run` must precede the subcommand
-(`velesdb-migrate --dry-run run --config migration.yaml`).
-
 Review the generated `vector_column`, `id_column` and `payload_columns` before
 running the migration — the detector infers them from a sample. The dimension it
 reports comes from the source itself (1536 for OpenAI `text-embedding-ada-002`,
@@ -171,7 +177,7 @@ Use it whenever a dimension mismatch aborts a run.
 
 1. `velesdb-migrate detect --source <type> --url <url> --collection <name>`
 2. Review `migration.yaml`
-3. `velesdb-migrate --dry-run run --config migration.yaml`
+3. `velesdb-migrate run --config migration.yaml --dry-run`
 4. `velesdb-migrate run --config migration.yaml`
 5. `velesdb collection show ./velesdb_data <collection>`
 
@@ -181,7 +187,7 @@ Use it whenever a dimension mismatch aborts a run.
 2. Edit credentials, dimension and collection names
 3. `velesdb-migrate validate --config migration.yaml`
 4. `velesdb-migrate schema --config migration.yaml`
-5. `velesdb-migrate --dry-run run --config migration.yaml`
+5. `velesdb-migrate run --config migration.yaml --dry-run`
 6. `velesdb-migrate run --config migration.yaml`
 7. `velesdb collection show ./velesdb_data <collection>`
 

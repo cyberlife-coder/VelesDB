@@ -14,7 +14,7 @@ pub use prompts::WizardPrompts;
 pub use source_type::SourceType;
 pub use ui::WizardUI;
 
-use crate::config::SourceConfig;
+use crate::config::{RunOverrides, SourceConfig};
 use crate::connectors::{create_connector, SourceSchema};
 use crate::error::Result;
 use crate::pipeline::Pipeline;
@@ -60,6 +60,7 @@ impl std::fmt::Debug for WizardConfig {
 pub struct Wizard {
     ui: WizardUI,
     prompts: WizardPrompts,
+    overrides: RunOverrides,
 }
 
 impl Default for Wizard {
@@ -74,7 +75,16 @@ impl Wizard {
         Self {
             ui: WizardUI::new(),
             prompts: WizardPrompts::new(),
+            overrides: RunOverrides::default(),
         }
+    }
+
+    /// Makes the migration this wizard runs honour the command line's
+    /// `--dry-run` and `--batch-size`.
+    #[must_use]
+    pub fn with_overrides(mut self, overrides: RunOverrides) -> Self {
+        self.overrides = overrides;
+        self
     }
 
     /// Runs the interactive wizard.
@@ -147,7 +157,7 @@ impl Wizard {
         schema: &SourceSchema,
         api_key: Option<&str>,
     ) -> Result<MigrationConfig> {
-        migration_builder::build_migration_config(config, schema, api_key)
+        migration_builder::build_migration_config(config, schema, api_key, self.overrides)
     }
 }
 
