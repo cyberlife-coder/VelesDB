@@ -34,7 +34,7 @@ import {
   QueryParameterError,
 } from '../src/errors';
 import { wasmThrowToError } from '../src/backends/wasm-helpers';
-import { VelesDBError } from '../src/types';
+import { ValidationError } from '../src/types';
 import type { AddEdgeRequest } from '../src/types';
 
 const PKG = process.env.VELESDB_WASM_PKG;
@@ -563,7 +563,7 @@ describe.skipIf(!PKG)('the WASM backend answers as core does, on the real bindin
     expect(await db.getCollection('bad.name')).toBeNull();
   });
 
-  it('an edge without an id is BAD_REQUEST, as on REST, naming what it got', async () => {
+  it('an edge without an id is a ValidationError, as on REST, naming what it got', async () => {
     await db.createCollection('edges', { dimension: 2, metric: 'cosine' });
     await db.upsert('edges', { id: 1, vector: [1, 0] });
     await db.upsert('edges', { id: 2, vector: [0, 1] });
@@ -571,8 +571,8 @@ describe.skipIf(!PKG)('the WASM backend answers as core does, on the real bindin
     for (const id of [undefined, null]) {
       const edge = { id, source: 1, target: 2, label: 'L' } as unknown as AddEdgeRequest;
       const error = await db.addEdge('edges', edge).catch((e: unknown) => e);
-      expect(error).toBeInstanceOf(VelesDBError);
-      expect(error).toMatchObject({ code: 'BAD_REQUEST', message: expect.stringContaining(String(id)) });
+      expect(error).toBeInstanceOf(ValidationError);
+      expect(error).toMatchObject({ code: 'VALIDATION_ERROR', message: expect.stringContaining(String(id)) });
     }
   });
 });
