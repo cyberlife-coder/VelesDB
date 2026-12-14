@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — LlamaIndex: a node read back is the node written**
+  (integrations, 2026-12-14). The store kept a node's text, id, source
+  document and metadata, and rebuilt every node read back as a `TextNode`
+  from them: an `IndexNode` lost its `index_id`, a node its previous, next,
+  parent and child relationships, its character offsets, its templates and
+  its `excluded_*_metadata_keys`, so recursive retrieval and the
+  prev/next postprocessors stopped working on nodes from the store. After:
+  each point's payload also holds the node as LlamaIndex serialises it
+  (`node_to_metadata_dict`: `_node_content`, the node's JSON without text
+  and embedding, and `_node_type`), and reads go through
+  `metadata_dict_to_node`; the metadata stays at the top of the payload,
+  where filters read it. A point written by an earlier version has no
+  `_node_content` and still reads as before. `_node_content` and
+  `_node_type` join `text`, `node_id` and `ref_doc_id` as payload fields a
+  node's metadata may not use.
+  **What to change:** rename a metadata key `_node_content` or
+  `_node_type`. To get the full nodes of an existing collection, write its
+  nodes again.
+
 - **BREAKING — Python integrations: the declared framework floors are the
   versions the suites pass on, and CI runs them** (integrations,
   2026-12-14). No job installed the lower bounds the packages declare, and

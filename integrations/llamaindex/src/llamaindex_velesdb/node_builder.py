@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any, List, Optional
 
 from llama_index.core.schema import BaseNode
+from llama_index.core.vector_stores.utils import metadata_dict_to_node, node_to_metadata_dict
 
 from velesdb_common.arguments import in_batches, require_one_per_item
 from velesdb_common.payload import merge_metadata
@@ -19,6 +20,12 @@ from llamaindex_velesdb._common import point_id
 # The payload fields the store writes itself. ``ref_doc_id`` is only written
 # for a node that has a source document, and is reserved on every node.
 PAYLOAD_FIELDS = ("text", "node_id", "ref_doc_id")
+# The node as LlamaIndex serialises it (``node_to_metadata_dict``): its JSON
+# without text or embedding, and its class. The source document's id is the
+# store's own ``ref_doc_id``; the ``doc_id``/``document_id`` copies the
+# framework adds for other stores are not written, so they stay the caller's.
+NODE_FIELDS = ("_node_content", "_node_type")
+RESERVED_FIELDS = PAYLOAD_FIELDS + NODE_FIELDS
 
 
 def validate_all_embeddings(nodes: List[BaseNode]) -> None:
@@ -46,10 +53,12 @@ def build_node_payload(node: BaseNode) -> dict:
 
     Returns:
         Dict with ``text`` and ``node_id`` keys, plus ``ref_doc_id`` when the
-        node references a source document, plus the node's metadata, whole.
+        node references a source document, plus the node as LlamaIndex
+        serialises it (:data:`NODE_FIELDS`), plus the node's metadata, whole
+        and at the top level, where filters read it.
 
     Raises:
-        ValueError: If a metadata key is one of :data:`PAYLOAD_FIELDS`.
+        ValueError: If a metadata key is one of :data:`RESERVED_FIELDS`.
     """
     fields: dict = {"text": node.get_content(), "node_id": node.node_id}
     # Persist the source-document id so delete(ref_doc_id) can find every
@@ -57,7 +66,35 @@ def build_node_payload(node: BaseNode) -> dict:
     ref_doc_id = getattr(node, "ref_doc_id", None)
     if ref_doc_id is not None:
         fields["ref_doc_id"] = ref_doc_id
-    return merge_metadata(fields, getattr(node, "metadata", None), reserved=PAYLOAD_FIELDS)
+    metadata = getattr(node, "metadata", None)
+    merged = merge_metadata(fields, metadata, reserved=RESERVED_FIELDS)
+    serialised = node_to_metadata_dict(node, remove_text=True, flat_metadata=False)
+    merged.update({key: serialised[key] for key in NODE_FIELDS})
+    return merged
+
+
+def metadata_from_payload(payload: dict) -> dict:
+    """The node's metadata: the payload without the store's own fields.
+
+    The top of the payload, where filters read it: for a row of a VelesQL
+    statement, a projected column is there too, under the name it was
+    returned as.
+    """
+    return {key: value for key, value in payload.items() if key not in RESERVED_FIELDS}
+
+
+def node_from_payload(payload: dict) -> Optional[BaseNode]:
+    """The node a payload holds, as LlamaIndex deserialises it.
+
+    Its metadata is the payload's (:func:`metadata_from_payload`). ``None``
+    for a point written before the store kept the serialised node (or by
+    another client): its caller rebuilds it from the payload fields.
+    """
+    if "_node_content" not in payload:
+        return None
+    node = metadata_dict_to_node(payload, text=payload.get("text", ""))
+    node.metadata = metadata_from_payload(payload)
+    return node
 
 
 def build_points(

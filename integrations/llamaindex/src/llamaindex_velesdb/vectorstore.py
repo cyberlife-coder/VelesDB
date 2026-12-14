@@ -39,8 +39,9 @@ from velesdb_common.statements import quote_identifier
 from llamaindex_velesdb._common import open_database as _open_database, point_id
 from llamaindex_velesdb.filter_ops import metadata_filters_to_core_filter
 from llamaindex_velesdb.node_builder import (
-    PAYLOAD_FIELDS as _PAYLOAD_FIELDS,
     build_points as _build_points,
+    metadata_from_payload,
+    node_from_payload,
     flush_in_batches as _flush_in_batches,
 )
 from llamaindex_velesdb.query_contract import designates_nothing, nodes_filter
@@ -249,7 +250,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
     @staticmethod
     def _metadata_from_payload(payload: dict) -> dict:
         """The node's metadata: the payload without the store's own fields."""
-        return {k: v for k, v in payload.items() if k not in _PAYLOAD_FIELDS}
+        return metadata_from_payload(payload)
 
     def _refuse_unselectable(self, node_ids: Optional[List[str]]) -> None:
         """Refuse ``node_ids`` that a filter would answer wrong.
@@ -266,15 +267,22 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 refuse_filtered_ids_without_field(collection, "node_id")
 
     @classmethod
-    def _node_from_result(cls, result: dict) -> TextNode:
-        """Convert a VelesDB search result to a TextNode.
+    def _node_from_result(cls, result: dict) -> BaseNode:
+        """Convert a VelesDB search result to the node it holds.
 
-        The inverse of the write: ``text`` and ``node_id`` are the node's
-        own, ``ref_doc_id`` is its source relationship again, and the rest
-        of the payload is its metadata — so a node read back can be
-        written again.
+        The inverse of the write: the node LlamaIndex serialised
+        (:func:`llamaindex_velesdb.node_builder.node_from_payload`) — its
+        class, relationships, offsets, templates and excluded keys — with
+        the stored text. A point without that serialisation (written by an
+        earlier version, or by another client) is rebuilt as a ``TextNode``:
+        ``text`` and ``node_id`` are its own, ``ref_doc_id`` is its source
+        relationship again, and the rest of the payload is its metadata —
+        so a node read back can be written again.
         """
         payload = result.get("payload", {})
+        stored = node_from_payload(payload)
+        if stored is not None:
+            return stored
         text = payload.get("text", "")
         node_id = stored_id(result, "node_id")
         node = TextNode(text=text, id_=node_id, metadata=cls._metadata_from_payload(payload))
