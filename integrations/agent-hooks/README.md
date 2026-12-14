@@ -168,7 +168,8 @@ is the only copy of the library every host ships as `lib/common.sh` — the
 and the installer generates each staged tree's copy from it. Edit that file,
 never a generated one; `python3 scripts/sync-agent-hooks.py --stage DIR`
 builds every host's installable tree under `DIR`, for inspection or for an
-install by hand. It builds a new tree and replaces nothing: give it a
+install by hand (`--client codex` builds that host's alone; `--dry-run` says
+which trees it would build and writes nothing). It builds a new tree and replaces nothing: give it a
 directory of its own each time (`"$(mktemp -d)"`), not one it already staged
 into.
 

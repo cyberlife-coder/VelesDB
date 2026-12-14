@@ -2545,6 +2545,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   retrievers check their bounds through `velesdb_common.graph.validate_expansion`
   and traverse through one `traverse_graph_native`).
 
+- **Agent hooks: `--stage` honours `--dry-run` and `--client`** (tooling,
+  2026-12-14). `python3 scripts/sync-agent-hooks.py --stage DIR --dry-run`
+  wrote all four host trees, and `--stage DIR --client codex` staged every
+  host: `--stage` read neither option the usage text offers. A dry run now
+  refuses what a real run refuses, then prints `would stage <host>` for each
+  tree and writes nothing; `--client` names the one host staged, and without
+  it (or with `--client all`) every host is staged as before. `--install`,
+  `--uninstall` and `--check` still default to `claude`.
+
 - **Agent hooks: `--stage` with an empty path no longer installs** (tooling,
   2026-12-14). `python3 scripts/sync-agent-hooks.py --stage ""` — what the
   README's by-hand blocks pass when `mktemp -d` failed — was read as "no

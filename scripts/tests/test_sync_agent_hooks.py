@@ -1638,6 +1638,82 @@ class StageBuildsANewTree(unittest.TestCase):
             self.assertFalse((Path(tmp) / "nowhere").exists())
 
 
+class StageHonoursItsOptions(unittest.TestCase):
+    """`--stage` read neither `--dry-run` nor `--client`: a dry run wrote all
+    four trees, and `--client codex` staged every host. The options the
+    usage text offers for a mode are the mode's: a dry run of `--stage`
+    reports what it would build and writes nothing, and `--client` names the
+    hosts it builds (every host when it is not given, or `all`)."""
+
+    def test_a_dry_run_writes_nothing_and_says_what_it_would_stage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "staged"
+
+            result = run("--stage", str(target), "--dry-run", home=Path(tmp))
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(target.exists(), "a dry run writes nothing")
+            for host_dir in ("claude-code", "codex", "windsurf", "devin"):
+                self.assertIn(f"would stage {host_dir}", result.stdout)
+
+    def test_a_dry_run_still_refuses_what_a_real_run_refuses(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "partial"
+            (target / "codex").mkdir(parents=True)
+
+            result = run("--stage", str(target), "--dry-run", home=Path(tmp))
+
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("replaces nothing", result.stderr)
+            self.assertEqual(tree_of(target), ["codex"])
+
+    def test_client_names_the_one_host_staged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "staged"
+
+            result = run("--stage", str(target), "--client", "codex", home=Path(tmp))
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(sorted(p.name for p in target.iterdir()), ["codex"])
+            self.assertTrue((target / "codex" / "lib" / "common.sh").is_file())
+
+    def test_client_with_a_dry_run_names_only_that_host(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "staged"
+
+            result = run("--stage", str(target), "--client", "windsurf", "--dry-run", home=Path(tmp))
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(target.exists())
+            self.assertIn("would stage windsurf", result.stdout)
+            self.assertNotIn("claude-code", result.stdout)
+
+    def test_without_client_or_with_all_every_host_is_staged(self) -> None:
+        for extra in ((), ("--client", "all")):
+            with self.subTest(args=extra), tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp) / "staged"
+
+                result = run("--stage", str(target), *extra, home=Path(tmp))
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    sorted(p.name for p in target.iterdir()),
+                    ["claude-code", "codex", "devin", "windsurf"],
+                )
+
+    def test_install_still_defaults_to_claude(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+
+            result = run("--install", "--dry-run", home=home)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(".claude", result.stdout)
+            self.assertNotIn(".codex", result.stdout)
+            self.assertEqual(tree_of(home), [])
+
+
 README_BLOCK = re.compile(r"```bash\n(STAGED=.*?)```", re.DOTALL)
 
 

@@ -61,6 +61,7 @@ Usage:
     python3 scripts/sync-agent-hooks.py --install --dry-run        # say it, write nothing
     python3 scripts/sync-agent-hooks.py --uninstall --client codex # remove ours, only ours
     python3 scripts/sync-agent-hooks.py --stage "$(mktemp -d)"     # installable trees, nowhere near HOME
+    python3 scripts/sync-agent-hooks.py --stage DIR --client codex --dry-run # one host's tree, said, not written
 """
 
 from __future__ import annotations
@@ -909,12 +910,14 @@ def stage_refusal(raw: str) -> "str | None":
     return None
 
 
-def run_stage(raw: str) -> int:
-    """Build every host's installable hooks tree under `target/<host>/`.
+def run_stage(raw: str, clients: "tuple[str, ...]" = tuple(HOST_DIRS), dry_run: bool = False) -> int:
+    """Build the installable hooks tree of each of `clients` under `target/<host>/`.
 
     What `--install` would lay down, written nowhere near HOME: the harness
     runs hooks from these staged trees, which is also how the composed
-    library gets exercised with `shared/` absent.
+    library gets exercised with `shared/` absent. A dry run refuses what a
+    real run refuses, then says which trees it would build and writes
+    nothing.
 
     A new tree every time: a staged tree is copied from or inspected, and one
     replaced in part would mix two versions of the hooks.
@@ -928,7 +931,11 @@ def run_stage(raw: str) -> int:
         )
         return 1
     target = Path(raw)
-    for client, host_dir in HOST_DIRS.items():
+    for client in clients:
+        host_dir = HOST_DIRS[client]
+        if dry_run:
+            print(f"  would stage {host_dir} under {target}")
+            continue
         try:
             stage_source(client, target / host_dir)
         except SystemExit as exc:
@@ -936,6 +943,13 @@ def run_stage(raw: str) -> int:
             return 1
         print(f"  staged {host_dir}")
     return 0
+
+
+def chosen_clients(client: "str | None", default: str) -> "tuple[str, ...]":
+    """The hosts `--client` names: `all` (or, for `--stage`, no `--client`)
+    is every host; no `--client` is `default` for the other modes."""
+    named = client if client is not None else default
+    return tuple(HOST_DIRS) if named == "all" else (named,)
 
 
 def main(argv: "list[str] | None" = None) -> int:
@@ -953,20 +967,16 @@ def main(argv: "list[str] | None" = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="report, write nothing")
     parser.add_argument(
         "--client",
-        choices=("claude", "codex", "windsurf", "devin", "all"),
-        default="claude",
-        help="client to reconcile (default: claude)",
+        choices=(*HOST_DIRS, "all"),
+        default=None,
+        help="client to reconcile (default: claude; with --stage, every host)",
     )
     args = parser.parse_args(argv)
     # `--stage` given is `--stage` honoured: an empty DIR is a refusal of
     # this mode, never a reason to fall through to the install below.
     if args.stage is not None:
-        return run_stage(args.stage)
-    clients = (
-        ("claude", "codex", "windsurf", "devin")
-        if args.client == "all"
-        else (args.client,)
-    )
+        return run_stage(args.stage, chosen_clients(args.client, "all"), args.dry_run)
+    clients = chosen_clients(args.client, "claude")
     results = []
     for client in clients:
         if len(clients) > 1:
