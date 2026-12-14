@@ -75,6 +75,8 @@ mod size;
 #[cfg(all(test, feature = "persistence"))]
 mod size_tests;
 mod sparse_lifecycle;
+#[cfg(all(test, feature = "persistence"))]
+mod sparse_open_tests;
 mod statistics;
 #[cfg(feature = "persistence")]
 mod streaming_ops;

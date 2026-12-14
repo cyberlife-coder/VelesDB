@@ -4,6 +4,12 @@
 //! The persistence sub-module remains here since it depends on mmap/WAL.
 
 #[cfg(feature = "persistence")]
+pub(crate) mod load_fault;
+#[cfg(all(test, feature = "persistence"))]
+mod load_fault_tests;
+#[cfg(all(test, feature = "persistence"))]
+pub(crate) mod load_hooks;
+#[cfg(feature = "persistence")]
 pub mod persistence;
 #[cfg(test)]
 #[cfg(feature = "persistence")]

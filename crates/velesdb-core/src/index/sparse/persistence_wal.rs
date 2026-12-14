@@ -3,6 +3,7 @@
 //! Extracted from `persistence.rs` to reduce NLOC below the 500 threshold.
 
 use super::inverted_index::SparseInvertedIndex;
+use super::load_fault::LoadFault;
 use super::persistence_generation::committed_generation_for_wal;
 use super::types::SparseVector;
 use crate::error::{Error, Result};
@@ -140,11 +141,7 @@ pub fn wal_append_delete_batch(wal_path: &Path, ids: &[u64]) -> Result<()> {
 /// # Errors
 ///
 /// As [`wal_append_delete_batch`].
-fn wal_append_delete_batch_in(
-    tail: &mut WalTail<'_>,
-    wal_path: &Path,
-    ids: &[u64],
-) -> Result<()> {
+fn wal_append_delete_batch_in(tail: &mut WalTail<'_>, wal_path: &Path, ids: &[u64]) -> Result<()> {
     if ids.is_empty() {
         return Ok(());
     }
@@ -279,7 +276,11 @@ impl<'a> BatchAppends<'a> {
     /// # Errors
     ///
     /// As [`wal_append_upsert_batch`].
-    pub(crate) fn upserts(&mut self, wal_path: &Path, entries: &[(u64, &SparseVector)]) -> Result<()> {
+    pub(crate) fn upserts(
+        &mut self,
+        wal_path: &Path,
+        entries: &[(u64, &SparseVector)],
+    ) -> Result<()> {
         if entries.is_empty() {
             return Ok(());
         }
@@ -369,7 +370,7 @@ fn read_wal_generation(wal_path: &Path) -> Result<Option<u64>> {
     file.take(WAL_HEADER_LEN as u64)
         .read_to_end(&mut bytes)
         .map_err(|error| Error::SparseIndexError(format!("WAL generation read failed: {error}")))?;
-    read_wal_header(&bytes).map(|header| header.map(|(generation, _)| generation))
+    Ok(read_wal_header(&bytes)?.map(|(generation, _)| generation))
 }
 
 /// Writes bytes to a WAL writer, mapping I/O errors to `SparseIndexError`.
@@ -402,15 +403,16 @@ pub fn wal_append_delete(wal_path: &Path, point_id: u64) -> Result<()> {
 ///
 /// Returns an error if the WAL file cannot be read or byte sequences are corrupt.
 pub fn wal_replay(wal_path: &Path, index: &SparseInvertedIndex) -> Result<u64> {
-    wal_replay_in(&mut shared().lock(), wal_path, index)
+    Ok(wal_replay_in(&mut shared().lock(), wal_path, index)?)
 }
 
-/// [`wal_replay`] under the append lock the caller holds.
-pub(super) fn wal_replay_in(
+/// [`wal_replay`] under the append lock the caller holds, its failure told
+/// apart as a load needs it (`load_fault`).
+fn wal_replay_in(
     tail: &mut WalTail<'_>,
     wal_path: &Path,
     index: &SparseInvertedIndex,
-) -> Result<u64> {
+) -> std::result::Result<u64, LoadFault> {
     let data = read_wal_file(wal_path)?;
     let Some(data) = data else {
         return Ok(0);
@@ -424,16 +426,18 @@ pub(super) fn wal_replay_for_generation(
     wal_path: &Path,
     index: &SparseInvertedIndex,
     expected_generation: Option<u64>,
-) -> Result<u64> {
+) -> std::result::Result<u64, LoadFault> {
     let Some(data) = read_wal_file(wal_path)? else {
         return Ok(0);
     };
     let header = read_wal_header(&data)?;
     let Some(expected) = expected_generation else {
         if header.is_some() {
-            return Err(Error::SparseIndexError(
+            // The WAL was written beside a snapshot whose manifest is not
+            // there: a file is missing, the others may be a whole index.
+            return Err(LoadFault::Missing(Error::SparseIndexError(
                 "sparse WAL has a generation header but no snapshot manifest".to_string(),
-            ));
+            )));
         }
         return replay_and_cut(tail, wal_path, &data, 0, index);
     };
@@ -456,10 +460,12 @@ fn replay_and_cut(
     data: &[u8],
     start: usize,
     index: &SparseInvertedIndex,
-) -> Result<u64> {
-    let replayed = replay_wal_bytes(data, start, index)?;
+) -> std::result::Result<u64, LoadFault> {
+    // An entry that is whole by its frame and does not decode is not a torn
+    // tail: the bytes are there, and they are not this index's.
+    let replayed = replay_wal_bytes(data, start, index).map_err(LoadFault::Undecodable)?;
     wal_framing::truncate_torn_tail(wal_path, replayed.good_len, data, APPEND_CTX)
-        .map_err(sparse_error)?;
+        .map_err(|error| LoadFault::Failed(sparse_error(error)))?;
     tail.emptied(wal_path);
     Ok(replayed.entries)
 }
@@ -567,36 +573,36 @@ fn wal_header(generation: u64) -> [u8; WAL_HEADER_LEN] {
     header
 }
 
-fn read_wal_header(data: &[u8]) -> Result<Option<(u64, usize)>> {
+fn read_wal_header(data: &[u8]) -> std::result::Result<Option<(u64, usize)>, LoadFault> {
     if !data.starts_with(&WAL_HEADER_MAGIC) {
         return Ok(None);
     }
     if data.len() < WAL_HEADER_LEN {
-        return Err(Error::SparseIndexError(
-            "sparse WAL generation header is truncated".to_string(),
+        return Err(LoadFault::undecodable(
+            "sparse WAL generation header",
+            "truncated",
         ));
     }
     if data[4] != WAL_HEADER_VERSION {
-        return Err(Error::SparseIndexError(format!(
-            "unsupported sparse WAL header version: {}",
-            data[4]
-        )));
+        return Err(LoadFault::unsupported("sparse WAL header version", data[4]));
     }
-    let generation = read_le_u64(data, 5, "sparse WAL generation bytes")?;
+    let generation =
+        read_le_u64(data, 5, "sparse WAL generation bytes").map_err(LoadFault::Undecodable)?;
     if generation == 0 {
-        return Err(Error::SparseIndexError(
-            "sparse WAL generation must be non-zero".to_string(),
+        return Err(LoadFault::undecodable(
+            "sparse WAL generation",
+            "must be non-zero",
         ));
     }
     Ok(Some((generation, WAL_HEADER_LEN)))
 }
 
 /// Reads the WAL file, returning `None` for missing files.
-fn read_wal_file(wal_path: &Path) -> Result<Option<Vec<u8>>> {
+fn read_wal_file(wal_path: &Path) -> std::result::Result<Option<Vec<u8>>, LoadFault> {
     match std::fs::read(wal_path) {
         Ok(d) => Ok(Some(d)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(Error::SparseIndexError(format!("WAL read failed: {e}"))),
+        Err(e) => Err(LoadFault::io("WAL", wal_path, &e)),
     }
 }
 

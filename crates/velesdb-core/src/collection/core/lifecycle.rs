@@ -340,11 +340,8 @@ impl Collection {
         let wal_path = crate::index::bm25_persistence_wal::wal_path_for_bm25(path);
         // Nothing else appends to the WAL of a collection being opened.
         let opening = WalAppender::new();
-        let replayed = crate::index::bm25_persistence_wal::wal_replay(
-            &mut opening.lock(),
-            &wal_path,
-            &index,
-        )?;
+        let replayed =
+            crate::index::bm25_persistence_wal::wal_replay(&mut opening.lock(), &wal_path, &index)?;
         tracing::debug!(
             "BM25 restored from snapshot + {replayed} WAL entries ({} docs)",
             index.len()
@@ -399,14 +396,14 @@ impl Collection {
             range_index,
             edge_store,
         } = Self::load_graph_parts(&path, &payload_storage)?;
-        let sparse_indexes = Self::load_named_sparse_indexes(&path);
+        let sparse_indexes = Self::load_named_sparse_indexes(&path)?;
 
         config.point_count =
             super::recovery::reconcile_point_count(&config, &vector_storage, &payload_storage);
 
         let index = Self::recover_index_state(&path, &config, &vector_storage, index)?;
 
-        let collection = Self::assemble(CollectionParts {
+        Self::assemble(CollectionParts {
             path,
             config,
             vector_storage,
@@ -419,15 +416,19 @@ impl Collection {
             range_index,
             edge_store,
             sparse_indexes,
-        });
+        })
+        .restored_from_config()
+    }
 
-        collection.restore_auto_reindex_from_config();
-        collection.restore_secondary_indexes_from_config();
+    /// What an open does once the collection is assembled: restores what
+    /// its configuration records, then runs the post-open hooks.
+    fn restored_from_config(self) -> Result<Self> {
+        self.restore_auto_reindex_from_config();
+        self.restore_secondary_indexes_from_config();
 
         #[cfg(feature = "persistence")]
-        collection.run_post_open_hooks()?;
-
-        Ok(collection)
+        self.run_post_open_hooks()?;
+        Ok(self)
     }
 
     /// Restores secondary metadata indexes from the persisted authority
@@ -635,9 +636,13 @@ impl Collection {
     }
 
     /// Loads default, legacy named, and manifested named sparse indexes.
+    ///
+    /// An index that is on disk and does not load is never skipped: the
+    /// open fails, or moves the index aside and keeps it
+    /// (`sparse_lifecycle`).
     fn load_named_sparse_indexes(
         path: &std::path::Path,
-    ) -> BTreeMap<String, crate::index::sparse::SparseInvertedIndex> {
+    ) -> Result<BTreeMap<String, crate::index::sparse::SparseInvertedIndex>> {
         super::sparse_lifecycle::load_named_sparse_indexes(path)
     }
 
