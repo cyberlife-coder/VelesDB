@@ -49,11 +49,11 @@ pub(crate) mod payload_mirror;
 #[cfg(feature = "persistence")]
 pub(crate) mod payload_size;
 #[cfg(feature = "persistence")]
+mod runtime_limits;
+#[cfg(feature = "persistence")]
 pub mod search;
 #[cfg(feature = "persistence")]
 pub mod streaming;
-#[cfg(feature = "persistence")]
-mod runtime_limits;
 #[cfg(feature = "persistence")]
 pub(crate) mod text_utils;
 #[cfg(feature = "persistence")]

@@ -75,7 +75,9 @@ fn an_edge_added_behind_a_torn_wal_tail_survives_the_next_open() {
     tear(&dir.path().join("edges.wal"));
 
     let reopened = Collection::open(dir.path().to_path_buf()).expect("test: reopen");
-    reopened.add_edge(edge(2, 2, 3)).expect("test: acknowledged");
+    reopened
+        .add_edge(edge(2, 2, 3))
+        .expect("test: acknowledged");
     drop(reopened);
 
     let again = Collection::open(dir.path().to_path_buf()).expect("test: reopen");
@@ -135,7 +137,9 @@ fn an_edge_wal_created_in_a_directory_that_cannot_be_synced_acknowledges_nothing
         "the file that could not be made durable is removed"
     );
 
-    graph.add_edge(edge(1, 1, 2)).expect("the next append syncs");
+    graph
+        .add_edge(edge(1, 1, 2))
+        .expect("the next append syncs");
     drop(graph);
     let reopened = Collection::open(dir.path().to_path_buf()).expect("test: reopen");
     assert_eq!(reopened.edge_count(), 1);

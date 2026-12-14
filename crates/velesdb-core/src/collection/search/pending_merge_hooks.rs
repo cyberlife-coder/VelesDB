@@ -66,9 +66,7 @@ pub(crate) fn read(
 pub(crate) fn insert(present: &[(u64, Vec<f32>)]) -> Option<UnlessIndexed> {
     GUARD_HOLDS.with(|holds| holds.set(holds.get() + 1));
     let refused = REFUSED_IN_A_BATCH.with(|slot| {
-        slot.read(|refused| {
-            present.len() > 1 && present.iter().any(|(id, _)| refused.contains(id))
-        })
+        slot.read(|refused| present.len() > 1 && present.iter().any(|(id, _)| refused.contains(id)))
     });
     (refused == Some(true)).then(|| UnlessIndexed {
         settled: Vec::new(),

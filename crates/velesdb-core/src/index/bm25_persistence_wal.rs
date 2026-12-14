@@ -297,9 +297,7 @@ pub(crate) fn wal_replay(
 /// Applies every entry of `data` that can be read whole.
 fn replay_entries(data: &[u8], index: &Bm25Index) -> Result<wal_framing::Replayed> {
     let mut replayed = wal_framing::Replayed::default();
-    while let Some((body_start, body_len)) =
-        wal_framing::next_entry(data, replayed.good_len, CTX)
-    {
+    while let Some((body_start, body_len)) = wal_framing::next_entry(data, replayed.good_len, CTX) {
         replayed.good_len = body_start + body_len;
         if body_len == 0 {
             // No encoder writes an empty body; a zero-filled tail (power cut

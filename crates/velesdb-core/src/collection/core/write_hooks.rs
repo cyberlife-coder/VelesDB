@@ -58,7 +58,11 @@ fn fire(hook: &'static std::thread::LocalKey<Pause>) {
 /// Runs `pause` in the next BM25 change or delete this thread makes, just
 /// before it takes `text_wal` shared.
 pub(crate) fn pause_before_text_wal(pause: impl FnOnce() + 'static) -> Armed {
-    arm(&BEFORE_TEXT_WAL, "a BM25 change or delete about to take text_wal", pause)
+    arm(
+        &BEFORE_TEXT_WAL,
+        "a BM25 change or delete about to take text_wal",
+        pause,
+    )
 }
 
 /// Runs the closure [`pause_before_text_wal`] set on this thread, once.
@@ -69,7 +73,11 @@ pub(crate) fn before_text_wal() {
 /// Runs `pause` in the next BM25 change this thread makes, once its WAL
 /// append returned and before its in-memory apply.
 pub(crate) fn pause_after_text_wal(pause: impl FnOnce() + 'static) -> Armed {
-    arm(&AFTER_TEXT_WAL, "a BM25 change between its WAL append and its apply", pause)
+    arm(
+        &AFTER_TEXT_WAL,
+        "a BM25 change between its WAL append and its apply",
+        pause,
+    )
 }
 
 /// Runs the closure [`pause_after_text_wal`] set on this thread, once.
@@ -82,7 +90,11 @@ pub(crate) fn after_text_wal() {
 /// membership of its ids, a vector collection's payload write to its rows
 /// before it reads which of them store a vector.
 pub(crate) fn pause_after_node_membership(pause: impl FnOnce() + 'static) -> Armed {
-    arm(&AFTER_NODE_MEMBERSHIP, "a write holding the node locks of its ids", pause)
+    arm(
+        &AFTER_NODE_MEMBERSHIP,
+        "a write holding the node locks of its ids",
+        pause,
+    )
 }
 
 /// Runs the closure [`pause_after_node_membership`] set on this thread, once.
@@ -93,7 +105,11 @@ pub(crate) fn after_node_membership() {
 /// Runs `pause` in the next row write on this thread, once it stored its
 /// payloads and before it stores its vectors.
 pub(crate) fn pause_between_row_stores(pause: impl FnOnce() + 'static) -> Armed {
-    arm(&BETWEEN_ROW_STORES, "a row write between its payloads and its vectors", pause)
+    arm(
+        &BETWEEN_ROW_STORES,
+        "a row write between its payloads and its vectors",
+        pause,
+    )
 }
 
 /// Runs the closure [`pause_between_row_stores`] set on this thread, once.
@@ -104,7 +120,11 @@ pub(crate) fn between_row_stores() {
 /// Runs `pause` in the next row write on this thread, once it released its
 /// storage guards.
 pub(crate) fn pause_after_row_write(pause: impl FnOnce() + 'static) -> Armed {
-    arm(&AFTER_ROW_WRITE, "a row write that released its storage guards", pause)
+    arm(
+        &AFTER_ROW_WRITE,
+        "a row write that released its storage guards",
+        pause,
+    )
 }
 
 /// Runs the closure [`pause_after_row_write`] set on this thread, once.
@@ -115,7 +135,11 @@ pub(crate) fn after_row_write() {
 /// Runs `pause` in the next secondary index this thread builds, once readers
 /// can see it.
 pub(crate) fn pause_after_index_visible(pause: impl FnOnce() + 'static) -> Armed {
-    arm(&AFTER_INDEX_VISIBLE, "a secondary index readers can see", pause)
+    arm(
+        &AFTER_INDEX_VISIBLE,
+        "a secondary index readers can see",
+        pause,
+    )
 }
 
 /// Runs the closure [`pause_after_index_visible`] set on this thread, once.

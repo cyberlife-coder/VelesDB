@@ -153,7 +153,11 @@ fn add_entry_body_len(edge_len: usize) -> Result<u32> {
 ///
 /// Returns [`Error::Index`] if the WAL file cannot be opened / written;
 /// the file is then as it was.
-pub(crate) fn wal_append_remove(tail: &mut WalTail<'_>, wal_path: &Path, edge_id: u64) -> Result<()> {
+pub(crate) fn wal_append_remove(
+    tail: &mut WalTail<'_>,
+    wal_path: &Path,
+    edge_id: u64,
+) -> Result<()> {
     append_id_entry(tail, wal_path, WAL_OP_REMOVE, edge_id)
 }
 

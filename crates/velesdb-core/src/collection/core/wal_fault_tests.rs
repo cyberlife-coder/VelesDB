@@ -65,7 +65,9 @@ fn an_edge_whose_wal_append_fails_is_not_replayed_by_the_next_open() {
 
     assert_eq!(graph.edge_count(), 1, "nothing was applied");
     assert_eq!(len(&wal), acknowledged, "nothing is left in the WAL");
-    graph.add_edge(edge(3, 3, 4)).expect("the WAL takes appends");
+    graph
+        .add_edge(edge(3, 3, 4))
+        .expect("the WAL takes appends");
     drop(graph);
     let reopened = Collection::open(dir.path().to_path_buf()).expect("test: reopen");
     let mut ids: Vec<u64> = reopened.get_all_edges().iter().map(GraphEdge::id).collect();
@@ -133,7 +135,11 @@ fn a_flush_does_not_lose_an_edge_added_while_it_writes_its_snapshot() {
     drop(graph);
 
     let reopened = Collection::open(dir.path().to_path_buf()).expect("test: reopen");
-    assert_eq!(reopened.edge_count(), 2, "the acknowledged edge is read back");
+    assert_eq!(
+        reopened.edge_count(),
+        2,
+        "the acknowledged edge is read back"
+    );
 }
 
 /// A BM25 change whose WAL append fails leaves nothing in `bm25.wal`: the

@@ -95,7 +95,11 @@ fn a_file_whose_rollback_failed_refuses_appends_until_it_is_cut_back() {
     let fsync = fault::fail_next_fsync(CTX);
     refusal(append(&appender, &wal, 2));
     drop(fsync);
-    assert_eq!(bytes(&wal), [entry(1), entry(2)].concat(), "the bytes stayed");
+    assert_eq!(
+        bytes(&wal),
+        [entry(1), entry(2)].concat(),
+        "the bytes stayed"
+    );
     let refused = refusal(append(&appender, &wal, 3));
     assert!(refused.contains("refuses appends"), "{refused}");
     assert_eq!(bytes(&wal), [entry(1), entry(2)].concat(), "nothing behind");
@@ -249,8 +253,16 @@ fn a_replay_stops_at_an_entry_it_cannot_read_whole() {
     let data = [entry(1).as_slice(), &[9, 0, 0, 0, 1]].concat();
 
     assert_eq!(next_entry(&data, 0, CTX), Some((4, 4)));
-    assert_eq!(next_entry(&data, 8, CTX), None, "a body shorter than declared");
-    assert_eq!(next_entry(&data[..10], 8, CTX), None, "half a length prefix");
+    assert_eq!(
+        next_entry(&data, 8, CTX),
+        None,
+        "a body shorter than declared"
+    );
+    assert_eq!(
+        next_entry(&data[..10], 8, CTX),
+        None,
+        "half a length prefix"
+    );
     assert_eq!(next_entry(&data[..8], 8, CTX), None, "the end");
 }
 
@@ -310,7 +322,10 @@ fn a_tail_that_cannot_be_kept_or_cut_fails_the_open_and_loses_nothing() {
     let sync = FaultGuard::inject(AtomicWriteBoundary::ParentDirectorySync);
     let not_kept = truncate_torn_tail(&wal, 8, &data, CTX).expect_err("not kept durably");
     drop(sync);
-    assert!(not_kept.to_string().contains("nothing was cut"), "{not_kept}");
+    assert!(
+        not_kept.to_string().contains("nothing was cut"),
+        "{not_kept}"
+    );
     assert_eq!(bytes(&wal), data);
 
     let cut = fault::fail_next_cut(CTX);
