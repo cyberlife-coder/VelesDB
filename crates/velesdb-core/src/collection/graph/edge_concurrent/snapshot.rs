@@ -198,7 +198,7 @@ impl ConcurrentEdgeStore {
         // Cleared afterwards, the flag would call a snapshot current that
         // lacks that edge.
         let mut rebuilding = Rebuilding::enter(&self.csr_rebuilding, &self.csr_dirty);
-        rebuilding.clear_stale_flag();
+        rebuilding.clear_stale_flag_for_a_full_rebuild();
         self.rebuild_csr_for(&mut rebuilding);
     }
 
@@ -241,6 +241,16 @@ impl<'a> Rebuilding<'a> {
     }
 
     /// The rebuild installed its snapshot.
+    /// Clears the flag for a rebuild its caller asked for whatever the
+    /// flag says — after a load, a flush, a bulk write. It owes a snapshot
+    /// either way: a store filled without a write that sets the flag has
+    /// a snapshot that lacks its edges, and a rebuild that ends without
+    /// installing one must not leave that snapshot looking current.
+    pub(super) fn clear_stale_flag_for_a_full_rebuild(&mut self) {
+        self.stale.store(false, Ordering::Release);
+        self.owes_a_csr = true;
+    }
+
     pub(super) fn installed(&mut self) {
         self.owes_a_csr = false;
     }

@@ -72,6 +72,28 @@ fn a_rebuild_that_fails_leaves_the_snapshot_stale_for_the_next_reader() {
     assert!(store.csr_is_authoritative());
 }
 
+/// A full rebuild is asked for whatever the flag says. One that fails
+/// leaves the snapshot marked stale even if nothing had marked it: the
+/// caller asked because the snapshot is not what the store holds.
+#[test]
+fn a_full_rebuild_that_fails_marks_the_snapshot_stale() {
+    let store = ConcurrentEdgeStore::new();
+    store.add_edge(edge(1, 1, 2)).expect("test: add");
+    store.build_read_snapshot();
+    assert!(store.csr_is_authoritative(), "test: current, flag clear");
+    let failing = fail_next_rebuild();
+
+    store.build_read_snapshot();
+    drop(failing);
+
+    assert!(
+        !store.csr_is_authoritative(),
+        "a rebuild that installed nothing vouches for no snapshot"
+    );
+    assert_eq!(store.get_csr_snapshot().neighbors(1), &[2], "retried");
+    assert!(store.csr_is_authoritative());
+}
+
 /// The same when the rebuild panics: the flag is put back and the rebuild
 /// no longer counts as in progress.
 #[test]
