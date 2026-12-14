@@ -66,16 +66,17 @@ def _ids(result):
 # ---------------------------------------------------------------------------
 
 
-def test_node_ids_restrict_the_query(store):
-    assert _ids(store.query(_query(node_ids=["n2", "n4"]))) == ["n2", "n4"]
+def test_node_ids_restrict_nothing(store):
+    """``as_retriever()`` fills them with a partial list (test_index_node_ids)."""
+    assert _ids(store.query(_query(node_ids=["n2", "n4"]))) == sorted(TEXTS)
 
 
 def test_doc_ids_restrict_the_query(store):
     assert _ids(store.query(_query(doc_ids=["doc-b"]))) == ["n3", "n4"]
 
 
-def test_node_ids_doc_ids_and_filters_all_apply(store):
-    result = store.query(_query(node_ids=["n1", "n3", "n4"], doc_ids=["doc-b"], filters=GROUP_X))
+def test_doc_ids_and_filters_apply_together(store):
+    result = store.query(_query(node_ids=["n1", "n4"], doc_ids=["doc-b"], filters=GROUP_X))
 
     assert _ids(result) == ["n3"]
 
@@ -89,9 +90,9 @@ def test_a_restricted_query_keeps_its_sparse_vector(make_store):
     built = make_store()
     built.add([_node(key) for key in TEXTS], sparse_vectors=[{4: 1.0}] * len(TEXTS))
 
-    result = built.query(_query(node_ids=["n2", "n3"]), sparse_vector={4: 1.0})
+    result = built.query(_query(doc_ids=["doc-b"]), sparse_vector={4: 1.0})
 
-    assert _ids(result) == ["n2", "n3"]
+    assert _ids(result) == ["n3", "n4"]
 
 
 # ---------------------------------------------------------------------------
@@ -131,7 +132,7 @@ def test_hybrid_top_k_is_the_number_of_hybrid_results(store):
     "mode", [VectorStoreQueryMode.TEXT_SEARCH, VectorStoreQueryMode.HYBRID]
 )
 def test_the_text_modes_keep_filters_and_ids(store, mode):
-    result = store.query(_query(query_str="fox", mode=mode, filters=GROUP_X, node_ids=["n3", "n2"]))
+    result = store.query(_query(query_str="fox", mode=mode, filters=GROUP_X, doc_ids=["doc-b"]))
 
     assert _ids(result) == ["n3"]
 
@@ -243,13 +244,13 @@ def test_each_query_of_a_batch_keeps_its_own_filters_ids_and_top_k(store):
     results = store.batch_query(
         [
             _query(filters=GROUP_X),
-            _query(node_ids=["n4"]),
+            _query(doc_ids=["doc-b"]),
             _query(doc_ids=["doc-a"], similarity_top_k=1),
             _query(),
         ]
     )
 
-    assert [_ids(result) for result in results[:2]] == [["n1", "n3"], ["n4"]]
+    assert [_ids(result) for result in results[:2]] == [["n1", "n3"], ["n3", "n4"]]
     assert results[2].ids == ["n1"]
     assert _ids(results[3]) == sorted(TEXTS)
 
@@ -351,12 +352,13 @@ def test_the_retriever_passes_filters_and_doc_ids(index):
     assert _retrieved(index, doc_ids=["doc-a"]) == ["n1", "n2"]
 
 
-def test_a_retriever_built_with_node_ids_is_restricted_to_them(index):
+def test_a_retriever_built_with_node_ids_is_not_restricted_to_them(index):
+    """The ids a retriever holds are ``nodes_dict``'s, partial for this store."""
     from llama_index.core.indices.vector_store.retrievers import VectorIndexRetriever
 
     retriever = VectorIndexRetriever(index, node_ids=["n4"], similarity_top_k=len(TEXTS))
 
-    assert [hit.node.node_id for hit in retriever.retrieve("fox")] == ["n4"]
+    assert sorted(hit.node.node_id for hit in retriever.retrieve("fox")) == sorted(TEXTS)
 
 
 def test_the_retriever_runs_the_text_modes(index):

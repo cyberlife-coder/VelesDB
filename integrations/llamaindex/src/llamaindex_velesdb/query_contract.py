@@ -2,8 +2,14 @@
 
 A field is read, or the query is refused: LlamaIndex's retriever fills the
 same ``VectorStoreQuery`` for every store, and a store that silently skips
-``mode``, ``node_ids`` or ``doc_ids`` answers another question than the one
-asked. This module holds the reading of the fields that do not depend on the
+``mode`` or ``doc_ids`` answers another question than the one asked. One
+field is the exception, as for LlamaIndex's other text-storing stores:
+``node_ids`` restricts nothing. ``VectorStoreIndex.as_retriever()`` fills it
+from the index's ``nodes_dict``, which for a store that keeps the text holds
+only the nodes LlamaIndex keeps itself (an ``IndexNode``, an ``ImageNode``),
+so the list is partial by construction; restricting to it hid every text
+node. ``doc_ids``, or a filter on the ``node_id`` key, restricts a query.
+This module holds the reading of the fields that do not depend on the
 search that follows; :mod:`llamaindex_velesdb.search_ops` runs the search.
 """
 
@@ -97,12 +103,11 @@ def designates_nothing(node_ids: Optional[Sequence[str]]) -> bool:
 
 
 def query_filter(query: Any) -> Optional[dict]:
-    """The engine filter of ``query``: ``filters``, ``node_ids`` and ``doc_ids``."""
-    return nodes_filter(
-        getattr(query, "filters", None),
-        getattr(query, "node_ids", None),
-        getattr(query, "doc_ids", None),
-    )
+    """The engine filter of ``query``: ``filters`` and ``doc_ids``.
+
+    ``node_ids`` is not read: see the module docstring.
+    """
+    return nodes_filter(getattr(query, "filters", None), None, getattr(query, "doc_ids", None))
 
 
 def require_embedding(query: Any, mode: str) -> List[float]:

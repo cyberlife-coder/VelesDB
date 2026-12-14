@@ -120,14 +120,17 @@ class SearchOpsMixin:
     ) -> VectorStoreQueryResult:
         """Query the vector store.
 
-        Every field of ``query`` is read or the query is refused
-        (:mod:`llamaindex_velesdb.query_contract`):
+        Every field of ``query`` but ``node_ids`` is read or the query is
+        refused (:mod:`llamaindex_velesdb.query_contract`):
 
         * ``mode`` — ``DEFAULT`` (dense), ``HYBRID`` (dense + BM25 on
           ``query_str``, ``alpha`` as the vector weight, ``hybrid_top_k``
           results when set) or ``TEXT_SEARCH`` (BM25 on ``query_str``);
-        * ``filters``, ``node_ids`` and ``doc_ids`` restrict the query
-          together, in every mode.
+        * ``filters`` and ``doc_ids`` restrict the query together, in every
+          mode;
+        * ``node_ids`` restricts nothing: ``VectorStoreIndex.as_retriever()``
+          fills it with a partial list for a store that keeps the text. A
+          filter on the ``node_id`` key restricts a query to given nodes.
 
         Args:
             query: The query.
@@ -148,7 +151,6 @@ class SearchOpsMixin:
         """
         mode = query_mode(query)
         refuse_unread_fields(query, mode)
-        self._refuse_unselectable(getattr(query, "node_ids", None))
         if mode == "default":
             refuse_unknown_kwargs("query", kwargs, DENSE_OPTIONS)
             return self._dense_query(query, kwargs)
@@ -379,9 +381,10 @@ class SearchOpsMixin:
     ) -> List[VectorStoreQueryResult]:
         """Run several dense queries in one engine call.
 
-        Each query keeps its own ``similarity_top_k``, ``filters``,
-        ``node_ids`` and ``doc_ids``. A batch runs dense queries: a query in
-        another mode, or without an embedding, is refused.
+        Each query keeps its own ``similarity_top_k``, ``filters`` and
+        ``doc_ids``; ``node_ids`` restricts nothing, as in :meth:`query`. A
+        batch runs dense queries: a query in another mode, or without an
+        embedding, is refused.
 
         Raises:
             ValueError: For a query a batch cannot run.
@@ -396,8 +399,6 @@ class SearchOpsMixin:
         validate_batch_size(len(queries))
 
         searches = [_dense_query_plan(query) for query in queries]
-        for query in queries:
-            self._refuse_unselectable(getattr(query, "node_ids", None))
         collection = self._stored_collection(len(searches[0]["vector"]))
         if collection is None:
             return [_empty_result() for _ in queries]

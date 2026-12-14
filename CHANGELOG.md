@@ -465,8 +465,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   raise a `ValueError` naming both lengths before anything is written.
   **What to change:** pass exactly one sparse vector per document.
 
-- **BREAKING — LlamaIndex: every field of a `VectorStoreQuery` and every
-  keyword argument is used, or the call is refused** (integrations,
+- **BREAKING — LlamaIndex: every field of a `VectorStoreQuery` but
+  `node_ids`, and every keyword argument, is used, or the call is refused** (integrations,
   2026-12-14). `VelesDBVectorStore.query()` read the embedding, the top-k
   and the filters of the query LlamaIndex's retriever builds and nothing
   else: `mode` was ignored (a `TEXT_SEARCH` or `HYBRID` retriever ran a
@@ -480,12 +480,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so a misspelt `sparse_vector=` wrote nodes without their sparse vectors
   and `VelesDBVectorStore(dimension=...)` did nothing. After: `mode` runs
   `DEFAULT`, `HYBRID` (`alpha` as the vector weight, `hybrid_top_k` as the
-  number of results) or `TEXT_SEARCH`, with `filters`, `node_ids` and
-  `doc_ids` applied together in each; any other mode, a field the mode does
+  number of results) or `TEXT_SEARCH`, with `filters` and `doc_ids`
+  applied together in each; `node_ids` restricts nothing, as before and as
+  in LlamaIndex's other text-storing stores, because
+  `VectorStoreIndex.as_retriever()` fills it with a partial list (a filter
+  on the `node_id` key restricts a query to given nodes); any other mode, a field the mode does
   not read (`sparse_top_k`, `mmr_threshold`, `output_fields`,
   `embedding_field`; `alpha` / `hybrid_top_k` outside `HYBRID`), a missing
   `query_embedding` or `query_str`, and a `similarity_top_k` below 1 are a
-  `ValueError`. `batch_query` keeps each query's top-k, filters and ids and
+  `ValueError`. `batch_query` keeps each query's top-k, filters and `doc_ids` and
   refuses a query that is not dense. Every score threshold is applied, and
   one that is not a finite number is refused. `query_ids` returns node ids.
   `get_nodes(node_ids=None, filters=None)` follows the LlamaIndex protocol:

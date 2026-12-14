@@ -7,7 +7,8 @@ Before: a point without a ``node_id`` payload field (the binding's
 ``delete_nodes(ids, filters)`` selected on the payload field and found
 nothing — the same id, two answers (review L9). The engine's filter has no
 point-id field, so a selection that goes through a filter is refused there
-instead of answering "nothing".
+instead of answering "nothing". A query's ``node_ids`` restricts nothing
+(``test_index_node_ids``), so a query with them runs.
 """
 
 from __future__ import annotations
@@ -46,11 +47,10 @@ def test_ids_alone_reach_it(store):
 @pytest.mark.parametrize(
     "call",
     [
-        lambda s: s.query(VectorStoreQuery(query_embedding=embed("raw"), similarity_top_k=5, node_ids=["777"])),
         lambda s: s.get_nodes(["777"], filters=ANY_GROUP),
         lambda s: s.delete_nodes(["777"], filters=ANY_GROUP),
     ],
-    ids=["query", "get_nodes", "delete_nodes"],
+    ids=["get_nodes", "delete_nodes"],
 )
 def test_a_filtered_selection_by_node_id_is_refused_not_answered_empty(store, call):
     with pytest.raises(ValueError) as refusal:
@@ -67,10 +67,7 @@ def test_a_selection_without_node_ids_still_runs(store):
     assert sorted(n.node_id for n in found.nodes) == ["777", "a"]
 
 
-def test_node_ids_select_as_before_when_every_point_carries_its_id(make_store):
-    built = make_store()
-    built.add([text_node("a", "alpha"), text_node("b", "beta")])
+def test_a_query_with_node_ids_runs_and_restricts_nothing(store):
+    found = store.query(VectorStoreQuery(query_embedding=embed("raw"), similarity_top_k=5, node_ids=["777"]))
 
-    found = built.query(VectorStoreQuery(query_embedding=embed("alpha"), similarity_top_k=5, node_ids=["b"]))
-
-    assert [n.node_id for n in found.nodes] == ["b"]
+    assert sorted(n.node_id for n in found.nodes) == ["777", "a"]
