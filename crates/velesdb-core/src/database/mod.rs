@@ -51,9 +51,6 @@ mod vector_ops;
 #[cfg(feature = "persistence")]
 mod database_helpers;
 
-#[cfg(test)]
-mod open_hooks;
-
 #[cfg(all(test, feature = "persistence"))]
 mod circuit_breaker_contract_tests;
 #[cfg(all(test, feature = "persistence"))]
@@ -456,3 +453,8 @@ impl Database {
         }
     }
 }
+
+// Declared last: `scripts/check-durability-barrier.py` reads a file up to
+// its first test-only module, and this one creates the lock file above.
+#[cfg(test)]
+mod open_hooks;
