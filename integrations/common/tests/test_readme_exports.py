@@ -16,8 +16,7 @@ import pytest
 
 INTEGRATIONS = Path(__file__).resolve().parents[2]
 README = (INTEGRATIONS / "common" / "README.md").read_text(encoding="utf-8")
-# langgraph-velesdb imports nothing from this package: it calls the binding only.
-ADAPTERS = ("langchain", "llamaindex", "haystack")
+ADAPTERS = ("langchain", "llamaindex", "haystack", "langgraph")
 
 
 def imported_from_common(package: str) -> Set[str]:
