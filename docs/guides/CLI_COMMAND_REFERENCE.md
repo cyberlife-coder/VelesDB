@@ -349,8 +349,8 @@ velesdb data import vectors.bin \
 velesdb data export ./data documents --output-file documents.json
 
 # Export to JSONL or CSV (format inferred from the extension, or --format)
-velesdb data export ./data documents --output documents.jsonl
-velesdb data export ./data documents --output documents.csv --format csv
+velesdb data export ./data documents --output-file documents.jsonl
+velesdb data export ./data documents --output-file documents.csv --format csv
 
 # Export only the rows matching a VelesQL filter condition
 velesdb data export ./data documents -o tech.jsonl --where "cat = 'tech' AND id < 100"

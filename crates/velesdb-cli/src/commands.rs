@@ -179,7 +179,7 @@ pub enum CollectionCommands {
         #[arg(short, long, value_enum, default_value = "cosine")]
         metric: MetricArg,
 
-        /// Storage mode (full, sq8, binary, pq, rabitq)
+        /// Storage mode
         #[arg(short, long, value_enum, default_value = "full")]
         storage: StorageModeArg,
     },
@@ -294,7 +294,7 @@ pub struct ImportArgs {
     #[arg(long, value_enum)]
     pub metric: Option<MetricArg>,
 
-    /// Storage mode (full, sq8, binary)
+    /// Storage mode
     #[arg(long, value_enum, default_value = "full")]
     pub storage_mode: StorageModeArg,
 
@@ -356,7 +356,7 @@ pub enum DataCommands {
         #[arg(short = 'o', long = "output-file")]
         output_file: Option<PathBuf>,
 
-        /// Output file format (default: inferred from `--output` extension, else json)
+        /// Output file format (default: inferred from the `--output-file` extension, else json)
         #[arg(long, value_enum)]
         format: Option<ExportFormatArg>,
 

@@ -302,3 +302,63 @@ fn test_agent_max_iterations_help_names_the_real_limit() {
         "help {help:?} drifted from MaxIterations::LIMIT"
     );
 }
+
+// =============================================================================
+// Help texts name flags and values that exist
+// =============================================================================
+
+/// Every argument of the CLI, with the path of the command that takes it.
+fn every_argument(command: &clap::Command, path: &str, out: &mut Vec<(String, clap::Arg)>) {
+    let path = format!("{path} {}", command.get_name());
+    for arg in command.get_arguments() {
+        out.push((path.clone(), arg.clone()));
+    }
+    for sub in command.get_subcommands() {
+        every_argument(sub, &path, out);
+    }
+}
+
+fn help_of(arg: &clap::Arg) -> String {
+    arg.get_help().map(ToString::to_string).unwrap_or_default()
+}
+
+/// `data export --format` said the format was inferred from `--output`,
+/// which is the global output-format flag: the file flag is `--output-file`.
+#[test]
+fn test_data_export_format_help_names_the_output_file_flag() {
+    use clap::CommandFactory;
+    let mut args = Vec::new();
+    every_argument(&Cli::command(), "", &mut args);
+    let (_, format) = args
+        .iter()
+        .find(|(path, arg)| path.ends_with("data export") && arg.get_id() == "format")
+        .expect("data export takes --format");
+    let help = help_of(format);
+    assert!(help.contains("`--output-file`"), "{help}");
+    assert!(!help.contains("`--output`"), "{help}");
+}
+
+/// A storage-mode help text never restates a subset of the modes: the list a
+/// reader sees is the one clap derives from `StorageModeArg`.
+#[test]
+fn test_storage_mode_help_never_restates_a_partial_mode_list() {
+    use clap::{CommandFactory, ValueEnum};
+    let modes: Vec<String> = StorageModeArg::value_variants()
+        .iter()
+        .filter_map(clap::ValueEnum::to_possible_value)
+        .map(|v| v.get_name().to_string())
+        .collect();
+    let mut args = Vec::new();
+    every_argument(&Cli::command(), "", &mut args);
+    let storage: Vec<_> = args
+        .iter()
+        .filter(|(_, arg)| arg.get_id() == "storage_mode" || arg.get_id() == "storage")
+        .collect();
+    assert!(storage.len() >= 2, "the commands that take a storage mode");
+    for (path, arg) in storage {
+        let help = help_of(arg).to_lowercase();
+        for mode in modes.iter().filter(|mode| mode.as_str() != "full") {
+            assert!(!help.contains(mode.as_str()), "{path}: {help}");
+        }
+    }
+}

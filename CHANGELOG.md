@@ -1359,6 +1359,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **CLI: `data export --help` names the flag it means, and no help text
+  restates a partial list of storage modes** (cli, 2026-12-14). The
+  `--format` help said the format was inferred from `--output`, which is the
+  global output-format flag; the file flag is `--output-file`. The
+  `--storage-mode` help of `import` listed three of the five modes by hand
+  beside the complete list clap prints from the enum. Both are corrected, as
+  are the two export examples of the CLI command reference, which used
+  `--output` for the file.
+
 - **A vector write behind an unreplayable WAL survives the next open** (core,
   2026-12-13). A `vectors.wal` in which the scan from its first byte
   reaches no CRC-valid record — a pre-CRC legacy
