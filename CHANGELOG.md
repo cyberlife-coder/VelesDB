@@ -9,6 +9,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — LlamaIndex: every field of a `VectorStoreQuery` and every
+  keyword argument is used, or the call is refused** (integrations,
+  2026-12-14). `VelesDBVectorStore.query()` read the embedding, the top-k
+  and the filters of the query LlamaIndex's retriever builds and nothing
+  else: `mode` was ignored (a `TEXT_SEARCH` or `HYBRID` retriever ran a
+  dense search), `node_ids` and `doc_ids` restricted nothing,
+  `similarity_top_k=0` silently became 10, and a query without an embedding
+  returned an empty result. `batch_query` dropped each query's filters;
+  `query_with_score_threshold` did not apply a threshold of `0.0`, which
+  under `dot` or `cosine` is not the lowest score; `query_ids` returned
+  engine point ids, which `get_nodes` does not take; and the methods ending
+  in `**kwargs` — the constructor included — read at most one name from it,
+  so a misspelt `sparse_vector=` wrote nodes without their sparse vectors
+  and `VelesDBVectorStore(dimension=...)` did nothing. After: `mode` runs
+  `DEFAULT`, `HYBRID` (`alpha` as the vector weight, `hybrid_top_k` as the
+  number of results) or `TEXT_SEARCH`, with `filters`, `node_ids` and
+  `doc_ids` applied together in each; any other mode, a field the mode does
+  not read (`sparse_top_k`, `mmr_threshold`, `output_fields`,
+  `embedding_field`; `alpha` / `hybrid_top_k` outside `HYBRID`), a missing
+  `query_embedding` or `query_str`, and a `similarity_top_k` below 1 are a
+  `ValueError`. `batch_query` keeps each query's top-k, filters and ids and
+  refuses a query that is not dense. Every score threshold is applied, and
+  one that is not a finite number is refused. `query_ids` returns node ids.
+  `get_nodes(node_ids=None, filters=None)` follows the LlamaIndex protocol:
+  ids, metadata filters, or both. A keyword a method does not read is a
+  `TypeError` on `query` (per mode), `query_with_score_threshold`,
+  `hybrid_query`, `text_query`, `batch_query`, `multi_query_search`,
+  `query_with_ef`, `query_ids`, `add`, `add_bulk`, `stream_insert`,
+  `add_streaming`, `delete`, `velesql`, `match_query` and the constructor;
+  `add_streaming` now writes the `sparse_vectors` it is given, and
+  `add_bulk` refuses them (the bulk path writes none).
+  **What to change:** drop `dimension=` (or any other keyword that is not a
+  parameter) from `VelesDBVectorStore(...)`; give a dense query its
+  `query_embedding` and a `similarity_top_k` of at least 1; if a retriever
+  was built with `vector_store_query_mode="hybrid"` or `"text_search"`,
+  expect that search to run now, and use `"default"` to keep the dense one;
+  pass the ids of `query_ids` to `get_nodes`, not to `get_nodes_by_int_ids`;
+  write sparse vectors with `add` or `stream_insert`, not `add_bulk`.
+
 - **BREAKING — LangChain, LlamaIndex: a dense + sparse search that cannot
   run raises; the dense results are no longer returned in its place**
   (integrations, 2026-12-14). Any failure of a search with `sparse_vector` —

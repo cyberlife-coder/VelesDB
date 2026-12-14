@@ -12,8 +12,12 @@ from llama_index.core.schema import TextNode
 from llama_index.core.vector_stores.types import VectorStoreQueryResult
 
 from velesdb_common.aggregates import is_aggregate_row
+from velesdb_common.arguments import refuse_unknown_kwargs
 from velesdb_common.graph_ops_base import GraphOpsBase
 from llamaindex_velesdb.security import validate_query
+
+# What ``match_query`` forwards to the engine from ``**kwargs``.
+_MATCH_OPTIONS = ("vector", "threshold")
 
 
 class GraphOpsMixin(GraphOpsBase):
@@ -35,7 +39,7 @@ class GraphOpsMixin(GraphOpsBase):
         Args:
             query_str: VelesQL query string.
             params: Optional dict of query parameters.
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             Query result with nodes and similarities. Scores are read in the
@@ -51,6 +55,7 @@ class GraphOpsMixin(GraphOpsBase):
                 ``store.client.execute_query(query_str, params)``, which
                 returns them as dicts.
         """
+        refuse_unknown_kwargs("velesql", kwargs)
         validate_query(query_str)
         collection = self._open_existing_collection()
         if collection is None:
@@ -77,7 +82,9 @@ class GraphOpsMixin(GraphOpsBase):
         Args:
             query_str: MATCH query string.
             params: Optional dict of query parameters.
-            **kwargs: Additional arguments.
+            **kwargs: ``vector`` and ``threshold``, forwarded to the
+                engine's ``match_query``. Any other keyword is a
+                ``TypeError``.
 
         Returns:
             Query result with nodes and similarities.
@@ -85,6 +92,7 @@ class GraphOpsMixin(GraphOpsBase):
         Raises:
             SecurityError: If query fails validation.
         """
+        refuse_unknown_kwargs("match_query", kwargs, _MATCH_OPTIONS)
         validate_query(query_str)
         collection = self._open_existing_collection()
         if collection is None:

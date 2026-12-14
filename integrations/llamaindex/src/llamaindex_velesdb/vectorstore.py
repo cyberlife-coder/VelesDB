@@ -15,6 +15,7 @@ from typing import Any, List, Optional
 from llama_index.core.schema import BaseNode, NodeRelationship, RelatedNodeInfo, TextNode
 from llama_index.core.vector_stores.types import (
     BasePydanticVectorStore,
+    MetadataFilters,
     VectorStoreQueryResult,
 )
 from pydantic import ConfigDict, PrivateAttr
@@ -30,6 +31,7 @@ from llamaindex_velesdb.security import (
     validate_collection_name,
     validate_named_sparse_vector,
 )
+from velesdb_common.arguments import refuse_unknown_kwargs
 from velesdb_common.collection_admin import CollectionAdminMixin
 from velesdb_common.scores import metric_higher_is_better, to_similarity
 from llamaindex_velesdb._common import open_database as _open_database, point_id
@@ -39,16 +41,23 @@ from llamaindex_velesdb.node_builder import (
     build_points as _build_points,
     flush_in_batches as _flush_in_batches,
 )
+from llamaindex_velesdb.query_contract import nodes_filter
 from llamaindex_velesdb.search_ops import SearchOpsMixin
 from llamaindex_velesdb.graph_ops import GraphOpsMixin
 from llamaindex_velesdb.scroll_ops import (  # noqa: F401  # pylint: disable=unused-import
     ScrollOpsMixin,
+    iter_points,
     # `_scroll_one_batch` is re-imported intentionally: tests
     # monkeypatch ``llamaindex_velesdb.vectorstore._scroll_one_batch``
     # to observe pagination, so the symbol must be bound at module
     # scope even though nothing in this file calls it directly.
     _scroll_one_batch,
 )
+
+# The constructor's named parameters; what is left of the model's fields is
+# what LlamaIndex declares on every store and ``**kwargs`` may carry.
+_OWN_PARAMETERS = {"path", "collection_name", "metric", "storage_mode", "search_quality"}
+_SPARSE_VECTORS = ("sparse_vectors",)
 
 # Re-export for backward compatibility and discoverability.
 __all__ = [
@@ -179,11 +188,13 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 configuration, forwarded verbatim to ``velesdb.Database``
                 when the connection is opened. ``None`` (default) keeps the
                 engine defaults — the database is opened exactly as before.
-            **kwargs: Additional arguments.
+            **kwargs: The fields LlamaIndex declares on every vector store
+                (``stores_text``, ``flat_metadata``, ``is_embedding_query``).
 
         Raises:
             SecurityError: If any parameter fails validation.
-            TypeError: If the removed ``server_url`` parameter is passed.
+            TypeError: If the removed ``server_url`` parameter is passed, or
+                any keyword that is not a field of the store.
         """
         if "server_url" in kwargs:
             raise TypeError(
@@ -192,6 +203,9 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 "files); to talk to a remote velesdb-server use its REST "
                 "API instead."
             )
+        refuse_unknown_kwargs(
+            "VelesDBVectorStore", kwargs, set(type(self).model_fields) - _OWN_PARAMETERS
+        )
         # Security: Validate all inputs
         validated_path = validate_path(path)
         validated_collection = validate_collection_name(collection_name)
@@ -381,6 +395,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 not one per node, or if a metadata key is a payload field
                 the store writes itself.
         """
+        refuse_unknown_kwargs("add", add_kwargs, _SPARSE_VECTORS)
         if not nodes:
             return []
 
@@ -408,8 +423,9 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
 
         Args:
             ref_doc_id: Reference document ID to delete.
-            **delete_kwargs: Additional arguments.
+            **delete_kwargs: None is read; any keyword is a ``TypeError``.
         """
+        refuse_unknown_kwargs("delete", delete_kwargs)
         collection = self._open_existing_collection()
         if collection is None:
             return
@@ -439,9 +455,17 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
     def add_bulk(self, nodes: List[BaseNode], **add_kwargs: Any) -> List[str]:
         """Bulk insert optimized for large batches.
 
+        The bulk path writes dense vectors and payloads only: nodes that
+        carry sparse vectors go through :meth:`add`.
+
+        Args:
+            nodes: List of nodes with embeddings to add.
+            **add_kwargs: None is read; any keyword is a ``TypeError``.
+
         Raises:
             SecurityError: If batch size exceeds limit.
         """
+        refuse_unknown_kwargs("add_bulk", add_kwargs)
         if not nodes:
             return []
 
@@ -458,7 +482,8 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
 
         Args:
             nodes: List of nodes with embeddings to insert.
-            **kwargs: Additional arguments. Supports 'sparse_vectors' list.
+            **kwargs: ``sparse_vectors``, one per node, as for :meth:`add`.
+                Any other keyword is a ``TypeError``.
 
         Returns:
             Number of points inserted.
@@ -466,6 +491,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         Raises:
             SecurityError: If parameters fail validation.
         """
+        refuse_unknown_kwargs("stream_insert", kwargs, _SPARSE_VECTORS)
         if not nodes:
             return 0
 
@@ -488,7 +514,8 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         Args:
             nodes: List of nodes with embeddings to add.
             batch_size: Number of points per streaming batch. Defaults to 100.
-            **add_kwargs: Additional arguments.
+            **add_kwargs: ``sparse_vectors``, one per node, as for
+                :meth:`add`. Any other keyword is a ``TypeError``.
 
         Returns:
             List of node IDs that were added.
@@ -497,10 +524,11 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             SecurityError: If parameters fail validation.
             ValueError: If nodes lack embeddings.
         """
+        refuse_unknown_kwargs("add_streaming", add_kwargs, _SPARSE_VECTORS)
         if not nodes:
             return []
 
-        points = self._points_to_write(nodes)
+        points = self._points_to_write(nodes, add_kwargs.get("sparse_vectors"))
         collection = self._get_collection(len(points[0]["vector"]))
         _flush_in_batches(collection, points, batch_size)
         return [node.node_id for node in nodes]
@@ -509,17 +537,35 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
     # Read / utility operations
     # ------------------------------------------------------------------
 
-    def get_nodes(self, node_ids: List[str], **kwargs: Any) -> List[TextNode]:
-        """Retrieve nodes by their LlamaIndex string IDs.
+    def get_nodes(
+        self,
+        node_ids: Optional[List[str]] = None,
+        filters: Optional[MetadataFilters] = None,
+    ) -> List[TextNode]:
+        """Retrieve stored nodes by id, by metadata filter, or by both.
 
-        The string IDs go through ``point_id`` before the VelesDB lookup,
-        as on the insertion path in ``node_builder``.
+        Args:
+            node_ids: LlamaIndex node ids. Alone, they are looked up as
+                points (``point_id`` gives the point of a node id, as on
+                the insertion path in ``node_builder``).
+            filters: Metadata filters, with the meaning they have in
+                :meth:`query`. With ``node_ids``, both restrict the answer.
+
         For callers that already hold the integer point IDs (e.g. graph
         traversals), :meth:`get_nodes_by_int_ids` takes them as they are.
+
+        Raises:
+            ValueError: If neither ``node_ids`` nor ``filters`` is given.
         """
-        if not node_ids:
+        if node_ids is None and filters is None:
+            raise ValueError("get_nodes needs node_ids or filters")
+        if filters is None:
+            return self.get_nodes_by_int_ids([point_id(nid) for nid in node_ids or ()])
+        collection = self._open_existing_collection()
+        if collection is None:
             return []
-        return self.get_nodes_by_int_ids([point_id(nid) for nid in node_ids])
+        selected = iter_points(collection, nodes_filter(filters, node_ids))
+        return [self._node_from_result(point) for point in selected]
 
     def get_nodes_by_int_ids(self, int_ids: List[int]) -> List[TextNode]:
         """Retrieve nodes by their VelesDB **internal integer point IDs**.

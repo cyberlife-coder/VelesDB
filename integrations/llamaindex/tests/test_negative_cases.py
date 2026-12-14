@@ -303,17 +303,15 @@ class TestInvalidSparseVectors:
 
 
 # ---------------------------------------------------------------------------
-# 8. Query with no embedding returns empty result
+# 8. A dense query with no embedding is refused
 # ---------------------------------------------------------------------------
 
 class TestQueryEdgeCases:
-    def test_query_with_none_embedding_returns_empty(self, store):
-        # Early return fires before any collection access when embedding is None
+    def test_query_with_none_embedding_is_refused(self, store):
+        # Refused before any collection access: there is nothing to search with.
         query = VectorStoreQuery(query_embedding=None)
-        result = store.query(query)
-        assert result.nodes == []
-        assert result.similarities == []
-        assert result.ids == []
+        with pytest.raises(ValueError, match="query_embedding"):
+            store.query(query)
 
 
 # ---------------------------------------------------------------------------

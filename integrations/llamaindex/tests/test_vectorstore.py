@@ -104,14 +104,12 @@ class TestVelesDBVectorStore:
         assert len(result.ids) == len(result.nodes)
 
     def test_query_empty_embedding(self, vector_store):
-        """Test query with no embedding returns empty."""
+        """A dense query with no embedding is refused, not answered with nothing."""
 
         query = VectorStoreQuery(query_embedding=None)
-        result = vector_store.query(query)
 
-        assert result.nodes == []
-        assert result.similarities == []
-        assert result.ids == []
+        with pytest.raises(ValueError, match="query_embedding"):
+            vector_store.query(query)
 
     def test_delete(self, vector_store):
         """Test deleting a node."""

@@ -35,7 +35,7 @@ REFORMULATION = [0.2, 0.0, 0.0, 0.0]
 def store():
     path = tempfile.mkdtemp()
     store = VelesDBVectorStore(
-        path=path, collection_name="direction", dimension=4, metric="euclidean"
+        path=path, collection_name="direction", metric="euclidean"
     )
     store.add(
         [

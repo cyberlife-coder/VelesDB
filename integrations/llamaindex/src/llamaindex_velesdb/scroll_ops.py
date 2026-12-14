@@ -6,7 +6,7 @@ Extracted from ``vectorstore.py`` to keep each file under the 500 NLOC limit.
 from __future__ import annotations
 
 import logging
-from typing import List, Optional
+from typing import Iterator, List, Optional
 
 from llama_index.core.schema import TextNode
 
@@ -16,6 +16,18 @@ from llama_index.core.schema import TextNode
 from velesdb_common.scroll import scroll_one_batch as _scroll_one_batch
 
 logger = logging.getLogger(__name__)
+
+_FILTERED_READ_BATCH = 1000
+
+
+def iter_points(collection: object, core_filter: Optional[dict]) -> Iterator[dict]:
+    """Every stored point ``core_filter`` selects (all of them for ``None``)."""
+    cursor: Optional[int] = None
+    while True:
+        batch, cursor = _scroll_one_batch(collection, cursor, _FILTERED_READ_BATCH, core_filter)
+        yield from batch
+        if cursor is None or not batch:
+            return
 
 
 class ScrollOpsMixin:

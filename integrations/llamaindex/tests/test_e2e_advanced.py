@@ -83,7 +83,6 @@ class TestE2EAdvancedQueries:
         store = VelesDBVectorStore(
             path=temp_dir,
             collection_name="meta_filter_adv",
-            dimension=_DIM,
             metric="cosine",
         )
 
@@ -136,7 +135,6 @@ class TestE2EAdvancedQueries:
         store = VelesDBVectorStore(
             path=temp_dir,
             collection_name="del_ref_adv",
-            dimension=_DIM,
         )
 
         # GIVEN: 3 'parent doc' chunks + 2 unrelated
@@ -197,7 +195,6 @@ class TestE2EAdvancedQueries:
             s = VelesDBVectorStore(
                 path=path,
                 collection_name="persist_test",
-                dimension=_DIM,
             )
             nodes: list[BaseNode] = [
                 TextNode(
@@ -220,7 +217,6 @@ class TestE2EAdvancedQueries:
         reloaded = VelesDBVectorStore(
             path=temp_dir,
             collection_name="persist_test",
-            dimension=_DIM,
         )
         query = VectorStoreQuery(
             query_embedding=vecs[0],
@@ -242,7 +238,6 @@ class TestE2EAdvancedQueries:
         store = VelesDBVectorStore(
             path=temp_dir,
             collection_name="hybrid_fallback_adv",
-            dimension=_DIM,
         )
         nodes = [
             TextNode(

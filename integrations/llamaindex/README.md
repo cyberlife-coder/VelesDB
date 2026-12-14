@@ -95,18 +95,18 @@ VelesDBVectorStore(
 | Method | Description |
 |--------|-------------|
 | **Core Operations** | |
-| `add(nodes)` | Add nodes with embeddings |
-| `add_bulk(nodes)` | Bulk insert (faster for large batches) |
-| `add_streaming(nodes, batch_size=100)` | Stream-insert embedded nodes in batches via the ingestion channel; returns node IDs |
+| `add(nodes, sparse_vectors=None)` | Add nodes with embeddings, and one sparse vector per node when given |
+| `add_bulk(nodes)` | Bulk insert (faster for large batches); dense vectors and payloads only |
+| `add_streaming(nodes, batch_size=100, sparse_vectors=None)` | Stream-insert embedded nodes in batches via the ingestion channel; returns node IDs |
 | `stream_insert(nodes, sparse_vectors=None)` | Send embedded nodes through `Collection.stream_insert` in one call (append-only) |
 | `delete(ref_doc_id)` | Delete by document ID |
-| `get_nodes(node_ids)` | Retrieve nodes by their IDs |
+| `get_nodes(node_ids=None, filters=None)` | Retrieve nodes by their IDs, by metadata filters, or by both |
 | `get_nodes_by_int_ids(int_ids)` | Retrieve nodes by VelesDB internal point IDs |
 | `flush()` | Flush pending changes to disk |
 | **Search** | |
-| `query(query)` | Query with vector |
-| `query_with_score_threshold(query, score_threshold=0.0)` | Query keeping only results with similarity ≥ threshold |
-| `batch_query(queries)` | Batch query multiple vectors in parallel |
+| `query(query)` | Run a `VectorStoreQuery` — dense, hybrid or text, see [Query modes](#query-modes) |
+| `query_with_score_threshold(query, score_threshold=0.0)` | Query keeping only results with similarity ≥ threshold (every threshold is applied, `0.0` and negative ones included) |
+| `batch_query(queries)` | Run several dense queries in one engine call; each keeps its own top-k, filters and ids |
 | `multi_query_search(query_embeddings, ...)` | **Multi-query fusion search** ⭐ NEW |
 | `hybrid_query(query_str, query_embedding, ...)` | Hybrid vector+BM25 search |
 | `text_query(query_str, ...)` | Full-text BM25 search |
@@ -117,6 +117,8 @@ VelesDBVectorStore(
 | `get_collection_info()` | Get collection metadata |
 | `is_empty()` | Check if collection is empty |
 | `scroll(batch_size)` | Iterate all points in stable batches without a query vector |
+
+A method reads the keyword arguments named above and refuses any other with a `TypeError` — a misspelt `sparse_vector=` does not write the nodes without their sparse vectors, and `VelesDBVectorStore(dimension=...)` is refused: the dimension is the one of the first vectors written.
 
 A node's metadata is stored whole next to its text, in one flat payload: lists, nested dicts and `None` included. The store writes `text`, `node_id` and `ref_doc_id` itself, so a metadata key with one of those names is refused with a `ValueError`; `ref_doc_id` comes back as the node's source relationship, not as metadata. Every node of a write must carry an embedding.
 
@@ -253,13 +255,49 @@ results = vector_store.query_with_ef(
 
 #### `query_ids(query_embedding, top_k)`
 
-Search returning only node IDs — no payloads transferred.
-Faster than `query()` when only IDs are needed (e.g., for post-processing pipelines).
+Search returning only node ids: the ids `query()` returns and `get_nodes()`
+takes, closest first.
 
 ```python
 ids = vector_store.query_ids(query_embedding=embedding, top_k=50)
-# ["abc", "def", ...]  -- flat list of node-id strings, ordered by descending similarity
+# ["abc", "def", ...]
+nodes = vector_store.get_nodes(ids)
 ```
+
+### Query modes
+
+`query()` reads every field of the `VectorStoreQuery` LlamaIndex hands it, or
+refuses the query — so a retriever option is never silently dropped:
+
+| Field | What the store does with it |
+|-------|-----------------------------|
+| `mode` | `DEFAULT` runs a dense search, `HYBRID` a dense + BM25 search on `query_str`, `TEXT_SEARCH` a BM25 search on `query_str`. Any other mode (`SPARSE`, `MMR`, `SEMANTIC_HYBRID`, ...) is a `ValueError` naming it |
+| `query_embedding` | Required in `DEFAULT` and `HYBRID`; a query without one is a `ValueError`, not an empty result |
+| `query_str` | Required in `HYBRID` and `TEXT_SEARCH` |
+| `similarity_top_k` | Number of results; below 1 is refused |
+| `filters`, `node_ids`, `doc_ids` | Restrict the query together, in every mode. An empty id list restricts nothing |
+| `alpha` | `HYBRID`: weight of the vector ranking (0.0–1.0, default 0.5). Refused in the other modes |
+| `hybrid_top_k` | `HYBRID`: number of results, in place of `similarity_top_k`. Refused in the other modes |
+| `sparse_top_k`, `mmr_threshold`, `output_fields`, `embedding_field` | Refused when set: the store has nothing to do with them |
+
+The same applies through a retriever:
+
+```python
+retriever = index.as_retriever(
+    vector_store_query_mode="hybrid",
+    alpha=0.7,
+    similarity_top_k=5,
+    doc_ids=["report-2026"],
+)
+nodes = retriever.retrieve("vector database recall")
+
+# Keyword arguments of query() go through vector_store_kwargs.
+retriever = index.as_retriever(vector_store_kwargs={"search_quality": "accurate"})
+```
+
+In the default mode `query()` reads `sparse_vector`, `sparse_index_name` and
+`search_quality` from its keyword arguments; the text modes read none. Any
+other keyword is a `TypeError`. `batch_query` runs dense queries only.
 
 ### Metadata Filters
 

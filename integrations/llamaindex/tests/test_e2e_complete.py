@@ -45,7 +45,6 @@ def temp_store():
     store = VelesDBVectorStore(
         path=temp_dir,
         collection_name="test_collection",
-        dimension=128,
         metric="cosine",
     )
     yield store
@@ -87,7 +86,6 @@ class TestVectorStoreE2E:
             store = VelesDBVectorStore(
                 path=temp_dir,
                 collection_name="euclid_sim",
-                dimension=3,
                 metric="euclidean",
             )
             store.add([
@@ -113,7 +111,6 @@ class TestVectorStoreE2E:
             store = VelesDBVectorStore(
                 path=temp_dir,
                 collection_name="jaccard_sim",
-                dimension=4,
                 metric="jaccard",
             )
             store.add([
@@ -195,7 +192,6 @@ class TestDistanceMetricsE2E:
             store = VelesDBVectorStore(
                 path=temp_dir,
                 collection_name=f"test_{metric}",
-                dimension=64,
                 metric=metric,
             )
             
@@ -229,7 +225,6 @@ class TestStorageModesE2E:
             store = VelesDBVectorStore(
                 path=temp_dir,
                 collection_name=f"test_{mode}",
-                dimension=64,
                 storage_mode=mode,
             )
             
@@ -339,7 +334,6 @@ class TestPerformanceE2E:
             store = VelesDBVectorStore(
                 path=temp_dir,
                 collection_name="large_test",
-                dimension=128,
             )
             
             # Add 10k nodes in batches
