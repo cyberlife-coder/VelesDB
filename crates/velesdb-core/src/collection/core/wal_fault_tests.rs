@@ -167,6 +167,38 @@ fn a_bm25_change_whose_wal_append_fails_leaves_the_wal_as_it_was() {
     assert_eq!(collection.storage.text_index.len(), 2);
 }
 
+/// The same refusal on `bm25.wal`, ended by the flush that writes the BM25
+/// snapshot and empties the WAL behind it (`flush.rs`). The rollback fault
+/// stays armed across the flush: nothing is cut back, the file is emptied.
+#[test]
+fn a_bm25_wal_that_could_not_be_cut_back_takes_changes_again_after_a_flush() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let collection = vectors(dir.path());
+    collection
+        .change_text_index(&[(1, "alpha".to_owned())], &[])
+        .expect("test: indexed");
+
+    let rollbacks = fault::fail_rollbacks(BM25_WAL);
+    let fsync = fault::fail_next_fsync(BM25_WAL);
+    collection
+        .change_text_index(&[(2, "beta".to_owned())], &[])
+        .expect_err("the append failed");
+    drop(fsync);
+    let refused = collection
+        .change_text_index(&[(2, "beta".to_owned())], &[])
+        .expect_err("the file may hold the failed append");
+    assert!(refused.to_string().contains("refuses appends"), "{refused}");
+
+    collection
+        .flush_full()
+        .expect("test: snapshot, WAL emptied");
+    collection
+        .change_text_index(&[(2, "beta".to_owned())], &[])
+        .expect("an emptied WAL holds nothing of the failed append");
+    drop(rollbacks);
+    assert_eq!(collection.storage.text_index.len(), 2);
+}
+
 fn sparse_in(names: &[&str], id: u64) -> Point {
     let sparse: BTreeMap<String, SparseVector> = names
         .iter()
@@ -212,4 +244,40 @@ fn a_sparse_batch_one_wal_refuses_is_taken_back_off_the_others() {
     let reopened = Collection::open(dir.path().to_path_buf()).expect("test: reopen");
     assert_eq!(sparse_docs(&reopened, ""), 1);
     assert_eq!(sparse_docs(&reopened, "title"), 1);
+}
+
+/// The refusal of a sparse WAL is ended by the flush that compacts the
+/// index: the compaction replaces the WAL (`reset_wal` in
+/// `index/sparse/persistence_wal.rs`), and the file that replaced it holds
+/// nothing of the failed append. The rollback fault stays armed across
+/// the flush: nothing is cut back, the file is replaced.
+#[test]
+fn a_sparse_wal_that_could_not_be_cut_back_takes_vectors_again_after_a_flush() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let collection = vectors(dir.path());
+    collection
+        .apply_sparse_batch_upsert(&[sparse_in(&[""], 1)])
+        .expect("test: point 1");
+
+    let rollbacks = fault::fail_rollbacks(SPARSE_WAL);
+    let fsync = fault::fail_next_fsync(SPARSE_WAL);
+    collection
+        .apply_sparse_batch_upsert(&[sparse_in(&[""], 2)])
+        .expect_err("the append failed");
+    drop(fsync);
+    let refused = collection
+        .apply_sparse_batch_upsert(&[sparse_in(&[""], 2)])
+        .expect_err("the file may hold the failed append");
+    assert!(refused.to_string().contains("refuses appends"), "{refused}");
+
+    collection
+        .flush_full()
+        .expect("test: the compaction replaces the WAL");
+    collection
+        .apply_sparse_batch_upsert(&[sparse_in(&[""], 2)])
+        .expect("a replaced WAL holds nothing of the failed append");
+    drop(rollbacks);
+    drop(collection);
+    let reopened = Collection::open(dir.path().to_path_buf()).expect("test: reopen");
+    assert_eq!(sparse_docs(&reopened, ""), 2);
 }

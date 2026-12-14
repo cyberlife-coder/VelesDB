@@ -215,6 +215,25 @@ fn a_file_left_in_an_unsynced_directory_refuses_appends_until_it_is_synced() {
     assert_eq!(bytes(&wal), entry(1));
 }
 
+/// A file made between the look that found none and the create — by an
+/// opener this appender does not serialise with — is appended to, behind
+/// what it holds: the create's `AlreadyExists` is not an error.
+#[test]
+fn an_append_takes_the_file_another_opener_made_in_between() {
+    let dir = tempfile::tempdir().unwrap();
+    let (appender, wal) = (WalAppender::new(), wal_in(&dir));
+    let made = wal.clone();
+    let in_between = fault::run_once_at(CTX, At::Creating, move || {
+        std::fs::write(&made, entry(9)).unwrap();
+    });
+
+    let began = append(&appender, &wal, 1).expect("the file is there: it is opened");
+    drop(in_between);
+
+    assert_eq!(began, 8, "behind what the other opener wrote");
+    assert_eq!(bytes(&wal), [entry(9), entry(1)].concat());
+}
+
 /// Two appends to one file go one after the other: the second, started
 /// while the first has read the length it starts from, finds the lock
 /// taken, and begins where the first ended.
