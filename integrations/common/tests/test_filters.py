@@ -30,6 +30,9 @@ ROWS = {
     10: {"x": ["abc", "d"]},
     11: {"x": ""},
     12: {"x": -5},
+    13: {"x": "A%b_C\\d"},
+    14: {"x": "ABC"},
+    15: {"x": ["B", "abc"]},
 }
 VALUES = [2, 3, 2.0, 2.5, "2", "abc", "b", "", True, False, [2, 3]]
 ORDERINGS = ("gt", "gte", "lt", "lte")
@@ -157,6 +160,23 @@ def test_a_text_or_array_test_needs_a_value(operator):
 def test_a_substring_test_needs_a_string():
     with pytest.raises(ValueError, match="string"):
         filters.compare("contains", "x", 3, exact=False)
+
+
+def test_holds_needs_a_value():
+    with pytest.raises(ValueError, match="needs a value"):
+        filters.holds("x", None, exact=False)
+
+
+@pytest.mark.parametrize("text", [2, None, ["a"]])
+def test_a_text_ignoring_case_needs_a_string(text):
+    with pytest.raises(ValueError, match="string"):
+        filters.contains_text_ignoring_case("x", text, exact=False)
+
+
+def test_a_text_ignoring_case_matches_wildcards_literally():
+    condition = filters.contains_text_ignoring_case("x", "a%b_c\\", exact=False)
+
+    assert condition == {"type": "ilike", "field": "x", "pattern": "%a\\%b\\_c\\\\%"}
 
 
 def test_every_condition_type_the_module_emits_is_the_engines():
@@ -323,3 +343,47 @@ def test_the_null_tests_never_and_always(collection, negated):
     assert _selected(collection, wrap(filters.always("x"))) == _expected(
         lambda row: not negated
     )
+
+
+HELD = [2, 3, 2.5, "2", "abc", "b", "B", "", "d"]
+
+
+def _holds_value(stored, value):
+    """The reference's ``value in stored``: a list member, or a substring."""
+    if isinstance(stored, list):
+        return any(_same(item, value) for item in stored)
+    return isinstance(stored, str) and isinstance(value, str) and value in stored
+
+
+@pytest.mark.parametrize("value", HELD)
+@pytest.mark.parametrize("exact", [False, True])
+def test_holds_is_a_list_member_or_a_substring(collection, value, exact):
+    condition = filters.holds("x", value, exact=exact)
+
+    def holds(row):
+        return _present(row) and _holds_value(row["x"], value)
+
+    assert _selected(collection, condition) == _expected(holds)
+    if exact:
+        assert _selected(collection, filters.negate(condition)) == _expected(
+            lambda row: not holds(row)
+        )
+
+
+TEXTS = ["abc", "B", "", "%", "_c", "b_c", "\\d", "a%b", "x", "%b_"]
+
+
+@pytest.mark.parametrize("text", TEXTS)
+@pytest.mark.parametrize("exact", [False, True])
+def test_a_text_ignoring_case_selects_the_strings_that_hold_it(collection, text, exact):
+    condition = filters.contains_text_ignoring_case("x", text, exact=exact)
+
+    def holds(row):
+        stored = row.get("x")
+        return isinstance(stored, str) and text.lower() in stored.lower()
+
+    assert _selected(collection, condition) == _expected(holds)
+    if exact:
+        assert _selected(collection, filters.negate(condition)) == _expected(
+            lambda row: not holds(row)
+        )

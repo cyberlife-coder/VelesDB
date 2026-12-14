@@ -45,9 +45,11 @@ __all__ = [
     "any_of",
     "as_filter",
     "compare",
+    "contains_text_ignoring_case",
     "differs",
     "fields_read",
     "given_filter",
+    "holds",
     "is_not_null",
     "is_null",
     "member",
@@ -61,7 +63,7 @@ _COMPARISONS = frozenset(("eq", "neq", "contains", "array_contains") + ORDERINGS
 # Every ``type`` tag this module writes. Checked against the engine's own
 # vocabulary at import, so the module cannot drift from it unnoticed.
 EMITTED_CONDITION_TYPES = _COMPARISONS | frozenset(
-    {"and", "or", "not", "in", "is_null", "is_not_null"}
+    {"and", "or", "not", "in", "ilike", "is_null", "is_not_null"}
 )
 _UNKNOWN = EMITTED_CONDITION_TYPES - ALLOWED_CONDITION_TYPES
 if _UNKNOWN:
@@ -258,4 +260,42 @@ def member(field: str, values: Any, *, exact: bool) -> dict:
     condition = {"type": "in", "field": field, "values": present}
     if len(present) != len(values):
         return any_of([is_null(field), condition] if present else [is_null(field)])
+    return _and_present(field, condition) if exact else condition
+
+
+def holds(field: str, value: Any, *, exact: bool) -> dict:
+    """``field`` holds ``value`` the way Python's ``value in field`` reads it.
+
+    A list field holds it as a member; a string field holds a string value as
+    a substring. False on a point without the field.
+
+    Raises:
+        ValueError: If ``value`` is ``None``.
+    """
+    member_test = compare("array_contains", field, value, exact=exact)
+    if not isinstance(value, str):
+        return member_test
+    return any_of([member_test, compare("contains", field, value, exact=exact)])
+
+
+_LIKE_SPECIAL = str.maketrans({"\\": "\\\\", "%": "\\%", "_": "\\_"})
+
+
+def contains_text_ignoring_case(field: str, text: Any, *, exact: bool) -> dict:
+    """``field`` is a string that has ``text`` as a substring, case ignored.
+
+    ``%``, ``_`` and ``\\`` in ``text`` are matched as themselves. False on a
+    point without the field.
+
+    Raises:
+        ValueError: If ``text`` is not a string.
+    """
+    field = _field(field)
+    if not isinstance(text, str):
+        raise ValueError(
+            f"A case-insensitive substring test on {field!r} needs a string, "
+            f"got {type(text).__name__}"
+        )
+    pattern = f"%{text.translate(_LIKE_SPECIAL)}%"
+    condition = {"type": "ilike", "field": field, "pattern": pattern}
     return _and_present(field, condition) if exact else condition

@@ -2,7 +2,8 @@
 
 The meaning of a filter is the one LlamaIndex's reference gives it
 (``llama_index.core.vector_stores.utils.build_metadata_filter_fn``): a node
-without the key is selected by ``!=`` and by nothing else, and
+without the key is selected by ``!=``, ``nin`` and ``is_empty`` and by
+nothing else, and
 ``FilterCondition.NOT`` selects the nodes none of its filters selects. The
 engine's own reading of an absent field is not that one and is not the same
 from one ``velesdb`` release to the next, so no comparison is handed over as
@@ -25,8 +26,13 @@ _OPERATOR_NAMES = {
     "lt": "lt", "<": "lt",
     "lte": "lte", "<=": "lte",
     "in": "in",
+    "nin": "nin",
+    "any": "any",
+    "all": "all",
     "contains": "contains",
     "text_match": "text_match",
+    "text_match_insensitive": "text_match_insensitive",
+    "is_empty": "is_empty",
     "is_null": "is_null", "null": "is_null",
     "is_not_null": "is_not_null", "not_null": "is_not_null",
 }
@@ -64,30 +70,76 @@ def _ordering(operator: str) -> Callable[[str, Any, bool], dict]:
     return build
 
 
-def _in(key: str, value: Any, exact: bool) -> dict:
+def _values(operator: str, value: Any) -> list:
     if not isinstance(value, list):
-        raise ValueError("Metadata filter operator 'in' requires a list value")
+        raise ValueError(f"Metadata filter operator '{operator}' requires a list value")
+    return value
+
+
+def _in(key: str, value: Any, exact: bool) -> dict:
     # The reference: an absent key is in no list, so a None in it selects nothing.
-    present = [item for item in value if item is not None]
+    present = [item for item in _values("in", value) if item is not None]
     return conditions.member(key, present, exact=exact)
 
 
+def _not_in(key: str, value: Any, exact: bool) -> dict:
+    # The reference: an absent key is in no list, so NIN selects it.
+    present = [item for item in _values("nin", value) if item is not None]
+    return conditions.negate(conditions.member(key, present, exact=True))
+
+
 def _contains(key: str, value: Any, exact: bool) -> dict:
-    return conditions.compare("array_contains", key, value, exact=exact)
+    # The reference's ``value in metadata``: a list member or a substring.
+    return conditions.holds(key, value, exact=exact)
+
+
+def _any(key: str, value: Any, exact: bool) -> dict:
+    held = [conditions.holds(key, item, exact=exact) for item in _values("any", value)]
+    return conditions.any_of(held) if held else conditions.never(key)
+
+
+def _all(key: str, value: Any, exact: bool) -> dict:
+    # The reference: all() over no value is true for every node with the key.
+    held = [conditions.holds(key, item, exact=exact) for item in _values("all", value)]
+    return conditions.all_of(held) if held else conditions.is_not_null(key)
+
+
+def _text(operator: str, value: Any) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"Metadata filter operator '{operator}' requires a string value")
+    return value
 
 
 def _text_match(key: str, value: Any, exact: bool) -> dict:
-    if not isinstance(value, str):
-        raise ValueError("Metadata filter operator 'text_match' requires a string value")
-    return conditions.compare("contains", key, value, exact=exact)
+    text = _text("text_match", value)
+    return conditions.compare("contains", key, text, exact=exact)
+
+
+def _text_match_insensitive(key: str, value: Any, exact: bool) -> dict:
+    text = _text("text_match_insensitive", value)
+    return conditions.contains_text_ignoring_case(key, text, exact=exact)
+
+
+def _is_empty(key: str, value: Any, exact: bool) -> dict:
+    # The reference: absent or None, an empty string, or an empty list.
+    return conditions.any_of([
+        conditions.is_null(key),
+        conditions.compare("eq", key, "", exact=exact),
+        conditions.compare("eq", key, [], exact=exact),
+    ])
 
 
 _LEAVES: Dict[str, Callable[[str, Any, bool], dict]] = {
     "eq": _equal,
     "neq": _not_equal,
     "in": _in,
+    "nin": _not_in,
+    "any": _any,
+    "all": _all,
     "contains": _contains,
     "text_match": _text_match,
+    "text_match_insensitive": _text_match_insensitive,
+    "is_empty": _is_empty,
     "is_null": lambda key, value, exact: conditions.is_null(key),
     "is_not_null": lambda key, value, exact: conditions.is_not_null(key),
     **{operator: _ordering(operator) for operator in conditions.ORDERINGS},
@@ -175,8 +227,10 @@ def metadata_filters_to_core_filter(filters: Any) -> Optional[dict]:
     Raises:
         ValueError: For an operator or a condition this store does not
             translate (named in the message), an ordering without a value or
-            against a boolean, ``in`` without a list, ``text_match`` without
-            a string, or an empty nested ``MetadataFilters``.
+            against a boolean, ``in`` / ``nin`` / ``any`` / ``all`` without a
+            list, ``text_match`` / ``text_match_insensitive`` without a
+            string, a ``None`` to look for with ``contains`` / ``any`` /
+            ``all``, or an empty nested ``MetadataFilters``.
     """
     if filters is None:
         return None

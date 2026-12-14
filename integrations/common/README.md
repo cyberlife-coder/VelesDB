@@ -174,6 +174,8 @@ wheel and on the tree binding.
 |--------|------|-------------|
 | `compare` | function | `eq` / `neq` / `gt` / `gte` / `lt` / `lte` / `contains` (substring) / `array_contains` (list member) of a field with a value. False on an absent field, `neq` included. `exact=True` guards the comparison with `is_not_null` so that it can go under `negate`; `exact=False` is the engine's own condition, for use outside a negation. Refuses an ordering against a boolean (the admitted engines do not order booleans alike) |
 | `differs` | function | The field does not hold the value; `absent_matches` says on which side a point without the field falls. Always guarded: the bare `neq` is the one comparison the engines already disagree on outside a negation |
+| `holds` | function | The field holds the value the way Python's `value in field` reads it: a list field as a member, a string field (for a string value) as a substring. False on an absent field; `exact` as in `compare` |
+| `contains_text_ignoring_case` | function | The field is a string that has the text as a substring, case folded by the engine; `%`, `_` and `\` are matched as themselves. False on an absent field; `exact` as in `compare` |
 | `member` | function | The field holds one of a list of values; a `None` in the list selects the points without the field |
 | `fields_read` | function | Every payload field an engine filter reads |
 | `given_filter` | function | A caller's engine filter, or `None` for "no filter" (an `is not None` test, never truthiness): `{}` or a non-dict is refused with one `ValueError`, whether or not the store has a collection yet |

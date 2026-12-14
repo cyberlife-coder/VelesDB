@@ -543,17 +543,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nested `MetadataFilters` was refused with a message about its key. After:
   the translation is built by `velesdb_common.filters` and selects the nodes
   `llama_index.core.vector_stores.utils.build_metadata_filter_fn` selects —
-  a node without the key matches `!=` and nothing else,
-  `FilterCondition.NOT` selects the nodes none of its filters selects,
-  nested `MetadataFilters` are translated, `CONTAINS` is membership of a
-  list-valued metadata field and `TEXT_MATCH` a substring of a string-valued
-  one. `NIN`, `ANY`, `ALL`, `TEXT_MATCH_INSENSITIVE` and `IS_EMPTY` raise a
-  `ValueError` that names the operator. The differences from the reference
-  that remain (a boolean is not a number, `CONTAINS` on a string, orderings
-  across types) are listed in the README. **What to change:** replace a
-  `CONTAINS` on a string field by `TEXT_MATCH`; a caller that relied on
-  `!=` skipping the nodes without the key adds the positive condition it
-  meant (for instance an `IN` over the admitted values).
+  a node without the key matches `!=`, `NIN` and `IS_EMPTY` and nothing
+  else, `FilterCondition.NOT` selects the nodes none of its filters
+  selects, nested `MetadataFilters` are translated, `CONTAINS` is
+  membership of a list-valued metadata field or a substring of a
+  string-valued one, and `TEXT_MATCH` a substring of a string-valued one.
+  `NIN`, `ANY`, `ALL`, `TEXT_MATCH_INSENSITIVE` (`%`, `_` and `\` in the
+  value are matched as themselves) and `IS_EMPTY` (absent, `None`, `""` or
+  `[]`), which raised `ValueError: Unsupported metadata filter operator`,
+  are translated too. An operator the store does not know still raises a
+  `ValueError` that names it. The differences from the reference that
+  remain (a boolean is not a number, orderings and substring tests across
+  types) are listed in the README. **What to change:** a caller that relied
+  on `!=` skipping the nodes without the key adds the positive condition it
+  meant (for instance an `IN` over the admitted values); a caller that
+  caught the `ValueError` of `NIN`, `ANY`, `ALL`, `TEXT_MATCH_INSENSITIVE`
+  or `IS_EMPTY` drops that handler.
 
 - **BREAKING — Haystack: a filter selects what
   `haystack.utils.filters.document_matches_filter` selects, on every

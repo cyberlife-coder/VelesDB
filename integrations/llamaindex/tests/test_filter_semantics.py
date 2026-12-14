@@ -5,7 +5,9 @@ LlamaIndex's in-memory store filters with. The store used to hand each
 comparison to the engine as it stood: ``FilterCondition.NOT`` was refused,
 ``!=`` followed the installed engine's reading of an absent key, ``CONTAINS``
 was a substring test and a nested ``MetadataFilters`` was refused with a
-message about its key. Generated filters are run through the store and through
+message about its key. ``NIN``, ``ANY``, ``ALL``, ``TEXT_MATCH_INSENSITIVE`` and
+``IS_EMPTY`` were refused, and ``CONTAINS`` on a string selected nothing where
+the reference tests a substring. Generated filters are run through the store and through
 the reference; the suite runs on the floor wheel and on the tree binding.
 """
 
@@ -29,12 +31,12 @@ from conftest import embed, text_node
 from llamaindex_velesdb.filter_ops import metadata_filters_to_core_filter
 
 METADATA = {
-    "a": {"n": 2, "s": "xa", "flag": True, "tags": ["p", "q"]},
-    "b": {"n": 3, "s": "yb", "flag": False, "tags": ["q"]},
-    "c": {"n": 2.5, "s": "xa", "tags": []},
-    "d": {"n": None, "s": None, "tags": None},
+    "a": {"n": 2, "s": "xa", "flag": True, "tags": ["p", "q"], "t": "Hello World"},
+    "b": {"n": 3, "s": "yb", "flag": False, "tags": ["q"], "t": "50% OFF_x"},
+    "c": {"n": 2.5, "s": "xa", "tags": [], "t": ""},
+    "d": {"n": None, "s": None, "tags": None, "t": None},
     "e": {},
-    "f": {"n": -1, "s": "", "tags": ["2"]},
+    "f": {"n": -1, "s": "", "tags": ["2"], "t": "a\\b hello"},
 }
 ALL = sorted(METADATA)
 
@@ -51,6 +53,11 @@ EQUALITY_VALUES = {
 }
 ORDERED = {"n": NUMBERS, "missing": NUMBERS, "s": STRINGS}
 LISTS = (("n", NUMBERS), ("s", STRINGS), ("missing", STRINGS))
+# Keys whose every value is a string or a list (or none): the reference's
+# ``value in metadata`` raises TypeError on a number, the store selects nothing.
+HOLDERS = ("tags", "s", "t", "missing")
+HELD = ["q", "p", "2", "a", "x", "", "o"]
+INSENSITIVE = ["HELLO", "world", "xA", "", "%", "_x", "% off", "a\\B", "zz"]
 
 
 def _leaf(key, operator, value):
@@ -75,11 +82,29 @@ def _list_and_text_leaves():
         yield _leaf(key, FilterOperator.TEXT_MATCH, value)
     for key, value in itertools.product(("tags", "missing"), ("q", "p", "2", "zz", 2)):
         yield _leaf(key, FilterOperator.CONTAINS, value)
+    for key, value in itertools.product(("s", "t"), ("a", "x", "", "o W", "%")):
+        yield _leaf(key, FilterOperator.CONTAINS, value)
+
+
+def _operators_that_were_refused():
+    for key, pool in LISTS:
+        for size in (0, 1, 2):
+            for chosen in itertools.combinations(pool, size):
+                yield _leaf(key, FilterOperator.NIN, list(chosen))
+    for key, operator in itertools.product(HOLDERS, (FilterOperator.ANY, FilterOperator.ALL)):
+        for size in (0, 1, 2):
+            for chosen in itertools.combinations(HELD, size):
+                yield _leaf(key, operator, list(chosen))
+    for key, value in itertools.product(("s", "t", "missing"), INSENSITIVE):
+        yield _leaf(key, FilterOperator.TEXT_MATCH_INSENSITIVE, value)
+    for key in ("n", "s", "tags", "t", "flag", "missing"):
+        yield _leaf(key, FilterOperator.IS_EMPTY, None)
 
 
 def _leaves():
     yield from _comparison_leaves()
     yield from _list_and_text_leaves()
+    yield from _operators_that_were_refused()
 
 
 LEAVES = list(_leaves())
@@ -145,7 +170,7 @@ def _differences(store, filters_list):
 
 @pytest.mark.parametrize("condition", CONDITIONS)
 def test_every_filter_selects_what_the_reference_selects(store, condition):
-    assert len(LEAVES) > 150
+    assert len(LEAVES) > 400
 
     different = _differences(
         store, [MetadataFilters(filters=[leaf], condition=condition) for leaf in LEAVES]
@@ -217,12 +242,44 @@ class TestContainsAndTextMatch:
 
         assert _selected(store, _filters(match)) == ["a", "c"]
 
-    def test_contains_on_a_string_is_not_a_substring_test(self, store):
-        """The one place the store is narrower than the reference: stated in the README."""
+    def test_contains_on_a_string_is_a_substring_test(self, store):
         contains = MetadataFilter(key="s", operator=FilterOperator.CONTAINS, value="a")
 
         assert _reference(_filters(contains)) == ["a", "c"]
-        assert _selected(store, _filters(contains)) == []
+        assert _selected(store, _filters(contains)) == ["a", "c"]
+
+
+def _one(key, operator, value):
+    return _filters(MetadataFilter(key=key, operator=operator, value=value))
+
+
+class TestTheOperatorsThatWereRefused:
+    def test_nin_selects_the_nodes_without_the_key_too(self, store):
+        assert _selected(store, _one("n", FilterOperator.NIN, [2, 3])) == ["c", "d", "e", "f"]
+
+    def test_any_is_one_value_held(self, store):
+        assert _selected(store, _one("tags", FilterOperator.ANY, ["p", "2"])) == ["a", "f"]
+
+    def test_all_is_every_value_held(self, store):
+        assert _selected(store, _one("tags", FilterOperator.ALL, ["p", "q"])) == ["a"]
+
+    def test_all_of_no_value_is_every_node_with_the_key(self, store):
+        assert _selected(store, _one("tags", FilterOperator.ALL, [])) == ["a", "b", "c", "f"]
+
+    def test_text_match_insensitive_ignores_case(self, store):
+        assert _selected(store, _one("t", FilterOperator.TEXT_MATCH_INSENSITIVE, "HELLO")) == [
+            "a", "f",
+        ]
+
+    def test_text_match_insensitive_reads_wildcards_as_text(self, store):
+        assert _selected(store, _one("t", FilterOperator.TEXT_MATCH_INSENSITIVE, "%")) == ["b"]
+        assert _selected(store, _one("t", FilterOperator.TEXT_MATCH_INSENSITIVE, "f_x")) == [
+            "b",
+        ]
+
+    def test_is_empty_is_absent_null_empty_string_or_empty_list(self, store):
+        assert _selected(store, _one("tags", FilterOperator.IS_EMPTY, None)) == ["c", "d", "e"]
+        assert _selected(store, _one("s", FilterOperator.IS_EMPTY, None)) == ["d", "e", "f"]
 
 
 class TestNested:
@@ -241,21 +298,27 @@ class TestNested:
 
 
 class TestRefusals:
-    @pytest.mark.parametrize(
-        "operator",
-        [
-            FilterOperator.NIN, FilterOperator.ANY, FilterOperator.ALL,
-            FilterOperator.TEXT_MATCH_INSENSITIVE, FilterOperator.IS_EMPTY,
-        ],
-    )
-    def test_an_operator_the_store_does_not_translate_is_refused_by_name(self, operator):
-        leaf = MetadataFilter(key="s", operator=operator, value=["xa"])
+    def test_an_operator_the_store_does_not_know_is_refused_by_name(self):
+        leaf = SimpleNamespace(key="s", operator="regex", value="x.*")
 
         with pytest.raises(ValueError) as refusal:
-            metadata_filters_to_core_filter(_filters(leaf))
+            metadata_filters_to_core_filter(SimpleNamespace(filters=[leaf], condition="and"))
 
-        assert repr(operator.value) in str(refusal.value)
+        assert "'regex'" in str(refusal.value)
         assert "Supported" in str(refusal.value)
+
+    @pytest.mark.parametrize(
+        "operator", [FilterOperator.NIN, FilterOperator.ANY, FilterOperator.ALL]
+    )
+    def test_a_list_operator_wants_a_list(self, operator):
+        with pytest.raises(ValueError, match="list"):
+            metadata_filters_to_core_filter(_one("s", operator, "xa"))
+
+    def test_text_match_insensitive_wants_a_string(self):
+        leaf = SimpleNamespace(key="s", operator="text_match_insensitive", value=2)
+
+        with pytest.raises(ValueError, match="string"):
+            metadata_filters_to_core_filter(SimpleNamespace(filters=[leaf], condition="and"))
 
     @pytest.mark.parametrize("operator", ORDERINGS)
     def test_an_ordering_needs_a_value(self, operator):

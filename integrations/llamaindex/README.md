@@ -380,7 +380,8 @@ filtered = vector_store.query(
 
 A filter selects the nodes LlamaIndex's own reference
 (`llama_index.core.vector_stores.utils.build_metadata_filter_fn`) selects: a
-node without the key is selected by `!=` and by no other operator, and
+node without the key is selected by `!=`, `NIN` and `IS_EMPTY` and by no
+other operator, and
 `FilterCondition.NOT` selects the nodes none of its filters selects. That
 holds on every `velesdb` the package admits — the translation does not lean on
 the engine's own reading of an absent field, which is not the same from one
@@ -390,21 +391,27 @@ the floor wheel and on the current engine.
 | Operator | Meaning |
 |----------|---------|
 | `EQ`, `NE`, `GT`, `GTE`, `LT`, `LTE` | Comparison with the metadata value |
-| `IN` | The metadata value is one of the list |
-| `CONTAINS` | The metadata value is a **list** that has the value as a member |
+| `IN` / `NIN` | The metadata value is / is not one of the list (`NIN` selects a node without the key) |
+| `CONTAINS` | The metadata value is a **list** that has the value as a member, or a **string** that has it as a substring |
+| `ANY` / `ALL` | The metadata value holds one / every value of the list, each as `CONTAINS` reads it; `ALL` of an empty list selects every node with the key |
 | `TEXT_MATCH` | The metadata value is a **string** that has the value as a substring |
+| `TEXT_MATCH_INSENSITIVE` | The same, case ignored; `%`, `_` and `\` in the value are matched as themselves |
+| `IS_EMPTY` | The node has no value for the key, or `""`, or `[]` |
 
 What differs from the reference:
 
-- `CONTAINS` is list membership only. On a string metadata value the
-  reference tests a substring; here that is `TEXT_MATCH`.
 - A boolean is not a number: Python has `True == 1`, the engine keeps them
   apart, so `flag == 1` does not select a node whose `flag` is `True`.
   `MetadataFilter` takes no boolean value; a filter object of another type
   that orders a field against a boolean is refused, because the releases the
   package admits do not order booleans the same way.
 - An ordering against a metadata value of another type (a list, a string
-  against a number) selects nothing where the reference raises `TypeError`.
+  against a number), and a `CONTAINS`, `ANY`, `ALL` or `TEXT_MATCH*` on a
+  number, select nothing where the reference raises `TypeError`.
+- `TEXT_MATCH_INSENSITIVE` folds case as the installed engine does. On a few
+  characters outside ASCII (a final `ς`, a dotted `İ`) that can differ from
+  Python's `str.lower()`, and the releases the package admits do not fold
+  them alike.
 - An ordering of a list against a list (`tags < ["y"]`) selects nothing; the
   reference compares the two lists as Python does, item by item.
 - `CONTAINS` on a dict value selects nothing; the reference tests whether the
@@ -412,8 +419,8 @@ What differs from the reference:
 - A key with a dot is a path into nested metadata: `a.b` reads `b` inside a
   `{"a": {...}}` value, where the reference reads a key named `"a.b"`. A key
   that holds a dot cannot be filtered on.
-- `NIN`, `ANY`, `ALL`, `TEXT_MATCH_INSENSITIVE` and `IS_EMPTY` are not
-  translated: they raise a `ValueError` that names the operator.
+- `ANY`, `ALL` and `CONTAINS` refuse `None` as a value to look for, with a
+  `ValueError`.
 
 A plain `{key: value}` dict is one equality per key. A dict with a
 `"condition"` key is an engine filter and is passed through as it is, for
