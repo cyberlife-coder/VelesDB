@@ -349,9 +349,11 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         Raises:
             DuplicateDocumentError: When *policy* is ``FAIL`` and at least
                 one document already exists in the store, or is given twice.
-            ValueError: When *policy* is not a ``DuplicatePolicy``, when a
-                point id collision is detected — two
-                distinct string IDs that map to the same point id — when a
+            ValueError: When *policy* is not a ``DuplicatePolicy``, when two
+                distinct ids of the batch map to the same point id (any
+                policy; across writes only ``FAIL`` detects it — ``SKIP``
+                keeps the stored document, ``NONE`` / ``OVERWRITE`` replace
+                it; see the README's note on id collisions), when a
                 document has no embedding and the collection stores
                 vectors, when one carries a vector (dense or sparse) and the
                 collection is metadata-only, or when a ``meta`` key is a
@@ -458,8 +460,9 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         Raises:
             DuplicateDocumentError: When *policy* is ``FAIL`` and at least
                 one document already exists in the store, or is given twice.
-            ValueError: When *policy* is not a ``DuplicatePolicy``, when a
-                point id collision is detected, or when a
+            ValueError: When *policy* is not a ``DuplicatePolicy``, when two
+                distinct ids of the batch map to the same point id (across
+                writes only ``FAIL`` detects it, as in :meth:`write_documents`), or when a
                 document has no embedding and the collection stores vectors,
                 or carries a vector and the collection is metadata-only, or
                 ``batch_size`` is below 1 — before anything is created

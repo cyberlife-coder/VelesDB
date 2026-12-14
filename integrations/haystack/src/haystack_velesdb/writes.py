@@ -122,9 +122,10 @@ def build_int_id_map(documents: List[Document]) -> Dict[int, str]:
 
     Two distinct string IDs that map to the same point id (two hashes that
     meet, or a hash that meets the integer a decimal id names) would
-    silently overwrite each other on upsert. This helper is the first
-    line of defence: it detects collisions inside a single
-    ``write_documents`` batch before any state hits the collection.
+    silently overwrite each other on upsert. This helper detects them
+    inside one batch, under every policy, before anything is written.
+    Across writes only ``FAIL`` detects one (:func:`_enforce_fail_policy`):
+    ``SKIP`` keeps the stored document, ``NONE`` / ``OVERWRITE`` replace it.
     """
     int_id_map: Dict[int, str] = {}
     for doc in documents:

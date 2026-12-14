@@ -242,6 +242,16 @@ pre-scan is performed before writing and `DuplicateDocumentError` is raised if
 any document already exists (prefer `OVERWRITE` or `NONE` for bulk loads to
 skip the scan cost).
 
+**Note on id collisions:** a document id is stored under a point id — a
+canonical decimal id (`"42"`) under that integer, any other id under a 63-bit
+SHA-256 hash of it — so two ids meet on one point when a decimal id names the
+integer another id hashes to (or, far less likely, when two hashes meet). Two such ids in one batch are refused with a `ValueError`
+under every policy, and nothing is written. Across writes only `FAIL` detects
+it (`ValueError` naming both documents); `SKIP` keeps the stored document and
+writes nothing for the incoming one, as for the same id; `NONE` and
+`OVERWRITE` replace the stored document with the incoming one. Use `FAIL` to
+be told, or keep to one id scheme (all decimal, or none).
+
 **Note on refused writes:** a refused write leaves the database as it was,
 in the three write methods. What can be checked is checked before the
 collection is created or written to: a document without an embedding (for a
