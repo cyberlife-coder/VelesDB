@@ -33,9 +33,28 @@ from pathlib import Path
 #: The version is a dotted triple that is not part of a longer dotted run:
 #: `127.0.0.1` holds `127.0.0` and `0.0.1`, and an IPv4 address beside a
 #: crate name is no stamp.
+_TRIPLE = r"\d+\.\d+\.\d+\b(?!\.\d)"
+
+#: Three shapes, each one a line `scripts/bump_version.py` writes:
+#:
+#:   * a crate name, `workspace`, `applies to` or `currently` followed on the
+#:     line by a bare triple. A triple glued to a letter is not one, which is
+#:     what keeps a release named by its tag in prose (`velesdb-core` pinned
+#:     by git tag `v3.9.0`) out of the pattern;
+#:   * `covers vX.Y.Z`, the clause of the ROADMAP header (`roadmap_current`);
+#:   * `` `<crate> vX.Y.Z` · Last updated: `` at the start of a line, the
+#:     footer of a crate README (`crate_footer_stamp`).
+#:
+#: The `v` prefix is accepted in the last two only: they are anchored on the
+#: words the release script writes around the version, not on a crate name
+#: that any sentence may carry.
 STAMP_RE = re.compile(
-    r"(?i)\b(?:velesdb-core|velesdb-memory|velesdb-node|velesdb-wasm|"
-    r"tauri-plugin-velesdb|workspace|applies to|currently)\b[^\n]*?(?<!\d\.)\b\d+\.\d+\.\d+\b(?!\.\d)"
+    r"(?im)(?:"
+    r"\b(?:velesdb-core|velesdb-memory|velesdb-node|velesdb-wasm|tauri-plugin-velesdb|"
+    r"workspace|applies to|currently)\b[^\n]*?(?<![\w.])" + _TRIPLE + r"|"
+    r"\bcovers\s+v?" + _TRIPLE + r"|"
+    r"^\s*`[\w-]+ v" + _TRIPLE + r"` · Last updated:"
+    r")"
 )
 HARDCODED_VERSION_ASSERT_RE = re.compile(r'\.contains\(\s*"(\d+\.\d+\.\d+)"\s*\)')
 VERSIONED_MD_EXCLUDE = re.compile(r"(^|/)CHANGELOG\.md$")

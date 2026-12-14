@@ -120,5 +120,33 @@ class StampPatternTests(unittest.TestCase):
         line = "A missing `velesdb-memory` is installed, then `https://127.0.0.1:18090/health` answers."
         self.assertIsNone(mod.STAMP_RE.search(line))
 
+    def test_the_clause_the_release_script_writes_in_the_roadmap_is_a_stamp(self):
+        # ROADMAP.md: `bump_version.py` (`roadmap_current`) is its only writer.
+        for line in ("> **Last updated:** 2026-10-30 — covers v8.2.0 (current) — the release this file ships with.", "covers 8.2.0 (current)"):
+            self.assertIsNotNone(mod.STAMP_RE.search(line), line)
+
+    def test_a_v_prefixed_version_is_a_stamp_in_the_footer_the_release_script_writes(self):
+        # The `` `<crate> vX.Y.Z` `` half of a crate README footer, which
+        # `crate_footer_stamp` writes; crates/velesdb-memory/README.md carries
+        # that half alone.
+        for line in ("`velesdb-memory v0.18.0` · Last updated: 2026-11-02 · [Report a docs error](https://example.test)", "  `tauri-plugin-velesdb v8.2.0` · Last updated: 2026-09-02"):
+            self.assertIsNotNone(mod.STAMP_RE.search(line), line)
+
+    def test_a_release_named_in_prose_is_not_a_stamp(self):
+        # Three lines of the tree and a fourth of the same kind: each names a
+        # crate, and a past release by its tag. Editing one is not a bump.
+        for line in (
+            "`velesdb-private/Cargo.toml` pins `velesdb-core` by git tag `v3.9.0` (the old note",
+            '### 2. `Cargo.toml` advertised `rust-version = "1.83"` but `velesdb-core` actually requires Rust ≥ 1.89 — **resolved in v1.14.0**',
+            "Up to and including v1.13.8 the workspace `Cargo.toml` declared an older toolchain.",
+            "The `velesdb-wasm` loader changed in v7.0.0; see the migration guide.",
+            "`velesdb-node v0.18.0` is the first release with the batch API.",
+        ):
+            self.assertIsNone(mod.STAMP_RE.search(line), line)
+
+    def test_a_version_glued_to_a_word_or_a_longer_dotted_run_is_not_one(self):
+        for line in ("velesdb-core build x8.2.0", "workspace layout 1.2.3.4", "velesdb-core 10.8.2.0-rc"):
+            self.assertIsNone(mod.STAMP_RE.search(line), line)
+
 if __name__ == "__main__":
     unittest.main()

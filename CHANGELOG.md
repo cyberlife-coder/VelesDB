@@ -1380,6 +1380,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   persisted index is the recovered state), so the next append starts at a
   frame boundary. A legacy WAL is therefore no longer preserved on disk.
 
+- **CI guard: the version-stamp guard reads the two stamps written with a
+  `v`** (tooling, 2026-12-14). `scripts/check-version-stamps.py` took a
+  version for a stamp only when it stood bare after a crate name. The two
+  stamps `scripts/bump_version.py` writes with a `v` prefix were outside
+  it: the `` `<crate> vX.Y.Z` · Last updated: `` footer of a crate README
+  could be hand-edited in a PR and meet the conflict at the next back-merge,
+  and the `covers vX.Y.Z (current)` clause of the `ROADMAP.md` header was
+  held only because that line names another version further on. Both shapes
+  are now stamps. A release named by its tag in a sentence that also names a crate
+  (`velesdb-core` pinned by git tag `v3.9.0`) is still not one, and the
+  self-test pins three such lines of the tree.
+
 - **`/query` answers `404` for a missing collection on every statement**
   (REST server, 2026-12-13). `DROP COLLECTION nope`, `DELETE FROM nope …`,
   `TRUNCATE nope`, `DESCRIBE nope` and the other statements the mutation
