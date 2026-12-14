@@ -306,12 +306,28 @@ impl Database {
             "SIMD features detected - direct dispatch enabled"
         );
 
+        let db = Self::with_no_collection(data_dir, lock_file, config, observer);
+
+        // Auto-load all existing collections from disk (replaces manual load_collections()).
+        db.load_collections()?;
+
+        Ok(db)
+    }
+
+    /// A database over `data_dir`, locked by `lock_file`, that holds no
+    /// collection yet.
+    fn with_no_collection(
+        data_dir: std::path::PathBuf,
+        lock_file: std::fs::File,
+        config: crate::config::VelesConfig,
+        observer: Option<std::sync::Arc<dyn DatabaseObserver>>,
+    ) -> Self {
         // The global guard-rails seed their timeout from `[search]` — the
         // entry was parsed, validated and never read until now (#2087).
         // `update_guardrails` still overrides it at runtime. Read before
         // `config` moves into its `Arc`.
         let seeded_timeout_ms = config.search.query_timeout_ms;
-        let db = Self {
+        Self {
             data_dir,
             _lock_file: lock_file,
             config: std::sync::Arc::new(config),
@@ -330,12 +346,7 @@ impl Database {
             names: name_locks::NameLocks::default(),
             creating: parking_lot::Mutex::new(0),
             open_dirs: open_dirs::OpenDirs::default(),
-        };
-
-        // Auto-load all existing collections from disk (replaces manual load_collections()).
-        db.load_collections()?;
-
-        Ok(db)
+        }
     }
 
     /// Returns a reference to the root [`VelesConfig`](crate::config::VelesConfig)
