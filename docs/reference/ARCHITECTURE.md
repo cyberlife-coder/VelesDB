@@ -15,63 +15,64 @@ VelesDB core architecture is explicitly **hybrid by design**:
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
-│                           CLIENT LAYER                                   │
+│                               CLIENT LAYER                              │
 ├─────────────────────────────────────────────────────────────────────────┤
-│  TypeScript SDK │ Python SDK │ REST Client │ VelesQL CLI │ Mobile SDK  │
-│  (@velesdb/sdk) │ (velesdb)  │ (curl/HTTP) │ (velesdb)   │ (iOS/Android)│
-└───────┬─────────┴──────┬─────┴───────┬─────┴──────┬──────┴──────┬──────┘
+│ TypeScript SDK │ Python SDK │ REST Client │ VelesQL CLI │  Mobile SDK   │
+│ @wiscale/      │ (velesdb)  │ (curl/HTTP) │ (velesdb)   │ (iOS/Android) │
+│   velesdb-sdk  │            │             │             │               │
+└────────┬───────┴──────────┬─┴─────────────┴─┬───────────┴─────┬─────────┘
          │                  │                 │                 │
          ▼                  ▼                 ▼                 ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│                           API LAYER                                      │
+│                           API LAYER                                     │
 ├─────────────────────────────────────────────────────────────────────────┤
-│   WASM Module     │   Python Bindings   │    REST Server    │   CLI    │
-│  (velesdb-wasm)   │   (velesdb-python)  │  (velesdb-server) │  (REPL)  │
-│                   │       PyO3          │      Axum         │          │
-└────────┬──────────┴───────┬─────────────┴────────┬──────────┴────┬─────┘
+│   WASM Module     │   Python Bindings   │    REST Server    │   CLI     │
+│  (velesdb-wasm)   │   (velesdb-python)  │  (velesdb-server) │  (REPL)   │
+│                   │       PyO3          │      Axum         │           │
+└────────┬──────────┴───────┬─────────────┴────────┬──────────┴────┬──────┘
          │                  │                      │               │
          ▼                  ▼                      ▼               ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│                          CORE ENGINE                                     │
-│                         (velesdb-core)                                   │
+│                          CORE ENGINE                                    │
+│                         (velesdb-core)                                  │
 ├─────────────────────────────────────────────────────────────────────────┤
-│                                                                          │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌─────────────┐ │
-│  │   Database   │  │  Collection  │  │   VelesQL    │  │   Filter    │ │
-│  │  Management  │  │  Operations  │  │   Parser     │  │   Engine    │ │
-│  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘  └──────┬──────┘ │
+│                                                                         │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌─────────────┐  │
+│  │   Database   │  │  Collection  │  │   VelesQL    │  │   Filter    │  │
+│  │  Management  │  │  Operations  │  │   Parser     │  │   Engine    │  │
+│  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘  └──────┬──────┘  │
 │         │                 │                 │                 │         │
 │         ▼                 ▼                 ▼                 ▼         │
-│  ┌─────────────────────────────────────────────────────────────────┐   │
+│  ┌──────────────────────────────────────────────────────────────────┐   │
 │  │                       INDEX LAYER                                │   │
-│  ├─────────────────────────────────────────────────────────────────┤   │
-│  │   ┌─────────────┐    ┌─────────────┐    ┌─────────────────────┐ │   │
-│  │   │  HNSW Index │    │ BM25 Index  │    │  ColumnStore Filter │ │   │
-│  │   │  (ANN)      │    │ (Full-Text) │    │  (RoaringBitmap)    │ │   │
-│  │   └──────┬──────┘    └──────┬──────┘    └──────────┬──────────┘ │   │
-│  └──────────┼──────────────────┼─────────────────────┼─────────────┘   │
+│  ├──────────────────────────────────────────────────────────────────┤   │
+│  │   ┌─────────────┐    ┌─────────────┐    ┌─────────────────────┐  │   │
+│  │   │  HNSW Index │    │ BM25 Index  │    │  ColumnStore Filter │  │   │
+│  │   │  (ANN)      │    │ (Full-Text) │    │  (RoaringBitmap)    │  │   │
+│  │   └──────┬──────┘    └──────┬──────┘    └──────────┬──────────┘  │   │
+│  └──────────┼──────────────────┼─────────────────────┼──────────────┘   │
 │             │                  │                     │                  │
 │             ▼                  ▼                     ▼                  │
-│  ┌─────────────────────────────────────────────────────────────────┐   │
+│  ┌──────────────────────────────────────────────────────────────────┐   │
 │  │                     DISTANCE LAYER (SIMD)                        │   │
-│  ├─────────────────────────────────────────────────────────────────┤   │
-│  │  Cosine  │  Euclidean  │  Dot Product  │  Hamming  │  Jaccard   │   │
+│  ├──────────────────────────────────────────────────────────────────┤   │
+│  │  Cosine  │  Euclidean  │  Dot Product  │  Hamming  │  Jaccard    │   │
 │  │                                                                  │   │
-│  │  AVX2/AVX-512 │ ARM64 NEON │ Scalar fallback (incl. WASM —    │   │
-│  │               │ simd_native│ SIMD128 planned)                 │   │
-│  └─────────────────────────────────────────────────────────────────┘   │
-│                                                                          │
+│  │  AVX2/AVX-512 │ ARM64 NEON │ Scalar fallback (incl. WASM —       │   │
+│  │               │ simd_native│ SIMD128 planned)                    │   │
+│  └──────────────────────────────────────────────────────────────────┘   │
+│                                                                         │
 └────────────────────────────────────┬────────────────────────────────────┘
                                      │
                                      ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│                         STORAGE LAYER                                    │
+│                         STORAGE LAYER                                   │
 ├─────────────────────────────────────────────────────────────────────────┤
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  ┌────────────────┐ │
-│  │ Vector Data │  │   Payload   │  │     WAL     │  │  Binary Export │ │
-│  │  (mmap)     │  │   Storage   │  │  (durability│  │  (VELS format) │ │
-│  └─────────────┘  └─────────────┘  └─────────────┘  └────────────────┘ │
-│                                                                          │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  ┌────────────────┐  │
+│  │ Vector Data │  │   Payload   │  │     WAL     │  │  Binary Export │  │
+│  │  (mmap)     │  │   Storage   │  │ (durability)│  │  (VELS format) │  │
+│  └─────────────┘  └─────────────┘  └─────────────┘  └────────────────┘  │
+│                                                                         │
 │  File System / Memory / IndexedDB (WASM)                                │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
@@ -119,10 +120,10 @@ VelesDB core architecture is explicitly **hybrid by design**:
 ### 3. Core Engine (velesdb-core)
 
 #### Database
-- Collection management via typed registries:
-  - `vector_collections: HashMap<String, VectorCollection>`
-  - `graph_collections: HashMap<String, GraphCollection>`
-  - `metadata_collections: HashMap<String, MetadataCollection>`
+- Collection management via typed registries, each behind a `parking_lot::RwLock`:
+  - `vector_colls: RwLock<HashMap<String, VectorCollection>>`
+  - `graph_colls: RwLock<HashMap<String, GraphCollection>>`
+  - `metadata_colls: RwLock<HashMap<String, MetadataCollection>>`
 - Multi-collection support
 - Automatic persistence
 
@@ -292,12 +293,21 @@ VelesDB core architecture is explicitly **hybrid by design**:
 - Configurable sync policy
 
 #### Binary Export (WASM)
+Current format version 4, little-endian (`crates/velesdb-wasm/src/serialization.rs`):
+
 ```
-┌────────┬─────────┬───────────┬────────┬─────────┬─────────────────────┐
-│ "VELS" │ Version │ Dimension │ Metric │  Count  │      Vectors        │
-│ 4 bytes│ 1 byte  │  4 bytes  │ 1 byte │ 8 bytes │ (id + data) × count │
-└────────┴─────────┴───────────┴────────┴─────────┴─────────────────────┘
+┌────────┬─────────┬───────────┬────────┬──────────────┬─────────┐
+│ "VELS" │ Version │ Dimension │ Metric │ Storage mode │  Count  │
+│ 4 bytes│ 1 byte  │  4 bytes  │ 1 byte │    1 byte    │ 8 bytes │
+└────────┴─────────┴───────────┴────────┴──────────────┴─────────┘
+followed by:
+  IDs        count × u64
+  Vectors    one length-prefixed f32 blob (count × dimension values)
+  Payloads   count length-prefixed JSON blobs (empty = no payload)
+  Sparse     the sparse index, one record per document (since v4)
 ```
+
+Versions 1 to 3 are still read; they carry no sparse index.
 
 ## Data Flow
 
@@ -511,7 +521,7 @@ The following architectural changes, originally identified in the January 2026 t
 | **Concurrency** | Global `RwLock<HashMap>` | `DashMap` + 16-shard storage |
 | **Memory** | `Vec<f32>` allocations per read | Zero-copy `&[f32]` from mmap |
 | **SIMD Dispatch** | Per-call feature detection | `OnceLock` function pointer |
-| **Unsafe** | `'static` lifetime tricks | Safe self-referential via `ouroboros` |
+| **Unsafe** | `'static` lifetime tricks | No self-referential crate; each `unsafe` block is justified in [`SOUNDNESS.md`](../SOUNDNESS.md) |
 
 The original audit plan document has been retired; ongoing architectural debt
 is tracked in [`docs/TECH_DEBT_REGISTRY.md`](../TECH_DEBT_REGISTRY.md).
@@ -521,7 +531,7 @@ is tracked in [`docs/TECH_DEBT_REGISTRY.md`](../TECH_DEBT_REGISTRY.md).
 | Capability | Runtime module(s) | Notes |
 |-----------|--------------------|-------|
 | VelesQL parser + validation + planning | `crates/velesdb-core/src/velesql/*` | Query control plane and parse cache |
-| Vector engine (5 metrics) | `crates/velesdb-core/src/distance/*`, `simd_native/*`, `index/hnsw/*` | Cosine, Euclidean, DotProduct, Hamming, Jaccard |
+| Vector engine (5 metrics) | `crates/velesdb-core/src/distance.rs`, `simd_native/*`, `index/hnsw/*` | Cosine, Euclidean, DotProduct, Hamming, Jaccard |
 | Graph engine | `crates/velesdb-core/src/collection/graph/*` | Nodes/edges/traversal/property indexes |
 | Multi-column filtering | `crates/velesdb-core/src/column_store/*` | Typed filters + bitmap paths |
 | Hybrid execution / fusion | `crates/velesdb-core/src/collection/search/query/*` | Pushdown + fusion strategies |
