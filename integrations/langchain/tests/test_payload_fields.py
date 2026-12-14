@@ -19,12 +19,18 @@ WRITES = {
 
 @pytest.mark.parametrize("name", sorted(WRITES))
 def test_a_metadata_key_named_like_a_payload_field_is_refused(make_store, name):
+    # Refused with the other argument checks, before the texts are embedded
+    # and before a streaming write's own refusal (review r3 L1).
     store = make_store()
+    embedded = []
+    embed = store._embedding.embed_documents
+    store._embedding.embed_documents = lambda texts: embedded.append(texts) or embed(texts)
 
     with pytest.raises(ValueError, match="Metadata key 'text' is a payload field"):
         WRITES[name](store, {"text": "a metadata value", "lang": "en"})
 
     assert store._get_db().list_collections() == []
+    assert embedded == []
 
 
 def test_metadata_is_stored_and_returned_whole(make_store):

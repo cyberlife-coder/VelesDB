@@ -807,7 +807,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   metadata is stored as given, and a key that is one of the store's own
   payload fields (LangChain `text`; LlamaIndex `text`, `node_id`,
   `ref_doc_id`; Haystack `_doc_id`, `content`) is a `ValueError` naming the
-  key and the fields, raised before anything is written. A LlamaIndex node
+  key and the fields, raised before anything is written (in LangChain,
+  with the other argument checks, before the texts are embedded). A LlamaIndex node
   read back carries `ref_doc_id` as its source relationship instead of a
   metadata entry, so it can be written again; and every node of a write
   must have an embedding (`sparse_vectors`: one per node). **What to

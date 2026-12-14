@@ -15,6 +15,18 @@ from velesdb_common.payload import merge_metadata
 from langchain_velesdb._common import ID_FIELD, TEXT_FIELD
 
 
+def refuse_payload_fields(metadata: Optional[dict]) -> None:
+    """Refuse a metadata key the store writes itself, before anything is built.
+
+    The check :func:`build_point` makes, run with a write's other argument
+    checks so a refused write embeds nothing.
+
+    Raises:
+        TypeError, ValueError: as :func:`velesdb_common.payload.merge_metadata`.
+    """
+    merge_metadata({}, metadata, reserved=(TEXT_FIELD, ID_FIELD))
+
+
 def build_point(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     int_id: int,
     text: str,

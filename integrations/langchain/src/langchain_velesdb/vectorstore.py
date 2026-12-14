@@ -47,6 +47,7 @@ from langchain_velesdb._common import (
     result_to_doc as _result_to_doc,
 )
 from langchain_velesdb.point_builder import build_point as _build_point, flush_stream_batches as _flush_stream_batches
+from langchain_velesdb.point_builder import refuse_payload_fields as _refuse_payload_fields
 from langchain_velesdb.search_ops import SearchOpsMixin
 from langchain_velesdb.graph_ops import GraphOpsMixin
 from langchain_velesdb.scroll_ops import (  # noqa: F401  # pylint: disable=unused-import
@@ -237,7 +238,8 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
     ) -> None:
         """Validate a write before anything is embedded or stored.
 
-        Batch size, text content, sparse vectors, and that every per-text
+        Batch size, text content, sparse vectors, metadata keys (none may be
+        a payload field the store writes itself), and that every per-text
         list (``sparse_vectors`` and the ``per_text`` ones: ``metadatas``,
         ``ids``, ``embeddings``) has one entry per text.
         """
@@ -249,6 +251,8 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             validate_text(text)
         for sv in sparse_vectors or ():
             validate_named_sparse_vector(sv)
+        for metadata in per_text.get("metadatas") or ():
+            _refuse_payload_fields(metadata)
 
     def _texts_to_points(
         self,
