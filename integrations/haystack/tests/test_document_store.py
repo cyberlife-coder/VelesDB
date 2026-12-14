@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import math
 import pkgutil
 import sys
 import types
@@ -443,10 +444,14 @@ def test_scale_score_maps_a_distance_to_a_higher_is_closer_score() -> None:
     assert raw[0].score == 0.9
 
 
-def test_scale_score_keeps_a_dot_similarity() -> None:
+def test_scale_score_scales_a_dot_product_as_haystacks_own_stores_do() -> None:
+    """An inner product is unbounded; ``scale_score`` promises 0 to 1.
+    Haystack's stores scale it with ``expit(score / 100)``."""
     store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_score_dot", metric="dot")
     store.write_documents([Document(id="d", content="dot", embedding=[1.0])])
-    assert store.embedding_retrieval([1.0], scale_score=True)[0].score == 0.9
+    scaled = store.embedding_retrieval([1.0], scale_score=True)[0].score
+    assert scaled == pytest.approx(1.0 / (1.0 + math.exp(-0.9 / 100)), abs=1e-12)
+    assert store.embedding_retrieval([1.0], scale_score=False)[0].score == 0.9
 
 
 def test_score_space_fusion_over_a_distance_is_higher_is_closer() -> None:

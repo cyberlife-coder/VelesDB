@@ -60,13 +60,28 @@ core package that lacked the API surface the connectors call into.
 | Add documents (with embedding) | ✅ | ✅ | ✅ |
 | Vector similarity search | ✅ | ✅ | ✅ |
 | Metadata filtering | ✅ | ✅ | ✅ |
-| Scores, higher is closer | ✅ `similarity_search_with_score` | ✅ `similarities` on every search path (a distance `d` becomes `1 / (1 + d)`) | ✅ `scale_score=True` (default) maps to [0,1] |
+| Scores, higher is closer | ✅ `similarity_search_with_relevance_scores` (`similarity_search_with_score` returns the store's own score: see below) | ✅ `similarities` on every search path | ✅ `scale_score=True` (default) |
 | Hybrid search (vector + BM25) | ✅ `hybrid_search` | ✅ `hybrid_query` | ❌ not surfaced (dense `embedding_retrieval` only) |
 | Delete | ✅ by document ID | ✅ by `ref_doc_id` (removes all chunks), `delete_nodes` (ids and/or filters), `clear` | ✅ by document ID |
 | `DuplicatePolicy.FAIL` enforcement | N/A | N/A | ✅ |
 | Pipeline serialisation (`to_dict`/`from_dict`) | ❌ no such protocol in LangChain | ✅ | ✅ |
 | Persistence path support | ✅ | ✅ | ✅ |
 | MMR search | ✅ `max_marginal_relevance_search` | ❌ | ❌ |
+
+**What the returned number is**, per metric (probed on the `velesdb` floor
+wheel and on the current engine; `s` is the engine's similarity, `d` its
+distance):
+
+| Metric | LangChain `similarity_search_with_score` | LangChain `similarity_search_with_relevance_scores` | LlamaIndex `similarities` | Haystack `scale_score=True` | Haystack `scale_score=False` |
+|--------|------|------|------|------|------|
+| `cosine` | `(s + 1) / 2`, in [0,1] | `(s + 1) / 2`, in [0,1] | `s`, in [-1,1] | `(s + 1) / 2`, in [0,1] | `s`, in [-1,1] |
+| `dot` | `s`, unbounded | `s`, unbounded | `s`, unbounded | `expit(s / 100)`, in [0,1] | `s`, unbounded |
+| `euclidean`, `hamming` | `d` — a distance, **lower is closer** | `1 / (1 + d)`, in (0,1] | `1 / (1 + d)`, in (0,1] | `1 / (1 + d)`, in (0,1] | `d` — lower is closer |
+| `jaccard` | `s`, in [0,1] | `s`, in [0,1] | `s`, in [0,1] | `s`, in [0,1] | `s`, in [0,1] |
+
+Higher is closer in every cell but the two marked. A fused score (multi-query
+or hybrid fusion) is the engine's fused score, made higher-is-closer and not
+rescaled to [0,1] by any of the three.
 
 **Pass-through limitation** (applies to all three integrations):
 `@collection` cross-collection MATCH is not surfaced in the connector APIs —

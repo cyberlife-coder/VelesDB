@@ -6,6 +6,7 @@ as the vector backend in any Haystack 2.x indexing or retrieval pipeline.
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any, Callable, Dict, List, Optional
 
 from haystack import default_from_dict, default_to_dict
@@ -77,6 +78,29 @@ def _doc_to_point(doc: Document, sparse_vector: Optional[dict] = None) -> dict:
     return point
 
 
+#: The divisor Haystack's stores apply to an inner product before ``expit``
+#: (``haystack.document_stores.in_memory``): the same raw score reads the
+#: same scaled score here as there.
+DOT_PRODUCT_SCALING_FACTOR = 100
+
+
+def _scaled_dot(raw: float) -> float:
+    """``expit(raw / DOT_PRODUCT_SCALING_FACTOR)``, without overflow."""
+    scaled = raw / DOT_PRODUCT_SCALING_FACTOR
+    if scaled >= 0.0:
+        return 1.0 / (1.0 + math.exp(-scaled))
+    grown = math.exp(scaled)
+    return grown / (1.0 + grown)
+
+
+#: metric -> the ``scale_score`` function of the similarities that are not
+#: already in ``[0, 1]``. A distance goes through ``score_to_similarity``.
+_SCALED_BY_METRIC: Dict[str, Callable[[float], float]] = {
+    "cosine": lambda raw: (raw + 1.0) / 2.0,
+    "dot": _scaled_dot,
+}
+
+
 def _doc_score(
     raw: Optional[float],
     *,
@@ -88,9 +112,11 @@ def _doc_score(
 
     A fused score (``higher_is_better`` given, as core states it for the
     strategy and metric) is always made higher-is-closer: Haystack ranks and
-    joins documents by descending score. A plain search score is scaled when
-    *scale_score* is set: cosine from ``[-1, 1]`` to ``[0, 1]``, a euclidean
-    or hamming distance ``d`` to ``1 / (1 + d)``, dot and Jaccard unchanged.
+    joins documents by descending score. A plain search score is scaled to
+    ``[0, 1]`` when *scale_score* is set, each metric by a function that
+    keeps the order: cosine from ``[-1, 1]`` linearly, a euclidean or hamming
+    distance ``d`` to ``1 / (1 + d)``, an inner product ``s`` to
+    ``expit(s / 100)`` as Haystack's own stores do, Jaccard as it is.
     """
     if raw is None:
         return None
@@ -98,9 +124,8 @@ def _doc_score(
         return to_similarity(raw, higher_is_better)
     if not scale_score:
         return raw
-    if metric == "cosine":
-        return (raw + 1.0) / 2.0
-    return score_to_similarity(metric, raw)
+    scale = _SCALED_BY_METRIC.get(metric)
+    return scale(raw) if scale is not None else score_to_similarity(metric, raw)
 
 
 def _result_to_doc(
@@ -638,13 +663,16 @@ class VelesDBDocumentStore(CollectionAdminMixin):
             filters: Optional Haystack 2.x filter dict to restrict the search
                 space. Translated to VelesDB native shape before being
                 forwarded; ``meta.<key>`` is stripped to ``<key>``.
-            scale_score: When ``True``, scores are higher-is-closer: cosine
-                normalised from ``[-1, 1]`` to ``[0, 1]``, a ``euclidean`` or
-                ``hamming`` distance ``d`` mapped to ``1 / (1 + d)``, dot and
-                Jaccard unchanged. When ``False``, raw scores are returned. A
-                fused (``fusion``) score is never rescaled, but a distance it
-                keeps (``average``, ``maximum`` or ``weighted`` over a distance
-                metric) is mapped to ``1 / (1 + d)`` either way.
+            scale_score: When ``True``, scores are in ``[0, 1]`` and
+                higher-is-closer: cosine normalised from ``[-1, 1]``, a
+                ``euclidean`` or ``hamming`` distance ``d`` mapped to
+                ``1 / (1 + d)``, an inner product ``s`` (``dot``) to
+                ``expit(s / 100)`` as Haystack's own stores scale it, Jaccard
+                unchanged. When ``False``, raw scores are returned. A fused
+                (``fusion``) score is the engine's and is not scaled to
+                ``[0, 1]``; a distance it keeps (``average``, ``maximum`` or
+                ``weighted`` over a distance metric) is mapped to
+                ``1 / (1 + d)`` either way, so it is higher-is-closer too.
             fusion: Optional fusion strategy name applied to the ranking —
                 one of ``"average"``, ``"maximum"``, ``"rrf"``, ``"weighted_rrf"``,
                 ``"weighted"``, ``"relative_score"`` / ``"rsf"``. When set,

@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — Haystack: `scale_score=True` scales an inner product to
+  [0, 1]** (integrations, 2026-12-14). Haystack defines the option as "a
+  range of 0 to 1, where 1 means extremely relevant", and the README said
+  the store did that; on a `dot` collection the raw inner product was
+  returned unchanged (9.0, 0.0, -9.0 for three documents), so a
+  `DocumentJoiner` or a score threshold mixed it with scores that are in
+  [0, 1]. After: an inner product `s` becomes `expit(s / 100)`, the scaling
+  Haystack's own stores apply; the other metrics are unchanged (cosine
+  `(s + 1) / 2`, a distance `d` to `1 / (1 + d)`, Jaccard as is), and
+  `scale_score=False` still returns the raw score. The order of the results
+  does not change. The README has the table per metric, and
+  `integrations/README.md` states, per adapter and per metric, what the
+  returned number is — its row "Scores, higher is closer" pointed at
+  LangChain's `similarity_search_with_score`, which returns a distance
+  (lower is closer) under `euclidean` and `hamming`; the higher-is-closer
+  method is `similarity_search_with_relevance_scores`.
+  **What to change:** a caller on a `dot` collection that compared
+  `Document.score` with a raw inner product passes `scale_score=False`
+  (`VelesDBEmbeddingRetriever(scale_score=False)`), or moves its threshold
+  to the scaled value.
+
 - **BREAKING (TypeScript SDK): a server answer without the field it promises
   is `INVALID_RESPONSE`, on every REST method** (sdk, 2026-12-14). The
   default `getNodeDegree` lost sat on every other field the REST backend

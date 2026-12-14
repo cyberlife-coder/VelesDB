@@ -204,14 +204,23 @@ so a `meta` key with one of those names is refused with a `ValueError` at
 write time, before anything is written — the same rule as the LangChain and
 LlamaIndex stores (`velesdb_common.payload.merge_metadata`).
 
-**Note on `scale_score`:** When `True` (default), scores are higher-is-closer,
-as Haystack's `DocumentJoiner` and rankers expect: cosine similarities are
-normalised from `[-1, 1]` to `[0, 1]`, a `euclidean` or `hamming` distance `d`
-becomes `1 / (1 + d)`, and dot and Jaccard similarities are unchanged. A fused
-score (`fusion=...`) is never rescaled, but one that is still a distance
-(`average`, `maximum` or `weighted` over a distance metric) is mapped to
-`1 / (1 + d)`. The direction of each metric and strategy comes from
-velesdb-core, through `velesdb_common.scores`.
+**Note on `scale_score`:** When `True` (default), a score is in `[0, 1]` and
+higher-is-closer, as Haystack defines the option and as its `DocumentJoiner`
+and rankers expect:
+
+| Metric | Raw score (`scale_score=False`) | Scaled score |
+|--------|---------------------------------|--------------|
+| `cosine` | similarity in `[-1, 1]` | `(s + 1) / 2` |
+| `dot` | inner product, unbounded | `expit(s / 100)`, the scaling of Haystack's own stores |
+| `euclidean`, `hamming` | distance `d`, lower is closer | `1 / (1 + d)` |
+| `jaccard` | similarity in `[0, 1]` | unchanged |
+
+A fused score (`fusion=...`) is the engine's fused score and is **not**
+scaled to `[0, 1]`, whatever `scale_score` says; it is always
+higher-is-closer: one that is still a distance (`average`, `maximum` or
+`weighted` over a distance metric) is mapped to `1 / (1 + d)`. The direction
+of each metric and strategy comes from velesdb-core, through
+`velesdb_common.scores`.
 
 **Note on streaming ingestion:** `stream_insert()` and `write_documents_streaming()`
 forward to the engine's streaming channel, which refuses a collection it was

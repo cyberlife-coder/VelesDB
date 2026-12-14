@@ -32,6 +32,7 @@ pytest.importorskip(
 from haystack import Pipeline, component  # noqa: E402
 from haystack.dataclasses import Document  # noqa: E402
 from haystack.document_stores.types import DuplicatePolicy  # noqa: E402
+from haystack.utils import expit  # noqa: E402
 
 from haystack_velesdb import VelesDBDocumentStore  # noqa: E402
 
@@ -357,3 +358,48 @@ def test_shipped_embedding_retriever_serialization_roundtrip(tmp_path) -> None:
     assert restored._top_k == 3
     assert restored._scale_score is False
     assert isinstance(restored._document_store, VelesDBDocumentStore)
+
+
+# ---------------------------------------------------------------------------
+# scale_score: 0 to 1, higher is closer, under every metric
+# ---------------------------------------------------------------------------
+
+_DENSE = {"near": [3.0, 0.0, 0.0, 0.0], "side": [0.0, 3.0, 0.0, 0.0], "far": [-3.0, 0.0, 0.0, 0.0]}
+_BINARY = {"near": [1.0, 1.0, 0.0, 0.0], "side": [1.0, 0.0, 1.0, 0.0], "far": [0.0, 0.0, 1.0, 1.0]}
+_SCALED = {
+    "cosine": (_DENSE, [1.0, 0.5, 0.0]),
+    "euclidean": (_DENSE, [1.0, 1 / (1 + 18 ** 0.5), 1 / (1 + 6.0)]),
+    "dot": (_DENSE, [expit(9.0 / 100), expit(0.0), expit(-9.0 / 100)]),
+    "hamming": (_BINARY, [1.0, 1 / 3, 1 / 5]),
+    "jaccard": (_BINARY, [1.0, 1 / 3, 0.0]),
+}
+
+
+@pytest.mark.parametrize("metric", sorted(_SCALED))
+def test_scale_score_is_between_0_and_1_and_higher_is_closer(tmp_path, metric) -> None:
+    """What ``scale_score=True`` means in Haystack: "a range of 0 to 1, where
+    1 means extremely relevant". A raw inner product is neither bounded nor
+    comparable with the other metrics' scores, so it is scaled the way
+    Haystack's own stores scale it."""
+    vectors, expected = _SCALED[metric]
+    store = VelesDBDocumentStore(
+        path=str(tmp_path / "db"), collection_name="scaled", embedding_dim=4, metric=metric
+    )
+    store.write_documents(
+        [Document(id=name, content=name, embedding=vector) for name, vector in vectors.items()]
+    )
+    store.flush()
+
+    scaled = store.embedding_retrieval(vectors["near"], top_k=3, scale_score=True)
+
+    assert [doc.id for doc in scaled] == ["near", "side", "far"]
+    assert [doc.score for doc in scaled] == pytest.approx(expected, abs=1e-6)
+    assert all(0.0 <= doc.score <= 1.0 for doc in scaled)
+
+
+def test_the_dot_product_scaling_factor_is_haystacks_own() -> None:
+    from haystack.document_stores.in_memory import document_store as in_memory
+
+    from haystack_velesdb import document_store as ours
+
+    assert ours.DOT_PRODUCT_SCALING_FACTOR == in_memory.DOT_PRODUCT_SCALING_FACTOR
