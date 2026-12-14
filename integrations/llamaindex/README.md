@@ -672,7 +672,10 @@ default), which returns the seeds labelled `retrieval_mode="vector_fallback"`.
 
 `mode="rest"` traverses through a running `velesdb-server` and needs the
 `requests` package: `pip install 'velesdb-common[rest]'`. A response other
-than 200 raises `RuntimeError` with the status.
+than 200 raises `RuntimeError` with the status, and so does a 200 that is not
+a traversal: a body that is not JSON (a proxy's HTML page), no `results` list,
+or an item whose `target_id` is not a `u64` (an integer or a string of digits;
+never a bool or a float) or whose `depth` is not a non-negative integer.
 
 Each mode reads its own arguments: `db_path` and `graph_collection_name` are
 native mode's, `server_url`, `timeout_ms` and `collection_name` REST mode's.

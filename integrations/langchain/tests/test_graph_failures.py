@@ -195,3 +195,32 @@ def test_the_module_docstring_names_no_example_that_cannot_run():
 
     assert "collection=\"docs\"" not in module.__doc__
     assert "README" in module.__doc__
+
+
+def _raw(status, content):
+    """A real ``requests.Response`` carrying ``content``."""
+    import requests
+
+    response = requests.Response()
+    response.status_code = status
+    response._content = content
+    response.encoding = "utf-8"
+    return response
+
+
+def test_a_rest_answer_that_is_not_json_raises_a_runtime_error(store, monkeypatch):
+    """Before: the ``JSONDecodeError`` of ``requests`` escaped (review r2 L4)."""
+    retriever, _ = _rest(store, monkeypatch, _raw(200, b"<html>gateway</html>"))
+
+    with pytest.raises(RuntimeError, match="gateway"):
+        retriever.invoke("a")
+
+
+@pytest.mark.parametrize("target_id", [True, 2.9, "-5"], ids=["bool", "fraction", "negative"])
+def test_a_rest_answer_whose_id_is_not_a_u64_raises(store, monkeypatch, target_id):
+    """Before: ``int()`` made ``True`` node 1 and ``2.9`` node 2 (review r2 L4)."""
+    body = {"results": [{"target_id": target_id, "depth": 1, "path": []}]}
+    retriever, _ = _rest(store, monkeypatch, _Response(200, body))
+
+    with pytest.raises(RuntimeError, match="not a traversal response"):
+        retriever.invoke("a")

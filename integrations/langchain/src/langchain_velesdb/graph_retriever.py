@@ -412,7 +412,8 @@ class GraphRetriever(BaseRetriever):
 
         Raises:
             requests.exceptions.Timeout: If the request exceeds ``timeout_ms``.
-            RuntimeError: If the server answers anything but 200.
+            RuntimeError: If the server answers anything but 200, or a
+                200 that is not a traversal (see ``parse_graph_traverse_results``).
             ImportError: If ``requests`` is not installed
                 (``pip install 'velesdb-common[rest]'``).
         """

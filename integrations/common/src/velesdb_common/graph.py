@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import quote
 
@@ -129,9 +130,12 @@ def parse_graph_traverse_results(response: Any) -> List[Tuple[int, int]]:
     Raises:
         RuntimeError: when the server answers anything but 200 — a
             traversal it refused or failed is not a node without
-            neighbours — or a 200 whose body holds no ``results`` list of
-            ``target_id`` / ``depth`` items. The message carries the status
-            and the start of the body.
+            neighbours — or a 200 whose body is not a traversal: not JSON
+            (a proxy's HTML page), no ``results`` list, or an item whose
+            ``target_id`` is not a ``u64`` (an integer, or a string of ASCII
+            digits, in ``[0, 2**64)``; never a bool or a float) or whose
+            ``depth`` is not a non-negative integer. The message carries the
+            status and the start of the body.
     """
     if response.status_code != 200:
         body = str(getattr(response, "text", "") or "")[:200]
@@ -139,14 +143,37 @@ def parse_graph_traverse_results(response: Any) -> List[Tuple[int, int]]:
             f"Graph traversal failed: the server answered HTTP "
             f"{response.status_code}: {body}"
         )
-    body = response.json()
+    try:
+        body = response.json()
+    except ValueError as error:  # requests' JSONDecodeError is a ValueError
+        raise RuntimeError(_not_a_traversal(getattr(response, "text", ""))) from error
     results = body.get("results") if isinstance(body, dict) else None
     if not isinstance(results, list):
         raise RuntimeError(_not_a_traversal(body))
     try:
-        return [(int(r["target_id"]), int(r["depth"])) for r in results]
+        return [(_u64(r["target_id"]), _hops(r["depth"])) for r in results]
     except (KeyError, TypeError, ValueError) as error:
         raise RuntimeError(_not_a_traversal(body)) from error
+
+
+_DIGITS = re.compile(r"[0-9]+")
+_U64_END = 2**64
+
+
+def _u64(value: Any) -> int:
+    """A node id as the server sends it: a ``u64``, as an integer or digits."""
+    if isinstance(value, str) and _DIGITS.fullmatch(value):
+        value = int(value)
+    if type(value) is not int or not 0 <= value < _U64_END:  # bool is not an id
+        raise ValueError(f"not a node id: {value!r}")
+    return value
+
+
+def _hops(value: Any) -> int:
+    """A traversal depth: a non-negative integer, never a bool or a float."""
+    if type(value) is not int or value < 0:
+        raise ValueError(f"not a depth: {value!r}")
+    return value
 
 
 def _not_a_traversal(body: Any) -> str:
@@ -170,7 +197,7 @@ def parse_graph_traverse_response(response: Any) -> List[int]:
         List of integer ``target_id`` values from a successful response.
 
     Raises:
-        RuntimeError: when the server answers anything but 200.
+        RuntimeError: as :func:`parse_graph_traverse_results` does.
     """
     return [target_id for target_id, _depth in parse_graph_traverse_results(response)]
 
@@ -249,7 +276,8 @@ def traverse_graph_rest(  # pylint: disable=too-many-arguments
     Raises:
         SecurityError: If ``collection_name`` is not a collection name.
         ImportError: If ``requests`` is not installed; names the extra.
-        RuntimeError: If the server answers anything but 200.
+        RuntimeError: If the server answers anything but 200, or a 200
+            that is not a traversal (see :func:`parse_graph_traverse_results`).
         requests.exceptions.RequestException: Network failures, timeouts.
     """
     segment = quote(validate_collection_name(collection_name), safe="")
