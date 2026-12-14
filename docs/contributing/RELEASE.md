@@ -68,18 +68,33 @@ workspace `major.minor`, so the step cannot be forgotten.
 
 **A stamp moves with the version that owns it, and only with it.** The `lint`
 job runs [`scripts/check-version-stamps.py`](../../scripts/check-version-stamps.py)
-on the release commit as on every other, with the previous commit as base. A
-changed line that carries a version stamp (`Applies to: velesdb-core X.Y.Z`,
-a crate name beside a version, the `covers vX.Y.Z` of the roadmap) is accepted
-when three things hold in the same diff: an owning version moves forward —
-the workspace version of the root `Cargo.toml`, or the version
-`crates/velesdb-memory/Cargo.toml` declares for the memory train; every stamp
-of the line carries the value its owner now has; and the line carries the new
-value. That is what the script above writes, so the bump commit passes. Any
-other edit of a stamp line is refused, on `main` and on `develop` alike: a
-stamp corrected by hand, a date changed on a stamped line, a stamp left on the
-previous version by a bump. Do not split the bump: the manifest and the stamps
-go in one commit, or the commit that carries the stamps alone is refused.
+on every pull request into `main` or `develop`, a docs-only one included, and
+on every push to either branch that starts CI. What it reads is one diff: the
+whole pull request against its base, or the whole push against the commit the
+branch was on, however many commits that is. A changed line that carries a
+version stamp (`Applies to: velesdb-core X.Y.Z`, one of our package names
+directly followed by a version, the `covers vX.Y.Z` of the roadmap) is
+accepted when three things hold in that diff: an owning version moves forward
+— the workspace version of the root `Cargo.toml`, or the version
+`crates/velesdb-memory/Cargo.toml` declares for the memory train; every
+version on the line that one of our package names introduces is the one its
+train declares, a workspace crate being held to the workspace version and
+`velesdb-memory` with its Node addon to theirs; and the line carries the new
+value. That is what the script above writes, so the release passes. Any other
+edit of a stamp line is refused, on `main` and on `develop` alike: a stamp
+corrected by hand, a date changed on a stamped line, a stamp set to the other
+train's version, stamps that arrive in a diff where no owning version moves.
+So the manifest and the stamps go in the same pull request or push.
+
+A stamp the bump leaves on the previous version sits on a line the diff does
+not touch, so it is caught where it stands, by the guards that read the whole
+tree on that same pull request:
+[`check-doc-freshness.py --guard versions`](../../scripts/check-doc-freshness.py)
+for every current-version claim of the pages it sweeps (a footer, `workspace
+X.Y.Z`, a package name beside its version in a sentence or a table),
+`check-version-sync.py` for the `covers vX.Y.Z` of `ROADMAP.md` and the
+manifests it lists, and the stamp guard's own pass over the tree for an
+`Applies to: velesdb-core X.Y.Z` footer.
 
 ### 2. Update CHANGELOG.md
 

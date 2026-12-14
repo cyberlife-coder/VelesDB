@@ -1408,6 +1408,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/check-curl-openapi.py` refuses a curl command with a data option
   in what an open quote, substitution or here-document cuts, wherever in it,
   and one that stands inside a quoted string running over a line break.
+- **The release page describes the stamp check as CI runs it** (docs,
+  2026-12-14). `docs/contributing/RELEASE.md` said the stamp guard runs with
+  the previous commit as base and that a commit carrying the stamps alone is
+  refused. CI gives it the base of the pull request, or the commit the
+  branch was on before a push: one diff for the whole change, so what must
+  travel together is the pull request or the push, not the commit. The page
+  also listed "a stamp left on the previous version by a bump" among what
+  the guard refuses; such a line is not in the diff. Measured on a simulated
+  release, it is caught by `check-doc-freshness.py --guard versions` (a
+  claim in a sentence, a table, a crate footer, `workspace X.Y.Z`), by
+  `check-version-sync.py` (the roadmap header) and by the stamp guard's pass
+  over the tree (an `Applies to:` footer), and the page now says which.
 - **CI: a docs-only pull request is read by the version and back-merge
   guards** (ci, 2026-12-14). The `lint` job ran
   `check-version-stamps.py`, `check-version-sync.py` and
@@ -1540,7 +1552,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The version-stamp guard accepts the release it exists to protect**
   (tooling, 2026-12-14). `scripts/check-version-stamps.py --base` refused
   every added line that carries a version stamp, and the `lint` job runs it
-  on `main` with the previous commit as base: the commit
+  on a push to `main` against the commit the branch was on: the diff
   `scripts/bump_version.py` produces was refused on each of the stamp lines
   it rewrites, so a release could not pass the required check it is pushed
   under. A stamp is now derived from the version that owns it. A changed
