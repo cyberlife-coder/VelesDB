@@ -55,7 +55,9 @@ fn load_one(path: &Path, name: &str) -> Result<Option<SparseInvertedIndex>> {
              it is finished, and the collection opens without the index"
         );
     }
-    let error = match persistence::load_for_open(&mut shared().lock(), path, name) {
+    // Bound first: the appender's guard is released before the move aside.
+    let loaded = persistence::load_for_open(&mut shared().lock(), path, name);
+    let error = match loaded {
         Ok(loaded) => return Ok(loaded),
         Err(LoadFault::Failed(error) | LoadFault::Missing(error)) => return Err(error),
         Err(LoadFault::Undecodable(error)) => error,
