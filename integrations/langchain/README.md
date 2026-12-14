@@ -498,6 +498,13 @@ native mode's, `server_url` and `timeout_ms` REST mode's. One of the other
 mode's, set to anything but its default, raises `ValueError` naming it
 instead of being ignored.
 
+The numeric arguments are read at construction, before pydantic coerces
+them, and refused under their own name: `seed_k` and `expand_k` (whole
+numbers from 1), `max_depth` (a whole number from 0 to `2**32 - 1`),
+`score_threshold` (a finite number or `None`) and `timeout_ms` (a whole
+number of milliseconds from 1 to 30000). `True` or `2.0` is not a whole
+number.
+
 `GraphQARetriever` (also exported) extends `GraphRetriever` for Q&A: it adds
 content-hash deduplication (`deduplicate=True`) and re-ranks results seeds
 first then by `graph_depth`.
@@ -548,6 +555,12 @@ nothing is stored.
 keeps a procedure's name, steps, embedding and confidence and no metadata: a
 metadata other than `None` or `{}` raises `ValueError` before the name is
 embedded or anything is stored, instead of being dropped.
+
+Numbers are read under their own name before anything is embedded or
+stored: `window`, `k` and `top_k` are whole numbers from 1, `confidence` and
+`min_confidence` finite numbers in `[0.0, 1.0]`, and `dimension` a whole
+number from 1 to 65536. A `fact_id` or a numeric `reinforce` id is a whole
+number from 0 to `2**64 - 1`. `True` or `2.0` is not a whole number.
 
 ### Chat memory timestamps
 

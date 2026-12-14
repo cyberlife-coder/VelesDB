@@ -49,8 +49,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Every refusal names the argument.
   - `contains_text_search` checks `k` with `validate_k`.
 
+  Some public arguments still reached a validator late, or never reached one
+  (review r3). Pydantic turned `True` into `1` and `2.0` into `2` before
+  LangChain's `GraphRetriever` checked `seed_k`, `expand_k` and `max_depth`.
+  It never checked `score_threshold` or `timeout_ms`, and LlamaIndex's
+  retriever never checked `timeout_ms`. The memory classes compared `top_k < 1`, so
+  `top_k=True` recalled one entry, and they read `window`, `k`, `limit`,
+  `confidence` and `min_confidence` not at all. Haystack's retrievers kept
+  `top_k` until the first `run`, and its store kept `embedding_dim=True` as
+  a dimension. Each of these arguments is now read at the call or at
+  construction, through the common validators, and refused under its own
+  name:
+  - Both graph retrievers, at construction, through `read_retriever_numbers`:
+    `seed_k` and `expand_k` (`validate_k`), `max_depth` (a whole number in
+    `[0, 2**32 - 1]`), `score_threshold` (`validate_score_threshold`) and
+    `timeout_ms` (`validate_timeout`: a whole number of milliseconds in
+    `[1, 30000]`). LangChain reads them before pydantic coerces them.
+  - The memory classes of both adapters. The counts each method takes
+    (`window`, `k`, `top_k`, `limit`) go through `memory_count`
+    (`validate_k`). `confidence` and
+    `min_confidence` go through `memory_confidence` (`validate_weight`: a
+    finite real number in `[0.0, 1.0]`). A memory's `dimension` goes
+    through `validate_dimension` when it opens. A semantic `fact_id` and a
+    numeric `reinforce` id go through `memory_id`, a `u64`. Before,
+    `fact_id=True` was stored as id 1, and `-1` failed in the engine with an
+    `OverflowError` that did not name the argument.
+  - Haystack: each retriever's `top_k` at construction (a whole number, `0`
+    included), and the store's `embedding_dim` (`validate_dimension`).
+
   To migrate from 8.2.0: pass an `int` where a `bool` stood for a count or a
-  weight, and an `int` (not `2.0`) for a fusion `k`.
+  weight, and an `int` (not `2.0`) for a fusion `k`, a graph retriever count,
+  a memory count or a dimension. Keep `timeout_ms` within 30000.
 
 - **BREAKING — LangChain `GraphRetriever`: no seed threshold by default**
   (integrations, 2026-12-14). `score_threshold` defaulted to `0.0`. Under

@@ -25,7 +25,7 @@ from velesdb_common.graph import (
     traversal_strategy,
     traverse_graph_native,
     traverse_graph_rest,
-    validate_expansion,
+    read_retriever_numbers,
 )
 
 logger = logging.getLogger(__name__)
@@ -156,7 +156,9 @@ class GraphRetriever(BaseRetriever):
         # pydantic drops a keyword that is no field: a misspelt one would
         # build a retriever that does not do what was asked.
         refuse_unknown_kwargs(type(self).__name__, kwargs, pydantic_field_names(type(self)))
-        super().__init__(**kwargs)
+        # Read before pydantic coerces them: ``True`` would become ``1``,
+        # ``2.0`` would become ``2`` and ``NaN`` would be kept.
+        super().__init__(**read_retriever_numbers(kwargs))
 
         # Store native graph collection as a plain instance attribute so it
         # stays outside Pydantic's field system (works for both v1 and v2).
@@ -167,7 +169,6 @@ class GraphRetriever(BaseRetriever):
             raise ValueError(
                 f"Invalid mode '{self.mode}'. Must be 'native' or 'rest'."
             )
-        validate_expansion(self.seed_k, self.expand_k, self.max_depth)
         refuse_other_mode_arguments(
             type(self).__name__, self.mode, {name: getattr(self, name) for name in _MODE_FIELDS}
         )

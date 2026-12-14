@@ -6,6 +6,7 @@ from haystack import component, default_from_dict, default_to_dict
 from haystack.dataclasses import Document, SparseEmbedding
 
 from haystack_velesdb.document_store import VelesDBDocumentStore
+from velesdb_common.arguments import require_count
 
 
 @component
@@ -30,7 +31,7 @@ class VelesDBEmbeddingRetriever:
         return_embedding: bool = False,
     ) -> None:
         self._document_store = document_store
-        self._top_k = top_k
+        self._top_k = require_count("top_k", top_k, minimum=0)
         self._filters = filters
         self._scale_score = scale_score
         self._return_embedding = return_embedding
@@ -99,7 +100,7 @@ class VelesDBSparseEmbeddingRetriever:
         sparse_index_name: Optional[str] = None,
     ) -> None:
         self._document_store = document_store
-        self._top_k = top_k
+        self._top_k = require_count("top_k", top_k, minimum=0)
         self._filters = filters
         self._scale_score = scale_score
         self._return_embedding = return_embedding
@@ -165,7 +166,7 @@ class VelesDBHybridRetriever:
         sparse_index_name: Optional[str] = None,
     ) -> None:
         self._document_store = document_store
-        self._top_k = top_k
+        self._top_k = require_count("top_k", top_k, minimum=0)
         self._filters = filters
         self._return_embedding = return_embedding
         self._sparse_index_name = sparse_index_name

@@ -7,9 +7,52 @@ import time
 import warnings
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from velesdb_common.arguments import require_count
+from velesdb_common.ids import U64_MAX
+from velesdb_common.security import validate_k, validate_weight
+
 #: A Unix second stays below this for three thousand years; a stored stamp
 #: at or above it was written in milliseconds.
 MILLISECOND_STAMPS_FROM = 10**11
+
+
+def memory_count(name: str, value: Any) -> int:
+    """A memory's result count (``top_k``, ``k``, ``limit``, ``window``), read.
+
+    The one reading of every count a memory method takes: a whole number
+    (a ``bool`` or a ``float`` is not one) of at least 1.
+
+    Raises:
+        velesdb_common.security.SecurityError: naming the argument.
+    """
+    return validate_k(value, name)
+
+
+def memory_confidence(name: str, value: Any) -> float:
+    """A confidence (``confidence``, ``min_confidence``), read.
+
+    A finite real number in ``[0.0, 1.0]`` (a ``bool`` is not one; numpy's
+    are): the engine's confidence scale.
+
+    Raises:
+        velesdb_common.security.SecurityError: naming the argument.
+    """
+    return validate_weight(value, name)
+
+
+def memory_id(name: str, value: Any) -> int:
+    """A fact's or a procedure's numeric id (``fact_id``, ``name_or_id``), read.
+
+    The engine keeps a memory id as a ``u64``: a whole number (a ``bool`` or
+    a ``float`` is not one) in ``[0, 2**64 - 1]``. Read here so ``True`` is
+    not stored as id 1, and ``-1`` is refused by name rather than by the
+    engine's unnamed ``OverflowError``.
+
+    Raises:
+        TypeError: ``value`` is not of an integral type.
+        ValueError: outside ``[0, 2**64 - 1]``; names the argument.
+    """
+    return require_count(name, value, minimum=0, maximum=U64_MAX)
 
 
 def refuse_unkept_metadata(method: str, kept: str, metadata: Any) -> None:
@@ -65,8 +108,10 @@ def store_procedure(
         The new ``id_counter`` value (caller should save it back to ``self``).
 
     Raises:
-        ValueError: If ``name`` or ``steps`` is empty.
+        ValueError: If ``name`` or ``steps`` is empty, or ``confidence`` is
+            not a number in ``[0.0, 1.0]`` (:func:`memory_confidence`).
     """
+    confidence = memory_confidence("confidence", confidence)
     if not name:
         raise ValueError("Procedure name must not be empty")
     if not steps:
@@ -136,9 +181,11 @@ def resolve_procedure_id(
     Raises:
         KeyError: If ``name_or_id`` is a name that was not learned in this
             session.
+        ValueError: A numeric id outside ``[0, 2**64 - 1]``
+            (:func:`memory_id`).
     """
     if isinstance(name_or_id, int) and not isinstance(name_or_id, bool):
-        return name_or_id
+        return memory_id("name_or_id", name_or_id)
     if name_or_id not in name_to_id:
         raise KeyError(
             f"Unknown procedure '{name_or_id}'. Call learn() first, or pass "

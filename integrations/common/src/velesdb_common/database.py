@@ -35,6 +35,7 @@ from typing import Any, Callable, Dict, Iterator, Optional, Tuple
 
 from velesdb_common._binding import load_binding
 from velesdb_common.memory import next_event_timestamp, open_event_clock
+from velesdb_common.security import validate_dimension
 
 _LOCK = threading.RLock()
 # One registry for every kind of handle: a directory has one owner.
@@ -243,9 +244,12 @@ def open_agent_memory(path: Any, *, dimension: int, config: Any = None) -> Share
         holds the database handle, and both are released with its last user.
 
     Raises:
-        ValueError: the memory is open with another dimension, or the
+        ValueError: ``dimension`` is not a whole number in
+            ``validate_dimension``'s range (a ``bool`` or ``2.0`` is not
+            one), the memory is open with another dimension, or the
             database with another ``config``.
     """
+    dimension = validate_dimension(dimension, name="dimension")
     key = database_key(path)
     with _LOCK:
         shared: Optional[SharedAgentMemory] = _MEMORIES.get(key)

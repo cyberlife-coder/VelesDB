@@ -115,11 +115,13 @@ def validate_path(path: str) -> str:
 # Numeric / range validators
 # ---------------------------------------------------------------------------
 
-def validate_dimension(dimension: int) -> int:
+def validate_dimension(dimension: int, name: str = "Dimension") -> int:
     """Validate vector dimension.
 
     Args:
         dimension: Vector dimension to validate.
+        name: The argument's name, for the message (a store's
+            ``embedding_dim``, a memory's ``dimension``).
 
     Returns:
         Validated dimension.
@@ -127,11 +129,11 @@ def validate_dimension(dimension: int) -> int:
     Raises:
         SecurityError: If dimension is out of valid range.
     """
-    dimension = integer("Dimension", dimension, wrong_type=SecurityError)
+    dimension = integer(name, dimension, wrong_type=SecurityError)
     if dimension < MIN_DIMENSION:
-        raise SecurityError(f"Dimension must be at least {MIN_DIMENSION}")
+        raise SecurityError(f"{name} must be at least {MIN_DIMENSION}, got {dimension}")
     if dimension > MAX_DIMENSION:
-        raise SecurityError(f"Dimension exceeds maximum of {MAX_DIMENSION}")
+        raise SecurityError(f"{name} exceeds maximum of {MAX_DIMENSION}, got {dimension}")
     return dimension
 
 
@@ -199,24 +201,26 @@ def validate_weight(weight: float, name: str = "weight") -> float:
     return weight
 
 
-def validate_timeout(timeout_ms: int) -> int:
+def validate_timeout(timeout_ms: int, name: str = "timeout_ms") -> int:
     """Validate timeout in milliseconds.
 
     Args:
         timeout_ms: Timeout value in milliseconds.
+        name: The argument's name, for the message.
 
     Returns:
         Validated timeout.
 
     Raises:
-        SecurityError: If timeout is invalid.
+        SecurityError: If timeout is not an integer (a bool is not one),
+            below 1 ms or above 30 s.
     """
-    timeout_ms = integer("Timeout", timeout_ms, wrong_type=SecurityError)
+    timeout_ms = integer(name, timeout_ms, wrong_type=SecurityError)
     if timeout_ms < 1:
-        raise SecurityError("Timeout must be at least 1ms")
+        raise SecurityError(f"{name} must be at least 1 ms, got {timeout_ms}")
     if timeout_ms > DEFAULT_TIMEOUT_MS:
         raise SecurityError(
-            f"Timeout exceeds maximum of {DEFAULT_TIMEOUT_MS}ms (30s)"
+            f"{name} exceeds the maximum of {DEFAULT_TIMEOUT_MS} ms (30 s), got {timeout_ms}"
         )
     return timeout_ms
 

@@ -691,6 +691,11 @@ native mode's, `server_url`, `timeout_ms` and `collection_name` REST mode's.
 One of the other mode's, set to anything but its default, raises
 `ValueError` naming it instead of being ignored.
 
+The numeric arguments are read at construction and refused under their own
+name: `seed_k` and `expand_k` (whole numbers from 1), `max_depth` (a whole
+number from 0 to `2**32 - 1`) and `timeout_ms` (a whole number of
+milliseconds from 1 to 30000). `True` or `2.0` is not a whole number.
+
 `GraphQARetriever` re-ranks results by graph depth (seeds first) for Q&A:
 
 ```python
@@ -745,6 +750,12 @@ take a `metadata` argument too, but the engine keeps a fact's id, text and
 embedding, and a procedure's name, steps, embedding and confidence, and no
 metadata: a metadata other than `None` or `{}` raises `ValueError` before
 anything is stored, instead of being dropped.
+
+Numbers are read under their own name before anything is stored: `top_k`
+and `limit` are whole numbers from 1, `confidence` and `min_confidence`
+finite numbers in `[0.0, 1.0]`, and `dimension` a whole number from 1 to
+65536. A `fact_id` or a numeric `reinforce` id is a whole number from 0 to
+`2**64 - 1`. `True` or `2.0` is not a whole number.
 
 See `llamaindex_velesdb/memory.py` for the full per-class API. The
 companion `GraphLoader`, `GraphRetriever`, and `GraphQARetriever` exports

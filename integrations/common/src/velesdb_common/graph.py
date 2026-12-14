@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import quote
 
-from velesdb_common.arguments import require_count
+from velesdb_common.arguments import require_count, validate_score_threshold
 from velesdb_common.numeric import U32_MAX
 from velesdb_common.database import keep_database_for, open_database
-from velesdb_common.security import validate_collection_name, validate_k
+from velesdb_common.security import validate_collection_name, validate_k, validate_timeout
 
 # The retrievers' ``expansion_strategy`` names, and the traversal each one
 # asks the engine for (``traverse_bfs`` / ``traverse_dfs`` natively, the
@@ -64,6 +64,37 @@ def refuse_other_mode_arguments(owner: str, mode: str, values: Mapping[str, Any]
         )
 
 
+#: How each numeric argument of the graph retrievers is read, by name.
+_RETRIEVER_NUMBERS: Dict[str, Callable[[Any], Any]] = {
+    "seed_k": lambda value: validate_k(value, "seed_k"),
+    "expand_k": lambda value: validate_k(value, "expand_k"),
+    "max_depth": lambda value: require_count("max_depth", value, minimum=0, maximum=U32_MAX),
+    "score_threshold": validate_score_threshold,
+    "timeout_ms": lambda value: validate_timeout(value, "timeout_ms"),
+}
+
+
+def read_retriever_numbers(arguments: Mapping[str, Any]) -> Dict[str, Any]:
+    """``arguments`` with each numeric argument of a graph retriever read.
+
+    The one reading of ``seed_k``, ``expand_k``, ``max_depth``,
+    ``score_threshold`` and ``timeout_ms`` for both adapters' retrievers,
+    on what the caller passed — before a model coerces it, so ``True``,
+    ``2.0`` and ``NaN`` are refused, not read as ``1``, ``2`` and kept.
+    Every other argument is returned as it is.
+
+    Raises:
+        TypeError: a number of the wrong type, naming the argument.
+        ValueError: a number out of its bounds, naming the argument
+            (``velesdb_common.security.SecurityError`` for the counts and
+            ``timeout_ms``).
+    """
+    return {
+        name: _RETRIEVER_NUMBERS[name](value) if name in _RETRIEVER_NUMBERS else value
+        for name, value in arguments.items()
+    }
+
+
 def validate_expansion(seed_k: Any, expand_k: Any, max_depth: Any) -> None:
     """Refuse the bounds of a graph expansion that mean nothing.
 
@@ -77,9 +108,7 @@ def validate_expansion(seed_k: Any, expand_k: Any, max_depth: Any) -> None:
             ``OverflowError`` at the first retrieval).
         TypeError: ``max_depth`` is not a whole number.
     """
-    validate_k(seed_k, "seed_k")
-    validate_k(expand_k, "expand_k")
-    require_count("max_depth", max_depth, minimum=0, maximum=U32_MAX)
+    read_retriever_numbers({"seed_k": seed_k, "expand_k": expand_k, "max_depth": max_depth})
 
 
 def traverse_graph_native(  # pylint: disable=too-many-arguments

@@ -42,7 +42,7 @@ from velesdb_common.graph import (
     traversal_strategy,
     traverse_graph_native,
     traverse_graph_rest,
-    validate_expansion,
+    read_retriever_numbers,
 )
 from velesdb_common.ids import point_id
 
@@ -173,7 +173,9 @@ class GraphRetriever(BaseRetriever):
                 f"Invalid mode '{mode}'. Must be 'native' or 'rest'."
             )
 
-        validate_expansion(seed_k, expand_k, max_depth)
+        numbers = read_retriever_numbers(
+            dict(seed_k=seed_k, expand_k=expand_k, max_depth=max_depth, timeout_ms=timeout_ms)
+        )
         refuse_other_mode_arguments(type(self).__name__, mode, dict(
             db_path=db_path, graph_collection_name=graph_collection_name,
             server_url=server_url, timeout_ms=timeout_ms, collection_name=collection_name,
@@ -186,13 +188,13 @@ class GraphRetriever(BaseRetriever):
         self._index = index
         self._mode = mode
         self._server_url = server_url
-        self._seed_k = seed_k
-        self._expand_k = expand_k
-        self._max_depth = max_depth
+        self._seed_k = numbers["seed_k"]
+        self._expand_k = numbers["expand_k"]
+        self._max_depth = numbers["max_depth"]
         self._rel_types = rel_types or []
         self._collection_name = collection_name or self._infer_collection_name()
         self._low_latency = low_latency
-        self._timeout_ms = timeout_ms
+        self._timeout_ms = numbers["timeout_ms"]
         self._fallback_on_timeout = fallback_on_timeout
         self._graph_collection: Any = None
 

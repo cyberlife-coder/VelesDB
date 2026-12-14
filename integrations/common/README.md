@@ -51,7 +51,7 @@ direct use by end users.
 |--------|------|-------------|
 | `open_database` | function | The process's one `velesdb.Database` on a path, opened on first use and shared by every store, memory and graph helper that asks for it; released when its last user goes. A second `config` with other values for an open database is refused (compared by value), and so is a path a `MemoryService` holds |
 | `open_memory_service` | function | The same for `velesdb.MemoryService` (the LangGraph tools); a path a `velesdb.Database` holds is refused by name — one owner per directory |
-| `open_agent_memory` | function | The one agent memory of a database (`SharedAgentMemory`: `memory`, `database`, and the event clock every chat and episodic memory on that database stamps from). The engine gives each `Database.agent_memory()` call its own view of the episodic store, so every memory adapter takes it from here. Another `dimension` for an open one is refused |
+| `open_agent_memory` | function | The one agent memory of a database (`SharedAgentMemory`: `memory`, `database`, and the event clock every chat and episodic memory on that database stamps from). The engine gives each `Database.agent_memory()` call its own view of the episodic store, so every memory adapter takes it from here. `dimension` is read by `validate_dimension` first; another `dimension` for an open one is refused |
 | `keep_database_for` | function | Holds a database handle for as long as one of its collections lives |
 | `drop_collection` | function | Drops a collection by name for every store on the database: counts the drop, so each store's handle bound before it is looked up again (`collection_drops`) |
 | `collection_drops` | function | How many times a collection of a database was dropped through `drop_collection`; a store's handle is current while this count is the one it was bound at |
@@ -131,8 +131,11 @@ direct use by end users.
 | `format_procedural_results` | function | Normalizes raw procedural-memory recall output into a stable result list |
 | `parse_event_entry` | function | Parses a JSON event description into `(role, content)` |
 | `refuse_unkept_metadata` | function | Refuses a `metadata` argument the engine's semantic or procedural memory has no room for (anything but `None` or `{}`), naming the method and what the engine keeps, so it is refused before anything is stored instead of dropped |
-| `resolve_procedure_id` | function | Resolves a procedure name or numeric ID for `reinforce()` |
-| `store_procedure` | function | Inserts a procedural-memory entry with the canonical schema used by both integrations |
+| `resolve_procedure_id` | function | Resolves a procedure name or numeric ID for `reinforce()`; a numeric ID goes through `memory_id` |
+| `store_procedure` | function | Inserts a procedural-memory entry with the canonical schema used by both integrations; reads `confidence` through `memory_confidence` first |
+| `memory_count` | function | A memory method's count argument (`k`, `top_k`, `window`, `limit`) read by `validate_k` under its own name: a whole number in `[1, MAX_K_VALUE]`, never a `bool` or `2.0` |
+| `memory_id` | function | A fact's `fact_id` or a procedure's numeric `name_or_id` read as a `u64` under its own name: a whole number in `[0, 2**64 - 1]`, never a `bool` (which the engine stored as id 1) or `2.0` |
+| `memory_confidence` | function | A memory method's `confidence` or `min_confidence` read by `validate_weight` under its own name: a finite real number in `[0.0, 1.0]`, never a `bool` |
 
 **Security: validators**
 
@@ -144,14 +147,14 @@ direct use by end users.
 | `validate_query` | function | Validates VelesQL query strings against length / character limits |
 | `validate_collection_name` | function | Alphanumeric + underscore, ≤ 64 chars |
 | `validate_column_name` | function | Column identifier charset (alphanumeric, `_`, `.` for nested paths) |
-| `validate_dimension` | function | Within `MIN_DIMENSION`..=`MAX_DIMENSION` |
+| `validate_dimension` | function | A whole number within `MIN_DIMENSION`..=`MAX_DIMENSION` (never a `bool` or `2.0`), refused under `name` (a store's `embedding_dim`, a memory's `dimension`) |
 | `validate_metric` | function | A metric name read by velesdb-core's alias table (`velesdb.metric_normalize`): returns the canonical name (`"l2"` → `"euclidean"`, `"ip"` → `"dot"`), refuses a name core does not know |
 | `validate_storage_mode` | function | Against `ALLOWED_STORAGE_MODES` / `STORAGE_MODE_ALIASES` |
 | `validate_optional_storage_mode` | function | `None` (no mode asked: a store opens a stored collection whatever its mode, and creates `DEFAULT_STORAGE_MODE`), else `validate_storage_mode` |
 | `validate_path` | function | Filesystem path bounds + character rules |
 | `validate_k` | function | k value in `[1, MAX_K_VALUE]`, of an integral type (`numeric.integer`: never a `bool`); returns an `int` |
 | `validate_batch_size` | function | Batch size in `[1, MAX_BATCH_SIZE]` |
-| `validate_timeout` | function | Timeout ms within sane bounds |
+| `validate_timeout` | function | A whole number of milliseconds in `[1, 30000]`, never a `bool` or `2.0`, refused under `name` (default `timeout_ms`) |
 | `validate_weight` | function | Fusion weight in `[0.0, 1.0]`, a finite real number (`numeric.real`: numpy's included, never a `bool`); returns a `float` |
 | `validate_sparse_vector` | function | Sparse pair list bounds; returns the vector as `{int: float}` (term ids and weights read by `numeric`) |
 | `validate_named_sparse_vector` | function | Named sparse-index mapping (`{"bge_m3": {0: 1.5}}`) — index names and pair bounds |
@@ -216,7 +219,8 @@ wheel and on the tree binding.
 | `parse_graph_traverse_results` | function | Decodes a graph traversal REST response into `(target_id, depth)` pairs, in the server's order |
 | `traverse_graph_rest` | function | The REST traversal of the graph retrievers: validates and quotes the collection name, posts, raises on any status but 200. Needs `requests` (`pip install 'velesdb-common[rest]'`) |
 | `traverse_graph_native` | function | The native traversal of the graph retrievers: `traverse_bfs` or `traverse_dfs` with the depth, the relationship types and twice `expand_k` as the limit |
-| `validate_expansion` | function | The bounds of a graph expansion, checked at construction: `seed_k` and `expand_k` at least 1, `max_depth` at least 0 and at most `U32_MAX` |
+| `read_retriever_numbers` | function | Both adapters' graph retrievers read their numeric arguments through it at construction, before a model coerces them: `seed_k` and `expand_k` by `validate_k`, `max_depth` a whole number in `[0, U32_MAX]`, `score_threshold` by `validate_score_threshold`, `timeout_ms` by `validate_timeout`; returns the arguments with those read, the others as given |
+| `validate_expansion` | function | `read_retriever_numbers` on `seed_k`, `expand_k` and `max_depth` alone |
 | `refuse_other_mode_arguments` | function | Refuses a graph retriever argument only the other traversal mode reads (`db_path`, `graph_collection_name` for native; `server_url`, `timeout_ms`, `collection_name` for REST) set to anything but its default, naming it and the mode that reads it |
 | `traversal_strategy` | function | Maps a retriever's `expansion_strategy` (`"breadth_first"` / `"depth_first"`) to the engine's `"bfs"` / `"dfs"`; refuses any other name |
 | `open_native_graph` | function | Opens (or attaches to) a native-backend graph collection |

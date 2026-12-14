@@ -49,6 +49,7 @@ from velesdb_common.scores import (
 )
 from velesdb_common.security import (
     validate_collection_name,
+    validate_dimension,
     validate_metric,
     validate_path,
     validate_sparse_vector,
@@ -198,7 +199,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
     ) -> None:
         self._path = validate_path(path)
         self._collection_name = validate_collection_name(collection_name)
-        self._embedding_dim = embedding_dim
+        self._embedding_dim = validate_dimension(embedding_dim, name="embedding_dim")
         self._metric = validate_metric(metric)
         self._scroll_limit = None if scroll_limit is None else require_count("scroll_limit", scroll_limit)
         self._db: Optional[Any] = None

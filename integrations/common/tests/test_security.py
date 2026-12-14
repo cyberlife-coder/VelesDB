@@ -414,3 +414,15 @@ def test_validate_weight_refuses_nan():
 def test_validate_weight_names_the_parameter_for_a_bool():
     with pytest.raises(SecurityError, match="lambda_mult must be a number, not bool"):
         validate_weight(True, "lambda_mult")
+
+
+@pytest.mark.parametrize("dimension", [True, 2.0, "4", 0, 65_537])
+def test_validate_dimension_names_the_argument_it_reads(dimension):
+    # A store's ``embedding_dim`` and a memory's ``dimension`` are refused
+    # under the name the caller wrote.
+    with pytest.raises(SecurityError, match="embedding_dim"):
+        security.validate_dimension(dimension, name="embedding_dim")
+
+
+def test_validate_dimension_keeps_a_dimension_in_range():
+    assert security.validate_dimension(4, name="embedding_dim") == 4

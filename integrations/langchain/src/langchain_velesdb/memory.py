@@ -26,6 +26,9 @@ from velesdb_common.database import open_agent_memory
 from velesdb_common.memory import (
     chronological,
     format_procedural_results,
+    memory_confidence,
+    memory_count,
+    memory_id,
     parse_event_entry,
     refuse_unkept_metadata,
     resolve_procedure_id,
@@ -149,6 +152,8 @@ class VelesDBChatMemory(BaseChatMemory):
         # The model allows extra fields, for the runtime handles below; a
         # keyword that is not a field would be kept and never read.
         refuse_unknown_kwargs(type(self).__name__, kwargs, pydantic_field_names(type(self)))
+        # Read before pydantic coerces it: ``True`` would become ``1``.
+        window = memory_count("window", window)
         super().__init__(path=path, dimension=dimension, window=window, **kwargs)
         # One agent memory, and one event clock, per database: every memory
         # on ``path`` reads and stamps the same episodic store.
@@ -318,10 +323,15 @@ class VelesDBSemanticMemory:
 
         Returns:
             ID of the stored fact
+
+        Raises:
+            TypeError, ValueError: ``fact_id`` is not a ``u64``
+                (:func:`velesdb_common.memory.memory_id`).
         """
         if fact_id is None:
             self._fact_counter += 1
             fact_id = self._fact_counter
+        fact_id = memory_id("fact_id", fact_id)
 
         # Generate embedding
         embedding = self.embedding.embed_query(fact)
@@ -354,6 +364,7 @@ class VelesDBSemanticMemory:
         Returns:
             List of dicts with 'id', 'content', 'score' keys
         """
+        k = memory_count("k", k)
         # Generate query embedding
         query_embedding = self.embedding.embed_query(query)
 
@@ -446,6 +457,7 @@ class VelesDBProceduralMemory:
             "a procedure's name, steps, embedding and confidence",
             metadata,
         )
+        confidence = memory_confidence("confidence", confidence)
         emb = embedding
         if emb is None and self._embeddings is not None:
             emb = self._embeddings.embed_query(name)
@@ -483,8 +495,8 @@ class VelesDBProceduralMemory:
             RuntimeError: If no embeddings model is configured and no
                 pre-computed ``embedding`` is provided.
         """
-        if top_k < 1:
-            raise ValueError(f"top_k must be >= 1, got {top_k}")
+        top_k = memory_count("top_k", top_k)
+        min_confidence = memory_confidence("min_confidence", min_confidence)
 
         query_emb = embedding
         if query_emb is None:

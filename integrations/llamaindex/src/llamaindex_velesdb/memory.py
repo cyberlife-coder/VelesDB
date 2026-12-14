@@ -23,6 +23,9 @@ from velesdb_common.database import open_agent_memory
 from velesdb_common.memory import (
     chronological,
     format_procedural_results,
+    memory_confidence,
+    memory_count,
+    memory_id,
     parse_event_entry,
     refuse_unkept_metadata,
     resolve_procedure_id,
@@ -117,11 +120,15 @@ class VelesDBSemanticMemory(_VelesDBMemoryBase):
 
         Raises:
             ValueError: If ``metadata`` is given (see above), or ``text`` or
-                ``embedding`` is empty.
+                ``embedding`` is empty, or ``fact_id`` is outside
+                ``[0, 2**64 - 1]``.
+            TypeError: ``fact_id`` is not a whole number (a ``bool`` is not
+                one).
         """
         refuse_unkept_metadata(
             "VelesDBSemanticMemory.add_fact", "a fact's id, text and embedding", metadata
         )
+        fact_id = memory_id("fact_id", fact_id)
         if not text:
             raise ValueError("text must not be empty")
         if not embedding:
@@ -143,10 +150,11 @@ class VelesDBSemanticMemory(_VelesDBMemoryBase):
             List of dicts with ``id``, ``content``, and ``score`` keys.
 
         Raises:
-            ValueError: If ``top_k`` is less than 1 or ``embedding`` is empty.
+            ValueError: If ``top_k`` is not a whole number of at least 1
+                (``min_confidence`` of procedures: not a number in
+                ``[0.0, 1.0]``), or ``embedding`` is empty.
         """
-        if top_k < 1:
-            raise ValueError(f"top_k must be >= 1, got {top_k}")
+        top_k = memory_count("top_k", top_k)
         if not embedding:
             raise ValueError("embedding must not be empty")
         return self._memory.semantic.query(embedding, top_k=top_k)
@@ -256,10 +264,11 @@ class VelesDBEpisodicMemory(_EventClock, _VelesDBMemoryBase):
             and ``score`` keys.
 
         Raises:
-            ValueError: If ``top_k`` is less than 1 or ``embedding`` is empty.
+            ValueError: If ``top_k`` is not a whole number of at least 1
+                (``min_confidence`` of procedures: not a number in
+                ``[0.0, 1.0]``), or ``embedding`` is empty.
         """
-        if top_k < 1:
-            raise ValueError(f"top_k must be >= 1, got {top_k}")
+        top_k = memory_count("top_k", top_k)
         if not embedding:
             raise ValueError("embedding must not be empty")
         return self._memory.episodic.recall_similar(embedding, top_k=top_k)
@@ -279,10 +288,9 @@ class VelesDBEpisodicMemory(_EventClock, _VelesDBMemoryBase):
             keys, ordered oldest-first.
 
         Raises:
-            ValueError: If ``limit`` is less than 1.
+            ValueError: If ``limit`` is not a whole number of at least 1.
         """
-        if limit < 1:
-            raise ValueError(f"limit must be >= 1, got {limit}")
+        limit = memory_count("limit", limit)
         return chronological(self._memory.episodic.recent(limit=limit))
 
     def clear(self) -> None:
@@ -402,7 +410,11 @@ class VelesDBChatMemory(_EventClock, _VelesDBMemoryBase):
 
         Returns:
             Chronologically ordered list of ``ChatMessage`` objects.
+
+        Raises:
+            ValueError: If ``limit`` is not a whole number of at least 1.
         """
+        limit = memory_count("limit", limit)
         events = chronological(self._memory.episodic.recent(limit=limit))
         return [self._event_to_message(e) for e in events]
 
@@ -535,10 +547,12 @@ class VelesDBProceduralMemory(_VelesDBMemoryBase):
             not learned in the current session.
 
         Raises:
-            ValueError: If ``top_k`` is less than 1 or ``embedding`` is empty.
+            ValueError: If ``top_k`` is not a whole number of at least 1
+                (``min_confidence`` of procedures: not a number in
+                ``[0.0, 1.0]``), or ``embedding`` is empty.
         """
-        if top_k < 1:
-            raise ValueError(f"top_k must be >= 1, got {top_k}")
+        top_k = memory_count("top_k", top_k)
+        min_confidence = memory_confidence("min_confidence", min_confidence)
         if not embedding:
             raise ValueError("embedding must not be empty")
 

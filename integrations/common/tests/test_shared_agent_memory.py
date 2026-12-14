@@ -46,6 +46,14 @@ def test_another_dimension_for_an_open_memory_is_refused(tmp_path):
     assert held.dimension == 4
 
 
+@pytest.mark.parametrize("dimension", [True, 2.0, "4", 0, -1])
+def test_a_dimension_that_is_not_a_positive_integer_is_refused_by_name(tmp_path, dimension):
+    # Before: ``True`` reached ``Database.agent_memory`` as dimension 1, and
+    # every adapter memory (LangChain and LlamaIndex) opens through here.
+    with pytest.raises(ValueError, match="dimension"):
+        open_agent_memory(str(tmp_path / "db"), dimension=dimension)
+
+
 def test_the_clock_is_shared_so_stamps_never_tie(tmp_path):
     first = open_agent_memory(str(tmp_path / "db"), dimension=4)
     second = open_agent_memory(str(tmp_path / "db"), dimension=4)

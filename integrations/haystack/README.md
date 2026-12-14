@@ -198,6 +198,10 @@ on it is refused by the engine (`VELES-009`).
 | `metric` | `"cosine"` | Distance metric: `"cosine"`, `"euclidean"`, `"dot"`, `"hamming"`, or `"jaccard"` |
 | `scroll_limit` | `None` | Optional cap on `filter_documents()`. `None` is no cap: every matching document is returned. A filter that matches more documents than the cap raises a `RuntimeError` naming it |
 
+`embedding_dim` is a whole number from 1 to 65536, and `scroll_limit` one
+from 1; each is read at construction and refused under its name (`True` or
+`2.0` is not a whole number). So is a retriever's `top_k`, from 0.
+
 `embedding_dim` and `metric` create the collection. On a collection that
 already exists they must be its own (any alias of the metric is accepted):
 a store built with another value raises a `ValueError` on first use, naming
