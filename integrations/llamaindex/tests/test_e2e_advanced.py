@@ -164,8 +164,7 @@ class TestE2EAdvancedQueries:
         store.add(parent_nodes + other_nodes)
 
         # WHEN: delete all 3 parent nodes by their IDs
-        for node in parent_nodes:
-            store.delete(node.id_)
+        store.delete_nodes([node.id_ for node in parent_nodes])
 
         # THEN: deleted nodes are absent; at least one unrelated node remains
         query = VectorStoreQuery(

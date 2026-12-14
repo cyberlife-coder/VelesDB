@@ -111,7 +111,7 @@ def test_a_neighbour_the_store_fails_to_return_raises(store, monkeypatch):
 
 
 def test_a_neighbour_that_is_not_in_the_store_is_skipped(store):
-    store.delete("b")
+    store.delete_nodes(["b"])
 
     assert _texts(_retriever(store).retrieve("q")) == ["a", "d", "c"]
 

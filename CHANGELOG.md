@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — LlamaIndex: `delete(ref_doc_id)` deletes the nodes of that
+  document and no other** (integrations, 2026-12-14). It deleted every node
+  whose `ref_doc_id` matched and then the point the document id names,
+  whatever node that was: a chunk of another document whose node id
+  happened to be the deleted document's id went with it, and so did a node
+  written without a source document. After: as in `SimpleVectorStore`,
+  only the nodes whose `ref_doc_id` is the one given are deleted; a node
+  without a source document belongs to no document. **What to change:**
+  delete a node by its own id with `delete_nodes([node_id])`, not
+  `delete(node_id)`.
+
 - **BREAKING — LangChain, LlamaIndex: a fact's or a procedure's metadata
   is refused instead of dropped** (integrations, 2026-12-14). LlamaIndex
   `VelesDBSemanticMemory.add_fact(..., metadata=...)` and
@@ -2269,14 +2280,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   applied — `batch_query()`, `multi_query_search()`, `query_with_ef()`
   (its `ef_search` is the setting), the text and hybrid modes, and a dense
   + sparse search.
-
-- **LlamaIndex: `delete(ref_doc_id)` deletes the nodes of that document
-  only** (integrations, 2026-12-14). It deleted every node whose
-  `ref_doc_id` matched and then the point the document id names, whatever
-  node that was: a chunk of another document whose node id happened to be
-  the deleted document's id went with it. After: the node whose id is
-  `ref_doc_id` is deleted only when it has no source document (it is its
-  own document, as before); a node of another document stays.
 
 - **Haystack: refusals have Haystack's error types, and Haystack's own
   conformance suite runs in the package tests** (integrations,

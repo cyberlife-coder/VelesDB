@@ -41,6 +41,6 @@ def test_read_and_delete_use_the_rule_the_write_used(make_store):
     store.add([text_node("42", "a"), text_node("007", "b"), text_node("node-a", "c")])
 
     assert sorted(n.text for n in store.get_nodes(["42", "007", "node-a"])) == ["a", "b", "c"]
-    store.delete("42")
-    store.delete("node-a")
+    store.delete_nodes(["42"])
+    store.delete_nodes(["node-a"])
     assert _stored_ids(store) == {point_id("007")}

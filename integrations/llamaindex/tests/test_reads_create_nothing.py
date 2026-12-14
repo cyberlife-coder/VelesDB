@@ -102,7 +102,7 @@ def test_a_reopened_store_scrolls_and_runs_statements(reopened):
 
 
 def test_a_reopened_store_deletes_and_flushes_what_is_stored(reopened):
-    reopened.delete("1")
+    reopened.delete_nodes(["1"])
     reopened.flush()
 
     assert [n.text for n in reopened.get_nodes(["1", "2"])] == ["beta"]

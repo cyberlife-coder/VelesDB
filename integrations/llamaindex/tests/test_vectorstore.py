@@ -5,7 +5,7 @@ import tempfile
 import shutil
 
 import pytest
-from llama_index.core.schema import TextNode
+from llama_index.core.schema import NodeRelationship, RelatedNodeInfo, TextNode
 from llama_index.core.vector_stores.types import (
     MetadataFilter,
     MetadataFilters,
@@ -112,17 +112,20 @@ class TestVelesDBVectorStore:
             vector_store.query(query)
 
     def test_delete(self, vector_store):
-        """Test deleting a node."""
+        """Test deleting the nodes of a document."""
         nodes = [
             TextNode(
                 text="To be deleted",
                 id_="delete_me",
                 embedding=[0.1] * 768,
+                relationships={
+                    NodeRelationship.SOURCE: RelatedNodeInfo(node_id="doc-to-delete")
+                },
             ),
         ]
         vector_store.add(nodes)
 
-        vector_store.delete("delete_me")
+        vector_store.delete("doc-to-delete")
         info = vector_store.get_collection_info()
         assert info["point_count"] == 0
 

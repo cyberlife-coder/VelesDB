@@ -112,7 +112,7 @@ the stored collection's is refused the same way.
 | `enable_streaming(config=None)` | Enable the streaming channel `stream_insert` and `add_streaming` need; call it once before them (it creates no collection). Takes an optional `velesdb.StreamingIngestConfig`. A streamed node becomes readable shortly after the insert returns, not before |
 | `add_streaming(nodes, batch_size=100, sparse_vectors=None)` | Stream-insert embedded nodes in batches via the ingestion channel; returns node IDs |
 | `stream_insert(nodes, sparse_vectors=None)` | Send embedded nodes through `Collection.stream_insert` in one call (append-only) |
-| `delete(ref_doc_id)` | Delete the nodes of a document: every node whose source document is `ref_doc_id`, and the node whose id is `ref_doc_id` when it has no source document (it is its own). A node of another document whose id is `ref_doc_id` stays |
+| `delete(ref_doc_id)` | Delete the nodes of a document: every node whose source document is `ref_doc_id`, and no other, as `SimpleVectorStore` does. A node whose id is `ref_doc_id` stays, and so does a node without a source document (it belongs to no document): `delete_nodes([node_id])` removes it |
 | `delete_nodes(node_ids=None, filters=None)` | Delete nodes by their IDs, by metadata filters, or by both. A call that designates every node is refused — that is `clear()` |
 | `clear()` | Delete every node; the collection stays, with its dimension, metric and storage mode |
 | `delete_collection()` | Drop the collection itself; the next `add` creates it again with the store's settings. Returns whether a collection was dropped |

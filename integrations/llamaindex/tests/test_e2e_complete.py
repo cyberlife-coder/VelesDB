@@ -169,7 +169,7 @@ class TestVectorStoreE2E:
         temp_store.add(nodes)
         
         # Delete
-        temp_store.delete(ref_doc_id="node_0")
+        temp_store.delete_nodes(["node_0"])
         
         # Query should not return deleted node
         query = VectorStoreQuery(
