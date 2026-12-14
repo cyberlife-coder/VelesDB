@@ -78,10 +78,12 @@ results = docs.query(
     params={"q": query_embedding}
 )
 
-# Results include both the main document AND its references
+# Results include both the main document AND its references.
+# `bindings` is the row: `RETURN d, ref` puts every property of each node
+# under `<alias>.<property>`, and the matched ids under `_bindings`.
 for r in results:
-    print(f"Main: {r['bindings']['d']['title']}")
-    print(f"  Reference: {r['bindings']['ref']['title']}")
+    print(f"Main: {r['bindings']['d.title']} (id {r['bindings']['_bindings']['d']})")
+    print(f"  Reference: {r['bindings']['ref.title']}")
 ```
 
 ### Performance
@@ -137,26 +139,43 @@ LIMIT 5
 ### Rust Example
 
 ```rust
-use velesdb_core::{Database, velesql::Parser};
+use std::collections::HashMap;
 
-let db = Database::open("./research_db")?;
-let collection = db.get_vector_collection("research").unwrap();
+use velesdb_core::{velesql::Parser, Database, Result};
 
-let query = Parser::parse(r#"
-    MATCH (d:Document)-[:MENTIONS]->(t:Topic)<-[:IS_EXPERT_IN]-(p:Person)
-    WHERE similarity(d.embedding, $q) > 0.7
-    RETURN p, t
-    LIMIT 10
-"#)?;
+/// The experts on the topics of the documents closest to a question, one
+/// `(person, topic)` pair per row.
+fn find_experts(db: &Database, question: &[f32]) -> Result<Vec<(String, String)>> {
+    let Some(collection) = db.get_vector_collection("research") else {
+        return Ok(Vec::new());
+    };
+    let query = Parser::parse(
+        "MATCH (d:Document)-[:MENTIONS]->(t:Topic)<-[:IS_EXPERT_IN]-(p:Person) \
+         WHERE similarity(d.embedding, $q) > 0.7 \
+         RETURN p.name, t.name \
+         LIMIT 10",
+    )?;
+    let params = HashMap::from([("q".to_string(), serde_json::json!(question))]);
 
-let params = [("q".to_string(), serde_json::json!(query_embedding))].into();
-let experts = collection.execute_query(&query, &params)?;
-
-for expert in experts {
-    let person = &expert.bindings["p"];
-    println!("Expert: {} - Topic: {}", person["name"], expert.bindings["t"]["name"]);
+    // A MATCH row comes back as a `SearchResult`: its payload holds each
+    // RETURN item under the name the query gave it.
+    let mut experts = Vec::new();
+    for row in collection.execute_query(&query, &params)? {
+        let payload = row.point.payload.unwrap_or_default();
+        let person = payload["p.name"].as_str().unwrap_or_default();
+        let topic = payload["t.name"].as_str().unwrap_or_default();
+        println!("Expert: {person} - Topic: {topic}");
+        experts.push((person.to_string(), topic.to_string()));
+    }
+    Ok(experts)
 }
 ```
+
+The function is compiled and run by
+[`crates/velesdb-core/tests/use_cases_doc_samples.rs`](../../crates/velesdb-core/tests/use_cases_doc_samples.rs),
+which fails when this block and the tested one differ. A `MATCH` row is a
+`SearchResult`: `RETURN p.name, t.name` puts each value in the payload under
+that name, and `_bindings` maps each alias to the id of the node it matched.
 
 ### Performance
 

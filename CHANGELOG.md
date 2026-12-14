@@ -1458,6 +1458,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for each row and requires the page to print it. That a variable reads a
   score it does not name is registered in `docs/TECH_DEBT_REGISTRY.md`; the
   engine is not changed here.
+- **The use-case guide's `MATCH` samples read the row the engine returns**
+  (docs + test, 2026-12-14). In `docs/guides/USE_CASES.md` the Rust sample
+  read a `bindings` field `SearchResult` does not have and the Python
+  sample read `bindings['d']['title']`, where the row holds `d.title`. The
+  Rust sample is now a function that
+  `crates/velesdb-core/tests/use_cases_doc_samples.rs` compiles, runs and
+  compares with the block of the page; the Python sample reads the keys of
+  the row that test pins (`d.title`, `ref.title`, the ids under
+  `_bindings`). The Python sample itself is not executed.
 - **The API reference no longer shows an upsert a metadata-only collection
   refuses** (docs, 2026-12-14). `docs/reference/api-reference.md` told the
   reader to fill a `metadata_only` collection through
