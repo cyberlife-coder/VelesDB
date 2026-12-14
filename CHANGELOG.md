@@ -2174,6 +2174,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **LlamaIndex: `delete(ref_doc_id)` deletes the nodes of that document
+  only** (integrations, 2026-12-14). It deleted every node whose
+  `ref_doc_id` matched and then the point the document id names, whatever
+  node that was: a chunk of another document whose node id happened to be
+  the deleted document's id went with it. After: the node whose id is
+  `ref_doc_id` is deleted only when it has no source document (it is its
+  own document, as before); a node of another document stays.
+
 - **Haystack: refusals have Haystack's error types, and Haystack's own
   conformance suite runs in the package tests** (integrations,
   2026-12-14). A filter the store refused raised `ValueError` or

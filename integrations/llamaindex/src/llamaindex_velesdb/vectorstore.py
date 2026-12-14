@@ -455,9 +455,10 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
 
         Implements the LlamaIndex vector-store protocol: every node whose
         ``ref_doc_id`` payload field matches is removed, so a document that
-        was split into N chunks loses all N. The point ``ref_doc_id``
-        itself names is deleted too, covering nodes inserted with the document id
-        as their node id.
+        was split into N chunks loses all N. A node written without a source
+        document is its own document: the node whose id is *ref_doc_id* is
+        deleted too when it has no ``ref_doc_id``. A node of another document
+        whose id happens to be *ref_doc_id* stays.
 
         Args:
             ref_doc_id: Reference document ID to delete.
@@ -469,7 +470,15 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             return
 
         self._delete_nodes_of_ref_doc(collection, ref_doc_id)
-        collection.delete([point_id(ref_doc_id)])
+        self._delete_sourceless_node(collection, ref_doc_id)
+
+    @staticmethod
+    def _delete_sourceless_node(collection: velesdb.Collection, node_id: str) -> None:
+        """Delete the node *node_id* names if it has no source document."""
+        stored = point_id(node_id)
+        (point,) = collection.get([stored])
+        if point is not None and not (point.get("payload") or {}).get("ref_doc_id"):
+            collection.delete([stored])
 
     def _delete_nodes_of_ref_doc(
         self, collection: velesdb.Collection, ref_doc_id: str
