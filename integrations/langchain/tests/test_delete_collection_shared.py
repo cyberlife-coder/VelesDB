@@ -52,3 +52,22 @@ def test_streaming_is_applied_again_to_the_collection_recreated_after_another_st
     while a.get_collection_info()["point_count"] < 1 and time.monotonic() < deadline:
         time.sleep(0.05)
     assert a.get_collection_info()["point_count"] == 1
+
+
+def test_checking_a_held_handle_opens_no_database(tmp_path):
+    """The drop count is read from the store's open database only.
+
+    Before the fix, a store holding a handle without having opened its
+    database (a test double) opened one at its path to read the count, and
+    left a ``velesdb.lock`` there.
+    """
+    from langchain_velesdb import VelesDBVectorStore
+
+    from .conftest import HashEmbeddings
+
+    path = tmp_path / "never-opened"
+    store = VelesDBVectorStore(embedding=HashEmbeddings(), path=str(path), collection_name="docs")
+    store._collection = type("Held", (), {"is_empty": lambda self: True})()
+
+    assert store.is_empty() is True
+    assert not path.exists()

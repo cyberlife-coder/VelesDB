@@ -100,6 +100,8 @@ class CollectionAdminMixin:
 
     Expects the host class to provide:
         - ``self._get_db()`` — returns or creates the active database.
+        - ``self._db`` — the database once ``_get_db()`` has opened it,
+          ``None`` before.
         - ``self._collection`` — the bound ``VectorCollection`` or ``None``.
         - ``self.collection_name`` — the name of the active collection.
         - ``self._persisted_settings()`` — the settings the store keeps.
@@ -136,7 +138,13 @@ class CollectionAdminMixin:
         return self._collection
 
     def _drops(self) -> int:
-        return collection_drops(self._get_db(), self.collection_name)
+        """The collection's drop count, read from the store's open database.
+
+        Never opens one: a store that holds a handle has opened its
+        database (``self._db``) to get it.
+        """
+        database = getattr(self, "_db", None)
+        return 0 if database is None else collection_drops(database, self.collection_name)
 
     def _bound_at(self) -> int:
         return getattr(self, "_bound_at_drops", 0)
