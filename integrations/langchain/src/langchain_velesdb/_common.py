@@ -23,7 +23,7 @@ from velesdb_common.graph import (  # noqa: F401
 __all__ = [
     "make_initial_id_counter", "build_graph_rest_payload",
     "is_timeout_exception", "open_native_graph", "parse_graph_traverse_results",
-    "payload_to_doc_parts", "validate_queries_batch", "open_database",
+    "result_to_doc", "validate_queries_batch", "open_database",
     "query_row_to_doc",
 ]
 
@@ -56,40 +56,41 @@ def open_database(path: str, config: Any = None) -> Any:
 # Result conversion helpers
 # ---------------------------------------------------------------------------
 
-def payload_to_doc_parts(result: dict) -> Tuple[str, dict]:
-    """Extract (page_content, metadata) from a VelesDB search result dict.
+# The payload fields the store writes itself: the document's text and the id
+# it was written under. Everything else in a payload is the caller's metadata.
+TEXT_FIELD = "text"
+ID_FIELD = "_doc_id"
 
-    Centralises the payload → Document field extraction used by
-    ``search_ops``, ``vectorstore``, and ``graph_ops``.
 
-    The internal numeric point ID is injected as ``metadata["_int_id"]``
-    so that callers such as ``GraphRetriever`` can use it as a stable
-    integer seed for graph traversal without needing to parse opaque
-    string IDs or relying on ``"id"`` / ``"doc_id"`` payload fields.
+def result_to_doc(result: dict) -> Document:
+    """The Document a stored point holds — the inverse of the write.
+
+    ``Document.id`` is the id the document was written under (the
+    ``_doc_id`` payload field). A point written before the store kept that
+    id, or by another client, has none: its id is the decimal of its point
+    id, which every method of the store accepts back as the same point.
 
     Args:
-        result: A raw VelesDB result dict containing a ``"payload"`` key
-            and optionally an ``"id"`` key with the numeric point ID.
+        result: A raw VelesDB result dict: a ``"payload"`` and the numeric
+            point ``"id"``.
 
     Returns:
-        A ``(text, metadata)`` tuple where ``text`` is the document body
-        and ``metadata`` contains every payload field except ``"text"``,
-        plus ``"_int_id"`` when the numeric ID is available.
+        A Document whose ``metadata`` is every payload field but the two
+        the store writes itself.
     """
-    payload = result.get("payload", {})
-    text = payload.get("text", "")
-    metadata = {k: v for k, v in payload.items() if k != "text"}
-    point_id = result.get("id")
-    if isinstance(point_id, int):
-        metadata["_int_id"] = point_id
-    return text, metadata
+    payload = result.get("payload") or {}
+    metadata = {k: v for k, v in payload.items() if k not in (TEXT_FIELD, ID_FIELD)}
+    doc_id = payload.get(ID_FIELD)
+    if doc_id is None and result.get("id") is not None:
+        doc_id = str(result["id"])
+    return Document(id=doc_id, page_content=payload.get(TEXT_FIELD, ""), metadata=metadata)
 
 
 def query_row_to_doc(row: dict) -> Document:
     """Convert one row of ``Collection.query`` to a LangChain Document.
 
     A point becomes the Document its payload holds
-    (:func:`payload_to_doc_parts`). An aggregate's row — ``COUNT``, ``SUM``,
+    (:func:`result_to_doc`). An aggregate's row — ``COUNT``, ``SUM``,
     ``AVG``, ``MIN``, ``MAX`` or a ``GROUP BY`` group, one dict of values —
     becomes a Document whose ``metadata`` is that row and whose
     ``page_content`` lists it as ``column: value`` lines, the way LangChain's
@@ -99,24 +100,17 @@ def query_row_to_doc(row: dict) -> Document:
     if is_aggregate_row(row):
         text = "\n".join(f"{column}: {value}" for column, value in row.items())
         return Document(page_content=text, metadata=dict(row))
-    text, metadata = payload_to_doc_parts(row)
-    return Document(page_content=text, metadata=metadata)
-
-
-def _payload_to_doc(result: dict) -> Document:
-    """Convert a single search result dict to a LangChain Document."""
-    text, metadata = payload_to_doc_parts(result)
-    return Document(page_content=text, metadata=metadata)
+    return result_to_doc(row)
 
 
 def _results_to_docs(results: List[dict]) -> List[Document]:
     """Convert a list of search result dicts to Documents."""
-    return [_payload_to_doc(r) for r in results]
+    return [result_to_doc(r) for r in results]
 
 
 def _results_to_docs_with_score(results: List[dict]) -> List[Tuple[Document, float]]:
     """Convert a list of search result dicts to (Document, score) tuples."""
-    return [(_payload_to_doc(r), r.get("score", 0.0)) for r in results]
+    return [(result_to_doc(r), r.get("score", 0.0)) for r in results]
 
 
 # ---------------------------------------------------------------------------

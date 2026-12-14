@@ -85,10 +85,12 @@ VelesDBVectorStore(
 - `add_texts_streaming(texts, metadatas=None, ids=None, ...)` - Stream-insert via the bounded-channel ingestion pipeline (returns the list of inserted IDs)
 - `stream_insert(texts, metadatas=None, sparse_vectors=None, ids=None)` - Embed and send all texts through `Collection.stream_insert` in one call (append-only)
 - `delete(ids)` - Delete documents by ID
-- `get_by_ids(ids)` - Retrieve documents by their IDs
+- `get_by_ids(ids)` - Retrieve documents by their IDs, in the order asked, each with its `id`
 - `flush()` - Flush pending changes to disk
 
-Metadata is stored whole next to the document's text, in one flat payload: lists, nested dicts and `None` included. The store writes the `text` field itself, so a metadata key named `text` is refused with a `ValueError` — it would replace the document's text.
+Metadata is stored whole next to the document's text, in one flat payload: lists, nested dicts and `None` included. The store writes two fields itself — `text`, and `_doc_id`, the id the document was written under — so a metadata key with one of those names is refused with a `ValueError`.
+
+Every document a search, `get_by_ids` or `scroll` returns carries that id as `Document.id`, and only its own metadata: a document read from the store can be written back, or re-added under another id. A point written before the store kept document ids (or by another client) has no `_doc_id`: a search returns it under the decimal of its point id, which every method accepts back as the same point, and `get_by_ids` returns it under the id it was asked for.
 
 **Search:**
 - `similarity_search(query, k=4, filter=None)` - Search for similar documents; `filter` is the VelesDB filter dict, the one `as_retriever(search_kwargs={"filter": ...})` passes
@@ -297,8 +299,8 @@ With a `velesdb` wheel that returns points for an aggregate (8.2.0 and older),
 ## Graph Retrieval
 
 `GraphRetriever` finds seed documents by vector search, then expands the
-context through a VelesDB graph collection whose node ids are the documents'
-VelesDB point IDs (`metadata["_int_id"]`). Native mode reuses the vector
+context through a VelesDB graph collection whose node ids are the points the
+documents are stored under: `velesdb_common.ids.point_id(doc.id)`. Native mode reuses the vector
 store's database, so create the graph collection there first:
 
 ```python

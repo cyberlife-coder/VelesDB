@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — LangChain: a document comes back with its id in
+  `Document.id`, and without `_int_id` in its metadata** (integrations,
+  2026-12-14). The store kept only the point id: a `Document` returned by
+  a search, `get_by_ids` or `scroll` had `id=None`, and the point id was
+  pushed into its metadata as `_int_id` — so `Document.id` did not
+  round-trip, and a document read from the store and written back stored
+  `_int_id` as if it were the caller's metadata. After: the id a document
+  is written under is stored in the payload field `_doc_id` (reserved like
+  `text`) and returned as `Document.id` by every read; the metadata is the
+  caller's only. `get_by_ids` returns the documents in the order asked,
+  each with its `id`. A point written before this change has no stored id:
+  a search returns it under the decimal of its point id — which
+  `get_by_ids`, `delete` and `add_texts(ids=...)` accept back as the same
+  point — and `get_by_ids` returns it under the id it was asked for.
+  `GraphRetriever` expands from `velesdb_common.ids.point_id(doc.id)`.
+  **What to change:** read `doc.id` (and `point_id(doc.id)` for the graph
+  node) instead of `doc.metadata["_int_id"]`; rename a metadata key called
+  `_doc_id`.
+
 - **BREAKING — Python integrations: metadata is stored whole, and cannot
   overwrite a field the store writes itself** (integrations, 2026-12-14).
   Each store put its own fields and the caller's metadata in one flat

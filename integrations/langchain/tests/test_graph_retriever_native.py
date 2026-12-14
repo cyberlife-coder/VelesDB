@@ -2,7 +2,7 @@
 
 Two bugs were persisting after audit:
   - Bug 2: double Database open triggering VELES-031 exclusive lock error
-  - Bug 5: _int_id absent from Document.metadata causing all seeds to be
+  - Bug 5: no id on a returned Document causing all seeds to be
             silently skipped and graph expansion to never happen
 
 These tests MUST pass WITHOUT using ``low_latency=True``, which was the
@@ -29,6 +29,7 @@ pytest.importorskip("langchain_velesdb", reason="langchain_velesdb not installed
 
 from langchain_velesdb import VelesDBVectorStore  # noqa: E402
 from langchain_velesdb.graph_retriever import GraphRetriever  # noqa: E402
+from velesdb_common.ids import point_id  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -144,7 +145,7 @@ class TestBug2NoDoubleOpen:
 # ---------------------------------------------------------------------------
 
 class TestBug5SeedExpansion:
-    """Seeds must carry _int_id so graph traversal can proceed."""
+    """Seeds must carry their document id so graph traversal can proceed."""
 
     def _populate_graph(
         self,
@@ -184,21 +185,15 @@ class TestBug5SeedExpansion:
                 "label": "known_by",
             })
 
-    def test_search_results_carry_int_id_in_metadata(
+    def test_search_results_carry_the_document_id(
         self, vector_store: VelesDBVectorStore
     ) -> None:
-        """similarity_search_with_score results must include '_int_id' in metadata."""
+        """A seed's graph node is ``point_id(doc.id)``: every result must carry its id."""
         results = vector_store.similarity_search_with_score("Alice", k=2)
         assert results, "Expected at least one search result"
         for doc, _score in results:
-            assert "_int_id" in doc.metadata, (
-                "Document.metadata is missing '_int_id'. "
-                "Bug 5: payload_to_doc_parts / _results_to_docs_with_score "
-                "must inject the internal VelesDB numeric ID."
-            )
-            assert isinstance(doc.metadata["_int_id"], int), (
-                "_int_id must be an int (the VelesDB internal point ID)"
-            )
+            assert doc.id, "Document.id is missing: the retriever could not expand from it"
+            assert "_int_id" not in doc.metadata
 
     def test_graph_expansion_returns_neighbour_documents(
         self, vector_store: VelesDBVectorStore, db_dir: str
@@ -224,12 +219,8 @@ class TestBug5SeedExpansion:
 
         # Step 2: get the int IDs for the seeded documents
         seed_results = vector_store.similarity_search_with_score("Alice", k=2)
-        seed_ids = [
-            doc.metadata["_int_id"]
-            for doc, _ in seed_results
-            if "_int_id" in doc.metadata
-        ]
-        assert seed_ids, "No _int_id found in search results — Bug 5 not fixed"
+        seed_ids = [point_id(doc.id) for doc, _ in seed_results]
+        assert seed_ids, "No seed found in search results"
 
         # Step 3: populate the graph with edges between seed nodes
         self._populate_graph(vector_store, "test_graph", seed_ids)
@@ -246,24 +237,15 @@ class TestBug5SeedExpansion:
         # never reached.
         assert retrieval_modes - {None}, (
             "No retrieval_mode found in any document — seed expansion loop "
-            "was never entered (all seeds were skipped due to missing _int_id)"
+            "was never entered"
         )
 
     def test_seeds_not_silently_skipped(
         self, vector_store: VelesDBVectorStore, db_dir: str
     ) -> None:
-        """_build_expanded_results must enter the expansion loop for each seed.
-
-        GIVEN search results with _int_id in metadata,
-        WHEN _build_expanded_results is called,
-        THEN seed_docs must be non-empty (seeds were NOT silently skipped).
-        """
+        """Every vector hit is a seed: none is dropped for lack of an id."""
         _ensure_graph_collection(vector_store, "test_graph2")
-        # GraphRetriever is instantiated-then-discarded only to assert that
-        # configuration validation does not throw for this seed setup. The
-        # actual seed-skipping regression is observable via the vector-store
-        # metadata below, so the retriever itself is not exercised here.
-        GraphRetriever(
+        retriever = GraphRetriever(
             vector_store=vector_store,
             mode="native",
             graph_collection_name="test_graph2",
@@ -271,21 +253,10 @@ class TestBug5SeedExpansion:
             expand_k=5,
         )
 
-        results = vector_store.similarity_search_with_score("Bob", k=2)
-        # Feed the seeds directly into _build_expanded_results
-        seeds = [(doc, score) for doc, score in results]
+        docs = retriever.invoke("Bob")
 
-        # Before fix: doc.metadata.get("id") and doc.metadata.get("doc_id")
-        # both returned None, so ALL seeds were skipped.
-        # After fix: doc.metadata["_int_id"] exists, seeds are NOT skipped.
-        seed_int_ids = [
-            doc.metadata.get("_int_id")
-            for doc, _ in seeds
-        ]
-        assert any(v is not None for v in seed_int_ids), (
-            "No seed carries _int_id — graph expansion would silently skip "
-            "all seeds and return empty results (Bug 5)"
-        )
+        assert sorted(d.page_content for d in docs) == ["Alice knows Bob", "Bob works at Acme"]
+        assert {d.metadata["graph_depth"] for d in docs} == {0}
 
 
 # ---------------------------------------------------------------------------
@@ -361,13 +332,13 @@ def _ranked_retriever(db_dir: str, edges: List[tuple], **kwargs) -> GraphRetriev
     )
     store.add_texts(list(_RANKED))
     ids = {
-        doc.page_content: doc.metadata["_int_id"]
+        doc.page_content: point_id(doc.id)
         for doc, _ in store.similarity_search_with_score("query", k=len(_RANKED))
     }
     _ensure_graph_collection(store, "kg")
     graph = store._get_db().get_graph_collection("kg")
-    for point_id in ids.values():
-        graph.upsert_node_payload(point_id, {})
+    for node_id in ids.values():
+        graph.upsert_node_payload(node_id, {})
     for edge_id, (source, target) in enumerate(edges, start=1):
         graph.add_edge(
             {"id": edge_id, "source": ids[source], "target": ids[target], "label": "NEXT"}
@@ -457,7 +428,7 @@ class TestRestDepth:
         store = MagicMock()
         store.collection_name = "docs"  # the REST path is built from a real name
         store.similarity_search_with_relevance_scores.return_value = [
-            (Document(page_content="seed", metadata={"_int_id": 1}), 0.9)
+            (Document(id="1", page_content="seed"), 0.9)
         ]
         store.get_by_ids.side_effect = lambda ids: (
             [Document(page_content=f"doc {ids[0]}")] if isinstance(ids[0], int) else []

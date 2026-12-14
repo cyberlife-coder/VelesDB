@@ -41,8 +41,9 @@ from velesdb_common.collection_admin import CollectionAdminMixin
 from velesdb_common.ids import point_id as _point_id
 from velesdb_common.ids import stable_hash_id as _stable_hash_id
 from langchain_velesdb._common import (
+    ID_FIELD as _ID_FIELD,
     open_database as _open_database,
-    payload_to_doc_parts,
+    result_to_doc as _result_to_doc,
 )
 from langchain_velesdb.point_builder import build_point as _build_point, flush_stream_batches as _flush_stream_batches
 from langchain_velesdb.search_ops import SearchOpsMixin
@@ -250,7 +251,11 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             result_ids.append(doc_id)
             sv = sparse_vectors[i] if sparse_vectors is not None else None
             meta = metadatas[i] if metadatas is not None else None
-            points.append(_build_point(int_id, text, embedding, metadata=meta, sparse_vector=sv))
+            points.append(
+                _build_point(
+                    int_id, text, embedding, metadata=meta, sparse_vector=sv, doc_id=doc_id
+                )
+            )
         return result_ids, points
 
     def _resolve_point_id(
@@ -264,8 +269,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
 
     def _to_document(self, result: dict) -> Document:
         """Convert a VelesDB search result into a LangChain Document."""
-        text, metadata = payload_to_doc_parts(result)
-        return Document(page_content=text, metadata=metadata)
+        return _result_to_doc(result)
 
     def add_texts(
         self,
@@ -439,20 +443,26 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
-            List of Documents (or empty for missing IDs).
+            The Documents found, each with its ``id`` set, in the order of
+            ``ids``; an id that names no stored point is left out. A point
+            written before the store kept document ids is returned under
+            the id it was asked for.
         """
         refuse_unknown_kwargs("get_by_ids", kwargs)
         collection = self._open_existing_collection() if ids else None
         if collection is None:
             return []
 
-        int_ids = [self._to_point_id(id_str) for id_str in ids]
-        points = collection.get(int_ids)
-        return [
-            self._to_document(point)
-            for point in points
-            if point is not None
-        ]
+        points = collection.get([self._to_point_id(id_str) for id_str in ids])
+        documents = []
+        for asked, point in zip(ids, points):
+            if point is None:
+                continue
+            document = self._to_document(point)
+            if _ID_FIELD not in (point.get("payload") or {}):
+                document.id = str(asked)
+            documents.append(document)
+        return documents
 
     def get_collection_info(self) -> dict:
         """Get collection configuration information.

@@ -32,6 +32,7 @@ from typing import Any, List, Optional, Tuple
 import hashlib
 import logging
 
+from velesdb_common.ids import point_id
 from velesdb_common.graph import (
     is_timeout_exception,
     open_native_graph,
@@ -289,12 +290,11 @@ class GraphRetriever(BaseRetriever):
     def _build_expanded_results(self, seeds: List[Any]) -> List[Document]:
         """Run graph expansion and return combined document list.
 
-        ID convention (langchain): seed IDs are the **internal VelesDB
-        point IDs** injected by ``payload_to_doc_parts`` as
-        ``metadata["_int_id"]``. Graph edges must therefore be inserted
-        with ``source`` / ``target`` matching those internal IDs, which
-        are ``velesdb_common.ids.point_id`` of the document ids — the point
-        the llamaindex integration derives for the same id.
+        ID convention: a seed's graph node is the point its document is
+        stored under, ``velesdb_common.ids.point_id(doc.id)`` — the point
+        the llamaindex integration derives for the same id. Graph edges
+        must therefore be inserted with ``source`` / ``target`` set to
+        ``point_id`` of the document ids.
 
         ``seed_docs`` and ``neighbour_ids`` are dicts used as insertion-ordered
         sets: seeds keep their vector-search order, and neighbours the order
@@ -305,9 +305,7 @@ class GraphRetriever(BaseRetriever):
         graph_available = True
 
         for doc, score in seeds:
-            doc_id = doc.metadata.get("_int_id")
-            if doc_id is None:
-                continue
+            doc_id = point_id(doc.id)
             seed_docs[doc_id] = (doc, score)
 
             if graph_available:

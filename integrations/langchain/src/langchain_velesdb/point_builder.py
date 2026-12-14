@@ -11,18 +11,23 @@ from typing import Any, List, Optional
 
 from velesdb_common.payload import merge_metadata
 
+from langchain_velesdb._common import ID_FIELD, TEXT_FIELD
 
-def build_point(
+
+def build_point(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     int_id: int,
     text: str,
     embedding: List[float],
     metadata: Optional[dict] = None,
     sparse_vector: Optional[dict] = None,
+    doc_id: Optional[str] = None,
 ) -> dict:
     """Build a single VelesDB point dict.
 
     Args:
         int_id: Numeric point identifier.
+        doc_id: The id the document is written under; stored in the
+            payload so a read returns it as ``Document.id``.
         text: Document text for the payload.
         embedding: Dense embedding vector.
         metadata: Optional metadata, stored whole next to ``text``.
@@ -35,7 +40,10 @@ def build_point(
         ValueError: If a metadata key is a payload field the store writes
             itself (:func:`velesdb_common.payload.merge_metadata`).
     """
-    payload = merge_metadata({"text": text}, metadata)
+    fields = {TEXT_FIELD: text}
+    if doc_id is not None:
+        fields[ID_FIELD] = doc_id
+    payload = merge_metadata(fields, metadata, reserved=(TEXT_FIELD, ID_FIELD))
     point: dict = {"id": int_id, "vector": embedding, "payload": payload}
     if sparse_vector is not None:
         point["sparse_vector"] = sparse_vector

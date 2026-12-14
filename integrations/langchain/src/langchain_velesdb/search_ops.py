@@ -18,7 +18,6 @@ from velesdb_common.arguments import refuse_unknown_kwargs, validate_score_thres
 from velesdb_common.scores import metric_higher_is_better, to_similarity
 
 from langchain_velesdb._common import (
-    payload_to_doc_parts,
     _results_to_docs,
     _results_to_docs_with_score,
 )
@@ -620,9 +619,4 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
         )
         validate_query(query_str)
 
-        results = stored.query(query_str)
-        documents: List[Document] = []
-        for result in results:
-            text, metadata = payload_to_doc_parts(result)
-            documents.append(Document(page_content=text, metadata=metadata))
-        return documents
+        return _results_to_docs(stored.query(query_str))
