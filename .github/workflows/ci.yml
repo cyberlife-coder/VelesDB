@@ -211,6 +211,7 @@ jobs:
               # the change that breaks it would be the one that skips its replay.
               # Held to PAGES by scripts/tests/test_replay_doc_commands.py.
               docs/guides/SERVER_REST_TOUR.md) relevant=true ;;
+              docs/guides/SEARCH_MODES.md) relevant=true ;;
               docs/*) ;;                            # other docs are docs-only
               AGENTS.md|*/AGENTS.md) ;;             # agent instructions are never compiled — docs-only anywhere
               *.md|*.txt)

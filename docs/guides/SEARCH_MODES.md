@@ -350,7 +350,25 @@ LIMIT 20
 
 ### REST API Example
 
+The REST examples of this guide run, in page order, on one collection: `docs`,
+of dimension 4 so that a vector can be written in full. A point carries its
+sparse vector beside the dense one, as a map from dimension to weight.
+
 ```bash
+curl -X POST http://localhost:8080/collections \
+  -H "Content-Type: application/json" \
+  -d '{"name": "docs", "dimension": 4, "metric": "cosine"}'
+
+curl -X POST http://localhost:8080/collections/docs/points \
+  -H "Content-Type: application/json" \
+  -d '{"points": [
+    {"id": 1, "vector": [0.1, 0.2, 0.3, 0.4], "sparse_vector": {"42": 0.8, "156": 0.3},
+     "payload": {"title": "RUSTSEC-2025-0141 advisory"}},
+    {"id": 2, "vector": [0.4, 0.3, 0.2, 0.1], "sparse_vector": {"42": 0.5, "891": 0.5},
+     "payload": {"title": "Release notes"}}
+  ]}'
+
+# Sparse-only search
 curl -X POST http://localhost:8080/collections/docs/search \
   -H "Content-Type: application/json" \
   -d '{
@@ -413,7 +431,7 @@ LIMIT 20 USING FUSION(strategy = 'rsf', dense_weight = 0.7, sparse_weight = 0.3)
 curl -X POST http://localhost:8080/collections/docs/search \
   -H "Content-Type: application/json" \
   -d '{
-    "vector": [0.1, 0.2, 0.3, ...],
+    "vector": [0.1, 0.2, 0.3, 0.4],
     "sparse_vector": {"42": 0.8, "156": 0.3},
     "top_k": 10
   }'
@@ -425,7 +443,7 @@ When both the `vector` and `sparse_vector` fields are provided, VelesDB automati
 
 ```python
 results = coll.search_request(velesdb.SearchOptions(
-    vector=[0.1, 0.2, 0.3, ...],
+    vector=[0.1, 0.2, 0.3, 0.4],
     sparse_vector={42: 0.8, 156: 0.3},
     k=10
 ))
@@ -674,31 +692,34 @@ let results = collection.search_with_ef(&query_vector, 10, 4096)?;
 
 ### REST API
 
+On the `docs` collection created under
+[Sparse Vector Search](#rest-api-example):
+
 ```bash
 # Default mode (Balanced)
-curl -X POST http://localhost:8080/collections/my_collection/search \
+curl -X POST http://localhost:8080/collections/docs/search \
   -H "Content-Type: application/json" \
-  -d '{"vector": [0.1, 0.2, ...], "top_k": 10}'
+  -d '{"vector": [0.1, 0.2, 0.3, 0.4], "top_k": 10}'
 
 # Custom ef_search
-curl -X POST http://localhost:8080/collections/my_collection/search \
+curl -X POST http://localhost:8080/collections/docs/search \
   -H "Content-Type: application/json" \
-  -d '{"vector": [0.1, 0.2, ...], "top_k": 10, "ef_search": 512}'
+  -d '{"vector": [0.1, 0.2, 0.3, 0.4], "top_k": 10, "ef_search": 512}'
 
 # Mode via the "mode" parameter (v1.9.2)
-curl -X POST http://localhost:8080/collections/my_collection/search \
+curl -X POST http://localhost:8080/collections/docs/search \
   -H "Content-Type: application/json" \
-  -d '{"vector": [0.1, 0.2, ...], "top_k": 10, "mode": "accurate"}'
+  -d '{"vector": [0.1, 0.2, 0.3, 0.4], "top_k": 10, "mode": "accurate"}'
 
 # Custom ef_search via "mode" (v1.9.2)
-curl -X POST http://localhost:8080/collections/my_collection/search \
+curl -X POST http://localhost:8080/collections/docs/search \
   -H "Content-Type: application/json" \
-  -d '{"vector": [0.1, 0.2, ...], "top_k": 10, "mode": "custom:256"}'
+  -d '{"vector": [0.1, 0.2, 0.3, 0.4], "top_k": 10, "mode": "custom:256"}'
 
 # Adaptive ef_search via "mode" (v1.9.2)
-curl -X POST http://localhost:8080/collections/my_collection/search \
+curl -X POST http://localhost:8080/collections/docs/search \
   -H "Content-Type: application/json" \
-  -d '{"vector": [0.1, 0.2, ...], "top_k": 10, "mode": "adaptive:32:512"}'
+  -d '{"vector": [0.1, 0.2, 0.3, 0.4], "top_k": 10, "mode": "adaptive:32:512"}'
 ```
 
 ### VelesQL

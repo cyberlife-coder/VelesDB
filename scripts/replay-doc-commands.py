@@ -64,7 +64,7 @@ import doc_shell_lexer as shell  # noqa: E402
 
 NAME = "replay-doc-commands"
 #: The pages replayed, in this order, each against the same server.
-PAGES = ("docs/guides/SERVER_REST_TOUR.md",)
+PAGES = ("docs/guides/SERVER_REST_TOUR.md", "docs/guides/SEARCH_MODES.md")
 #: The server a replayed page names in its commands.
 ORIGIN = "http://localhost:8080"
 SHELLS = frozenset(("bash", "sh", "shell", "zsh", "console"))

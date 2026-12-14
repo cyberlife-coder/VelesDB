@@ -1165,7 +1165,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   over REST reports a `cardinality` of 0, so the section states the key the
   calls declare and nothing about what the index holds.
   `scripts/replay-doc-commands.py` runs every `curl` command of the pages
-  of its `PAGES` list (the tour, for now), in page order, against a server
+  of its `PAGES` list (the tour, then `docs/guides/SEARCH_MODES.md`), in
+  page order, against a server
   URL, reading the page with the shell lexer the curl guard uses. A command
   must answer `2xx` or the status announced above it; a command it cannot
   run as a shell would is a finding, and each command is printed with its
@@ -1175,8 +1176,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of `http://localhost:8080`, so a page server named in the value of `-e` or
   `-H` beside a request to another host no longer sends that request out of
   CI. The `server` leg of the `test` job starts the debug binary it has
-  just tested on an empty directory and replays the tour; the path filter
-  of `ci.yml` counts the page as a change that starts the leg. The replay
+  just tested on an empty directory and replays the pages; the path filter
+  of `ci.yml` counts each of them as a change that starts the leg. The
+  search modes guide joined the list once its REST examples ran: they
+  searched a `docs` collection the page never created, and six of them
+  sent a vector written `[0.1, 0.2, ...]`, which the server refuses as a
+  body (`400`). The guide now creates `docs` with dimension 4, stores two
+  points with a dense and a sparse vector, and every search sends a whole
+  vector; on the list, a page cannot carry such an elision again. The replay
   compares statuses, not bodies: what it does not see is declared in
   `scripts/guards.json`.
 
