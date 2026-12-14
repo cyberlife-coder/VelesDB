@@ -1130,7 +1130,7 @@
     },
     {
       "script": "scripts/check-ai-attribution.py",
-      "purpose": "No commit is authored by, or attributed to, an AI assistant (CLAUDE.md #5).",
+      "purpose": "No commit is authored by, or attributed to, an AI assistant (AGENTS.md principle 5).",
       "workflow": ".github/workflows/pr-governance.yml",
       "job": "governance",
       "required": true,

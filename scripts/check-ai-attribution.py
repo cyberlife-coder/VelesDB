@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reject commits attributed to an AI assistant — identity or trailer.
 
-The rule this enforces predates the guard by a long way (CLAUDE.md #5, no AI
+The rule this enforces predates the guard by a long way (AGENTS.md principle 5, no AI
 attribution anywhere). What did not exist was a guard that could be handed a
 case and asked its verdict: the check lived twice, once as inline shell in
 ``.githooks/commit-msg`` and once as inline shell in
@@ -23,7 +23,7 @@ The identity is read RAW (``%an <%ae>``, never ``%aN``): a ``.mailmap`` line
 maps `anthropic` to the maintainer in this very repository, so a mailmapped
 identity would launder exactly the case being looked for.
 
-Commits are not the only surface. CLAUDE.md #5 names code, comments, commits,
+Commits are not the only surface. AGENTS.md principle 5 names code, comments, commits,
 PR titles and bodies, issues and docs; only commits were ever guarded. Two more
 modes close most of that, both reusing the SAME pattern list — the point of
 putting them here rather than in sibling guards is that there is one definition
@@ -320,7 +320,7 @@ def strip_comment_leader(line: str) -> str:
 def audit_tree(root: "str | None" = None) -> "list[str]":
     """Every violation in tracked repository content, with line numbers.
 
-    This is the "code, comments, docs" half of CLAUDE.md #5, which no guard
+    This is the "code, comments, docs" half of AGENTS.md principle 5, which no guard
     covered: a footer pasted into a markdown doc, or a `Generated with` comment
     left in a source file, was refused in a commit message and accepted three
     lines into the file that commit added.
