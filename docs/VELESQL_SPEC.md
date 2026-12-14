@@ -1799,8 +1799,8 @@ LIMIT 10
 
 -- Average of two scores
 SELECT * FROM docs
-WHERE vector NEAR $v
-ORDER BY (vector_score + graph_score) / 2 DESC
+WHERE vector NEAR $v AND content MATCH 'machine learning'
+ORDER BY (vector_score + bm25_score) / 2 DESC
 LIMIT 10
 
 -- Boost similarity
@@ -1825,24 +1825,35 @@ literals, score variables, and `similarity()`.
 |----------|--------|----------------|
 | `vector_score` | Dense vector similarity | `NEAR` clause present (with or without a metadata filter), a `similarity()` threshold, `ORDER BY similarity(field, $v)` on a row no search scored, a MATCH row `similarity()` scored |
 | `bm25_score` | BM25 full-text search | `MATCH` text clause present |
-| `sparse_score` | Sparse vector search | `SPARSE_NEAR` clause present |
-| `graph_score` | Graph traversal | `MATCH` graph pattern present |
+| `sparse_score` | Sparse vector search | Never recorded as a component. On a `SPARSE_NEAR` row it reads the row's primary score, which is the sparse score |
+| `graph_score` | Reserved | Never populated: no execution path computes a graph relevance score |
 | `fused_score` | After fusion pipeline | `USING FUSION` applied |
 | `similarity()` | Primary search score | Any search clause |
 
-Component scores are populated independently by each search path. In hybrid
-queries (NEAR + MATCH text), `vector_score` and `bm25_score` have different
-values reflecting each component's individual contribution before fusion.
+The engine records two components on a row, and only those two: `vector_score`
+when a dense path scored it, `bm25_score` when a text path did. In hybrid
+queries (NEAR + MATCH text), the two have different values reflecting each
+component's individual contribution before fusion.
+
+A component variable is read from that record:
+
+- on a row that carries one, a component it does not hold reads `0`;
+- on a row that carries none (a `SPARSE_NEAR` row, a graph `MATCH` row that
+  `similarity()` did not score), every component variable reads the row's
+  primary score.
 
 | Query Type | `vector_score` | `bm25_score` | `sparse_score` | `graph_score` |
 |------------|----------------|--------------|-----------------|---------------|
 | NEAR only | Populated | 0 | 0 | 0 |
 | MATCH text only | 0 | Populated | 0 | 0 |
 | NEAR + MATCH | Populated | Populated | 0 | 0 |
-| SPARSE_NEAR | 0 | 0 | Populated | 0 |
-| MATCH (graph) | 0 | 0 | 0 | Populated |
+| SPARSE_NEAR | Primary score | Primary score | Primary score | Primary score |
+| MATCH (graph) with `similarity()` | Populated | 0 | 0 | 0 |
+| MATCH (graph) without `similarity()` | Primary score | Primary score | Primary score | Primary score |
 
-When a score variable is not populated, it defaults to 0.
+So `graph_score` never carries a score of its own: it is `0` beside a recorded
+component, and a copy of the primary score elsewhere. The primary score of a
+graph `MATCH` row no `similarity()` scored is `1 / (depth + 1)`.
 `similarity()` always returns the primary search score regardless of type.
 `fused_score` is populated after `USING FUSION` is applied.
 
@@ -3747,8 +3758,8 @@ an infinity has no JSON form, so no literal stands for one.
 |----------|--------|----------------|
 | `vector_score` | HNSW dense search | NEAR clause present |
 | `bm25_score` | Full-text BM25 | MATCH text clause present |
-| `sparse_score` | Sparse vector search | SPARSE_NEAR clause present |
-| `graph_score` | Graph traversal | MATCH graph pattern present |
+| `sparse_score` | Sparse vector search | Never recorded as a component; on a SPARSE_NEAR row it reads the primary (sparse) score |
+| `graph_score` | Reserved | Never populated (see [Score Variables](#score-variables)) |
 | `fused_score` | After fusion | USING FUSION applied |
 | `similarity()` | Primary search score | Any search clause |
 

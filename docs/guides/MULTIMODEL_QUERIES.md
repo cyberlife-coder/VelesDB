@@ -72,7 +72,7 @@ All SDKs return results in a unified **HybridResult** format:
 |-------|------|-------------|
 | `nodeId` / `node_id` | u64 | Point/node identifier |
 | `vectorScore` / `vector_score` | f32? | Vector similarity score: the `vector_score` component core tagged the row with (every row a vector scored carries one); `null` on a row no vector scored |
-| `graphScore` / `graph_score` | f32? | Graph relevance score |
+| `graphScore` / `graph_score` | f32? | Reserved: no execution path computes a graph relevance score, so it is `null` on every row |
 | `fusedScore` / `fused_score` | f32 | Combined score |
 | `bindings` | object? | Matched node properties |
 | `columnData` / `column_data` | object? | JOIN data (future) |
@@ -101,10 +101,15 @@ LIMIT 20
 ```sql
 -- Custom scoring formula
 SELECT * FROM docs 
-WHERE vector NEAR $q 
-ORDER BY 0.7 * vector_score + 0.3 * graph_score DESC
+WHERE vector NEAR $q AND content MATCH 'rust'
+ORDER BY 0.7 * vector_score + 0.3 * bm25_score DESC
 LIMIT 10
 ```
+
+The engine records two components on a row, `vector_score` and `bm25_score`.
+`graph_score` parses as a score variable but is reserved: it reads `0` beside
+a recorded component, and the row's primary score on a row that carries none
+(see [Score Variables](../VELESQL_SPEC.md#score-variables)).
 
 ## Fusion Strategies
 
@@ -174,7 +179,7 @@ When combining vector and graph results:
                               ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │                    Score Evaluator                              │
-│   ORDER BY 0.7 * vector_score + 0.3 * graph_score DESC         │
+│   ORDER BY 0.7 * vector_score + 0.3 * bm25_score DESC          │
 └─────────────────────────────────────────────────────────────────┘
                               │
                               ▼
