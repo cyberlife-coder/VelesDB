@@ -73,11 +73,15 @@ def _comparison_leaves():
             yield from (_leaf(key, operator, value) for value in values)
 
 
+def _subsets(pool):
+    """Every subset of ``pool`` with at most two members, smallest first."""
+    for size in (0, 1, 2):
+        yield from (list(chosen) for chosen in itertools.combinations(pool, size))
+
+
 def _list_and_text_leaves():
     for key, pool in LISTS:
-        for size in (0, 1, 2):
-            for chosen in itertools.combinations(pool, size):
-                yield _leaf(key, FilterOperator.IN, list(chosen))
+        yield from (_leaf(key, FilterOperator.IN, chosen) for chosen in _subsets(pool))
     for key, value in itertools.product(("s", "missing"), STRINGS):
         yield _leaf(key, FilterOperator.TEXT_MATCH, value)
     for key, value in itertools.product(("tags", "missing"), ("q", "p", "2", "zz", 2)):
@@ -88,13 +92,9 @@ def _list_and_text_leaves():
 
 def _operators_that_were_refused():
     for key, pool in LISTS:
-        for size in (0, 1, 2):
-            for chosen in itertools.combinations(pool, size):
-                yield _leaf(key, FilterOperator.NIN, list(chosen))
+        yield from (_leaf(key, FilterOperator.NIN, chosen) for chosen in _subsets(pool))
     for key, operator in itertools.product(HOLDERS, (FilterOperator.ANY, FilterOperator.ALL)):
-        for size in (0, 1, 2):
-            for chosen in itertools.combinations(HELD, size):
-                yield _leaf(key, operator, list(chosen))
+        yield from (_leaf(key, operator, chosen) for chosen in _subsets(HELD))
     for key, value in itertools.product(("s", "t", "missing"), INSENSITIVE):
         yield _leaf(key, FilterOperator.TEXT_MATCH_INSENSITIVE, value)
     for key in ("n", "s", "tags", "t", "flag", "missing"):
