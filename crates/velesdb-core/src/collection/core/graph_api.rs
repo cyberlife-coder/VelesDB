@@ -93,6 +93,23 @@ impl Collection {
         let nodes = self.stored_nodes();
         Self::validate_edge_referential_integrity(&nodes, schema.as_ref(), &edge)?;
 
+        self.log_and_apply_edge(edge)?;
+
+        // Bump write generation so any cached plan for this collection is
+        // invalidated on the next query (CACHE-01).
+        self.generations
+            .write_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
+        // Released only now, AFTER the edge is fully durable — see the
+        // concurrency guarantee this enforces.
+        drop(nodes);
+        Ok(())
+    }
+
+    /// Logs `edge` to the edge WAL, then applies it to the store, under the
+    /// WAL lock. The caller holds the storage guards of [`Self::add_edge`].
+    fn log_and_apply_edge(&self, edge: GraphEdge) -> Result<()> {
         // WAL-before-apply (crash durability): log the edge to the edge WAL
         // before mutating the in-memory store, so a crash between the two
         // replays the edge on the next open. Unconditional: the append only
@@ -120,19 +137,7 @@ impl Collection {
             &edge,
         )?;
 
-        self.graph.edge_store.add_edge(edge)?;
-        drop(edge_wal);
-
-        // Bump write generation so any cached plan for this collection is
-        // invalidated on the next query (CACHE-01).
-        self.generations
-            .write_generation
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-
-        // Released only now, AFTER the edge is fully durable — see the
-        // concurrency guarantee this enforces.
-        drop(nodes);
-        Ok(())
+        self.graph.edge_store.add_edge(edge)
     }
 
     /// Adds multiple edges in batch with crash-durable WAL logging.

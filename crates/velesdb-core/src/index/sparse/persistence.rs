@@ -212,23 +212,29 @@ fn compact_with_prefix(
     prefix: &str,
     index: &SparseInvertedIndex,
 ) -> Result<()> {
-    sync_wal(&dir.join(format!("{prefix}.wal")))?;
+    let wal = dir.join(format!("{prefix}.wal"));
+    sync_wal(&wal)?;
+    let pending = prepare_snapshot(dir, prefix)?;
+    write_snapshot_slot(&pending.paths, index)?;
+    check_publication_boundary(PublicationBoundary::CommitPoint)?;
+    publish_snapshot(dir, prefix, &pending)?;
+    check_publication_boundary(PublicationBoundary::WalTruncation)?;
+    reset_wal(tail, &wal, pending.generation())
+}
+
+/// Writes the three files of the snapshot slot `paths` from `index`: the
+/// postings, the term dictionary that points into them, then the metadata.
+fn write_snapshot_slot(paths: &SnapshotPaths, index: &SparseInvertedIndex) -> Result<()> {
     let merged = index.get_merged_postings_for_compaction();
     let mut term_ids: Vec<u32> = merged.keys().copied().collect();
     term_ids.sort_unstable();
 
-    let pending = prepare_snapshot(dir, prefix)?;
     check_publication_boundary(PublicationBoundary::IndexPromotion)?;
-    let term_entries = write_idx_snapshot(&pending.paths.idx, &term_ids, &merged)?;
+    let term_entries = write_idx_snapshot(&paths.idx, &term_ids, &merged)?;
     check_publication_boundary(PublicationBoundary::TermsPromotion)?;
-    write_terms_snapshot(&pending.paths.terms, &term_entries)?;
+    write_terms_snapshot(&paths.terms, &term_entries)?;
     check_publication_boundary(PublicationBoundary::MetaPromotion)?;
-    write_meta_snapshot(&pending.paths.meta, index.doc_count(), &term_ids)?;
-    check_publication_boundary(PublicationBoundary::CommitPoint)?;
-    publish_snapshot(dir, prefix, &pending)?;
-    check_publication_boundary(PublicationBoundary::WalTruncation)?;
-    reset_wal(tail, &dir.join(format!("{prefix}.wal")), pending.generation())?;
-    Ok(())
+    write_meta_snapshot(&paths.meta, index.doc_count(), &term_ids)
 }
 
 /// Writes the posting index file and returns the term dictionary entries.
