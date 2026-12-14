@@ -204,15 +204,43 @@ class RefusedCommandTests(unittest.TestCase):
                 self.assertIn(f"`{url}` is not {HOST}", self.refused(f"curl {url}").out)
 
     def test_the_server_named_in_an_option_value_is_not_a_request_target(self) -> None:
-        cases = (
-            (f"curl -e {HOST}/ https://example.com/v1/a", "https://example.com/v1/a"),
-            (f"curl --referer {HOST}/ https://example.com/v1/a", "https://example.com/v1/a"),
-            (f"curl -H 'Origin: {HOST}' https://example.com/v1/a", "https://example.com/v1/a"),
-            (f"curl -x {HOST} https://example.com/v1/a", "https://example.com/v1/a"),
-        )
-        for command, target in cases:
+        for command in (f"curl -H 'Origin: {HOST}' https://example.com/v1/a", f"curl -H'Referer: {HOST}/' https://example.com/v1/a"):
             with self.subTest(command=command):
-                self.assertIn(f"`{target}` is not {HOST}", self.refused(command).out)
+                self.assertIn(f"`https://example.com/v1/a` is not {HOST}", self.refused(command).out)
+
+    def test_an_option_outside_the_allowlist_is_not_run(self) -> None:
+        """Fail closed: an option the replay does not list may route the request elsewhere."""
+        options = (
+            ("-x http://127.0.0.1:3128", "--proxy"), ("--proxy http://127.0.0.1:3128", "--proxy"),
+            ("--preproxy socks5://127.0.0.1:1080", "--preproxy"), ("--socks5 127.0.0.1:1080", "--socks5"),
+            ("--socks5-hostname 127.0.0.1:1080", "--socks5-hostname"), ("--resolve localhost:8080:10.0.0.1", "--resolve"),
+            ("--connect-to localhost:8080:example.com:80", "--connect-to"), ("-K curlrc", "--config"),
+            ("--config curlrc", "--config"), ("--unix-socket /run/other.sock", "--unix-socket"),
+            ("--abstract-unix-socket other", "--abstract-unix-socket"), ("--interface lo", "--interface"),
+            ("-L", "-L"), ("--location", "--location"), ("--noproxy localhost", "--noproxy"),
+            ("--doh-url https://dns.example", "--doh-url"), ("-f", "-f"), ("-sSf", "-f"), ("-o out.json", "--output"),
+            ("-w '%{http_code}'", "--write-out"), ("-I", "-I"), (f"-e {HOST}/", "--referer"), ("--data=x", "--data=x"),
+        )
+        for option, name in options:
+            with self.subTest(option=option):
+                out = self.refused(f"curl {option} {HOST}/v1/a").out
+                self.assertIn(f"`{name}` is not an option the replay runs", out)
+
+    def test_a_foreign_proxy_beside_the_page_url_sends_nothing(self) -> None:
+        run = self.refused(f"curl -x http://127.0.0.1:3128 -X POST {HOST}/v1/collections")
+        self.assertNotIn("127.0.0.1:3128", json.dumps(run.calls))
+
+    def test_the_options_of_the_allowlist_run(self) -> None:
+        run = Replay(self, fence(
+            f"curl -sS -X POST -H 'Content-Type: application/json' -d '{{}}' {HOST}/v1/a",
+            f"curl --silent --show-error --request PUT --header 'A: b' --data-raw x {HOST}/v1/b",
+            f"curl -G --data-urlencode 'q=a b' {HOST}/v1/c",
+            f"curl --get --data-binary x --data-ascii y {HOST}/v1/d",
+            f"curl --json '{{}}' --url {HOST}/v1/e",
+            f"curl -XPOST -d'{{}}' --data z {HOST}/v1/f",
+        ))
+        self.assertEqual(run.code, 0, run.out + run.err)
+        self.assertEqual(len(run.calls), 6)
 
     def test_every_target_of_a_command_is_held_to_the_server(self) -> None:
         self.assertIn("several requests", self.refused(f"curl {HOST}/v1/a https://example.com/v1/b").out)
@@ -222,7 +250,7 @@ class RefusedCommandTests(unittest.TestCase):
         self.assertIn("it names no URL", self.refused("curl --silent -H 'Accept: application/json'").out)
 
     def test_a_url_given_with_the_url_option_is_run_against_the_server(self) -> None:
-        run = Replay(self, fence(f"curl --url {HOST}/v1/a -e {HOST}/"))
+        run = Replay(self, fence(f"curl --url {HOST}/v1/a -H 'Origin: {HOST}'"))
         self.assertEqual(run.code, 0, run.out + run.err)
         self.assertIn(f"{SERVER}/v1/a", run.calls[0]["argv"])
 

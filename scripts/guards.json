@@ -1860,7 +1860,7 @@
     },
     {
       "script": "scripts/replay-doc-commands.py",
-      "purpose": "A cookbook page is a program nobody runs: each recipe of docs/guides/SERVER_REST_TOUR.md was right when written and the page was not (an edge added before its nodes existed, seven commands on a collection deleted in section 1, a sample search listing a point deleted two commands earlier). For each page of its `PAGES` list, every block labelled bash, sh, shell, zsh or console is read by scripts/doc_shell_lexer.py and each command whose first word is `curl` is run with the real curl, in page order, against the server given by `--server`, which stands for the `http://localhost:8080` the page writes. A command must answer a 2xx status, or exactly the status of a `# expects HTTP <three digits>` comment on the line right above it. A command the replay cannot run as a shell would (a variable or a substitution, a pipe or a file on standard input, `--next`, `curl` not the first word, several URLs or none, a URL whose scheme, host and port are not those of `http://localhost:8080` or that carries a user; the URLs are read by scripts/doc_curl_arguments.py, the reader of the curl guard, so the value of `-e`, `-H` or `-x` is never taken for one), an announcement with no command under it or written another way, a block left open, and a page with no command to run are findings too. Each command is printed with its line and status; exit 2, not a verdict, when curl cannot be started or cannot reach the server.",
+      "purpose": "A cookbook page is a program nobody runs: each recipe of docs/guides/SERVER_REST_TOUR.md was right when written and the page was not (an edge added before its nodes existed, seven commands on a collection deleted in section 1, a sample search listing a point deleted two commands earlier). For each page of its `PAGES` list, every block labelled bash, sh, shell, zsh or console is read by scripts/doc_shell_lexer.py and each command whose first word is `curl` is run with the real curl, in page order, against the server given by `--server`, which stands for the `http://localhost:8080` the page writes. A command must answer a 2xx status, or exactly the status of a `# expects HTTP <three digits>` comment on the line right above it. A command the replay cannot run as a shell would (a variable or a substitution, a pipe or a file on standard input, `--next`, `curl` not the first word, several URLs or none, an option outside the allowlist of `OPTIONS` (the method, a header, a body, `-G`, `--url`, `-s`, `-S`: a proxy, a resolve or connect-to rule, a config file, a socket, an interface, `-L`, `-f`, `-o`, `-w`, `-I` and every option the list does not name are refused, fail closed, so nothing reaches a server other than `--server`), a URL whose scheme, host and port are not those of `http://localhost:8080` or that carries a user; the URLs are read by scripts/doc_curl_arguments.py, the reader of the curl guard, so the value of `-e`, `-H` or `-x` is never taken for one), an announcement with no command under it or written another way, a block left open, and a page with no command to run are findings too. Each command is printed with its line and status; exit 2, not a verdict, when curl cannot be started or cannot reach the server.",
       "workflow": ".github/workflows/ci.yml",
       "job": "test",
       "required": true,
@@ -1869,7 +1869,7 @@
       "self_test_required": true,
       "blind_spot": {
         "issue": null,
-        "summary": "The status only: a response body is not compared with the sample the page prints under the command (`--bodies` prints each one for the writer to compare), and a 2xx with an empty or wrong result passes, so a search that finds nothing because an earlier step stored nothing is not seen. Two pages: only the pages of `PAGES` are run, the REST tour then the search modes guide, on one server; the other guides are not (GRAPH_PATTERNS, and getting-started, whose first section downloads two scripts from raw.githubusercontent.com, a request to another server the replay refuses by design). Runs in the `server` leg of the `test` job only, against a debug build with that leg's features on Linux, with no API key, TLS or configuration file, on an empty data directory; a second run against the same directory answers 409 where the page creates. The path filter of ci.yml lists each replayed page by name so a change to it starts the leg (held by `WiringTests`); the `push` trigger of ci.yml does not list docs/guides, so the replay is a pull-request check. Listed as `not run` and counted, without failing: a command that is not curl (the `velesdb-server` start line, a `jq` after a pipe) and a curl command in a block not labelled as shell, an unlabelled one included. Not read at all: a command in running prose, another client, PowerShell and cmd blocks. A command is run as written, so a page option that changes what curl prints (`-w`, `-o`, `-I`) can hide the status, which is then reported as cannot run; a stream that never ends is cut after 60 seconds and reported the same way. Announcing a status accepts that status whatever the reason for it: `# expects HTTP 404` on a mistyped route passes."
+        "summary": "The status only: a response body is not compared with the sample the page prints under the command (`--bodies` prints each one for the writer to compare), and a 2xx with an empty or wrong result passes, so a search that finds nothing because an earlier step stored nothing is not seen. Two pages: only the pages of `PAGES` are run, the REST tour then the search modes guide, on one server; the other guides are not (GRAPH_PATTERNS, and getting-started, whose first section downloads two scripts from raw.githubusercontent.com, a request to another server the replay refuses by design). Runs in the `server` leg of the `test` job only, against a debug build with that leg's features on Linux, with no API key, TLS or configuration file, on an empty data directory; a second run against the same directory answers 409 where the page creates. The path filter of ci.yml lists each replayed page by name so a change to it starts the leg (held by `WiringTests`); the `push` trigger of ci.yml does not list docs/guides, so the replay is a pull-request check. Listed as `not run` and counted, without failing: a command that is not curl (the `velesdb-server` start line, a `jq` after a pipe) and a curl command in a block not labelled as shell, an unlabelled one included. Not read at all: a command in running prose, another client, PowerShell and cmd blocks. The allowlist of options is the replay's own: an option it does not list is refused even where it would be harmless, and an option it lists is trusted by name (a header can carry anything); a stream that never ends is cut after 60 seconds and reported as cannot run. Announcing a status accepts that status whatever the reason for it: `# expects HTTP 404` on a mistyped route passes."
       },
       "must_refuse": [
         {
@@ -1881,6 +1881,35 @@
           },
           "accepts": {
             "docs/guides/SERVER_REST_TOUR.md": "# Tour\n\n```bash\ncurl -X POST http://localhost:8080/v1/collections -d '{\"name\": \"demo\", \"dimension\": 4}'\ncurl -X DELETE http://localhost:8080/v1/collections/demo\n# expects HTTP 404\ncurl http://localhost:8080/v1/collections/gone\n```\n",
+            "docs/guides/SEARCH_MODES.md": "# Search modes\n\n```bash\ncurl http://localhost:8080/v1/collections\n```\n",
+            "tools/fake-curl": "#!/usr/bin/env python3\nimport sys\ngone = any(arg.endswith('/v1/collections/gone') for arg in sys.argv[1:])\nsys.stdout.write('{}\\n' + ('404' if gone else '200'))\n"
+          },
+          "executable": {
+            "files": [
+              "tools/fake-curl"
+            ],
+            "accepts": [
+              "tools/fake-curl"
+            ]
+          },
+          "argv": [
+            "--root",
+            "{root}",
+            "--server",
+            "http://127.0.0.1:9",
+            "--curl",
+            "{root}/tools/fake-curl"
+          ]
+        },
+        {
+          "vector": "a command that sends the page's request through a proxy of its own, beside a URL on the server of the page",
+          "files": {
+            "docs/guides/SERVER_REST_TOUR.md": "# Tour\n\n```bash\ncurl -x http://127.0.0.1:3128 -X POST http://localhost:8080/v1/collections -d '{\"name\": \"demo\", \"dimension\": 4}'\n```\n",
+            "docs/guides/SEARCH_MODES.md": "# Search modes\n\n```bash\ncurl http://localhost:8080/v1/collections\n```\n",
+            "tools/fake-curl": "#!/usr/bin/env python3\nimport sys\ngone = any(arg.endswith('/v1/collections/gone') for arg in sys.argv[1:])\nsys.stdout.write('{}\\n' + ('404' if gone else '200'))\n"
+          },
+          "accepts": {
+            "docs/guides/SERVER_REST_TOUR.md": "# Tour\n\n```bash\ncurl -X POST http://localhost:8080/v1/collections -d '{\"name\": \"demo\", \"dimension\": 4}'\n```\n",
             "docs/guides/SEARCH_MODES.md": "# Search modes\n\n```bash\ncurl http://localhost:8080/v1/collections\n```\n",
             "tools/fake-curl": "#!/usr/bin/env python3\nimport sys\ngone = any(arg.endswith('/v1/collections/gone') for arg in sys.argv[1:])\nsys.stdout.write('{}\\n' + ('404' if gone else '200'))\n"
           },

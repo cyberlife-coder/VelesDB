@@ -1190,7 +1190,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only when it names one URL and that URL's scheme, host and port are those
   of `http://localhost:8080`, so a page server named in the value of `-e` or
   `-H` beside a request to another host no longer sends that request out of
-  CI. The `server` leg of the `test` job starts the debug binary it has
+  CI. The options are held fail closed: a command runs only when every
+  option it carries is one of the replay's list (the method, a header, a
+  body, `-G`, `--url`, `-s`, `-S`), so a proxy (`-x`, `--preproxy`,
+  `--socks5`), a `--resolve` or `--connect-to` rule, a config file (`-K`),
+  a socket, an interface, `-L`, `-f`, `-o`, `-w`, `-I` or any option the
+  list does not name is a finding and sends nothing. The `server` leg of the `test` job starts the debug binary it has
   just tested on an empty directory and replays the pages; the path filter
   of `ci.yml` counts each of them as a change that starts the leg. The
   search modes guide joined the list once its REST examples ran: they

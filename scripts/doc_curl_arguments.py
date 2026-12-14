@@ -12,6 +12,9 @@ value takes the next word, or the rest of a short cluster (`-XPOST`,
 `-d'{}'`). curl has no `--name=value` form: such a word is an unknown option
 to curl, and is read as an option that takes nothing. Every other word that
 does not start with `-` is a URL curl requests, as is the value of `--url`.
+Every option is also recorded by the name it is read under (`-X` as
+`--request`, `-s` as `--silent`, a letter this module does not name as itself),
+so a reader can hold a command to the options it accepts.
 """
 
 from __future__ import annotations
@@ -34,6 +37,8 @@ SHORT = {
     "z": "--time-cond", "y": "--speed-time", "Y": "--speed-limit", "C": "--continue-at", "Q": "--quote",
     "U": "--proxy-user", "D": "--dump-header",
 }  # fmt: skip
+#: The short options that take no value and have a long name a reader may list.
+FLAGS = {"s": "--silent", "S": "--show-error", "G": "--get"}
 #: Every option whose next word is its value, and so neither a URL nor a body.
 VALUED = DATA | frozenset(SHORT.values()) | frozenset((
     "--url", "--connect-timeout", "--retry", "--retry-delay", "--retry-max-time", "--cacert", "--capath",
@@ -67,6 +72,8 @@ class Request:
     query: bool = False
     #: The values of `-H`/`--header`, in order.
     headers: list[str] = field(default_factory=list)
+    #: Every option given, by the name it is read under, in order.
+    options: list[str] = field(default_factory=list)
     #: A finding that needs no schema, and a reason not to judge at all.
     broken: str = ""
     unjudged: str = ""
@@ -126,12 +133,15 @@ class Arguments:
         for index, letter in enumerate(text[1:], start=2):
             if letter == "G":
                 self.request.query = True
-            if letter in SHORT:
+            if letter not in SHORT:
+                self.request.options.append(FLAGS.get(letter, f"-{letter}"))
+            else:
                 glued = shell.Word(text[index:], self.request.line) if text[index:] else None
                 self._option(SHORT[letter], glued)
                 return
 
     def _option(self, name: str, glued: shell.Word | None) -> None:
+        self.request.options.append(name)
         if name == "--get":
             self.request.query = True
         if name in VALUED:

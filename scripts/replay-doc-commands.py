@@ -20,15 +20,27 @@ The status of the answer is then held to what the page announces:
     of the page sees it too: an example shown for its error says so.
 
 The replay expands nothing and feeds nothing: a command with a variable or a
-substitution, a command fed by a pipe or a file, one that carries `--next`,
+substitution, one that carries an option outside `OPTIONS`, a command fed by
+a pipe or a file, one that carries `--next`,
 one where `curl` is not the first word, one that names several URLs or none,
 and one that sends a request anywhere but the server of the page are
 findings, and are not run. The URLs of a command are read as curl reads them
 (`doc_curl_arguments.py`, the reader the curl guard uses): the plain words
 and the values of `--url`, never the value of another option such as
 `-e`/`--referer` or `-H`. A URL is the server of the page when its scheme,
-host and port are those of `http://localhost:8080`, with no user in it. An announcement with no
-command under it, or written another way, is a finding too.
+host and port are those of `http://localhost:8080`, with no user in it.
+
+The options are held fail closed. `OPTIONS` lists the ones a command may
+carry: the method, a header, a body (`-d` and its forms, `--json`), `-G`,
+`--url`, `-s` and `-S`. Every other option is a finding and the command is
+not run, whatever it does: a proxy (`-x`, `--preproxy`, `--socks5`), a
+resolve or connect-to rule, a config file (`-K`), a socket or an interface
+would send the request somewhere other than `--server`, and `-L`, `-f`,
+`-o`, `-w` or `-I` would change what comes back. A short option this module
+cannot name is reported as its letter.
+
+An announcement with no command under it, or written another way, is a
+finding too.
 
 What it leaves aside is printed as `not run` and counted: a command that is
 not curl (`velesdb-server ...`, the `jq` after a pipe), and a curl command
@@ -75,6 +87,14 @@ MARKER_FORM = "`# expects HTTP <three digits>`"
 MAX_TIME = "60"
 STATUS = re.compile(r"\d{3}")
 SERVER = re.compile(r"https?://[^/\s]+")
+#: The curl options a replayed command may carry, by the name
+#: `doc_curl_arguments.py` reads them under. Each one shapes the request
+#: (method, header, body, query) or quiets curl; none changes where the request
+#: goes, how it is routed or what curl prints. Any other option is a finding.
+OPTIONS = frozenset((
+    "--request", "--header", "--data", "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode",
+    "--json", "--get", "--url", "--silent", "--show-error",
+))  # fmt: skip
 
 
 class CannotRun(Exception):
@@ -123,6 +143,13 @@ def _is_origin(url: str) -> bool:
     return named == ("http", "localhost", 8080, None) and url.startswith(ORIGIN)
 
 
+def _unlisted(command: shell.Command, _words: list[str]) -> str:
+    """The first option outside `OPTIONS`: unknown, it may send the request elsewhere."""
+    given = (option for request in curl_arguments.requests(command) for option in request.options)
+    other = next((option for option in given if option not in OPTIONS), "")
+    return f"`{other}` is not an option the replay runs (it runs only {', '.join(sorted(OPTIONS))})" if other else ""
+
+
 def _several(command: shell.Command, _words: list[str]) -> str:
     requests = curl_arguments.requests(command)
     if len(requests) > 1:
@@ -148,7 +175,7 @@ def _elsewhere(command: shell.Command, _words: list[str]) -> str:
 
 
 #: Why a curl command is not run, first reason first.
-REFUSALS = (_expanded, _several, _fed, _elsewhere)
+REFUSALS = (_expanded, _unlisted, _several, _fed, _elsewhere)
 
 
 def _refusal(command: shell.Command) -> str:
