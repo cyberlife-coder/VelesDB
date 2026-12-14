@@ -84,7 +84,7 @@ fn merge_from_an_application_job(merged: u64) -> Result<(), mpsc::RecvTimeoutErr
             crate::pools::application_pool(1).install(|| {
                 rayon::join(
                     || {
-                        crate::collection::search::pending::merge_hooks::set_after_read(
+                        let _hook = crate::collection::search::pending::merge_hooks::set_after_read(
                             move || {
                                 let _ = guard_held_tx.send(());
                             },

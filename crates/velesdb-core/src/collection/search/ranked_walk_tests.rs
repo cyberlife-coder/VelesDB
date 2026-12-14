@@ -50,7 +50,7 @@ fn a_refusing_walk_lets_a_writer_in_between_its_batches() {
     let collection = collection(dir.path(), n);
     let written = Rc::new(Cell::new(0_u64));
     let (writer, count) = (collection.clone(), Rc::clone(&written));
-    on_guard_release(move || {
+    let _hook = on_guard_release(move || {
         // No guard held here, so this thread's own write takes the storage
         // write guards — it would deadlock under a read guard still held.
         assert_eq!(crate::lock_audit::guards_held(), 0, "a guard is held");
@@ -86,7 +86,7 @@ fn a_row_deleted_between_two_holds_is_judged_again_and_replaced() {
     let collection = collection(dir.path(), n);
     let writer = collection.clone();
     let deleted = Cell::new(false);
-    on_guard_release(move || {
+    let _hook = on_guard_release(move || {
         if !deleted.replace(true) {
             writer.delete(&[1]).expect("test: delete");
         }
@@ -110,7 +110,7 @@ fn an_indexed_filter_rules_candidates_out_before_the_walk() {
     collection.create_index("cat").expect("test: index");
     let released = Rc::new(Cell::new(0_u32));
     let seen = Rc::clone(&released);
-    on_guard_release(move || seen.set(seen.get() + 1));
+    let _hook = on_guard_release(move || seen.set(seen.get() + 1));
 
     let hits = collection
         .text_search_with_filter("common", 10, &Filter::new(Condition::eq("cat", "c")))
@@ -152,7 +152,7 @@ fn a_candidate_refused_before_a_write_is_offered_again() {
         .expect("test: only n matches at first");
     let writer = collection.clone();
     let written = Cell::new(false);
-    on_guard_release(move || {
+    let _hook = on_guard_release(move || {
         if !written.replace(true) {
             writer
                 .upsert([Point::new(
@@ -205,7 +205,7 @@ fn a_candidate_the_prefilter_set_aside_is_offered_after_a_write() {
     collection.create_index("cat").expect("test: index");
     let writer = collection.clone();
     let written = Cell::new(false);
-    on_guard_release(move || {
+    let _hook = on_guard_release(move || {
         if !written.replace(true) {
             writer
                 .upsert([Point::new(
@@ -256,7 +256,7 @@ fn a_walk_starts_over_when_the_writes_overflow_the_change_log() {
         .expect("test: 1 refused at first");
     let writer = collection.clone();
     let written = Cell::new(false);
-    on_guard_release(move || {
+    let _hook = on_guard_release(move || {
         if !written.replace(true) {
             writer
                 .upsert([Point::new(
@@ -287,7 +287,7 @@ fn a_walk_raced_by_writes_without_end_still_finishes() {
     let collection = collection(dir.path(), n);
     let releases = Rc::new(Cell::new(0_u32));
     let (writer, seen) = (collection.clone(), Rc::clone(&releases));
-    on_guard_release(move || {
+    let _hook = on_guard_release(move || {
         seen.set(seen.get() + 1);
         flood(&writer, 1_000_000 * u64::from(seen.get()));
     });
@@ -314,7 +314,7 @@ fn a_walk_raced_by_small_writes_keeps_its_batches() {
     let collection = collection(dir.path(), n);
     let releases = Rc::new(Cell::new(0_u64));
     let (writer, seen) = (collection.clone(), Rc::clone(&releases));
-    on_guard_release(move || {
+    let _hook = on_guard_release(move || {
         seen.set(seen.get() + 1);
         writer
             .upsert([Point::new(
@@ -376,7 +376,7 @@ fn a_payload_only_write_between_holds_makes_the_walk_start_over() {
         .expect("test: 1 refused at first");
     let writer = collection.clone();
     let written = Cell::new(false);
-    on_guard_release(move || {
+    let _hook = on_guard_release(move || {
         if !written.replace(true) {
             writer
                 .upsert_metadata([Point::metadata_only(
@@ -412,7 +412,7 @@ fn a_kept_row_that_expires_between_two_holds_is_dropped() {
             Some(json!({"content": "common common common", "cat": "b", "_veles_expires_at": expires_at})),
         )])
         .expect("test: 1 expires soon");
-    on_guard_release(move || {
+    let _hook = on_guard_release(move || {
         // No write: the walk's next hold reads the same revision, and only
         // time has changed whether 1 passes.
         while now_unix_secs() < expires_at {
@@ -463,7 +463,7 @@ fn rows_a_write_admits_above_the_kept_displace_the_worst() {
         .expect("test: 2500 and 2600 match at first");
     let writer = collection.clone();
     let releases = Cell::new(0_u32);
-    on_guard_release(move || {
+    let _hook = on_guard_release(move || {
         releases.set(releases.get() + 1);
         if releases.get() == 3 {
             writer
@@ -508,7 +508,7 @@ fn a_full_walk_takes_the_better_rows_a_write_admits() {
         .expect("test: only 2500 matches at first");
     let writer = collection.clone();
     let releases = Cell::new(0_u32);
-    on_guard_release(move || {
+    let _hook = on_guard_release(move || {
         releases.set(releases.get() + 1);
         if releases.get() == 3 {
             writer

@@ -49,7 +49,7 @@ fn snapshot_during_a_text_change(
     let (resume_tx, resume_rx) = mpsc::channel::<()>();
     let writer = collection.clone();
     let writer = std::thread::spawn(move || {
-        pause_after_text_wal(move || {
+        let _hook = pause_after_text_wal(move || {
             paused_tx.send(()).expect("test: paused");
             let _ = resume_rx.recv_timeout(WAIT);
         });
@@ -196,7 +196,7 @@ fn a_delete_waiting_for_a_bm25_snapshot_holds_up_no_read() {
     let (queued_tx, queued_rx) = mpsc::channel::<()>();
     let deleter = collection.clone();
     let deleter = std::thread::spawn(move || {
-        pause_before_text_wal(move || queued_tx.send(()).expect("test: queued"));
+        let _hook = pause_before_text_wal(move || queued_tx.send(()).expect("test: queued"));
         deleter.delete(&[1]).expect("test: the delete");
     });
     queued_rx

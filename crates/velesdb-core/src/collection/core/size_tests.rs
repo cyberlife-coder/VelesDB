@@ -331,7 +331,7 @@ fn race_inside_the_membership_pause(
     let (resume_tx, resume_rx) = mpsc::channel::<()>();
     let first = graph.clone();
     let first = std::thread::spawn(move || {
-        super::write_hooks::pause_after_node_membership(move || {
+        let _hook = super::write_hooks::pause_after_node_membership(move || {
             paused_tx.send(()).expect("test: paused");
             let _ = resume_rx.recv_timeout(Duration::from_secs(10));
         });

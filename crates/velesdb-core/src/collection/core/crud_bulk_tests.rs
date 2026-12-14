@@ -419,14 +419,15 @@ fn a_flush_indexes_buffered_points_as_they_are_now() {
 /// Runs `write` on another thread once a flush has read the vectors it is
 /// about to index, and gives it up to 300 ms to land before the insert: a
 /// merge that has let go of storage by then lets the write in between.
-/// Returns the thread, to join once the flush is done.
+/// Returns the hook's guard, to hold until the flush is done, and the
+/// thread, to join then.
 fn race_the_flush(
     coll: &Collection,
     write: impl FnOnce(Collection) + Send + 'static,
-) -> std::sync::Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>> {
+) -> (crate::hook_guard::Armed, Racer) {
     let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
     let (coll, handle_slot) = (coll.clone(), std::sync::Arc::clone(&slot));
-    crate::collection::search::pending::merge_hooks::set_after_read(move || {
+    let hook = crate::collection::search::pending::merge_hooks::set_after_read(move || {
         let writer = std::thread::spawn(move || write(coll));
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
         while !writer.is_finished() && std::time::Instant::now() < deadline {
@@ -434,8 +435,11 @@ fn race_the_flush(
         }
         *handle_slot.lock().expect("test: slot") = Some(writer);
     });
-    slot
+    (hook, slot)
 }
+
+/// The thread [`race_the_flush`] starts, once the flush has started it.
+type Racer = std::sync::Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>>;
 
 fn join_racer(slot: &std::sync::Mutex<Option<std::thread::JoinHandle<()>>>) {
     let writer = slot.lock().expect("test: slot").take();
@@ -452,7 +456,7 @@ fn a_delete_racing_a_flush_is_not_undone_by_it() {
     let (_dir, coll) = fast_insert_v2_collection();
     coll.upsert_bulk(&points(0..300))
         .expect("test: upsert_bulk");
-    let racer = race_the_flush(&coll, |coll| {
+    let (_hook, racer) = race_the_flush(&coll, |coll| {
         coll.delete(&[150]).expect("test: delete");
     });
 
@@ -473,7 +477,7 @@ fn an_upsert_racing_a_flush_is_not_overwritten_by_it() {
     let (_dir, coll) = fast_insert_v2_collection();
     coll.upsert_bulk(&points(0..300))
         .expect("test: upsert_bulk");
-    let racer = race_the_flush(&coll, |coll| {
+    let (_hook, racer) = race_the_flush(&coll, |coll| {
         coll.upsert([Point::without_payload(151, vector(10_000))])
             .expect("test: upsert");
     });
@@ -525,7 +529,7 @@ fn builder_pending(coll: &Collection) -> Vec<u64> {
 #[test]
 fn an_upsert_bulk_whose_flush_keeps_an_id_succeeds_and_finishes_its_bookkeeping() {
     let (_dir, coll) = fast_insert_v2_collection_flushing_at(10);
-    crate::collection::search::pending::merge_hooks::set_unreadable(&[3]);
+    let _hook = crate::collection::search::pending::merge_hooks::set_unreadable(&[3]);
     let generation = coll.write_generation();
     let sparse = crate::index::sparse::SparseVector::new(vec![(1, 1.0)]);
     let batch: Vec<Point> = points(0..20)
@@ -589,7 +593,7 @@ fn a_flush_whose_drain_keeps_an_id_runs_every_step_and_succeeds() {
     let (_dir, coll) = fast_insert_v2_collection_flushing_at(HOLD_ALL);
     coll.upsert_bulk(&points(0..300))
         .expect("test: upsert_bulk");
-    crate::collection::search::pending::merge_hooks::set_unreadable(&[7]);
+    let _hook = crate::collection::search::pending::merge_hooks::set_unreadable(&[7]);
 
     coll.flush().expect("test: kept ids do not fail a flush");
     assert_eq!(builder_pending(&coll), vec![7]);
@@ -619,7 +623,7 @@ fn a_refused_chunk_is_retried_one_id_at_a_time_each_under_its_own_guard() {
     use crate::collection::search::pending::merge_hooks;
     let (_dir, coll) = fast_insert_v2_collection_flushing_at(HOLD_ALL);
     coll.upsert_bulk(&points(0..5)).expect("test: upsert_bulk");
-    merge_hooks::set_refused_in_a_batch(&[2]);
+    let _hook = merge_hooks::set_refused_in_a_batch(&[2]);
     let holds = merge_hooks::guard_holds();
 
     coll.flush().expect("test: flush");

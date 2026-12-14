@@ -58,7 +58,7 @@ fn a_write_after_the_prefilter_and_before_the_first_hold_is_offered() {
     let collection = rows(dir.path(), 20, &[20]);
     collection.create_index("cat").expect("test: index");
     let writer = collection.clone();
-    on_prefilter_built(move || {
+    let _hook = on_prefilter_built(move || {
         writer.upsert([row(1, "b")]).expect("test: 1 moved into b");
     });
 
@@ -79,7 +79,7 @@ fn searched_after_the_write(
 ) -> Vec<u64> {
     let seen = Rc::new(RefCell::new(None));
     let (reader, slot) = (collection.clone(), Rc::clone(&seen));
-    pause_after_row_write(move || *slot.borrow_mut() = Some(ids(&search(&reader))));
+    let _hook = pause_after_row_write(move || *slot.borrow_mut() = Some(ids(&search(&reader))));
     write(collection);
     let seen = seen.borrow_mut().take();
     seen.expect("test: the write paused")
@@ -122,12 +122,16 @@ fn the_secondary_indexes_follow_a_write_before_it_releases_its_guards() {
 /// A writer that, between every two holds, moves 1 and 2 — two rows the
 /// walk keeps — in and out of the filter's category, one leaving as the
 /// other comes back, up to `cap` times; how many times the walk released
-/// its guards, read through `releases`.
-fn toggle_kept_rows(collection: &Collection, cap: u32) -> (Rc<Cell<u32>>, Rc<Cell<bool>>) {
+/// its guards, read through `releases`. The writer stops with the guard
+/// returned first.
+fn toggle_kept_rows(
+    collection: &Collection,
+    cap: u32,
+) -> (crate::hook_guard::Armed, Rc<Cell<u32>>, Rc<Cell<bool>>) {
     let releases = Rc::new(Cell::new(0_u32));
     let active = Rc::new(Cell::new(true));
     let (writer, seen, on) = (collection.clone(), Rc::clone(&releases), Rc::clone(&active));
-    on_guard_release(move || {
+    let toggling = on_guard_release(move || {
         if !on.get() || seen.get() >= cap {
             return;
         }
@@ -141,7 +145,7 @@ fn toggle_kept_rows(collection: &Collection, cap: u32) -> (Rc<Cell<u32>>, Rc<Cel
             .upsert([row(1, first), row(2, second)])
             .expect("test: 1 and 2 toggled");
     });
-    (releases, active)
+    (toggling, releases, active)
 }
 
 /// A walk whose writer keeps changing the rows it kept between every two
@@ -154,7 +158,7 @@ fn a_walk_whose_kept_rows_a_writer_keeps_toggling_ends() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let n = 3 * WALK_BATCH as u64;
     let collection = rows(dir.path(), n, &[1, 2, 2100, 2200]);
-    let (releases, active) = toggle_kept_rows(&collection, 60);
+    let (_toggling, releases, active) = toggle_kept_rows(&collection, 60);
 
     let hits = collection
         .text_search_with_filter("common", 3, &in_b())
@@ -184,7 +188,7 @@ fn a_walk_counts_the_finishes_a_writer_keeps_failing() {
     let n = 10 * WALK_BATCH as u64;
     let deep = 3 * WALK_BATCH as u64 - 10;
     let collection = rows(dir.path(), n, &[1, 2, deep]);
-    let (releases, active) = toggle_kept_rows(&collection, 60);
+    let (_toggling, releases, active) = toggle_kept_rows(&collection, 60);
 
     let hits = collection
         .text_search_with_filter("common", 3, &in_b())
@@ -211,7 +215,7 @@ fn a_secondary_index_is_seen_only_once_it_holds_every_row() {
     let collection = rows(dir.path(), 20, &[3, 20]);
     let seen = Rc::new(RefCell::new(None));
     let (reader, slot) = (collection.clone(), Rc::clone(&seen));
-    pause_after_index_visible(move || {
+    let _hook = pause_after_index_visible(move || {
         let hits = reader
             .text_search_with_filter("common", 2, &in_b())
             .expect("test: text search");

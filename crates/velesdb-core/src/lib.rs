@@ -144,6 +144,8 @@ mod guardrails_tests;
 pub mod half_precision;
 #[cfg(test)]
 mod half_precision_tests;
+#[cfg(test)]
+pub(crate) mod hook_guard;
 #[cfg(feature = "persistence")]
 pub mod index;
 #[cfg(feature = "internal-bench")]

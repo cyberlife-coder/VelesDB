@@ -199,7 +199,7 @@ fn a_full_flush_whose_storage_flush_failed_leaves_vectors_idx_alone() {
     let before = std::fs::read(&index_file).expect("premise: vectors.idx written");
 
     coll.upsert(make_points(10, 10)).expect("test: upsert more");
-    super::flush::flush_hooks::fail_vector_flush();
+    let _hook = super::flush::flush_hooks::fail_vector_flush();
     coll.flush_full()
         .expect_err("the vector storage step failed");
 
