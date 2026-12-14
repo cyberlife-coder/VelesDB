@@ -392,6 +392,18 @@ docs(readme): update quick start guide
   fragments, and ```` ```velesql-error ```` for an example that is meant to be
   rejected — the test checks that one in reverse, so it fails the day the
   engine starts accepting it.
+- **A `curl` example that sends a body shows its JSON where it can be compared.**
+  `scripts/check-curl-openapi.py` reads every code block of `README.md` and
+  `docs/` command by command and holds each `curl` body to the request schema
+  of its operation in `docs/openapi.json`: the server ignores a field it does
+  not know, so a renamed one in an example answers 200 and does nothing. Write
+  the JSON in the command (`-d '{...}'`) or, for a long body, in a
+  here-document that feeds `-d @-`. A body kept in a file, in a variable or
+  behind a pipe is refused on a local host, a correct one included, because
+  the page does not show it. Label the fence with its shell (`bash`,
+  `powershell`, `cmd`): the quoting rules follow the label, and an unlabelled
+  block is read as POSIX shell. What the guard does not read is listed under
+  its `blind_spot` in `scripts/guards.json`.
 
 ## Contributor License Agreement (CLA)
 

@@ -293,12 +293,12 @@ Combine graph traversal with data from multiple collections using `@collection`:
 # Create a graph collection with edges
 curl -X POST http://localhost:8080/collections \
   -H "Content-Type: application/json" \
-  -d '{"name": "catalog", "type": "graph", "dimension": 4, "metric": "cosine"}'
+  -d '{"name": "catalog", "collection_type": "graph", "dimension": 4, "metric": "cosine"}'
 
 # Create a metadata collection with pricing
 curl -X POST http://localhost:8080/collections \
   -H "Content-Type: application/json" \
-  -d '{"name": "pricing", "type": "metadata"}'
+  -d '{"name": "pricing", "collection_type": "metadata_only"}'
 
 # Query: traverse catalog graph, enrich with pricing data
 curl -X POST http://localhost:8080/query \

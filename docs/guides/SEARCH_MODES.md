@@ -341,10 +341,10 @@ LIMIT 20
 ### REST API Example
 
 ```bash
-curl -X POST http://localhost:8080/collections/docs/search/sparse \
+curl -X POST http://localhost:8080/collections/docs/search \
   -H "Content-Type: application/json" \
   -d '{
-    "sparse_vector": {42: 0.8, 156: 0.3, 891: 0.5},
+    "sparse_vector": {"42": 0.8, "156": 0.3, "891": 0.5},
     "top_k": 10
   }'
 ```
@@ -404,7 +404,7 @@ curl -X POST http://localhost:8080/collections/docs/search \
   -H "Content-Type: application/json" \
   -d '{
     "vector": [0.1, 0.2, 0.3, ...],
-    "sparse_vector": {42: 0.8, 156: 0.3},
+    "sparse_vector": {"42": 0.8, "156": 0.3},
     "top_k": 10
   }'
 ```

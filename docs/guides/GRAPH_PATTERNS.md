@@ -93,7 +93,7 @@ velesdb graph doctor ./data knowledge --stub
 ```bash
 curl -X POST http://localhost:8080/collections/knowledge/graph/edges \
   -H "Content-Type: application/json" \
-  -d '{"source": 1, "target": 2, "label": "AUTHORED_BY", "properties": {"year": 2026}}'
+  -d '{"id": 1, "source": 1, "target": 2, "label": "AUTHORED_BY", "properties": {"year": 2026}}'
 ```
 
 ```rust

@@ -1141,6 +1141,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **CI guard: documented `curl` bodies against the OpenAPI request schemas.**
+  `scripts/check-curl-openapi.py` compares the body of the `curl` commands in
+  `README.md` and `docs/` with the request schema of their operation in
+  `docs/openapi.json`. The server ignores a field it does not know, so an
+  example with a renamed field answered 200 and did nothing: five examples
+  were in that case or sent to a route that does not exist
+  (`docs/getting-started.md` wrote `type` for `collection_type`, twice;
+  `docs/guides/GRAPH_PATTERNS.md` created an edge without its required `id`;
+  `docs/guides/SEARCH_MODES.md` posted to `/search/sparse`, which is not a
+  route, and wrote a sparse vector with unquoted keys, which is not JSON).
+  They are corrected. The guard reads each code region of a page command by
+  command with a small shell lexer (`scripts/doc_shell_lexer.py`: POSIX shell,
+  PowerShell and cmd quoting by fence language, substitutions,
+  here-documents, continuations), judges every URL of a request, and prints
+  what it read and could not compare as `not judged`. It runs in the
+  `doc-contract` job of `CI Success`; what it does not read is declared in
+  `scripts/guards.json`, and the rule for writers is in `CONTRIBUTING.md`
+  (Documentation Style).
+
 - **`velesql::{parse_projection_item, ProjectionItem, parse_property_path}`** (#2797):
   the MATCH RETURN item parser is also exported from `velesdb_core::velesql`,
   and builds without `persistence`, so the WASM executor projects RETURN

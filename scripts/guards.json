@@ -758,6 +758,98 @@
       ]
     },
     {
+      "script": "scripts/check-curl-openapi.py",
+      "purpose": "A `curl ... -d '{...}'` example in README.md or docs/ is a second copy of a request schema whose first copy is docs/openapi.json, and nothing compared them. No request type of the server carries `deny_unknown_fields`, so an example with a renamed field answers 200 and ignores what the reader asked for. Each code region (a fenced block, an indented block, a `<pre>` block, a one-line code span) is read command by command by scripts/doc_shell_lexer.py, as POSIX shell, PowerShell or cmd according to the fence language; a command is curl's when one of its words is `curl` or `curl.exe` by base name. Every request of a curl command carrying a data option is matched by method and path (a leading /v1 dropped) to its operation: an unknown top-level field on a closed schema, a missing or repeated field, a body that is empty or not JSON, a method or a body the operation does not have, a data option with no value or cut off from its command, and, while the host is local or a variable, a request the guard cannot attach to a route or a body written neither in the command nor in a here-document (a file, a variable, the output of a command) all fail the PR that wrote them. A request the guard read but could not compare is printed as `not judged` with the reason and counted. What it does not read is the blind spot below.",
+      "workflow": ".github/workflows/doc-contract.yml",
+      "job": "freshness",
+      "required": true,
+      "mode": "strict",
+      "self_test": "scripts.tests.test_check_curl_openapi",
+      "self_test_required": true,
+      "blind_spot": {
+        "issue": null,
+        "summary": "Top level only: a nested object (a filter, a point's payload, an item of `points`) is not descended into, and no value is type-checked, so a string where the schema wants an integer passes. Printed as `not judged` and counted, without failing: an operation whose body is not JSON (`/points/raw`, `/points/stream`); data turned into a query string by `-G`, where no body is sent; and, on a host that is neither local nor a variable, a path no route matches or a body held in a file, in a variable, in the output of a command or on a standard input no here-document feeds. Where a route matched, the route and the method are still judged. Such a body is refused on a local or variable host whatever it holds, a correct one included: the guard does not open the file, expand the variable, run the command, or follow a pipe or a `<` redirection into standard input, and the answer is to write the JSON in the command or in a here-document. Not read at all (each shape is pinned by `NotReadTests` in the self-test): a command written in running prose outside a code block or code span, and a code span that runs over several lines; another client (`wget`, HTTPie, `Invoke-RestMethod`, `fetch`, `requests.post`, an SDK); a curl command handed to another program as a string (`sh -c '...'`, `subprocess.run([...])`, a quoted JSON, TOML or YAML value); a commented-out command unless its comment lines start with `curl`; a `-F`/`--form`/`--form-string` or `-T`/`--upload-file` body; a command with no data option; HTML other than a `<pre>` block; a curl command in another directory (crates/*/README.md, sdks/, integrations/, examples/); response examples. A block is read with the quoting rules of its fence language and as POSIX shell when the language is not PowerShell or cmd, so a PowerShell or cmd example in an unlabelled or mislabelled fence is read by the wrong rules. A quote, a substitution or a here-document left open stops the reading of its region. When the word `curl` and a data option stand in what it cuts, that is a finding in a region whose language is a shell or absent, and a `not judged` line in a block of another language; when they do not, the rest of the region is not read and nothing is printed. Shell control flow is not interpreted: a keyword such as `then` or `do` is read as a command word, which finds a curl command after it but follows no branch, loop variable or function; a `((` arithmetic command holding `<<` is read as a here-document. A curl option that takes a value and is missing from the guard's table has its value read as a plain word; the URLs of a request are then its `--url` values and every plain word that looks like a URL, or the first plain word when none does. Two data options are judged as two bodies, where curl joins them with `&`. A field the handler accepts through a serde alias but the spec does not publish is refused: the published name is the one to document. An open schema (`additionalProperties`, `oneOf`, `anyOf`, or no declared property) accepts any field, and an elision does not excuse a required one. A body sent to another service on a local host is refused like a mistyped route, because the two cannot be told apart; none is documented in the tree, and the day one is, the answer is a host rule in the guard, not an ignore marker."
+      },
+      "required_via": "doc-contract",
+      "must_refuse": [
+        {
+          "vector": "a renamed field the server would ignore, the shape docs/getting-started.md carried (`type` for `collection_type`)",
+          "files": {
+            "docs/openapi.json": "{\"openapi\": \"3.1.0\", \"paths\": {\"/collections\": {\"post\": {\"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/CreateCollectionRequest\"}}}}}}}, \"components\": {\"schemas\": {\"CreateCollectionRequest\": {\"type\": \"object\", \"required\": [\"name\"], \"properties\": {\"name\": {}, \"dimension\": {}, \"collection_type\": {}}}}}}\n",
+            "docs/guides/TOUR.md": "# Tour\n\n```bash\ncurl -X POST http://localhost:8080/collections \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"name\": \"docs\", \"type\": \"graph\"}'\n```\n"
+          },
+          "accepts": {
+            "docs/openapi.json": "{\"openapi\": \"3.1.0\", \"paths\": {\"/collections\": {\"post\": {\"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/CreateCollectionRequest\"}}}}}}}, \"components\": {\"schemas\": {\"CreateCollectionRequest\": {\"type\": \"object\", \"required\": [\"name\"], \"properties\": {\"name\": {}, \"dimension\": {}, \"collection_type\": {}}}}}}\n",
+            "docs/guides/TOUR.md": "# Tour\n\n```bash\ncurl -X POST http://localhost:8080/collections \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"name\": \"docs\", \"collection_type\": \"graph\"}'\n```\n"
+          },
+          "argv": [
+            "--root",
+            "{root}"
+          ]
+        },
+        {
+          "vector": "a route the spec does not have, the shape docs/guides/SEARCH_MODES.md carried (`/search/sparse`)",
+          "files": {
+            "docs/openapi.json": "{\"openapi\": \"3.1.0\", \"paths\": {\"/collections\": {\"post\": {\"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/CreateCollectionRequest\"}}}}}}}, \"components\": {\"schemas\": {\"CreateCollectionRequest\": {\"type\": \"object\", \"required\": [\"name\"], \"properties\": {\"name\": {}, \"dimension\": {}, \"collection_type\": {}}}}}}\n",
+            "docs/guides/TOUR.md": "# Tour\n\n```bash\ncurl -X POST http://localhost:8080/collections/docs/search/sparse \\\n  -d '{\"top_k\": 10}'\n```\n"
+          },
+          "accepts": {
+            "docs/openapi.json": "{\"openapi\": \"3.1.0\", \"paths\": {\"/collections\": {\"post\": {\"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/CreateCollectionRequest\"}}}}}}}, \"components\": {\"schemas\": {\"CreateCollectionRequest\": {\"type\": \"object\", \"required\": [\"name\"], \"properties\": {\"name\": {}, \"dimension\": {}, \"collection_type\": {}}}}}}\n",
+            "docs/guides/TOUR.md": "# Tour\n\n```bash\ncurl http://localhost:8080/collections/docs/search/sparse\n```\n"
+          },
+          "argv": [
+            "--root",
+            "{root}"
+          ]
+        },
+        {
+          "vector": "a body that is not JSON, the shape docs/guides/SEARCH_MODES.md carried (unquoted keys)",
+          "files": {
+            "docs/openapi.json": "{\"openapi\": \"3.1.0\", \"paths\": {\"/collections\": {\"post\": {\"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/CreateCollectionRequest\"}}}}}}}, \"components\": {\"schemas\": {\"CreateCollectionRequest\": {\"type\": \"object\", \"required\": [\"name\"], \"properties\": {\"name\": {}, \"dimension\": {}, \"collection_type\": {}}}}}}\n",
+            "README.md": "# Tour\n\n```bash\ncurl -X POST http://localhost:8080/collections \\\n  -d '{\"name\": \"docs\", extra: {42: 0.8}}'\n```\n"
+          },
+          "accepts": {
+            "docs/openapi.json": "{\"openapi\": \"3.1.0\", \"paths\": {\"/collections\": {\"post\": {\"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/CreateCollectionRequest\"}}}}}}}, \"components\": {\"schemas\": {\"CreateCollectionRequest\": {\"type\": \"object\", \"required\": [\"name\"], \"properties\": {\"name\": {}, \"dimension\": {}, \"collection_type\": {}}}}}}\n",
+            "README.md": "# Tour\n\n```bash\ncurl -X POST http://localhost:8080/collections \\\n  -d '{\"name\": \"docs\", \"collection_type\": \"graph\"}'\n```\n"
+          },
+          "argv": [
+            "--root",
+            "{root}"
+          ]
+        },
+        {
+          "vector": "an undeclared field under a comment holding an apostrophe, run by /usr/bin/curl",
+          "files": {
+            "docs/openapi.json": "{\"openapi\": \"3.1.0\", \"paths\": {\"/collections\": {\"post\": {\"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/CreateCollectionRequest\"}}}}}}}, \"components\": {\"schemas\": {\"CreateCollectionRequest\": {\"type\": \"object\", \"required\": [\"name\"], \"properties\": {\"name\": {}, \"dimension\": {}, \"collection_type\": {}}}}}}\n",
+            "docs/guides/TOUR.md": "# Tour\n\n```bash\n# don't forget the header\n/usr/bin/curl -X POST http://localhost:8080/collections \\\n  -d '{\"name\": \"docs\", \"dimenson\": 4}'\n```\n"
+          },
+          "accepts": {
+            "docs/openapi.json": "{\"openapi\": \"3.1.0\", \"paths\": {\"/collections\": {\"post\": {\"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/CreateCollectionRequest\"}}}}}}}, \"components\": {\"schemas\": {\"CreateCollectionRequest\": {\"type\": \"object\", \"required\": [\"name\"], \"properties\": {\"name\": {}, \"dimension\": {}, \"collection_type\": {}}}}}}\n",
+            "docs/guides/TOUR.md": "# Tour\n\n```bash\n# don't forget the header\n/usr/bin/curl -X POST http://localhost:8080/collections \\\n  -d '{\"name\": \"docs\", \"dimension\": 4}'\n```\n"
+          },
+          "argv": [
+            "--root",
+            "{root}"
+          ]
+        },
+        {
+          "vector": "a body held in a file on a local host, which the guard does not open",
+          "files": {
+            "docs/openapi.json": "{\"openapi\": \"3.1.0\", \"paths\": {\"/collections\": {\"post\": {\"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/CreateCollectionRequest\"}}}}}}}, \"components\": {\"schemas\": {\"CreateCollectionRequest\": {\"type\": \"object\", \"required\": [\"name\"], \"properties\": {\"name\": {}, \"dimension\": {}, \"collection_type\": {}}}}}}\n",
+            "docs/guides/TOUR.md": "# Tour\n\n```bash\ncurl -X POST http://localhost:8080/collections \\\n  -d @body.json\n```\n"
+          },
+          "accepts": {
+            "docs/openapi.json": "{\"openapi\": \"3.1.0\", \"paths\": {\"/collections\": {\"post\": {\"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/CreateCollectionRequest\"}}}}}}}, \"components\": {\"schemas\": {\"CreateCollectionRequest\": {\"type\": \"object\", \"required\": [\"name\"], \"properties\": {\"name\": {}, \"dimension\": {}, \"collection_type\": {}}}}}}\n",
+            "docs/guides/TOUR.md": "# Tour\n\n```bash\ncurl -X POST http://localhost:8080/collections \\\n  -d @- <<'EOF'\n{\"name\": \"docs\"}\nEOF\n```\n"
+          },
+          "argv": [
+            "--root",
+            "{root}"
+          ]
+        }
+      ]
+    },
+    {
       "script": "scripts/check-promise-contract.py",
       "purpose": "The promise-contract registry stays valid.",
       "workflow": ".github/workflows/promise-contract.yml",
