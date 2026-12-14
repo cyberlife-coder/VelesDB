@@ -196,7 +196,7 @@ on it is refused by the engine (`VELES-009`).
 | `collection_name` | `"haystack_documents"` | VelesDB collection name |
 | `embedding_dim` | `768` | Embedding vector dimension |
 | `metric` | `"cosine"` | Distance metric: `"cosine"`, `"euclidean"`, `"dot"`, `"hamming"`, or `"jaccard"` |
-| `scroll_limit` | `10_000` | Max documents returned by `filter_documents()`; raise for collections bigger than this |
+| `scroll_limit` | `None` | Optional cap on `filter_documents()`. `None` is no cap: every matching document is returned. A filter that matches more documents than the cap raises a `RuntimeError` naming it |
 
 `embedding_dim` and `metric` create the collection. On a collection that
 already exists they must be its own (any alias of the metric is accepted):
@@ -221,7 +221,7 @@ processes from one `velesdb-server` instead.
 | `write_documents_streaming(documents, policy, sparse_vectors=None, batch_size=100)` | Same `DuplicatePolicy` semantics as `write_documents`, but sent through the streaming channel in `batch_size`-sized chunks — better throughput for large bulk loads. See "Note on streaming ingestion" below |
 | `enable_streaming(config=None)` | Enable the streaming channel the two streaming writes need. See "Note on streaming ingestion" below |
 | `flush()` | Flush pending changes to disk. See "Note on streaming ingestion" below |
-| `filter_documents(filters)` | Scroll the documents a Haystack filter selects, up to `scroll_limit`, each with its `embedding` and `blob`. See "Note on filters" below |
+| `filter_documents(filters)` | Every document a Haystack filter selects, each with its `embedding` and `blob`; with a `scroll_limit`, more matches than it raise a `RuntimeError` naming the cap. See "Note on filters" below |
 | `embedding_retrieval(query_embedding, top_k, filters, scale_score, fusion=None, fusion_params=None, return_embedding=False)` | Vector similarity search; `return_embedding=True` returns each document with its `embedding` (off by default, as in Haystack's own stores; `VelesDBEmbeddingRetriever` takes it too). `fusion` selects a `velesdb.FusionStrategy` (`"average"`, `"maximum"`, `"rrf"`, `"weighted_rrf"`, `"weighted"`, `"relative_score"` / `"rsf"`) applied via `Collection.multi_query_search`, changing the ranking; `fusion_params` configures it (e.g. `{"dense_weight": 0.7, "sparse_weight": 0.3}` for `"rsf"`, `{"weights": [...]}` for `"weighted_rrf"`). `filters` restrict a fused search as they do a dense one. A `fusion_params` key the strategy does not read, or `fusion_params` without `fusion`, is refused with a `ValueError` |
 | `sparse_embedding_retrieval(query_sparse_embedding, top_k=10, filters=None, scale_score=False, return_embedding=False, sparse_index_name=None)` | Sparse search: the score is the sparse inner product, `scale_score=True` maps it to `[0, 1]` (`expit(sim / 100)`). See "Sparse and hybrid retrieval" above |
 | `hybrid_retrieval(query_embedding, query_sparse_embedding, top_k=10, filters=None, return_embedding=False, sparse_index_name=None)` | Dense and sparse search in one, fused by the engine, always by reciprocal rank fusion (no fusion parameter); the score is the fused one, higher for a closer document |

@@ -506,8 +506,9 @@ def test_scroll_limit_is_respected() -> None:
         Document(id="r", content="one", embedding=[0.1]),
         Document(id="s", content="two", embedding=[0.2]),
     ])
-    # With scroll_limit=1 the fake scroll caps at 1 result.
-    assert len(store.filter_documents()) == 1
+    # Two documents match a cap of one: a cap never cuts the answer short.
+    with pytest.raises(RuntimeError, match="scroll_limit=1"):
+        store.filter_documents()
 
 
 def test_delete_documents() -> None:

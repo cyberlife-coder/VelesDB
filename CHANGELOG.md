@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — Haystack: `filter_documents` returns every matching
+  document** (integrations, 2026-12-14). It stopped at `scroll_limit`
+  documents (10 000 by default) and returned them as if they were all. A
+  collection of 10 001 documents answered 10 000, and nothing said that
+  one was missing. After: it pages through every match. `scroll_limit` is
+  an optional cap with a default of `None` (no cap). When a filter matches
+  more documents than a cap, it raises a `RuntimeError` that names the cap
+  instead of returning the first documents. A cap below 1, a `bool` or a
+  float is refused at construction.
+  **What to change:** drop `scroll_limit=` if it was only raised to get
+  every document. If you used it to keep a large result small, catch the
+  `RuntimeError` or narrow the filters.
+
 - **BREAKING — Integrations: every numeric argument is read the same way**
   (integrations, 2026-12-14). Each validator had its own `isinstance` test,
   which caused these problems:

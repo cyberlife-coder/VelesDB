@@ -61,7 +61,6 @@ __all__ = ["VelesDBDocumentStore"]
 _DEFAULT_COLLECTION = "haystack_documents"
 _DEFAULT_DIMENSION = 768
 _DEFAULT_METRIC = "cosine"
-_DEFAULT_SCROLL_LIMIT = 10_000
 #: The divisor Haystack's stores apply to an inner product before ``expit``
 #: (``haystack.document_stores.in_memory``): the same raw score reads the
 #: same scaled score here as there.
@@ -182,8 +181,11 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         embedding_dim: Dimensionality of the embedding vectors.
         metric: Distance metric: ``"cosine"``, ``"euclidean"``, ``"dot"``,
             ``"hamming"``, or ``"jaccard"``.
-        scroll_limit: Maximum documents returned by :meth:`filter_documents`.
-            Increase this value when your collection exceeds 10 000 documents.
+        scroll_limit: An optional cap on what :meth:`filter_documents`
+            returns. ``None`` (the default) is no cap: every matching
+            document is returned. A filter that matches more documents than
+            the cap raises a ``RuntimeError`` naming it — a cap never cuts
+            the answer short in silence.
     """
 
     def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -192,13 +194,13 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         collection_name: str = _DEFAULT_COLLECTION,
         embedding_dim: int = _DEFAULT_DIMENSION,
         metric: str = _DEFAULT_METRIC,
-        scroll_limit: int = _DEFAULT_SCROLL_LIMIT,
+        scroll_limit: Optional[int] = None,
     ) -> None:
         self._path = validate_path(path)
         self._collection_name = validate_collection_name(collection_name)
         self._embedding_dim = embedding_dim
         self._metric = validate_metric(metric)
-        self._scroll_limit = scroll_limit
+        self._scroll_limit = None if scroll_limit is None else require_count("scroll_limit", scroll_limit)
         self._db: Optional[Any] = None
         self._collection: Optional[Any] = None
         self._streaming: Optional[dict] = None
@@ -277,13 +279,13 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         used by Haystack is stripped because this DocumentStore stores
         metadata flat in the VelesDB payload.
 
-        The real SDK returns ``Iterator[List[Dict]]`` and has no ``limit``
-        kwarg, so we drive the iterator ourselves and stop once
-        ``self._scroll_limit`` documents have been collected. Increase
-        ``scroll_limit`` on the constructor for collections larger than
-        the default 10 000.
+        Every matching document is returned: the binding's scroll is paged
+        through to its end. With a ``scroll_limit``, a filter that matches
+        more documents than it raises instead of returning the first ones.
 
         Raises:
+            RuntimeError: When more documents match than ``scroll_limit``;
+                the message names the cap.
             NotImplementedError: When *filters* uses an operator VelesDB
                 does not support.
             ValueError: When *filters* is structurally malformed.
@@ -295,11 +297,18 @@ class VelesDBDocumentStore(CollectionAdminMixin):
             return documents
         _refuse_unselectable(col, veles_filter)
         for batch in col.scroll(filter=veles_filter):
-            for raw in batch:
-                if len(documents) >= self._scroll_limit:
-                    return documents
-                documents.append(_result_to_doc(raw, embedding=embedding_of(raw)))
+            documents.extend(_result_to_doc(raw, embedding=embedding_of(raw)) for raw in batch)
+            self._refuse_past_the_cap(len(documents))
         return documents
+
+    def _refuse_past_the_cap(self, count: int) -> None:
+        """Raise when *count* matching documents exceed ``scroll_limit``."""
+        if self._scroll_limit is not None and count > self._scroll_limit:
+            raise RuntimeError(
+                f"filter_documents matched more than scroll_limit={self._scroll_limit} "
+                "documents, and a cap does not cut the answer short: narrow the "
+                "filters, or build the store with a larger scroll_limit (None: no cap)"
+            )
 
     def write_documents(
         self,

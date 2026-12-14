@@ -145,8 +145,7 @@ def _enforce_fail_policy(col: Any, int_id_map: Dict[int, str]) -> None:
     different string ID (a point id collision across writes).
 
     Uses point-by-point ``col.get(int_ids)`` — O(batch_size) — instead of
-    a full scroll, so collections larger than ``scroll_limit`` are still
-    correctly enforced.
+    a full scroll: the cost follows the batch, not the collection.
     """
     existing_points: List[Any] = col.get(list(int_id_map.keys()))
     conflicts: List[str] = []
@@ -176,8 +175,8 @@ def _filter_skip_policy(
     integer ID does not already exist in the collection.
 
     Uses point-by-point ``col.get(int_ids)`` — same O(batch_size) shape as
-    :func:`_enforce_fail_policy` — so collections larger than
-    ``scroll_limit`` are still correctly handled.
+    :func:`_enforce_fail_policy`: the cost follows the batch, not the
+    collection.
     """
     existing_points: List[Any] = col.get(list(int_id_map.keys()))
     existing_int_ids: set[int] = {
