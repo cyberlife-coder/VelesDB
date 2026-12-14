@@ -95,8 +95,19 @@ had); every version on the line that one of our package names
 introduces is the one its train declares, a workspace crate being held to the
 workspace version and `velesdb-memory` with its Node addon to theirs; and the
 line carries the new value. That is what the script above writes, so the
-release passes. Any other edit of a stamp line is refused, on `main` and on
-`develop` alike: a stamp corrected by hand, a date changed on a stamped line
+release passes.
+
+One edit of a stamp line needs no release: a catch-up. A stamp line that is
+stale against an owner the diff does not move, because a release missed it,
+may be rewritten with the version that owner declares and nothing else, into a
+line that carries no other stray version. The memory line of `ROADMAP.md` was
+one: the release to 0.18.0 left it naming 0.17.1, and no later release
+rewrites it, so the catch-up is the only fix it has. A wrong value, any other
+change to the line, an edit of a line that is already current, and a line
+current at the base whose owner goes back in the diff are not catch-ups.
+
+Any other edit of a stamp line is refused, on `main` and on `develop` alike: a
+stamp set by hand to any value but its owner's, a date changed on a stamped line
 (the `*Version X.Y.Z -- Last updated: …*` header of a guide included), a stamp
 line removed or reworded until no rule matches it, a stamp set to the other
 train's version, stamps that arrive in a diff where no owning version moves —
@@ -111,9 +122,12 @@ tree on that same pull request:
 [`check-doc-freshness.py --guard versions`](../../scripts/check-doc-freshness.py)
 for every current-version claim of the pages it sweeps (a footer, `workspace
 X.Y.Z`, a package name beside its version in a sentence or a table),
-`check-version-sync.py` for the `covers vX.Y.Z` of `ROADMAP.md` and the
-manifests it lists, and the stamp guard's own pass over the tree for an
-`Applies to: velesdb-core X.Y.Z` footer.
+`check-version-sync.py` for the `covers vX.Y.Z` of `ROADMAP.md`, the
+manifests it lists and the memory train's lines it holds (`MEMORY_TARGETS`:
+the memory line of `ROADMAP.md` and of `ARCHITECTURE.md`, the crates.io row
+of the channel table below, the READMEs and lockfiles), and the stamp guard's
+own pass over the tree for an `Applies to: velesdb-core X.Y.Z` footer. A stamp
+found stale that way is fixed by a catch-up.
 
 ### 2. Update CHANGELOG.md
 

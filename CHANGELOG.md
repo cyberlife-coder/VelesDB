@@ -1649,6 +1649,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other change to the line, an edit of a line that is already current, and
   a stamp current at the base whose owner goes back are refused as before;
   a refused edit that carries a stray now names it.
+  `docs/contributing/RELEASE.md` and `scripts/guards.json` state the rule,
+  and the registry names what a catch-up cannot reach.
 - **The version-stamp guard holds each stamp to the train that owns it**
   (tooling, 2026-12-14). The guard's text said every stamp of a changed
   line carries the value its owner now has; the code accepted the value of
