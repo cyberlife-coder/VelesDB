@@ -11,7 +11,7 @@ from typing import Any, List, Optional
 from langchain_core.documents import Document
 
 from velesdb_common.arguments import refuse_unknown_kwargs
-from velesdb_common.statements import refuse_collection_param
+from velesdb_common.statements import admit_collections, refuse_collection_param
 from velesdb_common.graph_ops_base import MATCH_OPTIONS, GraphOpsBase
 from langchain_velesdb._common import query_row_to_doc
 from langchain_velesdb.security import validate_query
@@ -54,8 +54,8 @@ class GraphOpsMixin(GraphOpsBase):
                 the statement writes or changes the schema (``INSERT``,
                 ``UPDATE``, ``DELETE``, DDL — those run through
                 ``Database.execute_query``) or is neither a ``SELECT`` nor
-                a ``MATCH``, or if it names another collection than the
-                store's.
+                a ``MATCH``, or if it may read another collection than the
+                store's (:func:`velesdb_common.statements.admit_collections`).
             RuntimeError: If the statement is an aggregate and the
                 installed ``velesdb`` answers it with points (the
                 published 8.2.0 wheel does).
@@ -81,12 +81,16 @@ class GraphOpsMixin(GraphOpsBase):
 
         Raises:
             SecurityError: If query fails validation.
-            ValueError: If the store's collection does not exist yet, or
-                ``params`` holds ``_collection``, which would run the
-                statement on another collection.
+            ValueError: If the store's collection does not exist yet; if
+                the statement may read another collection than the store's
+                (:func:`velesdb_common.statements.admit_collections`: a
+                subquery, a ``MATCH`` node annotation naming another
+                collection); or if ``params`` holds ``_collection``, which
+                would run the statement on another collection.
         """
         refuse_unknown_kwargs("match_query", kwargs, MATCH_OPTIONS)
         validate_query(query_str)
+        admit_collections("match_query", query_str, self.collection_name)
         refuse_collection_param("match_query", params, self.collection_name)
         collection = self._statement_collection()
         results = collection.match_query(query_str, params=params, **kwargs)

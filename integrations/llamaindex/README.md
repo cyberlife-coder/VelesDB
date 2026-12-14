@@ -520,22 +520,29 @@ collection's points: on it `aggregate()` raises a `RuntimeError` that says
 so, because those points are not the answer.
 
 `velesql()` and `aggregate()` run `SELECT` and `MATCH` statements on the
-store's own collection. A statement that writes or changes the schema
-(`INSERT`, `UPDATE`, `DELETE`, `DROP COLLECTION`, ...), one that is neither
-(`SHOW`, `FLUSH`, ...) and a statement that may read another collection are
-refused with a `ValueError` before anything runs; DDL and DML go through
-`velesdb.Database.execute_query`.
-A statement may read another collection when its `FROM` names one, and
-whenever it has a `JOIN`, `UNION`, `INTERSECT` or `EXCEPT`: the parse does not
-name those collections, so they are refused whatever they name and run through
-`Database.execute_query`. A `_collection` parameter is refused too (by
-`match_query` as well); `explain()` refuses the same collections.
+store's own collection. A statement is parsed by the engine's grammar and
+then read token by token: a word inside a `'literal'`, a `"quoted"` or
+backtick-quoted name, or a `--` comment is never taken for a clause. Refused
+with a `ValueError` before anything runs:
+
+- a statement that writes or changes the schema (`INSERT`, `UPDATE`,
+  `DELETE`, `DROP COLLECTION`, ...) and one that is neither (`SHOW`,
+  `FLUSH`, ...) — DDL and DML go through `velesdb.Database.execute_query`;
+- `SELECT EDGES`, which reads edges, not points: it is not supported here;
+- a `FROM`, or a `MATCH` node annotation (`(a@name)`), naming another
+  collection — the store's own name is admitted;
+- every construct whose collections the parse does not name, whatever they
+  name, the store's own included: a `JOIN`, a `UNION`, `INTERSECT` or
+  `EXCEPT`, and a subquery (any `SELECT` past the statement's own) — run
+  those through `Database.execute_query`;
+- a `_collection` parameter.
+
+`match_query()` and `explain()` refuse the same collections.
 
 > **Cross-collection `@collection` MATCH is not available through the LlamaIndex
-> integration.** `velesql()` delegates to a single `velesdb.Collection`, which
-> cannot resolve `@collection`-annotated nodes from *other* collections — that
-> requires `Database`-level routing. For cross-collection MATCH, use the core
-> `velesdb.Database` API or the [REST server](https://github.com/cyberlife-coder/VelesDB)
+> integration.** `velesql()` delegates to a single `velesdb.Collection`,
+> and an annotation naming another collection is refused. For cross-collection
+> MATCH, use the core `velesdb.Database` API or the [REST server](https://github.com/cyberlife-coder/VelesDB)
 > directly. (Tracked in `docs/reference/ECOSYSTEM_PARITY.md`, action item #7.)
 
 ## Graph Retrieval

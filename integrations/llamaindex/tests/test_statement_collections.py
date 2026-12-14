@@ -12,7 +12,7 @@ def store(make_store):
     built = make_store()
     built.add([text_node("a", cat="a"), text_node("b", cat="b")])
     other = built._get_db().create_collection("other", dimension=8, metric="cosine")
-    other.upsert([{"id": 99, "vector": [1.0] + [0.0] * 7, "payload": {"text": "OTHER", "cat": "a"}}])
+    other.upsert([{"id": 99, "vector": [1.0] + [0.0] * 7, "payload": {"text": "OTHER", "cat": "a", "pin": 4242}}])
     return built
 
 
@@ -31,3 +31,58 @@ def store(make_store):
 def test_another_collection_is_refused_by_every_method(store, call):
     with pytest.raises(ValueError, match="this store's collection 'docs'"):
         call(store)
+
+
+# Review r3 H1: what the reviewer ran, each reading the other collection.
+SUBQUERY = "SELECT * FROM docs WHERE cat < (SELECT COUNT(*) FROM other WHERE pin > 4241) LIMIT 5"
+
+
+@pytest.mark.parametrize(
+    "call, construct",
+    [
+        (lambda s: s.velesql(SUBQUERY), "a subquery"),
+        (lambda s: s.aggregate("SELECT COUNT(*) FROM docs WHERE cat < (SELECT MAX(pin) FROM other)"), "a subquery"),
+        (lambda s: s.aggregate(
+            "SELECT cat, COUNT(*) FROM docs GROUP BY cat HAVING COUNT(*) > (SELECT MAX(pin) FROM other)"
+        ), "a subquery"),
+        (lambda s: s.velesql("MATCH (a) WHERE a.pin = (SELECT MAX(pin) FROM other) RETURN a LIMIT 5"), "a subquery"),
+        (lambda s: s.explain(SUBQUERY), "a subquery"),
+        (lambda s: s.velesql("SELECT * FROM docs WHERE cat = 'z' -- it's\nUNION SELECT * FROM other WHERE cat = 'a'"), "a UNION"),
+        (lambda s: s.velesql("SELECT * FROM docs WHERE `it's` = 1 UNION SELECT * FROM other WHERE `x'` = 1"), "a UNION"),
+        (lambda s: s.velesql("MATCH (a@other) RETURN a LIMIT 5"), "a MATCH node annotation names 'other'"),
+        (lambda s: s.match_query("MATCH (a@other) RETURN a LIMIT 5"), "a MATCH node annotation names 'other'"),
+        (lambda s: s.match_query(
+            "MATCH (a) WHERE a.pin = (SELECT MAX(pin) FROM other) RETURN a LIMIT 5"
+        ), "a subquery"),
+    ],
+    ids=[
+        "count-binary-search", "aggregate-subquery", "having-subquery", "match-subquery", "explain-subquery",
+        "union-after-comment-quote", "union-after-backtick-quote", "annotation", "match-query-annotation",
+        "match-query-subquery",
+    ],
+)
+def test_a_statement_that_reads_another_collection_is_refused_by_name(store, call, construct):
+    with pytest.raises(ValueError) as refusal:
+        call(store)
+
+    assert f"this store's collection 'docs', and {construct}" in str(refusal.value)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "SELECT * FROM docs WHERE `union` = 1 OR cat = 'a' LIMIT 5",
+        "SELECT * FROM docs WHERE cat = 'a' LIMIT 5 -- no union here",
+        "SELECT * FROM docs WHERE cat = 'a' OR cat = 'union' LIMIT 5",
+    ],
+    ids=["backtick-name", "comment", "literal"],
+)
+def test_a_word_in_a_name_a_comment_or_a_literal_still_reads(store, statement):
+    got = store.velesql(statement)
+
+    assert got.ids and "OTHER" not in str(got)
+
+
+def test_select_edges_is_not_supported_here(store):
+    with pytest.raises(ValueError, match="SELECT EDGES.*not supported"):
+        store.velesql("SELECT EDGES FROM docs LIMIT 5")

@@ -307,17 +307,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that writes or changes the schema, one that is neither a `SELECT` nor a
   `MATCH` (`SHOW`, `DESCRIBE`, `EXPLAIN`, `FLUSH`, `TRAIN`), and a
   statement that may read another collection than the store's are refused
-  with a `ValueError` before anything runs: a `FROM` naming another
-  collection; a `JOIN`, `UNION`, `INTERSECT` or `EXCEPT`, whose other
-  collections the parse does not name on any binding, whatever they name;
-  and a `_collection` parameter (also refused by `match_query`).
-  `explain()` refuses the same collections. An aggregate returns its rows — as `Document`s from
+  with a `ValueError` before anything runs. The collections are read from
+  the statement's tokens (`velesdb_common.statements.lex`: `'...'` literals
+  with `''`, `"..."` and backtick-quoted names, `--` and `/* */` comments),
+  never from its text: a `FROM` or a `MATCH` node annotation (`(a@name)`)
+  naming another collection; every construct whose collections the parse
+  does not name on any binding, whatever they name, the store's own
+  included — a `JOIN`, a `UNION`, `INTERSECT` or `EXCEPT`, and a subquery
+  (any `SELECT` past the statement's own: `WHERE n < (SELECT COUNT(*) FROM
+  other ...)` read the other collection's values into the answer); and a
+  `_collection` parameter. `SELECT EDGES` is refused as not supported here
+  (it reads edges, not points). `match_query()` and `explain()` refuse the
+  same collections. A word inside a literal, a quoted name or a comment
+  (``WHERE `union` = 1``, `-- no union here`) is not a clause and is
+  admitted. An aggregate returns its rows — as `Document`s from
   LangChain's `query()`, as dicts from the new `aggregate()` of both
   stores — and where the installed wheel answers it with points, a
   `RuntimeError` says so instead of returning them; LlamaIndex's
   `velesql()` refuses an aggregate on every binding and names
   `store.aggregate`.
-  **What to change:** run DDL and DML, a `JOIN` and a compound query
+  **What to change:** run DDL and DML, `SELECT EDGES`, a `JOIN`, a
+  compound query, a subquery and a `MATCH` annotating another collection
   through `velesdb.Database.execute_query`; drop a `_collection`
   parameter; read a plan with `explain()`; put the
   store's own collection name in `FROM` (and in

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, List, Optional, Tuple
+from typing import Any, Iterator, List, Optional, Tuple
 
 from velesdb_common._binding import load_binding
 from velesdb_common.aggregates import is_aggregate_row
@@ -27,12 +27,8 @@ OTHER = "other"
 # How the parser names an aggregate in ``ParsedStatement.columns``. A plain
 # column may carry the same name, so the SELECT list is also read for the call.
 _AGGREGATE_COLUMNS = frozenset({"Count", "Sum", "Avg", "Min", "Max"})
-_SELECT_LIST = re.compile(r"\bselect\b(.*?)\bfrom\b", re.IGNORECASE | re.DOTALL)
-
 # A compound query's set operators: the parse names the first FROM only.
-_SET_OPERATOR = re.compile(r"\b(UNION|INTERSECT|EXCEPT)\b", re.IGNORECASE)
-# What a set operator inside a literal or a quoted name is not.
-_QUOTED = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"")
+_SET_OPERATORS = ("UNION", "INTERSECT", "EXCEPT")
 #: The query parameter that points a statement at another collection.
 COLLECTION_PARAM = "_collection"
 
@@ -41,6 +37,43 @@ _NOT_A_READ = {
     DDL: "changes the schema",
     OTHER: "is not a SELECT or a MATCH",
 }
+
+# VelesQL's lexical forms (the engine's ``grammar.pest``): a ``'...'``
+# literal with ``''`` for a quote, a ``"..."`` name with ``""`` for one, a
+# backtick-quoted name, a ``$name`` parameter and a ``--`` comment. A
+# ``/* */`` comment is read as one too, so that no word inside one is ever
+# taken for a clause. No alternative can match one text two ways, so a scan
+# is linear in the statement's length.
+_TOKEN = re.compile(
+    r"""
+    (?P<space>\s+)
+    |(?P<line_comment>--[^\n]*)
+    |(?P<block_comment>/\*.*?\*/)
+    |(?P<string>'(?:[^']|'')*')
+    |(?P<quoted>"(?:[^"]|"")*")
+    |(?P<backticked>`[^`]*`)
+    |(?P<parameter>\$[A-Za-z_][A-Za-z0-9_]*)
+    |(?P<word>[A-Za-z_][A-Za-z0-9_]*)
+    |(?P<number>[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)
+    |(?P<symbol>[^'"`])
+    """,
+    re.VERBOSE | re.DOTALL,
+)
+_SKIPPED = frozenset({"space", "line_comment", "block_comment"})
+_OPENED = {"'": "literal", '"': "quoted name", "`": "quoted name", "/": "comment"}
+
+
+@dataclass(frozen=True)
+class Token:
+    """One VelesQL token.
+
+    ``kind`` is ``word`` (a keyword or a bare name, as written), ``name``
+    (a quoted name, unquoted), ``string`` (a literal's value),
+    ``parameter`` (without its ``$``), ``number`` or ``symbol``.
+    """
+
+    kind: str
+    text: str
 
 
 @dataclass(frozen=True)
@@ -51,6 +84,56 @@ class Statement:
     collection: Optional[str]
 
 
+def _token(found: "re.Match[str]") -> Optional[Token]:
+    kind, text = found.lastgroup or "symbol", found.group()
+    if kind in _SKIPPED:
+        return None
+    if kind == "string":
+        return Token("string", text[1:-1].replace("''", "'"))
+    if kind == "quoted":
+        return Token("name", text[1:-1].replace('""', '"'))
+    if kind == "backticked":
+        return Token("name", text[1:-1])
+    if kind == "parameter":
+        return Token("parameter", text[1:])
+    return Token(kind, text)
+
+
+def lex(query_str: str) -> List[Token]:
+    """Split ``query_str`` into VelesQL tokens; comments are dropped.
+
+    Every own-collection check reads these tokens, so a word inside a
+    literal, a quoted name or a comment is never taken for a clause, and a
+    clause after a quote inside a comment is never hidden.
+
+    Raises:
+        ValueError: a literal, a quoted name or a ``/*`` comment is not closed.
+    """
+    tokens: List[Token] = []
+    position = 0
+    while position < len(query_str):
+        found = _TOKEN.match(query_str, position)
+        if found is None or (found.lastgroup == "symbol" and query_str.startswith("/*", position)):
+            opened = _OPENED.get(query_str[position], "construct")
+            raise ValueError(
+                f"the statement has an unterminated {opened} at offset {position}, "
+                "so it cannot be checked"
+            )
+        token = _token(found)
+        if token is not None:
+            tokens.append(token)
+        position = found.end()
+    return tokens
+
+
+def _is(token: Token, word: str) -> bool:
+    return token.kind == "word" and token.text.upper() == word
+
+
+def _words(tokens: List[Token]) -> List[str]:
+    return [token.text.upper() for token in tokens if token.kind == "word"]
+
+
 def _parse(query_str: str) -> Any:
     velesdb = load_binding()
     try:
@@ -59,18 +142,38 @@ def _parse(query_str: str) -> Any:
         raise ValueError(str(exc)) from exc
 
 
-def _calls_an_aggregate(query_str: str, columns: List[str]) -> bool:
+def _read(query_str: str) -> Tuple[Any, List[Token]]:
+    """The engine's parse of ``query_str`` and its tokens."""
+    return _parse(query_str), lex(query_str)
+
+
+def _select_list(tokens: List[Token]) -> List[Token]:
+    """The tokens between the first ``SELECT`` and its ``FROM``."""
+    start = next((index for index, token in enumerate(tokens) if _is(token, "SELECT")), None)
+    if start is None:
+        return []
+    listed: List[Token] = []
+    depth = 0
+    for token in tokens[start + 1:]:
+        if depth == 0 and _is(token, "FROM"):
+            break
+        if token.kind == "symbol":
+            depth += (token.text == "(") - (token.text == ")")
+        listed.append(token)
+    return listed
+
+
+def _calls_an_aggregate(tokens: List[Token], columns: List[str]) -> bool:
     """Whether a column the parser names like an aggregate is one, called."""
-    names = _AGGREGATE_COLUMNS.intersection(columns)
-    select_list = _SELECT_LIST.search(query_str)
-    if not names or select_list is None:
-        return False
+    names = {name.upper() for name in _AGGREGATE_COLUMNS.intersection(columns)}
+    listed = _select_list(tokens)
     return any(
-        re.search(rf"\b{name}\s*\(", select_list.group(1), re.IGNORECASE) for name in names
+        token.kind == "word" and token.text.upper() in names and after.text == "("
+        for token, after in zip(listed, listed[1:])
     )
 
 
-def _kind(query_str: str, parsed: Any) -> str:
+def _kind(tokens: List[Token], parsed: Any) -> str:
     if parsed.is_ddl():
         return DDL
     if parsed.is_dml():
@@ -79,9 +182,13 @@ def _kind(query_str: str, parsed: Any) -> str:
         return READ
     if not parsed.is_select():
         return OTHER
-    if parsed.has_group_by() or _calls_an_aggregate(query_str, parsed.columns):
+    if parsed.has_group_by() or _calls_an_aggregate(tokens, parsed.columns):
         return AGGREGATE
     return READ
+
+
+def _selects_edges(tokens: List[Token]) -> bool:
+    return len(tokens) > 1 and _is(tokens[0], "SELECT") and _is(tokens[1], "EDGES")
 
 
 def classify(query_str: str) -> Statement:
@@ -99,8 +206,8 @@ def classify(query_str: str) -> Statement:
     Raises:
         ValueError: the statement does not parse; carries the engine's message.
     """
-    parsed = _parse(query_str)
-    return Statement(kind=_kind(query_str, parsed), collection=parsed.collection_name)
+    parsed, tokens = _read(query_str)
+    return Statement(kind=_kind(tokens, parsed), collection=parsed.collection_name)
 
 
 def admit_read_statement(
@@ -110,18 +217,25 @@ def admit_read_statement(
 
     Raises:
         ValueError: the statement writes, changes the schema, is neither a
-            ``SELECT`` nor a ``MATCH``, or may read another collection than
-            ``collection_name`` (:func:`admit_collections`).
+            ``SELECT`` nor a ``MATCH``, is a ``SELECT EDGES`` (it reads
+            edges, which no such method returns), or may read another
+            collection than ``collection_name`` (:func:`admit_collections`).
     """
-    parsed = _parse(query_str)
-    statement = Statement(kind=_kind(query_str, parsed), collection=parsed.collection_name)
+    parsed, tokens = _read(query_str)
+    if _selects_edges(tokens):
+        raise ValueError(
+            f"{method}() runs SELECT and MATCH statements on the store's points, and "
+            "SELECT EDGES is not supported here: it reads edges, which this method "
+            "does not return"
+        )
+    statement = Statement(kind=_kind(tokens, parsed), collection=parsed.collection_name)
     reason = _NOT_A_READ.get(statement.kind)
     if reason is not None:
         raise ValueError(
             f"{method}() runs SELECT and MATCH statements only, and this one "
             f"{reason}: run it through Database.execute_query"
         )
-    _admit_parsed_collections(method, query_str, parsed, collection_name)
+    _admit_tokens(method, tokens, parsed, collection_name)
     refuse_collection_param(method, params, collection_name)
     return statement
 
@@ -129,33 +243,54 @@ def admit_read_statement(
 def admit_collections(method: str, query_str: str, collection_name: str) -> None:
     """Refuse a statement that may read another collection than ``collection_name``.
 
-    Fails closed: the parse names a statement's first ``FROM`` only, on
-    every binding, so a ``JOIN`` and a compound query (``UNION``,
-    ``INTERSECT``, ``EXCEPT``), whose other collections it does not name,
-    are refused whatever they name — they run through
+    The statement's tokens (:func:`lex`) are read, never its text: a word in
+    a literal, a quoted name or a comment is not a clause. Fails closed: the
+    parse names a statement's first ``FROM`` only, on every binding, so
+    every construct that can name another collection is refused by name,
+    whatever it names — a ``UNION``, ``INTERSECT`` or ``EXCEPT``, a
+    ``JOIN``, and a subquery (any ``SELECT`` past the statement's own).
+    A ``MATCH`` node annotation (``(a@name)``) is admitted when it names the
+    store's collection. Those statements run through
     ``Database.execute_query``.
 
     Raises:
         ValueError: naming the store's collection and what was refused.
     """
-    _admit_parsed_collections(method, query_str, _parse(query_str), collection_name)
+    parsed, tokens = _read(query_str)
+    _admit_tokens(method, tokens, parsed, collection_name)
 
 
-def _admit_parsed_collections(method: str, query_str: str, parsed: Any, collection_name: str) -> None:
+def _admit_tokens(method: str, tokens: List[Token], parsed: Any, collection_name: str) -> None:
     require_own_collection(method, parsed.collection_name, collection_name, "the statement")
-    clause = "JOIN" if parsed.has_joins() else _set_operator(query_str)
-    if clause is not None:
+    for named in _annotations(tokens):
+        require_own_collection(method, named, collection_name, "a MATCH node annotation")
+    construct = _unchecked_construct(tokens, own_selects=0 if parsed.is_match() else 1)
+    if construct is not None:
         raise ValueError(
-            f"{method}() runs on this store's collection {collection_name!r}, and a "
-            f"{clause} reads a collection the statement's parse does not name, so "
-            "it cannot be checked: run it through Database.execute_query"
+            f"{method}() runs on this store's collection {collection_name!r}, and "
+            f"{construct} may read a collection the statement's parse does not name, "
+            "so it cannot be checked: run it through Database.execute_query"
         )
 
 
-def _set_operator(query_str: str) -> Optional[str]:
-    """The first set operator outside a literal or a quoted name, upper-cased."""
-    found = _SET_OPERATOR.search(_QUOTED.sub(" ", query_str))
-    return found.group(1).upper() if found else None
+def _annotations(tokens: List[Token]) -> Iterator[str]:
+    """The collection each ``@`` annotation names; ``""`` for an unreadable one."""
+    for at, named in zip(tokens, tokens[1:]):
+        if at.kind == "symbol" and at.text == "@":
+            yield named.text if named.kind == "word" else ""
+
+
+def _unchecked_construct(tokens: List[Token], own_selects: int) -> Optional[str]:
+    """The first construct whose collections the parse does not name."""
+    words = _words(tokens)
+    for operator in _SET_OPERATORS:
+        if operator in words:
+            return f"a {operator}"
+    if "JOIN" in words:
+        return "a JOIN"
+    if words.count("SELECT") > own_selects:
+        return "a subquery (a SELECT inside the statement)"
+    return None
 
 
 def refuse_collection_param(method: str, params: Optional[dict], collection_name: str) -> None:
@@ -257,9 +392,11 @@ __all__ = [
     "WRITE",
     "COLLECTION_PARAM",
     "Statement",
+    "Token",
     "admit_collections",
     "admit_read_statement",
     "classify",
+    "lex",
     "quote_column",
     "quote_identifier",
     "refuse_collection_param",
