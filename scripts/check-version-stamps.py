@@ -12,10 +12,17 @@ Two modes:
   * structural (always): every `Applies to: velesdb-core X.Y.Z` footer in
     a Markdown file must equal the workspace version in the root
     Cargo.toml, so a half-bumped tree is caught on either branch.
-  * diff-scoped (--base REF): a PR must not add/modify any line carrying a
-    version stamp in Markdown files (CHANGELOGs excluded — they are
-    governed by check-changelog-zones.py). Stamps change only via the
-    release script on main, and the back-merge carries them over.
+  * diff-scoped (--base REF): a line carrying a version stamp in a Markdown
+    file (CHANGELOGs excluded — they are governed by
+    check-changelog-zones.py) is derived from the version that owns it, so
+    it moves with that version and only with it. An added or modified stamp
+    line is accepted when an owning version — the workspace's, or the one
+    the `velesdb-memory` train carries on its own — moves forward in the same
+    diff, every stamp of the line carries the value its owner now has, and
+    the line carries the new value. That is what `scripts/bump_version.py`
+    produces, and the release commit is checked like any other. Every other
+    edit of a stamp line is refused: a hand edit on develop is a conflict at
+    the next back-merge.
 
 Also refuses a hardcoded `X.Y.Z` literal inside a `contains(...)` assertion
 in Rust test files — the serve_tests.rs "8.1.0" that failed the back-merge
@@ -55,21 +62,33 @@ _TRIPLE = r"\d+\.\d+\.\d+\b(?!\.\d)"
 STAMP_RE = re.compile(
     r"(?im)(?:"
     r"\b(?:velesdb-core|velesdb-memory|velesdb-node|velesdb-wasm|tauri-plugin-velesdb|"
-    r"workspace|applies to|currently)\b[^\n]*?(?<![\w.])" + _TRIPLE + r"|"
-    r"\bcovers\s+v?" + _TRIPLE + r"|"
-    r"^\s*`[\w-]+ v" + _TRIPLE + r"` · Last updated:"
+    r"workspace|applies to|currently)\b[^\n]*?(?<![\w.])(" + _TRIPLE + r")|"
+    r"\bcovers\s+v?(" + _TRIPLE + r")|"
+    r"^\s*`[\w-]+ v(" + _TRIPLE + r")` · Last updated:"
     r")"
 )
+#: Any dotted triple of a line, `v` prefix or not: how a line is asked whether
+#: it carries the version a release moved to.
+ANY_TRIPLE_RE = re.compile(r"(?<![\d.])" + _TRIPLE)
+#: Where each owning version is declared: the workspace's, and the one the
+#: `velesdb-memory` train (the crate and its node binding) carries on its own.
+OWNING_MANIFESTS = ("Cargo.toml", "crates/velesdb-memory/Cargo.toml")
+MANIFEST_VERSION_RE = re.compile(r'^version\s*=\s*"([^"]+)"', re.M)
 HARDCODED_VERSION_ASSERT_RE = re.compile(r'\.contains\(\s*"(\d+\.\d+\.\d+)"\s*\)')
 VERSIONED_MD_EXCLUDE = re.compile(r"(^|/)CHANGELOG\.md$")
+
+
+def declared_version(manifest: str) -> str | None:
+    """The first `version = "…"` of a manifest's text."""
+    m = MANIFEST_VERSION_RE.search(manifest)
+    return m.group(1) if m else None
 
 
 def workspace_version(root: Path) -> str | None:
     cargo = root / "Cargo.toml"
     if not cargo.exists():
         return None
-    m = re.search(r'^version\s*=\s*"([^"]+)"', cargo.read_text(encoding="utf-8"), re.M)
-    return m.group(1) if m else None
+    return declared_version(cargo.read_text(encoding="utf-8"))
 
 
 MIGRATION_DOC_EXCLUDE = re.compile(r"(^|/)MIGRATION_[^/]*\.md$")
@@ -171,20 +190,79 @@ def _git(root: Path, *args: str) -> str:
     ).stdout
 
 
+def _version_at(root: Path, ref: str, manifest: str) -> str | None:
+    """The version a manifest declared at `ref`, or None when it was not there."""
+    shown = subprocess.run(
+        ["git", "-C", str(root), "show", f"{ref}:{manifest}"], capture_output=True, text=True
+    )
+    return declared_version(shown.stdout) if shown.returncode == 0 else None
+
+
+def _moved_forward(before: "str | None", now: str) -> bool:
+    """True when `now` is a later release than `before`.
+
+    A version that goes back is a branch cut before a release, read against
+    the released base: not a release, and no stamp is derived from it.
+    """
+    triples = [re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", v or "") for v in (before, now)]
+    if None in triples:
+        return False
+    old, new = (tuple(map(int, m.groups())) for m in triples)
+    return new > old
+
+
+def owning_versions(root: Path, base: str) -> "tuple[set[str], set[str]]":
+    """(what each owning version is now, the ones this diff moved forward)."""
+    current: set[str] = set()
+    released: set[str] = set()
+    for manifest in OWNING_MANIFESTS:
+        path = root / manifest
+        now = declared_version(path.read_text(encoding="utf-8")) if path.exists() else None
+        if now is None:
+            continue
+        current.add(now)
+        if _moved_forward(_version_at(root, base, manifest), now):
+            released.add(now)
+    return current, released
+
+
+def stamp_values(line: str) -> "list[str]":
+    """The version of every stamp of a line."""
+    return [next(v for v in m.groups() if v) for m in STAMP_RE.finditer(line)]
+
+
+def stamp_refusal(line: str, current: "set[str]", released: "set[str]") -> str:
+    """Why an added stamp line is not one its owning version produced, or ""."""
+    if not released:
+        return "no owning version changes in this diff"
+    stray = sorted(set(stamp_values(line)) - current)
+    if stray:
+        return f"it carries {', '.join(stray)}, which no owning version declares"
+    if not released & set(ANY_TRIPLE_RE.findall(line)):
+        return f"it does not carry {' or '.join(sorted(released))}, the version this diff moves to"
+    return ""
+
+
+def added_lines(root: Path, base: str, rel: str) -> "list[str]":
+    diff = _git(root, "diff", "--unified=0", base, "--", rel)
+    return [line[1:] for line in diff.splitlines() if line.startswith("+") and not line.startswith("+++")]
+
+
 def diff_violations(root: Path, base: str) -> list[str]:
     violations: list[str] = []
+    current, released = owning_versions(root, base)
     paths = _git(root, "diff", "--name-only", "--diff-filter=d", base, "--", "*.md", "**/*.md")
     for rel in paths.splitlines():
         if not rel.strip() or VERSIONED_MD_EXCLUDE.search(rel):
             continue
-        diff = _git(root, "diff", "--unified=0", base, "--", rel)
-        for line in diff.splitlines():
-            if line.startswith("+") and not line.startswith("+++"):
-                if STAMP_RE.search(line[1:]):
-                    violations.append(
-                        f"{rel}: PR edits a version stamp: {line[1:].strip()!r} — "
-                        "stamps change only via the release script on main"
-                    )
+        for line in added_lines(root, base, rel):
+            refusal = stamp_refusal(line, current, released) if STAMP_RE.search(line) else ""
+            if refusal:
+                violations.append(
+                    f"{rel}: edits a version stamp: {line.strip()!r} — {refusal}. A stamp moves "
+                    "with the version that owns it (scripts/bump_version.py at a release), "
+                    "never by hand"
+                )
     return violations
 
 
@@ -194,7 +272,7 @@ def main(argv: "list[str] | None" = None) -> int:
     parser.add_argument(
         "--base",
         default=None,
-        help="Git ref to diff against; PRs must not edit version-stamped lines",
+        help="Git ref to diff against; a stamp line may change only with its owning version",
     )
     args = parser.parse_args(argv)
 

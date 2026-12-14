@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
+import subprocess
 import sys
 import tempfile
 import types
@@ -147,6 +150,133 @@ class StampPatternTests(unittest.TestCase):
     def test_a_version_glued_to_a_word_or_a_longer_dotted_run_is_not_one(self):
         for line in ("velesdb-core build x8.2.0", "workspace layout 1.2.3.4", "velesdb-core 10.8.2.0-rc"):
             self.assertIsNone(mod.STAMP_RE.search(line), line)
+
+
+class _Repo:
+    """A repository with the two manifests that own a version, and one commit."""
+
+    def __init__(self, directory: str, files: "dict[str, str]") -> None:
+        self.root = Path(directory)
+        self.write({"Cargo.toml": 'version = "8.2.0"\n', "crates/velesdb-memory/Cargo.toml": 'version = "0.18.0"\n'})
+        self.write(files)
+        self.git("init", "-q")
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "base")
+
+    def git(self, *args: str) -> None:
+        subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True)
+
+    def write(self, files: "dict[str, str]") -> None:
+        for name, text in files.items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+
+    def verdict(self) -> "tuple[int, str]":
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = mod.main(["--root", str(self.root), "--base", "HEAD"])
+        return code, out.getvalue()
+
+
+class DiffModeTests(unittest.TestCase):
+    """A stamp is derived from the version that owns it: it moves with it, and only with it."""
+
+    FOOTER = "Last updated: 2026-11-11 · Applies to: velesdb-core {}\n"
+    MEMORY_FOOTER = "`velesdb-memory v{}` · Last updated: 2026-11-02 · [Report](https://example.test)\n"
+    NODE_FOOTER = "`velesdb-node v{0}` (npm `@wiscale/velesdb-memory-node@{0}`) · Applies to: velesdb-core {1}\n"
+
+    def repo(self, files: "dict[str, str]") -> _Repo:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return _Repo(directory.name, files)
+
+    def test_a_stamp_line_edited_without_a_version_change_is_refused(self):
+        repo = self.repo({"docs/GUIDE.md": self.FOOTER.format("8.2.0")})
+        repo.write({"docs/GUIDE.md": self.FOOTER.format("8.2.0").replace("2026-11-11", "2026-12-14")})
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        self.assertIn("docs/GUIDE.md", out)
+        self.assertIn("no owning version changes", out)
+
+    def test_a_release_moves_the_stamps_of_the_workspace(self):
+        repo = self.repo({"docs/GUIDE.md": self.FOOTER.format("8.2.0"), "docs/PIN.md": 'velesdb-core = "8.2.0"\n'})
+        repo.write({
+            "Cargo.toml": 'version = "8.3.0"\n',
+            "docs/GUIDE.md": self.FOOTER.format("8.3.0"),
+            "docs/PIN.md": 'velesdb-core = "8.3.0"\n',
+        })
+        self.assertEqual(repo.verdict(), (0, "PASSED: version stamps are single-sourced.\n"))
+
+    def test_a_release_does_not_cover_a_stamp_left_on_another_value(self):
+        repo = self.repo({"docs/GUIDE.md": self.FOOTER.format("8.2.0"), "docs/WASM.md": "velesdb-wasm 8.2.0 loads it.\n"})
+        repo.write({
+            "Cargo.toml": 'version = "8.3.0"\n',
+            "docs/GUIDE.md": self.FOOTER.format("8.3.0"),
+            "docs/WASM.md": "velesdb-wasm 8.2.1 loads it.\n",
+        })
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        self.assertIn("docs/WASM.md", out)
+        self.assertIn("8.2.1", out)
+        self.assertNotIn("docs/GUIDE.md", out)
+
+    def test_a_release_does_not_cover_a_line_that_does_not_carry_its_version(self):
+        # The memory stamp is right, and nothing on the line moved with the
+        # release: the edit is a hand edit that happens to sit in its diff.
+        repo = self.repo({"docs/GUIDE.md": self.FOOTER.format("8.2.0"), "docs/MEM.md": "velesdb-memory 0.18.0 ships it.\n"})
+        repo.write({
+            "Cargo.toml": 'version = "8.3.0"\n',
+            "docs/GUIDE.md": self.FOOTER.format("8.3.0"),
+            "docs/MEM.md": "velesdb-memory 0.18.0 ships it, reworded.\n",
+        })
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        self.assertIn("docs/MEM.md", out)
+        self.assertNotIn("docs/GUIDE.md", out)
+
+    def test_a_memory_release_moves_its_own_stamps_and_no_other(self):
+        repo = self.repo({
+            "crates/velesdb-memory/README.md": self.MEMORY_FOOTER.format("0.18.0"),
+            "docs/GUIDE.md": self.FOOTER.format("8.2.0"),
+        })
+        repo.write({
+            "crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n',
+            "crates/velesdb-memory/README.md": self.MEMORY_FOOTER.format("0.19.0"),
+        })
+        self.assertEqual(repo.verdict()[0], 0)
+        repo.write({"docs/GUIDE.md": self.FOOTER.format("8.2.0").replace("2026-11-11", "2026-12-14")})
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        self.assertIn("docs/GUIDE.md", out)
+        self.assertNotIn("velesdb-memory/README.md", out)
+
+    def test_a_line_stamped_by_both_trains_follows_the_one_that_moved(self):
+        repo = self.repo({"crates/velesdb-node/README.md": self.NODE_FOOTER.format("0.18.0", "8.2.0")})
+        repo.write({"Cargo.toml": 'version = "8.3.0"\n', "crates/velesdb-node/README.md": self.NODE_FOOTER.format("0.18.0", "8.3.0")})
+        self.assertEqual(repo.verdict()[0], 0)
+        repo.write({"crates/velesdb-node/README.md": self.NODE_FOOTER.format("0.19.0", "8.3.0")})
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        self.assertIn("0.19.0", out)
+
+    def test_a_version_that_goes_back_is_not_a_release(self):
+        # A branch cut before a release, diffed against the released base:
+        # every stamp reads as moved back. Nothing derives a stamp that way.
+        repo = self.repo({"docs/GUIDE.md": self.FOOTER.format("8.2.0")})
+        repo.write({"Cargo.toml": 'version = "8.1.0"\n', "docs/GUIDE.md": self.FOOTER.format("8.1.0")})
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        self.assertIn("no owning version changes", out)
+
+    def test_the_last_updated_line_a_release_dates_is_covered(self):
+        # `doc_last_updated_version` writes the workspace version as `(vX.Y.Z`,
+        # beside a memory stamp it leaves alone.
+        line = "Last updated: {} (v{}; velesdb-memory 0.18.0)\n"
+        repo = self.repo({"docs/PARITY.md": line.format("2026-11-09", "8.2.0")})
+        repo.write({"Cargo.toml": 'version = "8.3.0"\n', "docs/PARITY.md": line.format("2026-12-14", "8.3.0")})
+        self.assertEqual(repo.verdict()[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

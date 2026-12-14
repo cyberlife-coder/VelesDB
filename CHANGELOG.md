@@ -1395,6 +1395,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/tests/test_crate_contract_pages.py` now holds the eleven crate
   pages to the links, lints, CI legs and dependents they name.
 
+- **The version-stamp guard accepts the release it exists to protect**
+  (tooling, 2026-12-14). `scripts/check-version-stamps.py --base` refused
+  every added line that carries a version stamp, and the `lint` job runs it
+  on `main` with the previous commit as base: the commit
+  `scripts/bump_version.py` produces was refused on each of the stamp lines
+  it rewrites, so a release could not pass the required check it is pushed
+  under. A stamp is now derived from the version that owns it. A changed
+  stamp line is accepted when an owning version — the workspace's, or the
+  one `velesdb-memory` declares for its train — moves forward in the same
+  diff, every stamp of the line carries the value its owner now has, and
+  the line carries the new value; every other edit of a stamp line is
+  refused as before, with the reason printed (no owning version changes; a
+  value no owner declares; the new version absent from the line). A version
+  that goes back, which is what a branch cut before a release looks like
+  against the released base, covers nothing. `docs/contributing/RELEASE.md`
+  states the rule.
 - **Six guide pages no longer describe what the engine does not do** (docs,
   2026-12-14). `docs/guides/SERVER_REST_TOUR.md` queried a sparse index no
   earlier step had written, on a collection the tour had not created; the

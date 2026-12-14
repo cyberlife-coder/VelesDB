@@ -66,6 +66,21 @@ decision. At a minor or major release, edit the table by hand, new minor first.
 `check-version-sync.py` refuses a tree whose first `X.Y.x` row is not the
 workspace `major.minor`, so the step cannot be forgotten.
 
+**A stamp moves with the version that owns it, and only with it.** The `lint`
+job runs [`scripts/check-version-stamps.py`](../../scripts/check-version-stamps.py)
+on the release commit as on every other, with the previous commit as base. A
+changed line that carries a version stamp (`Applies to: velesdb-core X.Y.Z`,
+a crate name beside a version, the `covers vX.Y.Z` of the roadmap) is accepted
+when three things hold in the same diff: an owning version moves forward —
+the workspace version of the root `Cargo.toml`, or the version
+`crates/velesdb-memory/Cargo.toml` declares for the memory train; every stamp
+of the line carries the value its owner now has; and the line carries the new
+value. That is what the script above writes, so the bump commit passes. Any
+other edit of a stamp line is refused, on `main` and on `develop` alike: a
+stamp corrected by hand, a date changed on a stamped line, a stamp left on the
+previous version by a bump. Do not split the bump: the manifest and the stamps
+go in one commit, or the commit that carries the stamps alone is refused.
+
 ### 2. Update CHANGELOG.md
 
 Add a section for the new version with its changes.
