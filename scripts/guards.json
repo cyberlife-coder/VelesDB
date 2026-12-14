@@ -1876,10 +1876,12 @@
           "vector": "a command on a collection the page deleted two lines earlier, the shape the REST tour carried seven times",
           "files": {
             "docs/guides/SERVER_REST_TOUR.md": "# Tour\n\n```bash\ncurl -X POST http://localhost:8080/v1/collections -d '{\"name\": \"demo\", \"dimension\": 4}'\ncurl -X DELETE http://localhost:8080/v1/collections/demo\ncurl http://localhost:8080/v1/collections/gone\n```\n",
+            "docs/guides/SEARCH_MODES.md": "# Search modes\n\n```bash\ncurl http://localhost:8080/v1/collections\n```\n",
             "tools/fake-curl": "#!/usr/bin/env python3\nimport sys\ngone = any(arg.endswith('/v1/collections/gone') for arg in sys.argv[1:])\nsys.stdout.write('{}\\n' + ('404' if gone else '200'))\n"
           },
           "accepts": {
             "docs/guides/SERVER_REST_TOUR.md": "# Tour\n\n```bash\ncurl -X POST http://localhost:8080/v1/collections -d '{\"name\": \"demo\", \"dimension\": 4}'\ncurl -X DELETE http://localhost:8080/v1/collections/demo\n# expects HTTP 404\ncurl http://localhost:8080/v1/collections/gone\n```\n",
+            "docs/guides/SEARCH_MODES.md": "# Search modes\n\n```bash\ncurl http://localhost:8080/v1/collections\n```\n",
             "tools/fake-curl": "#!/usr/bin/env python3\nimport sys\ngone = any(arg.endswith('/v1/collections/gone') for arg in sys.argv[1:])\nsys.stdout.write('{}\\n' + ('404' if gone else '200'))\n"
           },
           "executable": {
