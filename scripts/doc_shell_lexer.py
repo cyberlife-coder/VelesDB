@@ -21,8 +21,9 @@ runs over several lines is not a region.
 words with its line and what feeds its standard input, and its comments. The
 fence language selects the rules: PowerShell (`powershell`, `ps1`, `pwsh`) for
 `''` and `""` doubling, back-tick escapes and the `\\"` of Windows PowerShell
-5.1; cmd (`cmd`, `bat`, `batch`, `dos`) for the double quote alone, the caret
-and `%NAME%`; POSIX shell for everything else, an unlabelled block included.
+5.1; cmd (`cmd`, `bat`, `batch`, `dos`) for the double quote alone, which ends
+at its line, the caret, `%NAME%` and `rem`; POSIX shell for everything else,
+an unlabelled block included.
 In a block read as POSIX shell a back-tick or a caret right before a line
 break also continues the command, because an unlabelled block is often one of
 the other two.
@@ -533,6 +534,27 @@ class CmdLexer(ShLexer):
     PARTS = (('"', "_double"), ("%", "_expansion"))
     INSIDE = (('\\"', "_doubled"), ('""', "_doubled"), ("%", "_expansion"))
     EXPANSIONS = ((re.compile(r"%[A-Za-z_]\w*%"), "a variable"),)
+    REM = re.compile(r"@?rem(?=[ \t\n]|$)", re.IGNORECASE)
+
+    def _token(self) -> None:
+        """`rem` comments its line out where a command would start, quotes and `&` included."""
+        found = self.REM.match(self.text, self.pos) if self.current is None else None
+        if found:
+            self._comment(found.group())
+        else:
+            super()._token()
+
+    def _double(self, parts: _Parts) -> None:
+        """A quote ends at its line when nothing closes it: cmd.exe carries none over."""
+        self.pos += 1
+        parts.quoted = True
+        while self.pos < len(self.text) and self.text[self.pos] != "\n":
+            if self._handled(self.INSIDE, parts):
+                continue
+            self.pos += 1
+            if self.text[self.pos - 1] == '"':
+                return
+            parts.literal(self.text[self.pos - 1])
 
     def _opening(self, parts: _Parts) -> None:
         parts.literal(self.text[self.pos])
@@ -544,13 +566,6 @@ class CmdLexer(ShLexer):
             self._comment(prefix)
         else:
             self._word()
-
-    def _end(self) -> None:
-        command = self.current
-        if command is not None and command.words and command.words[0].text.lower() == "rem":
-            self.comments.append(Comment(command.line, " ".join(word.text for word in command.words[1:])))
-            self.current = None
-        super()._end()
 
 
 POWERSHELL = ("powershell", "ps1", "pwsh")

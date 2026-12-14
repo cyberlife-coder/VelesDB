@@ -281,6 +281,12 @@ class WindowsBodyTests(Verdicts):
                 self.assertAccepted(fence(f"curl -X POST {URL} ^", f"  -d {spelling.replace('FIELD', 'dimension')}", language="cmd"))
                 self.assertRefused(fence(f"curl -X POST {URL} ^", f"  -d {spelling.replace('FIELD', 'dimenson')}", language="bat"), UNKNOWN)
 
+    def test_an_odd_quote_on_a_cmd_line_above_does_not_hide_the_command(self) -> None:
+        body = '"{\\"name\\":\\"docs\\",\\"dimenson\\":4}"'
+        for above in ('echo Creating the 5" collection', 'rem the "name field', 'REM a "note'):
+            with self.subTest(above=above):
+                self.assertRefused(fence(above, f"curl -X POST {URL} -d {body}", language="cmd"), UNKNOWN, line=3)
+
     def test_a_single_quoted_body_in_a_cmd_block_is_refused_as_what_cmd_sends(self) -> None:
         self.assertRefused(fence(f"curl -X POST {URL} -d '{GOOD}'", language="cmd"), "the body is not JSON")
 

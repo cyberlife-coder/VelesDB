@@ -1408,6 +1408,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/check-curl-openapi.py` refuses a curl command with a data option
   in what an open quote, substitution or here-document cuts, wherever in it,
   and one that stands inside a quoted string running over a line break.
+- **The curl guard reads a cmd block as cmd.exe does** (tooling,
+  2026-12-14). In a block labelled `cmd`, `bat`, `batch` or `dos`, a quote
+  was carried over the line break as in a POSIX shell, and `rem` became a
+  comment only after its line had been read for quotes. A line such as
+  `echo the 5" disk` or `rem the "name field` above a curl command therefore
+  swallowed it, and the page passed unread. A cmd quote now ends at its line
+  when nothing closes it, and `rem` (or `@rem`) comments its line out where
+  a command would start, quotes and `&` included.
 - **The tuning guide says what an SQ8 collection does** (docs, 2026-12-14).
   `docs/guides/TUNING_GUIDE.md` said only RaBitQ and PQ are wired into the
   collection query path and called SQ8 a capacity mode, the opposite of

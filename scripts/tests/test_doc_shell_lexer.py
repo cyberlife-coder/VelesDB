@@ -345,6 +345,24 @@ class CmdTests(unittest.TestCase):
         self.assertEqual([[word.text for word in command.words] for command in lexed.commands], [["curl", "a", "::", "b", "rem", "c"]])
         self.assertEqual([comment.text for comment in lexed.comments], ["it's a note", "another"])
 
+    def test_a_quote_ends_at_the_line(self) -> None:
+        """cmd.exe never carries a quote over a line: an odd one runs to its end."""
+        lexed = lexer.lex('echo the 5" disk\ncurl a -d "x y"\n', "cmd")
+        self.assertEqual([[word.text for word in command.words] for command in lexed.commands], [["echo", "the", "5 disk"], ["curl", "a", "-d", "x y"]])
+        self.assertIsNone(lexed.unread)
+        self.assertIsNone(lexer.lex('echo "open', "cmd").unread)
+
+    def test_rem_is_a_comment_before_any_quote_is_read(self) -> None:
+        lexed = lexer.lex('rem the "name field\n@REM a & curl b -d "c\ncurl a\n', "cmd")
+        self.assertEqual([[word.text for word in command.words] for command in lexed.commands], [["curl", "a"]])
+        self.assertEqual([comment.text for comment in lexed.comments], ['the "name field', 'a & curl b -d "c'])
+        self.assertIsNone(lexed.unread)
+
+    def test_rem_is_a_comment_after_a_separator_and_alone_on_its_line(self) -> None:
+        lexed = lexer.lex("echo a & rem b\nrem\nremark c\n", "cmd")
+        self.assertEqual([[word.text for word in command.words] for command in lexed.commands], [["echo", "a"], ["remark", "c"]])
+        self.assertEqual([comment.text for comment in lexed.comments], ["b", ""])
+
     def test_separators_are_the_ampersand_and_the_pipe(self) -> None:
         self.assertEqual(commands("a 1 & b 2 && c; 3 | d", "dos"), [["a", "1"], ["b", "2"], ["c;", "3"], ["d"]])
 
