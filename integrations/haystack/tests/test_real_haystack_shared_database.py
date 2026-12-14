@@ -9,6 +9,8 @@ process``.
 
 from __future__ import annotations
 
+import inspect
+
 import pytest
 
 pytest.importorskip("haystack.components", reason="needs the real haystack-ai")
@@ -23,6 +25,14 @@ from .conftest import embed  # noqa: E402
 MODULES = ["haystack_velesdb.retriever", "haystack_velesdb.document_store"]
 
 
+def _loads(text: str) -> Pipeline:
+    """``Pipeline.loads`` as the README shows it: haystack-ai 3.x imports only
+    the modules it is told to trust, 2.x takes no such argument."""
+    if "allowed_modules" in inspect.signature(Pipeline.loads).parameters:
+        return Pipeline.loads(text, allowed_modules=MODULES)
+    return Pipeline.loads(text)
+
+
 def test_an_indexing_and_a_query_pipeline_each_load_their_own_store(make_store):
     store = make_store()
     indexing = Pipeline()
@@ -30,8 +40,8 @@ def test_an_indexing_and_a_query_pipeline_each_load_their_own_store(make_store):
     querying = Pipeline()
     querying.add_component("retriever", VelesDBEmbeddingRetriever(document_store=store))
 
-    loaded_indexing = Pipeline.loads(indexing.dumps(), allowed_modules=MODULES)
-    loaded_querying = Pipeline.loads(querying.dumps(), allowed_modules=MODULES)
+    loaded_indexing = _loads(indexing.dumps())
+    loaded_querying = _loads(querying.dumps())
     document = Document(id="a", content="alpha", embedding=embed("alpha"))
     written = loaded_indexing.run({"writer": {"documents": [document]}})
     found = loaded_querying.run({"retriever": {"query_embedding": embed("alpha")}})

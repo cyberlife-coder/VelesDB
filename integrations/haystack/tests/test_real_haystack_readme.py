@@ -97,3 +97,12 @@ def test_the_retriever_pipeline_returns_the_closest_document(session):
     documents = session.names["result"]["retriever"]["documents"]
 
     assert [doc.id for doc in documents] == ["doc1"]
+
+
+def test_the_loaded_pipeline_holds_the_retriever_on_the_saved_store(session):
+    from haystack_velesdb import VelesDBEmbeddingRetriever
+
+    retriever = session.names["loaded"].get_component("retriever")
+
+    assert isinstance(retriever, VelesDBEmbeddingRetriever)
+    assert retriever.to_dict() == session.names["saved"].get_component("retriever").to_dict()

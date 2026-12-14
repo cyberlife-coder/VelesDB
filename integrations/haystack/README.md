@@ -107,6 +107,35 @@ result = querier.run({"embedder": {"text": "What is VelesDB?"}})
 print(result["retriever"]["documents"])
 ```
 
+## Saving and loading a pipeline
+
+A pipeline that holds the store or the retriever serialises with
+`Pipeline.dumps()` and loads back with `Pipeline.loads()`. haystack-ai 3.x
+imports only the modules it is told to trust, so loading names the two
+modules of this package in `allowed_modules`; haystack-ai 2.x takes no such
+argument. Loading opens the store on its `path` again, sharing the database
+handle with a store already open on that path in the process.
+
+```python
+import inspect
+
+from haystack import Pipeline
+from haystack_velesdb import VelesDBDocumentStore, VelesDBEmbeddingRetriever
+
+saved = Pipeline()
+saved.add_component(
+    "retriever",
+    VelesDBEmbeddingRetriever(document_store=VelesDBDocumentStore(path="./saved_store", embedding_dim=4)),
+)
+text = saved.dumps()
+
+VELESDB_MODULES = ["haystack_velesdb.retriever", "haystack_velesdb.document_store"]
+if "allowed_modules" in inspect.signature(Pipeline.loads).parameters:  # haystack-ai 3.x
+    loaded = Pipeline.loads(text, allowed_modules=VELESDB_MODULES)
+else:  # haystack-ai 2.x
+    loaded = Pipeline.loads(text)
+```
+
 ## API reference
 
 ### `VelesDBDocumentStore`
