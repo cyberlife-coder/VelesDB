@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — LlamaIndex `GraphLoader`: a refused edge, an unreadable
+  graph and a graph collection that does not exist raise** (integrations,
+  2026-12-14). Node writes already raised; edges did not. `add_edge` logged
+  whatever the graph collection refused — an empty label (`VELES-021`), an
+  endpoint that is not a node, an id already used by another edge — and
+  returned normally, keeping the refused edge in an in-memory list;
+  `get_edges` answered from that list whenever the graph could not be read;
+  `load_from_nodes(extract_relations=True)` logged an edge it could not
+  write and left it out of the count. And
+  `GraphLoader(store, graph_collection_name="typo")` — or the name of a
+  vector collection, or a database that failed to open, or a binding that
+  failed to import — fell back, at debug level, to a process-local graph
+  store: every edge was lost at exit. After: with `graph_collection_name`
+  the loader opens that graph collection or raises a `ValueError` naming it
+  (an error of the database or of the binding propagates as it is);
+  `add_edge` and `load_from_nodes` raise what the graph raised and keep
+  nothing, the one exception being the identical edge added again, which is
+  not an error; `get_edges` reads the graph collection or raises. The
+  in-memory mode (no `graph_collection_name`) follows the same rule. The
+  unused `vector_store._graph_store` hook is gone.
+  **What to change:** create the graph collection before building the
+  loader (`store.client.create_graph_collection("kg")`), or drop
+  `graph_collection_name` to keep the edges in memory on purpose; add both
+  endpoints with `add_node` before `add_edge`; catch the error where a
+  failed edge write is acceptable.
+
 - **BREAKING — LlamaIndex: a VelesQL statement on a store with no
   collection raises, as in LangChain; LangChain's text searches find
   nothing there, as in LlamaIndex** (integrations, 2026-12-14). The two

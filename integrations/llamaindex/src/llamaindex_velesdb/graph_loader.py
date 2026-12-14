@@ -88,34 +88,40 @@ def _store_database(vector_store: Any) -> Optional[Any]:
     return _open_database(db_path, getattr(vector_store, "_config", None))
 
 
-def _open_native_graph(vector_store: Any, collection_name: str) -> Optional[Any]:
-    """Open a native graph collection in the vector store's database.
+def _open_native_graph(vector_store: Any, collection_name: str) -> Any:
+    """Open the graph collection ``collection_name`` of the vector store's database.
+
+    The name was given by the caller, so a graph that cannot be opened is
+    an error: answering ``None`` sent every edge to a process-local store,
+    lost at exit, for a typo in the name.
 
     Args:
         vector_store: VelesDBVectorStore instance.
         collection_name: Name of the graph collection.
 
     Returns:
-        PyGraphCollection instance, or None if unavailable.
+        The graph collection.
+
+    Raises:
+        ValueError: The store exposes no database, or its database holds no
+            graph collection of that name (no collection at all, or one
+            that is not a graph).
     """
-    try:
-        db = _store_database(vector_store)
-        if db is None:
-            return None
-        graph = db.get_graph_collection(collection_name)
-        if graph is None:
-            logger.debug(
-                "Graph collection '%s' not found; edges go to the in-memory "
-                "graph store instead.",
-                collection_name,
-            )
-        return graph
-    except ImportError:
-        logger.debug("velesdb package not installed; native graph unavailable.")
-        return None
-    except Exception as exc:
-        logger.debug("Failed to open native graph collection: %s", exc)
-        return None
+    db = _store_database(vector_store)
+    if db is None:
+        raise ValueError(
+            f"Vector store exposes no database; cannot open graph collection {collection_name!r}."
+        )
+    graph = db.get_graph_collection(collection_name)
+    if graph is None:
+        raise ValueError(
+            f"Graph collection {collection_name!r} does not exist in the vector "
+            "store's database (no collection of that name, or one that is not a "
+            f"graph). Create it first — store.client.create_graph_collection({collection_name!r}) "
+            "— or omit graph_collection_name to keep the edges in memory, for "
+            "this process only."
+        )
+    return graph
 
 
 def _normalise_edge(raw: Any) -> Dict[str, Any]:
@@ -210,10 +216,11 @@ class GraphLoader:
     Provides methods to add nodes and edges to a VelesDB collection's
     graph layer, enabling Knowledge Graph construction from LlamaIndex data.
 
-    When ``graph_collection_name`` names an existing graph collection in the
-    vector store's database, nodes and edges are written directly to that
-    persistent ``PyGraphCollection`` via the native Python bindings (no REST
-    server needed). Otherwise edges go to an in-memory graph store, a node
+    With ``graph_collection_name``, nodes and edges are written directly to
+    that persistent graph collection of the vector store's database, via the
+    native Python bindings (no REST server needed); the collection must
+    exist. Without it, edges go to an in-memory graph store that lives as
+    long as the loader, a node
     with a vector to the vector store's collection, and a node without one —
     every node ``load_from_nodes`` loads — to the metadata collection beside
     it, ``node_collection_name(vector_store.collection_name)``, created on
@@ -223,8 +230,15 @@ class GraphLoader:
     Args:
         vector_store: VelesDBVectorStore instance.
         graph_collection_name: Name of the native graph collection to write
-            nodes and edges to. If ``None`` (or the collection does not exist),
-            an in-memory graph store is used (legacy behaviour).
+            nodes and edges to. ``None`` keeps the edges in an in-memory
+            graph store.
+
+    Raises:
+        ValueError: If ``graph_collection_name`` names no graph collection
+            of the vector store's database.
+
+    A write the graph refuses raises, for nodes and edges alike, and a read
+    answers from the graph or raises.
 
     Example:
         >>> loader = GraphLoader(vector_store, graph_collection_name="kg")
@@ -241,18 +255,17 @@ class GraphLoader:
         """Initialize GraphLoader with a VelesDBVectorStore."""
         self._vector_store = vector_store
         self._default_dimension = 384
+        # The edges the in-memory graph store accepted: what ``get_edges``
+        # reads without a native graph. Empty with one — the graph is read.
         self._edges: List[Dict[str, Any]] = []
         self._node_collection: Optional[Any] = None
 
-        # Prefer native graph collection when a name is provided.
         self._native_graph: Optional[Any] = None
         if graph_collection_name is not None:
             self._native_graph = _open_native_graph(vector_store, graph_collection_name)
 
-        # Legacy in-memory graph store fallback.
-        self._graph_store = getattr(vector_store, "_graph_store", None)
-        if self._graph_store is None and self._native_graph is None:
-            self._graph_store = _GraphStore()
+        # Without a native graph, edges live in an in-memory graph store.
+        self._graph_store = None if self._native_graph is not None else _GraphStore()
 
     def add_node(
         self,
@@ -362,6 +375,13 @@ class GraphLoader:
             label: Edge label (relationship type, e.g., "KNOWS", "WORKS_AT").
             metadata: Optional edge properties.
 
+        Raises:
+            velesdb.EdgeExistsError: If another edge is stored under
+                ``edge_id``. The identical edge added again is not an error.
+            Exception: Whatever the graph raises for an edge it refuses (an
+                empty label, an endpoint that is not a node of the graph
+                collection, an id it cannot store); nothing is kept then.
+
         Example:
             >>> loader.add_edge(
             ...     edge_id=1,
@@ -378,16 +398,30 @@ class GraphLoader:
             "label": label,
             "properties": metadata or {},
         }
+        try:
+            self._write_edge(edge)
+        except _EdgeExistsError:
+            if self._stored_edge(edge_id, label) != edge:
+                raise
+
+    def _write_edge(self, edge: Dict[str, Any]) -> None:
+        """Hand ``edge`` to the graph; a refusal propagates and nothing is kept."""
+        if self._native_graph is not None:
+            self._native_graph.add_edge(edge)
+            return
+        self._graph_store.add_edge(edge)
         self._edges.append(edge)
 
-        # Write to persistent native graph collection when available.
+    def _stored_edge(self, edge_id: int, label: str) -> Optional[Dict[str, Any]]:
+        """The edge stored under ``edge_id`` with ``label``, or ``None``."""
+        stored = self._edges
         if self._native_graph is not None:
-            try:
-                self._native_graph.add_edge(edge)
-            except Exception as exc:
-                logger.warning("Failed to write edge %s to native graph: %s", edge_id, exc)
-        elif self._graph_store is not None:
-            self._graph_store.add_edge(edge)
+            stored = self._native_graph.get_edges(label)
+        for raw in stored:
+            edge = _normalise_edge(raw)
+            if edge["id"] == edge_id and edge["label"] == label:
+                return edge
+        return None
 
     def get_edges(
         self,
@@ -395,11 +429,10 @@ class GraphLoader:
     ) -> List[Dict[str, Any]]:
         """Get edges from the graph.
 
-        When a native graph collection is available it is used as the source of
-        truth (ensuring cross-session persistence).  If the native graph raises
-        an exception the method falls back to the in-memory list and logs a
-        warning.  Without a native graph the in-memory list is used directly
-        (legacy behaviour).
+        With a native graph collection the edges are read from it — the
+        ones this loader wrote and the ones written before it — and a read
+        the graph fails raises. Without one, they are the edges this
+        loader's in-memory graph store accepted.
 
         Args:
             label: Optional filter by edge label.  Forwarded to the native graph
@@ -414,23 +447,10 @@ class GraphLoader:
             ...     print(f"{edge['source']} -> {edge['target']}")
         """
         if self._native_graph is not None:
-            try:
-                raw_edges = self._native_graph.get_edges(label)
-                return [_normalise_edge(e) for e in raw_edges]
-            except Exception as exc:
-                logger.warning(
-                    "Failed to read edges from native graph (%s); "
-                    "falling back to in-memory list.",
-                    exc,
-                )
-
-        # In-memory fallback (no native graph, or native graph failed).
+            return [_normalise_edge(e) for e in self._native_graph.get_edges(label)]
         if label:
-            source = [e for e in self._edges if e.get("label") == label]
-        else:
-            source = list(self._edges)
-
-        return [_normalise_edge(e) for e in source]
+            return [_normalise_edge(e) for e in self._edges if e.get("label") == label]
+        return [_normalise_edge(e) for e in self._edges]
 
     def load_from_nodes(
         self,
@@ -460,7 +480,7 @@ class GraphLoader:
         never written as a dangling edge. Edge ids are deterministic, and an
         edge already in the graph is left as it is, so loading the same nodes
         again writes nothing new and returns the same counts. An edge that
-        fails to write is logged and not counted.
+        fails to write raises, like a node: the call stops there.
 
         Args:
             nodes: List of LlamaIndex BaseNode objects.
@@ -534,13 +554,14 @@ class GraphLoader:
         def resolve(target: str) -> Optional[int]:
             return self._resolve_target(target, graph_ids)
 
-        mirrored = {edge["id"] for edge in self._edges}
         held: Set[int] = set()
         skipped = 0
         for node, graph_id in loaded:
             edges, node_skipped = _relation_edges(node, graph_id, resolve)
             skipped += node_skipped
-            held.update(e["id"] for e in edges if self._ensure_edge(e, mirrored))
+            for edge in edges:
+                self._ensure_edge(edge)
+                held.add(edge["id"])
         if skipped:
             logger.info(
                 "Skipped %d relationship(s) whose target is not in the graph.",
@@ -548,28 +569,22 @@ class GraphLoader:
             )
         return len(held), skipped
 
-    def _ensure_edge(self, edge: Dict[str, Any], mirrored: Set[int]) -> bool:
-        """Write ``edge`` unless the graph already holds its id.
+    def _ensure_edge(self, edge: Dict[str, Any]) -> None:
+        """Write the relationship ``edge`` unless the graph already holds its id.
 
-        ``mirrored`` is the set of edge ids in the in-memory list ``get_edges``
-        reads without a native graph; it keeps that list free of duplicates.
-        Returns True when the graph holds the edge, False if writing it failed.
-        An ``EdgeExistsError`` (another writer added the id between the check
-        and the write) means the graph holds it.
+        A relationship edge's id derives from its label and endpoints, so an
+        id the graph holds is this edge: ``has_edge``, or an
+        ``EdgeExistsError`` when another writer added it between the check
+        and the write, means there is nothing to do. Any other failure
+        propagates.
         """
         store = self._native_graph if self._native_graph is not None else self._graph_store
+        if store.has_edge(edge["id"]):
+            return
         try:
-            if store is not None and not store.has_edge(edge["id"]):
-                store.add_edge(edge)
+            self._write_edge(edge)
         except _EdgeExistsError:
             pass
-        except Exception as exc:
-            logger.warning("Failed to write %s edge %s: %s", edge["label"], edge["id"], exc)
-            return False
-        if edge["id"] not in mirrored:
-            self._edges.append(edge)
-            mirrored.add(edge["id"])
-        return True
 
     def _get_collection(self, dimension: Optional[int] = None):
         """Get or lazily initialize the underlying collection."""

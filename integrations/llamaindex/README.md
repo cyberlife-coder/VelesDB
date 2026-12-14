@@ -440,7 +440,7 @@ integration, so a node is the same point whichever package wrote it:
 from llamaindex_velesdb import VelesDBVectorStore, GraphLoader
 
 vector_store = VelesDBVectorStore(path="./velesdb_data", collection_name="docs")
-vector_store._get_db().create_graph_collection("kg")  # once
+vector_store.client.create_graph_collection("kg")  # once
 
 loader = GraphLoader(vector_store, graph_collection_name="kg")
 loader.add_node(node_id=source_id, label="DOCUMENT")
@@ -449,10 +449,18 @@ loader.add_edge(edge_id=1, source=source_id, target=target_id, label="RELATES_TO
 edges = loader.get_edges(label="RELATES_TO")
 ```
 
+The loader does not turn a failure into nothing. A `graph_collection_name`
+that names no graph collection of the store's database — a typo, the name of
+a vector collection — is a `ValueError` when the loader is built, not a
+silent switch to the in-memory store. An edge the graph refuses (an empty
+label, an endpoint that is not a node, an id in use by another edge) raises
+what the engine raised and is not kept; the identical edge added again is
+not an error. `get_edges` reads the graph collection, or raises if it cannot.
+
 `load_from_nodes` loads LlamaIndex nodes as graph nodes in one call, labelled
 `node_label` (stored in `_labels`, so `MATCH (n:DOCUMENT)` finds them). In
 native mode each graph node's id is the node's VelesDB point ID,
-`stable_hash_id(node.node_id)`, so `GraphRetriever` expands from a vector hit
+`point_id(node.node_id)`, so `GraphRetriever` expands from a vector hit
 straight into the loaded graph. With `extract_relations=True` it also writes
 each node's `relationships` as edges, labelled with the relationship kind:
 `SOURCE`, `PREVIOUS`, `NEXT`, `PARENT`, `CHILD` (one edge per child):
@@ -469,12 +477,12 @@ counts = loader.load_from_nodes(nodes, extract_relations=True)
   `skipped_relations` and not written: no dangling edge.
 - Edge ids are deterministic, so loading the same nodes again writes nothing
   new and returns the same counts. `edges` counts the distinct relationship
-  edges the graph holds for the call, written now or by an earlier load; an
-  edge that fails to write is logged and not counted. A node that fails to
-  write raises, and the call stops there.
+  edges the graph holds for the call, written now or by an earlier load. A
+  node or an edge that fails to write raises, and the call stops there.
 - With `extract_relations=False` (the default) no edge is written and both
   `edges` and `skipped_relations` are 0.
-- Without a graph collection, edges go to an in-memory graph store and nodes
+- Without `graph_collection_name`, edges go to an in-memory graph store
+  that lives as long as the loader, and nodes
   to a metadata collection beside the vector store's, named
   `f"{collection_name}_graph_nodes"` and created on first use: the vector
   store's collection holds vectors, and core refuses a payload without one
