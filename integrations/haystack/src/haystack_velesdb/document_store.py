@@ -246,7 +246,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
                 dimension=self._embedding_dim,
                 metric=self._metric,
             )
-            self._collection = collection
+            self._bind(collection)
         return collection
 
     # ------------------------------------------------------------------

@@ -207,7 +207,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 metric=self._metric,
                 storage_mode=self._storage_mode or DEFAULT_STORAGE_MODE,
             )
-            self._collection = collection
+            self._bind(collection)
         return collection
 
     def _persisted_settings(self) -> List[Setting]:

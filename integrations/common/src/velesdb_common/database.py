@@ -31,7 +31,7 @@ from __future__ import annotations
 import os
 import threading
 import weakref
-from typing import Any, Callable, Iterator, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, Optional, Tuple
 
 from velesdb_common._binding import load_binding
 from velesdb_common.memory import next_event_timestamp, open_event_clock
@@ -48,6 +48,10 @@ _OPENED_WITH: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDictionary(
 # ``Database`` is gone; holding the ``Database`` for as long as the graph
 # lives keeps the registry's entry in step with the engine's lock.
 _KEPT_FOR: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDictionary()
+# How many times each collection of a database was dropped through
+# :func:`drop_collection`. Every store on the database reads its handle
+# through this count, so a drop made through one store is seen by all.
+_DROPS: "weakref.WeakKeyDictionary[Any, Dict[str, int]]" = weakref.WeakKeyDictionary()
 
 
 def database_key(path: Any) -> str:
@@ -260,6 +264,36 @@ def open_agent_memory(path: Any, *, dimension: int, config: Any = None) -> Share
     return shared
 
 
+def collection_drops(database: Any, name: str) -> int:
+    """How many times collection ``name`` of ``database`` was dropped by a store.
+
+    A store binds its collection's handle at this count and reads the
+    handle again once the count has moved on: the collection it held was
+    dropped, by itself or by another store on the same database.
+    """
+    with _LOCK:
+        return _DROPS.get(database, {}).get(name, 0)
+
+
+def drop_collection(database: Any, name: str) -> bool:
+    """Drop collection ``name`` of ``database``, for every store that reads it.
+
+    Dropped by name: what the collection was created with is not looked at,
+    so a store built with other settings than the stored collection's can
+    drop it.
+
+    Returns:
+        ``True`` if a collection was dropped, ``False`` if none was stored.
+    """
+    with _LOCK:
+        if database.get_collection(name) is None:
+            return False
+        database.delete_collection(name)
+        drops = _DROPS.setdefault(database, {})
+        drops[name] = drops.get(name, 0) + 1
+        return True
+
+
 def keep_database_for(user: Any, database: Any) -> Any:
     """Hold ``database`` for as long as ``user`` — a collection of its — lives."""
     _KEPT_FOR[user] = database
@@ -268,7 +302,9 @@ def keep_database_for(user: Any, database: Any) -> Any:
 
 __all__ = [
     "SharedAgentMemory",
+    "collection_drops",
     "database_key",
+    "drop_collection",
     "keep_database_for",
     "open_agent_memory",
     "open_database",

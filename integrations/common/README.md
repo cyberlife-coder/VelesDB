@@ -38,7 +38,7 @@ direct use by end users.
 
 | Export | Type | Description |
 |--------|------|-------------|
-| `CollectionAdminMixin` | class | Mixin providing shared admin operations (`enable_streaming`, `create_metadata_collection`, `is_metadata_only`, `train_pq`, `analyze_collection`, `get_collection_stats`). Its reads bind the stored collection without creating one, and on that first use compare it with the store's settings (`check_persisted_config`) |
+| `CollectionAdminMixin` | class | Mixin providing shared admin operations (`enable_streaming`, `create_metadata_collection`, `is_metadata_only`, `train_pq`, `analyze_collection`, `get_collection_stats`). Its reads bind the stored collection without creating one, and on that first use compare it with the store's settings (`check_persisted_config`); a handle bound before the collection was last dropped through any store on the database is looked up again. `delete_collection` drops by name, through `drop_collection` |
 | `require_dimension` | function | Refuses, with the binding's `DimensionMismatchError` and before anything is sent, a write whose vectors are not all of the given length (the collection's); the one dimension check of the write paths (`CollectionAdminMixin._write_points`, Haystack's `refuse_before_writing`) |
 | `Setting` | type | One setting a store keeps, as `(info field, constructor argument, value)`: what a host's `_persisted_settings()` returns |
 | `check_persisted_config` | function | Refuses a store whose metric, storage mode or dimension is not its stored collection's, naming each differing setting, both values and the argument that fixes it; a collection that stores no vector has nothing to differ from |
@@ -53,6 +53,8 @@ direct use by end users.
 | `open_memory_service` | function | The same for `velesdb.MemoryService` (the LangGraph tools); a path a `velesdb.Database` holds is refused by name — one owner per directory |
 | `open_agent_memory` | function | The one agent memory of a database (`SharedAgentMemory`: `memory`, `database`, and the event clock every chat and episodic memory on that database stamps from). The engine gives each `Database.agent_memory()` call its own view of the episodic store, so every memory adapter takes it from here. Another `dimension` for an open one is refused |
 | `keep_database_for` | function | Holds a database handle for as long as one of its collections lives |
+| `drop_collection` | function | Drops a collection by name for every store on the database: counts the drop, so each store's handle bound before it is looked up again (`collection_drops`) |
+| `collection_drops` | function | How many times a collection of a database was dropped through `drop_collection`; a store's handle is current while this count is the one it was bound at |
 | `database_key` | function | The registry's key for a path: resolved, so two spellings are one database |
 
 **VelesQL statements** (`velesdb_common.statements`)

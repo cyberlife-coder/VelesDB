@@ -162,6 +162,8 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
 
     _db: Optional[velesdb.Database] = PrivateAttr(default=None)
     _collection: Optional[velesdb.Collection] = PrivateAttr(default=None)
+    # The drop count the handle was bound at (CollectionAdminMixin._bind).
+    _bound_at_drops: int = PrivateAttr(default=0)
     _dimension: Optional[int] = PrivateAttr(default=None)
     _search_quality: Optional[str] = PrivateAttr(default=None)
     _config: Optional[velesdb.VelesConfigOptions] = PrivateAttr(default=None)
@@ -385,6 +387,11 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             self._dimension = dimension
         return collection
 
+    def _forget_collection(self) -> None:
+        """Let go of the handle and of the dimension read from it."""
+        super()._forget_collection()
+        self._dimension = None
+
     def _get_collection(self, dimension: int) -> velesdb.Collection:
         """The collection a write goes to: the stored one, or a new one.
 
@@ -410,7 +417,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 metric=self.metric,
                 storage_mode=self.storage_mode or DEFAULT_STORAGE_MODE,
             )
-            self._collection = collection
+            self._bind(collection)
             self._dimension = dimension
         return collection
 

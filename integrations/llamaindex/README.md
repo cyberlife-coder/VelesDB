@@ -117,7 +117,7 @@ mode.
 | `delete(ref_doc_id)` | Delete the nodes of a document: every node whose source document is `ref_doc_id`, and no other, as `SimpleVectorStore` does. A node whose id is `ref_doc_id` stays, and so does a node without a source document (it belongs to no document): `delete_nodes([node_id])` removes it |
 | `delete_nodes(node_ids=None, filters=None)` | Delete nodes by their IDs, by metadata filters, or by both. A call that designates every node is refused — that is `clear()` |
 | `clear()` | Delete every node; the collection stays, with its dimension, metric and storage mode |
-| `delete_collection()` | Drop the collection itself; the next `add` creates it again with the store's settings. Returns whether a collection was dropped |
+| `delete_collection()` | Drop the collection itself, by name (a store built with other settings than the stored collection's drops it too); every store on this path in this process sees the drop, and the next `add` creates it again with the store's settings. Returns whether a collection was dropped |
 | `get_nodes(node_ids=None, filters=None)` | Retrieve nodes by their IDs, by metadata filters, or by both |
 | `get_nodes_by_int_ids(int_ids)` | Retrieve nodes by VelesDB internal point IDs |
 | `flush()` | Flush pending changes to disk |

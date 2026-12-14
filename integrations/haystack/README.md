@@ -227,7 +227,7 @@ processes from one `velesdb-server` instead.
 | `hybrid_retrieval(query_embedding, query_sparse_embedding, top_k=10, filters=None, return_embedding=False, sparse_index_name=None)` | Dense and sparse search in one, fused by the engine, always by reciprocal rank fusion (no fusion parameter); the score is the fused one, higher for a closer document |
 | `count_documents()` | Total document count |
 | `delete_documents(document_ids)` | Delete by Haystack string IDs |
-| `delete_collection()` | Drop the collection and every document in it; the next write creates it again with the store's settings. Returns whether a collection was dropped |
+| `delete_collection()` | Drop the collection and every document in it, by name (a store built with other settings than the stored collection's drops it too); every store on this path in this process sees the drop, and the next write creates it again with the store's settings. Returns whether a collection was dropped |
 | `train_pq(m=8, k=256, opq=False)` | Train Product Quantization on the collection |
 | `analyze_collection()` | Compute and persist collection statistics (point/row counts, column stats) |
 | `get_collection_stats()` | Return cached statistics from the last `analyze_collection()` call, or `None` |

@@ -2089,7 +2089,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bound to the dropped collection: `is_empty()` said `False`, `get_by_ids`
   read the old points, a search raised `CollectionNotFoundError` and the
   next write failed with `VELES-007`. Returns whether a collection was
-  dropped.
+  dropped. Every store on the same path in the process sees the drop: the
+  database registry (`velesdb_common.database.drop_collection`) counts the
+  drops of each collection, and a store's handle bound before the last one
+  is looked up again — before, a second store on the path kept answering
+  from the dropped collection the same way. The collection is dropped by
+  name: a store built with another metric or storage mode than the stored
+  collection's drops it instead of raising the settings mismatch.
 
 - **Haystack: sparse and hybrid retrieval, as store methods and pipeline
   components** (integrations, 2026-12-14). The README said a document's

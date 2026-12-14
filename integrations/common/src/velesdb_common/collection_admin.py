@@ -20,6 +20,7 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Sized, Tuple, TypeVar
 
 from velesdb_common._binding import binding_names
+from velesdb_common.database import collection_drops, drop_collection
 
 T = TypeVar("T")
 
@@ -116,41 +117,61 @@ class CollectionAdminMixin:
         The one way a read reaches the collection: it binds the stored
         collection on first use — so a store opened on an existing database
         reads it without having written — and never creates one. Only a
-        write creates a collection.
+        write creates a collection. A handle bound before the collection
+        was last dropped through a store on this database — this one or
+        another (:func:`velesdb_common.database.drop_collection`) — is not
+        returned: the collection is looked up again.
 
         Raises:
             ValueError: when a stored setting is not the store's
                 (:func:`check_persisted_config`).
         """
+        if self._collection is not None and self._bound_at() != self._drops():
+            self._forget_collection()
         if self._collection is None:
             stored = self._get_db().get_collection(self.collection_name)
             if stored is not None:
                 check_persisted_config(stored, self.collection_name, self._persisted_settings())
-                self._collection = stored
+                self._bind(stored)
         return self._collection
 
-    def delete_collection(self) -> bool:
-        """Drop the store's collection, and the store's handle to it.
+    def _drops(self) -> int:
+        return collection_drops(self._get_db(), self.collection_name)
 
-        Every document goes with it. The store stays usable: its next write
-        creates the collection again, with the store's own settings (metric,
-        storage mode), and a streaming request made with
+    def _bound_at(self) -> int:
+        return getattr(self, "_bound_at_drops", 0)
+
+    def _bind(self, collection: Any) -> Any:
+        """Hold ``collection`` as the store's, until it is next dropped."""
+        self._collection = collection
+        self._bound_at_drops = self._drops()
+        return collection
+
+    def _forget_collection(self) -> None:
+        """Let go of the handle; a streaming request is applied again."""
+        self._collection = None
+        if getattr(self, "_streaming", None) is not None:
+            self._streaming["applied"] = False
+
+    def delete_collection(self) -> bool:
+        """Drop the store's collection, for every store on this database.
+
+        Every document goes with it. The collection is dropped by name:
+        what it was created with is not compared with the store's
+        settings. Every store on this path in this process sees the drop
+        (:func:`velesdb_common.database.drop_collection`) and stays usable:
+        its next write creates the collection again, with its own settings
+        (metric, storage mode), and a streaming request made with
         :meth:`enable_streaming` is applied to the new collection. Dropping
         the collection through the database instead
-        (``Database.delete_collection``) leaves the store bound to the
+        (``Database.delete_collection``) leaves the stores bound to the
         dropped one.
 
         Returns:
             ``True`` if a collection was dropped, ``False`` if none was stored.
         """
-        stored = self._open_existing_collection()
-        self._collection = None
-        if getattr(self, "_streaming", None) is not None:
-            self._streaming["applied"] = False
-        if stored is None:
-            return False
-        self._get_db().delete_collection(self.collection_name)
-        return True
+        self._forget_collection()
+        return drop_collection(self._get_db(), self.collection_name)
 
     def enable_streaming(self, config: Any = None) -> None:
         """Enable streaming ingestion: the prerequisite of the streaming inserts.
