@@ -83,7 +83,7 @@ def _mismatch_message(name: str, differences: List[Tuple[str, str, Any, Any]]) -
     return " ".join(sentences) + f" Build the store with {arguments}, or use another collection name."
 
 
-def _require_dimension(vectors: Sequence[Sized], dimension: int, owner: str) -> None:
+def require_dimension(vectors: Sequence[Sized], dimension: int, owner: str) -> None:
     """Refuse a vector whose length is not ``dimension`` (``owner``'s)."""
     for index, vector in enumerate(vectors):
         if len(vector) != dimension:
@@ -193,12 +193,12 @@ class CollectionAdminMixin:
             velesdb.DimensionMismatchError: a vector of another length.
         """
         dimension = len(vectors[0])
-        _require_dimension(vectors, dimension, "the write's first vector")
+        require_dimension(vectors, dimension, "the write's first vector")
         created = self._open_existing_collection() is None
         collection = self._get_collection(dimension)
         stored = getattr(collection, "dimension", 0)
         if stored and stored != dimension:
-            _require_dimension(vectors, stored, f"collection '{self.collection_name}'")
+            require_dimension(vectors, stored, f"collection '{self.collection_name}'")
         try:
             return write(collection)
         except BaseException:

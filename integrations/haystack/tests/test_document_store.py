@@ -429,7 +429,7 @@ def test_loading_the_store_against_stand_ins_leaves_sys_modules_alone() -> None:
 
 
 def test_write_and_count() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_write")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=3, path="/tmp/hs", collection_name="t_write")
     docs = [
         Document(id="a", content="alpha", embedding=[0.1, 0.2, 0.3]),
         Document(id="b", content="beta", embedding=[0.4, 0.5, 0.6]),
@@ -444,7 +444,7 @@ def test_write_empty_returns_zero() -> None:
 
 
 def test_embedding_retrieval_returns_documents() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_retrieval")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=3, path="/tmp/hs", collection_name="t_retrieval")
     store.write_documents([Document(id="x", content="hello", embedding=[0.1, 0.2, 0.3])])
     results = store.embedding_retrieval([0.1, 0.2, 0.3], top_k=5)
     assert len(results) >= 1
@@ -453,7 +453,7 @@ def test_embedding_retrieval_returns_documents() -> None:
 
 
 def test_scale_score_normalises_cosine() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_score")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=2, path="/tmp/hs", collection_name="t_score")
     store.write_documents([Document(id="y", content="world", embedding=[1.0, 0.0])])
     scaled = store.embedding_retrieval([1.0, 0.0], scale_score=True)
     raw = store.embedding_retrieval([1.0, 0.0], scale_score=False)
@@ -462,7 +462,7 @@ def test_scale_score_normalises_cosine() -> None:
 
 
 def test_filter_documents_returns_all_when_none() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_filter")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=2, path="/tmp/hs", collection_name="t_filter")
     store.write_documents([
         Document(id="p", content="foo", embedding=[0.1, 0.2]),
         Document(id="q", content="bar", embedding=[0.7, 0.8]),
@@ -471,7 +471,7 @@ def test_filter_documents_returns_all_when_none() -> None:
 
 
 def test_scale_score_maps_a_distance_to_a_higher_is_closer_score() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_score_nc", metric="euclidean")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_score_nc", metric="euclidean")
     store.write_documents([Document(id="z", content="raw", embedding=[1.0])])
     scaled = store.embedding_retrieval([1.0], scale_score=True)
     raw = store.embedding_retrieval([1.0], scale_score=False)
@@ -484,7 +484,7 @@ def test_scale_score_maps_a_distance_to_a_higher_is_closer_score() -> None:
 def test_scale_score_scales_a_dot_product_as_haystacks_own_stores_do() -> None:
     """An inner product is unbounded; ``scale_score`` promises 0 to 1.
     Haystack's stores scale it with ``expit(score / 100)``."""
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_score_dot", metric="dot")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_score_dot", metric="dot")
     store.write_documents([Document(id="d", content="dot", embedding=[1.0])])
     scaled = store.embedding_retrieval([1.0], scale_score=True)[0].score
     assert scaled == pytest.approx(1.0 / (1.0 + math.exp(-0.9 / 100)), abs=1e-12)
@@ -492,7 +492,7 @@ def test_scale_score_scales_a_dot_product_as_haystacks_own_stores_do() -> None:
 
 
 def test_score_space_fusion_over_a_distance_is_higher_is_closer() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_fused_l2", metric="euclidean")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_fused_l2", metric="euclidean")
     store.write_documents([Document(id="f", content="fused", embedding=[1.0])])
     averaged = store.embedding_retrieval([1.0], fusion="average")
     ranked = store.embedding_retrieval([1.0], fusion="rrf")
@@ -501,7 +501,7 @@ def test_score_space_fusion_over_a_distance_is_higher_is_closer() -> None:
 
 
 def test_scroll_limit_is_respected() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_limit", scroll_limit=1)
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_limit", scroll_limit=1)
     store.write_documents([
         Document(id="r", content="one", embedding=[0.1]),
         Document(id="s", content="two", embedding=[0.2]),
@@ -511,7 +511,7 @@ def test_scroll_limit_is_respected() -> None:
 
 
 def test_delete_documents() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_delete")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=2, path="/tmp/hs", collection_name="t_delete")
     store.write_documents([
         Document(id="del1", content="remove me", embedding=[0.1, 0.2]),
         Document(id="keep1", content="keep me", embedding=[0.3, 0.4]),
@@ -524,7 +524,7 @@ def test_delete_documents() -> None:
 
 
 def test_document_metadata_round_trips() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_meta")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_meta")
     store.write_documents([
         Document(id="m1", content="meta test", embedding=[0.5], meta={"source": "wiki"})
     ])
@@ -535,7 +535,7 @@ def test_document_metadata_round_trips() -> None:
 @pytest.mark.parametrize("key", ["_doc_id", "content"])
 def test_a_meta_key_named_like_a_payload_field_is_refused(key: str) -> None:
     """Such a key used to be dropped from the payload without a word."""
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_reserved")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_reserved")
 
     with pytest.raises(ValueError, match=f"Metadata key '{key}' is a payload field"):
         store.write_documents([
@@ -556,7 +556,7 @@ def test_a_read_on_a_store_with_no_collection_creates_none() -> None:
 
 
 def test_a_write_creates_the_collection_it_does_not_find() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_write_creates")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=2, path="/tmp/hs", collection_name="t_write_creates")
 
     store.write_documents([_MOD.Document(id="a", content="x", embedding=[0.1, 0.2])])
 
@@ -570,7 +570,7 @@ def test_write_documents_skip_policy_does_not_overwrite_existing() -> None:
     silently fell through to col.upsert(...) for SKIP, violating the Haystack
     DocumentStore contract.
     """
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_skip")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=2, path="/tmp/hs", collection_name="t_skip")
     original = Document(id="dup", content="original content", embedding=[0.1, 0.2])
     store.write_documents([original])
     # Re-write with SKIP — the new document has different content/embedding,
@@ -591,7 +591,7 @@ def test_write_documents_skip_policy_all_existing_returns_zero() -> None:
     """Regression: when every incoming document is already in the store, SKIP
     must return 0 and not call col.upsert at all (no spurious side-effects).
     """
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_skip_all")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_skip_all")
     docs = [Document(id="a", content="1", embedding=[0.1]),
             Document(id="b", content="2", embedding=[0.2])]
     store.write_documents(docs)
@@ -601,7 +601,7 @@ def test_write_documents_skip_policy_all_existing_returns_zero() -> None:
 
 def test_write_documents_fail_policy_raises_on_duplicate() -> None:
     """DuplicatePolicy.FAIL raises DuplicateDocumentError when a document already exists."""
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_fail_dup")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=2, path="/tmp/hs", collection_name="t_fail_dup")
     doc = Document(id="dup1", content="original", embedding=[0.1, 0.2])
     store.write_documents([doc])
 
@@ -612,7 +612,7 @@ def test_write_documents_fail_policy_raises_on_duplicate() -> None:
 
 def test_write_documents_fail_policy_succeeds_for_new_docs() -> None:
     """DuplicatePolicy.FAIL succeeds when none of the documents already exist."""
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_fail_new")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_fail_new")
     doc = Document(id="new_only", content="fresh", embedding=[0.5])
     result = store.write_documents([doc], policy=DuplicatePolicy.FAIL)
     assert result == 1
@@ -644,7 +644,7 @@ def test_filter_documents_drives_scroll_iterator_across_batches() -> None:
     in the fake, a 2-document collection yields a single 2-element batch,
     and the helper must collect both.
     """
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_iter_drive")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_iter_drive")
     store.write_documents(
         [
             Document(id="i1", content="one", embedding=[0.1]),
@@ -789,7 +789,7 @@ def test_embedding_retrieval_translates_haystack_filter_to_veles_shape() -> None
 
 
 def _store_with_three_docs(name: str) -> Any:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name=name)
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name=name)
     store.write_documents([
         Document(id="d1", content="one", embedding=[0.1]),
         Document(id="d2", content="two", embedding=[0.2]),
@@ -959,7 +959,7 @@ def test_the_point_id_rule_is_the_shared_one():
 def test_stream_insert_calls_collection_stream_insert() -> None:
     """stream_insert must build points and forward them in one call to
     Collection.stream_insert, returning the number of points inserted."""
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_stream")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=2, path="/tmp/hs", collection_name="t_stream")
     inserted_points: List[dict] = []
 
     class _MockCollection:
@@ -989,7 +989,7 @@ def test_stream_insert_empty_list_returns_zero() -> None:
 
 
 def test_stream_insert_forwards_named_sparse_vectors() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_stream_sparse")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_stream_sparse")
     inserted_points: List[dict] = []
 
     class _MockCollection:
@@ -1010,7 +1010,7 @@ def test_stream_insert_forwards_named_sparse_vectors() -> None:
 def test_write_documents_streaming_batches_via_stream_insert() -> None:
     """write_documents_streaming must chunk points into batch_size-sized
     calls to Collection.stream_insert (backpressure-friendly bulk loading)."""
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_stream_batches")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_stream_batches")
     call_batches: List[list] = []
 
     class _MockCollection:
@@ -1041,7 +1041,7 @@ def test_write_documents_streaming_empty_returns_zero() -> None:
 def test_write_documents_streaming_skip_policy_does_not_overwrite_existing() -> None:
     """write_documents_streaming must honour DuplicatePolicy.SKIP exactly like
     write_documents: existing documents are left untouched."""
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_stream_skip")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=2, path="/tmp/hs", collection_name="t_stream_skip")
     original = Document(id="dup", content="original content", embedding=[0.1, 0.2])
     store.write_documents([original])
 
@@ -1056,7 +1056,7 @@ def test_write_documents_streaming_skip_policy_does_not_overwrite_existing() -> 
 
 
 def test_write_documents_streaming_forwards_sparse_vectors() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_stream_sparse_batch")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_stream_sparse_batch")
     call_batches: List[list] = []
 
     class _MockCollection:

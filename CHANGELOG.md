@@ -2302,6 +2302,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Haystack: a refused write leaves the database as it was**
+  (integrations, 2026-12-14). `write_documents`, `stream_insert` and
+  `write_documents_streaming` created the collection before they refused a
+  document. The refusal could come from the store (no embedding) or from
+  the engine (an embedding of another length, a value that is not
+  finite), and either way an empty collection was left behind.
+  `batch_size=0` was refused only after the collection existed. On velesdb
+  8.2.0, a streamed embedding of another length came back as "streaming is
+  not configured".
+
+  After: these are checked before anything is created or written:
+  - a document without an embedding, for a collection the write creates;
+  - an embedding of another length than the collection's, which raises
+    `velesdb.DimensionMismatchError` on both bindings;
+  - `batch_size`.
+
+  When the engine refuses the first write into a collection the call
+  created, that collection is dropped again. A stored collection is never
+  dropped.
+
 - **LangChain, LlamaIndex: a refused write leaves the database as it was**
   (integrations, 2026-12-14). `add_texts_streaming` / `add_streaming`
   checked `batch_size` only when cutting the batches, after the collection

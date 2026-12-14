@@ -30,6 +30,7 @@ from haystack_velesdb.writes import (
     build_sparse_by_id,
     documents_to_points,
     flush_stream_batches,
+    refuse_before_writing,
     refuse_unwritable,
     require_documents,
     resolve_survivors_for_policy,
@@ -346,6 +347,13 @@ class VelesDBDocumentStore(CollectionAdminMixin):
                 vectors, when one carries a vector (dense or sparse) and the
                 collection is metadata-only, or when a ``meta`` key is a
                 payload field the store writes itself (nothing is written then).
+            velesdb.DimensionMismatchError: When an embedding is not of the
+                collection's length (nothing is written then).
+
+        A refused write leaves the database as it was: what can be checked is
+        checked before the collection is created, and a collection this call
+        created is dropped again when the engine refuses the write (a value
+        that is not finite, for instance). A stored collection is never dropped.
         """
         require_documents(documents)
         if not documents:
@@ -353,16 +361,12 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         documents, sparse_vectors = batch_under_policy(documents, sparse_vectors, policy)
         sparse_by_id = build_sparse_by_id(documents, sparse_vectors)
         refuse_unwritable(documents)
-        int_id_map = build_int_id_map(documents)
-        col = self._get_collection()
-        survivors = resolve_survivors_for_policy(col, documents, int_id_map, policy)
-        if survivors is None:
-            return 0
-        points = documents_to_points(
-            survivors, sparse_by_id, collection=col, collection_name=self._collection_name
-        )
-        result = row_writer(col, streaming=False)(points)
-        return result if isinstance(result, int) else len(points)
+
+        def send(col: Any, points: List[dict]) -> int:
+            result = row_writer(col, streaming=False)(points)
+            return result if isinstance(result, int) else len(points)
+
+        return self._write_under_policy(documents, sparse_by_id, policy, send, streaming=False)
 
     def stream_insert(
         self,
@@ -396,18 +400,25 @@ class VelesDBDocumentStore(CollectionAdminMixin):
             ValueError: When a document has no embedding and the collection
                 stores vectors, or carries a vector and the collection is
                 metadata-only (nothing is written then).
+            velesdb.DimensionMismatchError: When an embedding is not of the
+                collection's length (nothing is written then).
+
+        A refused write leaves the database as it was (see :meth:`write_documents`).
         """
         require_documents(documents)
         if not documents:
             return 0
         refuse_unwritable(documents)
         sparse_by_id = build_sparse_by_id(documents, sparse_vectors)
-        col = self._with_streaming(self._get_collection())
-        points = documents_to_points(
-            documents, sparse_by_id, collection=col, collection_name=self._collection_name
-        )
-        row_writer(col, streaming=True)(points)
-        return len(points)
+
+        def write(col: Any) -> int:
+            points = documents_to_points(
+                documents, sparse_by_id, collection=col, collection_name=self._collection_name
+            )
+            row_writer(col, streaming=True)(points)
+            return len(points)
+
+        return self._write(documents, write, streaming=True)
 
     def write_documents_streaming(
         self,
@@ -441,25 +452,73 @@ class VelesDBDocumentStore(CollectionAdminMixin):
             ValueError: When *policy* is not a ``DuplicatePolicy``, when a
                 point id collision is detected, or when a
                 document has no embedding and the collection stores vectors,
-                or carries a vector and the collection is metadata-only
+                or carries a vector and the collection is metadata-only, or
+                ``batch_size`` is below 1 — before anything is created
                 (nothing is written then).
+            TypeError: When ``batch_size`` is not an integer.
+            velesdb.DimensionMismatchError: When an embedding is not of the
+                collection's length (nothing is written then).
+
+        A refused write leaves the database as it was (see :meth:`write_documents`).
         """
         require_documents(documents)
+        require_count("batch_size", batch_size)
         if not documents:
             return 0
         documents, sparse_vectors = batch_under_policy(documents, sparse_vectors, policy)
         sparse_by_id = build_sparse_by_id(documents, sparse_vectors)
         refuse_unwritable(documents)
+
+        def send(col: Any, points: List[dict]) -> int:
+            flush_stream_batches(row_writer(col, streaming=True), points, batch_size)
+            return len(points)
+
+        return self._write_under_policy(documents, sparse_by_id, policy, send, streaming=True)
+
+    def _write_under_policy(  # pylint: disable=too-many-arguments
+        self,
+        documents: List[Document],
+        sparse_by_id: Dict[str, dict],
+        policy: DuplicatePolicy,
+        send: Callable[[Any, List[dict]], int],
+        *,
+        streaming: bool,
+    ) -> int:
+        """Write the *documents* *policy* keeps through *send*, as :meth:`_write` does."""
         int_id_map = build_int_id_map(documents)
-        col = self._with_streaming(self._get_collection())
-        survivors = resolve_survivors_for_policy(col, documents, int_id_map, policy)
-        if survivors is None:
-            return 0
-        points = documents_to_points(
-            survivors, sparse_by_id, collection=col, collection_name=self._collection_name
+
+        def write(col: Any) -> int:
+            survivors = resolve_survivors_for_policy(col, documents, int_id_map, policy)
+            if survivors is None:
+                return 0
+            points = documents_to_points(
+                survivors, sparse_by_id, collection=col, collection_name=self._collection_name
+            )
+            return send(col, points)
+
+        return self._write(documents, write, streaming=streaming)
+
+    def _write(
+        self, documents: List[Document], write: Callable[[Any], int], *, streaming: bool
+    ) -> int:
+        """Run *write* on the collection, checked first and undone if refused.
+
+        What the collection cannot store is refused before it is created
+        (:func:`~haystack_velesdb.writes.refuse_before_writing`). When the
+        engine refuses the write of a collection this call created, that
+        collection is dropped again; a stored one is never dropped.
+        """
+        stored = self._open_existing_collection()
+        refuse_before_writing(
+            stored, documents, dimension=self._embedding_dim, collection_name=self._collection_name
         )
-        flush_stream_batches(row_writer(col, streaming=True), points, batch_size)
-        return len(points)
+        collection = self._get_collection()
+        try:
+            return write(self._with_streaming(collection) if streaming else collection)
+        except BaseException:
+            if stored is None:
+                self.delete_collection()
+            raise
 
     def delete_documents(
         self,

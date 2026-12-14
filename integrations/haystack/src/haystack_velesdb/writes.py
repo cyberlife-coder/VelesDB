@@ -25,6 +25,7 @@ from velesdb_common.arguments import (
     refuse_vectors_on_metadata_only,
     require_one_per_item,
 )
+from velesdb_common.collection_admin import require_dimension
 from velesdb_common.ids import point_id
 from velesdb_common.payload import merge_metadata
 from velesdb_common.security import validate_named_sparse_vector
@@ -37,6 +38,7 @@ __all__ = [
     "build_sparse_by_id",
     "documents_to_points",
     "flush_stream_batches",
+    "refuse_before_writing",
     "refuse_unwritable",
     "resolve_survivors_for_policy",
     "row_writer",
@@ -245,23 +247,53 @@ def documents_to_points(
         refuse_vectors_on_metadata_only(
             collection_name,
             "document",
-            [doc.id for doc in documents if _has_embedding(doc) or doc.id in sparse_by_id],
+            [doc.id for doc in documents if has_embedding(doc) or doc.id in sparse_by_id],
         )
     else:
-        _refuse_missing_embeddings(documents)
+        refuse_missing_embeddings(documents)
     return [
         _doc_to_point(doc, sparse_vector=sparse_by_id.get(doc.id)) for doc in documents
     ]
 
 
-def _refuse_missing_embeddings(documents: List[Document]) -> None:
+def refuse_missing_embeddings(documents: List[Document]) -> None:
     """Refuse documents without an embedding, for a vector collection."""
-    missing = [doc.id for doc in documents if not _has_embedding(doc)]
+    missing = [doc.id for doc in documents if not has_embedding(doc)]
     if missing:
         raise ValueError(
             f"{len(missing)} document(s) have no embedding, and every document "
             "of a vector collection needs one; nothing was written. Embed them "
             f"first, or write them to a metadata-only collection: {missing[:10]}"
+        )
+
+
+def refuse_before_writing(
+    stored: Any, documents: List[Document], *, dimension: int, collection_name: str
+) -> None:
+    """Refuse, before the collection is created or written to, what it cannot store.
+
+    *stored* is the stored collection, or ``None`` when the write creates a
+    vector collection of *dimension*. A document without an embedding is
+    refused for a collection the write creates (a stored one refuses it in
+    :func:`documents_to_points`, as a metadata-only one refuses vectors);
+    every embedding must have the collection's length — the engine refused
+    one after creating the collection, and velesdb 8.2.0 answered a streamed
+    one with "streaming is not configured".
+
+    Raises:
+        ValueError: a document without an embedding, for a new collection.
+        velesdb.DimensionMismatchError: an embedding of another length.
+    """
+    if stored is not None and stored.is_metadata_only():
+        return
+    if stored is None:
+        refuse_missing_embeddings(documents)
+    target = dimension if stored is None else getattr(stored, "dimension", 0)
+    if target:  # a stored collection whose binding reports none: the engine checks
+        require_dimension(
+            [doc.embedding for doc in documents if has_embedding(doc)],
+            target,
+            f"collection '{collection_name}'",
         )
 
 
@@ -311,7 +343,7 @@ def _kept_positions(documents: List[Document], policy: DuplicatePolicy) -> List[
     return sorted((first if policy == DuplicatePolicy.SKIP else last).values())
 
 
-def _has_embedding(doc: Document) -> bool:
+def has_embedding(doc: Document) -> bool:
     """Whether *doc* carries a non-empty embedding."""
     return doc.embedding is not None and len(doc.embedding) > 0
 

@@ -242,6 +242,16 @@ pre-scan is performed before writing and `DuplicateDocumentError` is raised if
 any document already exists (prefer `OVERWRITE` or `NONE` for bulk loads to
 skip the scan cost).
 
+**Note on refused writes:** a refused write leaves the database as it was,
+in the three write methods. What can be checked is checked before the
+collection is created or written to: a document without an embedding (for a
+collection the write creates), an embedding that is not of the collection's
+length (`velesdb.DimensionMismatchError`, also on velesdb 8.2.0's streaming
+channel, which answered "streaming is not configured"), a `batch_size` below
+1. When the engine refuses the first write into a collection the call created
+(a value that is not finite, for instance), that collection is dropped again;
+a stored collection is never dropped.
+
 **Note on filters:** `filters` is a standard Haystack filter (comparison
 leaves on `id`, `content` and `meta.<key>`, combined with `AND` / `OR` /
 `NOT`; `None` or `{}` for no filter). It selects the documents Haystack's own
