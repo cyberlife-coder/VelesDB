@@ -164,69 +164,152 @@ pub enum ValidationErrorKind {
     UnscoredOuterGroup,
 }
 
+/// What a kind says about itself: its stable code and its default message.
+struct KindText {
+    kind: ValidationErrorKind,
+    code: &'static str,
+    message: &'static str,
+}
+
+const fn text(kind: Kind, code: &'static str, message: &'static str) -> KindText {
+    KindText {
+        kind,
+        code,
+        message,
+    }
+}
+
+use ValidationErrorKind as Kind;
+
+/// One row per kind, in declaration order: a kind reads its row by
+/// discriminant, so a new kind is one variant and one row, and no branch
+/// anywhere. The build checks every row sits at the index of the kind it
+/// names; `validation_types_tests` checks the codes are `V001..` without a gap.
+const KIND_TEXTS: [KindText; 20] = [
+    text(
+        Kind::MultipleSimilarity,
+        "V001",
+        "Multiple similarity() conditions not supported",
+    ),
+    text(
+        Kind::SimilarityWithOr,
+        "V002",
+        "OR operator not supported with similarity()",
+    ),
+    text(
+        Kind::NotSimilarity,
+        "V003",
+        "NOT similarity() requires full scan",
+    ),
+    text(
+        Kind::ReservedKeyword,
+        "V004",
+        "Reserved keyword requires escaping",
+    ),
+    text(Kind::StringEscaping, "V005", "Invalid string escaping"),
+    text(
+        Kind::SimilarityWithoutContext,
+        "V006",
+        "similarity() requires a vector search context (NEAR or similarity() in WHERE)",
+    ),
+    text(
+        Kind::UndeclaredAlias,
+        "V007",
+        "Qualified wildcard references an undeclared alias",
+    ),
+    text(
+        Kind::UnsupportedArithmeticSimilarity,
+        "V008",
+        "Parameterized similarity(field, $vec) inside arithmetic expressions is not yet supported",
+    ),
+    text(
+        Kind::InvalidLetBinding,
+        "V009",
+        "LET bindings are not supported with DDL or DML statements",
+    ),
+    text(
+        Kind::SubqueryNotExecutable,
+        "V010",
+        "Subqueries are parsed but not yet executable",
+    ),
+    text(
+        Kind::GraphMatchAnchorMismatch,
+        "V011",
+        "MATCH predicate anchor must be an alias declared in FROM/JOIN",
+    ),
+    text(
+        Kind::FusionMisconfigured,
+        "V012",
+        "USING FUSION clause is misconfigured",
+    ),
+    text(Kind::InvalidSearchMode, "V013", "Invalid search mode"),
+    text(Kind::InvalidEfSearch, "V014", "Invalid ef_search value"),
+    text(
+        Kind::UnsupportedMatchOrderBy,
+        "V015",
+        "Unsupported MATCH ORDER BY expression",
+    ),
+    text(
+        Kind::OrderByNotInResult,
+        "V016",
+        "ORDER BY names no column of the grouped rows",
+    ),
+    text(
+        Kind::DuplicateOutputColumn,
+        "V017",
+        "Two output columns share a name",
+    ),
+    text(Kind::InvalidHaving, "V018", "Invalid HAVING clause"),
+    text(
+        Kind::CompoundAggregation,
+        "V019",
+        "An aggregation cannot be an operand of a compound query",
+    ),
+    text(
+        Kind::UnscoredOuterGroup,
+        "V020",
+        "Vector GROUP BY with RIGHT or FULL JOIN cannot rank rows without a base point",
+    ),
+];
+
+// Every row sits at the index of the kind it names: checked when the crate
+// is built, so a row out of place cannot ship.
+const _: () = {
+    let mut index = 0;
+    while index < KIND_TEXTS.len() {
+        assert!(
+            KIND_TEXTS[index].kind as usize == index,
+            "a KIND_TEXTS row is not at the index of its kind"
+        );
+        index += 1;
+    }
+};
+
 impl ValidationErrorKind {
+    const fn text(self) -> &'static KindText {
+        &KIND_TEXTS[self as usize]
+    }
+
     #[must_use]
     /// Stable error code.
     pub const fn code(&self) -> &'static str {
-        match self {
-            Self::MultipleSimilarity => "V001",
-            Self::SimilarityWithOr => "V002",
-            Self::NotSimilarity => "V003",
-            Self::ReservedKeyword => "V004",
-            Self::StringEscaping => "V005",
-            Self::SimilarityWithoutContext => "V006",
-            Self::UndeclaredAlias => "V007",
-            Self::UnsupportedArithmeticSimilarity => "V008",
-            Self::InvalidLetBinding => "V009",
-            Self::SubqueryNotExecutable => "V010",
-            Self::GraphMatchAnchorMismatch => "V011",
-            Self::FusionMisconfigured => "V012",
-            Self::InvalidSearchMode => "V013",
-            Self::InvalidEfSearch => "V014",
-            Self::UnsupportedMatchOrderBy => "V015",
-            Self::OrderByNotInResult => "V016",
-            Self::DuplicateOutputColumn => "V017",
-            Self::InvalidHaving => "V018",
-            Self::CompoundAggregation => "V019",
-            Self::UnscoredOuterGroup => "V020",
-        }
+        self.text().code
     }
 
     #[must_use]
     /// Human-readable default message.
     pub const fn message(&self) -> &'static str {
-        match self {
-            Self::MultipleSimilarity => "Multiple similarity() conditions not supported",
-            Self::SimilarityWithOr => "OR operator not supported with similarity()",
-            Self::NotSimilarity => "NOT similarity() requires full scan",
-            Self::ReservedKeyword => "Reserved keyword requires escaping",
-            Self::StringEscaping => "Invalid string escaping",
-            Self::SimilarityWithoutContext => {
-                "similarity() requires a vector search context (NEAR or similarity() in WHERE)"
-            }
-            Self::UndeclaredAlias => "Qualified wildcard references an undeclared alias",
-            Self::UnsupportedArithmeticSimilarity => {
-                "Parameterized similarity(field, $vec) inside arithmetic expressions \
-                 is not yet supported"
-            }
-            Self::InvalidLetBinding => "LET bindings are not supported with DDL or DML statements",
-            Self::SubqueryNotExecutable => "Subqueries are parsed but not yet executable",
-            Self::GraphMatchAnchorMismatch => {
-                "MATCH predicate anchor must be an alias declared in FROM/JOIN"
-            }
-            Self::FusionMisconfigured => "USING FUSION clause is misconfigured",
-            Self::InvalidSearchMode => "Invalid search mode",
-            Self::InvalidEfSearch => "Invalid ef_search value",
-            Self::UnsupportedMatchOrderBy => "Unsupported MATCH ORDER BY expression",
-            Self::OrderByNotInResult => "ORDER BY names no column of the grouped rows",
-            Self::DuplicateOutputColumn => "Two output columns share a name",
-            Self::InvalidHaving => "Invalid HAVING clause",
-            Self::CompoundAggregation => "An aggregation cannot be an operand of a compound query",
-            Self::UnscoredOuterGroup => {
-                "Vector GROUP BY with RIGHT or FULL JOIN cannot rank rows without a base point"
-            }
-        }
+        self.text().message
     }
+}
+
+/// The table as `(kind, code, message)`, for the sibling test file.
+#[cfg(test)]
+pub(super) fn kind_texts_for_tests(
+) -> impl Iterator<Item = (ValidationErrorKind, &'static str, &'static str)> {
+    KIND_TEXTS
+        .iter()
+        .map(|row| (row.kind, row.code, row.message))
 }
 
 #[derive(Debug, Clone, PartialEq)]

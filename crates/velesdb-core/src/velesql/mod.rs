@@ -166,6 +166,8 @@ mod validation_parity_tests;
 #[cfg(test)]
 mod validation_tests;
 mod validation_types;
+#[cfg(test)]
+mod validation_types_tests;
 pub mod window_evaluator;
 #[cfg(test)]
 mod window_function_tests;
