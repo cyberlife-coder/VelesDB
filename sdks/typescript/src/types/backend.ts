@@ -26,6 +26,7 @@ import type {
 } from './search';
 import type {
   GraphEdge,
+  GraphNodeId,
   AddEdgeRequest,
   AddEdgesBatchResponse,
   GetEdgesOptions,
@@ -237,7 +238,7 @@ export interface IVelesDBBackend {
   traverseParallel(collection: string, request: TraverseParallelRequest): Promise<TraverseResponse>;
 
   /** Get the in-degree and out-degree of a node */
-  getNodeDegree(collection: string, nodeId: number): Promise<DegreeResponse>;
+  getNodeDegree(collection: string, nodeId: GraphNodeId): Promise<DegreeResponse>;
 
   // Sparse / PQ / Streaming (v1.5)
 
@@ -393,17 +394,17 @@ export interface IVelesDBBackend {
   /** Get edges adjacent to a node (filterable by direction + label). */
   getNodeEdges(
     collection: string,
-    nodeId: number,
+    nodeId: GraphNodeId,
     options?: GetNodeEdgesOptions
   ): Promise<GraphEdge[]>;
 
   /** Read the JSON payload attached to a graph node. */
-  getNodePayload(collection: string, nodeId: number): Promise<NodePayloadResponse>;
+  getNodePayload(collection: string, nodeId: GraphNodeId): Promise<NodePayloadResponse>;
 
   /** Upsert (create or replace) the JSON payload of a graph node. */
   upsertNodePayload(
     collection: string,
-    nodeId: number,
+    nodeId: GraphNodeId,
     payload: Record<string, unknown>
   ): Promise<void>;
 

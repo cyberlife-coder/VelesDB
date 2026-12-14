@@ -133,12 +133,9 @@ export function traverseParallel(
 export function getNodeDegree(
   backend: IVelesDBBackend,
   collection: string,
-  nodeId: number
+  nodeId: GraphNodeId
 ): Promise<DegreeResponse> {
-  if (typeof nodeId !== 'number') {
-    throw new ValidationError('Node ID must be a number');
-  }
-
+  parsePointId(nodeId, 'Node ID');
   return backend.getNodeDegree(collection, nodeId);
 }
 
@@ -198,10 +195,11 @@ export function listNodes(
 export function getNodeEdges(
   backend: IVelesDBBackend,
   collection: string,
-  nodeId: number,
+  nodeId: GraphNodeId,
   options?: GetNodeEdgesOptions
 ): Promise<GraphEdge[]> {
   requireNonEmptyString(collection, 'Collection');
+  parsePointId(nodeId, 'Node ID');
   return backend.getNodeEdges(collection, nodeId, options);
 }
 
@@ -209,9 +207,10 @@ export function getNodeEdges(
 export function getNodePayload(
   backend: IVelesDBBackend,
   collection: string,
-  nodeId: number
+  nodeId: GraphNodeId
 ): Promise<NodePayloadResponse> {
   requireNonEmptyString(collection, 'Collection');
+  parsePointId(nodeId, 'Node ID');
   return backend.getNodePayload(collection, nodeId);
 }
 
@@ -219,10 +218,11 @@ export function getNodePayload(
 export function upsertNodePayload(
   backend: IVelesDBBackend,
   collection: string,
-  nodeId: number,
+  nodeId: GraphNodeId,
   payload: Record<string, unknown>
 ): Promise<void> {
   requireNonEmptyString(collection, 'Collection');
+  parsePointId(nodeId, 'Node ID');
   return backend.upsertNodePayload(collection, nodeId, payload);
 }
 

@@ -353,7 +353,7 @@ function idToGraphId(id: number | string): number | string {
 export async function getNodeEdges(
   transport: BaseTransport,
   collection: string,
-  nodeId: number,
+  nodeId: GraphNodeId,
   options?: GetNodeEdgesOptions
 ): Promise<GraphEdge[]> {
   const params = new URLSearchParams();
@@ -361,7 +361,7 @@ export async function getNodeEdges(
   if (options?.label) params.set('label', options.label);
   const qs = params.toString();
   const url =
-    `${collectionPath(collection)}/graph/nodes/${nodeId}/edges` +
+    `${collectionPath(collection)}/graph/nodes/${parsePointId(nodeId, 'Node ID')}/edges` +
     (qs ? `?${qs}` : '');
 
   const response = await transport.requestJson<{
@@ -383,12 +383,12 @@ export async function getNodeEdges(
 export async function getNodePayload(
   transport: BaseTransport,
   collection: string,
-  nodeId: number
+  nodeId: GraphNodeId
 ): Promise<NodePayloadResponse> {
   const response = await transport.requestJson<{
     node_id: number | string;
     payload: Record<string, unknown> | null;
-  }>('GET', `${collectionPath(collection)}/graph/nodes/${nodeId}/payload`);
+  }>('GET', `${collectionPath(collection)}/graph/nodes/${parsePointId(nodeId, 'Node ID')}/payload`);
   throwOnError(response, `Collection '${collection}'`);
   const data = response.data!;
   return {
@@ -401,12 +401,12 @@ export async function getNodePayload(
 export async function upsertNodePayload(
   transport: BaseTransport,
   collection: string,
-  nodeId: number,
+  nodeId: GraphNodeId,
   payload: Record<string, unknown>
 ): Promise<void> {
   const response = await transport.requestJson(
     'PUT',
-    `${collectionPath(collection)}/graph/nodes/${nodeId}/payload`,
+    `${collectionPath(collection)}/graph/nodes/${parsePointId(nodeId, 'Node ID')}/payload`,
     { payload }
   );
   throwOnError(response, `Collection '${collection}'`);

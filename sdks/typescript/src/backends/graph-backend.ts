@@ -174,11 +174,11 @@ export async function traverseGraph(
 export async function getNodeDegree(
   transport: GraphTransport,
   collection: string,
-  nodeId: number
+  nodeId: GraphNodeId
 ): Promise<DegreeResponse> {
   const response = await transport.requestJson<{ in_degree: number; out_degree: number }>(
     'GET',
-    `${collectionPath(collection)}/graph/nodes/${nodeId}/degree`
+    `${collectionPath(collection)}/graph/nodes/${parsePointId(nodeId, 'Node ID')}/degree`
   );
 
   throwOnError(response, `Collection '${collection}'`);

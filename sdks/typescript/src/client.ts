@@ -509,7 +509,7 @@ export class VelesDB {
     return graphMethods.traverseParallel(this.backend, collection, request);
   }
 
-  async getNodeDegree(collection: string, nodeId: number): Promise<DegreeResponse> {
+  async getNodeDegree(collection: string, nodeId: GraphNodeId): Promise<DegreeResponse> {
     this.ensureInitialized();
     return graphMethods.getNodeDegree(this.backend, collection, nodeId);
   }
@@ -539,17 +539,17 @@ export class VelesDB {
     return graphMethods.listNodes(this.backend, collection);
   }
 
-  async getNodeEdges(collection: string, nodeId: number, options?: GetNodeEdgesOptions): Promise<GraphEdge[]> {
+  async getNodeEdges(collection: string, nodeId: GraphNodeId, options?: GetNodeEdgesOptions): Promise<GraphEdge[]> {
     this.ensureInitialized();
     return graphMethods.getNodeEdges(this.backend, collection, nodeId, options);
   }
 
-  async getNodePayload(collection: string, nodeId: number): Promise<NodePayloadResponse> {
+  async getNodePayload(collection: string, nodeId: GraphNodeId): Promise<NodePayloadResponse> {
     this.ensureInitialized();
     return graphMethods.getNodePayload(this.backend, collection, nodeId);
   }
 
-  async upsertNodePayload(collection: string, nodeId: number, payload: Record<string, unknown>): Promise<void> {
+  async upsertNodePayload(collection: string, nodeId: GraphNodeId, payload: Record<string, unknown>): Promise<void> {
     this.ensureInitialized();
     return graphMethods.upsertNodePayload(this.backend, collection, nodeId, payload);
   }

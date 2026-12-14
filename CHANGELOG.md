@@ -1374,6 +1374,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **TypeScript SDK: a node-keyed graph method takes the ids `listNodes`
+  returns** (sdk, 2026-12-14). `listNodes` hands a node id back as the
+  server writes it, a decimal string that stays exact past 2^53, but
+  `getNodeDegree`, `getNodeEdges`, `getNodePayload` and `upsertNodePayload`
+  were typed `nodeId: number` and wrote what they got into the path:
+  `getNodeDegree` refused every string (`Node ID must be a number`), the
+  three others sent `'abc'`, `1.5` or `-1` to the server, and none could
+  name a node above `Number.MAX_SAFE_INTEGER` without rounding it to
+  another node's id. After: the four take a `GraphNodeId` (`number |
+  string`) and read it through the id gate, like every other graph method —
+  a decimal string reaches the server as the integer it names, anything
+  that is not a u64 is a `ValidationError` before a request is sent.
+
 - **A vector write behind an unreplayable WAL survives the next open** (core,
   2026-12-13). A `vectors.wal` in which the scan from its first byte
   reaches no CRC-valid record — a pre-CRC legacy

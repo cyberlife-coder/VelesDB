@@ -134,10 +134,13 @@ const results = await db.search('products', queryVector, { k: 10 });
 > than the server, which also reads `'+7'` and a JSON integer above 2^53.
 > It reads the edge ids of `addEdge`, `addEdgesBatch` and `removeEdge`, the ids of
 > `relate`, `unrelate` and `getRelations`, the sources of `traverseGraph`,
-> `traverseParallel` and `streamTraverse`, and the point id of `setTtlDurable`.
+> `traverseParallel` and `streamTraverse`, the node id of `getNodeDegree`,
+> `getNodeEdges`, `getNodePayload` and `upsertNodePayload` (the ids `listNodes`
+> returns, decimal strings included), and the point id of `setTtlDurable`.
 > On the WASM backend `relate`, `unrelate`, `getRelations`, `traverseGraph`,
-> `traverseParallel` and `setTtlDurable` are not available: the backend answers
-> `NOT_SUPPORTED` before it reads an id. Exception to the range: the NDJSON bulk
+> `traverseParallel`, `setTtlDurable` and the four node-keyed methods are not
+> available: the client still refuses a bad id first, and a call with a valid
+> one answers `NOT_SUPPORTED`. Exception to the range: the NDJSON bulk
 > endpoint (`streamUpsertPoints`) only accepts safe-range numeric ids.
 
 > **Versioned routes:** The REST backend uses `/v1/` as the canonical route prefix
@@ -972,7 +975,8 @@ A traversal has no cursor: `result.hasMore` is `true` when it stopped at
 
 #### `db.getNodeDegree(collection, nodeId)`
 
-Get the in-degree and out-degree of a node.
+Get the in-degree and out-degree of a node. `nodeId` is a number or the
+decimal string `listNodes` returns, so a node above 2^53-1 keeps its exact id.
 
 ```typescript
 const degree = await db.getNodeDegree('social', 100);
