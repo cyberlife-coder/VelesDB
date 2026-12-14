@@ -15,11 +15,12 @@
 //! | Option | Read by a SELECT that |
 //! |--------|-----------------------|
 //! | `timeout_ms` | returns rows, or aggregates over a `JOIN`: an aggregation over one collection runs without a time budget |
-//! | `mode`, `quality`, `ef_search`, `rerank` | returns rows from a vector search that applies them (a `NEAR`) or is exact and so meets them (a `similarity()`, a `SPARSE_NEAR` alone). A `NEAR_FUSED`, and a `NEAR` beside a `SPARSE_NEAR`, run their dense branches at the configured quality and read none |
+//! | `mode`, `quality`, `ef_search`, `rerank` | returns rows from an HNSW search that applies them: a `NEAR` — alone, beside metadata filters, a text `MATCH` or a graph `MATCH` — or, without one, a `similarity(vector, $v) > t` (or `>=`) that the index bounds. The exact scan reads none of them: a `similarity()` under `NOT`, under `OR` beside a filter, on a named vector or bounded the other way, and an `ORDER BY similarity()` with no such search. Nor does a `SPARSE_NEAR` (alone, or beside a `NEAR`) or a `NEAR_FUSED`, whose dense branches run at the configured quality |
 //! | `max_groups`, `group_limit` | has a `GROUP BY` |
 
 use super::ast::{Condition, SelectStatement, WithClause, WithOption, WithValue};
 use super::condition_tree::count_matching_leaves;
+use super::similarity_route::needs_exact_similarity_scan;
 use super::validation_types::{ValidationError, ValidationErrorKind};
 
 /// What reads an option.
@@ -69,36 +70,38 @@ impl Reader {
                  over one collection runs without a time budget"
             }
             Self::Search => {
-                "a SELECT that returns rows from a NEAR, a similarity() or a SPARSE_NEAR \
-                 alone: an aggregation runs no such search, and a NEAR_FUSED or a NEAR \
-                 beside a SPARSE_NEAR runs its dense branches at the configured quality"
+                "a SELECT that returns rows from an HNSW search: a vector NEAR, or a \
+                 similarity(vector, $v) > t (or >=) the index bounds. The exact scan \
+                 reads none (a similarity() under NOT, under OR beside a filter, on a \
+                 named vector or bounded the other way, an ORDER BY similarity() alone), \
+                 nor does an aggregation, a SPARSE_NEAR or a NEAR_FUSED"
             }
             Self::Groups => "a GROUP BY",
         }
     }
 }
 
-/// Whether the statement's `WHERE` runs a vector search that reads the
-/// search options: a dense `NEAR` applies them; a `similarity()` and a
-/// `SPARSE_NEAR` alone are exact, which meets any of them. The fused
+/// Whether the statement's `WHERE` runs an HNSW search, which reads the
+/// search options: a dense `NEAR`, or a `similarity()` the index bounds.
+/// The route is the executor's own ([`needs_exact_similarity_scan`]): the
+/// exact scan it sends the other `similarity()` shapes to reads none. A
+/// `SPARSE_NEAR` reads none either (`sparse_dispatch.rs`), and the fused
 /// searches — `NEAR_FUSED`, and a `NEAR` beside a `SPARSE_NEAR` — run each
 /// dense branch at the configured quality, whatever the statement asks.
 fn search_reads_its_options(stmt: &SelectStatement) -> bool {
     let Some(condition) = stmt.where_clause.as_ref() else {
         return false;
     };
-    let dense = has(condition, |leaf| matches!(leaf, Condition::VectorSearch(_)));
-    let sparse = has(condition, |leaf| {
-        matches!(leaf, Condition::SparseVectorSearch(_))
+    let fixed_quality = has(condition, |leaf| {
+        matches!(
+            leaf,
+            Condition::SparseVectorSearch(_) | Condition::VectorFusedSearch(_)
+        )
     });
-    let fused = has(condition, |leaf| {
-        matches!(leaf, Condition::VectorFusedSearch(_))
+    let searched = has(condition, |leaf| {
+        matches!(leaf, Condition::VectorSearch(_) | Condition::Similarity(_))
     });
-    let similarity = has(condition, |leaf| matches!(leaf, Condition::Similarity(_)));
-    if fused || (dense && sparse) {
-        return false;
-    }
-    dense || sparse || similarity
+    searched && !fixed_quality && !needs_exact_similarity_scan(condition)
 }
 
 fn has(condition: &Condition, is: fn(&Condition) -> bool) -> bool {

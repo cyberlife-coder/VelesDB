@@ -20,6 +20,8 @@
 //! anchor sets are never evaluated twice).
 
 use super::where_eval::GraphMatchEvalCache;
+use crate::collection::search::index_read::IndexRead;
+use crate::collection::search::query::QuerySearchOptions;
 use crate::collection::types::Collection;
 use crate::error::Result;
 use crate::point::SearchResult;
@@ -122,16 +124,19 @@ impl Collection {
     /// bounded candidate pool and can miss anchors ranked far from the
     /// query). Larger anchor sets use the bitmap path with adaptive retry:
     /// at that density the window bias is negligible and exact scoring
-    /// would cost more than it saves.
+    /// would cost more than it saves. The bitmap path reads the index as
+    /// the query's search options say ([`Collection::index_read`]); the
+    /// exact path scores every anchor, which no quality can improve on.
     pub(crate) fn search_near_with_anchor_ids(
         &self,
         vector: &[f32],
         anchor_ids: &HashSet<u64>,
         filter_condition: Option<&Condition>,
         limit: usize,
+        opts: &QuerySearchOptions,
     ) -> Result<Vec<SearchResult>> {
         let metadata_filter = Self::postfilter_metadata(filter_condition, false);
-        self.search_near_within_anchors(vector, anchor_ids, metadata_filter.as_ref(), limit)
+        self.search_near_within_anchors(vector, anchor_ids, metadata_filter.as_ref(), limit, opts)
     }
 
     /// [`Self::search_near_with_anchor_ids`] admitting the anchors by a
@@ -147,11 +152,15 @@ impl Collection {
         anchor_ids: &HashSet<u64>,
         filter: Option<&crate::filter::Filter>,
         limit: usize,
+        opts: &QuerySearchOptions,
     ) -> Result<Vec<SearchResult>> {
         if anchor_ids.is_empty() {
             return Ok(Vec::new());
         }
         let metric = self.validate_query_and_read_metric(vector)?;
+        // Both branches read the options: the exact one scores every anchor,
+        // which meets any quality, and still refuses a `perfect` over the cap.
+        let read = self.index_read(opts)?;
         if !anchors_use_bitmap(anchor_ids.len()) {
             return Ok(self.score_anchors_exact(
                 vector,
@@ -161,7 +170,7 @@ impl Collection {
                 metric.higher_is_better(),
             ));
         }
-        self.search_anchors_bitmap(vector, anchor_ids, filter, limit, metric)
+        self.search_anchors_bitmap(vector, anchor_ids, filter, limit, metric, read)
     }
 
     /// Bitmap-filtered HNSW search over a large anchor set (adaptive retry
@@ -173,10 +182,11 @@ impl Collection {
         metadata_filter: Option<&crate::filter::Filter>,
         limit: usize,
         metric: crate::distance::DistanceMetric,
+        read: IndexRead,
     ) -> Result<Vec<SearchResult>> {
         let indexed = metadata_filter.and_then(|filter| self.build_prefilter_bitmap(filter));
         let bitmap = Self::bitmap_for_anchors(anchor_ids.iter().copied(), indexed.as_ref());
-        self.read_anchor_bitmap(vector, &bitmap, metadata_filter, limit, metric)
+        self.read_anchor_bitmap(vector, &bitmap, metadata_filter, limit, metric, read)
     }
 
     pub(super) fn ordered_anchors(
@@ -219,9 +229,17 @@ impl Collection {
         vector: &[f32],
         limit: usize,
         metric: crate::DistanceMetric,
+        read: IndexRead,
     ) -> Result<Vec<crate::scored_result::ScoredResult>> {
         let bitmap = Self::bitmap_for_anchors(ids.iter().copied(), anchors.indexed.as_ref());
-        self.read_anchor_bitmap(vector, &bitmap, anchors.filter.as_ref(), limit, metric)
+        self.read_anchor_bitmap(
+            vector,
+            &bitmap,
+            anchors.filter.as_ref(),
+            limit,
+            metric,
+            read,
+        )
     }
 
     fn read_anchor_bitmap<T: super::super::live::LiveHit>(
@@ -231,6 +249,7 @@ impl Collection {
         metadata_filter: Option<&crate::filter::Filter>,
         limit: usize,
         metric: crate::DistanceMetric,
+        read: IndexRead,
     ) -> Result<Vec<T>> {
         // Residual (non-indexed) metadata conditions are applied after the
         // fetch — oversample for them; pure graph prefilters need no slack.
@@ -262,12 +281,7 @@ impl Collection {
             accept,
             |n| {
                 self.search_merging_pending(vector, n, metric, restriction, |m| {
-                    self.storage.index.search_with_quality_and_bitmap(
-                        vector,
-                        m,
-                        self.runtime_search_quality(),
-                        bitmap,
-                    )
+                    read.nearest(&self.storage.index, vector, m, Some(bitmap))
                 })
             },
         )

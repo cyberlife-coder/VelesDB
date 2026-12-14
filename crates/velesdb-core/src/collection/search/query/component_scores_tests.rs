@@ -583,7 +583,13 @@ fn test_anchored_near_rows_tag_vector_score() {
     let col = scored_collection(&dir);
     let anchors: std::collections::HashSet<u64> = [2, 4, 6].into_iter().collect();
     let rows = col
-        .search_near_with_anchor_ids(&[1.0, 0.0, 0.0, 0.0], &anchors, None, 3)
+        .search_near_with_anchor_ids(
+            &[1.0, 0.0, 0.0, 0.0],
+            &anchors,
+            None,
+            3,
+            &crate::collection::search::query::QuerySearchOptions::default(),
+        )
         .expect("anchored search");
     assert_eq!(rows.len(), 3);
     for row in &rows {

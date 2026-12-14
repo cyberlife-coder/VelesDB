@@ -188,19 +188,19 @@ impl Collection {
         cbo_over_fetch: usize,
     ) -> Result<Vec<SearchResult>> {
         if let Some(text_query) = Self::extract_match_query(cond) {
-            let fusion = search_opts.fusion_clause.as_ref();
             // Bug #474: Extract co-occurring metadata filters (e.g. `category = 'tech'`)
             // before fusing. Without this, metadata conditions alongside MATCH
             // are silently dropped.
             // Bug #6: route through hybrid_search_with_clause so the FUSION
-            // strategy / graph_weight take effect instead of always running RRF.
+            // strategy / graph_weight take effect instead of always running RRF,
+            // and the statement's search options reach the dense branch.
             let filter = Self::extract_metadata_filter(cond)
                 .map(|c| crate::filter::Filter::new(crate::filter::Condition::from(c)));
             return self.hybrid_search_with_clause(
                 vector,
                 &text_query,
                 execution_limit,
-                fusion,
+                search_opts,
                 filter.as_ref(),
             );
         }
@@ -235,6 +235,10 @@ impl Collection {
     ) -> Result<Vec<SearchResult>> {
         match cbo_strategy {
             crate::velesql::ExecutionStrategy::GraphFirst => {
+                // The scan ranks every admitted row exactly, which meets any
+                // quality; it reads the options as every dense stream does,
+                // so a `perfect` over the cap is refused on this plan too.
+                self.index_read(search_opts)?;
                 Ok(self.scan_and_score_by_vector(filter, vector, execution_limit))
             }
             _ => self.search_with_filter_and_opts(vector, cbo_search_k, filter, search_opts),

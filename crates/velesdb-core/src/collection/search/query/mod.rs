@@ -34,7 +34,6 @@ mod aggregation;
 mod bounded_top_k;
 #[cfg(test)]
 mod component_scores_tests;
-pub(crate) use crate::velesql::condition_tree;
 mod early_return;
 mod execution_paths;
 mod extraction;
@@ -103,6 +102,8 @@ pub(crate) mod vector_group_by;
 mod where_eval;
 #[cfg(test)]
 mod with_options_tests;
+#[cfg(test)]
+mod with_reader_parity_tests;
 
 // Re-export for potential external use
 #[allow(unused_imports)]

@@ -143,9 +143,7 @@ pub(in crate::collection::search::query) struct ExtractedComponents {
     pub(in crate::collection::search::query) fused_search:
         Option<(Vec<Vec<f32>>, crate::velesql::FusionConfig)>,
     /// The WHERE needs the exact `similarity()` scan (`similarity_scan.rs`):
-    /// see [`Collection::needs_similarity_scan`].
-    ///
-    /// [`Collection::needs_similarity_scan`]: crate::collection::Collection
+    /// see [`crate::velesql::needs_exact_similarity_scan`].
     pub(in crate::collection::search::query) similarity_scan: bool,
 }
 

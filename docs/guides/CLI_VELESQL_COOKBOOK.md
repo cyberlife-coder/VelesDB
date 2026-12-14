@@ -450,7 +450,8 @@ WITH (ef_search = 512, timeout_ms = 5000, rerank = true);
 
 An option is accepted on the statements that read it and refused elsewhere
 (`V022`): `mode`, `ef_search` and `rerank` on a `SELECT` that returns rows
-from a `NEAR`, a `similarity()` or a `SPARSE_NEAR` alone; `timeout_ms` on a
+from a `NEAR` or from a `similarity(vector, $v) > t` the index bounds (not
+on the exact scan, a `SPARSE_NEAR` or a `NEAR_FUSED`); `timeout_ms` on a
 `SELECT` that returns rows; `max_groups` beside a `GROUP BY`. Any other key
 is refused. The full table is in the
 [VelesQL specification](../VELESQL_SPEC.md#with-clause-search-options).

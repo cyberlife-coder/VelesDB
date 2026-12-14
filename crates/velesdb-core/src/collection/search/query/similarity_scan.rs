@@ -101,27 +101,6 @@ impl ScanRows {
 }
 
 impl Collection {
-    /// Whether `cond` needs the exact scan rather than an index-bounded
-    /// search: a threshold under `NOT` or under `OR` with other predicates,
-    /// or — when no `NEAR`, `SPARSE_NEAR` or `NEAR_FUSED` ranks the rows — a
-    /// first `similarity()` that is not a "closer than" bound
-    /// (`>` / `>=`) on the point's own vector, the only shape whose rows an
-    /// HNSW search reaches in ranking order.
-    pub(super) fn needs_similarity_scan(
-        cond: &Condition,
-        leaves: &[super::similarity_filter::SimilarityLeaf],
-        ranked_by_a_search: bool,
-    ) -> bool {
-        use crate::velesql::CompareOp;
-        let index_bounded = |(field, _, op, _): &super::similarity_filter::SimilarityLeaf| {
-            field == crate::velesql::PRIMARY_VECTOR_FIELD
-                && matches!(op, CompareOp::Gt | CompareOp::Gte)
-        };
-        Self::has_similarity_under_not(cond)
-            || Self::has_similarity_in_problematic_or(cond)
-            || (!ranked_by_a_search && leaves.first().is_some_and(|leaf| !index_bounded(leaf)))
-    }
-
     /// Server-side hard ceiling on the number of vectors one `similarity()`
     /// scan may visit (#901). A scan has no index acceleration; beyond this
     /// generous ceiling the query is a likely DoS vector, so it is

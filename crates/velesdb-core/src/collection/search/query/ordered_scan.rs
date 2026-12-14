@@ -160,8 +160,10 @@ impl Collection {
         pq_scores: bool,
     ) -> Result<Vec<SearchResult>> {
         if finalization.extracted.requests_dense_search() {
-            let quality = search_opts.resolved_quality(self.runtime_search_quality());
-            self.enforce_perfect_mode_limit(quality)?;
+            // The scan ranks every admitted row exactly, which meets any
+            // quality; it reads the options as every dense stream does, so a
+            // `perfect` over the cap is refused here too.
+            self.index_read(search_opts)?;
         }
         if !finalization.let_bindings.is_empty() {
             Self::validate_let_binding_support(finalization.extracted)?;
@@ -265,6 +267,7 @@ impl Collection {
                     scores.query,
                     depth,
                     scores.metric,
+                    self.index_read(opts)?,
                 )?,
                 None => self.ordered_device_hits(context, scores.query, opts, depth)?,
             };

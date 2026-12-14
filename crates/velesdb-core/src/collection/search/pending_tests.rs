@@ -153,7 +153,15 @@ fn an_anchored_search_admits_no_deferred_point_outside_its_anchors() {
     let dir = tempfile::tempdir().expect("test: temp dir");
     let coll = with_deferred_points(&dir);
     let hits = coll
-        .search_anchors_bitmap(&query(), &anchors, None, K, DistanceMetric::Euclidean)
+        .search_anchors_bitmap(
+            &query(),
+            &anchors,
+            None,
+            K,
+            DistanceMetric::Euclidean,
+            coll.index_read(&crate::collection::search::query::QuerySearchOptions::default())
+                .expect("test: index read"),
+        )
         .expect("test: anchored");
     let outside: Vec<u64> = hits
         .iter()

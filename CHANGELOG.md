@@ -41,8 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   — each operand of a `UNION` / `INTERSECT` / `EXCEPT` included —
   `timeout_ms` to a `SELECT` that returns rows (or aggregates over a
   `JOIN`), the search quality (`ef_search`, else `mode`) and `rerank` to a
-  `SELECT` that returns rows from a `NEAR`, a `similarity()` or a
-  `SPARSE_NEAR` alone, as core's `velesql::reads_with_option` answers, so
+  `SELECT` that returns rows from an HNSW search (a `NEAR`, beside a text
+  or graph `MATCH` included, or a `similarity(vector, $v) > t` the index
+  bounds), as core's `velesql::reads_with_option` answers, so
   a session setting never turns a
   valid statement into one refused with `V022`. A session that set no
   `timeout_ms` or `rerank` adds none: `\show` prints
@@ -67,8 +68,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `V022` (`InvalidWithOption`), naming the option and what reads it,
   before any row is read. The accepted options are `timeout_ms` (a `SELECT`
   that returns rows, or an aggregation over a `JOIN`), `mode` / `quality` /
-  `ef_search` / `rerank` (a `SELECT` that returns rows from a `NEAR`, a
-  `similarity()` or a `SPARSE_NEAR` alone) and `max_groups` / `group_limit`
+  `ef_search` / `rerank` (a `SELECT` that returns rows from an HNSW search:
+  a `NEAR` — alone, or beside metadata conditions, a text `MATCH` or a graph
+  `MATCH` — or, with no `NEAR`, a `similarity(vector, $v) > t` or `>= t`,
+  which the index bounds) and `max_groups` / `group_limit`
   (a `GROUP BY`); core's `velesql::reads_with_option` (additive) answers for
   one statement. Also: `max_groups` is honoured on a vector `GROUP BY`
   (`NEAR` + `GROUP BY`), which dropped it, and its key is read in any
@@ -79,10 +82,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them (its exact scan meets them) and refuses `timeout_ms` by name, having
   no clock to keep it. Migration from 8.2.0: remove `quantization`,
   `oversampling` and any other key from `WITH`; remove `mode`, `ef_search`
-  and `rerank` from statements that run no vector search, from aggregations
-  and from `NEAR_FUSED` or `NEAR` + `SPARSE_NEAR` statements (they run at
-  the configured quality, as before); remove `timeout_ms` from an
-  aggregation over one collection (it never applied) and from any statement
+  and `rerank` from statements that run no vector search, from aggregations,
+  from `SPARSE_NEAR`, `NEAR_FUSED` and `NEAR` + `SPARSE_NEAR` statements
+  (they run at the configured quality, as before) and from the `similarity()`
+  shapes the exact scan runs — under `NOT`, under `OR` beside a condition,
+  on a named vector or bounded with `<` / `<=` / `=` with no `NEAR`, and an
+  `ORDER BY similarity()` with no such search — which `WHERE similarity()`
+  accepted and `ORDER BY similarity()` refused (the executor's route,
+  `velesql::needs_exact_similarity_scan`, is the reader's); remove
+  `timeout_ms` from an aggregation over one collection (it never applied)
+  and from any statement
   sent to the WASM executor; a `max_groups` on a `NEAR` + `GROUP BY` now
   fails the query past its budget (`Too many groups`).
 
@@ -1544,6 +1553,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file. Anything else is now a usage error (exit 2).
 
 ### Fixed
+
+- **VelesQL: a `NEAR` beside a text or graph `MATCH` runs with its `WITH`
+  search options** (core, 2026-12-14). `WITH (mode, quality, ef_search,
+  rerank)` was accepted on `vector NEAR $v AND title MATCH 'x'` and on
+  `vector NEAR $v AND MATCH (d:Doc)`, and ignored: the hybrid's dense
+  branch and the graph-anchored search read the index at the collection's
+  configured quality, and a filtered `NEAR` dropped `rerank`. After: every
+  dense stream reads the index through one `IndexRead` built from the
+  statement's options — alone, filtered, the hybrid's dense branch
+  (filtered or not, under any `USING FUSION`) and the anchored bitmap
+  search — so `mode = 'perfect'` over `limits.max_perfect_mode_vectors` is
+  refused there as on a `NEAR` alone, and `rerank` reranks or not as it
+  says. An exact plan the executor picks for a `NEAR` (a selective
+  filter's scan, a small anchor set, an ordered scan) reads them too: it
+  ranks every admitted row exactly, which meets any quality, and refuses a
+  `perfect` over the cap the same way. A test runs every `SELECT` shape past the validator and checks that
+  the executor reads the options exactly where `velesql::reads_with_option`
+  accepts them.
 
 - **WASM VelesQL: a joined row carries the score core gives it, and a
   `MATCH` that names no collection is refused as in core** (WASM,

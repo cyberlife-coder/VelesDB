@@ -104,12 +104,10 @@ impl Collection {
         let metric = config.metric;
         drop(config);
 
-        let quality = opts.resolved_quality(self.runtime_search_quality());
-
-        // Parity item E: gate Perfect-mode over-cap before any index dispatch
-        // so a filtered `WITH (mode='perfect')` query cannot trigger an
-        // unbounded brute-force scan, matching the unfiltered entry points.
-        self.enforce_perfect_mode_limit(quality)?;
+        // Parity item E: `index_read` gates Perfect-mode over-cap before any
+        // index dispatch so a filtered `WITH (mode='perfect')` query cannot
+        // trigger an unbounded brute-force scan, as on the unfiltered path.
+        let read = self.index_read(opts)?;
 
         let bitmap = prepared.resolve(self, filter);
         let search = match bitmap.as_deref() {
@@ -135,7 +133,7 @@ impl Collection {
         self.nearest_live_where(
             &search.restrict(Nearest::judging(query, metric, k, budget)),
             |id, payload| filter.matches_point(id, payload),
-            |n| self.run_filtered_index_search(search, query, n, quality, metric),
+            |n| self.run_filtered_index_search(search, query, n, read, metric),
         )
     }
 
@@ -216,7 +214,7 @@ impl Collection {
         search: FilteredIndexSearch<'_>,
         query: &[f32],
         n: usize,
-        quality: crate::SearchQuality,
+        read: super::index_read::IndexRead,
         metric: crate::DistanceMetric,
     ) -> Result<Vec<ScoredResult>> {
         let index = &self.storage.index;
@@ -226,7 +224,7 @@ impl Collection {
                 n,
                 metric,
                 PendingRestriction::post_filtered(),
-                |m| index.search_with_quality(query, m, quality),
+                |m| read.nearest(index, query, m, None),
             ),
             FilteredIndexSearch::BitmapScan(bitmap) => self.search_merging_pending(
                 query,
@@ -240,7 +238,7 @@ impl Collection {
                 n,
                 metric,
                 PendingRestriction::within(bitmap).and_post_filtered(),
-                |m| index.search_with_quality_and_bitmap(query, m, quality, bitmap),
+                |m| read.nearest(index, query, m, Some(bitmap)),
             ),
         }
     }

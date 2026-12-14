@@ -2051,7 +2051,7 @@ read. A key matches in any letter case.
 | Option | Read by a `SELECT` that |
 |--------|-------------------------|
 | `timeout_ms` | returns rows, or aggregates over a `JOIN`. An aggregation over one collection runs without a time budget, so the option is refused there |
-| `mode`, `quality`, `ef_search`, `rerank` | returns rows from a vector search that applies them (`vector NEAR`) or is exact and so meets them (`similarity()`, a `SPARSE_NEAR` alone). `NEAR_FUSED`, and a `NEAR` beside a `SPARSE_NEAR`, run their dense branches at the configured quality: the options are refused there, as on an aggregation |
+| `mode`, `quality`, `ef_search`, `rerank` | returns rows from an HNSW search, which applies them: a `vector NEAR` — alone, beside metadata conditions, beside a text `MATCH` (the hybrid's dense branch) or beside a graph `MATCH` (the anchored search) — or, with no `NEAR`, a `similarity(vector, $v) > t` (or `>=`), which the index bounds, alone or AND-ed with metadata conditions. The options are refused on the shapes the exact scan runs, which reads none of them: a `similarity()` under `NOT`, under `OR` beside another condition, on a named vector (`similarity(embedding, $v)`) or bounded with `<`, `<=` or `=` with no `NEAR` beside it, and an `ORDER BY similarity()` with no `NEAR` or bounded `similarity()` in the `WHERE`. They are refused on a `SPARSE_NEAR` (alone or beside a `NEAR`) and a `NEAR_FUSED`, whose dense branches run at the configured quality, and on an aggregation |
 | `max_groups`, `group_limit` | has a `GROUP BY` |
 
 Each `SELECT` of a `UNION` / `INTERSECT` / `EXCEPT` carries its own `WITH`
@@ -2060,10 +2060,12 @@ and is checked alone. A `MATCH` statement takes no `WITH`. The keys
 listed, were never read by a query: they are refused like any unknown key
 (quantization is a property of the collection, set at `CREATE COLLECTION`).
 
-A recall hint is read by the search, which is not a promise that every plan
-applies it: a `NEAR` the planner serves from graph anchors (a graph `MATCH`
-predicate AND-ed beside it) searches at the configured quality, as
-[Search Modes](guides/SEARCH_MODES.md) details.
+The executor routes a `similarity()` by the same rule the validator reads
+(`velesql::needs_exact_similarity_scan`), so an accepted option always
+reaches an index read. A plan that scores every candidate exactly instead —
+a small graph-anchor set, or an `ORDER BY` the index cannot cut — meets any
+quality and still refuses a `perfect` over `limits.max_perfect_mode_vectors`,
+as [Search Modes](guides/SEARCH_MODES.md) details.
 
 **Engines.** These rules are the validator's and hold in every engine. The
 WASM executor differs in two ways, both from how it runs: it accepts the

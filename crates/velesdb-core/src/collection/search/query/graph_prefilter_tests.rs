@@ -62,7 +62,16 @@ fn queries() -> Vec<Vec<f32>> {
 /// What the bitmap branch returns for `query`, as a sorted id list.
 fn anchored_ids(collection: &Collection, query: &[f32], anchors: &HashSet<u64>) -> Vec<u64> {
     let results = collection
-        .search_anchors_bitmap(query, anchors, None, K, DistanceMetric::Cosine)
+        .search_anchors_bitmap(
+            query,
+            anchors,
+            None,
+            K,
+            DistanceMetric::Cosine,
+            collection
+                .index_read(&crate::collection::search::query::QuerySearchOptions::default())
+                .expect("test: index read"),
+        )
         .expect("test: search_anchors_bitmap");
     let mut ids: Vec<u64> = results.iter().map(|r| r.point.id).collect();
     ids.sort_unstable();
@@ -179,7 +188,16 @@ fn test_anchor_bitmap_search_returns_no_pending_point_outside_its_anchors() {
     let anchors: HashSet<u64> = (0..300).collect();
 
     let hits = collection
-        .search_anchors_bitmap(&vector(450), &anchors, None, K, DistanceMetric::Cosine)
+        .search_anchors_bitmap(
+            &vector(450),
+            &anchors,
+            None,
+            K,
+            DistanceMetric::Cosine,
+            collection
+                .index_read(&crate::collection::search::query::QuerySearchOptions::default())
+                .expect("test: index read"),
+        )
         .expect("test: search_anchors_bitmap");
     let outside: Vec<u64> = hits
         .iter()
@@ -220,11 +238,25 @@ fn projected_large_anchor_bitmap_keeps_metadata_exact_scores_and_wide_ids_outsid
     assert!(!anchors.in_native_bitmap(wide));
     let q = [1.0, 1.0];
     let pairs = col
-        .ordered_anchor_hits(&ids, &anchors, &q, 3, DistanceMetric::Cosine)
+        .ordered_anchor_hits(
+            &ids,
+            &anchors,
+            &q,
+            3,
+            DistanceMetric::Cosine,
+            col.index_read(&crate::collection::search::query::QuerySearchOptions::default())
+                .expect("test: index read"),
+        )
         .expect("IDs and scores");
     let all = ids.into_iter().collect();
     let rows = col
-        .search_near_with_anchor_ids(&q, &all, cond, 3)
+        .search_near_with_anchor_ids(
+            &q,
+            &all,
+            cond,
+            3,
+            &crate::collection::search::query::QuerySearchOptions::default(),
+        )
         .expect("native hydrated rows");
     assert_eq!(pairs.len(), 3);
     assert!(pairs.iter().all(|r| r.id % 4 == 0));

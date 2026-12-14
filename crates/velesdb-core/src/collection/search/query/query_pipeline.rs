@@ -312,17 +312,14 @@ impl Collection {
             similarity_conditions = Self::extract_all_similarity_conditions(cond, params)?;
             filter_condition = Some(cond.clone());
         }
-        // A `SPARSE_NEAR` ranks its own rows and applies a `similarity()`
-        // threshold beside it itself (`sparse_dispatch.rs`); the scan would
-        // drop the sparse leaf.
-        let similarity_scan = sparse_vector_search.is_none()
-            && stmt.where_clause.as_ref().is_some_and(|cond| {
-                Self::needs_similarity_scan(
-                    cond,
-                    &similarity_conditions,
-                    vector_search.is_some() || fused_search.is_some(),
-                )
-            });
+        // The route is velesql's, which the `WITH` option reader shares: a
+        // `SPARSE_NEAR` ranks its own rows and applies a `similarity()`
+        // threshold beside it itself (`sparse_dispatch.rs`), so it never
+        // takes the scan, which would drop the sparse leaf.
+        let similarity_scan = stmt
+            .where_clause
+            .as_ref()
+            .is_some_and(crate::velesql::needs_exact_similarity_scan);
 
         Ok(ExtractedComponents {
             ordered_index_scores: None,

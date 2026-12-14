@@ -8,6 +8,13 @@ use crate::index::hnsw::params::SearchQuality;
 use crate::scored_result::ScoredResult;
 use std::time::Instant;
 
+#[cfg(test)]
+thread_local! {
+    /// How many rerank passes ran on this thread: a test reads it to see
+    /// whether a query's `rerank` option reached the index read.
+    pub(crate) static RERANK_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl HnswIndex {
     /// Searches with SIMD-based re-ranking for improved precision.
     ///
@@ -118,6 +125,18 @@ impl HnswIndex {
         results
     }
 
+    /// Reranks `candidates` against `query` with exact distances and keeps
+    /// the best `k`: the second stage of a forced rerank whose first stage
+    /// another read ran (a bitmap-restricted search).
+    pub(crate) fn rerank_top_k(
+        &self,
+        query: &[f32],
+        candidates: &[ScoredResult],
+        k: usize,
+    ) -> Vec<ScoredResult> {
+        self.rerank_sort_and_truncate(query, candidates, k)
+    }
+
     /// Reranks, sorts, and truncates without updating the EMA.
     ///
     /// Returns `(results, elapsed_us)` so the caller can aggregate latencies
@@ -132,6 +151,8 @@ impl HnswIndex {
             return (Vec::new(), 0);
         }
 
+        #[cfg(test)]
+        RERANK_PASSES.with(|passes| passes.set(passes.get() + 1));
         let rerank_start = Instant::now();
 
         let mut reranked = self.rerank_candidates(query, candidates);

@@ -127,24 +127,6 @@ fn test_validate_fused_and_sparse_fails() {
 }
 
 #[test]
-fn test_count_similarity_conditions() {
-    assert_eq!(
-        Collection::count_similarity_conditions(&make_similarity_condition()),
-        1
-    );
-    assert_eq!(
-        Collection::count_similarity_conditions(&make_compare_condition()),
-        0
-    );
-
-    let double = Condition::And(
-        Box::new(make_similarity_condition()),
-        Box::new(make_similarity_condition()),
-    );
-    assert_eq!(Collection::count_similarity_conditions(&double), 2);
-}
-
-#[test]
 fn test_validate_two_sparse_searches_fail() {
     // The pipeline runs one sparse branch: a second SPARSE_NEAR is refused
     // rather than silently dropped, under AND as under OR.

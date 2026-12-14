@@ -37,14 +37,16 @@ fn test_an_option_no_statement_reads_is_refused() {
 #[test]
 fn test_an_option_of_another_statement_shape_is_refused() {
     for (statement, needs) in [
-        (format!("{SCAN} WITH (ef_search = 64)"), "a NEAR"),
-        (format!("{SCAN} WITH (mode = 'fast')"), "a NEAR"),
-        (format!("{SCAN} WITH (rerank = true)"), "a NEAR"),
+        (format!("{SCAN} WITH (ef_search = 64)"), "an HNSW search"),
+        (format!("{SCAN} WITH (mode = 'fast')"), "an HNSW search"),
+        (format!("{SCAN} WITH (rerank = true)"), "an HNSW search"),
         // The fused searches run their dense branches at the configured
         // quality: a recall hint there was dropped.
         (format!("{FUSED} WITH (mode = 'fast')"), "NEAR_FUSED"),
         (format!("{FUSED} WITH (ef_search = 64)"), "NEAR_FUSED"),
         (format!("{HYBRID} WITH (rerank = false)"), "SPARSE_NEAR"),
+        // The sparse search reads no search option (`sparse_dispatch.rs`).
+        (format!("{SPARSE} WITH (mode = 'accurate')"), "SPARSE_NEAR"),
         // An aggregation over one collection runs no search and no clock.
         (format!("{COUNTED} WITH (ef_search = 64)"), "an aggregation"),
         (format!("{COUNTED} WITH (timeout_ms = 500)"), "time budget"),
@@ -53,7 +55,7 @@ fn test_an_option_of_another_statement_shape_is_refused() {
         (format!("{SCAN} WITH (group_limit = 10)"), "a GROUP BY"),
         (
             format!("{NEAR} UNION {SCAN} WITH (ef_search = 64)"),
-            "a NEAR",
+            "an HNSW search",
         ),
     ] {
         let err = refusal(&statement);
@@ -74,7 +76,7 @@ fn test_an_option_the_statement_reads_is_accepted_in_any_letter_case() {
         format!("{SCAN} WITH (timeout_ms = 500)"),
         format!("{GROUPED} WITH (max_groups = 10)"),
         format!("{GROUPED} WITH (GROUP_LIMIT = 10)"),
-        format!("{SPARSE} WITH (mode = 'accurate', timeout_ms = 0)"),
+        format!("{SPARSE} WITH (timeout_ms = 0)"),
         format!("{FUSED} WITH (timeout_ms = 500)"),
         "SELECT c.name, COUNT(*) FROM orders AS o JOIN customers AS c ON o.cid = c.id \
          GROUP BY c.name WITH (timeout_ms = 500, max_groups = 10)"
@@ -134,10 +136,71 @@ fn test_reads_with_option_is_the_validator_s_answer() {
         (&parse(FUSED), "ef_search", false),
         (&parse(FUSED), "timeout_ms", true),
         (&parse(HYBRID), "mode", false),
-        (&parse(SPARSE), "mode", true),
+        (&parse(SPARSE), "mode", false),
+        (&parse(SPARSE), "timeout_ms", true),
         (&parse(COUNTED), "rerank", false),
         (&near, "quantization", false),
     ] {
         assert_eq!(reads_with_option(&statement.select, key), reads, "{key}");
+    }
+}
+
+/// The NEAR shapes whose dense stream the executor runs with the options:
+/// beside a text `MATCH` (the hybrid's dense branch) and beside a graph
+/// `MATCH` (the anchored search) as alone (`index_read.rs`).
+#[test]
+fn test_a_near_beside_a_text_or_graph_match_reads_the_search_options() {
+    for statement in [
+        "SELECT * FROM docs WHERE vector NEAR $v AND title MATCH 'alpha' LIMIT 5 \
+         WITH (mode = 'fast', ef_search = 64, rerank = true)",
+        "SELECT * FROM docs WHERE vector NEAR $v AND title MATCH 'alpha' LIMIT 5 \
+         WITH (quality = 'accurate') USING FUSION (strategy = 'rrf')",
+        "SELECT * FROM docs WHERE vector NEAR $v AND MATCH (d:Doc) LIMIT 5 \
+         WITH (ef_search = 64, rerank = false)",
+    ] {
+        QueryValidator::validate(&parse(statement)).unwrap_or_else(|e| panic!("{statement}: {e}"));
+    }
+}
+
+/// One rule for `similarity()`, the executor's
+/// (`similarity_route::needs_exact_similarity_scan`): a threshold the index
+/// bounds runs an HNSW search and reads the options; the shapes the exact
+/// scan runs read none, in `WHERE` as in `ORDER BY`.
+#[test]
+fn test_a_similarity_reads_the_search_options_only_where_the_index_bounds_it() {
+    let read = [
+        "SELECT * FROM docs WHERE similarity(vector, $v) > 0.5 LIMIT 5",
+        "SELECT * FROM docs WHERE similarity(vector, $v) >= 0.5 AND category = 'x' LIMIT 5",
+        "SELECT * FROM docs WHERE similarity(vector, $v) > 0.5 \
+         ORDER BY similarity(vector, $v) DESC LIMIT 5",
+        "SELECT * FROM docs WHERE vector NEAR $v AND similarity(embedding, $v) < 0.9 LIMIT 5",
+    ];
+    let exact = [
+        "SELECT * FROM docs WHERE similarity(vector, $v) < 0.5 LIMIT 5",
+        "SELECT * FROM docs WHERE similarity(embedding, $v) > 0.5 LIMIT 5",
+        "SELECT * FROM docs WHERE NOT similarity(vector, $v) > 0.9 LIMIT 5",
+        "SELECT * FROM docs WHERE similarity(vector, $v) > 0.5 OR category = 'x' LIMIT 5",
+        "SELECT * FROM docs WHERE vector NEAR $v AND NOT similarity(vector, $v) > 0.99 LIMIT 5",
+        "SELECT * FROM docs ORDER BY similarity(vector, $v) DESC LIMIT 5",
+        "SELECT * FROM docs WHERE category = 'x' ORDER BY similarity(vector, $v) DESC LIMIT 5",
+    ];
+    for (statements, reads) in [(&read[..], true), (&exact[..], false)] {
+        for statement in statements {
+            let query = parse(statement);
+            assert_eq!(
+                reads_with_option(&query.select, "ef_search"),
+                reads,
+                "{statement}"
+            );
+            let with = format!("{statement} WITH (ef_search = 64)");
+            let verdict = QueryValidator::validate(&parse(&with));
+            if reads {
+                verdict.unwrap_or_else(|e| panic!("{with}: {e}"));
+            } else {
+                let err = verdict.expect_err(&with);
+                assert_eq!(err.kind.code(), "V022", "{with}");
+                assert!(err.to_string().contains("exact scan"), "{with}: {err}");
+            }
+        }
     }
 }

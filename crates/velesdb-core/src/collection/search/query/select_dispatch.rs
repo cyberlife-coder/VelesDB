@@ -216,7 +216,14 @@ impl Collection {
         // `fetch_anchor_candidates` hydrates anchors in ascending-id order
         // up to the candidate window chosen by `Collection::select_fetch_window`.
         let mut graph_cache = super::where_eval::GraphMatchEvalCache::default();
-        let anchored = self.try_anchored_fetch(stmt, params, extracted, limit, &mut graph_cache)?;
+        let anchored = self.try_anchored_fetch(
+            stmt,
+            params,
+            extracted,
+            limit,
+            search_opts,
+            &mut graph_cache,
+        )?;
 
         let mut results = self.resolve_initial_results(
             anchored,
@@ -258,26 +265,23 @@ impl Collection {
         if let Some(results) = anchored {
             return Ok(results);
         }
-        // The window planner already resolved this VectorFirst NEAR's
-        // metadata restriction when distinguishing f32 from ADC scores.
-        if let Some((vector, prepared)) = extracted
-            .vector_search
-            .as_deref()
-            .zip(extracted.ordered_prefilter.as_ref())
+        if let Some(prefiltered) =
+            self.search_prepared_prefilter(extracted, execution_limit, cbo_over_fetch, search_opts)
         {
-            let depth = super::fetch_window::filtered_search_depth(execution_limit, cbo_over_fetch);
-            let bitmap =
-                super::super::vector_filter::SearchBitmap::Prepared(prepared.bitmap.as_ref());
-            return self
-                .search_projected_with_filter(vector, depth, &prepared.filter, search_opts, bitmap)
-                .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e));
+            return prefiltered;
         }
         // Anchored hybrid: graph MATCH + text MATCH + NEAR vector.
         // The standard anchored path skips text-MATCH shapes; handle
         // them here by restricting hybrid fusion to the anchor set so
         // relevant anchors outside the global top-K are not missed.
-        let hybrid_anchored =
-            self.try_anchored_hybrid_fetch(stmt, params, extracted, execution_limit, graph_cache)?;
+        let hybrid_anchored = self.try_anchored_hybrid_fetch(
+            stmt,
+            params,
+            extracted,
+            execution_limit,
+            search_opts,
+            graph_cache,
+        )?;
         if let Some(r) = hybrid_anchored {
             return Ok(r);
         }
@@ -293,6 +297,28 @@ impl Collection {
             cbo_over_fetch,
         )
         .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e))
+    }
+
+    /// The VectorFirst NEAR whose metadata restriction the window planner
+    /// already resolved (when distinguishing f32 from ADC scores), searched
+    /// within that prepared bitmap; `None` when the query has no such NEAR.
+    fn search_prepared_prefilter(
+        &self,
+        extracted: &ExtractedComponents,
+        execution_limit: usize,
+        cbo_over_fetch: usize,
+        search_opts: &super::QuerySearchOptions,
+    ) -> Option<Result<Vec<SearchResult>>> {
+        let (vector, prepared) = extracted
+            .vector_search
+            .as_deref()
+            .zip(extracted.ordered_prefilter.as_ref())?;
+        let depth = super::fetch_window::filtered_search_depth(execution_limit, cbo_over_fetch);
+        let bitmap = super::super::vector_filter::SearchBitmap::Prepared(prepared.bitmap.as_ref());
+        Some(
+            self.search_projected_with_filter(vector, depth, &prepared.filter, search_opts, bitmap)
+                .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e)),
+        )
     }
 
     pub(super) fn graph_or_reads_all_candidates(
@@ -342,6 +368,7 @@ impl Collection {
         params: &std::collections::HashMap<String, serde_json::Value>,
         extracted: &ExtractedComponents,
         limit: usize,
+        search_opts: &super::QuerySearchOptions,
         graph_cache: &mut super::where_eval::GraphMatchEvalCache,
     ) -> Result<Option<Vec<SearchResult>>> {
         let Some(cond) = stmt.where_clause.as_ref() else {
@@ -361,6 +388,7 @@ impl Collection {
                 &anchor_ids,
                 extracted.filter_condition.as_ref(),
                 limit,
+                search_opts,
             )?,
             None => self.fetch_anchor_candidates(
                 &anchor_ids,
@@ -391,6 +419,7 @@ impl Collection {
         params: &std::collections::HashMap<String, serde_json::Value>,
         extracted: &ExtractedComponents,
         limit: usize,
+        search_opts: &super::QuerySearchOptions,
         graph_cache: &mut super::where_eval::GraphMatchEvalCache,
     ) -> Result<Option<Vec<SearchResult>>> {
         let (Some(vector), Some(cond)) =
@@ -424,7 +453,7 @@ impl Collection {
             vector,
             &text_query,
             limit,
-            stmt.fusion_clause.as_ref(),
+            search_opts,
             &anchor_ids,
             filter.as_ref(),
         )?;
