@@ -398,3 +398,70 @@ fn a_row_unmapped_before_the_rescoring_is_dropped() {
         assert!(!ids(&page).contains(&gone), "{metric:?}: the page");
     }
 }
+
+/// A 64-dimension Cosine index wide enough that a rescoring takes whole
+/// microseconds, with a latency target the average can adapt a pool to.
+fn timed_index() -> HnswIndex {
+    let index = HnswIndex::new(64, DistanceMetric::Cosine).expect("test: index");
+    index.set_rerank_latency_target_us(1);
+    for id in 0u16..1500 {
+        let v: Vec<f32> = (0..64u16)
+            .map(|axis| (f32::from(id * 5 + axis) * 0.0013).sin())
+            .collect();
+        index.insert(u64::from(id), &v);
+    }
+    index
+}
+
+/// Only an oversampled rescoring feeds the rerank latency average: it is the
+/// one whose pool the average adapts. A page past half the index, an
+/// adaptive or auto-tuned search and a batch past oversampling rescore the
+/// rows they read and leave it untouched; a short page of the same index,
+/// the control, feeds it.
+#[test]
+fn only_an_oversampled_rescoring_feeds_the_rerank_latency_average() {
+    let index = timed_index();
+    let query: Vec<f32> = (0..64u16)
+        .map(|axis| (f32::from(axis) * 0.009).cos())
+        .collect();
+    let adaptive = SearchQuality::Adaptive {
+        min_ef: 32,
+        max_ef: 512,
+    };
+    for (k, quality) in [
+        (1000, SearchQuality::Balanced),
+        (20, adaptive),
+        (20, SearchQuality::AutoTune),
+    ] {
+        assert_eq!(
+            index.oversampled_pool(quality, k, quality.ef_search(k)),
+            None
+        );
+        let rows = index
+            .search_with_quality(&query, k, quality)
+            .expect("test: search");
+        assert!(!rows.is_empty(), "{quality:?} k={k}");
+        assert_eq!(
+            index.rerank_latency_ema_us(),
+            0,
+            "{quality:?} k={k} fed the average"
+        );
+    }
+    let batch = index
+        .search_batch_parallel(&[query.as_slice()], 1000, SearchQuality::Balanced)
+        .expect("test: batch");
+    assert!(!batch[0].is_empty());
+    assert_eq!(
+        index.rerank_latency_ema_us(),
+        0,
+        "a batch past oversampling fed the average"
+    );
+
+    index
+        .search_with_quality(&query, 20, SearchQuality::Accurate)
+        .expect("test: search");
+    assert!(
+        index.rerank_latency_ema_us() > 0,
+        "control: an oversampled rescoring feeds the average"
+    );
+}
