@@ -1,6 +1,6 @@
 //! Tests for `traversal_dfs` — the DFS shared by `EdgeStore` and collections.
 
-use super::traversal_dfs::{dfs_traverse, expand_dfs_neighbors, DfsFrontier};
+use super::traversal_dfs::{dfs_traverse, expand_dfs_neighbors, DfsEntry, DfsFrontier};
 use super::{EdgeStore, GraphEdge, TraversalConfig};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -99,22 +99,22 @@ fn terminates_on_a_cycle() {
 #[test]
 fn expand_dfs_neighbors_bounds_push_growth() {
     // Regression (#906): a single high-out-degree hub must not push more
-    // than `max_pending` neighbors into the stack / parent_map at PUSH time.
-    // The pop-time `visited.len()` guard does NOT cover this, because DFS
-    // records neighbors before they are popped.
+    // than `max_pending` neighbors into the stack at PUSH time. The pop-time
+    // `reached.len()` guard does NOT cover this, because DFS queues
+    // neighbors before they are popped.
     let fanout = 5_000u64;
     let edges: Vec<(u64, u64, u64, &str)> = (1..=fanout).map(|t| (t, 0, t, "E")).collect();
     let store = store_with(&edges);
 
     let rel_filter: FxHashSet<&str> = FxHashSet::default();
-    let visited: FxHashSet<u64> = FxHashSet::default();
-    let mut stack: Vec<(u64, u32)> = Vec::new();
-    let mut parent_map: FxHashMap<u64, (u64, u64)> = FxHashMap::default();
+    let reached: FxHashMap<u64, u32> = FxHashMap::default();
+    let mut stack: Vec<DfsEntry> = Vec::new();
+    let mut queued: FxHashSet<u64> = FxHashSet::default();
     let max_pending = 10usize;
 
     let mut frontier = DfsFrontier {
         stack: &mut stack,
-        parent_map: &mut parent_map,
+        queued: &mut queued,
         max_pending,
     };
     expand_dfs_neighbors(
@@ -122,18 +122,101 @@ fn expand_dfs_neighbors_bounds_push_growth() {
         0,
         0,
         &rel_filter,
-        &visited,
+        &reached,
         &mut frontier,
     );
 
-    assert!(
-        parent_map.len() <= max_pending,
-        "parent_map must be capped at max_pending, got {}",
-        parent_map.len()
+    assert_eq!(
+        queued.len(),
+        max_pending,
+        "queued nodes stop at max_pending"
     );
-    assert!(
-        stack.len() <= max_pending,
-        "stack must be capped at max_pending, got {}",
-        stack.len()
+    assert_eq!(stack.len(), max_pending, "and so does the stack");
+}
+
+#[test]
+fn a_node_first_met_at_max_depth_is_still_expanded_from_its_shorter_path() {
+    // 1 -> 2 -> 3 and 1 -> 3 -> 4: depth-first meets 3 through 2 at depth 2,
+    // the bound, but 3 is one hop from 1 and 4 is two.
+    let store = store_with(&[
+        (10, 1, 2, "A"),
+        (11, 1, 3, "A"),
+        (12, 2, 3, "A"),
+        (13, 3, 4, "A"),
+    ]);
+    let results = dfs_traverse(&store, 1, &config(1, 2, 100));
+    let order: Vec<(u64, u32, Vec<u64>)> = results
+        .into_iter()
+        .map(|r| (r.target_id, r.depth, r.path))
+        .collect();
+    assert_eq!(
+        order,
+        vec![(2, 1, vec![10]), (3, 2, vec![10, 12]), (4, 2, vec![11, 13]),]
     );
+}
+
+#[test]
+fn reaches_every_node_within_max_depth_that_bfs_reaches() {
+    // A chain 1 -> 2 -> ... -> 8 with shortcuts 1 -> {3, 5, 7}, added after
+    // the chain edge so a depth-first walk meets 3 through 2 first.
+    let mut edges: Vec<(u64, u64, u64, &str)> =
+        (1..8u64).map(|k| (100 + k, k, k + 1, "A")).collect();
+    edges.extend([3u64, 5, 7].map(|k| (200 + k, 1, k, "A")));
+    let store = store_with(&edges);
+    for max_depth in 1..5 {
+        let cfg = config(1, max_depth, 100);
+        let mut dfs: Vec<u64> = dfs_traverse(&store, 1, &cfg)
+            .into_iter()
+            .map(|r| r.target_id)
+            .collect();
+        dfs.sort_unstable();
+        let mut bfs: Vec<u64> = super::bfs_traverse(&store, 1, &cfg)
+            .into_iter()
+            .map(|r| r.target_id)
+            .collect();
+        bfs.sort_unstable();
+        assert!(!bfs.is_empty(), "control: the walk reaches something");
+        assert_eq!(dfs, bfs, "max_depth {max_depth}");
+    }
+}
+
+#[test]
+fn a_result_path_is_as_long_as_its_depth() {
+    let store = store_with(&[
+        (10, 1, 2, "A"),
+        (11, 1, 3, "A"),
+        (12, 2, 3, "A"),
+        (13, 3, 4, "A"),
+        (14, 4, 5, "A"),
+        (15, 4, 2, "A"),
+    ]);
+    for max_depth in 1..6 {
+        for result in dfs_traverse(&store, 1, &config(1, max_depth, 100)) {
+            assert_eq!(result.path.len(), result.depth as usize, "{result:?}");
+        }
+    }
+}
+
+#[test]
+fn a_node_pending_many_times_does_not_exhaust_the_queue_bound() {
+    // A chain c1 -> ... -> c100 whose every node also points at the same
+    // 1 100 leaves, chain edge first: the leaves stay pending while the walk
+    // descends, so the stack holds each of them a hundred times — 110 000
+    // entries for 1 200 distinct nodes. The #906 bound counts nodes.
+    let (chain, leaves) = (100u64, 1_100u64);
+    let mut edges: Vec<(u64, u64, u64, &str)> = Vec::new();
+    let mut edge_id = 0u64;
+    for c in 1..=chain {
+        if c < chain {
+            edge_id += 1;
+            edges.push((edge_id, c, c + 1, "A"));
+        }
+        for leaf in 0..leaves {
+            edge_id += 1;
+            edges.push((edge_id, c, 1_000 + leaf, "A"));
+        }
+    }
+    let store = store_with(&edges);
+    let results = dfs_traverse(&store, 1, &config(1, 100, 10_000));
+    assert_eq!(results.len() as u64, chain - 1 + leaves);
 }

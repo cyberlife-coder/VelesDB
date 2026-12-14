@@ -1366,6 +1366,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still grows by one parent entry per reached node, as before, and `limit`,
   `max_depth` and `deadline` remain the bounds.
 
+- **A depth-first traversal reaches every node within `max_depth`** (core,
+  REST server, CLI, Tauri, mobile, Python, 2026-12-14). The walk marked a
+  node visited the first time it met it, at whatever depth: with
+  `1 -> 2 -> 3`, `1 -> 3 -> 4` and `max_depth = 2` it met 3 through 2, at
+  the bound, did not expand it, then skipped the one-hop edge `1 -> 3` as
+  already visited — and returned `{2, 3}`, where a breadth-first traversal
+  of the same graph returns `{2, 3, 4}`. After: a node met again on a
+  shorter path is expanded again (never reported twice), so every node
+  within `max_depth` hops of the source is reached, up to `limit` and the
+  100 000-node bound. A result keeps the depth and path of the walk's first
+  visit, so with `min_depth` above 1 the two traversals can still differ:
+  depth-first reports the depth it walked, breadth-first the shortest. The
+  cost is one expansion per depth a node improves to — `O(edges ×
+  max_depth)` on a graph built to be met deep first, `O(edges)` otherwise;
+  neither is benchmarked here. The WASM `GraphStore.dfs` is a separate
+  implementation and still has the defect.
+
 - **A vector write behind an unreplayable WAL survives the next open** (core,
   2026-12-13). A `vectors.wal` in which the scan from its first byte
   reaches no CRC-valid record — a pre-CRC legacy
