@@ -58,6 +58,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 #: Assistant identities. Whole-word, case-insensitive. `mistral`/`vibe`
 #: were added after an audit found the harness this repository is developed
@@ -345,7 +346,7 @@ def audit_tree(root: "str | None" = None) -> "list[str]":
     return violations
 
 
-def main(argv: "list[str] | None" = None) -> int:
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "range",
@@ -383,72 +384,103 @@ def main(argv: "list[str] | None" = None) -> int:
         help="repository to audit, instead of the current directory. What "
         "lets a refusal vector hand this guard a repository of its own.",
     )
-    args = parser.parse_args(argv)
+    return parser
 
+
+TREE_REMEDY = (
+    "\nDelete the attribution from the file. A file that must carry "
+    "these patterns to define or document the rule is admitted by "
+    "exact path in RULE_DEFINING_PATHS — add it there, with a reason, "
+    "rather than loosening the pattern."
+)
+TEXT_REMEDY = (
+    "\nEdit the {surface} and delete the attribution line. If "
+    "your tooling appends it on publish, strip it afterwards — the "
+    "rule covers published prose, not just commits."
+)
+# Editing alone does not clear the merge block, and saying only
+# "edit it" has now sent three PRs in a row into a loop of
+# edit-and-re-read. `pr-governance` deliberately carries no
+# retarget guard, so the edit DOES re-run this guard and post a
+# green verdict — but `CI Success`, the one required check, keeps
+# its guard and stays skipped on `edited`, so the PR still holds
+# the failing conclusion from the run that opened it. Only a push
+# re-runs the required chain. A re-run of the old run cannot do it
+# either: GitHub replays the original event payload, attribution
+# trailer included.
+PUSH_REMEDY = (
+    "\nThen PUSH a commit. The edit re-runs this guard and posts "
+    "a passing verdict, but `CI Success` is skipped on an `edited` "
+    "event, so the pull request keeps the failing conclusion until "
+    "a push re-runs the required chain. Re-running the old run "
+    "does not work: GitHub replays the original payload, trailer "
+    "included."
+)
+RANGE_REMEDY = (
+    "\nRe-author as the maintainer and strip the trailer "
+    "(`git commit --amend --reset-author`, or a cherry-pick chain for "
+    "several). No identity is admitted by name, bots included: review "
+    "a dependency bot's pull request, take its diff as a "
+    "maintainer-authored commit, and close the bot pull request as "
+    "superseded -- a GitHub squash would keep the bot as the author."
+)
+
+
+class _CannotRun(Exception):
+    """The guard could not read what it was asked to judge: exit 2, no verdict."""
+
+
+class _Verdict(NamedTuple):
+    violations: "list[str]"
+    #: What was audited, as the PASSED line names it.
+    subject: str
+    #: What to do about a violation, printed on stderr after the list.
+    remedy: str
+
+
+def _tree_verdict(args: argparse.Namespace) -> _Verdict:
+    try:
+        violations = audit_tree(args.root)
+    except (subprocess.CalledProcessError, OSError) as exc:
+        raise _CannotRun(f"cannot list tracked files: {exc}") from exc
+    return _Verdict(violations, "tracked repository content", TREE_REMEDY)
+
+
+def _text_verdict(args: argparse.Namespace) -> _Verdict:
+    try:
+        text = sys.stdin.read() if args.text == "-" else Path(args.text).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise _CannotRun(f"cannot read {args.text}: {exc}") from exc
+    remedy = TEXT_REMEDY.format(surface=args.surface)
+    if "pull request" in args.surface:
+        remedy += PUSH_REMEDY
+    return _Verdict(audit_text(text, args.surface), args.surface, remedy)
+
+
+def _range_verdict(args: argparse.Namespace) -> _Verdict:
+    try:
+        violations = audit(args.range, args.root)
+    except (subprocess.CalledProcessError, OSError, ValueError) as exc:
+        raise _CannotRun(f"cannot read {args.range}: {exc}") from exc
+    return _Verdict(violations, "audited range", RANGE_REMEDY)
+
+
+def _verdict(args: argparse.Namespace) -> _Verdict:
+    """One mode per run: the tree, a published text, or a commit range."""
     if args.tree:
-        try:
-            violations = audit_tree(args.root)
-        except (subprocess.CalledProcessError, OSError) as exc:
-            print(f"ERROR: cannot list tracked files: {exc}", file=sys.stderr)
-            return 2
-        subject = "tracked repository content"
-        remedy = (
-            "\nDelete the attribution from the file. A file that must carry "
-            "these patterns to define or document the rule is admitted by "
-            "exact path in RULE_DEFINING_PATHS — add it there, with a reason, "
-            "rather than loosening the pattern."
-        )
-    elif args.text is not None:
-        try:
-            text = (
-                sys.stdin.read()
-                if args.text == "-"
-                else Path(args.text).read_text(encoding="utf-8")
-            )
-        except OSError as exc:
-            print(f"ERROR: cannot read {args.text}: {exc}", file=sys.stderr)
-            return 2
-        violations = audit_text(text, args.surface)
-        subject = args.surface
-        remedy = (
-            f"\nEdit the {args.surface} and delete the attribution line. If "
-            "your tooling appends it on publish, strip it afterwards — the "
-            "rule covers published prose, not just commits."
-        )
-        if "pull request" in args.surface:
-            # Editing alone does not clear the merge block, and saying only
-            # "edit it" has now sent three PRs in a row into a loop of
-            # edit-and-re-read. `pr-governance` deliberately carries no
-            # retarget guard, so the edit DOES re-run this guard and post a
-            # green verdict — but `CI Success`, the one required check, keeps
-            # its guard and stays skipped on `edited`, so the PR still holds
-            # the failing conclusion from the run that opened it. Only a push
-            # re-runs the required chain. A re-run of the old run cannot do it
-            # either: GitHub replays the original event payload, attribution
-            # trailer included.
-            remedy += (
-                "\nThen PUSH a commit. The edit re-runs this guard and posts "
-                "a passing verdict, but `CI Success` is skipped on an `edited` "
-                "event, so the pull request keeps the failing conclusion until "
-                "a push re-runs the required chain. Re-running the old run "
-                "does not work: GitHub replays the original payload, trailer "
-                "included."
-            )
-    else:
-        try:
-            violations = audit(args.range, args.root)
-        except (subprocess.CalledProcessError, OSError, ValueError) as exc:
-            print(f"ERROR: cannot read {args.range}: {exc}", file=sys.stderr)
-            return 2
-        subject = "audited range"
-        remedy = (
-            "\nRe-author as the maintainer and strip the trailer "
-            "(`git commit --amend --reset-author`, or a cherry-pick chain for "
-            "several). No identity is admitted by name, bots included: review "
-            "a dependency bot's pull request, take its diff as a "
-            "maintainer-authored commit, and close the bot pull request as "
-            "superseded -- a GitHub squash would keep the bot as the author."
-        )
+        return _tree_verdict(args)
+    if args.text is not None:
+        return _text_verdict(args)
+    return _range_verdict(args)
+
+
+def main(argv: "list[str] | None" = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        violations, subject, remedy = _verdict(args)
+    except _CannotRun as stop:
+        print(f"ERROR: {stop}", file=sys.stderr)
+        return 2
 
     if violations:
         print(f"FAILED: {len(violations)} AI attribution violation(s):")

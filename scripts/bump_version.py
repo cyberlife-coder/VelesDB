@@ -23,6 +23,7 @@ import datetime
 import re
 import sys
 from pathlib import Path
+from typing import Callable, NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 VERSION_RE = r"\d+\.\d+\.\d+"
@@ -127,11 +128,6 @@ TARGETS: "list[tuple[str, str]]" = [
     ("docs/VELESQL_SPEC.md", "applies_to_stamp"),
     ("docs/reference/VELESQL_CHEATSHEET.md", "md_version_label"),
 ]
-
-
-def _sub_first(text: str, pattern: str, repl: str, flags: int = 0) -> "tuple[str, int]":
-    """Replace only the first match, returning (new_text, count)."""
-    return re.subn(pattern, repl, text, count=1, flags=flags)
 
 
 def _sub_all(text: str, pattern: str, repl: str, flags: int = 0) -> "tuple[str, int]":
@@ -284,127 +280,145 @@ def _bump_roadmap_current(text: str, ver: str) -> "tuple[str, int]":
     return ROADMAP_HEADER_RE.subn(r"\g<1>" + ver + r"\g<2>", text, count=1)
 
 
+class _Sub(NamedTuple):
+    """One substitution of a rule. The pattern has one group before the
+    version and, when something follows it on the match, a second after."""
+
+    pattern: str
+    #: Every match, where a page repeats the claim; the first one otherwise.
+    every: bool = False
+
+
+VER = VERSION_RE
+
+#: Format -> the substitutions that move it, their counts summed.
+PATTERN_RULES: "dict[str, tuple[_Sub, ...]]" = {
+    "toml": (_Sub(r'(?m)^(\s*version\s*=\s*")' + VER + r'(")'),),
+    "json": (_Sub(r'("version"\s*:\s*")' + VER + r'(")'),),
+    # npm lockfile carries the package version TWICE: the root `version`
+    # and `packages[""].version`. `npm ci` fails if they diverge, and the
+    # nested one is a known unpoliced drift trap — bump both. The
+    # `node_modules/@wiscale/*` tarball pins are left untouched (own track).
+    "npm_lock": (
+        _Sub(r'(?m)(^\s*"version"\s*:\s*")' + VER + r'(")'),
+        _Sub(r'("":\s*\{(?:[^{}])*?"version":\s*")' + VER + r'(")'),
+    ),
+    # ALL `"version": "X.Y.Z"` snippets — a doc often has /health + /ready +
+    # /not_ready bodies; bumping only the first leaves the rest stale.
+    "doc_health_snippet": (_Sub(r'("version":\s*")' + VER + r'(")', every=True),),
+    "md_version_label": (_Sub(r"(\*\*VelesDB version:\*\*\s*)" + VER),),
+    # Four example-output strings that echo the current version.
+    "cli_repl_version": (
+        _Sub(r"(?m)^(# velesdb )" + VER, every=True),
+        _Sub(r"(│ Version\s+│ )" + VER, every=True),
+        _Sub(r"(VelesDB v)" + VER + r"( - Interactive REPL)", every=True),
+        _Sub(r"(Documentation VelesDB v)" + VER, every=True),
+    ),
+    "py_init_version": (_Sub(r'(__version__\s*=\s*")' + VER + r'(")'),),
+    "wasm_cdn_url": (_Sub(r"(@wiscale/velesdb-wasm@)" + VER + r"(/)", every=True),),
+    "doc_toml_header": (_Sub(r"(?m)^(#\s*Version:\s*)" + VER),),
+    "doc_version_badge": (_Sub(r"(version-)" + VER + r"(-blue)"),),
+    # Replace EVERY `LABEL version="..."` — multi-stage Dockerfiles carry one
+    # per stage and the runtime-stage label is what `docker inspect` shows.
+    "dockerfile_label": (_Sub(r'(?m)^(LABEL\s+version=")[^"]+(")', every=True),),
+    "doc_guide_version_header": (_Sub(r"(?m)^(\*(?:Version|Stable since v) )" + VER),),
+    "md_title_version": (_Sub(r"(?m)^(#[^\n]*?[—-]\s*v)" + VER),),
+    "ts_sdk_banner": (_Sub(r"(?m)^(\*\*v)" + VER + r"(\*\*)"),),
+    "cargo_pin": (_Sub(r"(velesdb-(?:core|server|cli)@)" + VER, every=True),),
+    "cargo_lock_core": (_Sub(r'(name = "velesdb-core"\nversion = ")' + VER + r'(")'),),
+    "pip_common_floor": (_Sub(r'("velesdb-common>=)' + VER + r'(")'),),
+    # `velesdb-core = "X.Y.Z"` in a TOML snippet — a different shape from
+    # `cargo_pin`'s `velesdb-core@X.Y.Z`, which is the shell/cargo-install
+    # form. The guard checks both under `cargo-pin-core`; only one had a
+    # rewrite rule, so four doc snippets survived every bump.
+    # Both spellings the guard matches: the bare `velesdb-core = "X.Y.Z"`
+    # and the table `velesdb-core = { version = "X.Y.Z", features = [...] }`.
+    "cargo_dep_pin": (
+        _Sub(
+            r'((?:velesdb-(?:core|server|cli|migrate|mobile)|tauri-plugin-velesdb)'
+            r'\s*=\s*(?:\{[^}\n]*?version\s*=\s*)?")' + VER + r'(")',
+            every=True,
+        ),
+    ),
+    "ghcr_image": (_Sub(r"(ghcr\.io/cyberlife-coder/velesdb:)" + VER, every=True),),
+    "fastapi_app_version": (_Sub(r'(\bversion\s*=\s*")' + VER + r'(")'),),
+    # Bump BOTH the asset filename AND the `releases/download/vX.Y.Z/` tag
+    # segment — a filename-only bump yields a 404 download URL.
+    "deb_release_tag": (
+        _Sub(r"(releases/download/v)" + VER + r"(/)", every=True),
+        _Sub(r"(velesdb-)" + VER + r"(-amd64\.deb)", every=True),
+    ),
+    # Canonical documentation footer: `Applies to: velesdb-core X.Y.Z`.
+    # Replace-all, since a long doc may repeat the stamp per part. Only the
+    # version moves: `Last updated:` records when the prose was revised, and
+    # a release does not revise the prose.
+    "applies_to_stamp": (_Sub(r"(Applies to:\s*velesdb-core\s+)" + VER, every=True),),
+}
+
+
+class _Bump(NamedTuple):
+    """What a rule that is more than a substitution may read."""
+
+    path: Path
+    ver: str
+    date: "datetime.date"
+
+
+def _apply(text: str, sub: _Sub, ver: str) -> "tuple[str, int]":
+    pattern = re.compile(sub.pattern)
+    repl = r"\g<1>" + ver + (r"\g<2>" if pattern.groups > 1 else "")
+    return pattern.subn(repl, text, count=0 if sub.every else 1)
+
+
+def _bump_crate_footer(text: str, bump: _Bump) -> "tuple[str, int]":
+    """`` `<crate> vX.Y.Z` `` where <crate> is the README's directory, as the
+    guard reads it: another crate's stamp pasted into this file is left for
+    the guard to flag rather than silently rewritten."""
+    return _apply(text, _Sub(r"(`" + re.escape(bump.path.parent.name) + r" v)" + VER + r"(`)", every=True), bump.ver)
+
+
+def _bump_workspace_stamp(text: str, bump: _Bump) -> "tuple[str, int]":
+    text, n = _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["workspace_stamp"], bump.ver)
+    if n:
+        # `applies to v6.x (workspace 6.0.0)`: the major marker is the same
+        # claim in another spelling, and the guard does not read it.
+        text, _ = _sub_all(
+            text,
+            r"(?i)(applies to v)\d+(\.x\s*\(workspace\s+" + re.escape(bump.ver) + r"\))",
+            r"\g<1>" + bump.ver.split(".")[0] + r"\g<2>",
+        )
+    return text, n
+
+
+#: Format -> the rule that moves it, for the formats one substitution cannot
+#: express: they read the guard, the path of the page, or the bump date.
+SPECIAL_RULES: "dict[str, Callable[[str, _Bump], tuple[str, int]]]" = {
+    "roadmap_current": lambda text, bump: _bump_roadmap_current(text, bump.ver),
+    "crate_footer_stamp": _bump_crate_footer,
+    "workspace_stamp": _bump_workspace_stamp,
+    "published_packages_core": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["published_packages_core"], bump.ver),
+    "prose_core_version": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["prose_core_version"], bump.ver),
+    "doc_last_updated_version": lambda text, bump: _bump_last_updated(text, bump.ver, bump.date),
+}
+
+
+def _rewrite(text: str, fmt: str, bump: _Bump) -> "tuple[str, int]":
+    """The page after the rule of `fmt`, and how many places it moved."""
+    if fmt in SPECIAL_RULES:
+        return SPECIAL_RULES[fmt](text, bump)
+    if fmt not in PATTERN_RULES:
+        raise RuntimeError(f"Unknown format '{fmt}' for {bump.path}")
+    n = 0
+    for sub in PATTERN_RULES[fmt]:
+        text, count = _apply(text, sub, bump.ver)
+        n += count
+    return text, n
+
+
 def bump_file(path: Path, fmt: str, ver: str, date: "datetime.date") -> int:
     """Apply the format-specific rewrite. Returns number of replacements."""
-    text = text0 = path.read_text(encoding="utf-8")
-    ML = re.MULTILINE
-    if fmt == "toml":
-        text, n = _sub_first(text, r'(?m)^(\s*version\s*=\s*")' + VERSION_RE + r'(")', r"\g<1>" + ver + r"\g<2>")
-    elif fmt == "json":
-        text, n = _sub_first(text, r'("version"\s*:\s*")' + VERSION_RE + r'(")', r"\g<1>" + ver + r"\g<2>")
-    elif fmt == "npm_lock":
-        # npm lockfile carries the package version TWICE: the root `version`
-        # and `packages[""].version`. `npm ci` fails if they diverge, and the
-        # nested one is a known unpoliced drift trap — bump both. The
-        # `node_modules/@wiscale/*` tarball pins are left untouched (own track).
-        text, a = _sub_first(text, r'(^\s*"version"\s*:\s*")' + VERSION_RE + r'(")', r"\g<1>" + ver + r"\g<2>", ML)
-        text, b = _sub_first(text, r'("":\s*\{(?:[^{}])*?"version":\s*")' + VERSION_RE + r'(")', r"\g<1>" + ver + r"\g<2>")
-        n = a + b
-    elif fmt == "doc_health_snippet":
-        # ALL `"version": "X.Y.Z"` snippets — a doc often has /health + /ready +
-        # /not_ready bodies; bumping only the first leaves the rest stale.
-        text, n = _sub_all(text, r'("version":\s*")' + VERSION_RE + r'(")', r"\g<1>" + ver + r"\g<2>")
-    elif fmt == "md_version_label":
-        text, n = _sub_first(text, r"(\*\*VelesDB version:\*\*\s*)" + VERSION_RE, r"\g<1>" + ver)
-    elif fmt == "cli_repl_version":
-        # Four example-output strings that echo the current version.
-        n = 0
-        for pat in (
-            r"(?m)^(# velesdb )" + VERSION_RE,
-            r"(│ Version\s+│ )" + VERSION_RE,
-            r"(VelesDB v)" + VERSION_RE + r"( - Interactive REPL)",
-            r"(Documentation VelesDB v)" + VERSION_RE,
-        ):
-            text, c = _sub_all(text, pat, r"\g<1>" + ver + (r"\g<2>" if "Interactive" in pat else ""))
-            n += c
-    elif fmt == "py_init_version":
-        text, n = _sub_first(text, r'(__version__\s*=\s*")' + VERSION_RE + r'(")', r"\g<1>" + ver + r"\g<2>")
-    elif fmt == "wasm_cdn_url":
-        text, n = _sub_all(text, r"(@wiscale/velesdb-wasm@)" + VERSION_RE + r"(/)", r"\g<1>" + ver + r"\g<2>")
-    elif fmt == "doc_toml_header":
-        text, n = _sub_first(text, r"(?m)^(#\s*Version:\s*)" + VERSION_RE, r"\g<1>" + ver)
-    elif fmt == "doc_version_badge":
-        text, n = _sub_first(text, r"(version-)" + VERSION_RE + r"(-blue)", r"\g<1>" + ver + r"\g<2>")
-    elif fmt == "dockerfile_label":
-        # Replace EVERY `LABEL version="..."` — multi-stage Dockerfiles carry one
-        # per stage and the runtime-stage label is what `docker inspect` shows.
-        text, n = _sub_all(text, r'(?m)^(LABEL\s+version=")[^"]+(")', r"\g<1>" + ver + r"\g<2>")
-    elif fmt == "doc_guide_version_header":
-        text, n = _sub_first(text, r"(?m)^(\*(?:Version|Stable since v) )" + VERSION_RE, r"\g<1>" + ver)
-    elif fmt == "md_title_version":
-        text, n = _sub_first(text, r"(?m)^(#[^\n]*?[—-]\s*v)" + VERSION_RE, r"\g<1>" + ver)
-    elif fmt == "roadmap_current":
-        text, n = _bump_roadmap_current(text, ver)
-    elif fmt == "ts_sdk_banner":
-        text, n = _sub_first(text, r"(?m)^(\*\*v)" + VERSION_RE + r"(\*\*)", r"\g<1>" + ver + r"\g<2>")
-    elif fmt == "cargo_pin":
-        text, n = _sub_all(text, r"(velesdb-(?:core|server|cli)@)" + VERSION_RE, r"\g<1>" + ver)
-    elif fmt == "cargo_lock_core":
-        text, n = _sub_first(
-            text,
-            r'(name = "velesdb-core"\nversion = ")' + VERSION_RE + r'(")',
-            r"\g<1>" + ver + r"\g<2>",
-        )
-    elif fmt == "pip_common_floor":
-        text, n = _sub_first(
-            text, r'("velesdb-common>=)' + VERSION_RE + r'(")', r"\g<1>" + ver + r"\g<2>"
-        )
-    elif fmt == "cargo_dep_pin":
-        # `velesdb-core = "X.Y.Z"` in a TOML snippet — a different shape from
-        # `cargo_pin`'s `velesdb-core@X.Y.Z`, which is the shell/cargo-install
-        # form. The guard checks both under `cargo-pin-core`; only one had a
-        # rewrite rule, so four doc snippets survived every bump.
-        # Both spellings the guard matches: the bare `velesdb-core = "X.Y.Z"`
-        # and the table `velesdb-core = { version = "X.Y.Z", features = [...] }`.
-        text, n = _sub_all(
-            text,
-            r'((?:velesdb-(?:core|server|cli|migrate|mobile)|tauri-plugin-velesdb)'
-            r'\s*=\s*(?:\{[^}\n]*?version\s*=\s*)?")' + VERSION_RE + r'(")',
-            r"\g<1>" + ver + r"\g<2>",
-        )
-    elif fmt == "ghcr_image":
-        text, n = _sub_all(text, r"(ghcr\.io/cyberlife-coder/velesdb:)" + VERSION_RE, r"\g<1>" + ver)
-    elif fmt == "fastapi_app_version":
-        text, n = _sub_first(text, r'(\bversion\s*=\s*")' + VERSION_RE + r'(")', r"\g<1>" + ver + r"\g<2>")
-    elif fmt == "deb_release_tag":
-        # Bump BOTH the asset filename AND the `releases/download/vX.Y.Z/` tag
-        # segment — a filename-only bump yields a 404 download URL.
-        text, a = _sub_all(text, r"(releases/download/v)" + VERSION_RE + r"(/)", r"\g<1>" + ver + r"\g<2>")
-        text, b = _sub_all(text, r"(velesdb-)" + VERSION_RE + r"(-amd64\.deb)", r"\g<1>" + ver + r"\g<2>")
-        n = a + b
-    elif fmt == "applies_to_stamp":
-        # Canonical documentation footer: `Applies to: velesdb-core X.Y.Z`.
-        # Replace-all, since a long doc may repeat the stamp per part. Only the
-        # version moves: `Last updated:` records when the prose was revised, and
-        # a release does not revise the prose.
-        text, n = _sub_all(
-            text,
-            r"(Applies to:\s*velesdb-core\s+)" + VERSION_RE,
-            r"\g<1>" + ver,
-        )
-    elif fmt == "crate_footer_stamp":
-        # `` `<crate> vX.Y.Z` `` where <crate> is the README's directory, as the
-        # guard reads it: another crate's stamp pasted into this file is left
-        # for the guard to flag rather than silently rewritten.
-        text, n = _sub_all(
-            text,
-            r"(`" + re.escape(path.parent.name) + r" v)" + VERSION_RE + r"(`)",
-            r"\g<1>" + ver + r"\g<2>",
-        )
-    elif fmt in GUARD_CLAIM_FORMATS:
-        text, n = _bump_guarded_claim(text, GUARD_CLAIM_FORMATS[fmt], ver)
-        if fmt == "workspace_stamp" and n:
-            # `applies to v6.x (workspace 6.0.0)`: the major marker is the same
-            # claim in another spelling, and the guard does not read it.
-            text, _ = _sub_all(
-                text,
-                r"(?i)(applies to v)\d+(\.x\s*\(workspace\s+" + re.escape(ver) + r"\))",
-                r"\g<1>" + ver.split(".")[0] + r"\g<2>",
-            )
-    elif fmt == "doc_last_updated_version":
-        text, n = _bump_last_updated(text, ver, date)
-    else:
-        raise RuntimeError(f"Unknown format '{fmt}' for {path}")
+    text0 = path.read_text(encoding="utf-8")
+    text, n = _rewrite(text0, fmt, _Bump(path, ver, date))
     if n and text != text0:
         path.write_text(text, encoding="utf-8")
     return n
@@ -472,25 +486,30 @@ def swept_stamp_targets() -> "list[tuple[str, str]]":
     return sorted(swept)
 
 
-def main() -> int:
-    if len(sys.argv) not in (2, 3) or not re.fullmatch(VERSION_RE, sys.argv[1]):
+USAGE = "usage: bump_version.py X.Y.Z [YYYY-MM-DD]  ({})"
+
+
+def _arguments(argv: "list[str]") -> "tuple[str, datetime.date]":
+    """The version and the bump date of a command line.
+
+    Raises `ValueError` carrying the usage line when it holds neither.
+    """
+    if len(argv) not in (2, 3) or not re.fullmatch(VERSION_RE, argv[1]):
         # Strict X.Y.Z only: the rewrite patterns target a bare `\d+\.\d+\.\d+`,
         # and a pre-release suffix cannot be matched safely without colliding
         # with trailing `-amd64`/`-blue`-style tokens. Reject rather than mangle.
-        print("usage: bump_version.py X.Y.Z [YYYY-MM-DD]  (release versions only, no pre-release suffix)", file=sys.stderr)
-        return 2
-    ver = sys.argv[1]
+        raise ValueError(USAGE.format("release versions only, no pre-release suffix"))
     try:
-        date = datetime.date.fromisoformat(sys.argv[2]) if len(sys.argv) == 3 else datetime.date.today()
+        date = datetime.date.fromisoformat(argv[2]) if len(argv) == 3 else datetime.date.today()
     except ValueError:
-        print("usage: bump_version.py X.Y.Z [YYYY-MM-DD]  (bump date must be ISO)", file=sys.stderr)
-        return 2
+        raise ValueError(USAGE.format("bump date must be ISO")) from None
+    return argv[1], date
 
-    total = bump_cargo_workspace(ver)
-    print(f"  Cargo.toml [workspace.package] + dep pins: {total} change(s)")
-    misses: "list[str]" = []
-    targets = TARGETS + swept_stamp_targets()
-    for rel, fmt in targets:
+
+def _bump_targets(ver: str, date: "datetime.date") -> "tuple[int, list[str]]":
+    """Rewrite every target; the places moved, and the targets that matched nothing."""
+    total, misses = 0, []
+    for rel, fmt in TARGETS + swept_stamp_targets():
         path = REPO_ROOT / rel
         if not path.exists():
             print(f"  SKIP {rel} (missing)")
@@ -501,7 +520,20 @@ def main() -> int:
         print(f"  {flag} {rel} [{fmt}]: {n}")
         if not n:
             misses.append(f"{rel} [{fmt}]")
-    print(f"\nBumped {total} location(s) to {ver}.")
+    return total, misses
+
+
+def main() -> int:
+    try:
+        ver, date = _arguments(sys.argv)
+    except ValueError as usage:
+        print(usage, file=sys.stderr)
+        return 2
+
+    total = bump_cargo_workspace(ver)
+    print(f"  Cargo.toml [workspace.package] + dep pins: {total} change(s)")
+    moved, misses = _bump_targets(ver, date)
+    print(f"\nBumped {total + moved} location(s) to {ver}.")
     if misses:
         print("\nFAIL: pattern matched nothing in existing file(s) — likely format drift:")
         for m in misses:

@@ -381,6 +381,135 @@ class RemedyTests(unittest.TestCase):
         self.assertNotIn("PUSH", message)
 
 
+TRAILER = "Co-Authored-By: Claude <noreply@anthropic.com>"
+#: The message quotes the trailer up to the identity that refuses it.
+REFUSED = "attribution trailer 'Co-Authored-By: Claude <noreply@anthropic'"
+TEXT_REMEDY = (
+    "\nEdit the {0} and delete the attribution line. If your tooling appends it on publish, strip it "
+    "afterwards — the rule covers published prose, not just commits."
+)
+PUSH_REMEDY = (
+    "\nThen PUSH a commit. The edit re-runs this guard and posts a passing verdict, but `CI Success` is "
+    "skipped on an `edited` event, so the pull request keeps the failing conclusion until a push re-runs "
+    "the required chain. Re-running the old run does not work: GitHub replays the original payload, "
+    "trailer included."
+)
+TREE_REMEDY = (
+    "\nDelete the attribution from the file. A file that must carry these patterns to define or document "
+    "the rule is admitted by exact path in RULE_DEFINING_PATHS — add it there, with a reason, rather than "
+    "loosening the pattern."
+)
+RANGE_REMEDY = (
+    "\nRe-author as the maintainer and strip the trailer (`git commit --amend --reset-author`, or a "
+    "cherry-pick chain for several). No identity is admitted by name, bots included: review a dependency "
+    "bot's pull request, take its diff as a maintainer-authored commit, and close the bot pull request as "
+    "superseded -- a GitHub squash would keep the bot as the author."
+)
+
+
+class CommandLineTests(unittest.TestCase):
+    """`main`, whole: the exit code and both streams, for each of its three modes.
+
+    Written before `main` was split by mode, so the split is held to what the
+    one function printed: a guard's message is what its reader acts on.
+    """
+
+    def setUp(self) -> None:
+        import subprocess
+        import tempfile
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.git = lambda *args: subprocess.run(
+            ["git", "-C", str(self.root), "-c", "user.name=Wiscale", "-c", "user.email=w@example.org", *args],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()  # fmt: skip
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "gc.auto", "0")
+        self.git("config", "commit.gpgsign", "false")
+        self.commit("first.md", "A page.\n", "docs: a page")
+
+    def commit(self, name: str, text: str, message: str) -> str:
+        (self.root / name).write_text(text, encoding="utf-8")
+        self.git("add", name)
+        self.git("commit", "-q", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def run_main(self, argv: "list[str]", stdin: str = "") -> "tuple[int, str, str]":
+        import contextlib
+        import io
+        from unittest import mock
+
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch("sys.stdin", io.StringIO(stdin)):
+            code = caa.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def text(self, body: str) -> str:
+        path = self.root / "body.txt"
+        path.write_text(body, encoding="utf-8")
+        return str(path)
+
+    def test_a_clean_text_passes_under_the_name_of_its_surface(self) -> None:
+        path = self.text("A change.\n")
+        self.assertEqual(self.run_main(["--text", path]), (0, "PASSED: no AI attribution in the text.\n", ""))
+        self.assertEqual(
+            self.run_main(["--text", path, "--surface", "issue"]), (0, "PASSED: no AI attribution in the issue.\n", "")
+        )
+
+    def test_a_refused_text_is_told_how_to_fix_its_surface(self) -> None:
+        path = self.text(f"A change.\n\n{TRAILER}\n")
+        failed = "FAILED: 1 AI attribution violation(s):\n  - {0}: " + REFUSED + "\n"
+        self.assertEqual(
+            self.run_main(["--text", path, "--surface", "issue"]),
+            (1, failed.format("issue"), TEXT_REMEDY.format("issue") + "\n"),
+        )
+        surface = "pull request body"
+        self.assertEqual(
+            self.run_main(["--text", path, "--surface", surface]),
+            (1, failed.format(surface), TEXT_REMEDY.format(surface) + PUSH_REMEDY + "\n"),
+        )
+
+    def test_a_dash_reads_the_text_from_standard_input(self) -> None:
+        code, out, err = self.run_main(["--text", "-"], stdin=f"{TRAILER}\n")
+        self.assertEqual((code, out), (1, "FAILED: 1 AI attribution violation(s):\n  - text: " + REFUSED + "\n"))
+        self.assertEqual(err, TEXT_REMEDY.format("text") + "\n")
+
+    def test_a_text_that_cannot_be_read_is_an_error_and_not_a_verdict(self) -> None:
+        code, out, err = self.run_main(["--text", "/nonexistent/body.txt"])
+        self.assertEqual((code, out), (2, ""))
+        self.assertTrue(err.startswith("ERROR: cannot read /nonexistent/body.txt: "), err)
+
+    def test_the_tree_mode_names_the_file_and_the_line(self) -> None:
+        root = ["--tree", "--root", str(self.root)]
+        self.assertEqual(self.run_main(root), (0, "PASSED: no AI attribution in the tracked repository content.\n", ""))
+        self.commit("notes.md", f"# Notes\n\n> {TRAILER}\n", "docs: notes")
+        self.assertEqual(
+            self.run_main(root),
+            (1, "FAILED: 1 AI attribution violation(s):\n  - notes.md:3: " + REFUSED + "\n", TREE_REMEDY + "\n"),
+        )
+
+    def test_a_tree_that_cannot_be_listed_is_an_error(self) -> None:
+        code, out, err = self.run_main(["--tree", "--root", str(self.root / "absent")])
+        self.assertEqual((code, out), (2, ""))
+        self.assertTrue(err.startswith("ERROR: cannot list tracked files: "), err)
+
+    def test_the_range_mode_names_the_commit_and_defaults_to_the_last_one(self) -> None:
+        self.commit("second.md", "B.\n", "docs: b")
+        root = ["--root", str(self.root)]
+        self.assertEqual(self.run_main(root), (0, "PASSED: no AI attribution in the audited range.\n", ""))
+        sha = self.commit("third.md", "C.\n", f"docs: c\n\n{TRAILER}")
+        failed = f"FAILED: 1 AI attribution violation(s):\n  - {sha[:12]}: {REFUSED}\n"
+        self.assertEqual(self.run_main(root), (1, failed, RANGE_REMEDY + "\n"))
+        self.assertEqual(self.run_main(["HEAD~2..HEAD~1", *root])[0], 0)
+
+    def test_a_range_git_cannot_read_is_an_error(self) -> None:
+        code, out, err = self.run_main(["absent..HEAD", "--root", str(self.root)])
+        self.assertEqual((code, out), (2, ""))
+        self.assertTrue(err.startswith("ERROR: cannot read absent..HEAD: "), err)
+
+
 class SingleSourceTests(unittest.TestCase):
     """The two call sites delegate; neither re-spells the rule."""
 
