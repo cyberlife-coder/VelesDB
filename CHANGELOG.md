@@ -1653,7 +1653,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   guard holds, with nothing else to edit. Both sides of the diff are read,
   so a stamp line removed, or reworded until no rule matches it, is refused
   too. In a release, the line must be the one the bumper writes for the
-  version the tree declares, its date aside. The memory train has no
+  version the tree declares: its date aside where a rule dates the line
+  with the day the release runs (the `Last updated … (vX.Y.Z` lines), and
+  the date the page had everywhere else, so a guide header whose date is
+  moved by hand in a release diff is refused. The memory train has no
   bumper: its stamps are still read by name, a memory package name followed
   by its version or the footer of its README. What no rule rewrites is no
   longer a stamp (`currently X.Y.Z`, a version on a page the release does

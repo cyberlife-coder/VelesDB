@@ -252,6 +252,24 @@ class ReleaseLineTests(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("8.3.1 where the workspace declares 8.3.0", out)
 
+    def test_a_hand_set_date_on_a_line_the_release_writes_without_one_is_refused(self):
+        # R3-L1: the header rule writes the version and keeps the date; a release
+        # that also moves the date has a hand in it.
+        header = "# Search modes\n\n*Version {} -- Last updated: {}*\n"
+        repo = self.repo({"docs/guides/SEARCH_MODES.md": header.format("8.2.0", "2026-09-10")})
+        repo.write({"Cargo.toml": 'version = "8.3.0"\n', "docs/guides/SEARCH_MODES.md": header.format("8.3.0", "2026-12-14")})
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        self.assertIn("not the line the release writes for the workspace 8.3.0", out)
+
+    def test_a_release_dates_a_line_whose_rule_writes_a_date_with_any_day(self):
+        # The release dates such a line with the day it runs, which no diff can know.
+        rel = "docs/reference/ECOSYSTEM_PARITY.md"
+        page = "# Parity\n\nLast updated: {} (v{})\n"
+        repo = self.repo({rel: page.format("2026-11-09", "8.2.0")})
+        repo.write({"Cargo.toml": 'version = "8.3.0"\n', rel: page.format("2027-03-04", "8.3.0")})
+        self.assertEqual(repo.verdict(), (0, "PASSED: version stamps are single-sourced.\n"))
+
     def test_an_edit_that_unmakes_the_stamp_is_refused(self):
         # The edited line is no longer one a rule rewrites; the line it replaced was.
         repo = self.repo({"ROADMAP.md": "> Status: covers v8.2.0 (current).\n"})

@@ -88,8 +88,10 @@ A changed stamp line, on either side of the diff, is accepted when four things
 hold in that diff: an owning version moves forward — the workspace version of
 the root `Cargo.toml`, or the version `crates/velesdb-memory/Cargo.toml`
 declares for the memory train; the line is the one the script writes for the
-workspace version the tree now declares (its date aside, which a release sets
-to the day it runs); every version on the line that one of our package names
+workspace version the tree now declares (its date aside on a line the script
+dates, with the day it runs; on a line it writes no date on, such as a guide's
+`*Version X.Y.Z -- Last updated: …*` header, the date stays the one the page
+had); every version on the line that one of our package names
 introduces is the one its train declares, a workspace crate being held to the
 workspace version and `velesdb-memory` with its Node addon to theirs; and the
 line carries the new value. That is what the script above writes, so the

@@ -23,9 +23,11 @@ Two modes:
     one of its names introduces (`MEMORY_STAMP_RE`). A changed line, on
     either side of the diff, that is a stamp is accepted when an owning
     version moves forward in the same diff, the line is the one the release
-    writes for the workspace version it now declares, every version of the
-    line one of our names introduces carries the value its owner now has,
-    and the line carries the new value. Every other edit of a stamp line is
+    writes for the workspace version it now declares (its date aside only
+    where a rule dates the line; elsewhere the release keeps the date the
+    page had, so the line must be one it writes from the base page), every
+    version of the line one of our names introduces carries the value its
+    owner now has, and the line carries the new value. Every other edit of a stamp line is
     refused, its removal included: a hand edit on develop is a conflict at
     the next back-merge. A page that is renamed adds no line; one rewritten
     past the similarity git pairs names by reads as a new page.
@@ -115,6 +117,9 @@ PROBES = (("0.0.0", datetime.date(1970, 1, 1)), ("1.1.1", datetime.date(2000, 2,
 #: Where a line's date is set before two lines are compared: a release dates
 #: the lines it writes with the day it runs, which no diff can know.
 SOME_DAY = datetime.date(2000, 1, 1)
+#: A second day: a line the release writes differently on the two days is
+#: one it dates. Any other line it writes keeps the date it had, if it has one.
+OTHER_DAY = datetime.date(2000, 2, 2)
 MANIFEST_VERSION_RE = re.compile(r'^version\s*=\s*"([^"]+)"', re.M)
 HARDCODED_VERSION_ASSERT_RE = re.compile(r'\.contains\(\s*"(\d+\.\d+\.\d+)"\s*\)')
 VERSIONED_MD_EXCLUDE = re.compile(r"(^|/)CHANGELOG\.md$")
@@ -424,6 +429,11 @@ class Sides(NamedTuple):
     after: "set[int]"
     release: "set[int]"
     written: "list[str]"
+    #: The lines of `release` the release dates with the day it runs.
+    dated: "set[int]"
+    #: The lines the release writes on the page as it stood at the base, or
+    #: None for a page that was not there.
+    from_base: "set[str] | None"
 
 
 def _sides(root: Path, base: str, names: "tuple[str, ...]", swept: "set[str]", version: "str | None") -> Sides:
@@ -432,9 +442,13 @@ def _sides(root: Path, base: str, names: "tuple[str, ...]", swept: "set[str]", v
     text = (root / names[-1]).read_text(encoding="utf-8")
     release = page.workspace_lines(text)
     written = page.written(text, version, SOME_DAY) if version and release else []
+    other_day = page.written(text, version, OTHER_DAY) if written else []
+    dated = {n for n, (one, other) in enumerate(zip(written, other_day), start=1) if one != other}
     shown = _base_text(root, base, names[0])
-    before = Page(root / names[0], page.formats).workspace_lines(shown) | memory_lines(shown)
-    return Sides(before, release | memory_lines(text), release, written)
+    base_page = Page(root / names[0], page.formats)
+    before = base_page.workspace_lines(shown) | memory_lines(shown)
+    from_base = set(base_page.written(shown, version, SOME_DAY)) if shown and written else None
+    return Sides(before, release | memory_lines(text), release, written, dated, from_base)
 
 
 def hunk_refusals(hunk: Hunk, sides: Sides, verdict: Verdict) -> "list[tuple[str, str]]":
@@ -451,7 +465,17 @@ def hunk_refusals(hunk: Hunk, sides: Sides, verdict: Verdict) -> "list[tuple[str
 def _added_refusal(number: int, line: str, sides: Sides, verdict: Verdict) -> str:
     if number not in sides.after:
         return ""
-    return stamp_refusal(line, sides.written[number - 1] if number in sides.release else None, *verdict)
+    written = sides.written[number - 1] if number in sides.release else None
+    why = stamp_refusal(line, written, *verdict)
+    if why or written is None or number in sides.dated or sides.from_base is None or line in sides.from_base:
+        return why
+    return _kept_date_refusal(verdict)
+
+
+def _kept_date_refusal(verdict: Verdict) -> str:
+    """A line whose rule writes no date, written with one the page did not have."""
+    version = verdict.current.get(WORKSPACE, "")
+    return f"not the line the release writes for the workspace {version}: its rule writes no date, and keeps the one the page had"
 
 
 def _removed_refusal(hunk: Hunk, sides: Sides, verdict: Verdict) -> "list[tuple[str, str]]":
