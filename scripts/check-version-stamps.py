@@ -35,7 +35,8 @@ from pathlib import Path
 #: crate name is no stamp.
 _TRIPLE = r"\d+\.\d+\.\d+\b(?!\.\d)"
 
-#: Three shapes, each one a line `scripts/bump_version.py` writes:
+#: Three shapes, each one a line a release writes: `scripts/bump_version.py`
+#: for the workspace, the `velesdb-memory` release for the pages of its train.
 #:
 #:   * a crate name, `workspace`, `applies to` or `currently` followed on the
 #:     line by a bare triple. A triple glued to a letter is not one, which is
@@ -43,11 +44,14 @@ _TRIPLE = r"\d+\.\d+\.\d+\b(?!\.\d)"
 #:     by git tag `v3.9.0`) out of the pattern;
 #:   * `covers vX.Y.Z`, the clause of the ROADMAP header (`roadmap_current`);
 #:   * `` `<crate> vX.Y.Z` · Last updated: `` at the start of a line, the
-#:     footer of a crate README (`crate_footer_stamp`).
+#:     footer of a crate README (`crate_footer_stamp`). The footers of the
+#:     workspace crates also carry `Applies to: velesdb-core X.Y.Z` and were
+#:     stamps by the first shape; the one of `velesdb-memory` carries the
+#:     `v` form alone.
 #:
 #: The `v` prefix is accepted in the last two only: they are anchored on the
-#: words the release script writes around the version, not on a crate name
-#: that any sentence may carry.
+#: words a release writes around the version, not on a crate name that any
+#: sentence may carry.
 STAMP_RE = re.compile(
     r"(?im)(?:"
     r"\b(?:velesdb-core|velesdb-memory|velesdb-node|velesdb-wasm|tauri-plugin-velesdb|"
