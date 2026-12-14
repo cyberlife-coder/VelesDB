@@ -147,8 +147,10 @@ class VelesDBSparseEmbeddingRetriever:
 @component
 class VelesDBHybridRetriever:
     """Retrieves documents from a :class:`VelesDBDocumentStore` by a dense and
-    a sparse embedding at once, the two rankings fused by the engine, always
-    by reciprocal rank fusion (the retriever takes no fusion parameter).
+    a sparse embedding at once, the two rankings fused by the engine by
+    reciprocal rank fusion with k = 60, the engine's default. The engine has
+    other strategies; the store does not expose the choice, so the retriever
+    takes no fusion parameter.
 
     Connect a dense embedder's ``embedding`` to ``query_embedding`` and a
     sparse embedder's ``sparse_embedding`` to ``query_sparse_embedding``;

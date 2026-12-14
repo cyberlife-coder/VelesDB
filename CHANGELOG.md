@@ -2152,7 +2152,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scale_score=True` maps it to `[0, 1]` as Haystack maps an inner
   product) and `hybrid_retrieval(query_embedding, query_sparse_embedding,
   ...)` (dense and sparse in one engine search, the rankings fused by
-  reciprocal rank fusion), each with `top_k`, `filters`,
+  reciprocal rank fusion with k = 60, the engine's default; the engine has
+  other strategies for this search, which the store does not expose), each
+  with `top_k`, `filters`,
   `return_embedding` and `sparse_index_name` (the default or a named
   sparse index); and the components `VelesDBSparseEmbeddingRetriever` and
   `VelesDBHybridRetriever`, which serialise with the pipeline. A sparse
