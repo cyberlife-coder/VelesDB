@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — Haystack: `policy` is a `DuplicatePolicy`, applied inside
+  the batch too** (integrations, 2026-12-14). `write_documents` and
+  `write_documents_streaming` compared `policy` against the enum, so
+  `"fail"`, `None` or a typo matched nothing and the write overwrote. And
+  the policy only looked at what was stored: an id given twice in one
+  batch was written twice under `FAIL`, overwrote the first under `SKIP`,
+  and the count said 2 for the one document stored. After: a `policy`
+  that is not a `DuplicatePolicy` is a `ValueError`, before anything is
+  written; an id given twice is refused under `FAIL`
+  (`DuplicateDocumentError`, nothing written), keeps its first document
+  under `SKIP` and its last under `OVERWRITE` / `NONE` (with its own
+  `sparse_vectors` entry); the count returned is the number of documents
+  stored.
+  **What to change:** pass `DuplicatePolicy.FAIL` and the like, not
+  strings or `None`; under `FAIL`, deduplicate a batch before writing it.
+
 - **BREAKING — Haystack: a document with a vector is refused by a
   metadata-only collection** (integrations, 2026-12-14). A store aimed at
   a collection made by `create_metadata_collection` wrote its rows through
