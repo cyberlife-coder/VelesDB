@@ -372,3 +372,29 @@ fn test_metadata_scan_small_limit_is_correct() {
         );
     }
 }
+
+/// GIVEN a filtered collection
+/// WHEN the same rows are read under `GraphFirst` and under `VectorFirst`
+/// THEN each row carries the same score: the metadata-first scan
+///      (`scan_and_score_by_vector`) scores a stored vector in the form the
+///      index holds it, as the index path it stands in for does.
+#[test]
+fn test_both_strategies_give_a_row_the_same_score() {
+    let (_dir, col) = setup_parallel_fixture();
+    let filter = tech_filter();
+    let query = [0.7, 0.3, 0.2, 0.1];
+    let opts = QuerySearchOptions::default();
+    let scores = |strategy| -> Vec<(u64, u32)> {
+        let mut rows: Vec<(u64, u32)> = col
+            .dispatch_vector_with_strategy(&query, &filter, strategy, 20, 20, &opts)
+            .expect("test: dispatch")
+            .iter()
+            .map(|r| (r.point.id, r.score.to_bits()))
+            .collect();
+        rows.sort_unstable();
+        rows
+    };
+    let graph_first = scores(ExecutionStrategy::GraphFirst);
+    assert_eq!(graph_first.len(), 20, "the scan reads every matching row");
+    assert_eq!(graph_first, scores(ExecutionStrategy::VectorFirst));
+}

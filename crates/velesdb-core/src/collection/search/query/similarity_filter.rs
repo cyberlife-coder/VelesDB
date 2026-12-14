@@ -344,9 +344,11 @@ impl Collection {
     ///
     /// A NaN score (corrupt or NaN-bearing stored vector) is mapped to the
     /// metric's worst key so it can never outrank a real result. Scores are
-    /// otherwise reported verbatim: Euclidean/Hamming distances and raw dot
-    /// products legitimately exceed 1, and cosine is already clamped inside
-    /// `DistanceMetric::calculate`.
+    /// otherwise those the index gives the stored vectors
+    /// ([`HnswIndex::score_as_stored`](crate::index::hnsw::HnswIndex::score_as_stored)),
+    /// so a row carries the same score whichever strategy read it:
+    /// Euclidean/Hamming distances and raw dot products legitimately exceed
+    /// 1, and a bounded metric stays in its range.
     pub(crate) fn scan_and_score_by_vector(
         &self,
         metadata_filter: &crate::filter::Filter,
@@ -397,27 +399,22 @@ impl Collection {
             );
         }
 
-        // Regression (#2101): this used to clamp every metric into [-1, 1],
-        // which collapsed all Euclidean/Hamming distances > 1 and all raw dot
-        // products > 1 into an artificial tie at 1.0 (arbitrary top-k), while
-        // not even removing NaN — clamp() propagates it. Only NaN needs
-        // guarding, with the metric-appropriate worst key (same convention as
-        // `similarity_scores_for_field`).
-        let worst = if higher_is_better {
-            f32::NEG_INFINITY
-        } else {
-            f32::INFINITY
-        };
+        // Each row is scored as the index scores it (#2101: in the metric's
+        // own range, never a clamp to [-1, 1], which tied every Euclidean or
+        // Hamming distance and every dot product above 1; a NaN takes the
+        // metric's worst key).
+        let index = &self.storage.index;
         let mut topk = super::bounded_top_k::BoundedTopK::new(limit, higher_is_better);
         for mut r in scan.results {
-            // Exact distance computation using the stored vector. The scope
-            // admits only stored vectors, of the collection's dimension, as
-            // `query` is checked to be; a vector that still cannot be
-            // compared is no candidate rather than a kernel panic.
-            let Some(raw) = metric.checked_calculate(&r.point.vector, query) else {
+            // The stored vector's score, in the form the index holds it:
+            // the score the index path this scan stands in for gives the
+            // row. The scope admits only stored vectors, of the collection's
+            // dimension, as `query` is checked to be; a vector that still
+            // cannot be compared is no candidate rather than a kernel panic.
+            let Some(score) = index.near_score_as_stored(query, &r.point.vector) else {
                 continue;
             };
-            r.score = if raw.is_nan() { worst } else { raw };
+            r.score = score;
             topk.offer(r);
         }
 

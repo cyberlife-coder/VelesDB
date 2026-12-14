@@ -329,3 +329,36 @@ fn a_batch_search_takes_no_collection_lock_on_a_rayon_worker() {
         "a guard outlived its search"
     );
 }
+
+/// A row scored from storage — one not indexed yet, one the exact fallback
+/// meets — carries bit for bit the score the index's search gives the row:
+/// storage holds the vector as written, the index holds its stored form.
+#[test]
+fn a_row_scored_from_storage_carries_the_score_the_index_gives_it() {
+    let bits = |rows: &[crate::scored_result::ScoredResult]| -> Vec<(u64, u32)> {
+        rows.iter()
+            .map(|row| (row.id, row.score.to_bits()))
+            .collect()
+    };
+    for metric in [
+        DistanceMetric::Cosine,
+        DistanceMetric::Euclidean,
+        DistanceMetric::DotProduct,
+        DistanceMetric::Hamming,
+        DistanceMetric::Jaccard,
+    ] {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let coll = Collection::create(dir.path().join("c"), DIM, metric).expect("test: create");
+        coll.upsert_bulk(&linked_points()).expect("test: linked");
+        let query = query();
+        let indexed = coll
+            .storage
+            .index
+            .search_with_quality(&query, 300, crate::SearchQuality::Balanced)
+            .expect("test: search");
+        assert!(indexed.len() >= 250, "{metric:?}: {} rows", indexed.len());
+        let ids: Vec<u64> = indexed.iter().map(|row| row.id).collect();
+        let from_storage = coll.score_current(&query, &ids);
+        assert_eq!(bits(&from_storage), bits(&indexed), "{metric:?}");
+    }
+}

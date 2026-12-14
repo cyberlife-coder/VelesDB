@@ -259,3 +259,57 @@ fn a_search_oversamples_only_while_the_index_is_large_enough() {
     );
     assert_eq!(pool(SearchQuality::Perfect, 10), None);
 }
+
+#[cfg(feature = "persistence")]
+#[test]
+fn a_vector_scored_as_stored_carries_the_score_of_its_indexed_copy() {
+    for metric in [
+        DistanceMetric::Cosine,
+        DistanceMetric::Euclidean,
+        DistanceMetric::DotProduct,
+        DistanceMetric::Hamming,
+        DistanceMetric::Jaccard,
+    ] {
+        let index = index(metric);
+        let every: Vec<ScoredResult> = (0..ROWS).map(|id| ScoredResult::new(id, 0.0)).collect();
+        for row in index.rerank_candidates_simd(&query(), &every) {
+            let from_storage = index.score_as_stored(&query(), &vector(row.id));
+            assert_eq!(
+                from_storage.to_bits(),
+                metric.clamp_score(row.score).to_bits(),
+                "{metric:?} row {}",
+                row.id
+            );
+        }
+    }
+}
+
+#[cfg(feature = "persistence")]
+#[test]
+fn scoring_a_vector_as_stored_waits_for_no_lock_of_the_index() {
+    let index = index(DistanceMetric::Cosine);
+    let held = index.inner.write();
+    let (scored, wait) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let score = index.score_as_stored(&query(), &vector(3));
+            scored.send(score).expect("test: the receiver waits");
+        });
+        let answer = wait.recv_timeout(std::time::Duration::from_secs(3));
+        drop(held);
+        assert!(answer.is_ok(), "the scoring waited for the index's lock");
+    });
+}
+
+#[cfg(feature = "persistence")]
+#[test]
+fn a_near_score_refuses_another_dimension_and_ranks_a_nan_last() {
+    let index = index(DistanceMetric::Cosine);
+    assert_eq!(index.near_score_as_stored(&query(), &[1.0, 2.0]), None);
+    let mut broken = vector(3);
+    broken[0] = f32::NAN;
+    assert_eq!(
+        index.near_score_as_stored(&query(), &broken),
+        Some(f32::NEG_INFINITY)
+    );
+}

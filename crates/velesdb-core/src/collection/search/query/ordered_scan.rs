@@ -136,9 +136,9 @@ impl ScanPlan {
         }
     }
 
-    fn score(&self) -> RowScore<'_> {
+    fn score<'a>(&'a self, index: &'a crate::index::hnsw::HnswIndex) -> RowScore<'a> {
         match (&self.near, &self.leaf) {
-            (Some(near), _) => RowScore::Near(near),
+            (Some(near), _) => RowScore::Near(near, index),
             (None, Some(leaf)) => RowScore::Leaf(leaf),
             (None, None) => RowScore::Unscored,
         }
@@ -307,7 +307,9 @@ impl Collection {
                 continue;
             }
             row.score = if scoring.pending.holds(row.point.id) {
-                self.storage.index.score(scoring.query, &row.point.vector)
+                self.storage
+                    .index
+                    .score_as_stored(scoring.query, &row.point.vector)
             } else {
                 score.score
             };
@@ -494,7 +496,7 @@ impl Collection {
             universe: plan.universe,
             metric,
             now_secs,
-            score: plan.score(),
+            score: plan.score(&self.storage.index),
             from_aliases: &context.stmt.from_alias,
         };
         let mut rows = Vec::new();

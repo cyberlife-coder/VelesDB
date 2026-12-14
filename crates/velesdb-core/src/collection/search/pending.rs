@@ -251,9 +251,11 @@ impl Collection {
         results
     }
 
-    /// Scores each id on the vector storage holds for it now, with the
-    /// index's distance and clamp ([`crate::index::hnsw::HnswIndex::score`]);
-    /// an id storage no longer holds is skipped.
+    /// Scores each id on the vector storage holds for it now, in the form
+    /// the index stores it
+    /// ([`crate::index::hnsw::HnswIndex::score_as_stored`]): the score the
+    /// index's search gives the row once it is indexed. An id storage no
+    /// longer holds is skipped.
     pub(super) fn score_current(&self, query: &[f32], ids: &[u64]) -> Vec<ScoredResult> {
         let index = &self.storage.index;
         let mut scored = Vec::with_capacity(ids.len());
@@ -265,7 +267,7 @@ impl Collection {
                 };
                 if let Ok(vector) = vector.as_slice() {
                     if vector.len() == query.len() {
-                        scored.push(ScoredResult::new(id, index.score(query, vector)));
+                        scored.push(ScoredResult::new(id, index.score_as_stored(query, vector)));
                     }
                 }
             }

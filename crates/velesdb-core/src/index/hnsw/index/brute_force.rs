@@ -10,6 +10,14 @@ use super::HnswIndex;
 use crate::index::hnsw::params::SearchQuality;
 use crate::scored_result::ScoredResult;
 
+#[cfg(feature = "persistence")]
+thread_local! {
+    /// A vector in the form the graph stores it, for
+    /// [`HnswIndex::score_as_stored`].
+    static STORED_FORM: std::cell::RefCell<Vec<f32>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 impl HnswIndex {
     /// Brute-force scan restricted to vectors in the bitmap.
     ///
@@ -69,6 +77,50 @@ impl HnswIndex {
     pub(crate) fn score(&self, query: &[f32], vector: &[f32]) -> f32 {
         self.metric
             .clamp_score(self.compute_distance(query, vector))
+    }
+
+    /// The score the index gives `vector` once it stores it, for a vector
+    /// read from the collection's storage. The graph keeps a Cosine vector
+    /// normalized, so the vector is put in that form first — the kernel of
+    /// the insert, on the same bits — and scored as every exhaustive scan
+    /// scores ([`Self::score`]). A row not indexed yet, and a row a scan
+    /// scores outside the index, then carry bit for bit the score the
+    /// index's own search gives them.
+    ///
+    /// Takes no lock of the index: the metric is fixed at construction and
+    /// the stored form is built in a thread-local buffer, so a scan calls
+    /// it under the storage guards it already holds.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn score_as_stored(&self, query: &[f32], vector: &[f32]) -> f32 {
+        if self.metric != crate::DistanceMetric::Cosine {
+            return self.score(query, vector);
+        }
+        STORED_FORM.with(|scratch| {
+            let mut stored = scratch.borrow_mut();
+            stored.clear();
+            stored.extend_from_slice(vector);
+            crate::simd_native::normalize_inplace_native(&mut stored);
+            self.score(query, &stored)
+        })
+    }
+
+    /// [`Self::score_as_stored`] for a row a `NEAR` reads from storage:
+    /// `None` when the vector is not of the query's dimension, and the
+    /// metric's worst score for a NaN, which then never outranks a row.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn near_score_as_stored(&self, query: &[f32], vector: &[f32]) -> Option<f32> {
+        if vector.len() != query.len() {
+            return None;
+        }
+        let score = self.score_as_stored(query, vector);
+        if !score.is_nan() {
+            return Some(score);
+        }
+        Some(if self.metric.higher_is_better() {
+            f32::NEG_INFINITY
+        } else {
+            f32::INFINITY
+        })
     }
 
     /// Scores vectors whose IDs are present in the bitmap (u32 range).

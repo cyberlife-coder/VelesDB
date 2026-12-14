@@ -84,3 +84,63 @@ fn an_anchored_row_keeps_its_score_on_both_sides_of_ten_thousand_anchors() {
         "an admitted u64 anchor outside the native bitmap keeps its original score"
     );
 }
+
+/// A row whose written vector is not its stored form: the Cosine graph keeps
+/// it normalized.
+fn written(id: u16) -> Vec<f32> {
+    vec![
+        0.001 * f32::from(id),
+        1.0,
+        f32::from(id * 37 % 101) / 101.0,
+        f32::from(id * 53 % 97) / 97.0,
+    ]
+}
+
+fn cosine_page(db: &Database, key: &str) -> Vec<(u64, u32)> {
+    let sql = format!(
+        "SELECT * FROM nodes AS d WHERE vector NEAR [0.3,1,0.5,0.2] AND MATCH (d) \
+         ORDER BY {key} LIMIT 128"
+    );
+    let query = Parser::parse(&sql).expect("select");
+    db.execute_query(&query, &HashMap::new())
+        .expect("ranking")
+        .into_iter()
+        .map(|hit| (hit.point.id, hit.score.to_bits()))
+        .collect()
+}
+
+/// Up to ten thousand anchors are scored one by one from storage, more are
+/// read by the index's bitmap walk. Under Cosine storage holds the vector as
+/// written and the index its normalized form: both reads score the stored
+/// form, under the bare key and under a compound one.
+#[test]
+fn an_anchored_cosine_row_keeps_its_score_on_both_sides_of_ten_thousand_anchors() {
+    let dir = tempfile::tempdir().expect("database directory");
+    let db = Database::open(dir.path()).expect("database");
+    db.create_graph_collection_with_embeddings(
+        "nodes",
+        GraphSchema::schemaless(),
+        4,
+        DistanceMetric::Cosine,
+    )
+    .expect("graph");
+    let graph = db.get_graph_collection("nodes").expect("collection");
+    let payload = serde_json::json!({"kind":"row"});
+    let nodes: Vec<_> = (1..=10_000).map(|id| (id, &payload)).collect();
+    graph.upsert_node_payloads(&nodes).expect("anchors");
+    for id in 1..=128_u16 {
+        graph
+            .upsert_node(u64::from(id), &payload, Some(written(id)))
+            .expect("embedding");
+    }
+    let keys = ["similarity() DESC", "similarity() DESC, id ASC"];
+    let one_by_one = cosine_page(&db, keys[0]);
+    assert_eq!(one_by_one.len(), 128);
+    assert_eq!(cosine_page(&db, keys[1]), one_by_one);
+    graph
+        .upsert_node_payloads(&[(10_001, &payload)])
+        .expect("one additional, graph-only anchor");
+    for key in keys {
+        assert_eq!(cosine_page(&db, key), one_by_one, "{key}");
+    }
+}

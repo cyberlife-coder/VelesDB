@@ -295,9 +295,12 @@ impl Collection {
                 {
                     continue;
                 }
-                // A length-mismatched vector can't be scored against `query`;
-                // skip it rather than fabricate a score (see compute_metric_score).
-                let Some(score) = self.compute_metric_score(&point.vector, query) else {
+                // The score the bitmap walk of a larger anchor set gives the
+                // row: its vector in the form the index stores it. A
+                // length-mismatched vector can't be scored against `query`;
+                // skip it rather than fabricate a score.
+                let index = &self.storage.index;
+                let Some(score) = index.near_score_as_stored(query, &point.vector) else {
                     continue;
                 };
                 scored.push(SearchResult::new(point, score));

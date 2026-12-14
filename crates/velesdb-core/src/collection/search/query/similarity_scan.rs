@@ -45,10 +45,12 @@ pub(super) enum RowScore<'a> {
     /// A `similarity()` leaf: a row it cannot score carries
     /// [`crate::velesql::METADATA_MATCH_SCORE`] and no component.
     Leaf(&'a RankingLeaf),
-    /// A `NEAR`'s query vector, on the row's own vector, as
-    /// [`Collection::scan_and_score_by_vector`] scores it: a NaN takes the
-    /// metric's worst score.
-    Near(&'a [f32]),
+    /// A `NEAR`'s query vector, on the row's own vector in the form the
+    /// index stores it
+    /// ([`HnswIndex::near_score_as_stored`](crate::index::hnsw::HnswIndex::near_score_as_stored)),
+    /// as [`Collection::scan_and_score_by_vector`] scores it: the score the
+    /// index's own search gives the row.
+    Near(&'a [f32], &'a crate::index::hnsw::HnswIndex),
     /// Nothing: every row carries [`crate::velesql::METADATA_MATCH_SCORE`].
     Unscored,
 }
@@ -317,24 +319,8 @@ fn row_score(
 ) -> Option<f32> {
     match score {
         RowScore::Leaf(leaf) => ranking_score(leaf, own, payload, metric),
-        RowScore::Near(query) => {
-            let raw = metric.checked_calculate(own?, query)?;
-            Some(if raw.is_nan() {
-                worst_score(metric)
-            } else {
-                raw
-            })
-        }
+        RowScore::Near(query, index) => index.near_score_as_stored(query, own?),
         RowScore::Unscored => None,
-    }
-}
-
-/// The metric's worst score, which a NaN takes so it never outranks a row.
-fn worst_score(metric: crate::distance::DistanceMetric) -> f32 {
-    if metric.higher_is_better() {
-        f32::NEG_INFINITY
-    } else {
-        f32::INFINITY
     }
 }
 
