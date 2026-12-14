@@ -572,7 +572,9 @@ fn wal_truncate_is_a_durability_barrier() {
 
     let dir = tempfile::tempdir().expect("temp dir");
     let path = wal_path(&dir);
+    let appends = crate::index::wal_appender::WalAppender::new();
     wal_append_batch(
+        &mut appends.lock(),
         &path,
         &[WalOp::Add {
             id: 1,
@@ -582,7 +584,7 @@ fn wal_truncate_is_a_durability_barrier() {
     .expect("append");
 
     let ((), counts) = crate::index::wal_framing::io_counters::count_wal_io(&path, || {
-        wal_truncate(&path).expect("truncate");
+        wal_truncate(&mut appends.lock(), &path).expect("truncate");
     });
     assert_eq!(
         counts.syncs, 1,

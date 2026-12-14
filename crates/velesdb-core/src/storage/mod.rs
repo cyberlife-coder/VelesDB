@@ -26,6 +26,7 @@ mod log_payload_io;
 pub mod metrics;
 mod mmap;
 mod mmap_capacity;
+pub(crate) mod quarantine;
 mod sharded_index;
 #[cfg(test)]
 mod sharded_index_tests;

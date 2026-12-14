@@ -15,8 +15,22 @@
 //!
 //! `body_len` is the byte count *after* the prefix — it lets the replay
 //! loop skip unknown / corrupt entries without aborting the whole
-//! recovery. A truncated final entry (common on crash) is logged at
-//! `warn` level and skipped rather than surfacing as an error.
+//! recovery.
+//!
+//! ## One append at a time, and all of it or none
+//!
+//! Every function here that touches the file takes the WAL's append lock,
+//! held (`WalTail`, `index/wal_appender.rs`): an append that fails — at
+//! the write, the flush or the fsync — is cut back off the file before
+//! its error is returned (`WalTail::append`).
+//!
+//! ## What an open cannot read
+//!
+//! A replay stops at the first entry it cannot read whole — the torn tail
+//! a crash during an append leaves. The open cuts the file there, so that
+//! the next append is not written behind bytes no replay reads past, and
+//! the bytes it cuts are first
+//! kept in `bm25.wal.unreadable-<ms>` (`wal_framing::truncate_torn_tail`).
 //!
 //! ## Crash-safety ordering
 //!
@@ -32,6 +46,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::index::bm25::Bm25Index;
+use crate::index::wal_appender::WalTail;
 use crate::index::wal_framing;
 
 /// Error-message context prefix for the shared framing helpers.
@@ -71,15 +86,13 @@ pub(crate) fn wal_path_for_bm25(dir: &Path) -> PathBuf {
 #[inline]
 #[cfg(test)] // Production paths batch through `wal_append_batch`; the
              // single-frame writer remains as the replay tests' reference encoder.
-pub(crate) fn wal_append_add_document(wal_path: &Path, id: u64, text: &str) -> Result<()> {
-    let text_bytes = text.as_bytes();
-    let text_len = encode_text_len(text_bytes)?;
-    let body_len = add_entry_body_len(text_len)?;
-
-    let mut w = wal_framing::open_wal_writer(wal_path, CTX)?;
-    wal_framing::wal_write(&mut w, &body_len.to_le_bytes(), CTX)?;
-    write_add_entry_body(&mut w, id, text_len, text_bytes)?;
-    wal_framing::flush_wal(&mut w, wal_path, CTX)
+pub(crate) fn wal_append_add_document(
+    tail: &mut WalTail<'_>,
+    wal_path: &Path,
+    id: u64,
+    text: &str,
+) -> Result<()> {
+    wal_append_batch(tail, wal_path, &[WalOp::Add { id, text }])
 }
 
 /// Validates that `text_bytes.len()` fits in a `u32` and returns the cast.
@@ -172,15 +185,18 @@ pub(crate) enum WalOp<'a> {
 ///
 /// Returns [`Error::Index`] if the WAL cannot be opened, if any frame cannot be
 /// written, or if the final flush/fsync fails.
-pub(crate) fn wal_append_batch(wal_path: &Path, ops: &[WalOp<'_>]) -> Result<()> {
+pub(crate) fn wal_append_batch(
+    tail: &mut WalTail<'_>,
+    wal_path: &Path,
+    ops: &[WalOp<'_>],
+) -> Result<()> {
     if ops.is_empty() {
         return Ok(());
     }
-    let mut w = wal_framing::open_wal_writer(wal_path, CTX)?;
-    for op in ops {
-        write_op_frame(&mut w, *op)?;
-    }
-    wal_framing::flush_wal(&mut w, wal_path, CTX)
+    tail.append_to(wal_path, CTX, |w| {
+        ops.iter().try_for_each(|op| write_op_frame(w, *op))
+    })
+    .map(|_| ())
 }
 
 /// Writes ONE framed entry for `op`, without flushing.
@@ -218,14 +234,12 @@ fn write_op_frame(w: &mut std::io::BufWriter<std::fs::File>, op: WalOp<'_>) -> R
 /// written.
 #[inline]
 #[cfg(test)] // See `wal_append_add_document` — reference encoder for tests.
-pub(crate) fn wal_append_remove_document(wal_path: &Path, id: u64) -> Result<()> {
-    let body_len = u32::try_from(REMOVE_ENTRY_HEADER)
-        .map_err(|_| Error::Index("BM25 WAL: remove header too large".to_string()))?;
-    let mut w = wal_framing::open_wal_writer(wal_path, CTX)?;
-    wal_framing::wal_write(&mut w, &body_len.to_le_bytes(), CTX)?;
-    wal_framing::wal_write(&mut w, &[WAL_OP_REMOVE], CTX)?;
-    wal_framing::wal_write(&mut w, &id.to_le_bytes(), CTX)?;
-    wal_framing::flush_wal(&mut w, wal_path, CTX)
+pub(crate) fn wal_append_remove_document(
+    tail: &mut WalTail<'_>,
+    wal_path: &Path,
+    id: u64,
+) -> Result<()> {
+    wal_append_batch(tail, wal_path, &[WalOp::Remove { id }])
 }
 
 /// Truncates the BM25 WAL file to zero length.
@@ -237,8 +251,10 @@ pub(crate) fn wal_append_remove_document(wal_path: &Path, id: u64) -> Result<()>
 ///
 /// Returns [`Error::Index`] if the WAL file exists but cannot be
 /// truncated.
-pub(crate) fn wal_truncate(wal_path: &Path) -> Result<()> {
-    wal_framing::wal_truncate(wal_path, CTX)
+pub(crate) fn wal_truncate(tail: &mut WalTail<'_>, wal_path: &Path) -> Result<()> {
+    wal_framing::wal_truncate(wal_path, CTX)?;
+    tail.emptied(wal_path);
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -248,56 +264,54 @@ pub(crate) fn wal_truncate(wal_path: &Path) -> Result<()> {
 /// Replays the BM25 WAL against the provided `index`, returning the
 /// number of entries applied.
 ///
-/// Missing WAL file returns `Ok(0)`. A truncated final entry (partial
-/// crash during append) is logged at `warn` level and skipped. Unknown
-/// opcodes, empty entries and entries too short for their opcode are
-/// logged and skipped without aborting replay.
+/// Missing WAL file returns `Ok(0)`. Unknown opcodes, empty entries and
+/// entries too short for their opcode are logged and skipped without
+/// aborting replay.
+///
+/// The replay stops at the first entry it cannot read whole — a truncated
+/// final entry, what a crash during an append leaves — and the file is cut
+/// there, the bytes cut kept beside it, so that an append made after this
+/// open is not written behind them ([`wal_framing::truncate_torn_tail`]).
 ///
 /// # Errors
 ///
 /// Returns [`Error::Index`] if the WAL file exists but cannot be read,
-/// or if a complete entry contains corrupt byte sequences that cannot
-/// be decoded.
-pub(crate) fn wal_replay(wal_path: &Path, index: &Bm25Index) -> Result<u64> {
+/// if a complete entry contains corrupt byte sequences that cannot
+/// be decoded, or if the file holds a tail that could not be kept and cut.
+pub(crate) fn wal_replay(
+    tail: &mut WalTail<'_>,
+    wal_path: &Path,
+    index: &Bm25Index,
+) -> Result<u64> {
     let data = match std::fs::read(wal_path) {
         Ok(d) => d,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(Error::Index(format!("BM25 WAL read: {e}"))),
     };
+    let replayed = replay_entries(&data, index)?;
+    wal_framing::truncate_torn_tail(wal_path, replayed.good_len, &data, CTX)?;
+    tail.emptied(wal_path);
+    Ok(replayed.entries)
+}
 
-    let mut pos = 0usize;
-    let mut count = 0u64;
-
-    while pos < data.len() {
-        let Some((body_start, body_len)) = wal_framing::read_entry_header(&data, pos, CTX) else {
-            break;
-        };
-        pos = body_start;
+/// Applies every entry of `data` that can be read whole.
+fn replay_entries(data: &[u8], index: &Bm25Index) -> Result<wal_framing::Replayed> {
+    let mut replayed = wal_framing::Replayed::default();
+    while let Some((body_start, body_len)) =
+        wal_framing::next_entry(data, replayed.good_len, CTX)
+    {
+        replayed.good_len = body_start + body_len;
         if body_len == 0 {
             // No encoder writes an empty body; a zero-filled tail (power cut
             // after delayed allocation) is a run of them. Nothing to apply.
             tracing::warn!("BM25 WAL empty entry at offset {body_start}");
             continue;
         }
-        if pos + body_len > data.len() {
-            tracing::warn!(
-                "BM25 WAL truncated at offset {body_start}: declared {body_len} bytes but only {} remain",
-                data.len() - pos
-            );
-            break;
-        }
-        let op = data[pos];
-        pos += 1;
-        let applied = replay_single_entry(&data, op, &mut pos, body_start, body_len, index)?;
-        count += applied;
-        // Defensive: align `pos` to the entry boundary even when a
-        // replayer short-circuited (e.g. skipped a malformed entry).
-        if pos < body_start + body_len {
-            pos = body_start + body_len;
-        }
+        let op = data[body_start];
+        let mut pos = body_start + 1;
+        replayed.entries += replay_single_entry(data, op, &mut pos, body_start, body_len, index)?;
     }
-
-    Ok(count)
+    Ok(replayed)
 }
 
 /// Dispatches a single WAL entry to the appropriate in-memory mutation.

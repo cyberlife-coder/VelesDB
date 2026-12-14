@@ -242,6 +242,16 @@ impl<T: ?Sized> Mutex<T> {
         let held = Held::acquire();
         MutexGuard(self.0.lock(), held)
     }
+
+    /// Takes the guard if the mutex is free, as
+    /// `parking_lot::Mutex::try_lock` does: what a test hook needs to
+    /// learn that a lock was found taken.
+    #[cfg(test)]
+    #[track_caller]
+    pub(crate) fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
+        let guard = self.0.try_lock()?;
+        Some(MutexGuard(guard, Held::acquire()))
+    }
 }
 
 impl<T: ?Sized + std::fmt::Debug> std::fmt::Debug for Mutex<T> {

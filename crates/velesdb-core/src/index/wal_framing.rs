@@ -7,6 +7,13 @@
 //! are skippable during replay. Those file-open / write / flush / header
 //! helpers live here so the two WALs do not duplicate them.
 //!
+//! The sparse index WAL (`index/sparse/persistence_wal.rs`) frames its
+//! entries the same way behind its own header, and shares the two helpers
+//! every such WAL needs whatever it holds: the durable append that leaves
+//! the file as it was when it fails ([`WalTail::append`], reached only
+//! through the WAL's append lock, `wal_appender`) and the cut of a torn
+//! tail ([`truncate_torn_tail`]).
+//!
 //! The `context` argument is woven into error messages so each caller's
 //! diagnostics stay distinguishable (e.g. "BM25 WAL open" vs
 //! "Edge WAL open").
@@ -14,23 +21,81 @@
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
+use super::wal_appender::WalTail;
 use crate::error::{Error, Result};
+use crate::storage::atomic_write::sync_parent_directory;
+use crate::storage::quarantine::keep_bytes_beside;
 
-/// Opens (creating if absent) the WAL file for append and wraps it in a
-/// `BufWriter`.
-///
-/// # Errors
-///
-/// Returns [`Error::Index`] if the file cannot be opened.
-pub(crate) fn open_wal_writer(wal_path: &Path, context: &str) -> Result<BufWriter<std::fs::File>> {
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(wal_path)
-        .map_err(|e| Error::Index(format!("{context} open: {e}")))?;
+/// A WAL file that could not be opened for append.
+struct NotOpened {
+    error: std::io::Error,
+    /// The file was created, its directory could not be synced, and the
+    /// file could not be removed again: it is there, and its directory may
+    /// not hold its name on disk.
+    left_unsynced: bool,
+}
+
+impl From<std::io::Error> for NotOpened {
+    fn from(error: std::io::Error) -> Self {
+        Self {
+            error,
+            left_unsynced: false,
+        }
+    }
+}
+
+/// Opens the WAL at `wal_path` for append, creating it when it is not
+/// there ([`WalTail::open_for_append`]).
+fn open_or_create(wal_path: &Path, context: &str) -> std::result::Result<std::fs::File, NotOpened> {
+    let open = || std::fs::OpenOptions::new().append(true).open(wal_path);
+    match open() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        opened => return Ok(opened?),
+    }
     #[cfg(test)]
-    io_counters::record_open(wal_path, context);
-    Ok(BufWriter::new(file))
+    fault::reached(context, fault::At::Creating);
+    #[cfg(not(test))]
+    let _ = context;
+    match create_for_append(wal_path) {
+        // Made in between by an opener this one is not serialised with:
+        // the appends of one file share its appender, which every writer
+        // of a collection holds here, so only a caller outside one can
+        // meet this. Whoever made it syncs its directory.
+        Err(NotOpened { error, .. }) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Ok(open()?)
+        }
+        created => created,
+    }
+}
+
+/// Creates the WAL at `wal_path` and syncs its directory. When the sync
+/// fails the empty file is removed; a removal that fails too is logged as
+/// an error and reported ([`NotOpened::left_unsynced`]).
+fn create_for_append(wal_path: &Path) -> std::result::Result<std::fs::File, NotOpened> {
+    let created = std::fs::OpenOptions::new()
+        .append(true)
+        .create_new(true)
+        .open(wal_path)?;
+    let Err(error) = sync_parent_directory(wal_path) else {
+        return Ok(created);
+    };
+    drop(created);
+    #[cfg(test)]
+    let removed = fault::removal().and_then(|()| std::fs::remove_file(wal_path));
+    #[cfg(not(test))]
+    let removed = std::fs::remove_file(wal_path);
+    if let Err(removal) = &removed {
+        tracing::error!(
+            wal = %wal_path.display(),
+            error = %removal,
+            "a WAL file created in a directory that could not be synced could not be removed: \
+             it takes no append until its directory could be synced"
+        );
+    }
+    Err(NotOpened {
+        error,
+        left_unsynced: removed.is_err(),
+    })
 }
 
 /// Writes `bytes` to the WAL writer.
@@ -47,20 +112,270 @@ pub(crate) fn wal_write(
         .map_err(|e| Error::Index(format!("{context} write: {e}")))
 }
 
+impl WalTail<'_> {
+    /// Opens the WAL at `wal_path` for append, creating it when it is not
+    /// there.
+    ///
+    /// The append that creates the file is acknowledged like any other,
+    /// once its entries are fsynced — and an fsynced file whose name its
+    /// directory does not hold on disk yet is lost by a power cut, entries
+    /// and all. So the directory is synced before a file created here is
+    /// handed out. When that sync fails the empty file is removed and the
+    /// open fails: the next append creates it again, and syncs. When the
+    /// removal fails too the file is there, and the appender remembers
+    /// that its directory was not synced: the next append to it syncs the
+    /// directory before anything else, and is refused while that fails
+    /// ([`Self::restore`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O error of the open, the creation or the directory
+    /// sync.
+    pub(crate) fn open_for_append(
+        &mut self,
+        wal_path: &Path,
+        context: &str,
+    ) -> std::io::Result<std::fs::File> {
+        open_or_create(wal_path, context).map_err(|not_opened| {
+            if not_opened.left_unsynced {
+                self.directory_not_synced(wal_path);
+            }
+            not_opened.error
+        })
+    }
+
+    /// [`Self::append`] to the WAL at `wal_path`, opened for it
+    /// ([`Self::open_for_append`]) and wrapped in a `BufWriter`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Index`] if the file cannot be opened, or was
+    /// created and its directory could not be synced; and the errors of
+    /// [`Self::append`].
+    pub(crate) fn append_to(
+        &mut self,
+        wal_path: &Path,
+        context: &str,
+        write: impl FnOnce(&mut BufWriter<std::fs::File>) -> Result<()>,
+    ) -> Result<u64> {
+        let file = self
+            .open_for_append(wal_path, context)
+            .map_err(|e| Error::Index(format!("{context} open: {e}")))?;
+        #[cfg(test)]
+        io_counters::record_open(wal_path, context);
+        self.append(BufWriter::new(file), wal_path, context, write)
+    }
+
+    /// Records that the name of the WAL at `wal_path` may not be in its
+    /// directory on disk: the file was created, or put in place of
+    /// another, and the directory sync behind that failed. The next append
+    /// to it syncs the directory first ([`Self::restore`]).
+    pub(crate) fn directory_not_synced(&mut self, wal_path: &Path) {
+        self.tail
+            .unsettled
+            .entry(wal_path.to_path_buf())
+            .or_default()
+            .directory_unsynced = true;
+    }
+
+    /// Appends to the WAL at `wal_path` what `write` buffers into `w`, its
+    /// append-mode writer, behind one flush and one fsync, and returns the
+    /// length the file had before: where the append begins. When any of it
+    /// fails — a frame that cannot be encoded, the write, the flush, the
+    /// fsync — the file is truncated back to that length, and the
+    /// truncation is fsynced, before the error is returned
+    /// ([`Self::take_back`]).
+    ///
+    /// An append that fails must leave nothing behind, because its caller
+    /// applies nothing and reports the error:
+    ///
+    /// - a fragment — part of the buffer written before the failure — would
+    ///   be followed by the next acknowledged entries, and the next open,
+    ///   which stops at the first entry it cannot read whole and cuts the
+    ///   file there ([`truncate_torn_tail`]), would discard them with it;
+    /// - whole entries whose fsync failed would be replayed by the next
+    ///   open: a change the caller was told had failed, applied after a
+    ///   restart.
+    ///
+    /// The length read here is the length the append started from because
+    /// this is a method of the WAL's append lock, held: no other append to
+    /// the file runs between the read and the end of the rollback. A
+    /// rollback that cut at a length another append had moved would take
+    /// that append's acknowledged entry with it. Frames of two appends
+    /// cannot interleave either, which an append larger than the writer's
+    /// buffer, flushed in several writes, would otherwise allow.
+    ///
+    /// # When the rollback fails too
+    ///
+    /// The bytes may still be in the file, and the appender remembers the
+    /// length the acknowledged entries end at. The file then refuses
+    /// appends for exactly as long as it may hold those bytes: an entry
+    /// written behind them would be acknowledged, and the next open —
+    /// which cuts the file at the first entry it cannot read whole — would
+    /// cut it off with them. Every append starts by trying the truncation
+    /// again ([`Self::restore`]) and goes on when it works, so the refusal
+    /// ends with the fault that caused it, whether or not anything flushes
+    /// the file in between. It also ends when the file is emptied or
+    /// replaced ([`Self::emptied`]).
+    ///
+    /// Until one of those happens the bytes are in the file, and a process
+    /// that stops there leaves them to the next open's replay: a fragment
+    /// is cut and quarantined, whole entries whose fsync failed are
+    /// replayed.
+    ///
+    /// # A file its directory may not hold
+    ///
+    /// The same refusal covers a file whose name may not be in its
+    /// directory on disk ([`Self::directory_not_synced`]): an entry
+    /// fsynced into it would be lost with the file. Every append starts by
+    /// syncing the directory again, and goes on when that works.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `write`, or [`Error::Index`] if the length
+    /// cannot be read, the flush or fsync fails, the file still holds
+    /// what a failed append left and it could not be removed, or its
+    /// directory still cannot be synced.
+    pub(crate) fn append(
+        &mut self,
+        mut w: BufWriter<std::fs::File>,
+        wal_path: &Path,
+        context: &str,
+        write: impl FnOnce(&mut BufWriter<std::fs::File>) -> Result<()>,
+    ) -> Result<u64> {
+        self.restore(wal_path, context)?;
+        let start = w
+            .get_ref()
+            .metadata()
+            .map_err(|e| Error::Index(format!("{context} length: {e}")))?
+            .len();
+        #[cfg(test)]
+        fault::reached(context, fault::At::LengthRead);
+        let behind = write(&mut w).and_then(|()| flush_wal(&mut w, wal_path, context));
+        if let Err(error) = behind {
+            #[cfg(test)]
+            fault::reached(context, fault::At::Rollback);
+            // Taken apart, not dropped: a drop would write what the writer
+            // still buffers.
+            let (file, _unwritten) = w.into_parts();
+            drop(file);
+            self.take_back(wal_path, start, context);
+            return Err(error);
+        }
+        Ok(start)
+    }
+
+    /// Settles the WAL at `wal_path`: brings it back to the length its
+    /// acknowledged entries end at, when a rollback that failed may have
+    /// left bytes behind them, and syncs its directory, when its name may
+    /// not be in it on disk. A file with no such history is not touched.
+    ///
+    /// Run by every append before it reads the file's length, and by an
+    /// owner before anything else it does to the file that reads its
+    /// length or its header.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Index`] — the file refuses appends — while the
+    /// truncation, its fsync or the directory sync still fails.
+    pub(crate) fn restore(&mut self, wal_path: &Path, context: &str) -> Result<()> {
+        let Some(unsettled) = self.tail.unsettled.get_mut(wal_path) else {
+            return Ok(());
+        };
+        if let Some(acknowledged) = unsettled.cut_to {
+            roll_back(wal_path, acknowledged, context).map_err(|error| {
+                Error::Index(format!(
+                    "{context} refuses appends: a failed append left bytes in the file that \
+                     cannot be removed ({error}); every append tries again, and the file accepts \
+                     them once it could be cut back, or was emptied by a flush"
+                ))
+            })?;
+            unsettled.cut_to = None;
+        }
+        if unsettled.directory_unsynced {
+            sync_parent_directory(wal_path).map_err(|error| {
+                Error::Index(format!(
+                    "{context} refuses appends: its directory could not be synced since the \
+                     file was put in it ({error}); every append tries again, and the file \
+                     accepts them once the directory could be synced"
+                ))
+            })?;
+        }
+        self.tail.unsettled.remove(wal_path);
+        Ok(())
+    }
+
+    /// Takes back off the WAL at `wal_path` everything from `start` on, and
+    /// says whether the file is back at `start`, durably: the bytes of an
+    /// append that failed, or an append that succeeded — whole, fsynced —
+    /// as one step of a change that then failed at another file.
+    ///
+    /// `start` is where that append began, read under this lock when it was
+    /// made. If the lock was released in between, that nothing else was
+    /// appended to the file since is the caller's to arrange, with a lock
+    /// of its own held from that append to here.
+    ///
+    /// The one rule for a truncation that fails, whichever of the two it
+    /// was for: it is logged as an error and the file is remembered with
+    /// `start`, so that it refuses appends until it is back there
+    /// ([`Self::append`]). A truncation that succeeds leaves nothing to
+    /// cut: the file ends where its acknowledged entries do.
+    pub(crate) fn take_back(&mut self, wal_path: &Path, start: u64, context: &str) -> bool {
+        if roll_back(wal_path, start, context).is_ok() {
+            self.emptied(wal_path);
+            return true;
+        }
+        tracing::error!(
+            "{context} refuses appends until it could be cut back to {start} bytes, or is \
+             emptied: an append that was not acknowledged may have left bytes in it"
+        );
+        let unsettled = self
+            .tail
+            .unsettled
+            .entry(wal_path.to_path_buf())
+            .or_default();
+        unsettled.cut_to = Some(unsettled.cut_to.map_or(start, |known| known.min(start)));
+        false
+    }
+
+    /// Records that the WAL at `wal_path` holds nothing a failed append
+    /// left: it was just emptied behind a snapshot, replaced whole, or cut
+    /// by an open where its replay stopped. The length remembered for it —
+    /// a length of the file it no longer is — is forgotten, and the
+    /// refusal it stood for with it.
+    ///
+    /// A directory that was not synced is not forgotten here: emptying a
+    /// file does not put its name on disk. Only a directory sync does
+    /// ([`Self::restore`]).
+    pub(crate) fn emptied(&mut self, wal_path: &Path) {
+        let Some(unsettled) = self.tail.unsettled.get_mut(wal_path) else {
+            return;
+        };
+        unsettled.cut_to = None;
+        if !unsettled.directory_unsynced {
+            self.tail.unsettled.remove(wal_path);
+        }
+    }
+
+    /// Records that the WAL at `wal_path` was replaced whole by a file
+    /// whose name is in its directory on disk — written beside it, renamed
+    /// over it, the directory synced. Nothing remembered of the file it
+    /// was holds of the one it is.
+    pub(crate) fn replaced(&mut self, wal_path: &Path) {
+        self.tail.unsettled.remove(wal_path);
+    }
+}
+
 /// Flushes the `BufWriter` and fsyncs the underlying file.
-///
-/// # Errors
-///
-/// Returns [`Error::Index`] if the flush or fsync fails.
-pub(crate) fn flush_wal(
-    w: &mut BufWriter<std::fs::File>,
-    wal_path: &Path,
-    context: &str,
-) -> Result<()> {
+fn flush_wal(w: &mut BufWriter<std::fs::File>, wal_path: &Path, context: &str) -> Result<()> {
+    #[cfg(test)]
+    fault::torn_flush(w, context).map_err(|e| Error::Index(format!("{context} flush: {e}")))?;
     w.flush()
         .map_err(|e| Error::Index(format!("{context} flush: {e}")))?;
     #[cfg(test)]
     io_counters::record_flush(wal_path, context);
+    #[cfg(test)]
+    fault::fsync(context).map_err(|e| Error::Index(format!("{context} fsync: {e}")))?;
     w.get_ref()
         .sync_all()
         .map_err(|e| Error::Index(format!("{context} fsync: {e}")))?;
@@ -68,6 +383,50 @@ pub(crate) fn flush_wal(
     io_counters::record_sync(wal_path, context);
     let _ = wal_path;
     Ok(())
+}
+
+/// Cuts the WAL at `wal_path` back to `start` and fsyncs the truncation,
+/// logging either way.
+///
+/// The file is truncated through a handle of its own, as [`wal_truncate`]
+/// and [`truncate_torn_tail`] do — an append-mode handle may not resize a
+/// file on every platform.
+fn roll_back(wal_path: &Path, start: u64, context: &str) -> std::io::Result<()> {
+    #[cfg(test)]
+    let rolled_back = fault::rollback(context).and_then(|()| cut_wal_to(wal_path, start, context));
+    #[cfg(not(test))]
+    let rolled_back = cut_wal_to(wal_path, start, context);
+    match &rolled_back {
+        Ok(()) => tracing::warn!(kept_bytes = start, "{context} append rolled back"),
+        Err(error) => tracing::error!(
+            %error,
+            kept_bytes = start,
+            "{context} append could not be rolled back"
+        ),
+    }
+    rolled_back
+}
+
+/// Cuts the WAL at `wal_path` down to `len` bytes and fsyncs it.
+///
+/// Only ever shortens. A file already that short is fsynced and left as it
+/// is — whatever shortened it, lengthening it would pad it with zero bytes
+/// no replay reads past — and so is a file that is not there: neither holds
+/// a byte past `len`.
+fn cut_wal_to(wal_path: &Path, len: u64, context: &str) -> std::io::Result<()> {
+    let file = match std::fs::OpenOptions::new().write(true).open(wal_path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if file.metadata()?.len() > len {
+        file.set_len(len)?;
+    }
+    #[cfg(test)]
+    fault::truncate_sync(context)?;
+    #[cfg(not(test))]
+    let _ = context;
+    file.sync_all()
 }
 
 /// Truncates the WAL file to zero length and fsyncs the truncation.
@@ -100,17 +459,97 @@ pub(crate) fn wal_truncate(wal_path: &Path, context: &str) -> Result<()> {
     Ok(())
 }
 
-/// Reads the 4-byte little-endian length prefix at `pos`, returning
-/// `(body_start, body_len)`. Returns `None` (logging at `warn`) when the
-/// remaining bytes cannot hold a prefix — the torn-tail crash case.
-pub(crate) fn read_entry_header(data: &[u8], pos: usize, context: &str) -> Option<(usize, usize)> {
-    if pos + 4 > data.len() {
-        tracing::warn!("{context} truncated at offset {pos}: not enough bytes for length prefix");
+/// What a replay read of a WAL's bytes.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Replayed {
+    /// Entries applied.
+    pub(crate) entries: u64,
+    /// Where the replay stopped: the end of the last entry it read whole.
+    /// Short of the data's length, the rest is a torn tail
+    /// ([`truncate_torn_tail`]).
+    pub(crate) good_len: usize,
+}
+
+/// The entry at `pos` as `(body_start, body_len)`, or `None` where a replay
+/// stops: at the end of the data, or at a torn tail (logged at `warn`) — too
+/// few bytes left for a length prefix, or for the body the prefix declares.
+/// What a crash during an append leaves.
+pub(crate) fn next_entry(data: &[u8], pos: usize, context: &str) -> Option<(usize, usize)> {
+    if pos >= data.len() {
         return None;
     }
-    let bytes: [u8; 4] = data[pos..pos + 4].try_into().ok()?;
+    let Some(prefix) = data.get(pos..pos + 4) else {
+        tracing::warn!("{context} truncated at offset {pos}: not enough bytes for length prefix");
+        return None;
+    };
+    let bytes: [u8; 4] = prefix.try_into().ok()?;
     let body_len = u32::from_le_bytes(bytes) as usize;
-    Some((pos + 4, body_len))
+    let body_start = pos + 4;
+    if data.len() - body_start < body_len {
+        tracing::warn!(
+            "{context} truncated at offset {body_start}: declared {body_len} bytes but only {} remain",
+            data.len() - body_start
+        );
+        return None;
+    }
+    Some((body_start, body_len))
+}
+
+/// Cuts the WAL at `wal_path` where its replay stopped: `data` is what the
+/// replay read of the file, `good_len` the end of the last entry it read
+/// whole. A file read to its end is not touched.
+///
+/// A replay stops at the first entry it cannot read whole, and an open
+/// that left the rest in the file would have every later append written
+/// behind it: acknowledged, and never read again. So the open cuts the
+/// file there. What it cuts is the only copy of whatever those bytes were,
+/// so they are first kept beside the file, durably, in
+/// `<file name>.unreadable-<unix milliseconds>`
+/// ([`keep_bytes_beside`](crate::storage::quarantine::keep_bytes_beside)).
+///
+/// The caller holds the WAL's append lock: no append lands between the
+/// read of `data` and the cut.
+///
+/// # Errors
+///
+/// Returns [`Error::Index`] if the bytes cannot be kept — nothing is cut
+/// then — or if the cut or its fsync fails. The open fails either way: a
+/// file that still holds the tail takes no append.
+pub(crate) fn truncate_torn_tail(
+    wal_path: &Path,
+    good_len: usize,
+    data: &[u8],
+    context: &str,
+) -> Result<()> {
+    let Some(unreadable) = data.get(good_len..).filter(|rest| !rest.is_empty()) else {
+        return Ok(());
+    };
+    let kept = keep_bytes_beside(wal_path, unreadable).map_err(|e| {
+        Error::Index(format!(
+            "{context} holds {} bytes its replay cannot read, and they could not be kept \
+             beside it ({e}): nothing was cut",
+            unreadable.len()
+        ))
+    })?;
+    #[cfg(test)]
+    let cut = fault::cut(context).and_then(|()| cut_wal_to(wal_path, good_len as u64, context));
+    #[cfg(not(test))]
+    let cut = cut_wal_to(wal_path, good_len as u64, context);
+    cut.map_err(|e| {
+        Error::Index(format!(
+            "{context} holds {} bytes its replay cannot read, kept in {}, and could not be \
+             cut back to {good_len} bytes ({e})",
+            unreadable.len(),
+            kept.display()
+        ))
+    })?;
+    tracing::warn!(
+        kept = %kept.display(),
+        cut_bytes = unreadable.len(),
+        kept_bytes = good_len,
+        "{context} cut where its replay stopped; the bytes it could not read are kept"
+    );
+    Ok(())
 }
 
 /// Test-only counters for the WAL syscalls this module performs.
@@ -149,3 +588,12 @@ pub(crate) fn read_entry_header(data: &[u8], pos: usize, context: &str) -> Optio
 #[cfg(test)]
 #[path = "io_counters_tests.rs"]
 pub(crate) mod io_counters;
+
+/// Faults and hooks a test injects into an append. See the module.
+#[cfg(test)]
+#[path = "wal_fault_hooks.rs"]
+pub(crate) mod fault;
+
+#[cfg(test)]
+#[path = "wal_framing_tests.rs"]
+mod wal_framing_tests;

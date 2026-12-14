@@ -80,6 +80,10 @@ mod streaming_ops;
 mod ttl_read_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod vector_rows_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod wal_fault_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod wal_tail_tests;
 #[cfg(test)]
 pub(crate) mod write_hooks;
 

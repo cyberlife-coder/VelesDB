@@ -29,8 +29,10 @@ use super::persistence_generation::{
     active_snapshot, prepare_snapshot, publish_snapshot, SnapshotPaths,
 };
 use super::persistence_wal::{
-    read_le_f32, read_le_u64, reset_wal, sync_wal, wal_replay_for_generation,
+    read_le_f32, read_le_u64, reset_wal, shared, sync_wal, wal_replay_for_generation,
+    wal_replay_in,
 };
+use crate::index::wal_appender::WalTail;
 use super::types::PostingEntry;
 use crate::error::{Error, Result};
 use crate::storage::atomic_write::{atomic_write, atomic_write_with};
@@ -40,6 +42,7 @@ pub use super::persistence_wal::{
     wal_append_delete, wal_append_delete_batch, wal_append_upsert, wal_append_upsert_batch,
     wal_replay,
 };
+pub(crate) use super::persistence_wal::BatchAppends;
 
 // WAL constants are in persistence_wal.rs
 
@@ -143,9 +146,24 @@ pub fn needs_compaction(dir: &Path, name: &str) -> bool {
 ///
 /// Returns an error if disk writes fail.
 pub fn compact_named(dir: &Path, name: &str, index: &SparseInvertedIndex) -> Result<()> {
+    compact_named_in(&mut shared().lock(), dir, name, index)
+}
+
+/// [`compact_named`] under the append lock the caller holds: a collection's,
+/// for the WALs of its sparse indexes.
+///
+/// # Errors
+///
+/// As [`compact_named`].
+pub(crate) fn compact_named_in(
+    tail: &mut WalTail<'_>,
+    dir: &Path,
+    name: &str,
+    index: &SparseInvertedIndex,
+) -> Result<()> {
     crate::validation::validate_sparse_index_name(name)?;
     let prefix = sparse_file_prefix(name);
-    compact_with_prefix(dir, &prefix, index)
+    compact_with_prefix(tail, dir, &prefix, index)
 }
 
 /// Loads a named sparse index from disk using name-prefixed files.
@@ -156,7 +174,7 @@ pub fn compact_named(dir: &Path, name: &str, index: &SparseInvertedIndex) -> Res
 pub fn load_named_from_disk(dir: &Path, name: &str) -> Result<Option<SparseInvertedIndex>> {
     crate::validation::validate_sparse_index_name(name)?;
     let prefix = sparse_file_prefix(name);
-    load_from_disk_with_prefix(dir, &prefix)
+    load_from_disk_with_prefix(&mut shared().lock(), dir, &prefix)
 }
 
 /// Returns the WAL path for a named sparse index.
@@ -178,7 +196,7 @@ pub fn wal_path_for_name(dir: &Path, name: &str) -> std::path::PathBuf {
 ///
 /// Returns an error if disk writes fail or if an internal index invariant is violated.
 pub fn compact(dir: &Path, index: &SparseInvertedIndex) -> Result<()> {
-    compact_with_prefix(dir, "sparse", index)
+    compact_with_prefix(&mut shared().lock(), dir, "sparse", index)
 }
 
 /// Compacts the in-memory index to disk using the given file prefix.
@@ -190,7 +208,12 @@ pub fn compact(dir: &Path, index: &SparseInvertedIndex) -> Result<()> {
 ///
 /// Returns an error if disk writes fail or if the index's internal posting map is
 /// inconsistent (a term ID present in the sorted key list is absent from the map).
-fn compact_with_prefix(dir: &Path, prefix: &str, index: &SparseInvertedIndex) -> Result<()> {
+fn compact_with_prefix(
+    tail: &mut WalTail<'_>,
+    dir: &Path,
+    prefix: &str,
+    index: &SparseInvertedIndex,
+) -> Result<()> {
     sync_wal(&dir.join(format!("{prefix}.wal")))?;
     let merged = index.get_merged_postings_for_compaction();
     let mut term_ids: Vec<u32> = merged.keys().copied().collect();
@@ -206,7 +229,7 @@ fn compact_with_prefix(dir: &Path, prefix: &str, index: &SparseInvertedIndex) ->
     check_publication_boundary(PublicationBoundary::CommitPoint)?;
     publish_snapshot(dir, prefix, &pending)?;
     check_publication_boundary(PublicationBoundary::WalTruncation)?;
-    reset_wal(&dir.join(format!("{prefix}.wal")), pending.generation())?;
+    reset_wal(tail, &dir.join(format!("{prefix}.wal")), pending.generation())?;
     Ok(())
 }
 
@@ -352,7 +375,7 @@ impl Drop for PublicationFaultGuard {
 ///
 /// Returns an error if files exist but are corrupt.
 pub fn load_from_disk(dir: &Path) -> Result<Option<SparseInvertedIndex>> {
-    load_from_disk_with_prefix(dir, "sparse")
+    load_from_disk_with_prefix(&mut shared().lock(), dir, "sparse")
 }
 
 /// Loads a sparse index from disk using the given file prefix.
@@ -365,36 +388,44 @@ pub fn load_from_disk(dir: &Path) -> Result<Option<SparseInvertedIndex>> {
 ///
 /// Returns an error if files exist but cannot be read, deserialized, or contain
 /// corrupt byte sequences that cannot be converted to the expected fixed-size arrays.
-fn load_from_disk_with_prefix(dir: &Path, prefix: &str) -> Result<Option<SparseInvertedIndex>> {
+fn load_from_disk_with_prefix(
+    tail: &mut WalTail<'_>,
+    dir: &Path,
+    prefix: &str,
+) -> Result<Option<SparseInvertedIndex>> {
     let Some(snapshot) = active_snapshot(dir, prefix)? else {
-        return load_wal_only(dir, prefix);
+        return load_wal_only(tail, dir, prefix);
     };
 
     let meta = load_and_validate_meta(&snapshot.paths.meta)?;
     let index = load_compacted_index(&snapshot.paths, &meta)?;
 
     let wal_path = dir.join(format!("{prefix}.wal"));
-    let replayed = wal_replay_for_generation(&wal_path, &index, snapshot.wal_generation)?;
+    let replayed = wal_replay_for_generation(tail, &wal_path, &index, snapshot.wal_generation)?;
     if replayed >= COMPACTION_REPLAY_THRESHOLD {
-        compact_with_prefix(dir, prefix, &index)?;
+        compact_with_prefix(tail, dir, prefix, &index)?;
     }
 
     Ok(Some(index))
 }
 
 /// Handles the WAL-only scenario when no compacted files exist.
-fn load_wal_only(dir: &Path, prefix: &str) -> Result<Option<SparseInvertedIndex>> {
+fn load_wal_only(
+    tail: &mut WalTail<'_>,
+    dir: &Path,
+    prefix: &str,
+) -> Result<Option<SparseInvertedIndex>> {
     let wal_path = dir.join(format!("{prefix}.wal"));
     if !wal_path.exists() {
         return Ok(None);
     }
     let index = SparseInvertedIndex::new();
-    let replayed = wal_replay(&wal_path, &index)?;
+    let replayed = wal_replay_in(tail, &wal_path, &index)?;
     if replayed == 0 {
         return Ok(None);
     }
     if replayed >= COMPACTION_REPLAY_THRESHOLD {
-        compact_with_prefix(dir, prefix, &index)?;
+        compact_with_prefix(tail, dir, prefix, &index)?;
     }
     Ok(Some(index))
 }

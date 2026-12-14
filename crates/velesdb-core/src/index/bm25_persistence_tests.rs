@@ -16,6 +16,7 @@
 
 #![allow(clippy::unwrap_used)] // tests: .unwrap()/.expect() is idiomatic
 
+use std::path::Path;
 use std::sync::{Arc, Barrier};
 use std::thread;
 
@@ -23,10 +24,29 @@ use tempfile::tempdir;
 
 use super::bm25::Bm25Index;
 use super::bm25_persistence::{load_snapshot, save_snapshot, snapshot_path};
-use super::bm25_persistence_wal::{
-    wal_append_add_document, wal_append_remove_document, wal_path_for_bm25, wal_replay,
-    wal_truncate,
-};
+use super::bm25_persistence_wal::{self as wal, wal_path_for_bm25};
+use super::wal_appender::WalAppender;
+use crate::error::Result;
+
+/// The append lock of these tests' WAL files: what a collection's writers
+/// share for its `bm25.wal`.
+static APPENDS: WalAppender = WalAppender::new();
+
+fn wal_append_add_document(wal_path: &Path, id: u64, text: &str) -> Result<()> {
+    wal::wal_append_add_document(&mut APPENDS.lock(), wal_path, id, text)
+}
+
+fn wal_append_remove_document(wal_path: &Path, id: u64) -> Result<()> {
+    wal::wal_append_remove_document(&mut APPENDS.lock(), wal_path, id)
+}
+
+fn wal_truncate(wal_path: &Path) -> Result<()> {
+    wal::wal_truncate(&mut APPENDS.lock(), wal_path)
+}
+
+fn wal_replay(wal_path: &Path, index: &Bm25Index) -> Result<u64> {
+    wal::wal_replay(&mut APPENDS.lock(), wal_path, index)
+}
 
 // ---------------------------------------------------------------------------
 // Test helpers

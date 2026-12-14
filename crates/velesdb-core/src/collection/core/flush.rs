@@ -208,7 +208,7 @@ impl Collection {
         let payloads_from = (self.row_universe() == RowUniverse::StoredNodes)
             .then(|| self.storage.payload_storage.read().wal_position());
         // Held through the truncate: that is its whole point.
-        let _snapshot = self.storage.text_wal.write();
+        let snapshot = self.storage.text_wal.write();
         match payloads_from {
             Some(payloads_from) => {
                 Self::save_graph_bm25(path, &self.storage.text_index, payloads_from)?;
@@ -218,7 +218,7 @@ impl Collection {
             }
         }
         let wal_path = crate::index::bm25_persistence_wal::wal_path_for_bm25(&self.storage.path);
-        crate::index::bm25_persistence_wal::wal_truncate(&wal_path)?;
+        crate::index::bm25_persistence_wal::wal_truncate(&mut snapshot.lock(), &wal_path)?;
         Ok(())
     }
 
@@ -400,22 +400,24 @@ impl Collection {
         // edge WAL grows without bound and a torn tail never heals). The
         // `edge_store.bin exists` arm keeps persisting deletions down to an
         // empty store.
+        self.flush_edge_store()
+    }
+
+    /// Writes the edge snapshot when the edge WAL holds a change, and
+    /// empties the WAL behind it.
+    fn flush_edge_store(&self) -> Result<()> {
         let edge_store_path = self.storage.path.join("edge_store.bin");
         if !self.graph.edge_store.is_empty() || edge_store_path.exists() {
             // Skip the full-store clone + serialize when nothing changed:
             // every edge mutation WAL-appends before applying and the WAL is
             // truncated only after a durable snapshot, so a zero-length WAL
-            // proves store == snapshot. (Without `persistence` there is no
-            // WAL to consult — keep the unconditional save.)
-            #[cfg(feature = "persistence")]
+            // proves store == snapshot.
+            let wal_path =
+                crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path);
             let edges_dirty = !edge_store_path.exists()
-                || std::fs::metadata(crate::collection::graph::edge_wal::wal_path_for_edges(
-                    &self.storage.path,
-                ))
-                .map(|m| m.len() > 0)
-                .unwrap_or(false);
-            #[cfg(not(feature = "persistence"))]
-            let edges_dirty = true;
+                || std::fs::metadata(&wal_path)
+                    .map(|m| m.len() > 0)
+                    .unwrap_or(false);
 
             if edges_dirty {
                 self.graph.edge_store.save_to_file(&edge_store_path)?;
@@ -423,9 +425,9 @@ impl Collection {
                 // redundant — truncate it AFTER the snapshot is durably written so
                 // a crash between the two still replays the edges (never loses
                 // them). Mirrors the BM25 snapshot → wal_truncate contract.
-                #[cfg(feature = "persistence")]
                 crate::collection::graph::edge_wal::wal_truncate(
-                    &crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path),
+                    &mut self.graph.edge_wal_lock.lock(),
+                    &wal_path,
                 )?;
                 // Rebuild CSR read snapshot after flush so that subsequent reads
                 // benefit from zero-copy neighbor lookups (EPIC-020 US-004).
@@ -451,7 +453,12 @@ impl Collection {
             // snapshot) is byte-equal to its snapshot: skip the full
             // postings rewrite the unconditional compaction paid per flush.
             if crate::index::sparse::persistence::needs_compaction(&self.storage.path, name) {
-                crate::index::sparse::persistence::compact_named(&self.storage.path, name, idx)?;
+                crate::index::sparse::persistence::compact_named_in(
+                    &mut self.query.sparse_wal.lock(),
+                    &self.storage.path,
+                    name,
+                    idx,
+                )?;
             }
         }
         Ok(())

@@ -5,6 +5,7 @@ use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::{Collection, CollectionConfig};
 use crate::error::Result;
 use crate::index::sparse::SparseInvertedIndex;
+use crate::index::wal_appender::WalAppender;
 use crate::index::{Bm25Index, HnswIndex};
 use crate::storage::{LogPayloadStorage, MmapStorage, PayloadStorage};
 use crate::velesql::{QueryCache, QueryPlanner};
@@ -110,6 +111,7 @@ impl Collection {
             }),
             query: crate::collection::types::QueryState {
                 sparse_indexes: Arc::new(RwLock::new(parts.sparse_indexes)),
+                sparse_wal: Arc::new(WalAppender::new()),
                 secondary_indexes: Arc::new(RwLock::new(HashMap::new())),
                 order_by_advisor: Arc::new(RwLock::new(
                     crate::collection::order_by_advisor::OrderByIndexAdvisor::default(),
@@ -158,7 +160,7 @@ impl Collection {
             payload_storage,
             index,
             text_index,
-            text_wal: Arc::new(RwLock::new(())),
+            text_wal: Arc::new(RwLock::new(WalAppender::new())),
             node_locks: Arc::new(super::size::NodeLocks::new()),
             pq_cache: Arc::new(RwLock::new(HashMap::new())),
             pq_quantizer: Arc::new(RwLock::new(None)),
@@ -188,7 +190,7 @@ impl Collection {
             range_index_dirty: std::sync::atomic::AtomicBool::new(true),
             graph_range_indexes: Arc::new(RwLock::new(graph_range_indexes)),
             edge_store: Arc::new(edge_store),
-            edge_wal_lock: Arc::new(Mutex::new(())),
+            edge_wal_lock: Arc::new(WalAppender::new()),
         })
     }
 
@@ -336,7 +338,13 @@ impl Collection {
         index: Arc<Bm25Index>,
     ) -> Result<Arc<Bm25Index>> {
         let wal_path = crate::index::bm25_persistence_wal::wal_path_for_bm25(path);
-        let replayed = crate::index::bm25_persistence_wal::wal_replay(&wal_path, &index)?;
+        // Nothing else appends to the WAL of a collection being opened.
+        let opening = WalAppender::new();
+        let replayed = crate::index::bm25_persistence_wal::wal_replay(
+            &mut opening.lock(),
+            &wal_path,
+            &index,
+        )?;
         tracing::debug!(
             "BM25 restored from snapshot + {replayed} WAL entries ({} docs)",
             index.len()
@@ -843,66 +851,22 @@ impl Collection {
 
 /// Moves an undecodable `edge_store.bin` aside, to
 /// `edge_store.bin.unreadable-<unix milliseconds>` in the same directory, so
-/// the next flush cannot overwrite it, and returns the new path.
+/// the next flush cannot overwrite it, and returns the new path
+/// (`storage::quarantine`).
 ///
 /// # Errors
 ///
-/// Returns the I/O error of the name reservation, the rename, or the
-/// directory sync.
+/// Returns the I/O error of the name reservation or the rename.
 fn quarantine_edge_snapshot(snapshot: &std::path::Path) -> std::io::Result<PathBuf> {
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis());
-    quarantine_edge_snapshot_at(snapshot, millis)
+    quarantine_edge_snapshot_at(snapshot, crate::storage::quarantine::unix_millis())
 }
 
 /// [`quarantine_edge_snapshot`] at a given time, for tests.
-///
-/// The name is reserved by creating it exclusively (`create_new`), with a
-/// `-<n>` suffix while it is taken, then the snapshot is renamed over the
-/// reserved, empty file: an earlier quarantine is never replaced, even by a
-/// concurrent open. The rename is made durable (written through on Windows,
-/// the directory synced on Unix); a failed directory sync is logged and the
-/// quarantine kept, never undone. A crash between the reservation and the
-/// rename leaves an empty `.unreadable-*` file: an unused reservation.
 fn quarantine_edge_snapshot_at(
     snapshot: &std::path::Path,
     millis: u128,
 ) -> std::io::Result<PathBuf> {
-    let base = format!("edge_store.bin.unreadable-{millis}");
-    let mut target = snapshot.with_file_name(&base);
-    let mut taken: u64 = 0;
-    loop {
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&target)
-        {
-            Ok(_) => break,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                taken += 1;
-                target = snapshot.with_file_name(format!("{base}-{taken}"));
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    if let Err(e) = crate::storage::atomic_write::replace_file(snapshot, &target) {
-        // The snapshot was not moved: the reservation is empty and would
-        // only mislead. Best effort.
-        let _ = std::fs::remove_file(&target);
-        return Err(e);
-    }
-    // From here `target` holds the snapshot's bytes, whatever happens.
-    if let Err(e) = crate::storage::atomic_write::sync_parent_directory(&target) {
-        // The rename may not survive a crash; the next open would then find
-        // `edge_store.bin` again and move it aside again. Nothing is lost.
-        tracing::warn!(
-            quarantined = %target.display(),
-            error = %e,
-            "the edge snapshot quarantine is not synced to disk yet"
-        );
-    }
-    Ok(target)
+    crate::storage::quarantine::move_aside_at(snapshot, millis)
 }
 
 #[cfg(test)]

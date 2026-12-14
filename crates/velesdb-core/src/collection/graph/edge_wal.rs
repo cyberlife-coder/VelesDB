@@ -20,9 +20,8 @@
 //! ```
 //!
 //! `body_len` is the byte count *after* the 4-byte prefix — it lets the
-//! replay loop skip unknown / corrupt entries without aborting the whole
-//! recovery. A truncated final entry (common on crash) is logged at
-//! `warn` level and skipped rather than surfacing as an error.
+//! replay loop skip an entry it cannot decode without aborting the whole
+//! recovery.
 //!
 //! ## Crash-safety ordering
 //!
@@ -31,12 +30,30 @@
 //! reconstructs the mutation on next open. The WAL is fsynced on every
 //! append. After a successful snapshot the WAL is truncated via
 //! [`wal_truncate`] so the next open replays zero entries.
+//!
+//! ## One append at a time, and all of it or none
+//!
+//! Every function here that touches the file takes the collection's edge
+//! WAL append lock, held (`WalTail`, `index/wal_appender.rs`): an append
+//! that fails — at the write, the flush or the fsync — is cut back off the
+//! file before its error is returned (`WalTail::append`), so nothing of a
+//! change the caller was told had failed is replayed, and no fragment of
+//! it sits in front of the next acknowledged entry.
+//!
+//! ## What an open cannot read
+//!
+//! A replay stops at the first entry it cannot read whole — the torn tail
+//! a crash during an append leaves. The open cuts the file there, so that
+//! the next append is not written behind bytes no replay reads past, and
+//! the bytes it cuts are first
+//! kept in `edges.wal.unreadable-<ms>` (`wal_framing::truncate_torn_tail`).
 
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 use crate::collection::graph::{ConcurrentEdgeStore, GraphEdge};
 use crate::error::{Error, Result};
+use crate::index::wal_appender::WalTail;
 use crate::index::wal_framing;
 
 /// Error-message context prefix for shared framing helpers.
@@ -70,29 +87,37 @@ pub(crate) fn wal_path_for_edges(dir: &Path) -> PathBuf {
 /// # Errors
 ///
 /// Returns [`Error::Index`] if the edge cannot be serialized or the WAL
-/// file cannot be opened / written.
-pub(crate) fn wal_append_add(wal_path: &Path, edge: &GraphEdge) -> Result<()> {
-    let mut w = wal_framing::open_wal_writer(wal_path, CTX)?;
-    write_add_entry(&mut w, edge)?;
-    wal_framing::flush_wal(&mut w, wal_path, CTX)
+/// file cannot be opened / written / fsynced; the file is then as it was
+/// (`WalTail::append`).
+pub(crate) fn wal_append_add(
+    tail: &mut WalTail<'_>,
+    wal_path: &Path,
+    edge: &GraphEdge,
+) -> Result<()> {
+    tail.append_to(wal_path, CTX, |w| write_add_entry(w, edge))
+        .map(|_| ())
 }
 
 /// Appends multiple `add_edge` mutations to the edge WAL with a single
-/// open + fsync. Used by the batch insert path.
+/// open + fsync. Used by the batch insert path. All of them are in the
+/// file, or none.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Index`] if any edge cannot be serialized or the WAL
-/// file cannot be opened / written.
-pub(crate) fn wal_append_add_batch(wal_path: &Path, edges: &[GraphEdge]) -> Result<()> {
+/// file cannot be opened / written / fsynced; the file is then as it was.
+pub(crate) fn wal_append_add_batch(
+    tail: &mut WalTail<'_>,
+    wal_path: &Path,
+    edges: &[GraphEdge],
+) -> Result<()> {
     if edges.is_empty() {
         return Ok(());
     }
-    let mut w = wal_framing::open_wal_writer(wal_path, CTX)?;
-    for edge in edges {
-        write_add_entry(&mut w, edge)?;
-    }
-    wal_framing::flush_wal(&mut w, wal_path, CTX)
+    tail.append_to(wal_path, CTX, |w| {
+        edges.iter().try_for_each(|edge| write_add_entry(w, edge))
+    })
+    .map(|_| ())
 }
 
 /// Serializes `edge` and writes a length-prefixed ADD entry.
@@ -126,41 +151,52 @@ fn add_entry_body_len(edge_len: usize) -> Result<u32> {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Index`] if the WAL file cannot be opened / written.
-pub(crate) fn wal_append_remove(wal_path: &Path, edge_id: u64) -> Result<()> {
-    append_id_entry(wal_path, WAL_OP_REMOVE, edge_id)
+/// Returns [`Error::Index`] if the WAL file cannot be opened / written;
+/// the file is then as it was.
+pub(crate) fn wal_append_remove(tail: &mut WalTail<'_>, wal_path: &Path, edge_id: u64) -> Result<()> {
+    append_id_entry(tail, wal_path, WAL_OP_REMOVE, edge_id)
 }
 
 /// Appends a `remove_node_edges(node_id)` mutation to the edge WAL.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Index`] if the WAL file cannot be opened / written.
-pub(crate) fn wal_append_remove_node(wal_path: &Path, node_id: u64) -> Result<()> {
-    append_id_entry(wal_path, WAL_OP_REMOVE_NODE, node_id)
+/// Returns [`Error::Index`] if the WAL file cannot be opened / written;
+/// the file is then as it was.
+pub(crate) fn wal_append_remove_node(
+    tail: &mut WalTail<'_>,
+    wal_path: &Path,
+    node_id: u64,
+) -> Result<()> {
+    append_id_entry(tail, wal_path, WAL_OP_REMOVE_NODE, node_id)
 }
 
 /// Shared writer for the two single-`u64` opcodes (Remove / RemoveNode).
-fn append_id_entry(wal_path: &Path, op: u8, id: u64) -> Result<()> {
+fn append_id_entry(tail: &mut WalTail<'_>, wal_path: &Path, op: u8, id: u64) -> Result<()> {
     let body_len = u32::try_from(ID_ENTRY_BODY_LEN)
         .map_err(|_| Error::Index("Edge WAL: id entry header too large".to_string()))?;
-    let mut w = wal_framing::open_wal_writer(wal_path, CTX)?;
-    wal_framing::wal_write(&mut w, &body_len.to_le_bytes(), CTX)?;
-    wal_framing::wal_write(&mut w, &[op], CTX)?;
-    wal_framing::wal_write(&mut w, &id.to_le_bytes(), CTX)?;
-    wal_framing::flush_wal(&mut w, wal_path, CTX)
+    tail.append_to(wal_path, CTX, |w| {
+        wal_framing::wal_write(w, &body_len.to_le_bytes(), CTX)?;
+        wal_framing::wal_write(w, &[op], CTX)?;
+        wal_framing::wal_write(w, &id.to_le_bytes(), CTX)
+    })
+    .map(|_| ())
 }
 
 /// Truncates the edge WAL file to zero length.
 ///
 /// Called after a successful snapshot to guarantee that the next open
-/// replays zero WAL entries. A missing WAL file is a no-op.
+/// replays zero WAL entries. A missing WAL file is a no-op. A file that
+/// was emptied holds nothing a failed append left: it takes appends again
+/// (`WalTail::emptied`).
 ///
 /// # Errors
 ///
 /// Returns [`Error::Index`] if the WAL file exists but cannot be truncated.
-pub(crate) fn wal_truncate(wal_path: &Path) -> Result<()> {
-    wal_framing::wal_truncate(wal_path, CTX)
+pub(crate) fn wal_truncate(tail: &mut WalTail<'_>, wal_path: &Path) -> Result<()> {
+    wal_framing::wal_truncate(wal_path, CTX)?;
+    tail.emptied(wal_path);
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -181,53 +217,58 @@ enum ReplayOp {
 /// applied.
 ///
 /// Missing WAL file returns `Ok(0)` (full back-compat for pre-feature DBs).
-/// A truncated final entry (partial crash during append) is logged at
-/// `warn` and skipped. Unknown opcodes and undecodable bodies are logged
-/// and skipped without aborting replay.
+/// Unknown opcodes and undecodable bodies are logged and skipped without
+/// aborting replay.
+///
+/// The replay stops at the first entry it cannot read whole — a truncated
+/// final entry, what a crash during an append leaves — and the file is cut
+/// there, the bytes cut kept beside it: an append made after this open is
+/// written behind it ([`wal_framing::truncate_torn_tail`]). So is
+/// everything `tail` remembered of the file forgotten: it ends where its
+/// readable entries do.
 ///
 /// ADD replays are idempotent: an `Error::EdgeExists` from the snapshot
 /// already containing the edge is ignored.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Index`] if the WAL file exists but cannot be read.
-pub(crate) fn wal_replay(wal_path: &Path, store: &ConcurrentEdgeStore) -> Result<u64> {
+/// Returns [`Error::Index`] if the WAL file exists but cannot be read, or
+/// holds a tail that could not be kept and cut.
+pub(crate) fn wal_replay(
+    tail: &mut WalTail<'_>,
+    wal_path: &Path,
+    store: &ConcurrentEdgeStore,
+) -> Result<u64> {
     let data = match std::fs::read(wal_path) {
         Ok(d) => d,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(Error::Index(format!("Edge WAL read: {e}"))),
     };
+    let replayed = replay_entries(&data, store);
+    wal_framing::truncate_torn_tail(wal_path, replayed.good_len, &data, CTX)?;
+    tail.emptied(wal_path);
+    Ok(replayed.entries)
+}
 
-    let mut pos = 0usize;
-    let mut count = 0u64;
-
-    while pos < data.len() {
-        let Some((body_start, body_len)) = read_entry_header(&data, pos) else {
-            break;
-        };
-        if body_start + body_len > data.len() {
-            tracing::warn!(
-                "Edge WAL truncated at offset {body_start}: declared {body_len} bytes but only {} remain",
-                data.len() - body_start
-            );
-            break;
-        }
+/// Applies every entry of `data` that can be read whole.
+fn replay_entries(data: &[u8], store: &ConcurrentEdgeStore) -> wal_framing::Replayed {
+    let mut replayed = wal_framing::Replayed::default();
+    while let Some((body_start, body_len)) = next_entry(data, replayed.good_len) {
         let op = data[body_start];
         let body = &data[body_start + 1..body_start + body_len];
         if let Some(replay_op) = decode_entry(op, body, body_start) {
             apply_replay_op(store, &replay_op);
-            count += 1;
+            replayed.entries += 1;
         }
-        pos = body_start + body_len;
+        replayed.good_len = body_start + body_len;
     }
-
-    Ok(count)
+    replayed
 }
 
-/// Reads the `u32` length prefix via the shared framing helper, rejecting
-/// a zero-length body (a torn / corrupt prefix) so replay does not spin.
-fn read_entry_header(data: &[u8], pos: usize) -> Option<(usize, usize)> {
-    let (body_start, body_len) = wal_framing::read_entry_header(data, pos, CTX)?;
+/// The entry at `pos` via the shared framing helper, rejecting a
+/// zero-length body (a torn / corrupt prefix): the replay stops there.
+fn next_entry(data: &[u8], pos: usize) -> Option<(usize, usize)> {
+    let (body_start, body_len) = wal_framing::next_entry(data, pos, CTX)?;
     if body_len == 0 {
         tracing::warn!("Edge WAL zero-length entry at offset {pos}");
         return None;

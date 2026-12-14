@@ -83,7 +83,8 @@ fn snapshot_version(dir: &Path) -> u32 {
 /// which of the two an open did.
 fn append_stale_removal(dir: &Path) {
     let wal = crate::index::bm25_persistence_wal::wal_path_for_bm25(dir);
-    crate::index::bm25_persistence_wal::wal_append_remove_document(&wal, 1)
+    let appends = crate::index::wal_appender::WalAppender::new();
+    crate::index::bm25_persistence_wal::wal_append_remove_document(&mut appends.lock(), &wal, 1)
         .expect("test: stale frame");
 }
 

@@ -105,14 +105,15 @@ impl Collection {
         // like live execution) and concurrent appends can never interleave
         // a multi-write entry. Position 3b — acquired here while STILL
         // holding `nodes` (positions 2 and 3): see `GraphStore::edge_wal_lock`.
-        let _wal_guard = self.graph.edge_wal_lock.lock();
-        #[cfg(feature = "persistence")]
+        let mut edge_wal = self.graph.edge_wal_lock.lock();
         crate::collection::graph::edge_wal::wal_append_add(
+            &mut edge_wal,
             &crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path),
             &edge,
         )?;
 
         self.graph.edge_store.add_edge(edge)?;
+        drop(edge_wal);
 
         // Bump write generation so any cached plan for this collection is
         // invalidated on the next query (CACHE-01).
@@ -168,14 +169,15 @@ impl Collection {
         // them back after a restart, whatever the collection type. The WAL
         // lock spans append + apply (see add_edge). Position 3b, acquired
         // while STILL holding `nodes` (positions 2 and 3).
-        let _wal_guard = self.graph.edge_wal_lock.lock();
-        #[cfg(feature = "persistence")]
+        let mut edge_wal = self.graph.edge_wal_lock.lock();
         crate::collection::graph::edge_wal::wal_append_add_batch(
+            &mut edge_wal,
             &crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path),
             &edges,
         )?;
 
         let count = self.graph.edge_store.add_edges_batch(edges);
+        drop(edge_wal);
 
         if count > 0 {
             self.generations
@@ -201,7 +203,11 @@ impl Collection {
     pub(crate) fn replay_edge_wal(&self) -> Result<u64> {
         use crate::collection::graph::edge_wal::{wal_path_for_edges, wal_replay};
         let wal_path = wal_path_for_edges(&self.storage.path);
-        let replayed = wal_replay(&wal_path, &self.graph.edge_store)?;
+        let replayed = wal_replay(
+            &mut self.graph.edge_wal_lock.lock(),
+            &wal_path,
+            &self.graph.edge_store,
+        )?;
         if replayed > 0 {
             // Refresh the CSR read snapshot so traversals see replayed edges.
             self.graph.edge_store.build_read_snapshot();
@@ -525,9 +531,9 @@ impl Collection {
         // there, and a caller that treats this as "already gone" would be
         // silently wrong. Unconditional for the same reason as add_edge; the
         // WAL lock spans append + apply.
-        let _wal_guard = self.graph.edge_wal_lock.lock();
-        #[cfg(feature = "persistence")]
+        let mut edge_wal = self.graph.edge_wal_lock.lock();
         if let Err(e) = crate::collection::graph::edge_wal::wal_append_remove(
+            &mut edge_wal,
             &crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path),
             edge_id,
         ) {

@@ -15,6 +15,7 @@ use crate::collection::streaming::{DeferredIndexer, StreamIngester};
 use crate::distance::DistanceMetric;
 use crate::guardrails::GuardRails;
 use crate::index::sparse::SparseInvertedIndex;
+use crate::index::wal_appender::WalAppender;
 use crate::index::{Bm25Index, HnswIndex, SecondaryIndex};
 use crate::lock_audit::{Mutex, RwLock};
 #[cfg(feature = "persistence")]
@@ -152,6 +153,8 @@ pub(crate) use super::runtime_limits::RuntimeLimits;
 //                                            docs/CONCURRENCY_MODEL.md)
 //   8. (reserved — edge_store now uses internal sharded locking)
 //   9. sparse_indexes
+//   9a. sparse_wal      (the append lock of the sparse WALs; only under 9,
+//                        held exclusively)
 //  10. (reserved — the collection-level delta buffer is removed)
 //  11. deferred_indexer / async_index_builder (internal locks)
 //  12. stats_io_mutex                         (disk I/O only, no other lock held)
@@ -272,7 +275,7 @@ pub(crate) struct StorageState {
     /// holding them.
     ///
     /// Lock order position: **1a**.
-    pub(super) text_wal: Arc<RwLock<()>>,
+    pub(super) text_wal: Arc<RwLock<WalAppender>>,
 
     /// PQ quantized vectors cache (for ProductQuantization storage mode).
     ///
@@ -368,7 +371,12 @@ pub(crate) struct GraphStore {
     /// and the delete-cascade path acquire it alone, with no other
     /// collection lock held. The edge store's internal `edge_ids → shards`
     /// chain is acquired while holding it in both cases.
-    pub(super) edge_wal_lock: Arc<Mutex<()>>,
+    ///
+    /// It is the append lock of `edges.wal` (`index/wal_appender.rs`): an
+    /// append that fails is cut back off the file under it, and a flush
+    /// holds it from the edge snapshot it writes to the truncation of the
+    /// WAL behind it, so no change lands in the WAL between the two.
+    pub(super) edge_wal_lock: Arc<WalAppender>,
 }
 
 /// One TTL-stamped, `Arc`-shared snapshot of the collection's CBO
@@ -388,6 +396,15 @@ pub(crate) struct QueryState {
     ///
     /// Lock order position: **9**.
     pub(super) sparse_indexes: Arc<RwLock<BTreeMap<String, SparseInvertedIndex>>>,
+
+    /// The append lock of the WALs of this collection's sparse indexes
+    /// (`index/wal_appender.rs`): an append that fails is cut back off its
+    /// file under it, and a batch that one index's WAL refuses is taken
+    /// back off the others.
+    ///
+    /// Lock order position: **9a**, only ever taken under `sparse_indexes`
+    /// held exclusively.
+    pub(super) sparse_wal: Arc<WalAppender>,
 
     /// Secondary indexes for metadata payload fields.
     ///

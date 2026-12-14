@@ -188,9 +188,9 @@ impl Collection {
                 // WAL-before-apply (crash durability): log the cascade remove
                 // before mutating the store so a crash replays the tombstone.
                 // The WAL lock spans append + apply (see `add_edge`).
-                let _wal_guard = self.graph.edge_wal_lock.lock();
-                #[cfg(feature = "persistence")]
+                let mut edge_wal = self.graph.edge_wal_lock.lock();
                 crate::collection::graph::edge_wal::wal_append_remove_node(
+                    &mut edge_wal,
                     &crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path),
                     id,
                 )?;
@@ -361,17 +361,16 @@ impl Collection {
         // Hold one exclusive guard from WAL append through apply so compaction
         // cannot snapshot between the two phases and then discard the record.
         let indexes = self.query.sparse_indexes.write();
-        #[cfg(feature = "persistence")]
-        {
-            // One barrier per index name instead of one per (name, id): the
-            // nested single-append loop cost N_NAMES x N_IDS fsyncs, all held
-            // under the exclusive `sparse_indexes` guard above.
-            for name in indexes.keys() {
-                let wal_path =
-                    crate::index::sparse::persistence::wal_path_for_name(&self.storage.path, name);
-                crate::index::sparse::persistence::wal_append_delete_batch(&wal_path, ids)?;
-            }
-        }
+        // One barrier per index name instead of one per (name, id): the
+        // nested single-append loop cost N_NAMES x N_IDS fsyncs, all held
+        // under the exclusive `sparse_indexes` guard above. A delete one
+        // index's WAL refuses is taken back off the others: it is reported
+        // failed, and must not be replayed into some of them.
+        self.sparse_wal_batch().all_or_none(|batch| {
+            indexes
+                .keys()
+                .try_for_each(|name| batch.deletes(&self.sparse_wal_path(name), ids))
+        })?;
         for idx in indexes.values() {
             for &id in ids {
                 idx.delete(id);

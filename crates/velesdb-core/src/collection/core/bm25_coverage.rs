@@ -77,7 +77,9 @@ impl Collection {
         let index = Arc::new(Bm25Index::new());
         Self::rebuild_bm25_index(payload_storage, &index);
         let wal_path = crate::index::bm25_persistence_wal::wal_path_for_bm25(path);
-        crate::index::bm25_persistence_wal::wal_truncate(&wal_path)?;
+        // Nothing else appends to the WAL of a collection being opened.
+        let opening = crate::index::wal_appender::WalAppender::new();
+        crate::index::bm25_persistence_wal::wal_truncate(&mut opening.lock(), &wal_path)?;
         Self::save_graph_bm25(path, &index, payloads_from)?;
         tracing::info!(
             "BM25 snapshot of a graph not vouched for by its coverage marker; \

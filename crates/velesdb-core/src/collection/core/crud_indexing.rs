@@ -5,6 +5,7 @@
 use super::graph_property_index_wiring::NodePayloadChange;
 use crate::collection::types::Collection;
 use crate::error::Result;
+use crate::index::sparse::persistence::BatchAppends;
 use crate::point::Point;
 use crate::storage::{LogPayloadStorage, PayloadStorage};
 use serde_json::Value;
@@ -298,11 +299,11 @@ impl Collection {
     /// As [`Self::change_text_index`].
     pub(super) fn change_text_index_ordered(
         &self,
-        _ordered: &TextWalShared<'_>,
+        ordered: &TextWalShared<'_>,
         adds: &[(u64, String)],
         removes: &[u64],
     ) -> Result<()> {
-        self.append_text_batch_to_wal(adds, removes)?;
+        self.append_text_batch_to_wal(ordered, adds, removes)?;
         #[cfg(test)]
         super::write_hooks::after_text_wal();
 
@@ -371,72 +372,56 @@ impl Collection {
         (!text.is_empty()).then_some(text)
     }
 
-    /// Writes the whole batch to the BM25 WAL under one durability barrier.
-    ///
-    /// Non-persistence builds have no on-disk WAL, so this is a no-op there and
-    /// the caller proceeds straight to the in-memory update.
-    #[allow(clippy::unused_self)] // Reason: needs `self.storage.path` under `persistence`.
+    /// Writes the whole batch to the BM25 WAL under one durability barrier,
+    /// through the WAL's append lock (`ordered` holds its appender): the
+    /// batch is in the file whole, or the file is as it was.
     pub(super) fn append_text_batch_to_wal(
         &self,
+        ordered: &TextWalShared<'_>,
         adds: &[(u64, String)],
         removes: &[u64],
     ) -> Result<()> {
-        #[cfg(feature = "persistence")]
-        {
-            use crate::index::bm25_persistence_wal::{wal_append_batch, wal_path_for_bm25, WalOp};
-            let ops: Vec<WalOp<'_>> = adds
-                .iter()
-                .map(|(id, text)| WalOp::Add {
-                    id: *id,
-                    text: text.as_str(),
-                })
-                .chain(removes.iter().map(|id| WalOp::Remove { id: *id }))
-                .collect();
-            wal_append_batch(&wal_path_for_bm25(&self.storage.path), &ops)?;
-        }
-        #[cfg(not(feature = "persistence"))]
-        {
-            let _ = (adds, removes);
-        }
-        Ok(())
+        use crate::index::bm25_persistence_wal::{wal_append_batch, wal_path_for_bm25, WalOp};
+        let ops: Vec<WalOp<'_>> = adds
+            .iter()
+            .map(|(id, text)| WalOp::Add {
+                id: *id,
+                text: text.as_str(),
+            })
+            .chain(removes.iter().map(|id| WalOp::Remove { id: *id }))
+            .collect();
+        wal_append_batch(
+            &mut ordered.lock(),
+            &wal_path_for_bm25(&self.storage.path),
+            &ops,
+        )
     }
 
     /// Appends `(name, point_id, sparse_vector)` triples to the per-index
-    /// sparse WAL under WAL-before-apply semantics.
+    /// sparse WAL under WAL-before-apply semantics, as part of `batch`.
     ///
-    /// Centralises the `wal_path_for_name` + `wal_append_upsert` loop that was
-    /// duplicated between `apply_sparse_batch_upsert` (single-point path) and
-    /// `apply_sparse_batch_bulk` (bulk path). Callers keep ownership of their
-    /// input shape (`Vec<(u64, BTreeMap)>` vs `BTreeMap<String, Vec<(u64,
-    /// SparseVector)>>`) and build the iterator of triples themselves, so this
-    /// helper never copies a caller's collection.
-    ///
-    /// It is not allocation-free, and this doc said it was until the run
-    /// batching below arrived: `run` grows to the longest same-name run, and
-    /// holds borrows rather than clones. The claim was true when the helper
-    /// only forwarded one entry at a time; nothing re-checked it afterwards.
-    ///
-    /// Feature-gated on `persistence` — on targets without persistence the
-    /// sparse WAL does not exist and the caller short-circuits.
+    /// Consecutive entries sharing an index name ride one append — one
+    /// `open` and one fsync per run. Callers yield entries grouped by name
+    /// (e.g. `apply_sparse_batch_bulk`), so a batch touching K index names
+    /// pays exactly K barriers. Mixed-name callers degrade gracefully to
+    /// one barrier per run boundary. `run` grows to the longest same-name
+    /// run, and holds borrows rather than clones.
     ///
     /// Issue #450 Phase 3.1.
-    #[cfg(feature = "persistence")]
-    pub(super) fn append_sparse_wal_entries<'a, I>(&self, entries: I) -> Result<()>
+    pub(super) fn append_sparse_wal_entries<'a, I>(
+        &self,
+        batch: &mut BatchAppends<'_>,
+        entries: I,
+    ) -> Result<()>
     where
         I: IntoIterator<Item = (&'a str, u64, &'a crate::index::sparse::SparseVector)>,
     {
-        // Group consecutive entries sharing the same index name into one
-        // `wal_append_upsert_batch` call: one `open` and one fsync per run
-        // instead of per entry (#1797 shape). Callers yield entries grouped
-        // by name (e.g. `apply_sparse_batch_bulk`), so a batch touching K
-        // index names pays exactly K barriers. Mixed-name callers degrade
-        // gracefully to one barrier per run boundary.
         let mut run_name: Option<&'a str> = None;
         let mut run: Vec<(u64, &'a crate::index::sparse::SparseVector)> = Vec::new();
         for (name, point_id, sv) in entries {
             if run_name != Some(name) {
                 if let Some(prev) = run_name.take() {
-                    self.flush_sparse_wal_run(prev, &run)?;
+                    batch.upserts(&self.sparse_wal_path(prev), &run)?;
                     run.clear();
                 }
                 run_name = Some(name);
@@ -444,22 +429,24 @@ impl Collection {
             run.push((point_id, sv));
         }
         if let Some(prev) = run_name {
-            self.flush_sparse_wal_run(prev, &run)?;
+            batch.upserts(&self.sparse_wal_path(prev), &run)?;
         }
         Ok(())
     }
 
-    /// Writes one same-name run of sparse upserts under a single WAL barrier.
-    #[cfg(feature = "persistence")]
-    fn flush_sparse_wal_run(
-        &self,
-        name: &str,
-        run: &[(u64, &crate::index::sparse::SparseVector)],
-    ) -> Result<()> {
-        let wal_path =
-            crate::index::sparse::persistence::wal_path_for_name(&self.storage.path, name);
-        crate::index::sparse::persistence::wal_append_upsert_batch(&wal_path, run)?;
-        Ok(())
+    /// The WAL of the sparse index `name`.
+    pub(super) fn sparse_wal_path(&self, name: &str) -> std::path::PathBuf {
+        crate::index::sparse::persistence::wal_path_for_name(&self.storage.path, name)
+    }
+
+    /// The sparse WAL appends of one write, begun: all of them are in their
+    /// files when the write goes on, or none
+    /// ([`BatchAppends::all_or_none`]).
+    ///
+    /// LOCK ORDER: sparse_wal(9a), under `sparse_indexes`(9) held
+    /// exclusively by the caller.
+    pub(super) fn sparse_wal_batch(&self) -> BatchAppends<'_> {
+        BatchAppends::through(self.query.sparse_wal.lock())
     }
 
     /// Replaces the sparse vectors of the upserted points, WAL-before-apply.
@@ -479,15 +466,12 @@ impl Collection {
         // compaction, which takes this lock exclusively through the reset.
         let mut indexes = self.query.sparse_indexes.write();
         let dropped = dropped_sparse_entries(&indexes, &latest);
-        #[cfg(feature = "persistence")]
-        {
+        self.sparse_wal_batch().all_or_none(|batch| {
             for (name, ids) in &dropped {
-                let wal_path =
-                    crate::index::sparse::persistence::wal_path_for_name(&self.storage.path, name);
-                crate::index::sparse::persistence::wal_append_delete_batch(&wal_path, ids)?;
+                batch.deletes(&self.sparse_wal_path(name), ids)?;
             }
-            self.append_sparse_wal_entries(sparse_entries(&latest))?;
-        }
+            self.append_sparse_wal_entries(batch, sparse_entries(&latest))
+        })?;
         for (name, ids) in &dropped {
             if let Some(idx) = indexes.get(name) {
                 for &id in ids {
@@ -660,4 +644,5 @@ fn dropped_sparse_entries(
 
 /// `text_wal` held shared ([`Collection::text_wal_shared`]): the proof a
 /// BM25 change under a caller's guard asks for.
-pub(super) type TextWalShared<'a> = crate::lock_audit::ReadGuard<'a, ()>;
+pub(super) type TextWalShared<'a> =
+    crate::lock_audit::ReadGuard<'a, crate::index::wal_appender::WalAppender>;
