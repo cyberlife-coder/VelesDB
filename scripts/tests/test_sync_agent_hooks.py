@@ -1491,6 +1491,41 @@ class SharedLibraryComposition(unittest.TestCase):
             )
 
 
+class HooksCarryTheirLicence(unittest.TestCase):
+    """The hooks are MIT, and the three places that say so agree.
+
+    A directory under `integrations/` with no licence file falls under the
+    root licence by default, which is not what the licensing map says of
+    `integrations/*`. The file, the map's row and the README are one claim.
+    """
+
+    HOOKS = REPO / "integrations" / "agent-hooks"
+
+    def test_the_directory_holds_an_mit_licence(self) -> None:
+        text = (self.HOOKS / "LICENSE").read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("MIT License\n"))
+        self.assertIn("integrations/agent-hooks", text)
+
+    def test_the_licensing_map_has_a_row_for_the_hooks(self) -> None:
+        rows = [
+            line
+            for line in (REPO / "docs" / "LICENSING.md").read_text(encoding="utf-8").splitlines()
+            if line.startswith("| `integrations/agent-hooks`")
+        ]
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0].rstrip().endswith("| MIT |"), rows[0])
+
+    def test_the_readme_points_at_the_licence_file(self) -> None:
+        body = (self.HOOKS / "README.md").read_text(encoding="utf-8")
+        self.assertIn("MIT — see [`LICENSE`](LICENSE)", body)
+
+    def test_the_licence_is_not_shipped_as_a_hook(self) -> None:
+        """It sits beside the host directories, so no staged tree carries it."""
+        installer = load_installer()
+        for client in installer.HOST_DIRS:
+            self.assertNotIn("LICENSE", installer.source_files(client))
+
+
 def tree_of(root: Path) -> "list[str]":
     """Every path under ROOT, relative, sorted — what a refused run must leave."""
     return sorted(str(path.relative_to(root)) for path in root.rglob("*"))

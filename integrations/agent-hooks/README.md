@@ -609,3 +609,11 @@ Given the mono-process flock constraint above, `PreCompact` cannot call
 `compile_transcript` itself — only the model's own MCP connection can. The
 hook's `reason` tells the model to call it with the transcript about to be
 compacted, trading lossy compaction for a deterministic, auditable one.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE). It covers the hook scripts and snippets in
+this directory. The `velesdb-memory` server they tell an agent to call is
+under the VelesDB Core License 1.0, like every artifact that embeds the
+engine; [`docs/LICENSING.md`](../../docs/LICENSING.md) is the authoritative
+map.

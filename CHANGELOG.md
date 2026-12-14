@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Agent hooks are MIT, and say so** (integrations, 2026-12-14).
+  `integrations/agent-hooks` had no licence file, while the licensing map
+  (`docs/LICENSING.md`) gives `integrations/*` as MIT and names only the
+  five Python packages. The directory now carries an MIT `LICENSE`, the map
+  has a row for it, and its README and `integrations/README.md` state it.
+  The hooks are shell scripts that tell an agent to call the
+  `velesdb-memory` server; they contain no part of it, and the server
+  stays under the VelesDB Core License 1.0.
+
 - **BREAKING — integrations: chat and episodic memories stamp in Unix
   seconds, on one clock** (integrations, 2026-12-14). The engine's
   `auto_expire` consolidates the episodic events older than

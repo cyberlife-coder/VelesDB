@@ -111,6 +111,14 @@ before stopping/compacting) instead of only on request. See
 [`agent-hooks/README.md`](agent-hooks/README.md) for the mono-process
 constraint that shapes its design and the install steps.
 
+## License
+
+Everything under `integrations/` is MIT: the five Python packages and the
+agent hooks each carry their own `LICENSE`. None of them contains the engine.
+The `velesdb` wheel the connectors import and the `velesdb-memory` server the
+hooks point an agent at are under the VelesDB Core License 1.0;
+[`docs/LICENSING.md`](../docs/LICENSING.md) is the authoritative map.
+
 ## Reporting issues
 
 Please file framework-specific issues against the corresponding sub-directory
