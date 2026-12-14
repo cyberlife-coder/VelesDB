@@ -1900,8 +1900,10 @@ Exceptions (no implicit `LIMIT 10`):
 - `MATCH ... RETURN` graph queries return all matching rows, bounded by the
   cardinality guard-rail (`max_cardinality`, 100 000 rows by default): a walk
   that would hold more rows is refused with `VELES-027`, never cut short. A
-  `LIMIT` stops the walk early only when no `ORDER BY` reorders the rows;
-  under an `ORDER BY` every row is ranked before the `LIMIT` applies;
+  `LIMIT` stops the walk early only when nothing reorders the rows: an
+  `ORDER BY` reorders them, and so does a `vector NEAR` in the `WHERE` (or
+  REST `/match`'s query vector), which ranks every matched node by its own
+  vector. Under either, every row is ranked before the `LIMIT` applies;
 - compound queries (`UNION` / `INTERSECT` / `EXCEPT`) evaluate their operands
   up to the same 100 000-row ceiling; only an explicit outer `LIMIT` caps the
   merged result.
