@@ -81,3 +81,9 @@ crates/tauri-plugin-velesdb/src/types.rs struct SemanticStoreWithTtlRequest
 # constructor was called only by its own tests; `ParseErrorKind::MissingParameter`
 # (E005) went with it.
 crates/velesdb-core/src/velesql/error.rs fn missing_parameter
+# A second, private quantizer no command, flag or pipeline step called, and
+# whose bytes were not the ones `velesdb-core` stores (the SQ8 helper dropped
+# the min/max the values decode with). Removed rather than documented as a
+# storage format; quantized storage is `destination.storage_mode`.
+crates/velesdb-migrate/src/transform.rs fn quantize_binary
+crates/velesdb-migrate/src/transform.rs fn quantize_sq8
