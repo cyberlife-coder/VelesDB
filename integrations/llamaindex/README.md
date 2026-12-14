@@ -55,10 +55,10 @@ print(response)
 
 ```python
 from llama_index.core import VectorStoreIndex
-from llamaindex_velesdb import VelesDBVectorStore
 
-# Connect to existing data
-vector_store = VelesDBVectorStore(path="./existing_data")
+# A store whose collection already holds nodes needs no documents. In a later
+# process, open it the same way first:
+#     vector_store = VelesDBVectorStore(path="./velesdb_data", collection_name="my_docs")
 index = VectorStoreIndex.from_vector_store(vector_store)
 
 # Query
@@ -66,10 +66,16 @@ query_engine = index.as_query_engine()
 response = query_engine.query("Summarize the key points")
 ```
 
+The embedding model and the LLM are LlamaIndex's own settings
+(`Settings.embed_model`, `Settings.llm`); the store brings neither. The
+examples below continue this session — `vector_store` and `index` are the
+ones created above — and embed with `Settings.embed_model`.
+
 ## API Reference
 
 ### VelesDBVectorStore
 
+<!-- not run: a signature, not a statement -->
 ```python
 VelesDBVectorStore(
     path: str = "./velesdb_data",      # Database directory
@@ -132,9 +138,12 @@ Search with multiple query embeddings and fuse results using various strategies.
 Perfect for RAG pipelines using Multiple Query Generation (MQG).
 
 ```python
-from llamaindex_velesdb import VelesDBVectorStore
+from llama_index.core import Settings
 
-vector_store = VelesDBVectorStore(path="./velesdb_data")
+# One embedding per reformulation of the question
+emb1, emb2, emb3 = Settings.embed_model.get_text_embedding_batch(
+    ["travel to Greece", "Greek vacation", "Athens trip"]
+)
 
 # Basic usage with RRF (Reciprocal Rank Fusion)
 results = vector_store.multi_query_search(
@@ -195,17 +204,20 @@ Control the recall/latency trade-off for all queries with a single parameter set
 at construction time or overridden per-call via `query()` kwargs.
 
 ```python
+from llama_index.core.vector_stores.types import VectorStoreQuery
+
 # Set once on the store — applies to every query() call
-vector_store = VelesDBVectorStore(
-    path="./velesdb_data",
+tuned = VelesDBVectorStore(
+    path="./tuned_data",
     search_quality="accurate",   # higher recall at the cost of latency
 )
 
+embedding = Settings.embed_model.get_query_embedding("machine learning")
 q = VectorStoreQuery(query_embedding=embedding, similarity_top_k=10)
-results = vector_store.query(q)
+results = tuned.query(q)
 
 # Override per-call via kwargs
-results = vector_store.query(q, search_quality="fast")
+results = tuned.query(q, search_quality="fast")
 ```
 
 Accepted values:
@@ -228,9 +240,18 @@ it, and a `search_quality` passed in the same call is refused with a
 #### Dense + sparse search
 
 ```python
+from llama_index.core.schema import TextNode
+
+nodes = [
+    TextNode(id_="alpha", text="alpha", metadata={"category": "ai", "tags": ["ai", "search"]}),
+    TextNode(id_="beta", text="beta", metadata={"category": "draft", "tags": ["ai"]}),
+]
+for node in nodes:
+    node.embedding = Settings.embed_model.get_text_embedding(node.text)
+
 vector_store.add(nodes, sparse_vectors=[{4: 1.0}, {7: 0.5}])
 
-result = vector_store.query(
+sparse_result = vector_store.query(
     VectorStoreQuery(query_embedding=embedding, similarity_top_k=2, filters=None),
     sparse_vector={4: 1.0},
 )
@@ -263,8 +284,8 @@ takes, closest first.
 
 ```python
 ids = vector_store.query_ids(query_embedding=embedding, top_k=50)
-# ["abc", "def", ...]
-nodes = vector_store.get_nodes(ids)
+# ["alpha", "beta", ...]
+found = vector_store.get_nodes(ids)
 ```
 
 ### Query modes
@@ -292,7 +313,7 @@ retriever = index.as_retriever(
     similarity_top_k=5,
     doc_ids=["report-2026"],
 )
-nodes = retriever.retrieve("vector database recall")
+retrieved = retriever.retrieve("vector database recall")
 
 # Keyword arguments of query() go through vector_store_kwargs.
 retriever = index.as_retriever(vector_store_kwargs={"search_quality": "accurate"})
@@ -324,9 +345,10 @@ filters = MetadataFilters(
         ),
     ],
 )
-result = vector_store.query(
+filtered = vector_store.query(
     VectorStoreQuery(query_embedding=embedding, similarity_top_k=5, filters=filters)
 )
+# "alpha": not a draft, and tagged "ai"
 ```
 
 A filter selects the nodes LlamaIndex's own reference
@@ -364,17 +386,34 @@ A plain `{key: value}` dict is one equality per key. A dict with a
 what `MetadataFilters` cannot say (`{"condition": {"type": "ilike", "field":
 "title", "pattern": "vec%"}}`) — its meaning is then the installed engine's.
 
+### Streaming inserts
+
+The streaming inserts go through the engine's bounded ingestion channel, which
+has to be enabled on the store first — once per open store, before the first
+streaming insert, including on a store that has no collection yet:
+
+```python
+streamed_nodes = [TextNode(id_="gamma", text="gamma"), TextNode(id_="delta", text="delta")]
+for node in streamed_nodes:
+    node.embedding = Settings.embed_model.get_text_embedding(node.text)
+
+vector_store.enable_streaming()
+streamed_ids = vector_store.add_streaming(streamed_nodes)
+```
+
+`add_streaming` returns the node ids as soon as the nodes are queued. The
+channel drains in the background, so a streamed node becomes readable shortly
+after the call returns, not before; use `add` when the next line reads what
+was written. Without `enable_streaming()` the insert raises the engine's
+`RuntimeError` ("streaming is not configured on this collection").
+
 ### Hybrid Search (Vector + BM25)
 
 ```python
-from llamaindex_velesdb import VelesDBVectorStore
-
-vector_store = VelesDBVectorStore(path="./velesdb_data")
-
 # Hybrid search combining semantic and keyword matching
 results = vector_store.hybrid_query(
     query_str="machine learning optimization",
-    query_embedding=embedding_model.get_query_embedding("machine learning optimization"),
+    query_embedding=Settings.embed_model.get_query_embedding("machine learning optimization"),
     similarity_top_k=10,
     vector_weight=0.7  # 70% vector, 30% BM25
 )
@@ -398,20 +437,26 @@ The `velesql()` method runs single-collection VelesQL/MATCH queries against the
 vector store's own collection:
 
 ```python
-results = vector_store.velesql(
-    "MATCH (p:Product)-[:STORED_IN]->(w:Warehouse) RETURN p.name, w.city LIMIT 20"
+matched = vector_store.velesql(
+    "MATCH (d) WHERE d.category = 'ai' RETURN d.category LIMIT 20"
 )
-for row in results:
-    print(row["p.name"], row["w.city"])
+for node in matched.nodes:
+    print(node.get_content(), node.metadata["d.category"])
 ```
+
+The result is a `VectorStoreQueryResult`, like `query()`'s: each match is a
+node, and a projected column is in the node's metadata under the name it was
+returned as (`d.category`).
 
 `velesql()` returns nodes with similarities, which an aggregate's rows are
 not: an aggregate (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX` or `GROUP BY`) raises
 `ValueError`. Read its rows with the database the store opened:
 
 ```python
-rows = vector_store.client.execute_query("SELECT category, COUNT(*) FROM docs GROUP BY category")
-# [{"category": "ai", "count": 2}, ...]
+rows = vector_store.client.execute_query(
+    "SELECT category, COUNT(*) FROM my_docs GROUP BY category"
+)
+# [{"category": "ai", "count": 1}, ...]
 ```
 
 With a `velesdb` wheel that returns points for an aggregate (8.2.0 and older),
@@ -440,12 +485,13 @@ hash of any other node id. It is the rule of every VelesDB Python
 integration, so a node is the same point whichever package wrote it:
 
 ```python
-from llamaindex_velesdb import VelesDBVectorStore, GraphLoader
+from llamaindex_velesdb import GraphLoader
+from velesdb_common.ids import point_id
 
-vector_store = VelesDBVectorStore(path="./velesdb_data", collection_name="docs")
 vector_store.client.create_graph_collection("kg")  # once
 
 loader = GraphLoader(vector_store, graph_collection_name="kg")
+source_id, target_id = point_id("alpha"), point_id("beta")
 loader.add_node(node_id=source_id, label="DOCUMENT")
 loader.add_node(node_id=target_id, label="DOCUMENT")
 loader.add_edge(edge_id=1, source=source_id, target=target_id, label="RELATES_TO")
@@ -469,9 +515,9 @@ each node's `relationships` as edges, labelled with the relationship kind:
 `SOURCE`, `PREVIOUS`, `NEXT`, `PARENT`, `CHILD` (one edge per child):
 
 ```python
-vector_store.add(nodes)  # the vector-store side: what GraphRetriever seeds from
+# `nodes` are in the vector store already: that side is what GraphRetriever seeds from
 counts = loader.load_from_nodes(nodes, extract_relations=True)
-# e.g. {"nodes": 4, "edges": 6, "skipped_relations": 1}
+# e.g. {"nodes": 2, "edges": 0, "skipped_relations": 0}
 ```
 
 - A relationship is linked when its target is in the graph: loaded by the same
@@ -519,11 +565,9 @@ counts = loader.load_from_nodes(nodes, extract_relations=True)
 through the graph:
 
 ```python
-from llama_index.core import VectorStoreIndex
 from llamaindex_velesdb import GraphRetriever
 
-index = VectorStoreIndex.from_vector_store(vector_store)
-retriever = GraphRetriever(
+graph_retriever = GraphRetriever(
     index=index,
     mode="native",
     graph_collection_name="kg",
@@ -531,7 +575,7 @@ retriever = GraphRetriever(
     expand_k=10,     # max nodes after expansion
     max_depth=2,     # BFS traversal depth
 )
-nodes = retriever.retrieve("What is VelesDB?")
+expanded = graph_retriever.retrieve("What is VelesDB?")
 ```
 
 The result holds the `seed_k` vector hits first, best score first, then the
@@ -560,13 +604,13 @@ than 200 raises `RuntimeError` with the status.
 ```python
 from llamaindex_velesdb import GraphQARetriever
 
-retriever = GraphQARetriever(
+qa_retriever = GraphQARetriever(
     index=index,
     mode="native",
     graph_collection_name="kg",
     rerank_by_depth=True,
 )
-nodes = retriever.retrieve("How are these concepts related?")
+related = qa_retriever.retrieve("How are these concepts related?")
 ```
 
 Pass `low_latency=True` to either retriever to skip graph expansion and

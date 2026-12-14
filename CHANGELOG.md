@@ -1807,6 +1807,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **LlamaIndex: the README's examples run** (integrations, 2026-12-14).
+  Read as one session, seventeen of the page's examples could not run:
+  most used names nothing defined (`emb1`, `embedding`, `nodes`,
+  `embedding_model`, `source_id`), several opened the database a second
+  time while the first store was still open (refused by the engine), the
+  aggregate read a collection that did not exist, and the `MATCH` example
+  iterated over `velesql()`'s result, which is a `VectorStoreQueryResult`.
+  The page is now one session that continues on the quick start's store
+  and index, embeds with `Settings.embed_model`, and has a "Streaming
+  inserts" section showing `enable_streaming()` before `add_streaming`.
+  A test reads every `python` block out of the README and executes them in
+  order against the engine, with LlamaIndex's mock embedding model and LLM
+  in `Settings`; the one block not run (the constructor signature) is
+  marked in the page and pinned.
+
 - **LangChain: the README's examples run** (integrations, 2026-12-14).
   Read as one session, four of the page's examples could not run: the RAG
   chain imported `langchain.chains.RetrievalQA`, which the package does not
