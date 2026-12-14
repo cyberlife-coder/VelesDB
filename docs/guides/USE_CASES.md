@@ -210,19 +210,20 @@ import { VelesDB } from '@wiscale/velesdb-sdk';
 
 const db = new VelesDB({ backend: 'rest', url: 'http://localhost:8080' });
 
-const response = await db.query('knowledge_graph', `
+const response = await db.matchQuery('knowledge_graph', `
     MATCH (start:Concept)-[*1..3]->(discovered:Concept)
     WHERE similarity(start.embedding, $q) > 0.8
-    RETURN discovered
+    RETURN discovered.name
     LIMIT 50
 `, { q: queryVector });
 
-// Build a discovery map
+// Build a discovery map: concept name -> hops from the start node.
+// `projected` holds the RETURN items, `depth` the traversal depth of the row
+// (`bindings` maps each pattern variable to a node id, not to its payload).
 const discoveryMap = new Map<string, number>();
 for (const result of response.results) {
-    const concept = result.bindings.discovered;
-    const depth = result.graphScore; // Indicates hop distance
-    discoveryMap.set(concept.name, depth);
+    const name = result.projected['discovered.name'] as string;
+    discoveryMap.set(name, result.depth);
 }
 
 console.log('Discovered concepts:', [...discoveryMap.entries()]);
