@@ -1552,6 +1552,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **LangChain: `VelesDBVectorStore.client`** (integrations, 2026-12-14). A
+  read-only property returning the `velesdb.Database` the store reads and
+  writes, as the LlamaIndex store already has. Creating the graph
+  collection a native-mode `GraphRetriever` expands through no longer
+  needs the private `_get_db()`, which the README and
+  `examples/python/graphrag_langchain.py` called. Reading it creates no
+  collection.
+
 - **Integrations: `enable_streaming()` on the three vector stores**
   (integrations, 2026-12-14). `stream_insert`, `add_texts_streaming`
   (LangChain), `add_streaming` (LlamaIndex) and `write_documents_streaming`

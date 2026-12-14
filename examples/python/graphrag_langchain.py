@@ -89,7 +89,7 @@ def create_knowledge_base(db_path: str, embeddings) -> VelesDBVectorStore:
 
     # The graph collection shares the vector store's database (one handle:
     # core refuses a second Database on the same path).
-    graph = vector_store._get_db().create_graph_collection(GRAPH_COLLECTION)
+    graph = vector_store.client.create_graph_collection(GRAPH_COLLECTION)
     for doc_id, node_id in point_ids.items():
         graph.upsert_node_payload(node_id, {"doc_id": doc_id})  # edges need both ends
     for edge_id, (source, target, label) in enumerate(RELATIONS, start=1):

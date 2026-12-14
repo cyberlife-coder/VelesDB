@@ -173,6 +173,16 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             self._db = _open_database(self._path, self._config)
         return self._db
 
+    @property
+    def client(self) -> velesdb.Database:
+        """The ``velesdb.Database`` this store reads and writes.
+
+        For what the store does not wrap, such as creating the graph
+        collection a ``GraphRetriever`` in native mode expands through. It
+        is the store's own handle: a database can be open once per process.
+        """
+        return self._get_db()
+
     def _get_collection(self, dimension: int) -> velesdb.Collection:
         """The collection a write goes to: the stored one, or a new one.
 
