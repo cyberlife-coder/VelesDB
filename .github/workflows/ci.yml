@@ -234,8 +234,12 @@ jobs:
     needs: [code-changed]
 
     steps:
+      # No docs-only condition on this checkout, unlike every heavy step
+      # below: the version and back-merge guards of this job judge pages
+      # (stamp lines, SECURITY.md, ROADMAP.md, CHANGELOG.md), so they run on a
+      # docs-only pull request too and need the tree. Pinned by
+      # scripts/tests/test_docs_only_reach.py.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.code-changed.outputs.relevant == 'true'
         with:
           # Full history: a shallow (depth-1) PR checkout only fetches the
           # merge commit itself, not the base commit `git diff` needs. Two
@@ -719,8 +723,10 @@ jobs:
       # policed manifest was invisible until tagging. Running the same checker
       # at PR time surfaces the drift in the PR that introduces it (<5s, pure
       # python, no build needed).
+      # Runs on a docs-only diff as well: SECURITY.md's supported row and
+      # ROADMAP.md's `covers vX.Y.Z` are among what it reads, and both are
+      # root pages the path filter calls docs-only.
       - name: Verify version sync across policed manifests (REL-07, PR-time)
-        if: needs.code-changed.outputs.relevant == 'true'
         run: python3 scripts/check-version-sync.py
 
       # #2751: release-only zones stay single-sourced so the next
@@ -729,8 +735,11 @@ jobs:
       # release script on main; a PR may not create or edit them. The pub
       # parity guard compares against origin/main (fetch-depth: 0), so a
       # semver hotfix merged on main but not forward-ported fails here.
+      # Runs on a docs-only diff as well: a stamp line and a released
+      # CHANGELOG section live in exactly the files that filter sets aside,
+      # and under the condition these guards ran on every pull request but
+      # the ones that edit only what they read.
       - name: Back-merge conflict guards (#2751)
-        if: needs.code-changed.outputs.relevant == 'true'
         run: |
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
             BASE_SHA="${{ github.event.pull_request.base.sha }}"

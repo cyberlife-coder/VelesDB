@@ -1,0 +1,132 @@
+"""A pull request that changes only pages still reaches the guards that judge pages.
+
+`ci.yml`'s `code-changed` job classes a diff as docs-only when it touches
+nothing but root `*.md`/`*.txt`, an `AGENTS.md`, or `docs/**` outside
+`docs/reference/`. The heavy jobs and-combine its output into each of their
+steps, and on such a diff those steps do not run.
+
+Three guards of the `lint` job judge exactly those files:
+
+  * `check-version-stamps.py`: a stamp line of a page moves with the version
+    that owns it. The `--base` call runs both of its passes: the diff against
+    the pull request's base, and the structural one over the whole tree;
+  * `check-version-sync.py`: the first row of `SECURITY.md`'s supported
+    versions, the `covers vX.Y.Z` of `ROADMAP.md`;
+  * `check-changelog-zones.py`: the released sections of `CHANGELOG.md`.
+
+Each carried the docs-only condition, so each ran on every pull request but
+the ones that edit only what it reads: a hand-edited stamp in `README.md` or
+in a guide went through, and failed later on an unrelated pull request.
+
+What is held here: no `if:` stands between a pull request and those guards.
+Not on the step that runs one, not on a checkout of its job (a guard with
+no tree to read crashes, `test_ci_gate_reachability` holds that side), and
+the job's own `if:` does not read the filter.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import unittest
+
+from scripts.tests import test_ci_gate_reachability as gates
+
+REGISTRY = gates.REPO_ROOT / "scripts" / "guards.json"
+
+#: The guards that read files a docs-only diff changes.
+JUDGE_PAGES = (
+    "scripts/check-version-stamps.py",
+    "scripts/check-version-sync.py",
+    "scripts/check-changelog-zones.py",
+)
+FILTER_JOB = "code-changed"
+JOB_IF_RE = re.compile(r"^ {4}if:\s*(.+)$", re.MULTILINE)
+
+
+def conditions_before(workflow_text: str, job: str, script: str) -> "list[str]":
+    """Every `if:` a run of ``job`` must satisfy to reach ``script``.
+
+    The conditions of the steps that run it and of the job's checkouts, and
+    the job's own when it reads the docs-only filter. Raises when no step of
+    the job runs the script: nothing reaches a guard that is not there.
+    """
+    block = gates.strip_comments(gates.job_block(workflow_text, job))
+    steps = gates.step_blocks(block)
+    if not any(script in step for step in steps):
+        raise AssertionError(f"no step of `{job}` runs {script}")
+    on_the_way = [step for step in steps if script in step or gates.CHECKOUT_STEP_RE.search(step)]
+    found = [condition for condition in JOB_IF_RE.findall(block) if FILTER_JOB in condition]
+    found += [gates.step_condition(step) for step in on_the_way]
+    return list(filter(None, found))
+
+
+def workflow(job_if: str = "", checkout_if: str = "", step_if: str = "") -> str:
+    """A workflow of one job: a checkout, a guard step, and a step beside it."""
+    lines = ["jobs:", "  lint:", "    runs-on: ubuntu-latest"]
+    lines += [f"    if: {job_if}"] if job_if else []
+    lines += ["    steps:", "      - uses: actions/checkout@0000000000000000000000000000000000000000 # v0"]
+    lines += [f"        if: {checkout_if}"] if checkout_if else []
+    lines += ["      - name: Guard"]
+    lines += [f"        if: {step_if}"] if step_if else []
+    lines += ["        run: python3 scripts/check-version-stamps.py --base \"$BASE_SHA\""]
+    lines += ["      - name: Heavy", "        if: needs.code-changed.outputs.relevant == 'true'", "        run: cargo clippy"]
+    return "\n".join(lines) + "\n"
+
+
+class ConditionTests(unittest.TestCase):
+    SCRIPT = "scripts/check-version-stamps.py"
+    FILTER = "needs.code-changed.outputs.relevant == 'true'"
+
+    def test_a_job_with_no_condition_on_the_way_is_reached(self) -> None:
+        self.assertEqual(conditions_before(workflow(), "lint", self.SCRIPT), [])
+
+    def test_the_condition_of_a_step_beside_it_is_not_on_the_way(self) -> None:
+        self.assertNotIn(self.FILTER, conditions_before(workflow(), "lint", self.SCRIPT))
+
+    def test_a_condition_on_the_guard_step_is_reported(self) -> None:
+        self.assertEqual(conditions_before(workflow(step_if=self.FILTER), "lint", self.SCRIPT), [self.FILTER])
+
+    def test_a_condition_on_the_checkout_is_reported(self) -> None:
+        self.assertEqual(conditions_before(workflow(checkout_if=self.FILTER), "lint", self.SCRIPT), [self.FILTER])
+
+    def test_a_job_condition_that_reads_the_filter_is_reported(self) -> None:
+        self.assertEqual(conditions_before(workflow(job_if=self.FILTER), "lint", self.SCRIPT), [self.FILTER])
+
+    def test_a_job_condition_that_does_not_read_the_filter_is_left(self) -> None:
+        retarget = "github.event.action != 'edited' || github.event.changes.base != null"
+        self.assertEqual(conditions_before(workflow(job_if=retarget), "lint", self.SCRIPT), [])
+
+    def test_a_job_that_does_not_run_the_guard_is_refused(self) -> None:
+        with self.assertRaises(AssertionError):
+            conditions_before(workflow(), "lint", "scripts/check-version-sync.py")
+
+
+class DocsOnlyReachTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
+        cls.entries = {entry["script"]: entry for entry in registry["guards"]}
+
+    def test_a_docs_only_pull_request_reaches_the_guards_that_judge_pages(self) -> None:
+        for script in JUDGE_PAGES:
+            entry = self.entries[script]
+            text = (gates.REPO_ROOT / entry["workflow"]).read_text(encoding="utf-8")
+            with self.subTest(script=script):
+                self.assertEqual(
+                    conditions_before(text, entry["job"], script),
+                    [],
+                    f"{script} judges pages, and a condition keeps it from a pull request that changes only pages",
+                )
+
+    def test_the_stamp_guard_is_given_the_base_of_the_diff(self) -> None:
+        # One call, both passes: without `--base` only the structural one runs.
+        entry = self.entries["scripts/check-version-stamps.py"]
+        text = gates.strip_comments((gates.REPO_ROOT / entry["workflow"]).read_text(encoding="utf-8"))
+        calls = [line for line in gates.job_block(text, entry["job"]).splitlines() if "check-version-stamps.py" in line]
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn('--base "$BASE_SHA"', calls[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1408,6 +1408,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/check-curl-openapi.py` refuses a curl command with a data option
   in what an open quote, substitution or here-document cuts, wherever in it,
   and one that stands inside a quoted string running over a line break.
+- **CI: a docs-only pull request is read by the version and back-merge
+  guards** (ci, 2026-12-14). The `lint` job ran
+  `check-version-stamps.py`, `check-version-sync.py` and
+  `check-changelog-zones.py` only when the path filter saw something other
+  than pages: root `*.md`, any `AGENTS.md` and `docs/**` outside
+  `docs/reference/` are docs-only, and those are the files the three guards
+  judge. A pull request that hand-edited a stamp in `README.md` or in a
+  guide, the supported row of `SECURITY.md`, or a released section of
+  `CHANGELOG.md`, and nothing else, was not checked; the edit failed later,
+  on the next pull request that touched code. The two steps and the job's
+  checkout no longer carry the condition, so they run on every pull
+  request; `scripts/tests/test_docs_only_reach.py` fails if a condition
+  comes back on the way to one of them. The compile and test steps of the
+  job keep the filter.
 - **The version-stamp guard holds each stamp to the train that owns it**
   (tooling, 2026-12-14). The guard's text said every stamp of a changed
   line carries the value its owner now has; the code accepted the value of

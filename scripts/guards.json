@@ -365,7 +365,7 @@
       "self_test_required": true,
       "blind_spot": {
         "issue": null,
-        "summary": "None known. Its self-test is reached by gate-contracts.yml's `unittest discover`, which the fold made required through the `gate-contracts` caller job."
+        "summary": "Its self-test is reached by gate-contracts.yml's `unittest discover`, which the fold made required through the `gate-contracts` caller job. ci.yml runs it on every pull request, a docs-only one included (scripts/tests/test_docs_only_reach.py holds the step and its checkout free of the docs-only condition); a push to main or develop that touches none of ci.yml's push paths, a page under docs/guides alone for instance, starts no run of ci.yml and is not read."
       },
       "must_refuse": [
         {
@@ -1947,7 +1947,7 @@
       ],
       "blind_spot": {
         "issue": 2751,
-        "summary": "The --base diff mode (PR must not create or edit a versioned section) is covered by the unit tests with a real temp git repo, not by a registry vector: the vector harness cannot materialise two commits with different content. A hand edit that keeps the date format and lands under Unreleased still merges cleanly — the guard kills the structural anomalies, not the 3-way merge overlap itself."
+        "summary": "The --base diff mode (PR must not create or edit a versioned section) is covered by the unit tests with a real temp git repo, not by a registry vector: the vector harness cannot materialise two commits with different content. A hand edit that keeps the date format and lands under Unreleased still merges cleanly — the guard kills the structural anomalies, not the 3-way merge overlap itself. ci.yml runs it on every pull request, a docs-only one included (scripts/tests/test_docs_only_reach.py holds the step and its checkout free of the docs-only condition); a push to main or develop that touches none of ci.yml's push paths, a page under docs/guides alone for instance, starts no run of ci.yml and is not read."
       }
     },
     {
@@ -1993,7 +1993,7 @@
       ],
       "blind_spot": {
         "issue": 2751,
-        "summary": "The --base diff mode needs a history, which a registry vector (a set of files) cannot carry: it is exercised in CI with the PR base sha and pinned by DiffModeTests in the self-test, over temporary repositories (a release that moves its stamps passes; a hand edit, a stamp left on another value or set to the other train's version, a version going back are refused; a renamed page adds no line). Registry vectors cover the structural footer-vs-Cargo.toml coherence and the hardcoded test literal. Inside a diff that does move an owning version, a hand-written line carrying the new value is indistinguishable from one the release script wrote, and is accepted. A stamp is a version one of our names introduces directly: a version further on a line that holds no stamp is not read, a version nothing introduces is not read on a stamped line either, and a stamp no package introduces (`currently X.Y.Z`, `Applies to: VelesDB X.Y.Z`) is held to either train's version, not to one. A dependency line of a code sample (`velesdb-core = \"X.Y.Z\"`) is not a stamp here; check-doc-freshness.py --guard versions holds its value. A page renamed and rewritten past the similarity git pairs names by reads as a new page, every stamp of it added. Stamps inside CHANGELOGs are deliberately out of scope — check-changelog-zones owns those files."
+        "summary": "The --base diff mode needs a history, which a registry vector (a set of files) cannot carry: it is exercised in CI with the PR base sha and pinned by DiffModeTests in the self-test, over temporary repositories (a release that moves its stamps passes; a hand edit, a stamp left on another value or set to the other train's version, a version going back are refused; a renamed page adds no line). Registry vectors cover the structural footer-vs-Cargo.toml coherence and the hardcoded test literal. Inside a diff that does move an owning version, a hand-written line carrying the new value is indistinguishable from one the release script wrote, and is accepted. A stamp is a version one of our names introduces directly: a version further on a line that holds no stamp is not read, a version nothing introduces is not read on a stamped line either, and a stamp no package introduces (`currently X.Y.Z`, `Applies to: VelesDB X.Y.Z`) is held to either train's version, not to one. A dependency line of a code sample (`velesdb-core = \"X.Y.Z\"`) is not a stamp here; check-doc-freshness.py --guard versions holds its value. A page renamed and rewritten past the similarity git pairs names by reads as a new page, every stamp of it added. Stamps inside CHANGELOGs are deliberately out of scope — check-changelog-zones owns those files. ci.yml runs it on every pull request, a docs-only one included (scripts/tests/test_docs_only_reach.py holds the step and its checkout free of the docs-only condition); a push to main or develop that touches none of ci.yml's push paths, a page under docs/guides alone for instance, starts no run of ci.yml and is not read."
       }
     },
     {
