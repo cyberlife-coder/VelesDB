@@ -209,6 +209,20 @@ def test_an_option_of_the_dense_search_is_refused_in_a_text_mode(store, mode, op
         store.query(_query(query_str="fox", mode=mode), **option)
 
 
+def test_the_refusal_in_a_text_mode_names_the_method_and_the_mode(store):
+    """It read ``query in mode 'text_search'() got ...``: the mode sat inside the call."""
+    expected = (
+        "query() in mode 'text_search' got an unexpected keyword argument 'search_quality'"
+    )
+
+    with pytest.raises(TypeError) as refusal:
+        store.query(
+            _query(query_str="fox", mode=VectorStoreQueryMode.TEXT_SEARCH), search_quality="fast"
+        )
+
+    assert str(refusal.value) == expected
+
+
 def test_the_stores_default_quality_does_not_stop_a_text_query(make_store):
     built = make_store(search_quality="accurate")
     built.add([_node(key) for key in TEXTS])

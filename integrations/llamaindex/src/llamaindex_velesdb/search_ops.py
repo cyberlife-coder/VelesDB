@@ -152,7 +152,7 @@ class SearchOpsMixin:
         if mode == "default":
             refuse_unknown_kwargs("query", kwargs, DENSE_OPTIONS)
             return self._dense_query(query, kwargs)
-        refuse_unknown_kwargs(f"query in mode {mode!r}", kwargs)
+        refuse_unknown_kwargs("query", kwargs, when=f"in mode {mode!r}")
         return self._text_mode_query(query, mode)
 
     def _dense_query(self, query: VectorStoreQuery, options: dict) -> VectorStoreQueryResult:

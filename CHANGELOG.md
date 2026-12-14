@@ -2189,6 +2189,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **LlamaIndex: the refusal of a keyword in a text mode reads as a call**
+  (integrations, 2026-12-14). `query(..., search_quality="fast")` on a
+  `TEXT_SEARCH` or `HYBRID` query raised `query in mode 'text_search'() got
+  an unexpected keyword argument ...`. After: `query() in mode
+  'text_search' got an unexpected keyword argument ...`; the type
+  (`TypeError`) is unchanged. `velesdb_common.arguments.refuse_unknown_kwargs`
+  takes a keyword-only `when` for the circumstance.
+
 - **LlamaIndex: the README lists every filter difference from the
   reference** (integrations, 2026-12-14). Three were missing from "What
   differs from the reference": a key with a dot is read as a path into

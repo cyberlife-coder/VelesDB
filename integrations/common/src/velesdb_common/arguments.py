@@ -14,7 +14,7 @@ from typing import Any, Iterable, Iterator, List, Mapping, Optional, Sequence, S
 
 
 def refuse_unknown_kwargs(
-    method: str, kwargs: Mapping[str, Any], allowed: Iterable[str] = ()
+    method: str, kwargs: Mapping[str, Any], allowed: Iterable[str] = (), *, when: str = ""
 ) -> None:
     """Refuse the keyword arguments ``method`` does not read.
 
@@ -23,6 +23,8 @@ def refuse_unknown_kwargs(
         kwargs: What the method received in ``**kwargs``.
         allowed: The names the method reads from ``**kwargs``, or that the
             framework itself passes down and the method may ignore.
+        when: What makes the keywords unread, put after ``method()`` in the
+            message, e.g. ``"in mode 'hybrid'"``.
 
     Raises:
         TypeError: naming every unknown keyword and, when there are any,
@@ -37,7 +39,8 @@ def refuse_unknown_kwargs(
     hint = ""
     if known:
         hint = ". Through **kwargs it reads " + ", ".join(repr(name) for name in known)
-    raise TypeError(f"{method}() got {what} {names}{hint}")
+    after = f" {when}" if when else ""
+    raise TypeError(f"{method}(){after} got {what} {names}{hint}")
 
 
 def validate_score_threshold(score_threshold: Any) -> Optional[float]:

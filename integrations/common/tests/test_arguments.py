@@ -35,6 +35,13 @@ def test_the_refusal_of_a_method_that_takes_no_option_says_so():
         refuse_unknown_kwargs("delete", {"where": 1})
 
 
+def test_a_refusal_can_say_when_the_keyword_is_not_read():
+    with pytest.raises(TypeError) as refusal:
+        refuse_unknown_kwargs("query", {"ef": 1}, when="in mode 'hybrid'")
+
+    assert str(refusal.value) == "query() in mode 'hybrid' got an unexpected keyword argument 'ef'"
+
+
 @pytest.mark.parametrize("value", [None, 0, 0.5, 1, -0.25])
 def test_a_number_is_a_score_threshold(value):
     assert validate_score_threshold(value) == value
