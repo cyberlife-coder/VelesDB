@@ -56,6 +56,18 @@ class RegionTests(unittest.TestCase):
         page = "Run:\n\n    curl a\n    curl b\n\nDone.\n"
         self.assertEqual(regions(page), [(3, "", "curl a\ncurl b\n")])
 
+    def test_an_indented_block_runs_over_a_blank_line_and_stops_before_the_last(self) -> None:
+        page = "Run:\n\n    curl a\n\n    curl b\n\n\nDone.\n"
+        self.assertEqual(regions(page), [(3, "", "curl a\n\ncurl b\n")])
+
+    def test_an_indented_block_ends_at_a_line_that_is_not_indented(self) -> None:
+        page = "Run:\n\n    curl a\nDone with it.\n"
+        self.assertEqual(regions(page), [(3, "", "curl a\n")])
+
+    def test_an_indented_line_that_continues_a_paragraph_is_not_a_region(self) -> None:
+        self.assertEqual(regions("Run it with\n    curl a\n"), [])
+        self.assertEqual(regions("    curl a\n"), [(1, "", "curl a\n")])
+
     def test_a_pre_block_is_a_region_with_its_entities_decoded(self) -> None:
         page = "<pre><code>curl a -d &#39;{&quot;k&quot;: 1}&#39;\n</code></pre>\n"
         self.assertEqual(regions(page), [(1, "", "curl a -d '{\"k\": 1}'\n")])
@@ -97,6 +109,9 @@ class ShellTests(unittest.TestCase):
 
     def test_a_double_quote_reads_its_escapes(self) -> None:
         self.assertEqual(commands('curl -d "{\\"a\\": 1}"'), [["curl", "-d", '{"a": 1}']])
+
+    def test_a_double_quote_keeps_a_backslash_before_any_other_character(self) -> None:
+        self.assertEqual(commands('curl -d "{\\"a\\": \\"x\\ny\\"}"'), [["curl", "-d", '{"a": "x\\ny"}']])
 
     def test_adjacent_quotes_make_one_word(self) -> None:
         self.assertEqual(commands("curl -d '{\"a\": '\"1\"'}'"), [["curl", "-d", '{"a": 1}']])
@@ -205,6 +220,10 @@ class PowerShellTests(unittest.TestCase):
     def test_the_legacy_backslash_quote_is_read_in_both_quotes(self) -> None:
         text = "curl.exe -d '{\\\"a\\\": 1}' \"{\\\"b\\\": 2}\""
         self.assertEqual(commands(text, "ps1"), [["curl.exe", "-d", '{"a": 1}', '{"b": 2}']])
+
+    def test_a_backslash_quote_beside_a_bare_quote_is_left_as_written(self) -> None:
+        text = "curl.exe -d '{\"a\": \"x\\\"y\"}'"
+        self.assertEqual(commands(text, "powershell"), [["curl.exe", "-d", '{"a": "x\\"y"}']])
 
     def test_a_backslash_is_an_ordinary_character(self) -> None:
         self.assertEqual(commands("type C:\\tmp\\a.json 'C:\\b'", "powershell"), [["type", "C:\\tmp\\a.json", "C:\\b"]])

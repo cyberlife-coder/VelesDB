@@ -432,7 +432,7 @@ class ShLexer:
 
 def _legacy(text: str) -> str:
     """A Windows PowerShell 5.1 argument, every quote of which is written `\\"`."""
-    return text.replace('\\"', '"') if '"' in text and text.count('"') == text.count('\\"') else text
+    return text.replace('\\"', '"') if text.count('"') == text.count('\\"') else text
 
 
 class PowerShellLexer(ShLexer):
