@@ -335,8 +335,9 @@ class RemedyTests(unittest.TestCase):
 
     Telling an author to edit the body is true and incomplete: the edit
     re-runs this guard (`pr-governance` carries no retarget guard) but not
-    `CI Success`, which is skipped on `edited` and keeps the failing
-    conclusion. Three pull requests in a row looped on that gap.
+    the gates behind `CI Success`, which on `edited` mirrors the earlier run
+    of the same commit and so keeps the failing conclusion. Three pull
+    requests in a row looped on that gap.
     """
 
     def _stderr(self, surface: str) -> str:
@@ -389,10 +390,10 @@ TEXT_REMEDY = (
     "afterwards — the rule covers published prose, not just commits."
 )
 PUSH_REMEDY = (
-    "\nThen PUSH a commit. The edit re-runs this guard and posts a passing verdict, but `CI Success` is "
-    "skipped on an `edited` event, so the pull request keeps the failing conclusion until a push re-runs "
-    "the required chain. Re-running the old run does not work: GitHub replays the original payload, "
-    "trailer included."
+    "\nThen PUSH a commit. The edit re-runs this guard and posts a passing verdict, but on an `edited` "
+    "event `CI Success` mirrors the earlier run of the same commit, the one this trailer failed, so the "
+    "pull request keeps the failing conclusion until a push re-runs the required chain. Re-running the "
+    "old run does not work: GitHub replays the original payload, trailer included."
 )
 TREE_REMEDY = (
     "\nDelete the attribution from the file. A file that must carry these patterns to define or document "

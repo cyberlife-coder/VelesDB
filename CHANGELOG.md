@@ -1395,6 +1395,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/tests/test_crate_contract_pages.py` now holds the eleven crate
   pages to the links, lints, CI legs and dependents they name.
 
+- **The attribution guard's push advice gives the reason that is true**
+  (tooling, 2026-12-14). A refused pull request title or body was told to
+  push a commit because "`CI Success` is skipped on an `edited` event". It is
+  not skipped: on such an event it mirrors the earlier run of the same
+  commit, which is the run the trailer failed. The advice was right and
+  stays; the message of `scripts/check-ai-attribution.py` now says why.
 - **The rules no CI job checks, and the files over the size target, are
   registered as debt** (docs, 2026-12-14). `docs/TECH_DEBT_REGISTRY.md` gains
   two entries: the six rules `AGENTS.md` lists as held by review, each with

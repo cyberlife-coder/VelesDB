@@ -402,19 +402,21 @@ TEXT_REMEDY = (
 # "edit it" has now sent three PRs in a row into a loop of
 # edit-and-re-read. `pr-governance` deliberately carries no
 # retarget guard, so the edit DOES re-run this guard and post a
-# green verdict — but `CI Success`, the one required check, keeps
-# its guard and stays skipped on `edited`, so the PR still holds
-# the failing conclusion from the run that opened it. Only a push
-# re-runs the required chain. A re-run of the old run cannot do it
-# either: GitHub replays the original event payload, attribution
-# trailer included.
+# green verdict — but the gates behind `CI Success`, the one required
+# check, keep their guard and are skipped on `edited`; `CI Success`
+# then mirrors the earlier run of the same commit, the failed one, so
+# the PR still holds the failing conclusion from the run that opened
+# it. Only a push re-runs the required chain. A re-run of the old run
+# cannot do it either: GitHub replays the original event payload,
+# attribution trailer included.
 PUSH_REMEDY = (
     "\nThen PUSH a commit. The edit re-runs this guard and posts "
-    "a passing verdict, but `CI Success` is skipped on an `edited` "
-    "event, so the pull request keeps the failing conclusion until "
-    "a push re-runs the required chain. Re-running the old run "
-    "does not work: GitHub replays the original payload, trailer "
-    "included."
+    "a passing verdict, but on an `edited` event `CI Success` "
+    "mirrors the earlier run of the same commit, the one this "
+    "trailer failed, so the pull request keeps the failing "
+    "conclusion until a push re-runs the required chain. Re-running "
+    "the old run does not work: GitHub replays the original "
+    "payload, trailer included."
 )
 RANGE_REMEDY = (
     "\nRe-author as the maintainer and strip the trailer "
