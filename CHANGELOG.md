@@ -9,6 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **CI: each Python integration suite runs in an environment of its own, and
+  `pip check` is part of the job** (tooling, 2026-12-14). The propagation
+  guard's "Python Integrations Check" installed `velesdb-common` and the
+  four adapters one after the other into one environment. pip does not go
+  back on what is installed: the LangGraph adapter's `dev` extra replaced
+  `langchain-core` under the classic `langchain` the LangChain adapter's
+  `dev` extra had brought, and the LangChain suite then failed on an
+  environment no user has. `ci.yml`'s "Python Integrations" interleaved
+  installs and suites in one interpreter, so every suite after the first
+  ran on what the later installs left. Neither job ran `pip check`.
+  `scripts/run-integration-suite.py` now owns the recipe for the three jobs
+  (`python-integrations`, `integrations-python`,
+  `haystack-real-integration`): a new environment per package, the binding
+  first (the declared floor from PyPI, or the wheel `ci.yml` builds once
+  from the tree), `velesdb-common` and the package resolved in one
+  `pip install`, `pip check`, an assertion that the installed `velesdb` is
+  the version and the origin asked for — fatal, where the workflow's inline
+  assertion was pinned by no test — then the suite. `--together` installs
+  the five packages in one environment without their `dev` extras, as a
+  user combining them does, and checks it; `--lowest` pins every framework
+  at the lower bound the package declares; `--plan` prints the steps and
+  runs none. `velesdb-common` gains a `dev` extra (pytest) so that its own
+  environment can run its suite. The script is registered in
+  `scripts/guards.json` with a refusal vector.
+
 - **BREAKING — Haystack: `scale_score=True` scales an inner product to
   [0, 1]** (integrations, 2026-12-14). Haystack defines the option as "a
   range of 0 to 1, where 1 means extremely relevant", and the README said

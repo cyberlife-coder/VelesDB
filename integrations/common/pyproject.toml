@@ -20,6 +20,8 @@ dependencies = [
 # Only graph traversal through velesdb-server (GraphRetriever(mode="rest"))
 # needs an HTTP client; everything else runs on the embedded binding.
 rest = ["requests>=2.25"]
+# What runs this package's own suite (scripts/run-integration-suite.py).
+dev = ["pytest>=7.0,<9.0"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

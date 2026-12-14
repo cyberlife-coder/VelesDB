@@ -90,7 +90,7 @@ goes red, the cause is not in what you just ran — go read that job.
 
 | CI job | Why it is not in the block above |
 |---|---|
-| `python-integrations` | installs the wheel plus the four integration packages |
+| `python-integrations` | builds the wheel, then one environment per integration package (`scripts/run-integration-suite.py`) |
 | `python-sdk-tests` | maturin build of `velesdb-python` |
 | `node-binding-tests` | `napi build` plus npm install; the Windows job runs only when `crates/velesdb-node/` changed |
 | `velesql-conformance` | seven cargo suites plus an npm contract fixture |

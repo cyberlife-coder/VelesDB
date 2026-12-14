@@ -122,74 +122,38 @@ jobs:
       # runs them on the oldest published wheel the packages admit — the
       # `velesdb>=X.Y.Z` every pyproject.toml here declares, pinned equal
       # across the five by integrations/common/tests/test_binding_contract.py.
-      # The floor is installed FIRST: the editable installs below only ask
-      # for `velesdb>=floor`, which pip leaves alone once it is satisfied and
-      # would otherwise resolve to the newest release on PyPI.
-      - name: Install the velesdb floor the integrations declare
-        run: |
-          python -m pip install --upgrade pip
-          floor="$(sed -n 's/^ *"velesdb>=\([0-9][0-9.]*\)",\{0,1\} *$/\1/p' integrations/common/pyproject.toml)"
-          test -n "$floor"
-          pip install "velesdb==$floor"
-      # `rest` is the extra that brings `requests`: without it the
-      # REST-traversal tests of velesdb-common skip instead of running.
-      - name: Install velesdb-common and the four adapters
-        run: |
-          pip install -e "integrations/common[rest]"
-          pip install -e "integrations/langchain[dev]"
-          pip install -e "integrations/llamaindex[dev]"
-          pip install -e "integrations/haystack[dev]"
-          pip install -e "integrations/langgraph[dev]"
-      # Same provisioning as ci.yml's "Python Integrations" job, for the same
-      # reason: nltk refuses the data directory llama-index-core ships inside
-      # site-packages when another account can write to it, so NLTK_DATA
-      # points at a private directory and the two resources are downloaded
-      # into it. A failure then names NLTK instead of a test.
-      - name: Provision NLTK data in a private directory
-        run: |
-          install -d -m 0700 "$RUNNER_TEMP/nltk_data"
-          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
-          NLTK_DATA="$RUNNER_TEMP/nltk_data" python - <<'PY'
-          import os
-          import nltk
-
-          data_dir = os.environ["NLTK_DATA"]
-          for package, resource in (("stopwords", "corpora/stopwords"),
-                                    ("punkt_tab", "tokenizers/punkt_tab")):
-              if not nltk.download(package, download_dir=data_dir, quiet=True,
-                                   raise_on_error=True):
-                  raise SystemExit(f"nltk could not provision {package} into {data_dir}")
-              nltk.data.find(resource, paths=[data_dir])
-          PY
-      # After the last install and before the first suite: what the suites
-      # below prove, they prove about this wheel.
-      - name: The installed velesdb is the declared floor
-        run: |
-          python - <<'PY'
-          from importlib.metadata import version
-
-          from velesdb_common._binding import FLOOR
-
-          installed = version("velesdb")
-          if installed != FLOOR:
-              raise SystemExit(
-                  f"velesdb {installed} is installed; these suites are meant "
-                  f"to run on the declared floor, {FLOOR}"
-              )
-          print(f"velesdb {installed} is the declared floor")
-          PY
-      - name: velesdb-common suite on the floor
-        run: python -m pytest integrations/common/tests/ -q
-      - name: LangChain suite on the floor
-        run: python -m pytest integrations/langchain/tests/ -q
-      - name: LlamaIndex suite on the floor
-        run: python -m pytest integrations/llamaindex/tests/ -q
+      #
+      # scripts/run-integration-suite.py owns the recipe, for this job and
+      # for ci.yml: one new environment per package, the floor wheel first
+      # (an editable install only asks for `velesdb>=floor`, which pip would
+      # resolve to the newest release), velesdb-common and the package
+      # resolved in ONE `pip install`, `pip check`, the installed wheel
+      # asserted, then the suite. The five were installed one after the
+      # other into one environment here: the last install replaced
+      # langchain-core under the LangChain adapter, whose suite failed on an
+      # environment no user has.
+      - name: velesdb-common suite on the floor, in its own environment
+        run: python scripts/run-integration-suite.py common --envs "$RUNNER_TEMP/integration-envs" --binding floor -- -q
+      - name: LangChain suite on the floor, in its own environment
+        run: python scripts/run-integration-suite.py langchain --envs "$RUNNER_TEMP/integration-envs" --binding floor -- -q
+      # The script provisions the two NLTK resources llama-index-core's
+      # splitter reads into a private directory first: nltk refuses the cache
+      # llama-index ships inside site-packages when another account can
+      # write to it, and a failure then names NLTK instead of a test.
+      - name: LlamaIndex suite on the floor, in its own environment
+        run: python scripts/run-integration-suite.py llamaindex --envs "$RUNNER_TEMP/integration-envs" --binding floor -- -q
       # haystack-ai is a dependency of the connector, so this is the unit
       # files on fakes AND every tests/test_real_haystack_*.py on the engine.
-      - name: Haystack suite on the floor
-        run: python -m pytest integrations/haystack/tests/ -q
-      - name: LangGraph suite on the floor
-        run: python -m pytest integrations/langgraph/tests/ -q
+      - name: Haystack suite on the floor, in its own environment
+        run: python scripts/run-integration-suite.py haystack --envs "$RUNNER_TEMP/integration-envs" --binding floor -- -q
+      - name: LangGraph suite on the floor, in its own environment
+        run: python scripts/run-integration-suite.py langgraph --envs "$RUNNER_TEMP/integration-envs" --binding floor -- -q
+      # What a user who combines the adapters gets: the five packages in one
+      # environment, without the `dev` extras, resolved together and checked.
+      # A conflict here is in the ranges the packages declare, and is fixed
+      # there.
+      - name: The five packages install together (pip check)
+        run: python scripts/run-integration-suite.py --together --envs "$RUNNER_TEMP/integration-envs" --binding floor
       - name: Haystack example AST check (VelesRetriever has @component)
         # Catches the bug class that v1.14.2 audit found: a Pipeline component
         # missing the @component decorator. Pipeline.add_component() rejects
@@ -215,12 +179,13 @@ jobs:
   haystack-real-integration:
     # The connector against the real haystack-ai runtime and the published
     # velesdb floor, on a minimal install: the floor wheel, haystack-ai and
-    # the connector, nothing from the other adapters. The same files also run
-    # in "Python Integrations Check" (haystack-ai is a dependency of the
-    # connector, so they do not skip there); this job keeps protocol drift
+    # the connector, nothing from the other adapters — the environment
+    # scripts/run-integration-suite.py builds for one package. The same files
+    # also run in "Python Integrations Check"; this job keeps protocol drift
     # between the connector and Haystack as its own named signal. It cannot
-    # pass on nothing: with no importable engine every module skips and
-    # pytest exits 5.
+    # pass on nothing: the script asserts the installed wheel before the
+    # suite, refuses a glob that matches no file, and a module that cannot
+    # import the engine is a collection error (pytest exits 2), not a skip.
     name: Haystack Real Integration
     runs-on: ubuntu-latest
     steps:
@@ -228,36 +193,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
-      - name: Install the velesdb floor + haystack-ai + this connector
-        working-directory: integrations/haystack
-        run: |
-          python -m pip install --upgrade pip
-          # The floor itself, read from the declaration — not `velesdb>=`,
-          # which pip resolves to the newest release on PyPI.
-          floor="$(sed -n 's/^ *"velesdb>=\([0-9][0-9.]*\)",\{0,1\} *$/\1/p' ../common/pyproject.toml)"
-          test -n "$floor"
-          pip install "velesdb==$floor"
-          pip install -e ../common
-          pip install -e ".[dev]"
-      - name: The installed velesdb is the declared floor
-        run: |
-          python - <<'PY'
-          from importlib.metadata import version
-
-          from velesdb_common._binding import FLOOR
-
-          installed = version("velesdb")
-          if installed != FLOOR:
-              raise SystemExit(
-                  f"velesdb {installed} is installed; this suite is meant "
-                  f"to run on the declared floor, {FLOOR}"
-              )
-          print(f"velesdb {installed} is the declared floor")
-          PY
-      - name: Run every real-binding Haystack file
-        working-directory: integrations/haystack
-        run: |
-          pytest tests/test_real_haystack_*.py -v --no-header
+      - name: Every real-binding Haystack file, on the floor
+        run: python scripts/run-integration-suite.py haystack --envs "$RUNNER_TEMP/integration-envs" --binding floor --only 'test_real_haystack_*.py' -- -v --no-header
 
   demos-examples-smoke:
     name: Demos and Examples Smoke
