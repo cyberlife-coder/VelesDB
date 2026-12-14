@@ -205,6 +205,7 @@ wheel and on the tree binding.
 | `traverse_graph_rest` | function | The REST traversal of the graph retrievers: validates and quotes the collection name, posts, raises on any status but 200. Needs `requests` (`pip install 'velesdb-common[rest]'`) |
 | `traverse_graph_native` | function | The native traversal of the graph retrievers: `traverse_bfs` or `traverse_dfs` with the depth, the relationship types and twice `expand_k` as the limit |
 | `validate_expansion` | function | The bounds of a graph expansion, checked at construction: `seed_k` and `expand_k` at least 1, `max_depth` at least 0 |
+| `refuse_other_mode_arguments` | function | Refuses a graph retriever argument only the other traversal mode reads (`db_path`, `graph_collection_name` for native; `server_url`, `timeout_ms`, `collection_name` for REST) set to anything but its default, naming it and the mode that reads it |
 | `traversal_strategy` | function | Maps a retriever's `expansion_strategy` (`"breadth_first"` / `"depth_first"`) to the engine's `"bfs"` / `"dfs"`; refuses any other name |
 | `open_native_graph` | function | Opens (or attaches to) a native-backend graph collection |
 | `is_timeout_exception` | function | Cross-backend timeout-error predicate |

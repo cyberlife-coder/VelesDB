@@ -664,6 +664,11 @@ default), which returns the seeds labelled `retrieval_mode="vector_fallback"`.
 `requests` package: `pip install 'velesdb-common[rest]'`. A response other
 than 200 raises `RuntimeError` with the status.
 
+Each mode reads its own arguments: `db_path` and `graph_collection_name` are
+native mode's, `server_url`, `timeout_ms` and `collection_name` REST mode's.
+One of the other mode's, set to anything but its default, raises
+`ValueError` naming it instead of being ignored.
+
 `GraphQARetriever` re-ranks results by graph depth (seeds first) for Q&A:
 
 ```python

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import quote
 
 from velesdb_common.arguments import require_count
@@ -29,6 +29,37 @@ def traversal_strategy(expansion_strategy: Any) -> str:
             f"expansion_strategy must be 'breadth_first' or 'depth_first', "
             f"got {expansion_strategy!r}"
         ) from None
+
+
+#: The retrievers' arguments that one traversal mode reads and the other
+#: does not, each with its default (the value that asks for nothing).
+MODE_ARGUMENTS: Dict[str, Dict[str, Any]] = {
+    "native": {"db_path": None, "graph_collection_name": None},
+    "rest": {"server_url": "http://localhost:8080", "timeout_ms": 1000, "collection_name": None},
+}
+
+
+def refuse_other_mode_arguments(owner: str, mode: str, values: Mapping[str, Any]) -> None:
+    """Refuse an argument of the traversal mode ``owner`` does not run.
+
+    ``values`` holds the retriever's arguments by name; one that only the
+    other mode reads, set to anything but its default, would be ignored.
+
+    Raises:
+        ValueError: naming each such argument and the mode that reads it.
+    """
+    other = "rest" if mode == "native" else "native"
+    given = sorted(
+        name
+        for name, default in MODE_ARGUMENTS[other].items()
+        if name in values and values[name] != default
+    )
+    if given:
+        raise ValueError(
+            f"{owner}(mode={mode!r}) does not read {', '.join(given)}: only "
+            f"mode={other!r} does. Drop {'them' if len(given) > 1 else 'it'}, "
+            f"or build the retriever with mode={other!r}."
+        )
 
 
 def validate_expansion(seed_k: Any, expand_k: Any, max_depth: Any) -> None:

@@ -21,6 +21,7 @@ from langchain_velesdb._common import pydantic_field_names
 from velesdb_common.graph import (
     is_timeout_exception,
     open_native_graph,
+    refuse_other_mode_arguments,
     traversal_strategy,
     traverse_graph_native,
     traverse_graph_rest,
@@ -28,6 +29,9 @@ from velesdb_common.graph import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: The fields only one traversal mode reads.
+_MODE_FIELDS = ("db_path", "graph_collection_name", "server_url", "timeout_ms")
 
 
 def _infer_db_path(vector_store: Any) -> Optional[str]:
@@ -73,12 +77,16 @@ class GraphRetriever(BaseRetriever):
     - ``"rest"``: legacy HTTP mode — calls the VelesDB REST server.
       Requires ``server_url``.
 
+    An argument only the other mode reads, set to anything but its
+    default, raises ``ValueError`` rather than being ignored.
+
     Args:
         vector_store: VelesDBVectorStore instance.
         mode: Operation mode, either ``"native"`` or ``"rest"`` (default: ``"native"``).
         db_path: The database directory that holds the graph collection
-            (native mode). Defaults to the vector store's own database.
-        graph_collection_name: Name of the graph collection (native mode).
+            (native mode only). Defaults to the vector store's own database.
+        graph_collection_name: Name of the graph collection (native mode
+            only).
         server_url: URL of VelesDB server (REST mode only).
         seed_k: Number of vector search hits the graph is expanded from
             (default: 3).
@@ -91,7 +99,8 @@ class GraphRetriever(BaseRetriever):
             higher-is-closer under every metric. The seeds'
             ``relevance_score`` metadata carries the same value.
         low_latency: If True, skip graph expansion for minimal latency (default: False).
-        timeout_ms: Timeout for REST graph operations in milliseconds (default: 1000).
+        timeout_ms: Timeout for REST graph operations in milliseconds
+            (default: 1000; REST mode only).
         fallback_on_timeout: If True, return vector-only results on timeout (default: True).
 
     Example:
@@ -156,6 +165,9 @@ class GraphRetriever(BaseRetriever):
                 f"Invalid mode '{self.mode}'. Must be 'native' or 'rest'."
             )
         validate_expansion(self.seed_k, self.expand_k, self.max_depth)
+        refuse_other_mode_arguments(
+            type(self).__name__, self.mode, {name: getattr(self, name) for name in _MODE_FIELDS}
+        )
         if self.mode == "rest":
             from langchain_velesdb.security import validate_url
             validate_url(self.server_url)

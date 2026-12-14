@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — LangChain, LlamaIndex: a graph retriever refuses the
+  arguments of the mode it does not run** (integrations, 2026-12-14).
+  `GraphRetriever` (and `GraphQARetriever`) in `mode="native"` accepted
+  `server_url` and `timeout_ms` (LlamaIndex: and `collection_name`) and
+  ignored them, and `mode="rest"` did the same with `db_path` and
+  `graph_collection_name`. After: one of the other mode's arguments, set to
+  anything but its default, raises `ValueError` naming it and the mode that
+  reads it (`velesdb_common.graph.refuse_other_mode_arguments`). **What to
+  change:** drop the other mode's arguments, or pass the `mode` they
+  belong to.
+
 - **BREAKING — LlamaIndex: `delete(ref_doc_id)` deletes the nodes of that
   document and no other** (integrations, 2026-12-14). It deleted every node
   whose `ref_doc_id` matched and then the point the document id names,
