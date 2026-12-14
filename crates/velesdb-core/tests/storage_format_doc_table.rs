@@ -4,8 +4,11 @@
 //! The page says, for each way of creating a vector collection, what the
 //! collection's `config.json` holds under `pq_rescore_oversampling` and
 //! whether it carries `hnsw_params`. Each case here creates a collection
-//! through one of the core paths a row names, reads the file back, and
-//! requires that row to print what was read and to name the path.
+//! through one of the core paths a row names, under an `[hnsw]` section or
+//! none, reads the file back, and requires exactly one row to name the path
+//! with its qualifier (no override or at least one, `None` or `Some(n)`, a
+//! section that sets `m` or `ef_construction` or one that sets neither) and
+//! that row to print what was read: the table cannot name a path twice.
 //!
 //! The REST paths of the table are the server's: it creates through
 //! `create_vector_collection_with_overrides` with `None` for the factor, so
@@ -25,11 +28,23 @@ const DIMENSION: usize = 8;
 /// The factor a case passes as `Some(n)`; the page writes it `n`.
 const FACTOR: u32 = 7;
 
-/// A database, with or without an `[hnsw]` section that sets `m`.
-fn database(directory: &Path, hnsw_section: bool) -> Database {
+/// The `[hnsw]` section of the database's configuration.
+#[derive(Clone, Copy, Debug)]
+enum Section {
+    None,
+    M,
+    EfConstruction,
+    /// A section that sets neither `m` nor `ef_construction`.
+    MaxLayers,
+}
+
+fn database(directory: &Path, section: Section) -> Database {
     let mut config = VelesConfig::default();
-    if hnsw_section {
-        config.hnsw.m = Some(24);
+    match section {
+        Section::None => {}
+        Section::M => config.hnsw.m = Some(24),
+        Section::EfConstruction => config.hnsw.ef_construction = Some(300),
+        Section::MaxLayers => config.hnsw.max_layers = 8,
     }
     Database::open_with_config(directory, config).expect("open the database")
 }
@@ -52,12 +67,12 @@ fn cells(collection: &Path) -> (String, String) {
     (factor, params.to_string())
 }
 
-/// One creation path: the row of the page that names it, the name the row
-/// gives it, and how to create through it in `directory` under `name`.
+/// One creation path: the words of the page that name it with its
+/// qualifier, the `[hnsw]` section it runs under, and how to create through
+/// it in `directory` under `name`.
 struct Case {
-    row: &'static str,
-    path: &'static str,
-    hnsw_section: bool,
+    phrase: &'static str,
+    section: Section,
     create: fn(&Database, &Path, &str) -> velesdb_core::Result<()>,
 }
 
@@ -75,32 +90,28 @@ fn params() -> HnswParams {
 const COSINE: DistanceMetric = DistanceMetric::Cosine;
 const FULL: StorageMode = StorageMode::Full;
 
-const NO_SECTION: &str =
-    "`Database::create_vector_collection`, `create_vector_collection_with_options`";
-const SECTION: &str = "The same calls on a database whose configuration";
-const NULL_PRESENT: &str = "REST `POST /collections` with `hnsw_m`";
+const SECTION: &str = "The same calls on a database whose configuration has an `[hnsw]` section that sets `m` or `ef_construction`";
+const NULL_PARAMS: &str = "`create_vector_collection_with_params` and `VectorCollection::create_with_params` given `None` for the factor";
 const FACTOR_PRESENT: &str = "`create_vector_collection_with_overrides`, `create_vector_collection_with_params` and `VectorCollection::create_with_params` given `Some(n)`";
 
-/// Every core path of the table, once per row it falls under.
+/// Every core path of the table, with and without an `[hnsw]` section that
+/// moves it to another row.
 const CASES: &[Case] = &[
     Case {
-        row: NO_SECTION,
-        path: "`Database::create_vector_collection`",
-        hnsw_section: false,
+        phrase: "`Database::create_vector_collection`",
+        section: Section::None,
         create: |db, _, name| db.create_vector_collection(name, DIMENSION, COSINE),
     },
     Case {
-        row: NO_SECTION,
-        path: "`create_vector_collection_with_options`",
-        hnsw_section: false,
+        phrase: "`create_vector_collection_with_options`",
+        section: Section::None,
         create: |db, _, name| {
             db.create_vector_collection_with_options(name, DIMENSION, COSINE, FULL)
         },
     },
     Case {
-        row: NO_SECTION,
-        path: "`create_vector_collection_with_overrides`",
-        hnsw_section: false,
+        phrase: "`create_vector_collection_with_overrides` given no override and `None` for the factor",
+        section: Section::None,
         create: |db, _, name| {
             db.create_vector_collection_with_overrides(
                 name,
@@ -113,23 +124,20 @@ const CASES: &[Case] = &[
         },
     },
     Case {
-        row: SECTION,
-        path: "The same calls",
-        hnsw_section: true,
+        phrase: SECTION,
+        section: Section::M,
         create: |db, _, name| db.create_vector_collection(name, DIMENSION, COSINE),
     },
     Case {
-        row: SECTION,
-        path: "The same calls",
-        hnsw_section: true,
+        phrase: SECTION,
+        section: Section::M,
         create: |db, _, name| {
             db.create_vector_collection_with_options(name, DIMENSION, COSINE, FULL)
         },
     },
     Case {
-        row: SECTION,
-        path: "The same calls",
-        hnsw_section: true,
+        phrase: SECTION,
+        section: Section::M,
         create: |db, _, name| {
             db.create_vector_collection_with_overrides(
                 name,
@@ -142,9 +150,8 @@ const CASES: &[Case] = &[
         },
     },
     Case {
-        row: SECTION,
-        path: "`VectorCollection::create_with_hnsw_params`",
-        hnsw_section: false,
+        phrase: "`VectorCollection::create_with_hnsw_params`",
+        section: Section::None,
         create: |_, dir, _| {
             VectorCollection::create_with_hnsw_params(
                 dir.to_path_buf(),
@@ -157,25 +164,22 @@ const CASES: &[Case] = &[
         },
     },
     Case {
-        row: NULL_PRESENT,
-        path: "`Database::create_vector_collection_with_hnsw`",
-        hnsw_section: false,
+        phrase: "`Database::create_vector_collection_with_hnsw`",
+        section: Section::None,
         create: |db, _, name| {
             db.create_vector_collection_with_hnsw(name, DIMENSION, COSINE, FULL, Some(16), None)
         },
     },
     Case {
-        row: NULL_PRESENT,
-        path: "`Database::create_vector_collection_with_hnsw`",
-        hnsw_section: false,
+        phrase: "`Database::create_vector_collection_with_hnsw`",
+        section: Section::None,
         create: |db, _, name| {
             db.create_vector_collection_with_hnsw(name, DIMENSION, COSINE, FULL, None, None)
         },
     },
     Case {
-        row: NULL_PRESENT,
-        path: "`VectorCollection::create_with_hnsw`",
-        hnsw_section: false,
+        phrase: "`VectorCollection::create_with_hnsw`",
+        section: Section::None,
         create: |_, dir, _| {
             VectorCollection::create_with_hnsw(
                 dir.to_path_buf(),
@@ -190,9 +194,8 @@ const CASES: &[Case] = &[
         },
     },
     Case {
-        row: NULL_PRESENT,
-        path: "`create_vector_collection_with_overrides`",
-        hnsw_section: false,
+        phrase: "`create_vector_collection_with_overrides` given at least one override and `None` for the factor",
+        section: Section::None,
         create: |db, _, name| {
             db.create_vector_collection_with_overrides(
                 name,
@@ -205,17 +208,15 @@ const CASES: &[Case] = &[
         },
     },
     Case {
-        row: NULL_PRESENT,
-        path: "`create_vector_collection_with_params`",
-        hnsw_section: false,
+        phrase: NULL_PARAMS,
+        section: Section::None,
         create: |db, _, name| {
             db.create_vector_collection_with_params(name, DIMENSION, COSINE, FULL, params(), None)
         },
     },
     Case {
-        row: NULL_PRESENT,
-        path: "`VectorCollection::create_with_params`",
-        hnsw_section: false,
+        phrase: NULL_PARAMS,
+        section: Section::None,
         create: |_, dir, _| {
             VectorCollection::create_with_params(
                 dir.to_path_buf(),
@@ -229,9 +230,8 @@ const CASES: &[Case] = &[
         },
     },
     Case {
-        row: FACTOR_PRESENT,
-        path: "`create_vector_collection_with_overrides`",
-        hnsw_section: false,
+        phrase: FACTOR_PRESENT,
+        section: Section::None,
         create: |db, _, name| {
             db.create_vector_collection_with_overrides(
                 name,
@@ -244,9 +244,8 @@ const CASES: &[Case] = &[
         },
     },
     Case {
-        row: FACTOR_PRESENT,
-        path: "`create_vector_collection_with_overrides`",
-        hnsw_section: false,
+        phrase: FACTOR_PRESENT,
+        section: Section::None,
         create: |db, _, name| {
             db.create_vector_collection_with_overrides(
                 name,
@@ -259,9 +258,8 @@ const CASES: &[Case] = &[
         },
     },
     Case {
-        row: FACTOR_PRESENT,
-        path: "`create_vector_collection_with_params`",
-        hnsw_section: false,
+        phrase: FACTOR_PRESENT,
+        section: Section::None,
         create: |db, _, name| {
             db.create_vector_collection_with_params(
                 name,
@@ -274,9 +272,8 @@ const CASES: &[Case] = &[
         },
     },
     Case {
-        row: FACTOR_PRESENT,
-        path: "`VectorCollection::create_with_params`",
-        hnsw_section: false,
+        phrase: FACTOR_PRESENT,
+        section: Section::None,
         create: |_, dir, _| {
             VectorCollection::create_with_params(
                 dir.to_path_buf(),
@@ -288,6 +285,28 @@ const CASES: &[Case] = &[
             )
             .map(drop)
         },
+    },
+    Case {
+        phrase: "`Database::create_vector_collection`",
+        section: Section::MaxLayers,
+        create: |db, _, name| db.create_vector_collection(name, DIMENSION, COSINE),
+    },
+    Case {
+        phrase: "`create_vector_collection_with_options`",
+        section: Section::MaxLayers,
+        create: |db, _, name| db.create_vector_collection_with_options(name, DIMENSION, COSINE, FULL),
+    },
+    Case {
+        phrase: "`create_vector_collection_with_overrides` given no override and `None` for the factor",
+        section: Section::MaxLayers,
+        create: |db, _, name| {
+            db.create_vector_collection_with_overrides(name, DIMENSION, COSINE, FULL, HnswOverrides::default(), None)
+        },
+    },
+    Case {
+        phrase: SECTION,
+        section: Section::EfConstruction,
+        create: |db, _, name| db.create_vector_collection(name, DIMENSION, COSINE),
     },
 ];
 
@@ -310,32 +329,33 @@ fn rows() -> Vec<[String; 3]> {
 }
 
 #[test]
-fn every_core_path_writes_what_its_row_prints() {
+fn every_core_path_is_named_by_one_row_that_prints_what_it_writes() {
     let rows = rows();
     for (index, case) in CASES.iter().enumerate() {
         let directory = TempDir::new().unwrap();
-        let db = database(directory.path(), case.hnsw_section);
+        let db = database(directory.path(), case.section);
         let name = format!("c{index}");
         let collection = directory.path().join(&name);
         (case.create)(&db, &collection, &name)
-            .unwrap_or_else(|e| panic!("case {index}: {} refused: {e}", case.path));
+            .unwrap_or_else(|e| panic!("case {index}: {} refused: {e}", case.phrase));
         let (factor, params) = cells(&collection);
-        let row = rows
+        let naming: Vec<&[String; 3]> = rows
             .iter()
-            .find(|row| row[0].starts_with(case.row))
-            .unwrap_or_else(|| panic!("no row starts with {:?}", case.row));
-        assert!(
-            row[0].contains(case.path),
-            "case {index}: the row {:?} does not name {}",
-            case.row,
-            case.path
+            .filter(|row| row[0].contains(case.phrase))
+            .collect();
+        assert_eq!(
+            naming.len(),
+            1,
+            "case {index}: {} rows name {:?}",
+            naming.len(),
+            case.phrase
         );
         assert_eq!(
-            (row[1].as_str(), row[2].as_str()),
+            (naming[0][1].as_str(), naming[0][2].as_str()),
             (factor.as_str(), params.as_str()),
-            "case {index}: {} wrote ({factor}, {params}); the row {:?} prints otherwise",
-            case.path,
-            case.row
+            "case {index}: {:?} under {:?} wrote ({factor}, {params}); its row prints otherwise",
+            case.phrase,
+            case.section
         );
     }
 }
