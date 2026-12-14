@@ -1374,6 +1374,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **TypeScript SDK: `getNodeDegree` refuses an answer that carries no
+  degree** (sdk, 2026-12-14). The REST backend read `in_degree` and
+  `out_degree` with a `?? 0`, so an empty body, a proxy's page, a renamed
+  field or a count of the wrong type came back as `{ inDegree: 0,
+  outDegree: 0 }` — the answer for a node with no edge. After: both counts
+  must be non-negative integers; anything else throws a `VelesDBError` with
+  code `INVALID_RESPONSE` naming the node and the collection. A node the
+  server says is isolated still reads `0`/`0`.
+
 - **TypeScript SDK: a node-keyed graph method takes the ids `listNodes`
   returns** (sdk, 2026-12-14). `listNodes` hands a node id back as the
   server writes it, a decimal string that stays exact past 2^53, but

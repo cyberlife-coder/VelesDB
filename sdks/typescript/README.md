@@ -977,6 +977,8 @@ A traversal has no cursor: `result.hasMore` is `true` when it stopped at
 
 Get the in-degree and out-degree of a node. `nodeId` is a number or the
 decimal string `listNodes` returns, so a node above 2^53-1 keeps its exact id.
+A node with no edge reads `0`/`0`; an answer that carries no count is a
+`VelesDBError` with code `INVALID_RESPONSE`, never a silent `0`/`0`.
 
 ```typescript
 const degree = await db.getNodeDegree('social', 100);

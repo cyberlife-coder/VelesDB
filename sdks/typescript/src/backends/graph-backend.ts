@@ -24,7 +24,7 @@ import type {
 import type { BaseTransport } from './shared';
 import { throwOnError, collectionPath, isAddressedResourceAbsent } from './shared';
 import { EdgeNotFoundError } from '../errors';
-import { ValidationError } from '../types';
+import { ValidationError, VelesDBError } from '../types';
 import { parsePointId } from './point-id';
 
 /** Minimal transport interface for graph operations. */
@@ -171,22 +171,39 @@ export async function traverseGraph(
   return toTraverseResponse(response.data!);
 }
 
+/** A degree is a count of edges: a non-negative safe integer. */
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+/**
+ * The degree of a node. A node with no edge answers `0`/`0`, so a response
+ * that does not carry both counts is refused (`INVALID_RESPONSE`) rather
+ * than read as an isolated node.
+ */
 export async function getNodeDegree(
   transport: GraphTransport,
   collection: string,
   nodeId: GraphNodeId
 ): Promise<DegreeResponse> {
-  const response = await transport.requestJson<{ in_degree: number; out_degree: number }>(
+  const node = parsePointId(nodeId, 'Node ID');
+  const response = await transport.requestJson<{ in_degree?: unknown; out_degree?: unknown }>(
     'GET',
-    `${collectionPath(collection)}/graph/nodes/${parsePointId(nodeId, 'Node ID')}/degree`
+    `${collectionPath(collection)}/graph/nodes/${node}/degree`
   );
 
   throwOnError(response, `Collection '${collection}'`);
 
-  return {
-    inDegree: response.data?.in_degree ?? 0,
-    outDegree: response.data?.out_degree ?? 0,
-  };
+  const inDegree = response.data?.in_degree;
+  const outDegree = response.data?.out_degree;
+  if (!isCount(inDegree) || !isCount(outDegree)) {
+    throw new VelesDBError(
+      `The server's answer for the degree of node ${node} of collection '${collection}' ` +
+        'carries no in_degree / out_degree count',
+      'INVALID_RESPONSE'
+    );
+  }
+  return { inDegree, outDegree };
 }
 
 /**
