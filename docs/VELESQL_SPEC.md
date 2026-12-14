@@ -988,7 +988,7 @@ are refused at validation with `V023` (`UnrankableNear`), before any row is
 read, by `EXPLAIN` as by the statement itself, in core and in the browser
 engine alike:
 
-```sql
+```velesql-error
 -- V023: a second NEAR. Several query vectors are one fused predicate
 -- (RRF unless it names another strategy): WHERE vector NEAR_FUSED [$a, $b]
 SELECT * FROM docs WHERE vector NEAR $a AND vector NEAR $b LIMIT 5
