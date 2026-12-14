@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — LangChain: `VelesDBChatMemory` refuses a keyword it does not
+  read** (integrations, 2026-12-14). The model allows extra fields, for its
+  runtime handles, so `VelesDBChatMemory(path=..., bogus=1)` (or a typo
+  such as `inputkey=`) was accepted and kept, and never read. After: a
+  keyword that is not one of the memory's fields raises `TypeError` naming
+  it, as `GraphRetriever` does.
+  **What to change:** drop or correct the keyword the error names.
+
 - **BREAKING — Chat memories read the turn they are given, or refuse it**
   (integrations, 2026-12-14). `VelesDBChatMemory.save_context` read only
   `input`/`human_input` and `output`/`response`, and a missing key read as

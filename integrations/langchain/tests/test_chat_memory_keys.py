@@ -2,7 +2,8 @@
 
 It used to read only ``input``/``human_input`` and ``output``/``response``,
 whatever ``input_key`` and ``output_key`` said: a chain whose prompt input
-is ``question`` stored ``'Human: \\nAI: '``.
+is ``question`` stored ``'Human: \\nAI: '``. An unknown constructor keyword
+was accepted too (the model allows extra fields for its runtime handles).
 """
 
 import tempfile
@@ -84,3 +85,20 @@ def test_a_named_key_that_is_absent_is_refused_by_name(path, keys, inputs, outpu
 
     assert _history(memory) == ""
 
+
+def test_an_unknown_constructor_keyword_is_refused(path):
+    from langchain_velesdb import VelesDBChatMemory
+
+    with pytest.raises(TypeError, match="'bogus'"):
+        VelesDBChatMemory(path=path, dimension=4, bogus=1)
+
+
+def test_the_framework_fields_are_still_accepted(path):
+    from langchain_velesdb import VelesDBChatMemory
+
+    memory = VelesDBChatMemory(
+        path=path, dimension=4, memory_key="chat", return_messages=True,
+        human_prefix="U", ai_prefix="B", input_key="i", output_key="o",
+    )
+
+    assert memory.memory_variables == ["chat"]

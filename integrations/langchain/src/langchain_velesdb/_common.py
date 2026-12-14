@@ -25,10 +25,16 @@ __all__ = [
     "make_initial_id_counter", "build_graph_rest_payload",
     "is_timeout_exception", "open_native_graph", "parse_graph_traverse_results",
     "result_to_doc", "validate_queries_batch", "open_database",
-    "query_row_to_doc",
+    "query_row_to_doc", "pydantic_field_names",
 ]
 
 logger = logging.getLogger(__name__)
+
+
+def pydantic_field_names(cls: type) -> List[str]:
+    """The keyword arguments a pydantic model (v1 or v2 API) takes."""
+    fields = getattr(cls, "model_fields", None) or getattr(cls, "__fields__", {})
+    return list(fields)
 
 
 # ---------------------------------------------------------------------------

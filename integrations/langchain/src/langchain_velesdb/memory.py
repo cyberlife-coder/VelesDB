@@ -20,7 +20,9 @@ from typing import Any, Dict, List, Optional, Union
 from langchain_velesdb._common import (
     make_initial_id_counter,
     open_database as _open_database,
+    pydantic_field_names,
 )
+from velesdb_common.arguments import refuse_unknown_kwargs
 from velesdb_common.memory import (
     chronological,
     format_procedural_results,
@@ -98,9 +100,15 @@ class VelesDBChatMemory(BaseChatMemory):
         human_prefix: Prefix for human messages (default: "Human")
         ai_prefix: Prefix for AI messages (default: "AI")
         return_messages: Return messages as objects vs string (default: False)
+        input_key: The input that holds the human message (default: the
+            one input that is not a memory variable or ``stop``)
+        output_key: The output that holds the AI message (default: the
+            only output, else ``output``)
         config: Optional :class:`velesdb.VelesConfigOptions` engine
             configuration, forwarded verbatim to ``velesdb.Database``.
             ``None`` (default) opens the database exactly as before.
+
+    Any other keyword is a ``TypeError``.
 
     Example:
         >>> memory = VelesDBChatMemory(path="./chat_data")
@@ -140,6 +148,9 @@ class VelesDBChatMemory(BaseChatMemory):
         config: Optional["velesdb.VelesConfigOptions"] = None,
         **kwargs,
     ):
+        # The model allows extra fields, for the runtime handles below; a
+        # keyword that is not a field would be kept and never read.
+        refuse_unknown_kwargs(type(self).__name__, kwargs, pydantic_field_names(type(self)))
         super().__init__(path=path, dimension=dimension, window=window, **kwargs)
         self._db = _open_database(path, config)
         self._memory = self._db.agent_memory(dimension=dimension)

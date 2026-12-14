@@ -17,6 +17,7 @@ from langchain_core.callbacks import CallbackManagerForRetrieverRun
 from langchain_core.documents import Document
 from langchain_core.retrievers import BaseRetriever
 
+from langchain_velesdb._common import pydantic_field_names
 from velesdb_common.graph import (
     is_timeout_exception,
     open_native_graph,
@@ -27,12 +28,6 @@ from velesdb_common.graph import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-def _field_names(cls: type) -> List[str]:
-    """The keyword arguments a pydantic model (v1 or v2 API) takes."""
-    fields = getattr(cls, "model_fields", None) or getattr(cls, "__fields__", {})
-    return list(fields)
 
 
 def _infer_db_path(vector_store: Any) -> Optional[str]:
@@ -148,7 +143,7 @@ class GraphRetriever(BaseRetriever):
     def __init__(self, **kwargs: Any) -> None:
         # pydantic drops a keyword that is no field: a misspelt one would
         # build a retriever that does not do what was asked.
-        refuse_unknown_kwargs(type(self).__name__, kwargs, _field_names(type(self)))
+        refuse_unknown_kwargs(type(self).__name__, kwargs, pydantic_field_names(type(self)))
         super().__init__(**kwargs)
 
         # Store native graph collection as a plain instance attribute so it
