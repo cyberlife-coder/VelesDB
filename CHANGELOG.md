@@ -2587,7 +2587,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`in_batches`) for the three adapters, `scroll(batch_size=...)` included —
   `ValueError: batch_size must be at least 1, got -1`, before anything is
   written; `top_k` and `max_depth` are refused below 0 (both graph
-  retrievers check their bounds through `velesdb_common.graph.validate_expansion`
+  retrievers read their bounds through `velesdb_common.graph.read_retriever_numbers`
   and traverse through one `traverse_graph_native`).
 
 - **Agent hooks: `--stage` honours `--dry-run` and `--client`** (tooling,
