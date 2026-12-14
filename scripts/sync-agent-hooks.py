@@ -229,25 +229,30 @@ def marker_for(client: str) -> str:
     return f"{hooks_target(client)}/"
 
 
+#: The edit tools a `PreToolUse` guard watches, per client (any other
+#: client: the default).
+PRE_TOOL_MATCHERS = {
+    "claude": "^(Edit|Write)$",
+    "devin": "^(edit|write|notebook_edit|apply_patch|Edit|Write)$",
+}
+DEFAULT_PRE_TOOL_MATCHER = "^(apply_patch|Edit|Write)$"
+#: The matcher of every other `(client, event)` entry that has one.
+EVENT_MATCHERS = {
+    # Only a failed shell command is a check outcome; every other tool's
+    # failure costs the hook nothing.
+    ("claude", "PostToolUseFailure"): "^Bash$",
+    ("codex", "PostToolUse"): "^mcp__velesdb[-_]memory__(recall|recall_fused|recall_where|compile_context|entity|why|save_working_context|load_working_context)$",
+    # exec carries check outcomes; the velesdb-memory tools carry recall
+    # evidence and working-context sessions. Everything else is skipped
+    # before the hook spawns.
+    ("devin", "PostToolUse"): "^(exec|mcp__velesdb[-_]memory__.*)$",
+}
+
+
 def matcher_for(client: str, event: str) -> "str | None":
     if event == "PreToolUse":
-        if client == "claude":
-            return "^(Edit|Write)$"
-        if client == "devin":
-            return "^(edit|write|notebook_edit|apply_patch|Edit|Write)$"
-        return "^(apply_patch|Edit|Write)$"
-    if client == "claude" and event == "PostToolUseFailure":
-        # Only a failed shell command is a check outcome; every other tool's
-        # failure costs the hook nothing.
-        return "^Bash$"
-    if client == "codex" and event == "PostToolUse":
-        return "^mcp__velesdb[-_]memory__(recall|recall_fused|recall_where|compile_context|entity|why|save_working_context|load_working_context)$"
-    if client == "devin" and event == "PostToolUse":
-        # exec carries check outcomes; the velesdb-memory tools carry recall
-        # evidence and working-context sessions. Everything else is skipped
-        # before the hook spawns.
-        return "^(exec|mcp__velesdb[-_]memory__.*)$"
-    return None
+        return PRE_TOOL_MATCHERS.get(client, DEFAULT_PRE_TOOL_MATCHER)
+    return EVENT_MATCHERS.get((client, event))
 
 
 def hooks_target(client: str = "claude") -> Path:
@@ -289,6 +294,36 @@ def settings_path(client: str = "claude") -> Path:
     return client_root(client) / name
 
 
+def _registry_file(path: Path) -> Path:
+    """The regular file the registry at PATH is, through one symlink."""
+    if not path.is_symlink():
+        if path.exists() and not path.is_file():
+            raise SystemExit(
+                f"refusing registry {path}: existing target is not a file"
+            )
+        return path
+    try:
+        target = path.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise SystemExit(f"refusing to replace broken registry symlink {path}: {exc}")
+    if not target.is_file():
+        raise SystemExit(f"refusing registry symlink {path}: target is not a file")
+    return target
+
+
+def _refuse_hook_tree_alias(path: Path, target: Path, client: str) -> None:
+    """Refuse a registry whose file lies inside the managed hook tree."""
+    resolved_hook_tree = hooks_target(client).resolve(strict=False)
+    try:
+        target.resolve(strict=False).relative_to(resolved_hook_tree)
+    except ValueError:
+        return
+    raise SystemExit(
+        f"refusing registry {path}: its target aliases managed hook tree "
+        f"{hooks_target(client)}"
+    )
+
+
 def settings_write_target(client: str = "claude") -> Path:
     """Resolve a registry symlink without replacing the link itself.
 
@@ -298,29 +333,8 @@ def settings_write_target(client: str = "claude") -> Path:
     tree is changed because there is no safe owner document to reconcile.
     """
     path = settings_path(client)
-    if not path.is_symlink():
-        if path.exists() and not path.is_file():
-            raise SystemExit(
-                f"refusing registry {path}: existing target is not a file"
-            )
-        target = path
-    else:
-        try:
-            target = path.resolve(strict=True)
-        except (OSError, RuntimeError) as exc:
-            raise SystemExit(f"refusing to replace broken registry symlink {path}: {exc}")
-        if not target.is_file():
-            raise SystemExit(f"refusing registry symlink {path}: target is not a file")
-    resolved_hook_tree = hooks_target(client).resolve(strict=False)
-    try:
-        target.resolve(strict=False).relative_to(resolved_hook_tree)
-    except ValueError:
-        pass
-    else:
-        raise SystemExit(
-            f"refusing registry {path}: its target aliases managed hook tree "
-            f"{hooks_target(client)}"
-        )
+    target = _registry_file(path)
+    _refuse_hook_tree_alias(path, target, client)
     backup = target.with_name(target.name + ".velesdb-backup")
     if backup.exists() and not backup.is_file() and not backup.is_symlink():
         raise SystemExit(f"refusing registry backup {backup}: target is not replaceable")
@@ -367,39 +381,52 @@ def compose_library(host_dir: str) -> str:
     if host_dir not in HOST_DIRS.values():
         raise SystemExit(f"compose_library: unknown hook host {host_dir!r}")
     out: list[str] = []
-    depth = 0
-    keeping = True
+    # None outside a region; inside one, whether host_dir keeps its lines.
+    region: "bool | None" = None
     for lineno, line in enumerate(
         SHARED_LIB.read_text(encoding="utf-8").splitlines(keepends=True), start=1
     ):
-        text = line.rstrip("\n")
-        opened = ONLY_BEGIN.match(text)
-        if opened:
-            if depth:
-                raise SystemExit(
-                    f"{SHARED_LIB}:{lineno}: nested `only:` region — regions "
-                    "stay flat so a reader can see what each host gets"
-                )
-            unknown = set(opened.group(1).split()) - set(HOST_DIRS.values())
-            if unknown:
-                raise SystemExit(
-                    f"{SHARED_LIB}:{lineno}: `only:` names unknown host(s) "
-                    f"{sorted(unknown)} — known hosts: {sorted(HOST_DIRS.values())}"
-                )
-            depth = 1
-            keeping = host_dir in opened.group(1).split()
-            continue
-        if text == ONLY_END:
-            if not depth:
-                raise SystemExit(f"{SHARED_LIB}:{lineno}: `# <<< only` opens nothing")
-            depth = 0
-            keeping = True
-            continue
-        if keeping:
-            out.append(line)
-    if depth:
+        state = _region_after(line.rstrip("\n"), lineno, region, host_dir)
+        if state is _NOT_A_DIRECTIVE:
+            if region is not False:
+                out.append(line)
+        else:
+            region = state
+    if region is not None:
         raise SystemExit(f"{SHARED_LIB}: an `only:` region is never closed")
     return "".join(out)
+
+
+#: What `_region_after` returns for a line that is no region directive.
+_NOT_A_DIRECTIVE = object()
+
+
+def _region_after(text: str, lineno: int, region: "bool | None", host_dir: str):
+    """The region state after the directive TEXT, or `_NOT_A_DIRECTIVE`."""
+    opened = ONLY_BEGIN.match(text)
+    if opened:
+        return host_dir in _region_hosts(opened.group(1).split(), lineno, region)
+    if text == ONLY_END:
+        if region is None:
+            raise SystemExit(f"{SHARED_LIB}:{lineno}: `# <<< only` opens nothing")
+        return None
+    return _NOT_A_DIRECTIVE
+
+
+def _region_hosts(hosts: "list[str]", lineno: int, region: "bool | None") -> "list[str]":
+    """The hosts an `only:` directive names, refused nested or unknown."""
+    if region is not None:
+        raise SystemExit(
+            f"{SHARED_LIB}:{lineno}: nested `only:` region — regions "
+            "stay flat so a reader can see what each host gets"
+        )
+    unknown = set(hosts) - set(HOST_DIRS.values())
+    if unknown:
+        raise SystemExit(
+            f"{SHARED_LIB}:{lineno}: `only:` names unknown host(s) "
+            f"{sorted(unknown)} — known hosts: {sorted(HOST_DIRS.values())}"
+        )
+    return hosts
 
 
 def stage_source(client: str, staging: Path) -> None:
@@ -469,35 +496,33 @@ def script_state(script: str, client: str = "claude") -> str:
     return "in step"
 
 
-def entry_state(document: dict, event: str, script: str, client: str = "claude") -> str:
-    """Same three states for the `settings.json` entry."""
+def owned_hooks(entries: list, client: str = "claude") -> "list[tuple[dict | None, dict]]":
+    """`(group, handler)` for each handler of ours in one event's entries.
+
+    Windsurf lists handlers under the event directly (no group: `None`);
+    every other client lists matcher groups that hold handlers.
+    """
     if client == "windsurf":
-        ours = [
-            hook
-            for hook in document.get("hooks", {}).get(event, [])
-            if is_ours(hook, client)
-        ]
-        if not ours:
-            return "absent"
-        if len(ours) != 1 or ours[0] != handler_for(event, script, client):
-            return "drifted"
-        return "in step"
-    ours = [
+        return [(None, hook) for hook in entries if is_ours(hook, client)]
+    return [
         (group, hook)
-        for group in document.get("hooks", {}).get(event, [])
+        for group in entries
         for hook in group.get("hooks", [])
         if is_ours(hook, client)
     ]
+
+
+def entry_state(document: dict, event: str, script: str, client: str = "claude") -> str:
+    """Same three states for the `settings.json` entry."""
+    ours = owned_hooks(document.get("hooks", {}).get(event, []), client)
     if not ours:
         return "absent"
     if len(ours) != 1:
         return "drifted"
-    expected_matcher = matcher_for(client, event)
     group, hook = ours[0]
-    if (
-        hook != handler_for(event, script, client)
-        or group.get("matcher") != expected_matcher
-    ):
+    if hook != handler_for(event, script, client):
+        return "drifted"
+    if group is not None and group.get("matcher") != matcher_for(client, event):
         return "drifted"
     return "in step"
 
@@ -519,18 +544,10 @@ def unexpected_owned_entries(document: dict, client: str = "claude") -> list[str
     """VelesDB handlers living under an event this version does not own."""
     expected_events = {event for event, _script in hooks_for(client)}
     unexpected = []
-    for event, groups in document.get("hooks", {}).items():
+    for event, entries in document.get("hooks", {}).items():
         if event in expected_events:
             continue
-        if client == "windsurf":
-            count = sum(1 for hook in groups if is_ours(hook, client))
-        else:
-            count = sum(
-                1
-                for group in groups
-                for hook in group.get("hooks", [])
-                if is_ours(hook, client)
-            )
+        count = len(owned_hooks(entries, client))
         if count:
             unexpected.append(f"{event}: {count} unexpected owned entr(y/ies)")
     return unexpected
@@ -556,33 +573,29 @@ def strip_entries(document: dict, client: str = "claude") -> dict:
     """Remove ours, and only ours. An event left with no hook at all loses its
     key, so an uninstall does not leave empty scaffolding behind."""
     hooks = document.get("hooks", {})
-    if client == "windsurf":
-        for event in list(hooks):
-            survivors = [hook for hook in hooks[event] if not is_ours(hook, client)]
-            if survivors:
-                hooks[event] = survivors
-            else:
-                del hooks[event]
-        if not hooks:
-            document.pop("hooks", None)
-        return document
     for event in list(hooks):
-        groups = []
-        for group in hooks[event]:
-            survivors = [
-                hook for hook in group.get("hooks", []) if not is_ours(hook, client)
-            ]
-            if survivors:
-                kept = dict(group)
-                kept["hooks"] = survivors
-                groups.append(kept)
-        if groups:
-            hooks[event] = groups
+        survivors = foreign_entries(hooks[event], client)
+        if survivors:
+            hooks[event] = survivors
         else:
             del hooks[event]
     if not hooks:
         document.pop("hooks", None)
     return document
+
+
+def foreign_entries(entries: list, client: str = "claude") -> list:
+    """One event's entries without ours; a group left with no handler goes."""
+    if client == "windsurf":
+        return [hook for hook in entries if not is_ours(hook, client)]
+    groups = []
+    for group in entries:
+        survivors = [hook for hook in group.get("hooks", []) if not is_ours(hook, client)]
+        if survivors:
+            kept = dict(group)
+            kept["hooks"] = survivors
+            groups.append(kept)
+    return groups
 
 
 def write_settings(document: dict, client: str = "claude") -> None:
@@ -636,30 +649,41 @@ def install_scripts(client: str = "claude") -> None:
     previous = target.parent / f".{target.name}.previous-{os.getpid()}"
     shutil.rmtree(staging, ignore_errors=True)
     shutil.rmtree(previous, ignore_errors=True)
-    installed = False
-    restored = False
+    # True once a tree is in place: the new one, or the old one put back.
+    settled = False
     try:
-        stage_source(client, staging)
-        for name in LOCAL_FILES:
-            if (target / name).is_file():
-                shutil.copy2(target / name, staging / name)
+        _stage_with_local_layer(client, target, staging)
         if target.exists():
             os.replace(target, previous)
         os.replace(staging, target)
-        installed = True
+        settled = True
     except BaseException:
         # The old tree has already moved when the final swap fails. Restore it
         # before propagating the error; deleting `previous` here would turn a
         # failed install into loss of both the hooks and their LOCAL.md layer.
-        if previous.exists() and not target.exists():
-            os.replace(previous, target)
-            restored = True
+        settled = _restore_previous(target, previous)
         raise
     finally:
         shutil.rmtree(staging, ignore_errors=True)
         # If rollback itself failed, keep `previous` for manual recovery.
-        if installed or restored:
+        if settled:
             shutil.rmtree(previous, ignore_errors=True)
+
+
+def _stage_with_local_layer(client: str, target: Path, staging: Path) -> None:
+    """Stage CLIENT's tree, carrying the installed local layer across."""
+    stage_source(client, staging)
+    for name in LOCAL_FILES:
+        if (target / name).is_file():
+            shutil.copy2(target / name, staging / name)
+
+
+def _restore_previous(target: Path, previous: Path) -> bool:
+    """Put the moved-aside tree back; whether it was put back."""
+    if previous.exists() and not target.exists():
+        os.replace(previous, target)
+        return True
+    return False
 
 
 def uninstall_scripts(client: str = "claude") -> None:
@@ -676,12 +700,14 @@ def uninstall_scripts(client: str = "claude") -> None:
         key=lambda path: len(path.parts),
         reverse=True,
     ):
-        try:
-            directory.rmdir()
-        except OSError:
-            pass
+        _remove_if_empty(directory)
+    _remove_if_empty(target)
+
+
+def _remove_if_empty(directory: Path) -> None:
+    """Remove DIRECTORY when nothing is left in it (a local file keeps it)."""
     try:
-        target.rmdir()
+        directory.rmdir()
     except OSError:
         pass
 
@@ -707,16 +733,23 @@ def collect_states(client: str = "claude") -> "tuple[list[str], list[str], list[
     return fine, drifted, absent
 
 
-def run_check(strict: bool, client: str = "claude") -> int:
+def _unsafe_destination(client: str) -> "str | None":
+    """Why the registry or the hook tree may not be written, or `None`."""
     try:
         settings_write_target(client)
         hooks_write_target(client)
     except SystemExit as exc:
-        print(f"Unsafe agent-hook installation: {exc}", file=sys.stderr)
-        return 1
-    fine, drifted, absent = collect_states(client)
-    extras = extra_installed_files(client)
-    extra_entries = unexpected_owned_entries(read_settings(client), client)
+        return str(exc)
+    return None
+
+
+def _print_states(
+    states: "tuple[list[str], list[str], list[str]]",
+    extras: "list[str]",
+    extra_entries: "list[str]",
+) -> None:
+    """One line per artefact: its state, then what is installed and not shipped."""
+    fine, drifted, absent = states
     for label, names in (("in step", fine), ("drifted", drifted), ("absent", absent)):
         for name in names:
             print(f"  {name}: {label}")
@@ -725,10 +758,26 @@ def run_check(strict: bool, client: str = "claude") -> int:
     for name in extra_entries:
         print(f"  {name}: unexpected registry state")
 
-    dependency = []
-    if (fine or drifted) and shutil.which("jq") is None:
-        dependency.append("runtime dependency missing: jq")
-        print("  jq: absent (installed hooks cannot evaluate their payloads)")
+
+def _missing_jq(installed: bool) -> "list[str]":
+    """The missing runtime dependency of an installed tree, printed."""
+    if not installed or shutil.which("jq") is not None:
+        return []
+    print("  jq: absent (installed hooks cannot evaluate their payloads)")
+    return ["runtime dependency missing: jq"]
+
+
+def run_check(strict: bool, client: str = "claude") -> int:
+    unsafe = _unsafe_destination(client)
+    if unsafe is not None:
+        print(f"Unsafe agent-hook installation: {unsafe}", file=sys.stderr)
+        return 1
+    fine, drifted, absent = collect_states(client)
+    extras = extra_installed_files(client)
+    extra_entries = unexpected_owned_entries(read_settings(client), client)
+    _print_states((fine, drifted, absent), extras, extra_entries)
+
+    dependency = _missing_jq(bool(fine or drifted))
 
     problems = (
         list(drifted)
@@ -751,16 +800,42 @@ def run_check(strict: bool, client: str = "claude") -> int:
     return 0
 
 
+def _install_refusal(source: Path) -> "str | None":
+    """Why nothing may be installed from SOURCE, or `None`."""
+    if not source.is_dir():
+        return f"{source} is missing from the repository"
+    if shutil.which("jq") is None:
+        return "jq is required by every installed hook; refusing to install an inert guard"
+    return None
+
+
+def _print_install_plan(
+    client: str, pending: "list[str]", extras: "list[str]", extra_entries: "list[str]"
+) -> None:
+    """What `--install` would do, as `--dry-run` reports it."""
+    print(
+        f"  would install {len(source_files(client))} file(s) "
+        f"into {hooks_target(client)}"
+    )
+    print(
+        f"  would reconcile {len(hooks_for(client))} entr(y/ies) "
+        f"in {settings_path(client)}"
+    )
+    for name in pending:
+        print(f"  would repair: {name}")
+    for name in extras:
+        print(f"  would remove unexpected file: {name}")
+    for name in extra_entries:
+        print(f"  would remove unexpected registry entry: {name}")
+    if not pending and not extras and not extra_entries:
+        print("  would change nothing — already in step")
+
+
 def run_install(dry_run: bool, client: str = "claude") -> int:
     source = source_for(client)
-    if not source.is_dir():
-        print(f"{source} is missing from the repository", file=sys.stderr)
-        return 1
-    if shutil.which("jq") is None:
-        print(
-            "jq is required by every installed hook; refusing to install an inert guard",
-            file=sys.stderr,
-        )
+    refusal = _install_refusal(source)
+    if refusal is not None:
+        print(refusal, file=sys.stderr)
         return 1
     # Validate linked destinations before any mutation so a broken dotfile
     # link cannot leave an otherwise refused install half-applied.
@@ -770,23 +845,7 @@ def run_install(dry_run: bool, client: str = "claude") -> int:
     extras = extra_installed_files(client)
     extra_entries = unexpected_owned_entries(read_settings(client), client)
     if dry_run:
-        pending = drifted + absent
-        print(
-            f"  would install {len(source_files(client))} file(s) "
-            f"into {hooks_target(client)}"
-        )
-        print(
-            f"  would reconcile {len(hooks_for(client))} entr(y/ies) "
-            f"in {settings_path(client)}"
-        )
-        for name in pending:
-            print(f"  would repair: {name}")
-        for name in extras:
-            print(f"  would remove unexpected file: {name}")
-        for name in extra_entries:
-            print(f"  would remove unexpected registry entry: {name}")
-        if not pending and not extras and not extra_entries:
-            print("  would change nothing — already in step")
+        _print_install_plan(client, drifted + absent, extras, extra_entries)
         return 0
     install_scripts(client)
     write_settings(merge_entries(read_settings(client), client), client)
