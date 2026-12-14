@@ -266,7 +266,9 @@ HNSW exposes two build-time knobs and two query-time knobs:
 - **`ef_search`** — candidate pool size at query time. Higher means better
   recall at higher latency. Every `SearchQuality` preset resolves to an
   `ef_search` formula scaled by `k`.
-- **`k`** — number of requested results. Must be ≤ `ef_search`.
+- **`k`** — number of requested results. It need not be ≤ `ef_search`: a
+  pool smaller than `k` is raised to `k`, so the search never looks at
+  fewer candidates than it must return.
 
 VelesDB auto-tunes `M` and `ef_construction` from the vector dimension. The
 current defaults, the per-dimension auto-tuning table, and dataset-size-aware

@@ -1436,6 +1436,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Docs: the index endpoints name the collections they address, and `k`
+  is not bounded by `ef_search`** (server, docs, 2026-12-14). The REST
+  reference and the OpenAPI document said `POST /collections/{name}/indexes`
+  creates a property index "on a graph collection"; the three index
+  endpoints resolve a vector collection, and answer `404` (`VELES-002`) for
+  a graph or a metadata-only collection as for a name that does not exist.
+  Both now say so, and a server test pins it. `SEARCH_MODES.md` said `k`
+  "must be ≤ `ef_search`": a pool smaller than `k` is raised to `k`. No
+  behaviour changes.
+
 - **Specification: the score variables say what a row without a breakdown
   reads** (docs, 2026-12-14). The score-variable tables promised `0` for
   the components a `SPARSE_NEAR` query does not produce and a populated

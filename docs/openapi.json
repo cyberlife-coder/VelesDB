@@ -1673,7 +1673,8 @@
         "tags": [
           "indexes"
         ],
-        "summary": "List all indexes on a collection.",
+        "summary": "List all indexes on a vector collection.",
+        "description": "Only a vector collection carries these indexes. For a graph or a\nmetadata-only collection the index endpoints answer `404`, as they do for\na name that does not exist.",
         "operationId": "list_indexes",
         "parameters": [
           {
@@ -1698,7 +1699,7 @@
             }
           },
           "404": {
-            "description": "Collection not found",
+            "description": "Collection not found, or not a vector collection",
             "content": {
               "application/json": {
                 "schema": {
@@ -1713,7 +1714,8 @@
         "tags": [
           "indexes"
         ],
-        "summary": "Create a property index on a graph collection.",
+        "summary": "Create a property index on a vector collection.",
+        "description": "Only a vector collection carries these indexes. For a graph or a\nmetadata-only collection the index endpoints answer `404`, as they do for\na name that does not exist.",
         "operationId": "create_index",
         "parameters": [
           {
@@ -1758,7 +1760,7 @@
             }
           },
           "404": {
-            "description": "Collection not found",
+            "description": "Collection not found, or not a vector collection",
             "content": {
               "application/json": {
                 "schema": {
@@ -1778,7 +1780,8 @@
         "tags": [
           "indexes"
         ],
-        "summary": "Delete a property index.",
+        "summary": "Delete a property index of a vector collection.",
+        "description": "Only a vector collection carries these indexes. For a graph or a\nmetadata-only collection the index endpoints answer `404`, as they do for\na name that does not exist.",
         "operationId": "delete_index",
         "parameters": [
           {
@@ -1821,7 +1824,7 @@
             }
           },
           "404": {
-            "description": "Index or collection not found",
+            "description": "Index or collection not found, or the collection is not a vector collection",
             "content": {
               "application/json": {
                 "schema": {

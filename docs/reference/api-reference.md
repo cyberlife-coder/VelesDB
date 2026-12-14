@@ -1333,6 +1333,10 @@ in the Points section.
 
 ## Property Indexes
 
+The three endpoints below address a **vector collection**. A graph collection
+or a metadata-only collection answers `404` (`VELES-002`, `Collection '<name>'
+not found`), as a name that does not exist does.
+
 ### GET /collections/:name/indexes
 
 List every index on a collection: secondary payload indexes (`label`
@@ -1343,7 +1347,7 @@ distinct values indexed, and `memory_bytes`, an estimate of its heap size
 
 ### POST /collections/:name/indexes
 
-Create a property index on a graph collection.
+Create a property index on a vector collection.
 
 **Request Body:**
 
@@ -1359,7 +1363,7 @@ Create a property index on a graph collection.
 ### DELETE /collections/:name/indexes/:label/:property
 
 Delete a property index. Returns `200` on success, `404` when the index or
-collection does not exist.
+collection does not exist, or the collection is not a vector collection.
 
 ---
 

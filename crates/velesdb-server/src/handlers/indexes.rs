@@ -15,7 +15,11 @@ use super::helpers::{
     auto_core_error_response, error_response, get_vector_collection_or_404, run_blocking,
 };
 
-/// Create a property index on a graph collection.
+/// Create a property index on a vector collection.
+///
+/// Only a vector collection carries these indexes. For a graph or a
+/// metadata-only collection the index endpoints answer `404`, as they do for
+/// a name that does not exist.
 #[utoipa::path(
     post,
     path = "/collections/{name}/indexes",
@@ -27,7 +31,7 @@ use super::helpers::{
     responses(
         (status = 201, description = "Index created", body = IndexResponse),
         (status = 400, description = "Invalid request", body = ErrorResponse),
-        (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 404, description = "Collection not found, or not a vector collection", body = ErrorResponse),
         (status = 422, response = crate::types::MalformedBody)
     )
 )]
@@ -100,7 +104,11 @@ fn dispatch_index_creation(
     }
 }
 
-/// List all indexes on a collection.
+/// List all indexes on a vector collection.
+///
+/// Only a vector collection carries these indexes. For a graph or a
+/// metadata-only collection the index endpoints answer `404`, as they do for
+/// a name that does not exist.
 #[utoipa::path(
     get,
     path = "/collections/{name}/indexes",
@@ -110,7 +118,7 @@ fn dispatch_index_creation(
     ),
     responses(
         (status = 200, description = "List of indexes", body = ListIndexesResponse),
-        (status = 404, description = "Collection not found", body = ErrorResponse)
+        (status = 404, description = "Collection not found, or not a vector collection", body = ErrorResponse)
     )
 )]
 pub async fn list_indexes(
@@ -143,7 +151,11 @@ pub async fn list_indexes(
     Json(ListIndexesResponse { indexes, total }).into_response()
 }
 
-/// Delete a property index.
+/// Delete a property index of a vector collection.
+///
+/// Only a vector collection carries these indexes. For a graph or a
+/// metadata-only collection the index endpoints answer `404`, as they do for
+/// a name that does not exist.
 #[utoipa::path(
     delete,
     path = "/collections/{name}/indexes/{label}/{property}",
@@ -155,7 +167,7 @@ pub async fn list_indexes(
     ),
     responses(
         (status = 200, description = "Index deleted", body = Object),
-        (status = 404, description = "Index or collection not found", body = ErrorResponse)
+        (status = 404, description = "Index or collection not found, or the collection is not a vector collection", body = ErrorResponse)
     )
 )]
 pub async fn delete_index(
