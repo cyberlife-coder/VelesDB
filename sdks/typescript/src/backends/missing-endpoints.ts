@@ -43,6 +43,7 @@ import type {
 } from '../types';
 import type { BaseTransport } from './shared';
 import { throwOnError, collectionPath, toNumberArray, isAddressedResourceAbsent } from './shared';
+import { parsePointId } from './point-id';
 import { EdgeNotFoundError } from '../errors';
 
 // ============================================================================
@@ -291,7 +292,7 @@ export async function removeEdge(
 ): Promise<boolean> {
   const response = await transport.requestJson(
     'DELETE',
-    `${collectionPath(collection)}/graph/edges/${encodeURIComponent(String(edgeId))}`
+    `${collectionPath(collection)}/graph/edges/${parsePointId(edgeId, 'Edge ID')}`
   );
   return !isAddressedResourceAbsent(response, EdgeNotFoundError);
 }

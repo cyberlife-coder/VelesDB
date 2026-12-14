@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (TypeScript SDK): one id gate for both backends, every id
+  through it** (sdk, 2026-12-14). Before, an id was read by three different
+  rules. REST refused a point id that was not a u64 (`ValidationError`),
+  but only on the point paths: an edge id, an edge source or target, a
+  traversal source, a relation endpoint and the point of `setTtlDurable`
+  went to the server as written, so `removeEdge('c', 'abc')` asked for
+  `/edges/abc` and `addEdge('c', { id: 1.5, … })` posted `1.5`. WASM trimmed
+  a string id and stripped its leading zeros (`' 7 '` and `'007'` were point
+  `7`), stored a point whose id was not a number under a hash of the string
+  (`'doc-1'` became an id the caller never chose, which REST refused), and
+  answered a bad graph id with `BAD_REQUEST`. After: `parsePointId`
+  (`src/backends/point-id.ts`) is the one reader. An id is a non-negative
+  safe integer, or a string of ASCII decimal digits no larger than
+  `u64::MAX`; anything else — `'+7'`, `' 7 '`, `'abc'`, `''`, `1.5`, `-1`,
+  a `bigint`, `null` — is refused with a `ValidationError`
+  (`VALIDATION_ERROR`) carrying the same sentence on both backends, before
+  any request is sent or the store is touched. Every point, edge, node and
+  relation id takes it, `setTtlDurable` included. The gate is stricter than
+  the server on one spelling: `'+7'`, which Rust parses as `7`.
+  What to change: on WASM, give every point a u64 id (a number, or its
+  decimal string) instead of a free-form string, and keep the caller's own
+  key in the payload; a collection written under hashed ids must be
+  re-ingested under ids the caller chooses. Catch `ValidationError` where
+  the WASM backend's `VelesDBError` code `BAD_REQUEST` was matched for a
+  bad id.
+
 - **BREAKING (core, REST server, CLI, Tauri, Python, WASM): a compound one
   of whose operands is an aggregation is refused** (core, 2026-11-20).
   `SELECT COUNT(*) FROM a UNION ALL SELECT COUNT(*) FROM b` — or a `UNION`

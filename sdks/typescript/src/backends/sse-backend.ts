@@ -11,7 +11,7 @@
 import type { StreamTraverseRequest, TraverseStreamEvent } from '../types';
 import { VelesDBError, ConnectionError } from '../types';
 import { collectionPath, safeJsonParse } from './shared';
-import { parseRestPointId } from './crud-backend';
+import { parsePointId } from './point-id';
 import { extractErrorPayload, mapStatusToErrorCode } from './rest-http';
 
 /** Transport fields needed to open an SSE stream via `fetch`. */
@@ -24,7 +24,7 @@ export interface SseTransport {
 /** Query-string wire shape of `StreamTraverseParams`. */
 function streamTraverseQuery(request: StreamTraverseRequest): string {
   const params = new URLSearchParams();
-  params.set('start_node', String(parseRestPointId(request.startNode)));
+  params.set('start_node', String(parsePointId(request.startNode, 'Start node ID')));
   params.set('algorithm', request.algorithm ?? 'bfs');
   if (request.maxDepth !== undefined) params.set('max_depth', String(request.maxDepth));
   if (request.limit !== undefined) params.set('limit', String(request.limit));

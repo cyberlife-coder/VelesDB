@@ -70,13 +70,13 @@ import type { CapabilityMap } from './capabilities';
 import { ValidationError, VelesDBError } from './types';
 import { WasmBackend } from './backends/wasm';
 import { RestBackend } from './backends/rest';
+import { parsePointId } from './backends/point-id';
 import { AgentMemoryClient } from './agent-memory';
 import {
   requireNonEmptyString,
   requireDimensionInRange,
   validateDocsBatch,
   validateDocument,
-  validateRestPointId,
   refuseRestOnlyOptions,
   refuseUnsupportedBatchFields,
   refuseNamedSparseOnDocs,
@@ -197,14 +197,14 @@ export class VelesDB {
 
   async upsert(collection: string, doc: VectorDocument): Promise<void> {
     this.ensureInitialized();
-    validateDocument(doc, this.config);
+    validateDocument(doc);
     refuseNamedSparseOnDocs([doc], this.backend.capabilities().namedSparseIndexes, this.config.backend);
     await this.backend.upsert(collection, doc);
   }
 
   async upsertBatch(collection: string, docs: VectorDocument[]): Promise<void> {
     this.ensureInitialized();
-    validateDocsBatch(docs, doc => { validateDocument(doc, this.config); });
+    validateDocsBatch(docs, doc => { validateDocument(doc); });
     refuseNamedSparseOnDocs(docs, this.backend.capabilities().namedSparseIndexes, this.config.backend);
     await this.backend.upsertBatch(collection, docs);
   }
@@ -222,7 +222,7 @@ export class VelesDB {
    */
   async upsertBatchRaw(collection: string, docs: VectorDocument[]): Promise<number> {
     this.ensureInitialized();
-    validateDocsBatch(docs, doc => { validateDocument(doc, this.config); });
+    validateDocsBatch(docs, doc => { validateDocument(doc); });
     refuseNamedSparseOnDocs(docs, this.backend.capabilities().namedSparseIndexes, this.config.backend);
     return this.backend.upsertBatchRaw(collection, docs);
   }
@@ -237,7 +237,7 @@ export class VelesDB {
    */
   async delete(collection: string, id: string | number): Promise<boolean> {
     this.ensureInitialized();
-    validateRestPointId(id, this.config);
+    parsePointId(id);
     return this.backend.delete(collection, id);
   }
 
@@ -250,13 +250,13 @@ export class VelesDB {
    */
   async bulkDelete(collection: string, ids: Array<string | number>): Promise<number> {
     this.ensureInitialized();
-    for (const id of ids) { validateRestPointId(id, this.config); }
+    for (const id of ids) { parsePointId(id); }
     return this.backend.bulkDelete(collection, ids);
   }
 
   async get(collection: string, id: string | number): Promise<VectorDocument | null> {
     this.ensureInitialized();
-    validateRestPointId(id, this.config);
+    parsePointId(id);
     return this.backend.get(collection, id);
   }
 
@@ -365,13 +365,13 @@ export class VelesDB {
   async streamInsert(collection: string, docs: VectorDocument[]): Promise<void> {
     this.ensureInitialized();
     refuseSparseOnStreamInsert(docs);
-    return searchMethods.streamInsert(this.backend, this.config, collection, docs);
+    return searchMethods.streamInsert(this.backend, collection, docs);
   }
 
   async streamUpsertPoints(collection: string, docs: VectorDocument[]): Promise<StreamUpsertResponse> {
     this.ensureInitialized();
     refuseNamedSparseOnDocs(docs, this.backend.capabilities().namedSparseIndexes, this.config.backend);
-    return searchMethods.streamUpsertPoints(this.backend, this.config, collection, docs);
+    return searchMethods.streamUpsertPoints(this.backend, collection, docs);
   }
 
   async searchIds(collection: string, query: number[] | Float32Array, options?: SearchOptions): Promise<SearchIdResult[]> {

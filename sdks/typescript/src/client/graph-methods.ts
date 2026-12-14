@@ -33,9 +33,13 @@ import type {
 } from '../types';
 import { ValidationError, VelesDBError } from '../types';
 import { requireNonEmptyString } from './validation';
+import { parsePointId } from '../backends/point-id';
 
-function isGraphNodeId(value: unknown): value is GraphNodeId {
-  return typeof value === 'number' || typeof value === 'string';
+/** Read the three ids of an edge through the id gate, before any backend call. */
+function requireEdgeIds(edge: AddEdgeRequest): void {
+  parsePointId(edge.id, 'Edge ID');
+  parsePointId(edge.source, 'Edge source');
+  parsePointId(edge.target, 'Edge target');
 }
 
 /** Add an edge to the collection's knowledge graph. */
@@ -48,9 +52,7 @@ export function addEdge(
     throw new ValidationError('Edge label is required and must be a string');
   }
 
-  if (!isGraphNodeId(edge.source) || !isGraphNodeId(edge.target)) {
-    throw new ValidationError('Edge source and target must be numbers or strings');
-  }
+  requireEdgeIds(edge);
 
   return backend.addEdge(collection, edge);
 }
@@ -82,9 +84,7 @@ export function addEdgesBatch(
     if (!edge.label || typeof edge.label !== 'string') {
       throw new ValidationError('Edge label is required and must be a string');
     }
-    if (!isGraphNodeId(edge.source) || !isGraphNodeId(edge.target)) {
-      throw new ValidationError('Edge source and target must be numbers or strings');
-    }
+    requireEdgeIds(edge);
   }
   return ops.addEdgesBatch(collection, edges);
 }
@@ -104,9 +104,7 @@ export function traverseGraph(
   collection: string,
   request: TraverseRequest
 ): Promise<TraverseResponse> {
-  if (!isGraphNodeId(request.source)) {
-    throw new ValidationError('Source node ID must be a number or string');
-  }
+  parsePointId(request.source, 'Source node ID');
 
   if (request.strategy && !['bfs', 'dfs'].includes(request.strategy)) {
     throw new ValidationError("Strategy must be 'bfs' or 'dfs'");
@@ -124,8 +122,8 @@ export function traverseParallel(
   if (!Array.isArray(request.sources) || request.sources.length === 0) {
     throw new ValidationError('At least one source node ID is required');
   }
-  if (!request.sources.every(isGraphNodeId)) {
-    throw new ValidationError('Source node IDs must be numbers or strings');
+  for (const source of request.sources) {
+    parsePointId(source, 'Source node ID');
   }
 
   return backend.traverseParallel(collection, request);
@@ -174,6 +172,7 @@ export function removeEdge(
   edgeId: GraphNodeId
 ): Promise<boolean> {
   requireNonEmptyString(collection, 'Collection');
+  parsePointId(edgeId, 'Edge ID');
   return backend.removeEdge(collection, edgeId);
 }
 
@@ -247,9 +246,8 @@ export function relate(
   if (!req.relType || typeof req.relType !== 'string') {
     throw new ValidationError('Relation type is required and must be a string');
   }
-  if (!isGraphNodeId(req.source) || !isGraphNodeId(req.target)) {
-    throw new ValidationError('Source and target must be numbers or strings');
-  }
+  parsePointId(req.source, 'Relation source');
+  parsePointId(req.target, 'Relation target');
   return backend.relate(collection, req);
 }
 
@@ -260,9 +258,7 @@ export function unrelate(
   edgeId: GraphNodeId
 ): Promise<boolean> {
   requireNonEmptyString(collection, 'Collection');
-  if (!isGraphNodeId(edgeId)) {
-    throw new ValidationError('Edge ID must be a number or string');
-  }
+  parsePointId(edgeId, 'Edge ID');
   return backend.unrelate(collection, edgeId);
 }
 
@@ -273,9 +269,7 @@ export function getRelations(
   pointId: GraphNodeId
 ): Promise<RelationsResponse> {
   requireNonEmptyString(collection, 'Collection');
-  if (!isGraphNodeId(pointId)) {
-    throw new ValidationError('Point ID must be a number or string');
-  }
+  parsePointId(pointId);
   return backend.getRelations(collection, pointId);
 }
 
@@ -287,9 +281,7 @@ export function setTtlDurable(
   ttlSeconds: number
 ): Promise<void> {
   requireNonEmptyString(collection, 'Collection');
-  if (!isGraphNodeId(pointId)) {
-    throw new ValidationError('Point ID must be a number or string');
-  }
+  parsePointId(pointId);
   if (typeof ttlSeconds !== 'number' || ttlSeconds < 0) {
     throw new ValidationError('ttlSeconds must be a non-negative number');
   }

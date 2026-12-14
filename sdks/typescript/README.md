@@ -77,22 +77,22 @@ await db.createCollection('documents', {
 
 // 3. Upsert vectors with metadata
 await db.upsert('documents', {
-  id: 'doc-1',
+  id: 1,
   vector: new Float32Array(768).fill(0.1),
   payload: { title: 'Hello World', category: 'greeting' }
 });
 
 // 4. Batch upsert for better throughput
 await db.upsertBatch('documents', [
-  { id: 'doc-2', vector: new Float32Array(768).fill(0.2), payload: { title: 'Second doc' } },
-  { id: 'doc-3', vector: new Float32Array(768).fill(0.3), payload: { title: 'Third doc' } },
+  { id: 2, vector: new Float32Array(768).fill(0.2), payload: { title: 'Second doc' } },
+  { id: 3, vector: new Float32Array(768).fill(0.3), payload: { title: 'Third doc' } },
 ]);
 
 // 5. Search for similar vectors
 const queryVector = new Float32Array(768).fill(0.1);
 const results = await db.search('documents', queryVector, { k: 5 });
 console.log(results);
-// [{ id: 'doc-1', score: 0.95, payload: { title: 'Hello World', ... } }, ...]
+// [{ id: '1', score: 0.95, payload: { title: 'Hello World', ... } }, ...]
 
 // 6. Cleanup
 await db.close();
@@ -120,13 +120,25 @@ const queryVector = new Float32Array(1536).fill(0.1);
 const results = await db.search('products', queryVector, { k: 10 });
 ```
 
-> **REST backend note:** Document IDs must be non-negative `u64` integers. Pass a JS
-> number in the range `0..Number.MAX_SAFE_INTEGER`, or a decimal string for the full
-> `u64` range — string ids above 2^53-1 (up to `18446744073709551615`) are kept
-> verbatim on the wire, so the ids returned by `recordEvent`/`learnProcedure`
-> round-trip through `get`/`delete` without precision loss. Exception: the NDJSON
-> bulk endpoint (`streamUpsertPoints`) only accepts safe-range numeric ids.
-> Arbitrary (non-numeric) string IDs are only supported with the WASM backend.
+> **Ids:** a point, node, edge or relation id is a non-negative `u64` integer, on
+> both backends. Pass a JS number in the range `0..Number.MAX_SAFE_INTEGER`, or a
+> string of decimal digits for the full `u64` range — a string id above 2^53-1 (up
+> to `18446744073709551615`) is kept exact, so the ids returned by
+> `recordEvent`/`learnProcedure` and the edge ids `getEdges` lists round-trip
+> through `get`/`delete`/`removeEdge` without precision loss. One gate
+> (`parsePointId`) reads every id before a request is sent or the store is
+> touched, and refuses anything else with a `ValidationError`
+> (`error.code === 'VALIDATION_ERROR'`): a non-numeric string, a sign (`'+7'`),
+> whitespace (`' 7 '`), an exponent, a fraction, a negative number, a number past
+> `Number.MAX_SAFE_INTEGER` (it no longer names one integer). The gate is stricter
+> than the server, which also reads `'+7'` and a JSON integer above 2^53.
+> It reads the edge ids of `addEdge`, `addEdgesBatch` and `removeEdge`, the ids of
+> `relate`, `unrelate` and `getRelations`, the sources of `traverseGraph`,
+> `traverseParallel` and `streamTraverse`, and the point id of `setTtlDurable`.
+> On the WASM backend `relate`, `unrelate`, `getRelations`, `traverseGraph`,
+> `traverseParallel` and `setTtlDurable` are not available: the backend answers
+> `NOT_SUPPORTED` before it reads an id. Exception to the range: the NDJSON bulk
+> endpoint (`streamUpsertPoints`) only accepts safe-range numeric ids.
 
 > **Versioned routes:** The REST backend uses `/v1/` as the canonical route prefix
 > (e.g. `POST /v1/collections/{name}/search`). Legacy routes without the prefix
@@ -357,7 +369,7 @@ Upsert (insert or replace) a single vector document.
 
 ```typescript
 await db.upsert('docs', {
-  id: 'unique-id',
+  id: 42,                      // a u64: a safe integer or a decimal string
   vector: [0.1, 0.2, 0.3],    // number[] or Float32Array
   payload: { key: 'value' },   // optional metadata
   sparseVector: { 42: 0.8, 99: 0.3 },  // optional sparse vector (default index)
@@ -375,8 +387,8 @@ Upsert multiple vectors in a single call. More efficient than repeated `upsert()
 
 ```typescript
 await db.upsertBatch('docs', [
-  { id: 'a', vector: vecA, payload: { title: 'First' } },
-  { id: 'b', vector: vecB, payload: { title: 'Second' } },
+  { id: 1, vector: vecA, payload: { title: 'First' } },
+  { id: 2, vector: vecB, payload: { title: 'Second' } },
 ]);
 ```
 
@@ -874,13 +886,14 @@ await db.alterCollection('docs', { autoReindex: false });
 > already taken core's `EdgeExistsError` (`VELES-019`), the binding throwing core's code. Every id crosses to the binding as its exact decimal string: `getEdges` lists an
 > edge's `id`, `source` and `target` as strings, as REST does (a derived edge id is routinely
 > past `Number.MAX_SAFE_INTEGER`), which `removeEdge` takes back as is; an id that is not a
-> non-negative integer is refused with `BAD_REQUEST`, never hashed into another id. `delete` and
+> non-negative integer is refused with a `ValidationError` (`VALIDATION_ERROR`), as on REST, never hashed into another id. `delete` and
 > `bulkDelete` remove a point's edges with it, as the server does. A decimal point id past
 > `Number.MAX_SAFE_INTEGER` (up to `u64::MAX`) is addressed exactly, as on REST: the binding
 > returns every point id as its decimal string, so `search`, `get` and the other reads give it
-> back as it went in; one past `u64::MAX` is refused with `BAD_REQUEST`, and so is a numeric
+> back as it went in; one past `u64::MAX` is refused with a `ValidationError` (`VALIDATION_ERROR`), and so are a numeric
 > point id that is not a non-negative integer up to `Number.MAX_SAFE_INTEGER` (`-1`, `1.5`,
-> `2 ** 64`), which would otherwise reach the binding wrapped into another id. `matchQuery` names the
+> `2 ** 64`), which would otherwise reach the binding wrapped into another id, and a string
+> that is not a run of decimal digits (`'doc-a'`, `' 7 '`): no id is stored under a hash. `matchQuery` names the
 > collection for the MATCH and returns REST's `{ bindings, depth, projected, score? }` rows,
 > each binding's node id a decimal string as on REST: the points' vectors score `similarity()` as on the server,
 > and `options.vector` / `threshold` behave as on REST `/match`. Traversal (`traverseGraph`, `traverseParallel`)

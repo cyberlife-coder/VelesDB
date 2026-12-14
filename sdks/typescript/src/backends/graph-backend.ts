@@ -25,9 +25,21 @@ import type { BaseTransport } from './shared';
 import { throwOnError, collectionPath, isAddressedResourceAbsent } from './shared';
 import { EdgeNotFoundError } from '../errors';
 import { ValidationError } from '../types';
+import { parsePointId } from './point-id';
 
 /** Minimal transport interface for graph operations. */
 export type GraphTransport = BaseTransport;
+
+/** An edge as the server takes it, each id read by the gate. */
+function edgeWire(edge: AddEdgeRequest): Record<string, unknown> {
+  return {
+    id: parsePointId(edge.id, 'Edge ID'),
+    source: parsePointId(edge.source, 'Edge source'),
+    target: parsePointId(edge.target, 'Edge target'),
+    label: edge.label,
+    properties: edge.properties ?? {},
+  };
+}
 
 export async function addEdge(
   transport: GraphTransport,
@@ -37,13 +49,7 @@ export async function addEdge(
   const response = await transport.requestJson(
     'POST',
     `${collectionPath(collection)}/graph/edges`,
-    {
-      id: edge.id,
-      source: edge.source,
-      target: edge.target,
-      label: edge.label,
-      properties: edge.properties ?? {},
-    }
+    edgeWire(edge)
   );
 
   throwOnError(response, `Collection '${collection}'`);
@@ -60,18 +66,11 @@ export async function addEdgesBatch(
   collection: string,
   edges: AddEdgeRequest[]
 ): Promise<AddEdgesBatchResponse> {
+  const body = { edges: edges.map(edgeWire) };
   const response = await transport.requestJson<{ added: number }>(
     'POST',
     `${collectionPath(collection)}/graph/edges/batch`,
-    {
-      edges: edges.map((edge) => ({
-        id: edge.id,
-        source: edge.source,
-        target: edge.target,
-        label: edge.label,
-        properties: edge.properties ?? {},
-      })),
-    }
+    body
   );
 
   throwOnError(response, `Collection '${collection}'`);
@@ -159,7 +158,7 @@ export async function traverseGraph(
     'POST',
     `${collectionPath(collection)}/graph/traverse`,
     {
-      source: request.source,
+      source: parsePointId(request.source, 'Source node ID'),
       strategy: request.strategy ?? 'bfs',
       max_depth: request.maxDepth ?? 3,
       limit: request.limit ?? 100,
@@ -242,7 +241,7 @@ export async function traverseParallel(
     'POST',
     `${collectionPath(collection)}/graph/traverse/parallel`,
     {
-      sources: request.sources,
+      sources: request.sources.map((source) => parsePointId(source, 'Source node ID')),
       max_depth: request.maxDepth ?? 3,
       limit: request.limit ?? 100,
       rel_types: request.relTypes ?? [],
@@ -284,8 +283,8 @@ export async function relate(
     'POST',
     `${collectionPath(collection)}/relations`,
     {
-      source: req.source,
-      target: req.target,
+      source: parsePointId(req.source, 'Relation source'),
+      target: parsePointId(req.target, 'Relation target'),
       rel_type: req.relType,
       properties: req.properties ?? {},
     }
@@ -304,7 +303,7 @@ export async function unrelate(
 ): Promise<boolean> {
   const response = await transport.requestJson(
     'DELETE',
-    `${collectionPath(collection)}/relations/${encodeURIComponent(String(edgeId))}`
+    `${collectionPath(collection)}/relations/${parsePointId(edgeId, 'Edge ID')}`
   );
 
   return !isAddressedResourceAbsent(response, EdgeNotFoundError);
@@ -318,7 +317,7 @@ export async function getRelations(
 ): Promise<RelationsResponse> {
   const response = await transport.requestJson<RelationsWire>(
     'GET',
-    `${collectionPath(collection)}/points/${encodeURIComponent(String(pointId))}/relations`
+    `${collectionPath(collection)}/points/${parsePointId(pointId)}/relations`
   );
 
   throwOnError(response, `Collection '${collection}'`);
@@ -345,7 +344,7 @@ export async function setTtlDurable(
 ): Promise<void> {
   const response = await transport.requestJson(
     'PATCH',
-    `${collectionPath(collection)}/points/${encodeURIComponent(String(pointId))}/ttl`,
+    `${collectionPath(collection)}/points/${parsePointId(pointId)}/ttl`,
     { ttl_seconds: ttlSeconds }
   );
 

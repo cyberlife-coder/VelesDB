@@ -10,6 +10,7 @@ import { DimensionMismatchError, parseVelesError, VectorRequiredError } from '..
 import type { SparseVector } from '../types';
 import { VelesDBError } from '../types';
 import type { CollectionData, WasmModule, WasmContext } from './wasm-types';
+import { parsePointId, parsePointIdBigInt } from './point-id';
 
 /**
  * A guarded read: captures the result, or the fact that reading threw.
@@ -75,12 +76,6 @@ export function wasmThrowToError(thrown: unknown, fallback = 'BAD_REQUEST'): Vel
     : new VelesDBError(message, fallback);
 }
 
-/** Normalize a string ID that looks like a pure integer. */
-export function normalizeIdString(id: string): string | null {
-  const trimmed = id.trim();
-  return /^\d+$/.test(trimmed) ? trimmed : null;
-}
-
 /**
  * Convert an arbitrary result ID (bigint/number/string) to a canonical
  * payload key. A result id is a document id plus the `bigint` the binding
@@ -92,15 +87,12 @@ export function canonicalPayloadKeyFromResultId(id: bigint | number | string): s
   return typeof id === 'bigint' ? id.toString() : canonicalPayloadKey(id);
 }
 
-/** Convert a document ID to a canonical string key for the payload map. */
+/**
+ * The payload-map key of a document id: the decimal string of the `u64` it
+ * names, so `7`, `'7'` and `'007'` share one entry. The id is read by the
+ * gate ({@link toPointId}); one that names no `u64` is refused.
+ */
 export function canonicalPayloadKey(id: string | number): string {
-  if (typeof id === 'number') {
-    return String(Math.trunc(id));
-  }
-  const normalized = normalizeIdString(id);
-  if (normalized !== null) {
-    return normalized.replace(/^0+(?=\d)/, '');
-  }
   return String(toPointId(id));
 }
 
@@ -139,83 +131,27 @@ export function sparseVectorToArrays(sv: SparseVector): { indices: number[]; val
 
 /**
  * A graph id (edge or node) as the binding takes it: its exact decimal
- * string. Unlike {@link toPointId}, which hashes a document id that is not
- * a number, a graph id is a `u64` and nothing else: a derived edge id is
- * routinely above 2^53, so a lossy or hashed stand-in would address another
- * edge. Anything but a non-negative integer is refused.
+ * string, since a derived edge id is routinely above 2^53 and a JSON number
+ * would round it. Read by the id gate, as on REST.
+ *
+ * @throws ValidationError when `id` names no `u64`.
  */
-export function exactGraphId(id: string | number, what: string): string {
-  // An untyped caller can leave the id out (REST requires it) or pass any
-  // value: only a string or a number can name a u64.
-  if (typeof id !== 'string' && typeof id !== 'number') {
-    const type = id === null ? 'null' : typeof id;
-    throw new VelesDBError(`${what} must be a string or number id, got ${type}`, 'BAD_REQUEST');
-  }
-  if (typeof id === 'number') {
-    if (isExactU64Number(id)) { return String(id); }
-  } else {
-    const normalized = normalizeIdString(id);
-    if (normalized !== null) { return normalized; }
-  }
-  throw new VelesDBError(`${what} must be a non-negative integer id, got ${JSON.stringify(id)}`, 'BAD_REQUEST');
+export function exactGraphId(id: unknown, what: string): string {
+  return String(parsePointId(id, what));
 }
-
-/**
- * Whether a number names exactly one `u64`: a non-negative safe integer.
- * Past 2^53 a number no longer names one integer, a negative or fractional
- * one names none — and wasm-bindgen would pass it as raw `i64` bits anyway
- * (`-1` arrives as `u64::MAX`, 2^64 as 0) or throw a native `RangeError`.
- */
-function isExactU64Number(id: number): boolean {
-  return Number.isSafeInteger(id) && id >= 0;
-}
-
-/** The largest id a `u64` holds. */
-const U64_MAX = 2n ** 64n - 1n;
 
 /**
  * A document id as the binding takes it: the exact `u64` it names, as a
- * `BigInt`.
+ * `BigInt`. Read by the id gate, as on REST: a number is a non-negative safe
+ * integer, a string is decimal digits up to `u64::MAX` (the binding returns
+ * every point id as its decimal string, so an id past 2^53 comes back from a
+ * search or a `get` as it went in). No other string is an id: it is refused,
+ * never stored under a hash of its characters.
  *
- * A number is that integer, and must be a non-negative safe integer
- * (`BAD_REQUEST` otherwise, as on REST). A decimal string is its exact value, past
- * `Number.MAX_SAFE_INTEGER` too: the binding returns every point id as its
- * decimal string, so such an id comes back from a search or a `get` as it
- * went in, as on REST. One past `u64::MAX` names no point and is refused
- * (`BAD_REQUEST`) rather than hashed into another. Any other string keeps
- * its stable hash.
+ * @throws ValidationError when `id` names no `u64`.
  */
-export function toPointId(id: string | number): bigint {
-  if (typeof id === 'number') {
-    if (isExactU64Number(id)) { return BigInt(id); }
-    throw new VelesDBError(
-      `Point id must be a non-negative integer no larger than Number.MAX_SAFE_INTEGER (or its decimal string, up to u64::MAX), got ${String(id)}`,
-      'BAD_REQUEST'
-    );
-  }
-  const normalized = normalizeIdString(id);
-  if (normalized === null) {
-    return BigInt(stringHash(id));
-  }
-  const exact = BigInt(normalized);
-  if (exact > U64_MAX) {
-    throw new VelesDBError(
-      `Point id ${normalized} is past u64::MAX (${U64_MAX}); no point can carry it`,
-      'BAD_REQUEST'
-    );
-  }
-  return exact;
-}
-
-/** The stable non-negative hash a non-numeric document id is stored under. */
-function stringHash(id: string): number {
-  let hash = 0;
-  for (let i = 0; i < id.length; i++) {
-    const char = id.charCodeAt(i);
-    hash = ((hash << 5) - hash) + char;
-    hash = hash & hash;
-  }
-  return Math.abs(hash);
+export function toPointId(id: unknown): bigint {
+  return parsePointIdBigInt(id);
 }
 
 /** Build a WasmContext from the backend's internal state. */
