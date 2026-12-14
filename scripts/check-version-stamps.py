@@ -27,7 +27,11 @@ Two modes:
     where a rule dates the line; elsewhere the release keeps the date the
     page had, so the line must be one it writes from the base page), every
     version of the line one of our names introduces carries the value its
-    owner now has, and the line carries the new value. Every other edit of a stamp line is
+    owner now has, and the line carries the new value. One edit needs no
+    release: a catch-up, a stamp line that was stale against an owner the
+    diff does not move, rewritten with the version that owner declares and
+    nothing else, into a line that carries no other stray (a release that
+    missed the line left it there; no later release rewrites it). Every other edit of a stamp line is
     refused, its removal included: a hand edit on develop is a conflict at
     the next back-merge. A page that is renamed adds no line; one rewritten
     past the similarity git pairs names by reads as a new page.
@@ -258,19 +262,23 @@ def _moved_forward(before: "str | None", now: str) -> bool:
     return new > old
 
 
-def owning_versions(root: Path, base: str) -> "tuple[dict[str, str], dict[str, str]]":
-    """(the version each train declares now, the ones this diff moved forward), by train."""
+def owning_versions(root: Path, base: str) -> "tuple[dict[str, str], dict[str, str], dict[str, str]]":
+    """(the version each train declares now, the ones this diff moved forward, the ones it left as they were), by train."""
     current: "dict[str, str]" = {}
     released: "dict[str, str]" = {}
+    held: "dict[str, str]" = {}
     for owner, manifest in OWNING_MANIFESTS.items():
         path = root / manifest
         now = declared_version(path.read_text(encoding="utf-8")) if path.exists() else None
         if now is None:
             continue
         current[owner] = now
-        if _moved_forward(_version_at(root, base, manifest), now):
+        before = _version_at(root, base, manifest)
+        if _moved_forward(before, now):
             released[owner] = now
-    return current, released
+        elif before == now:
+            held[owner] = now
+    return current, released, held
 
 
 def versions_of(line: str) -> "list[tuple[str, str | None]]":
@@ -339,20 +347,24 @@ def workspace_strays(line: str, written: "str | None", version: str) -> "list[st
     return [f"not the line the release writes for the workspace {version}: {written.strip()!r}"]
 
 
+def line_strays(line: str, written: "str | None", current: "dict[str, str]") -> "list[str]":
+    """How a stamp line departs from the versions its owners declare, and from the line the release writes there."""
+    stray = workspace_strays(line, written, current.get(WORKSPACE, ""))
+    return list(dict.fromkeys(filter(None, stray + [_stray(value, owner, current) for value, owner in versions_of(line)])))
+
+
 def stamp_refusal(line: str, written: "str | None", current: "dict[str, str]", released: "dict[str, str]") -> str:
     """Why a stamp line is not one its owning version produced, or "".
 
     `written` is the line the release writes there for the workspace version
     the tree declares, None when the workspace release does not write it.
     """
-    if not released:
-        return "no owning version changes in this diff"
-    versions = versions_of(line)
-    stray = workspace_strays(line, written, current.get(WORKSPACE, ""))
-    stray = list(dict.fromkeys(filter(None, stray + [_stray(value, owner, current) for value, owner in versions])))
+    stray = line_strays(line, written, current)
     if stray:
         return "it carries " + "; ".join(stray)
-    if not _carries_a_move(written, versions, released):
+    if not released:
+        return "no owning version changes in this diff"
+    if not _carries_a_move(written, versions_of(line), released):
         return f"it does not carry {' or '.join(sorted(released.values()))}, the version this diff moves to"
     return ""
 
@@ -416,10 +428,11 @@ def _base_text(root: Path, base: str, name: str) -> str:
 
 
 class Verdict(NamedTuple):
-    """What a diff is read against: the versions the tree declares, and the ones it moved."""
+    """What a diff is read against: the versions the tree declares, the ones it moved, and the ones it left."""
 
     current: "dict[str, str]"
     released: "dict[str, str]"
+    held: "dict[str, str]"
 
 
 class Sides(NamedTuple):
@@ -458,15 +471,57 @@ def hunk_refusals(hunk: Hunk, sides: Sides, verdict: Verdict) -> "list[tuple[str
     no added line already was, when nothing moved in the diff, or when the
     hunk takes out more stamp lines than it puts back.
     """
+    hunk = _without_catch_ups(hunk, sides, verdict)
     refused = [(line, why) for number, line in hunk.added if (why := _added_refusal(number, line, sides, verdict))]
     return refused or _removed_refusal(hunk, sides, verdict)
+
+
+def caught_up(line: str, held: "dict[str, str]") -> "str | None":
+    """`line` with each version its owner left behind set to the one that owner declares, or None when none was."""
+    found = [(m, owner) for m, (_, owner) in zip(ANY_TRIPLE_RE.finditer(line), versions_of(line))]
+    stale = [(m, owner) for m, owner in found if _stray(m.group(), owner, held)]
+    if not stale:
+        return None
+    parts, at = [], 0
+    for match, owner in stale:
+        parts += [line[at : match.start()], held[owner]]
+        at = match.end()
+    return "".join(parts) + line[at:]
+
+
+def _without_catch_ups(hunk: Hunk, sides: Sides, verdict: Verdict) -> Hunk:
+    """The hunk less each stamp line it brings up to the version its owner declares, paired in order.
+
+    A catch-up is a stamp line that was stale against an owner this diff does
+    not move, rewritten with that owner's version and nothing else, into a line
+    that carries no other stray: the one edit of a stamp made by hand.
+    """
+    pairs = zip(_stamp_rows(hunk.removed, sides.before), _stamp_rows(hunk.added, sides.after))
+    caught = [(old, new) for old, new in pairs if _is_catch_up(old[1], new, sides, verdict)]
+    return Hunk(_rows_less(hunk.removed, [old for old, _ in caught]), _rows_less(hunk.added, [new for _, new in caught]))
+
+
+def _stamp_rows(rows: "list[tuple[int, str]]", stamps: "set[int]") -> "list[tuple[int, str]]":
+    return [row for row in rows if row[0] in stamps]
+
+
+def _rows_less(rows: "list[tuple[int, str]]", gone: "list[tuple[int, str]]") -> "list[tuple[int, str]]":
+    return [row for row in rows if row not in gone]
+
+
+def _is_catch_up(old: str, new: "tuple[int, str]", sides: Sides, verdict: Verdict) -> bool:
+    number, line = new
+    if caught_up(old, verdict.held) != line:
+        return False
+    written = sides.written[number - 1] if number in sides.release else None
+    return not line_strays(line, written, verdict.current)
 
 
 def _added_refusal(number: int, line: str, sides: Sides, verdict: Verdict) -> str:
     if number not in sides.after:
         return ""
     written = sides.written[number - 1] if number in sides.release else None
-    why = stamp_refusal(line, written, *verdict)
+    why = stamp_refusal(line, written, verdict.current, verdict.released)
     if why or written is None or number in sides.dated or sides.from_base is None or line in sides.from_base:
         return why
     return _kept_date_refusal(verdict)

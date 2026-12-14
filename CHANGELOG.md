@@ -1632,6 +1632,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request; `scripts/tests/test_docs_only_reach.py` fails if a condition
   comes back on the way to one of them. The compile and test steps of the
   job keep the filter.
+- **A stamp a release missed can be brought up to its owner's version**
+  (tooling, 2026-12-14). `scripts/check-version-stamps.py --base` refused
+  every edit of a stamp line outside a release, so a line the release left
+  behind could not be fixed at all: `ROADMAP.md` still named
+  `velesdb-memory` 0.17.1 with the crate at 0.18.0, and no later release
+  rewrites that line. A catch-up is now accepted: a stamp line stale against
+  an owner the diff does not move, rewritten with that owner's version and
+  nothing else, into a line that carries no other stray. A wrong value, any
+  other change to the line, an edit of a line that is already current, and
+  a stamp current at the base whose owner goes back are refused as before;
+  a refused edit that carries a stray now names it.
 - **The version-stamp guard holds each stamp to the train that owns it**
   (tooling, 2026-12-14). The guard's text said every stamp of a changed
   line carries the value its owner now has; the code accepted the value of

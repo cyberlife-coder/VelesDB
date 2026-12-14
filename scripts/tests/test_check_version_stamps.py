@@ -602,5 +602,77 @@ class DiffModeTests(unittest.TestCase):
         self.assertEqual(repo.verdict()[0], 0)
 
 
+class CatchUpTests(unittest.TestCase):
+    """A stamp its owner left behind is brought up to the version the owner declares, and only to it."""
+
+    CADENCE = "`velesdb-memory` ({}) versions and releases on its own 0.x cadence.\n"
+    PASSED = (0, "PASSED: version stamps are single-sourced.\n")
+
+    def repo(self, files: "dict[str, str]") -> _Repo:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return _Repo(directory.name, files)
+
+    def refused(self, base: "dict[str, str]", change: "dict[str, str]") -> str:
+        repo = self.repo(base)
+        repo.write(change)
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        return out
+
+    def test_a_stale_stamp_caught_up_to_its_owner_is_accepted(self):
+        for page, stale, caught in (
+            ("ROADMAP.md", self.CADENCE.format("0.17.1"), self.CADENCE.format("0.18.0")),
+            ("docs/WASM.md", "Requires velesdb-wasm 8.1.0 or later.\n", "Requires velesdb-wasm 8.2.0 or later.\n"),
+            ("docs/MEM.md", "velesdb-memory 0.17.1 beside velesdb-core 8.2.0.\n", "velesdb-memory 0.18.0 beside velesdb-core 8.2.0.\n"),
+        ):
+            with self.subTest(page=page):
+                repo = self.repo({page: "# Page\n\n" + stale})
+                repo.write({page: "# Page\n\n" + caught})
+                self.assertEqual(repo.verdict(), self.PASSED)
+
+    def test_a_catch_up_needs_no_release_and_is_not_undone_by_one(self):
+        # The catch-up of a memory stamp in the diff of a workspace release is
+        # judged as a catch-up, not as a line of that release.
+        repo = self.repo({"ROADMAP.md": self.CADENCE.format("0.17.1")})
+        repo.write({"Cargo.toml": 'version = "8.3.0"\n', "ROADMAP.md": self.CADENCE.format("0.18.0")})
+        self.assertEqual(repo.verdict(), self.PASSED)
+
+    def test_a_stale_stamp_moved_to_a_wrong_value_is_refused(self):
+        out = self.refused({"ROADMAP.md": self.CADENCE.format("0.17.1")}, {"ROADMAP.md": self.CADENCE.format("0.17.9")})
+        self.assertIn("0.17.9 where the memory train declares 0.18.0", out)
+        out = self.refused({"docs/WASM.md": "Requires velesdb-wasm 8.1.0 or later.\n"}, {"docs/WASM.md": "Requires velesdb-wasm 8.3.0 or later.\n"})
+        self.assertIn("8.3.0 where the workspace declares 8.2.0", out)
+
+    def test_a_catch_up_that_changes_anything_else_on_the_line_is_refused(self):
+        for changed in (
+            self.CADENCE.format("0.18.0").replace("its own", "its very own"),
+            "`velesdb-memory` (0.18.0) versions and releases on its own 0.18.0 cadence.\n",
+        ):
+            with self.subTest(changed=changed):
+                out = self.refused({"ROADMAP.md": self.CADENCE.format("0.17.1")}, {"ROADMAP.md": changed})
+                self.assertIn("no owning version changes", out)
+
+    def test_an_edit_of_a_stamp_that_is_already_current_is_refused(self):
+        for changed in (self.CADENCE.format("0.18.0").replace("its own", "its very own"), self.CADENCE.format("0.17.1")):
+            with self.subTest(changed=changed):
+                out = self.refused({"ROADMAP.md": self.CADENCE.format("0.18.0")}, {"ROADMAP.md": changed})
+                self.assertIn("ROADMAP.md", out)
+
+    def test_a_stamp_current_at_the_base_is_no_catch_up_when_its_owner_goes_back(self):
+        out = self.refused(
+            {"docs/WASM.md": "Requires velesdb-wasm 8.2.0 or later.\n"},
+            {"Cargo.toml": 'version = "8.1.0"\n', "docs/WASM.md": "Requires velesdb-wasm 8.1.0 or later.\n"},
+        )
+        self.assertIn("no owning version changes", out)
+
+    def test_a_catch_up_takes_away_no_other_stamp_line(self):
+        out = self.refused(
+            {"ROADMAP.md": self.CADENCE.format("0.17.1") + "velesdb-memory 0.18.0 ships it.\n"},
+            {"ROADMAP.md": self.CADENCE.format("0.18.0")},
+        )
+        self.assertIn("velesdb-memory 0.18.0 ships it.", out)
+
+
 if __name__ == "__main__":
     unittest.main()
