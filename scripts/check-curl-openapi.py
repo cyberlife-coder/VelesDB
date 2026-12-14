@@ -35,7 +35,9 @@ one. Then, at the top level of the body only:
 - a body that is empty, is not JSON or is not an object, an elision (`...`)
   being read as one;
 - a method the route does not have, a body sent to an operation without one;
-- a data option with no value, or on a line of its own after a curl command;
+- a data option with no value, or on a line of its own after a curl command,
+  or cut from its curl command by an unquoted `&` glued into the URL
+  (`/points?wait=true&ordering=strong -d ...`);
 - a body the page does not hold: a file, a variable, the output of a command,
   a standard input fed by a pipe or a file. A here-document is on the page and
   is judged like a body written in the command;
@@ -118,6 +120,10 @@ NO_VALUE = "a data option with no value: curl stops on it and sends nothing"
 STRAY = (
     "a data option on a line of its own: the curl command above ended at a comment or at a line break "
     "that is not continued, and never sends this body"
+)
+CUT_BY_AMPERSAND = (
+    "an unquoted `&` ends the curl command before this data option: the shell runs what stands before it "
+    "in the background and never sends the body; quote the URL"
 )
 WRITE_IT = "write the JSON in the command or in a here-document"
 INSIDE_A_STRING = "a curl command with a data option stands inside a quoted string"
@@ -314,14 +320,23 @@ def _command_requests(command: shell.Command, after_curl: bool) -> Iterator[Requ
     index = _curl_at(command)
     if index is not None:
         yield from (request for request in _Arguments(command, command.words[index + 1 :]).requests() if request.bodies)
-    elif after_curl and _is_stray(command):
-        yield Request(command.line, broken=STRAY)
+    elif after_curl and _cut_off(command):
+        yield Request(command.line, broken=_cut_off(command))
 
 
-def _is_stray(command: shell.Command) -> bool:
-    """A line of options that holds a data option and no command word."""
+def _cut_off(command: shell.Command) -> str:
+    """How a data option came to stand in a command that is not curl's, after one that is.
+
+    A line of options with no command word, or what follows an `&` glued into
+    the words around it. Empty for anything else: `curl ... & docker run -d`
+    is two commands that were meant as two.
+    """
     texts = [word.text for word in command.words]
-    return texts[:1] != [] and texts[0].startswith("-") and any(_is_data_option(text) for text in texts)
+    if not any(_is_data_option(text) for text in texts):
+        return ""
+    if texts[0].startswith("-"):
+        return STRAY
+    return CUT_BY_AMPERSAND if command.follows == "&" and command.glued else ""
 
 
 def _commented(comments: list[shell.Comment], language: str) -> list[shell.Command]:

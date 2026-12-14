@@ -186,6 +186,19 @@ class BrokenBlockTests(Verdicts):
         self.assertUnseen(fence(f"{POST}", "  --header 'X-Trace: de'", "  -s"))
         self.assertRefused(fence(f"{POST}", f"  --data-raw '{GOOD}'"), "a data option on a line of its own", line=3)
 
+    def test_a_body_cut_off_by_an_unquoted_ampersand_in_the_url_is_refused(self) -> None:
+        cut = "an unquoted `&` ends the curl command"
+        self.assertRefused(fence(f"curl -X PUT {URL}/docs/points?wait=true&ordering=strong -d '{BAD}'"), cut, line=2)
+        self.assertRefused(fence(f"curl {URL}?a=1&b=2 \\", f"  --json '{GOOD}'"), cut, line=2)
+        self.assertRefused(fence(f"curl {URL}?a=1&b=2 -d \"{{}}\"", language="cmd"), cut)
+
+    def test_a_quoted_ampersand_and_a_command_run_in_the_background_are_not_findings(self) -> None:
+        self.assertAccepted(fence(f"curl -X POST '{URL}?wait=true&x=1' -d '{GOOD}'"))
+        self.assertUnseen(fence(f"curl {URL}?a=1&b=2"))
+        self.assertUnseen(fence(f"curl {URL}/health & docker run -d velesdb"))
+        self.assertUnseen(fence(f"curl {URL}/health &", "docker run -d velesdb"))
+        self.assertUnseen(fence(f"wget {URL}?a=1&b=2 -d x"))
+
     def test_a_line_of_options_without_a_curl_command_is_not_a_finding(self) -> None:
         self.assertUnseen(fence("docker run \\", "  --name db", "-d velesdb:latest"))
         self.assertUnseen(fence("echo start", "-d '{}'"))

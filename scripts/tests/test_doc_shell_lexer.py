@@ -98,6 +98,24 @@ class ShellTests(unittest.TestCase):
     def test_separators_and_pipes_end_a_command(self) -> None:
         self.assertEqual(commands("a 1; b 2 && c 3 || d 4 | e 5 & f"), [["a", "1"], ["b", "2"], ["c", "3"], ["d", "4"], ["e", "5"], ["f"]])
 
+    def follows(self, text: str, language: str = "sh") -> list[tuple[str, str, bool]]:
+        return [(command.words[0].text, command.follows, command.glued) for command in lexer.lex(text, language).commands]
+
+    def test_a_command_says_what_separates_it_from_the_one_before(self) -> None:
+        self.assertEqual(
+            self.follows("a 1; b\nc | d && e & f\n"),
+            [("a", "", False), ("b", ";", False), ("c", "\n", True), ("d", "|", False), ("e", "&&", False), ("f", "&", False)],
+        )
+
+    def test_a_separator_with_no_blank_on_either_side_is_glued(self) -> None:
+        self.assertEqual(self.follows("curl a?x=1&y=2 -d b\n")[1], ("y=2", "&", True))
+        self.assertEqual(self.follows("curl a& y\n")[1], ("y", "&", False))
+        self.assertEqual(self.follows("curl a &y\n")[1], ("y", "&", False))
+        self.assertEqual(self.follows("curl a?x=1&y=2\n", "cmd")[1], ("y=2", "&", True))
+
+    def test_a_substitution_does_not_change_what_its_command_follows(self) -> None:
+        self.assertEqual(self.follows("a; X=$(b & c) d & e\n"), [("a", "", False), ("b", "", False), ("c", "&", False), ("X=$(b & c)", ";", False), ("e", "&", False)])
+
     def test_a_backslash_newline_continues_the_command(self) -> None:
         self.assertEqual(commands("curl a \\\n  -d x\n"), [["curl", "a", "-d", "x"]])
 

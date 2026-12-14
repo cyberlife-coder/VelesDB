@@ -86,6 +86,12 @@ class Command:
     line: int
     words: list[Word] = field(default_factory=list)
     stdin: Stdin | None = None
+    #: What separates it from the command before: `;`, `&`, `&&`, `||`, `|`,
+    #: a parenthesis, a line break, or nothing at the start of its region.
+    follows: str = ""
+    #: True when no blank stands on either side of that separator, as in
+    #: `?a=1&b=2`: one word for the reader, two commands for the shell.
+    glued: bool = False
 
 
 @dataclass
@@ -191,6 +197,9 @@ class ShLexer:
         self.word_end = -1
         #: Where the last command read whole ended, outside any substitution.
         self.read_to = 0
+        #: What ended the command before: its token, whether it stood right
+        #: after a word, and where it ended.
+        self.after: tuple[str, bool, int] = ("", False, -1)
 
     def run(self) -> Lexed:
         unread = None
@@ -241,11 +250,18 @@ class ShLexer:
             else:
                 return
 
-    def _command(self, line: int) -> Command:
+    def _command(self, line: int, start: int = -1) -> Command:
+        """The command being read; a new one when `start` is where its first word begins."""
         if self.current is None:
-            self.current = Command(line, stdin=Stdin("a pipe", line=line) if self.piped else None)
+            token, after_a_word, end = self.after
+            stdin = Stdin("a pipe", line=line) if self.piped else None
+            self.current = Command(line, stdin=stdin, follows=token, glued=after_a_word and start == end)
             self.piped = False
         return self.current
+
+    def _separated(self, token: str) -> None:
+        """Note what ends the command being read, before the position moves past it."""
+        self.after = (token, self.word_end == self.pos, self.pos + len(token))
 
     def _end(self) -> None:
         if self.current is not None and (self.current.words or self.current.stdin):
@@ -254,12 +270,14 @@ class ShLexer:
         if not self.closers:
             self.read_to = self.pos
 
-    def _newline(self, _prefix: str) -> None:
+    def _newline(self, prefix: str) -> None:
+        self._separated(prefix)
         self.pos += 1
         self._bodies()
         self._end()
 
     def _separator(self, prefix: str) -> None:
+        self._separated(prefix)
         self.pos += len(prefix)
         self._end()
 
@@ -277,7 +295,8 @@ class ShLexer:
         self._command(line).words.append(Word(found.group(), line))
         self.pos = self.word_end = found.end()
 
-    def _pipe(self, _prefix: str) -> None:
+    def _pipe(self, prefix: str) -> None:
+        self._separated(prefix)
         self.pos += 1
         self._end()
         self.piped = True
@@ -358,7 +377,7 @@ class ShLexer:
         start = self.pos
         word = self._read_word()
         if word.text or word.quoted:
-            self._command(word.line).words.append(word)
+            self._command(word.line, start).words.append(word)
             self.word_end = self.pos
         elif self.pos == start:
             self.pos += 1
@@ -456,13 +475,13 @@ class ShLexer:
 
     def _substitution(self, closer: str, opened: int) -> None:
         """Read the commands of a substitution into the same list."""
-        outer, mark = (self.current, self.piped), len(self.commands)
-        self.current, self.piped = None, False
+        outer, mark = (self.current, self.piped, self.after), len(self.commands)
+        self.current, self.piped, self.after = None, False, ("", False, -1)
         self.closers.append(closer)
         closed = self._commands(closer)
         self._end()
         self.closers.pop()
-        self.current, self.piped = outer
+        self.current, self.piped, self.after = outer
         if not closed:
             del self.commands[mark:]
             raise _Unclosed("substitution", opened)

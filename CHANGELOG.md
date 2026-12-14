@@ -1408,6 +1408,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/check-curl-openapi.py` refuses a curl command with a data option
   in what an open quote, substitution or here-document cuts, wherever in it,
   and one that stands inside a quoted string running over a line break.
+- **The curl guard refuses a body cut off by an unquoted `&`** (tooling,
+  2026-12-14). `curl -X PUT .../points?wait=true&ordering=strong -d '{...}'`
+  is two commands for a shell: the `&` runs the first half in the background
+  and the body is never sent. The guard read the second half as a command
+  that is not curl's and said nothing. A command that follows a curl
+  command, is separated from it by an `&` with no blank on either side, and
+  carries a data option is now a finding that tells the writer to quote the
+  URL. `curl ... & docker run -d ...` stays two commands.
 - **The curl guard reads a cmd block as cmd.exe does** (tooling,
   2026-12-14). In a block labelled `cmd`, `bat`, `batch` or `dos`, a quote
   was carried over the line break as in a POSIX shell, and `rem` became a
