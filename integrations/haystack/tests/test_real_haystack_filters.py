@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import itertools
 import random
+from importlib.metadata import version as installed_version
 
 import pytest
 
@@ -82,8 +83,25 @@ def _trees(count: int, seed: int = 20260):
     return [_tree(rng, 3) for _ in range(count)]
 
 
-def _reference(filters: dict):
-    return sorted(doc.id for doc in DOCS if document_matches_filter(filters, doc))
+def _reference(filters: dict, docs=DOCS):
+    return sorted(doc.id for doc in docs if document_matches_filter(filters, doc))
+
+
+# The haystack-ai release from which the reference filter reads each of the
+# points its releases do not agree on. The store's reading does not move with
+# the installed haystack-ai: its tests assert it directly. Where a test also
+# says what the reference does on one of these points, it asks here which
+# side the installed reference is on, and nowhere else.
+REFERENCE_SINCE = {
+    "== parses ISO dates": (3, 1),
+    "a boolean is not a number": (3, 6),
+}
+
+
+def reference_reads(trait: str) -> bool:
+    """Whether the installed reference filter has `trait`."""
+    release = tuple(int(part) for part in installed_version("haystack-ai").split(".")[:2])
+    return release >= REFERENCE_SINCE[trait]
 
 
 @pytest.fixture(scope="module")
@@ -265,15 +283,56 @@ def test_a_document_field_the_store_does_not_keep_as_a_payload_field_is_refused(
 # ---------------------------------------------------------------------------
 
 
-def test_a_boolean_is_not_a_number_in_the_store(store):
-    """Python has ``True == 1``; the engine keeps booleans and numbers apart."""
-    one = Document(id="one", content="one", embedding=embed("one"), meta={"n": 1})
-    leaf = {"field": "meta.n", "operator": "==", "value": True}
+MIXED = [
+    Document(id="t", content="t", embedding=embed("t"), meta={"flag": True, "n": 1}),
+    Document(id="f", content="f", embedding=embed("f"), meta={"flag": False, "n": 0}),
+    Document(id="two", content="two", embedding=embed("two"), meta={"flag": None, "n": 2}),
+    Document(id="none", content="none", embedding=embed("none"), meta={}),
+]
+EVERY_MIXED = ["f", "none", "t", "two"]
+# leaf -> what the store selects: a boolean equals no number, a number no boolean.
+BOOLEAN_AGAINST_NUMBER = [
+    ({"field": "meta.flag", "operator": "==", "value": 1}, []),
+    ({"field": "meta.flag", "operator": "==", "value": 0}, []),
+    ({"field": "meta.flag", "operator": "==", "value": 1.0}, []),
+    ({"field": "meta.flag", "operator": "!=", "value": 1}, EVERY_MIXED),
+    ({"field": "meta.flag", "operator": "in", "value": [1, 0]}, []),
+    ({"field": "meta.flag", "operator": "not in", "value": [1, 0]}, EVERY_MIXED),
+    ({"field": "meta.flag", "operator": ">=", "value": 0}, []),
+    ({"field": "meta.flag", "operator": "<", "value": 2}, []),
+    ({"field": "meta.n", "operator": "==", "value": True}, []),
+    ({"field": "meta.n", "operator": "==", "value": False}, []),
+    ({"field": "meta.n", "operator": "!=", "value": True}, EVERY_MIXED),
+    ({"field": "meta.n", "operator": "in", "value": [True, False]}, []),
+    ({"field": "meta.n", "operator": "not in", "value": [True, False]}, EVERY_MIXED),
+]
 
-    assert document_matches_filter(leaf, one)
-    assert _ids(store, leaf) == []
-    assert _ids(store, {"field": "meta.flag", "operator": "==", "value": 1}) == []
-    assert _ids(store, {"field": "meta.flag", "operator": "<", "value": 2}) == []
+
+@pytest.fixture
+def mixed(make_store):
+    built = make_store("mixed")
+    built.write_documents(MIXED)
+    built.flush()
+    return built
+
+
+@pytest.mark.parametrize(("leaf", "selected"), BOOLEAN_AGAINST_NUMBER)
+def test_a_boolean_is_not_a_number_in_the_store(mixed, leaf, selected):
+    """The store's own rule, whatever haystack-ai is installed: a flag that
+    is ``True`` is not the number 1, and the number 1 is not ``True``."""
+    assert _ids(mixed, leaf) == selected
+
+
+@pytest.mark.parametrize(("leaf", "selected"), BOOLEAN_AGAINST_NUMBER)
+def test_the_reference_keeps_booleans_and_numbers_apart_from_haystack_3_6(
+    leaf, selected
+):
+    """Before haystack-ai 3.6.0 the reference followed Python's
+    ``True == 1`` and these leaves were a difference; from 3.6.0 it reads
+    them as the store does."""
+    agrees = _reference(leaf, MIXED) == selected
+
+    assert agrees is reference_reads("a boolean is not a number")
 
 
 def test_strings_are_ordered_as_text_not_as_dates(store, make_store):
@@ -292,9 +351,11 @@ def test_strings_are_ordered_as_text_not_as_dates(store, make_store):
     # Same spelling on both sides: text order is date order.
     assert ids({"field": "meta.day", "operator": ">", "value": "2024-01-15"}) == ["feb"]
     # Two spellings of one instant are two strings.
+    # (The reference parses both as dates, from haystack-ai 3.1.0.)
     same_day = {"field": "meta.day", "operator": "==", "value": "2024-01-01"}
-    assert document_matches_filter(same_day, Document(meta={"day": "2024-01-01T00:00:00"}))
+    midnight = Document(meta={"day": "2024-01-01T00:00:00"})
     assert ids(same_day) == []
+    assert document_matches_filter(same_day, midnight) is reference_reads("== parses ISO dates")
     # The reference refuses to order strings that are not dates; the store orders them.
     by_text = {"field": "meta.s", "operator": ">", "value": "x"}
     with pytest.raises(FilterError):

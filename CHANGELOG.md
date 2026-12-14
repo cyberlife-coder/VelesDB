@@ -298,8 +298,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   against a boolean value — the admitted engines do not order booleans
   alike — and a `Document` attribute that is not a payload field
   (`embedding`, `score`, `blob`, `sparse_embedding`). The differences that
-  remain (a boolean is not a number, strings are compared as text and not as
-  dates) are listed in the README. **What to change:** nothing for a filter
+  remain are listed in the README with the haystack-ai releases they hold
+  for: a boolean is not a number (a difference from the reference before
+  haystack-ai 3.6.0, which reads it as the store does), and strings are
+  compared as text and not as dates (for equality, a difference from
+  haystack-ai 3.1.0 on). The suite passes on haystack-ai 2.0.0 and on 3.6.0;
+  one helper in the tests knows which side the installed reference is on.
+  **What to change:** nothing for a filter
   that meant what Haystack defines; a filter written against the old
   `== None` (explicit nulls only) or against `meta.flag > False` is
   rewritten with `==` / `!=`.

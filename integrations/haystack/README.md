@@ -157,20 +157,29 @@ document without the field holds `None` there, so `!=` and `not in` select it,
 the package admits: the translation does not lean on the engine's own reading
 of an absent field, which is not the same from one release to the next. The
 tests compare generated filters with the reference on the floor wheel and on
-the current engine. The differences that remain:
+the current engine, with the oldest haystack-ai the package admits and with
+the current one. The store's reading does not change with the installed
+haystack-ai; the reference's did, twice, so two of the differences that
+remain depend on the haystack-ai you run:
 
-- **Booleans are not numbers.** Python has `True == 1`; the engine keeps them
-  apart, so `meta.flag == 1` does not select a document whose flag is `True`,
-  and an ordering of a boolean field against a number selects nothing.
+- **Booleans are not numbers.** `meta.flag == 1` does not select a document
+  whose flag is `True`, `meta.n == True` does not select one whose `n` is
+  `1`, and an ordering of a boolean field against a number selects nothing.
+  haystack-ai 3.6.0 and later read these the same way. Before 3.6.0 the
+  reference followed Python's `True == 1` and selected them: there it is a
+  difference.
 - **An ordering against a boolean value is refused** (`meta.flag > False`
   raises `ValueError`): the releases the package admits do not order booleans
   the same way. Compare with `==` / `!=`.
-- **Strings are compared as text.** The reference parses ISO dates on both
-  sides: two spellings of one instant (`"2024-01-01"` and
-  `"2024-01-01T00:00:00"`) are equal for it and different here, and `>` / `<`
-  follow text order — date order when every value has the same spelling. The
-  reference refuses to order strings that are not dates; the store orders
-  them as text.
+- **Strings are compared as text.** For `==`, `!=`, `in` and `not in`,
+  haystack-ai 3.1.0 and later parse ISO dates on both sides, so two
+  spellings of one instant (`"2024-01-01"` and `"2024-01-01T00:00:00"`) are
+  equal for the reference and different here; before 3.1.0 the reference
+  compared the text too. For `>` / `<` the reference parses dates on every
+  release (and reads a partial date such as `"2024"` differently from one
+  release to the next); here they follow text order — date order when every
+  value has the same spelling. The reference refuses to order strings that
+  are not dates; the store orders them as text.
 - **What the reference refuses for the data it meets** (ordering a number
   against a stored string, for instance) selects nothing here instead. Refused
   like the reference, with a `ValueError`: a comparison without a `value`, an
