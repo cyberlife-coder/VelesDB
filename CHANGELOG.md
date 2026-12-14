@@ -1989,6 +1989,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **LlamaIndex, Haystack: a point written outside the store has one id on
+  every path** (integrations, 2026-12-14). A point without the store's id
+  field (`node_id`, `_doc_id`) — written by the binding's `upsert`, a REST
+  client, a migration — was read back under the decimal of its point id and
+  reached by `get_nodes` / `delete_nodes` / `delete_documents` with that id,
+  but `query(node_ids=...)`, `get_nodes` / `delete_nodes` with `filters`,
+  and a Haystack filter on `id` selected on the payload field: "nothing"
+  for that id, or the point under `!=`. After: one rule decides the id a
+  point stands for (`velesdb_common.ids.stored_id`, LangChain included);
+  a selection by id that goes through the engine's filter, which has no
+  point-id field, is refused with a `ValueError` naming the point on a
+  collection that holds such a point
+  (`refuse_filtered_ids_without_field`). Selecting by ids alone still
+  reaches it.
+
 - **Integrations: two stores on one path in one process share one database
   handle** (integrations, 2026-12-14). Every store, memory and graph helper
   opened its own `velesdb.Database`, and the engine admits one handle per

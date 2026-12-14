@@ -12,7 +12,7 @@ from langchain_core.documents import Document
 
 # Re-export shared helpers so existing intra-package imports keep working.
 from velesdb_common.aggregates import is_aggregate_row
-from velesdb_common.ids import make_initial_id_counter  # noqa: F401
+from velesdb_common.ids import make_initial_id_counter, stored_id  # noqa: F401
 from velesdb_common.database import open_database
 from velesdb_common.graph import (  # noqa: F401
     build_graph_rest_payload,
@@ -60,8 +60,8 @@ def result_to_doc(result: dict) -> Document:
     payload = result.get("payload") or {}
     metadata = {k: v for k, v in payload.items() if k not in (TEXT_FIELD, ID_FIELD)}
     doc_id = payload.get(ID_FIELD)
-    if doc_id is None and result.get("id") is not None:
-        doc_id = str(result["id"])
+    if result.get("id") is not None:
+        doc_id = stored_id(result, ID_FIELD)
     return Document(id=doc_id, page_content=payload.get(TEXT_FIELD, ""), metadata=metadata)
 
 

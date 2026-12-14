@@ -33,7 +33,7 @@ is specific to a framework.
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Optional, Set
 
 from velesdb_common.security import ALLOWED_CONDITION_TYPES
 
@@ -46,6 +46,7 @@ __all__ = [
     "as_filter",
     "compare",
     "differs",
+    "fields_read",
     "is_not_null",
     "is_null",
     "member",
@@ -121,6 +122,19 @@ def negate(condition: dict) -> dict:
     false: build what goes under it with ``exact=True``.
     """
     return {"type": "not", "condition": condition}
+
+
+def fields_read(engine_filter: Optional[dict]) -> Set[str]:
+    """Every payload field an engine filter (or condition) reads."""
+    if not engine_filter:
+        return set()
+    found = {engine_filter["field"]} if isinstance(engine_filter.get("field"), str) else set()
+    children = list(engine_filter.get("conditions") or [])
+    if isinstance(engine_filter.get("condition"), dict):
+        children.append(engine_filter["condition"])
+    for child in children:
+        found |= fields_read(child)
+    return found
 
 
 def as_filter(condition: Optional[dict]) -> Optional[dict]:

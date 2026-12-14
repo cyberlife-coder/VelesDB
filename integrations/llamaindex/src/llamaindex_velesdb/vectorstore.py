@@ -34,6 +34,7 @@ from llamaindex_velesdb.security import (
 from velesdb_common.arguments import refuse_unknown_kwargs
 from velesdb_common.collection_admin import CollectionAdminMixin, Setting
 from velesdb_common.scores import metric_higher_is_better, to_similarity
+from velesdb_common.ids import refuse_filtered_ids_without_field, stored_id
 from velesdb_common.statements import quote_identifier
 from llamaindex_velesdb._common import open_database as _open_database, point_id
 from llamaindex_velesdb.filter_ops import metadata_filters_to_core_filter
@@ -250,6 +251,20 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         """The node's metadata: the payload without the store's own fields."""
         return {k: v for k, v in payload.items() if k not in _PAYLOAD_FIELDS}
 
+    def _refuse_unselectable(self, node_ids: Optional[List[str]]) -> None:
+        """Refuse ``node_ids`` that a filter would answer wrong.
+
+        Node ids given with a filter, or to a search, select on the payload's
+        ``node_id``; a point written outside the store has none, and is read
+        under its point id (:func:`velesdb_common.ids.stored_id`). Such a
+        selection is refused (:func:`velesdb_common.ids.refuse_filtered_ids_without_field`)
+        rather than answered "nothing" for that id.
+        """
+        if node_ids:
+            collection = self._open_existing_collection()
+            if collection is not None:
+                refuse_filtered_ids_without_field(collection, "node_id")
+
     @classmethod
     def _node_from_result(cls, result: dict) -> TextNode:
         """Convert a VelesDB search result to a TextNode.
@@ -261,7 +276,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         """
         payload = result.get("payload", {})
         text = payload.get("text", "")
-        node_id = payload.get("node_id", str(result.get("id", "")))
+        node_id = stored_id(result, "node_id")
         node = TextNode(text=text, id_=node_id, metadata=cls._metadata_from_payload(payload))
         ref_doc_id = payload.get("ref_doc_id")
         if ref_doc_id is not None:
@@ -504,6 +519,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         if filters is None:
             collection.delete([point_id(node_id) for node_id in node_ids])
             return
+        self._refuse_unselectable(node_ids)
         _delete_points(collection, core_filter)
 
     def clear(self) -> None:
@@ -633,6 +649,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         collection = self._open_existing_collection()
         if collection is None:
             return []
+        self._refuse_unselectable(node_ids)
         selected = iter_points(collection, nodes_filter(filters, node_ids))
         return [self._node_from_result(point) for point in selected]
 

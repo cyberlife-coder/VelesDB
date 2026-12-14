@@ -208,7 +208,11 @@ integer by the first 8 bytes of its SHA-256; two IDs meeting on one point is
 improbable but possible, and a `ValueError` is raised at write time when it
 is detected, in the batch or against a stored document. A point written
 without this store (no `_doc_id` in its payload) is read back as the
-document whose ID is the decimal of its point id.
+document whose ID is the decimal of its point id, and `delete_documents`
+reaches it by that ID. A filter on `id` cannot select it — the engine's
+filter reads payload fields and has no point-id field — so on a collection
+that holds such a point a filter on `id` is refused with a `ValueError`
+instead of answering wrong.
 
 **Note on `meta`:** A document's `meta` is stored whole next to its content,
 flat in the point's payload. The store writes `_doc_id` and `content` itself,

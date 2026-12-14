@@ -319,7 +319,7 @@ refuses the query — so a retriever option is never silently dropped:
 | `query_embedding` | Required in `DEFAULT` and `HYBRID`; a query without one is a `ValueError`, not an empty result |
 | `query_str` | Required in `HYBRID` and `TEXT_SEARCH` |
 | `similarity_top_k` | Number of results; below 1 is refused |
-| `filters`, `node_ids`, `doc_ids` | Restrict the query together, in every mode. An empty id list restricts nothing |
+| `filters`, `node_ids`, `doc_ids` | Restrict the query together, in every mode. An empty id list restricts nothing. A point written without this store (no `node_id` in its payload) is read as the node whose id is the decimal of its point id; `get_nodes(ids)` and `delete_nodes(ids)` alone reach it, but `node_ids` with a filter or in a query select on the payload field, and on a collection holding such a point they are refused with a `ValueError` instead of answering "nothing" |
 | `alpha` | `HYBRID`: weight of the vector ranking (0.0–1.0, default 0.5). Refused in the other modes |
 | `hybrid_top_k` | `HYBRID`: number of results, in place of `similarity_top_k`. Refused in the other modes |
 | `sparse_top_k`, `mmr_threshold`, `output_fields`, `embedding_field` | Refused when set: the store has nothing to do with them |

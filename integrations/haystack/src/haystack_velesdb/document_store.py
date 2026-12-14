@@ -21,7 +21,8 @@ from velesdb_common.collection_admin import CollectionAdminMixin, Setting
 from velesdb_common.database import open_database
 from velesdb_common.payload import merge_metadata
 from velesdb_common.fusion import optional_fusion_strategy
-from velesdb_common.ids import point_id
+from velesdb_common.filters import fields_read
+from velesdb_common.ids import point_id, refuse_filtered_ids_without_field, stored_id
 from velesdb_common.scores import (
     fused_higher_is_better,
     score_to_similarity,
@@ -146,9 +147,7 @@ def _result_to_doc(
     :meth:`delete_documents` and a rewrite reach it.
     """
     payload = result.get("payload") or {}
-    doc_id = payload.get("_doc_id")
-    if doc_id is None:
-        doc_id = str(result["id"])
+    doc_id = stored_id(result, "_doc_id")
     content = payload.get("content")
     meta = {k: v for k, v in payload.items() if k not in _RESERVED_PAYLOAD_KEYS}
     score = _doc_score(
@@ -158,6 +157,17 @@ def _result_to_doc(
         higher_is_better=higher_is_better,
     )
     return Document(id=doc_id, content=content, meta=meta, score=score)
+
+
+def _refuse_unselectable(collection: Any, veles_filter: Optional[dict]) -> None:
+    """Refuse a filter on ``id`` that a point without ``_doc_id`` would make wrong.
+
+    Such a point is read under its point id (:func:`_result_to_doc`); a
+    filter on ``id`` reads the payload's ``_doc_id`` and cannot see it
+    (:func:`velesdb_common.ids.refuse_filtered_ids_without_field`).
+    """
+    if "_doc_id" in fields_read(veles_filter):
+        refuse_filtered_ids_without_field(collection, "_doc_id")
 
 
 def _refuse_reserved_meta(documents: List[Document]) -> None:
@@ -469,6 +479,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         documents: List[Document] = []
         if col is None:
             return documents
+        _refuse_unselectable(col, veles_filter)
         for batch in col.scroll(filter=veles_filter):
             for raw in batch:
                 if len(documents) >= self._scroll_limit:
@@ -698,11 +709,12 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         require_count("top_k", top_k, minimum=0)
         veles_filter = translate_filters(filters)
         strategy = optional_fusion_strategy(fusion, fusion_params)
-        if strategy is not None:
-            return self._fusion_retrieval(query_embedding, top_k, veles_filter, fusion, strategy)
         collection = self._open_existing_collection()
         if collection is None:
             return []
+        _refuse_unselectable(collection, veles_filter)
+        if strategy is not None:
+            return self._fusion_retrieval(query_embedding, top_k, veles_filter, fusion, strategy)
         results: List[dict] = collection.search_request(
             velesdb.SearchOptions(
                 vector=query_embedding,
@@ -729,8 +741,6 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         *veles_filter* is the translated filter, or ``None``.
         """
         collection = self._open_existing_collection()
-        if collection is None:
-            return []
         results: List[dict] = collection.multi_query_search(
             vectors=[query_embedding],
             top_k=top_k,

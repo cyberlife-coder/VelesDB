@@ -25,7 +25,7 @@ import hashlib
 import re
 import secrets
 import time
-from typing import Union
+from typing import Any, Mapping, Union
 
 from velesdb_common._binding import binding_names
 
@@ -135,3 +135,46 @@ def stable_hash_id(value: str, *, algorithm: str = "sha256") -> int:
     if algorithm == "fnv1a":
         return _core_hash_id(value)
     raise ValueError(f"Unknown stable_hash_id algorithm: {algorithm!r} (expected 'sha256' or 'fnv1a')")
+
+
+def stored_id(point: Mapping[str, Any], field: str) -> str:
+    """The document or node id a stored point stands for.
+
+    The one rule of every read: the payload's ``field`` (``node_id``,
+    ``_doc_id``), which every point a store writes carries; else the decimal
+    of the point id — a point written by another path (the binding's
+    ``upsert``, a REST client, a migration) — the string :func:`point_id`
+    reads back as that same point, so a delete or a rewrite by that id
+    reaches it.
+    """
+    payload = point.get("payload") or {}
+    found = payload.get(field)
+    return str(point["id"]) if found is None else str(found)
+
+
+def refuse_filtered_ids_without_field(collection: Any, field: str) -> None:
+    """Refuse a filter that selects by id where a point carries no ``field``.
+
+    :func:`stored_id` reads such a point under its point id, and a lookup or
+    a delete by ids reaches it through :func:`point_id`. A filter cannot:
+    the engine's filter reads payload fields and has no point-id field, so a
+    filter on ``field`` would answer "nothing" for that id, or select it
+    under "differs". The selection is refused rather than answered wrong.
+
+    Args:
+        collection: The stored collection (``scroll_batch`` is read).
+        field: The payload field the store keeps its ids in.
+
+    Raises:
+        ValueError: The collection holds a point without ``field``.
+    """
+    missing = {"condition": {"type": "is_null", "field": field}}
+    points, _cursor = collection.scroll_batch(None, 1, missing)
+    if points:
+        raise ValueError(
+            f"Point {points[0]['id']} of this collection carries no '{field}' field "
+            "(it was written outside the store): it is read under its point id, "
+            f"and a filter on '{field}' cannot select it — the engine's filter has "
+            "no point-id field. Select such points by id alone, or rewrite them "
+            "through the store."
+        )

@@ -148,6 +148,7 @@ class SearchOpsMixin:
         """
         mode = query_mode(query)
         refuse_unread_fields(query, mode)
+        self._refuse_unselectable(getattr(query, "node_ids", None))
         if mode == "default":
             refuse_unknown_kwargs("query", kwargs, DENSE_OPTIONS)
             return self._dense_query(query, kwargs)
@@ -395,6 +396,8 @@ class SearchOpsMixin:
         validate_batch_size(len(queries))
 
         searches = [_dense_query_plan(query) for query in queries]
+        for query in queries:
+            self._refuse_unselectable(getattr(query, "node_ids", None))
         collection = self._stored_collection(len(searches[0]["vector"]))
         if collection is None:
             return [_empty_result() for _ in queries]
