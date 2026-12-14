@@ -146,7 +146,7 @@ fn a_filtered_near_honours_its_rerank_option() {
     }
 }
 
-/// Under Euclidean, DotProduct and Hamming the graph's score is the stored
+/// Under Euclidean, `DotProduct` and Hamming the graph's score is the stored
 /// vector's: a row carries one score whatever the depth and the sort key,
 /// as under the rounded metrics.
 #[test]

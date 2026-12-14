@@ -133,11 +133,11 @@ fn a_pq_candidate_without_a_code_is_the_one_scored_on_its_stored_vector() {
     let (scored, rescored) =
         collection.rescore_pq_candidates(&query, 4, metric, walked.clone(), true);
     assert_eq!(rescored, 1, "the row without a code, and it alone");
-    let stored = collection
+    let expected = collection
         .storage
         .index
         .rerank_candidates_simd(&query, &[ScoredResult::new(2, 0.0)]);
-    assert_eq!(score_of(&scored, 2), Some(stored[0].score.to_bits()));
+    assert_eq!(score_of(&scored, 2), Some(expected[0].score.to_bits()));
     assert_ne!(score_of(&scored, 1), Some(0.5_f32.to_bits()));
     assert_ne!(score_of(&scored, 3), Some(0.5_f32.to_bits()));
     assert_eq!(score_of(&scored, 99), None, "no stored vector, no row");
