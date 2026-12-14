@@ -121,13 +121,9 @@ impl HnswIndex {
         Ok(rows)
     }
 
-    /// `rows`, each with the score of its stored vector, clamped to the
-    /// metric's range as the scan of a bitmap's rows scores, best first.
+    /// `rows`, each with the score of its stored vector, best first.
     fn rescore_and_sort(&self, query: &[f32], rows: &mut Vec<ScoredResult>) {
         *rows = self.rerank_candidates_simd(query, rows);
-        for row in rows.iter_mut() {
-            row.score = self.metric.clamp_score(row.score);
-        }
         self.metric.sort_scored_results(rows);
     }
 

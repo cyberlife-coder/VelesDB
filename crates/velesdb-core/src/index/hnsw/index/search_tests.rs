@@ -144,3 +144,82 @@ fn a_node_a_delete_left_behind_does_not_take_the_only_place() {
         }
     }
 }
+
+/// A Jaccard index whose vectors carry negative components: on such rows the
+/// kernel's ratio of minima to maxima leaves `[0, 1]`.
+#[cfg(feature = "persistence")]
+fn jaccard_with_negative_weights() -> (super::HnswIndex, Vec<Vec<f32>>) {
+    use crate::index::VectorIndex;
+    let index = super::HnswIndex::new(4, DistanceMetric::Jaccard).expect("test: index");
+    let vectors: Vec<Vec<f32>> = (0u16..300)
+        .map(|id| {
+            let f = f32::from(id);
+            vec![-(f % 7.0) - 1.0, 2.0, (f * 0.37).sin(), 1.0]
+        })
+        .collect();
+    for (id, vector) in (0u64..).zip(&vectors) {
+        index.insert(id, vector);
+    }
+    (index, vectors)
+}
+
+/// A row's exact score has one owner: whatever path reads it — a short page,
+/// a page past half the index, an adaptive walk, the bitmap walk, the
+/// exhaustive scan — it is the score its stored vector gives it, inside the
+/// metric's declared range.
+#[cfg(feature = "persistence")]
+#[test]
+fn a_jaccard_row_scores_in_range_and_alike_on_every_path() {
+    use crate::SearchQuality;
+    let (index, vectors) = jaccard_with_negative_weights();
+    let query = [-1.0_f32, 2.0, 0.3, 1.0];
+    let (low, high) = DistanceMetric::Jaccard
+        .score_range()
+        .expect("test: bounded");
+    let raw = |v: &[f32]| crate::simd_native::jaccard_similarity_native(&query, v);
+    assert!(
+        vectors.iter().any(|v| !(low..=high).contains(&raw(v))),
+        "premise: the kernel leaves the range on some row"
+    );
+    let every: roaring::RoaringBitmap = (0u32..300).collect();
+    let adaptive = SearchQuality::Adaptive {
+        min_ef: 32,
+        max_ef: 512,
+    };
+    for k in [10_usize, 200] {
+        let reads = [
+            (
+                "balanced",
+                index.search_with_quality(&query, k, SearchQuality::Balanced),
+            ),
+            ("adaptive", index.search_with_quality(&query, k, adaptive)),
+            (
+                "perfect",
+                index.search_with_quality(&query, k, SearchQuality::Perfect),
+            ),
+            (
+                "bitmap",
+                index.search_with_quality_and_bitmap(&query, k, SearchQuality::Balanced, &every),
+            ),
+        ];
+        for (read, rows) in reads {
+            let rows = rows.expect("test: search");
+            assert!(!rows.is_empty(), "{read} k={k}");
+            for row in rows {
+                let stored = &vectors[usize::try_from(row.id).expect("test: id")];
+                assert!(
+                    (low..=high).contains(&row.score),
+                    "{read} k={k} row {}: {} out of range",
+                    row.id,
+                    row.score
+                );
+                assert_eq!(
+                    row.score.to_bits(),
+                    index.score_as_stored(&query, stored).to_bits(),
+                    "{read} k={k} row {}",
+                    row.id
+                );
+            }
+        }
+    }
+}

@@ -70,20 +70,11 @@ impl HnswIndex {
         Ok(results)
     }
 
-    /// The exact score of `vector` against `query` in the index's result
-    /// space: its distance, clamped to the metric's range as graph results
-    /// are. The one scoring rule for every exhaustive scan.
-    #[inline]
-    pub(crate) fn score(&self, query: &[f32], vector: &[f32]) -> f32 {
-        self.metric
-            .clamp_score(self.compute_distance(query, vector))
-    }
-
     /// The score the index gives `vector` once it stores it, for a vector
     /// read from the collection's storage. The graph keeps a Cosine vector
     /// normalized, so the vector is put in that form first — the kernel of
     /// the insert, on the same bits — and scored as every exhaustive scan
-    /// scores ([`Self::score`]). A row not indexed yet, and a row a scan
+    /// scores ([`Self::compute_distance`]). A row not indexed yet, and a row a scan
     /// scores outside the index, then carry bit for bit the score the
     /// index's own search gives them.
     ///
@@ -93,14 +84,14 @@ impl HnswIndex {
     #[cfg(feature = "persistence")]
     pub(crate) fn score_as_stored(&self, query: &[f32], vector: &[f32]) -> f32 {
         if self.metric != crate::DistanceMetric::Cosine {
-            return self.score(query, vector);
+            return self.compute_distance(query, vector);
         }
         STORED_FORM.with(|scratch| {
             let mut stored = scratch.borrow_mut();
             stored.clear();
             stored.extend_from_slice(vector);
             crate::simd_native::normalize_inplace_native(&mut stored);
-            self.score(query, &stored)
+            self.compute_distance(query, &stored)
         })
     }
 
@@ -146,7 +137,7 @@ impl HnswIndex {
         for id in ids {
             if let Some(idx) = self.mappings.get_idx(id) {
                 if let Some(vec) = vectors.get(idx) {
-                    scored.push(ScoredResult::new(id, self.score(query, vec)));
+                    scored.push(ScoredResult::new(id, self.compute_distance(query, vec)));
                 }
             }
         }
@@ -177,7 +168,7 @@ impl HnswIndex {
                 continue;
             }
             if let Some(vec) = vectors.get(idx) {
-                scored.push(ScoredResult::new(id, self.score(query, vec)));
+                scored.push(ScoredResult::new(id, self.compute_distance(query, vec)));
             }
         }
     }

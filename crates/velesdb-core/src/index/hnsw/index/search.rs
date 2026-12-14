@@ -44,9 +44,12 @@ impl HnswIndex {
         validate_dimension_match(self.dimension, data.len())
     }
 
-    /// Computes exact SIMD distance between query and vector based on metric.
-    ///
-    /// This helper eliminates code duplication across search methods.
+    /// The exact score of a stored `vector` against `query`, in the metric's
+    /// declared range: the metric's SIMD kernel, clamped as the graph clamps
+    /// its own score. The one scorer of a stored vector on the host — every
+    /// rescoring, every exhaustive scan and [`Self::score_as_stored`] call it,
+    /// so a row carries the same bits whichever of them read it (a Jaccard
+    /// kernel can leave `[0, 1]` on vectors with negative components).
     ///
     /// # Invariant
     ///
@@ -63,13 +66,14 @@ impl HnswIndex {
     pub(crate) fn compute_distance(&self, query: &[f32], vector: &[f32]) -> f32 {
         #[cfg(feature = "internal-bench")]
         crate::index::hnsw::eval_count::record_eval();
-        match self.metric {
+        let raw = match self.metric {
             DistanceMetric::Cosine => crate::simd_native::cosine_similarity_native(query, vector),
             DistanceMetric::Euclidean => crate::simd_native::euclidean_native(query, vector),
             DistanceMetric::DotProduct => crate::simd_native::dot_product_native(query, vector),
             DistanceMetric::Hamming => crate::simd_native::hamming_distance_native(query, vector),
             DistanceMetric::Jaccard => crate::simd_native::jaccard_similarity_native(query, vector),
-        }
+        };
+        self.metric.clamp_score(raw)
     }
 
     /// Performs HNSW-only search (no reranking).

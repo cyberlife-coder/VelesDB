@@ -31,9 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   In Rust, `HnswIndex::search_with_quality`, `search_batch_parallel` and
   `search_with_quality_and_bitmap` return those scores too. Under
   Euclidean, DotProduct and Hamming the graph's score already was the stored
-  vector's, bit for bit: nothing changes. In a default build the scores of
-  one row are the same bits on every read. In a build with the `gpu`
-  feature they are while both reads pick the same scorer: rows rescored
+  vector's, bit for bit: nothing changes. A Jaccard score is inside `[0, 1]`
+  on every read: in 8.2.0 a page that rescored its rows returned the
+  kernel's raw ratio, which leaves that range on vectors with negative
+  components, while the graph and the filtered scans clamped it. In a
+  default build the scores of one row are the same bits on every read. In
+  a build with the `gpu` feature they are while both reads pick the same
+  scorer: rows rescored
   together are scored on the host, or on the device once their number times
   the dimension passes the device rerank threshold; a bounded read picks
   its scorer from its candidate pool, a read of the whole ranking from the

@@ -22,8 +22,8 @@ pub(crate) enum IndexRowScores {
     Graph,
     /// The stored vector's score, as the exhaustive scan computes it.
     Arena,
-    /// The stored vector's score, clamped to the metric's range, as the
-    /// scan of a bitmap's rows computes it.
+    /// The stored vector's score, as the scan of a bitmap's rows computes
+    /// it.
     Bitmap,
     /// The stored vector's score, as a rescoring of the walk's candidates
     /// computes it — on the device when the candidates are many enough.
@@ -251,14 +251,10 @@ impl HnswIndex {
                     let Some(v) = self.mappings.get_idx(row.id).and_then(|i| vectors.get(i)) else {
                         continue;
                     };
-                    row.score = match source {
-                        IndexRowScores::Graph => {
-                            graph.transform_score(graph.compute_distance(q, v))
-                        }
-                        IndexRowScores::Bitmap => self.score(q, v),
-                        IndexRowScores::Arena | IndexRowScores::Rerank { .. } => {
-                            self.compute_distance(q, v)
-                        }
+                    row.score = if source == IndexRowScores::Graph {
+                        graph.transform_score(graph.compute_distance(q, v))
+                    } else {
+                        self.compute_distance(q, v)
                     };
                 }
             });
