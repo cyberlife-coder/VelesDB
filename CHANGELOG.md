@@ -1395,6 +1395,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/tests/test_crate_contract_pages.py` now holds the eleven crate
   pages to the links, lints, CI legs and dependents they name.
 
+- **The curl guard no longer loses a command behind an earlier apostrophe**
+  (tooling, 2026-12-14). In a shell block, `echo it's ready` above a curl
+  command opens a quote that the first quote of the body closes. The body's
+  last quote was then the one left open, the lexer returned the text from
+  that quote on, and the guard, which looks for `curl` and a data option in
+  what an open quote cuts, found neither: the command was not read and the
+  page passed, when the JSON held no blank. With a second apostrophe further
+  down nothing was left open at all and the command was one quoted string.
+  `scripts/doc_shell_lexer.py` now returns the text from the end of the last
+  command it read whole, and each word keeps the text it was read from;
+  `scripts/check-curl-openapi.py` refuses a curl command with a data option
+  in what an open quote, substitution or here-document cuts, wherever in it,
+  and one that stands inside a quoted string running over a line break.
 - **The tuning guide says what an SQ8 collection does** (docs, 2026-12-14).
   `docs/guides/TUNING_GUIDE.md` said only RaBitQ and PQ are wired into the
   collection query path and called SQ8 a capacity mode, the opposite of

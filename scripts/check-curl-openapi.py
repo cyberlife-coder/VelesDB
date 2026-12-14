@@ -41,12 +41,16 @@ one. Then, at the top level of the body only:
   is judged like a body written in the command;
 - a quote, a substitution or a here-document that is never closed in a shell
   block or in one with no language, when the word `curl` and a data option
-  stand in what it cuts.
+  stand in what it cuts, from the command it cuts to the end of the block;
+- a quoted string that runs over a line break and holds, after it, a curl
+  command with a data option: the apostrophe of `echo it's ready` and the one
+  of `echo it's done` make one string of the command between them.
 
 Printed as `not judged` and counted, without failing: an operation whose body
 is not JSON; data that `-G` turns into a query string; on a host that is
 neither local nor a variable, a path no route matches or a body the page does
-not hold; and the same unclosed construct in a block of another language.
+not hold; and the same unclosed construct or quoted string in a block of
+another language.
 
 What is not read at all is declared in `blind_spot` of `scripts/guards.json`
 and pinned by `NotReadTests` in the self-test.
@@ -116,6 +120,7 @@ STRAY = (
     "that is not continued, and never sends this body"
 )
 WRITE_IT = "write the JSON in the command or in a here-document"
+INSIDE_A_STRING = "a curl command with a data option stands inside a quoted string"
 
 
 class CannotRun(Exception):
@@ -333,8 +338,7 @@ def _commented(comments: list[shell.Comment], language: str) -> list[shell.Comma
 
 
 def _hides_a_body(unread: shell.Unread) -> bool:
-    text = " ".join(word.text for word in unread.words) + " " + unread.text
-    return bool(CURL_IN_TEXT.search(text) and DATA_IN_TEXT.search(text))
+    return bool(CURL_IN_TEXT.search(unread.text) and DATA_IN_TEXT.search(unread.text))
 
 
 def _unclosed(region: shell.Region, unread: shell.Unread) -> Request:
@@ -348,6 +352,23 @@ def _unclosed(region: shell.Region, unread: shell.Unread) -> Request:
     return Request(unread.line, unjudged=reason)
 
 
+def _swallowed(region: shell.Region, word: shell.Word) -> Iterator[Request]:
+    """The finding for a quoted word that holds a curl command after a line break.
+
+    What follows the first line break of the word is read as a region of its
+    own: a request in it is a command the shell never runs.
+    """
+    _, line_break, rest = word.source.partition("\n")
+    if not (word.quoted and line_break and CURL_IN_TEXT.search(rest)):
+        return
+    if next(_region_requests(shell.Region(word.line + 1, region.language, rest)), None) is None:
+        return
+    if region.language in shell.SHELLS:
+        yield Request(word.line, broken=f"{INSIDE_A_STRING}: the string opens here and closes after the command")
+    else:
+        yield Request(word.line, unjudged=f"this `{region.language}` block is not shell: {INSIDE_A_STRING}, and was not read")
+
+
 def _region_requests(region: shell.Region) -> Iterator[Request]:
     """Every request a code region holds, and what in it could not be read."""
     lexed = shell.lex(region.text, region.language, region.line)
@@ -355,6 +376,8 @@ def _region_requests(region: shell.Region) -> Iterator[Request]:
     after_curl = False
     for command in sorted(commands, key=lambda command: command.line):
         yield from _command_requests(command, after_curl)
+        for word in command.words:
+            yield from _swallowed(region, word)
         after_curl = _curl_at(command) is not None
     if lexed.unread and _hides_a_body(lexed.unread):
         yield _unclosed(region, lexed.unread)

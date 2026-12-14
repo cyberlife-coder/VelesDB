@@ -112,6 +112,42 @@ class BrokenBlockTests(Verdicts):
     def test_a_here_document_never_closed_under_a_body_is_refused(self) -> None:
         self.assertRefused(fence(f"{POST} -d @- <<EOF", GOOD), "a here-document opened here is never closed", line=2)
 
+    def test_a_curl_command_swallowed_by_an_earlier_apostrophe_is_refused(self) -> None:
+        """`it's` opens a quote that the body's first quote closes. Whether the
+        body then leaves a quote open depends on the blanks it holds; the
+        verdict does not."""
+        compact = BAD.replace(" ", "")
+        for body in (BAD, compact):
+            with self.subTest(body=body):
+                self.assertRefused(fence("echo it's ready", f"{POST} -d '{body}'"), "never closed")
+                self.assertRefused(fence("$ ./setup", "Don't worry", f"$ {POST} -d '{body}'", language="console"), "never closed")
+        self.assertRefused(fence('echo say "hi', f'{POST} -d "{compact.replace(chr(34), chr(92) + chr(34))}"'), "never closed")
+
+    def test_a_quote_never_closed_inside_a_substitution_of_a_curl_command_is_refused(self) -> None:
+        self.assertRefused(fence(f"{POST} -d \"$(cat 'body.json)\""), "never closed")
+
+    def test_a_curl_command_inside_a_quote_that_closes_is_refused(self) -> None:
+        """The balanced variant: a second apostrophe after the command closes
+        what the first opened, nothing is left open, and the command is one
+        quoted string."""
+        inside = "a curl command with a data option stands inside a quoted string"
+        compact = BAD.replace(" ", "")
+        self.assertRefused(fence("echo it's fine", f"{POST} -d '{compact}'", "echo it's done"), inside, line=2)
+        self.assertRefused(fence("echo it's fine", f"{POST} -d '{BAD}'", "echo that's all"), inside, line=2)
+        self.assertRefused(fence('echo "start', f"sudo {POST} --json '{GOOD}'", 'echo end"'), inside, line=2)
+        self.assertRefused(fence("sh -c '", f"  {POST} -d x", "'"), inside, line=2)
+
+    def test_a_quote_over_several_lines_that_holds_no_curl_body_is_not_a_finding(self) -> None:
+        self.assertAccepted(fence("echo 'line one", "line two'", f"{POST} -d '{GOOD}'"))
+        self.assertAccepted(fence(f"{POST} -d '{{", '  "name": "docs",', '  "dimension": 4', "}'"))
+        self.assertUnseen(fence("echo 'see", f"curl {URL}", "for the list'"))
+        self.assertUnseen(fence("git commit -m 'fix", "", "-d is the data option of curl'"))
+
+    def test_a_curl_command_inside_a_quote_of_other_code_is_reported_not_refused(self) -> None:
+        page = fence('SCRIPT = """', f"{POST} -d x", '"""', language="python")
+        self.assertNotJudged(page, "this `python` block is not shell")
+        self.assertIn("stands inside a quoted string", page_verdicts(page)[0][2])
+
     def test_a_quote_never_closed_that_hides_no_body_is_not_a_finding(self) -> None:
         self.assertUnseen(fence("echo 'starting", "ls -l"))
         self.assertUnseen(fence("echo 'starting", f"curl {URL}"))

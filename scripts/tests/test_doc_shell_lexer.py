@@ -238,10 +238,44 @@ class UnreadTests(unittest.TestCase):
         lexed = lexer.lex("curl a\necho 'open\ncurl b\n", "sh")
         self.assertEqual([[word.text for word in command.words] for command in lexed.commands], [["curl", "a"]])
 
-    def test_the_words_of_the_command_it_cuts_and_the_text_after_are_given(self) -> None:
-        found = lexer.lex("curl a -d '{\"k\": 1}\nmore\n", "sh").unread
-        self.assertEqual([word.text for word in found.words], ["curl", "a", "-d"])
-        self.assertEqual(found.text, "'{\"k\": 1}\nmore\n")
+    def text(self, region: str, language: str = "sh") -> str:
+        return lexer.lex(region, language).unread.text
+
+    def test_the_text_given_starts_at_the_command_it_cuts(self) -> None:
+        self.assertEqual(self.text("curl a -d '{\"k\": 1}\nmore\n"), "curl a -d '{\"k\": 1}\nmore\n")
+        self.assertEqual(self.text("curl a\necho ok; cat 'open\ncurl b\n"), " cat 'open\ncurl b\n")
+
+    def test_what_a_closed_quote_swallowed_before_the_open_one_is_in_the_text(self) -> None:
+        """`it's` opens a quote the body's first quote closes: the curl
+        command is inside the word in progress, and the quote left open is
+        the body's last one."""
+        region = "curl a\necho it's ready\ncurl b -d '{\"k\":1}'\n"
+        found = lexer.lex(region, "sh").unread
+        self.assertEqual((found.what, found.line), ("quote", 3))
+        self.assertEqual(found.text, "echo it's ready\ncurl b -d '{\"k\":1}'\n")
+
+    def test_the_text_starts_at_the_outer_command_when_a_substitution_is_cut(self) -> None:
+        self.assertEqual(self.text("echo ok\ncurl b -d \"$(cat 'x)\"\n"), "curl b -d \"$(cat 'x)\"\n")
+        self.assertEqual(self.text("echo ok\nX=$(curl b -d '{}'\n"), "X=$(curl b -d '{}'\n")
+
+    def test_the_text_starts_at_the_command_a_here_document_feeds(self) -> None:
+        self.assertEqual(self.text("echo ok\ncurl b -d @- <<EOF\nbody\n"), "curl b -d @- <<EOF\nbody\n")
+
+
+class SourceTests(unittest.TestCase):
+    """A word keeps the text it was read from, quotes and line breaks included."""
+
+    def sources(self, text: str, language: str = "sh") -> list[str]:
+        return [word.source for command in lexer.lex(text, language).commands for word in command.words]
+
+    def test_a_word_keeps_its_quotes_and_escapes(self) -> None:
+        self.assertEqual(self.sources("curl 'a b' \"c\\\"d\" e\\ f\n"), ["curl", "'a b'", '"c\\"d"', "e\\ f"])
+
+    def test_a_quote_that_runs_over_a_line_break_is_one_source(self) -> None:
+        self.assertEqual(self.sources("echo it's a\nb' c\n"), ["echo", "it's a\nb'", "c"])
+
+    def test_a_redirection_target_named_curl_keeps_its_source(self) -> None:
+        self.assertEqual(self.sources("PS C:\\> curl a\n", "powershell")[-2:], ["curl", "a"])
 
 
 class PowerShellTests(unittest.TestCase):

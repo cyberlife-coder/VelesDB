@@ -29,12 +29,17 @@ the other two.
 
 A word keeps what it expands as written (`$BODY`, `$(cat f)`, `%BODY%`), says
 so in `hidden` when it is nothing else and in `expands` whenever part of it is
-one: the lexer expands nothing and runs nothing. Control flow is not interpreted either: `then`, `do` and `{` are words.
+one: the lexer expands nothing and runs nothing. It also keeps its `source`,
+the text it was read from with its quotes and line breaks. Control flow is
+not interpreted either: `then`, `do` and `{` are words.
 
 When a quote, a substitution or a here-document is never closed, reading stops
-there. `Lexed.unread` then says what was opened, on which line, the words of
-the command it cut and the text from the opening on: what was not read is
-returned, not skipped.
+there. `Lexed.unread` then says what was opened and on which line, and holds
+the text of the region from the end of the last command read whole: what was
+not read is returned, not skipped. That text starts before the opening, at the
+command it cuts, because a quote left open is often the second half of the
+mistake: the apostrophe of `it's` opens a quote that the first quote of a body
+further down closes, and the one left open is the body's last.
 """
 
 from __future__ import annotations
@@ -63,6 +68,8 @@ class Word:
     #: or an arithmetic expansion, alone or among other text. A `$` kept
     #: literal by single quotes or by an escape is not one.
     expands: bool = False
+    #: The text the word was read from, quotes and line breaks included.
+    source: str = ""
 
 
 @dataclass
@@ -91,9 +98,10 @@ class Unread:
     """A quote, a substitution or a here-document the region never closes."""
 
     what: str
+    #: The line of the opening.
     line: int
+    #: The region from the end of the last command read whole.
     text: str
-    words: list[Word]
 
 
 @dataclass
@@ -180,6 +188,8 @@ class ShLexer:
         self.closers: list[str] = []
         self.piped = False
         self.word_end = -1
+        #: Where the last command read whole ended, outside any substitution.
+        self.read_to = 0
 
     def run(self) -> Lexed:
         unread = None
@@ -187,8 +197,7 @@ class ShLexer:
             self._commands()
             self._bodies()
         except _Unclosed as stop:
-            words = self.current.words if self.current else []
-            unread = Unread(stop.what, self.line(stop.pos), self.text[stop.pos :], words)
+            unread = Unread(stop.what, self.line(stop.pos), self.text[self.read_to :])
         else:
             self._end()
         return Lexed(self.commands, self.comments, unread)
@@ -241,6 +250,8 @@ class ShLexer:
         if self.current is not None and (self.current.words or self.current.stdin):
             self.commands.append(self.current)
         self.current = None
+        if not self.closers:
+            self.read_to = self.pos
 
     def _newline(self, _prefix: str) -> None:
         self.pos += 1
@@ -248,8 +259,8 @@ class ShLexer:
         self._end()
 
     def _separator(self, prefix: str) -> None:
-        self._end()
         self.pos += len(prefix)
+        self._end()
 
     def _arithmetic(self, prefix: str) -> None:
         """`(( a << b ))` is one word, and its `<<` a shift, not a here-document.
@@ -266,8 +277,8 @@ class ShLexer:
         self.pos = self.word_end = found.end()
 
     def _pipe(self, _prefix: str) -> None:
-        self._end()
         self.pos += 1
+        self._end()
         self.piped = True
 
     def _comment(self, prefix: str) -> None:
@@ -280,7 +291,7 @@ class ShLexer:
 
     def _target(self) -> Word:
         self._blanks()
-        return self._parts().word()
+        return self._read_word()
 
     def _here_document(self, prefix: str) -> None:
         opened, line = self.pos, self.line()
@@ -336,11 +347,17 @@ class ShLexer:
 
     # -- words ------------------------------------------------------------
 
+    def _read_word(self) -> Word:
+        start = self.pos
+        word = self._parts().word()
+        word.source = self.text[start : self.pos]
+        return word
+
     def _word(self) -> None:
         start = self.pos
-        parts = self._parts()
-        if parts.chunks or parts.quoted:
-            self._command(parts.line).words.append(parts.word())
+        word = self._read_word()
+        if word.text or word.quoted:
+            self._command(word.line).words.append(word)
             self.word_end = self.pos
         elif self.pos == start:
             self.pos += 1
