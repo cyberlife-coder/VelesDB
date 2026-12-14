@@ -85,6 +85,10 @@ class SchemaTests(Verdicts):
     def test_an_open_schema_accepts_any_field(self) -> None:
         self.assertAccepted(fence(f"curl -X PUT {HOST}/guardrails -d '{{\"anything\": 1}}'"))
 
+    def test_a_schema_that_says_whether_it_takes_other_fields_is_believed(self) -> None:
+        self.assertRefused(fence(f"curl -X PUT {HOST}/limits -d '{{\"rate\": 1, \"burst\": 2}}'"), "unknown field `burst`")
+        self.assertAccepted(fence(f"curl -X PATCH {HOST}/limits -d '{{\"rate\": 1, \"burst\": 2}}'"))
+
     def test_an_all_of_schema_has_the_fields_and_the_required_of_its_members(self) -> None:
         self.assertAccepted(post("/collections/docs/search/hybrid", '{"vector": [0.1], "rrf_k": 60}'))
         self.assertRefused(post("/collections/docs/search/hybrid", '{"vector": [0.1], "rrf": 60}'), "unknown field `rrf`")
@@ -167,6 +171,20 @@ class CommandLineTests(unittest.TestCase):
         self.assertIn("README.md:2: not judged: the body of `POST /collections/{name}/points/raw` is not JSON", out)
         self.assertIn("1 curl bodies checked against docs/openapi.json, all match; 1 not judged", out)
 
+    def test_each_line_of_the_report_stands_on_its_own(self) -> None:
+        root = tree(self, {"README.md": post("/collections", GOOD) + post("/collections", BAD) + post("/query", "{}")})
+        code, out = run(root)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(
+            [line.split(": ", 1)[0] for line in out.splitlines()[:2]], ["README.md:7", "README.md:12"], out
+        )
+        self.assertNotIn("\n\n", out)
+
+    def test_bodies_that_match_print_nothing_but_the_summary(self) -> None:
+        code, out = run(tree(self, {"README.md": post("/collections", GOOD) + post("/collections", GOOD)}))
+        self.assertEqual((code, len(out.splitlines())), (0, 1), out)
+        self.assertFalse(out.startswith("\n"), out)
+
     def test_verbose_lists_every_body_read(self) -> None:
         root = tree(self, {"README.md": post("/collections", GOOD)})
         self.assertNotIn("README.md:2", run(root)[1])
@@ -180,7 +198,7 @@ class CommandLineTests(unittest.TestCase):
 
     def test_a_spec_that_cannot_be_read_answers_2(self) -> None:
         page = {"README.md": post("/collections", GOOD)}
-        for spec in (None, "{not json", "{}", '{"paths": []}'):
+        for spec in (None, "{not json", "{}", '{"paths": []}', '{"paths": {}}', '{"paths": ["/collections"]}'):
             with self.subTest(spec=spec):
                 code, out = run(tree(self, page, spec=spec))
                 self.assertEqual(code, 2, out)

@@ -145,6 +145,11 @@ class BrokenBlockTests(Verdicts):
         self.assertRefused(fence(f"{POST}", '  -H "Content-Type: application/json" \\', f"  -d '{GOOD}'"), cut, line=3)
         self.assertRefused(fence(f"{POST} \\ # create", f"  -d '{GOOD}'"), cut, line=3)
 
+    def test_a_cut_line_of_options_is_a_finding_only_when_it_holds_a_data_option(self) -> None:
+        self.assertUnseen(fence(f"{POST}", '  -H "Accept: application/json"'))
+        self.assertUnseen(fence(f"{POST}", "  --header 'X-Trace: de'", "  -s"))
+        self.assertRefused(fence(f"{POST}", f"  --data-raw '{GOOD}'"), "a data option on a line of its own", line=3)
+
     def test_a_line_of_options_without_a_curl_command_is_not_a_finding(self) -> None:
         self.assertUnseen(fence("docker run \\", "  --name db", "-d velesdb:latest"))
         self.assertUnseen(fence("echo start", "-d '{}'"))
@@ -356,6 +361,7 @@ class RequestTests(Verdicts):
         self.assertAccepted(fence(f"curl {URL} -d '{GOOD}'"))
         self.assertRefused(fence(f"curl http://localhost:8080/guardrails -d '{{}}'"), "`POST /guardrails` is not an operation")
         self.assertNotJudged(fence(f"curl -G {URL} -d 'limit=5'"), "no body is sent")
+        self.assertNotJudged(fence(f"curl --get {URL} -d 'limit=5'"), "no body is sent")
         self.assertRefused(fence("curl -G http://localhost:8080/query -d 'q=1'"), "`GET /query` is not an operation")
 
     def test_a_glued_method_and_a_glued_body_are_read(self) -> None:

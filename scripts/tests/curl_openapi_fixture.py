@@ -52,6 +52,7 @@ SPEC = {
         "/collections/{name}/search": {"post": _body("Search")},
         "/collections/{name}/search/hybrid": {"post": _body("Hybrid")},
         "/guardrails": {"put": _body("Open")},
+        "/limits": {"put": _body("Strict"), "patch": _body("Loose")},
         "/query": {"post": _body("Query")},
     },
     "components": {
@@ -61,6 +62,8 @@ SPEC = {
             "Search": _object(("vector", "top_k", "filter"), ("vector",)),
             "Hybrid": {"allOf": [{"$ref": "#/components/schemas/Search"}, _object(("rrf_k",))]},
             "Open": {"type": "object", "additionalProperties": {}},
+            "Strict": _object(("rate",), additionalProperties=False),
+            "Loose": _object(("rate",), additionalProperties=True),
             "Query": _object(("query", "params"), ("query",)),
         }
     },
