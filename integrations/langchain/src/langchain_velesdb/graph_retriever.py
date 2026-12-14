@@ -32,14 +32,12 @@ from typing import Any, List, Optional, Tuple
 import hashlib
 import logging
 
-from langchain_velesdb._common import (
-    build_graph_rest_payload,
+from velesdb_common.graph import (
     is_timeout_exception,
     open_native_graph,
-    parse_graph_traverse_results,
+    traversal_strategy,
+    traverse_graph_rest,
 )
-
-from velesdb import VelesDBError as _VelesDBError
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +77,15 @@ class GraphRetriever(BaseRetriever):
     nearest seed, as the traversal reports it, and no ``relevance_score``: it
     was reached through the graph, not scored. With ``low_latency=True`` only
     the seeds are returned.
+
+    Failures are not results: a traversal the engine or the server fails
+    raises, and so does a neighbour the vector store fails to return. Only a
+    neighbour that is not in the vector store is skipped. The one declared
+    exception is a traversal *timeout* with ``fallback_on_timeout=True`` (the
+    default): the seeds come back labelled ``retrieval_mode="vector_fallback"``.
+
+    ``expansion_strategy`` is ``"breadth_first"`` (default) or
+    ``"depth_first"``: the traversal the engine runs from each seed.
 
     Supports two modes:
 
@@ -150,6 +157,7 @@ class GraphRetriever(BaseRetriever):
     low_latency: bool = False
     timeout_ms: int = 1000
     fallback_on_timeout: bool = True
+    expansion_strategy: str = "breadth_first"  # or "depth_first"
 
     class Config:
         arbitrary_types_allowed = True
@@ -160,6 +168,7 @@ class GraphRetriever(BaseRetriever):
         # Store native graph collection as a plain instance attribute so it
         # stays outside Pydantic's field system (works for both v1 and v2).
         object.__setattr__(self, "_graph_collection", None)
+        traversal_strategy(self.expansion_strategy)
 
         if self.mode == "rest":
             from langchain_velesdb.security import validate_url, validate_k
@@ -316,20 +325,23 @@ class GraphRetriever(BaseRetriever):
         Reached ids are added to ``neighbour_ids`` (id -> depth) in traversal
         order. An id already there keeps its first position and the smaller
         depth, so a neighbour's depth counts hops from the nearest seed.
+
+        A timeout with ``fallback_on_timeout`` returns ``False`` — the caller
+        answers with the seeds, labelled as a fallback. Every other failure
+        propagates: it is not a seed without neighbours.
         """
         try:
-            for neighbor_id, depth in self._traverse_graph(doc_id):
-                neighbour_ids[neighbor_id] = min(depth, neighbour_ids.get(neighbor_id, depth))
-        except (ValueError, RuntimeError, OSError, TimeoutError, ConnectionError, _VelesDBError) as exc:
-            if self._is_timeout(exc):
+            reached = self._traverse_graph(doc_id)
+        except Exception as exc:
+            if self.fallback_on_timeout and self._is_timeout(exc):
                 logger.warning(
                     "Graph traversal timeout for node %s, falling back to vector-only",
                     doc_id,
                 )
-                if self.fallback_on_timeout:
-                    return False
-                raise
-            logger.debug("Graph traversal failed for node %s: %s", doc_id, exc)
+                return False
+            raise
+        for neighbor_id, depth in reached:
+            neighbour_ids[neighbor_id] = min(depth, neighbour_ids.get(neighbor_id, depth))
         return graph_available
 
     def _is_timeout(self, exc: Exception) -> bool:
@@ -362,23 +374,21 @@ class GraphRetriever(BaseRetriever):
     ) -> None:
         """Append neighbours in reach order until ``expand_k`` documents.
 
-        A neighbour that is a seed is skipped, and so is one the vector store
-        cannot return; neither takes a slot. Neighbours carry no
-        ``relevance_score``: they were reached through the graph, not scored.
+        A neighbour that is a seed is skipped, and so is one that is not in
+        the vector store; neither takes a slot. A neighbour the store fails
+        to return raises. Neighbours carry no ``relevance_score``: they were
+        reached through the graph, not scored.
         """
         for neighbor_id, depth in neighbour_ids.items():
             if len(result_docs) >= self.expand_k:
                 return
             if neighbor_id in seed_docs:
                 continue
-            try:
-                neighbor_doc = self._fetch_document(neighbor_id)
-                if neighbor_doc:
-                    neighbor_doc.metadata["graph_depth"] = depth
-                    neighbor_doc.metadata["retrieval_mode"] = "graph_expanded"
-                    result_docs.append(neighbor_doc)
-            except (ValueError, RuntimeError, OSError, KeyError, ConnectionError, _VelesDBError) as exc:
-                logger.debug("Failed to fetch neighbour document %s: %s", neighbor_id, exc)
+            neighbor_doc = self._fetch_document(neighbor_id)
+            if neighbor_doc is not None:
+                neighbor_doc.metadata["graph_depth"] = depth
+                neighbor_doc.metadata["retrieval_mode"] = "graph_expanded"
+                result_docs.append(neighbor_doc)
 
     def _traverse_graph(self, source_id: int) -> List[Tuple[int, int]]:
         """Traverse graph from source node, dispatching to native or REST.
@@ -403,7 +413,10 @@ class GraphRetriever(BaseRetriever):
         Returns:
             ``(node_id, depth)`` pairs in traversal order.
         """
-        results = self._graph_collection.traverse_bfs(
+        graph = self._graph_collection
+        depth_first = traversal_strategy(self.expansion_strategy) == "dfs"
+        traverse = graph.traverse_dfs if depth_first else graph.traverse_bfs
+        results = traverse(
             source_id,
             max_depth=self.max_depth,
             limit=self.expand_k * 2,
@@ -422,17 +435,20 @@ class GraphRetriever(BaseRetriever):
 
         Raises:
             requests.exceptions.Timeout: If the request exceeds ``timeout_ms``.
+            RuntimeError: If the server answers anything but 200.
+            ImportError: If ``requests`` is not installed
+                (``pip install 'velesdb-common[rest]'``).
         """
-        import requests
-
-        collection = self.vector_store._collection_name
-        url = f"{self.server_url}/collections/{collection}/graph/traverse"
-        payload = build_graph_rest_payload(
-            source_id, self.max_depth, self.expand_k, self.rel_types or []
+        return traverse_graph_rest(
+            self.server_url,
+            self.vector_store.collection_name,
+            source_id,
+            max_depth=self.max_depth,
+            expand_k=self.expand_k,
+            rel_types=self.rel_types,
+            timeout_ms=self.timeout_ms,
+            strategy=traversal_strategy(self.expansion_strategy),
         )
-        timeout_sec = self.timeout_ms / 1000.0
-        response = requests.post(url, json=payload, timeout=timeout_sec)
-        return parse_graph_traverse_results(response)
 
     def _fetch_document(self, doc_id: int) -> Optional[Document]:
         """Fetch a document by ID from the vector store.
@@ -441,15 +457,10 @@ class GraphRetriever(BaseRetriever):
             doc_id: Document ID.
 
         Returns:
-            Document or None if not found.
+            Document, or None if the vector store holds no such point.
         """
-        try:
-            results = self.vector_store.get_by_ids([doc_id])
-            if results:
-                return results[0]
-        except (ValueError, RuntimeError, OSError, KeyError, ConnectionError, _VelesDBError):
-            logger.debug("Failed to fetch document by ID: %s", doc_id, exc_info=True)
-        return None
+        results = self.vector_store.get_by_ids([doc_id])
+        return results[0] if results else None
 
 
 class GraphQARetriever(GraphRetriever):
@@ -458,7 +469,6 @@ class GraphQARetriever(GraphRetriever):
     Extends GraphRetriever with:
     - Automatic re-ranking based on graph distance
     - Deduplication of similar documents
-    - Configurable expansion strategies
 
     Example:
         >>> retriever = GraphQARetriever(
@@ -469,7 +479,6 @@ class GraphQARetriever(GraphRetriever):
         ... )
     """
 
-    expansion_strategy: str = "breadth_first"  # or "depth_first"
     deduplicate: bool = True
 
     def _get_relevant_documents(

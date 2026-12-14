@@ -322,10 +322,22 @@ store cannot return, is skipped and takes no slot. Seeds carry
 `graph_depth`, and no `relevance_score`: it was reached through the graph,
 not scored. `low_latency=True` returns the seeds only.
 
+`expansion_strategy` is `"breadth_first"` (default) or `"depth_first"`: the
+traversal the engine runs from each seed; any other name is refused.
+
+A failure is not an empty result: a traversal the engine or the server fails
+raises, and so does a neighbour the vector store fails to return — only a
+neighbour that is not in the vector store is skipped. The one declared
+exception is a traversal timeout with `fallback_on_timeout=True` (the
+default), which returns the seeds labelled `retrieval_mode="vector_fallback"`.
+
+`mode="rest"` traverses through a running `velesdb-server` and needs the
+`requests` package: `pip install 'velesdb-common[rest]'`. A response other
+than 200 raises `RuntimeError` with the status.
+
 `GraphQARetriever` (also exported) extends `GraphRetriever` for Q&A: it adds
 content-hash deduplication (`deduplicate=True`) and re-ranks results seeds
-first then by `graph_depth`, with a configurable `expansion_strategy`
-(`"breadth_first"` or `"depth_first"`).
+first then by `graph_depth`.
 
 ## Features
 

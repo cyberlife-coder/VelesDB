@@ -949,7 +949,10 @@ class TestGraphRetrieverRestDepth:
             return [TextNode(text=f"node {ids[0]}", id_=str(ids[0]))]
 
         index._vector_store.get_nodes_by_int_ids.side_effect = get_nodes_by_int_ids
-        retriever = GraphRetriever(index=index, mode="rest", seed_k=1, expand_k=5)
+        retriever = GraphRetriever(
+            index=index, mode="rest", seed_k=1, expand_k=5,
+            collection_name="docs",  # the REST path is built from a real name
+        )
 
         results = retriever.retrieve("query")
 

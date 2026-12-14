@@ -108,8 +108,10 @@ direct use by end users.
 | Export | Type | Description |
 |--------|------|-------------|
 | `build_graph_rest_payload` | function | Constructs the JSON body for REST-backed graph traversal calls |
-| `parse_graph_traverse_response` | function | Decodes a graph traversal REST response into the integer ids it reached |
+| `parse_graph_traverse_response` | function | Decodes a graph traversal REST response into the integer ids it reached; raises `RuntimeError` on any status but 200 |
 | `parse_graph_traverse_results` | function | Decodes a graph traversal REST response into `(target_id, depth)` pairs, in the server's order |
+| `traverse_graph_rest` | function | The REST traversal of the graph retrievers: validates and quotes the collection name, posts, raises on any status but 200. Needs `requests` (`pip install 'velesdb-common[rest]'`) |
+| `traversal_strategy` | function | Maps a retriever's `expansion_strategy` (`"breadth_first"` / `"depth_first"`) to the engine's `"bfs"` / `"dfs"`; refuses any other name |
 | `open_native_graph` | function | Opens (or attaches to) a native-backend graph collection |
 | `is_timeout_exception` | function | Cross-backend timeout-error predicate |
 

@@ -1,3 +1,5 @@
+import sys
+
 import pytest
 
 from velesdb_common.graph import (
@@ -6,6 +8,8 @@ from velesdb_common.graph import (
     open_native_graph,
     parse_graph_traverse_response,
     parse_graph_traverse_results,
+    traversal_strategy,
+    traverse_graph_rest,
 )
 
 
@@ -109,5 +113,96 @@ def test_given_server_traverse_response_when_parsed_for_ids_then_ints():
     assert parse_graph_traverse_response(_Response(200, _TRAVERSE_BODY)) == [42, 43]
 
 
-def test_given_error_status_when_parsed_then_no_results():
-    assert parse_graph_traverse_results(_Response(404)) == []
+@pytest.mark.parametrize("status", [400, 401, 404, 500, 503])
+def test_given_error_status_when_parsed_then_it_raises(status):
+    """A refused or failed traversal used to be read as "no neighbour"."""
+    response = _Response(status, {"error": "collection 'docs' not found"})
+    response.text = '{"error": "collection \'docs\' not found"}'
+
+    with pytest.raises(RuntimeError) as failure:
+        parse_graph_traverse_results(response)
+
+    assert f"HTTP {status}" in str(failure.value)
+    assert "collection 'docs' not found" in str(failure.value)
+
+
+def test_given_a_strategy_when_payload_built_then_it_is_sent():
+    assert build_graph_rest_payload(1, 2, 5, [])["strategy"] == "bfs"
+    assert build_graph_rest_payload(1, 2, 5, [], strategy="dfs")["strategy"] == "dfs"
+
+
+@pytest.mark.parametrize(
+    "name, strategy", [("breadth_first", "bfs"), ("depth_first", "dfs")]
+)
+def test_an_expansion_strategy_names_a_traversal(name, strategy):
+    assert traversal_strategy(name) == strategy
+
+
+@pytest.mark.parametrize("name", ["bfs", "Breadth_First", "random_walk", "", None])
+def test_an_unknown_expansion_strategy_is_refused(name):
+    with pytest.raises(ValueError, match="'breadth_first' or 'depth_first'"):
+        traversal_strategy(name)
+
+
+class _Requests:
+    """Stands in for the ``requests`` module: records the one POST."""
+
+    def __init__(self, response):
+        self.response = response
+        self.calls = []
+
+    def post(self, url, json=None, timeout=None):
+        self.calls.append({"url": url, "json": json, "timeout": timeout})
+        return self.response
+
+
+def _traverse(monkeypatch, collection="docs", response=None, **kwargs):
+    fake = _Requests(response or _Response(200, _TRAVERSE_BODY))
+    monkeypatch.setitem(sys.modules, "requests", fake)
+    found = traverse_graph_rest(
+        "http://localhost:8080", collection, 7, max_depth=2, expand_k=5, **kwargs
+    )
+    return found, fake.calls
+
+
+def test_rest_traversal_posts_to_the_collection_and_returns_pairs(monkeypatch):
+    found, calls = _traverse(monkeypatch, rel_types=["KNOWS"], timeout_ms=250, strategy="dfs")
+
+    assert found == [(42, 1), (43, 2)]
+    assert calls == [{
+        "url": "http://localhost:8080/collections/docs/graph/traverse",
+        "json": {"source": 7, "strategy": "dfs", "max_depth": 2, "limit": 10, "rel_types": ["KNOWS"]},
+        "timeout": 0.25,
+    }]
+
+
+@pytest.mark.parametrize("name", ["../admin", "docs/../../x", "docs?x=1", "a b", ""])
+def test_rest_traversal_refuses_a_name_that_is_not_a_collection_name(monkeypatch, name):
+    """The name went into the URL path as given."""
+    from velesdb_common.security import SecurityError
+
+    with pytest.raises(SecurityError):
+        _traverse(monkeypatch, collection=name)
+
+
+def test_rest_traversal_raises_what_the_server_refused(monkeypatch):
+    response = _Response(404, {"error": "no such collection"})
+    response.text = "no such collection"
+
+    with pytest.raises(RuntimeError, match="HTTP 404"):
+        _traverse(monkeypatch, response=response)
+
+
+def test_rest_traversal_without_requests_names_the_extra(monkeypatch):
+    monkeypatch.setitem(sys.modules, "requests", None)
+
+    with pytest.raises(ImportError, match=r"velesdb-common\[rest\]"):
+        traverse_graph_rest("http://localhost:8080", "docs", 7, max_depth=2, expand_k=5)
+
+
+def test_the_rest_extra_declares_requests():
+    import pathlib
+
+    pyproject = (pathlib.Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+
+    assert 'rest = ["requests' in pyproject

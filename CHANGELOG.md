@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — LangChain / LlamaIndex graph retrievers: a failure is not
+  "no neighbour"** (integrations, 2026-12-14). `GraphRetriever` and
+  `GraphQARetriever` logged a failed traversal at debug level and returned
+  the seeds labelled `graph_expanded`; dropped, the same way, a neighbour
+  the vector store failed to return; and in `mode="rest"` read any HTTP
+  status but 200 — a missing collection, a server error — as an empty
+  traversal. LangChain's `expansion_strategy` was a field nothing read:
+  `"depth_first"` traversed breadth-first. The REST path was built from the
+  collection name as given, and `requests` was imported without being
+  declared anywhere. After: every traversal and fetch failure propagates;
+  only a neighbour that is *not in* the vector store is skipped, and the
+  one declared fallback is a traversal timeout with
+  `fallback_on_timeout=True` (`retrieval_mode="vector_fallback"`).
+  `expansion_strategy` (now on both adapters' `GraphRetriever`) selects
+  `traverse_bfs` / `traverse_dfs` natively and the request's `strategy`
+  over REST; an unknown name is a `ValueError` at construction. The REST
+  call lives once, in `velesdb_common.graph.traverse_graph_rest`: the
+  collection name is validated and quoted as one path segment, a non-200
+  answer is a `RuntimeError` carrying the status, and `requests` is the
+  `rest` extra of `velesdb-common` (the `ImportError` names it).
+  `parse_graph_traverse_results` / `parse_graph_traverse_response` raise
+  on a non-200 response instead of returning `[]`. **What to change:**
+  install `velesdb-common[rest]` to use `mode="rest"`; handle the
+  exceptions a failed traversal now raises where an empty expansion was
+  relied upon.
+
 - **BREAKING — LangChain: an argument a method accepts is honoured or
   refused** (integrations, 2026-12-14). `similarity_search`,
   `similarity_search_with_score` and

@@ -2,9 +2,32 @@
 
 from __future__ import annotations
 
-from typing import Any, List, Tuple
+from typing import Any, List, Optional, Tuple
+from urllib.parse import quote
 
 from velesdb_common._binding import load_binding
+from velesdb_common.security import validate_collection_name
+
+# The retrievers' ``expansion_strategy`` names, and the traversal each one
+# asks the engine for (``traverse_bfs`` / ``traverse_dfs`` natively, the
+# ``strategy`` field of the REST request).
+_STRATEGIES = {"breadth_first": "bfs", "depth_first": "dfs"}
+
+
+def traversal_strategy(expansion_strategy: Any) -> str:
+    """The engine traversal (``"bfs"`` or ``"dfs"``) an expansion strategy names.
+
+    Raises:
+        ValueError: for any other name — an option that is accepted is
+            honoured, so an unknown one cannot fall back to breadth-first.
+    """
+    try:
+        return _STRATEGIES[expansion_strategy]
+    except (KeyError, TypeError):
+        raise ValueError(
+            f"expansion_strategy must be 'breadth_first' or 'depth_first', "
+            f"got {expansion_strategy!r}"
+        ) from None
 
 
 def parse_graph_traverse_results(response: Any) -> List[Tuple[int, int]]:
@@ -20,11 +43,20 @@ def parse_graph_traverse_results(response: Any) -> List[Tuple[int, int]]:
             ``/graph/traverse`` endpoint.
 
     Returns:
-        ``(target_id, depth)`` integer pairs from a successful response, or
-        an empty list when the server returns any non-200 status.
+        ``(target_id, depth)`` integer pairs from a successful response.
+
+    Raises:
+        RuntimeError: when the server answers anything but 200 — a
+            traversal it refused or failed is not a node without
+            neighbours. The message carries the status and the start of
+            the body.
     """
     if response.status_code != 200:
-        return []
+        body = str(getattr(response, "text", "") or "")[:200]
+        raise RuntimeError(
+            f"Graph traversal failed: the server answered HTTP "
+            f"{response.status_code}: {body}"
+        )
     return [
         (int(r["target_id"]), int(r["depth"]))
         for r in response.json().get("results", [])
@@ -41,8 +73,10 @@ def parse_graph_traverse_response(response: Any) -> List[int]:
             ``/graph/traverse`` endpoint.
 
     Returns:
-        List of integer ``target_id`` values from successful responses,
-        or an empty list when the server returns any non-200 status.
+        List of integer ``target_id`` values from a successful response.
+
+    Raises:
+        RuntimeError: when the server answers anything but 200.
     """
     return [target_id for target_id, _depth in parse_graph_traverse_results(response)]
 
@@ -52,6 +86,7 @@ def build_graph_rest_payload(
     max_depth: int,
     expand_k: int,
     rel_types: List[str],
+    strategy: str = "bfs",
 ) -> dict:
     """Build the JSON payload for a VelesDB REST graph traversal request.
 
@@ -62,17 +97,77 @@ def build_graph_rest_payload(
         max_depth: Maximum traversal depth.
         expand_k: Maximum neighbours to request (limit = expand_k * 2).
         rel_types: Relationship type filters (empty list means all types).
+        strategy: ``"bfs"`` or ``"dfs"``, as the server reads it.
 
     Returns:
         Dict suitable for ``requests.post(..., json=payload)``.
     """
     return {
         "source": source_id,
-        "strategy": "bfs",
+        "strategy": strategy,
         "max_depth": max_depth,
         "limit": expand_k * 2,
         "rel_types": rel_types,
     }
+
+
+def _requests() -> Any:
+    """The ``requests`` module, which only REST traversal needs."""
+    try:
+        import requests
+    except ImportError as exc:
+        raise ImportError(
+            "Graph traversal over REST needs the 'requests' package: "
+            "pip install 'velesdb-common[rest]'"
+        ) from exc
+    return requests
+
+
+def traverse_graph_rest(  # pylint: disable=too-many-arguments
+    server_url: str,
+    collection_name: str,
+    source_id: int,
+    *,
+    max_depth: int,
+    expand_k: int,
+    rel_types: Optional[List[str]] = None,
+    timeout_ms: int = 1000,
+    strategy: str = "bfs",
+) -> List[Tuple[int, int]]:
+    """Traverse a collection's graph through velesdb-server.
+
+    The one REST traversal of the LangChain and LlamaIndex graph retrievers.
+
+    Args:
+        server_url: Base URL of the server.
+        collection_name: The collection whose graph is traversed. Validated,
+            then quoted as one path segment: it cannot reach another route.
+        source_id: Starting node id.
+        max_depth: Maximum traversal depth.
+        expand_k: Maximum neighbours wanted (the request asks for twice that).
+        rel_types: Relationship types to follow; none means all.
+        timeout_ms: Request timeout in milliseconds.
+        strategy: ``"bfs"`` or ``"dfs"``.
+
+    Returns:
+        ``(node_id, depth)`` pairs in the server's order.
+
+    Raises:
+        SecurityError: If ``collection_name`` is not a collection name.
+        ImportError: If ``requests`` is not installed; names the extra.
+        RuntimeError: If the server answers anything but 200.
+        requests.exceptions.RequestException: Network failures, timeouts.
+    """
+    segment = quote(validate_collection_name(collection_name), safe="")
+    payload = build_graph_rest_payload(
+        source_id, max_depth, expand_k, rel_types or [], strategy=strategy
+    )
+    response = _requests().post(
+        f"{server_url}/collections/{segment}/graph/traverse",
+        json=payload,
+        timeout=timeout_ms / 1000.0,
+    )
+    return parse_graph_traverse_results(response)
 
 
 def is_timeout_exception(exc: Exception) -> bool:

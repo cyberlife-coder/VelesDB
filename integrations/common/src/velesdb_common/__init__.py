@@ -62,6 +62,8 @@ from velesdb_common.graph import (
     open_native_graph,
     parse_graph_traverse_response,
     parse_graph_traverse_results,
+    traversal_strategy,
+    traverse_graph_rest,
 )
 
 __all__ = [
@@ -125,4 +127,6 @@ __all__ = [
     "open_native_graph",
     "parse_graph_traverse_response",
     "parse_graph_traverse_results",
+    "traversal_strategy",
+    "traverse_graph_rest",
 ]

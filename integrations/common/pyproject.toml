@@ -16,5 +16,10 @@ dependencies = [
     "velesdb>=8.2.0",
 ]
 
+[project.optional-dependencies]
+# Only graph traversal through velesdb-server (GraphRetriever(mode="rest"))
+# needs an HTTP client; everything else runs on the embedded binding.
+rest = ["requests>=2.25"]
+
 [tool.setuptools.packages.find]
 where = ["src"]

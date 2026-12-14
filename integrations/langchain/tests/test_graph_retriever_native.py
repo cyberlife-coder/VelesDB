@@ -455,6 +455,7 @@ class TestRestDepth:
         monkeypatch.setattr(requests, "post", MagicMock(return_value=response))
 
         store = MagicMock()
+        store.collection_name = "docs"  # the REST path is built from a real name
         store.similarity_search_with_relevance_scores.return_value = [
             (Document(page_content="seed", metadata={"_int_id": 1}), 0.9)
         ]

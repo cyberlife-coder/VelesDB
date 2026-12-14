@@ -32,15 +32,13 @@ Example:
 from typing import Any, List, Optional, Tuple
 import logging
 
-from llamaindex_velesdb._common import (
-    build_graph_rest_payload,
+from velesdb_common.graph import (
     is_timeout_exception,
     open_native_graph,
-    parse_graph_traverse_results,
-    point_id,
+    traversal_strategy,
+    traverse_graph_rest,
 )
-
-from velesdb import VelesDBError as _VelesDBError
+from velesdb_common.ids import point_id
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +79,15 @@ class GraphRetriever(BaseRetriever):
     a neighbour carries ``graph_depth`` = its hops from the nearest seed, as
     the traversal reports it, and ``score=None``: it was reached through the
     graph, not scored. With ``low_latency=True`` only the seeds are returned.
+
+    Failures are not results: a traversal the engine or the server fails
+    raises, and so does a neighbour the vector store fails to return. Only a
+    neighbour that is not in the vector store is skipped. The one declared
+    exception is a traversal *timeout* with ``fallback_on_timeout=True`` (the
+    default): the seeds come back labelled ``retrieval_mode="vector_fallback"``.
+
+    ``expansion_strategy`` is ``"breadth_first"`` (default) or
+    ``"depth_first"``: the traversal the engine runs from each seed.
 
     Supports two modes:
 
@@ -150,9 +157,11 @@ class GraphRetriever(BaseRetriever):
         low_latency: bool = False,
         timeout_ms: int = 1000,
         fallback_on_timeout: bool = True,
+        expansion_strategy: str = "breadth_first",
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
+        self._strategy = traversal_strategy(expansion_strategy)
 
         if mode not in ("native", "rest"):
             raise ValueError(
@@ -329,20 +338,23 @@ class GraphRetriever(BaseRetriever):
         Reached ids are added to ``neighbour_ids`` (id -> depth) in traversal
         order. An id already there keeps its first position and the smaller
         depth, so a neighbour's depth counts hops from the nearest seed.
+
+        A timeout with ``fallback_on_timeout`` returns ``False`` — the caller
+        answers with the seeds, labelled as a fallback. Every other failure
+        propagates: it is not a seed without neighbours.
         """
         try:
-            for neighbor_id, depth in self._traverse_graph(node_id):
-                neighbour_ids[neighbor_id] = min(depth, neighbour_ids.get(neighbor_id, depth))
-        except (ValueError, RuntimeError, OSError, TimeoutError, ConnectionError, _VelesDBError) as exc:
-            if self._is_timeout(exc):
+            reached = self._traverse_graph(node_id)
+        except Exception as exc:
+            if self._fallback_on_timeout and self._is_timeout(exc):
                 logger.warning(
                     "Graph traversal timeout for node %s, falling back to vector-only",
                     node_id,
                 )
-                if self._fallback_on_timeout:
-                    return False
-                raise
-            logger.debug("Graph traversal failed for node %s: %s", node_id, exc)
+                return False
+            raise
+        for neighbor_id, depth in reached:
+            neighbour_ids[neighbor_id] = min(depth, neighbour_ids.get(neighbor_id, depth))
         return graph_available
 
     def _is_timeout(self, exc: Exception) -> bool:
@@ -374,23 +386,21 @@ class GraphRetriever(BaseRetriever):
     ) -> None:
         """Append neighbours in reach order until ``expand_k`` results.
 
-        A neighbour that is a seed is skipped, and so is one the vector store
-        cannot return; neither takes a slot. Neighbours carry ``score=None``:
-        they were reached through the graph, not scored.
+        A neighbour that is a seed is skipped, and so is one that is not in
+        the vector store; neither takes a slot. A neighbour the store fails
+        to return raises. Neighbours carry ``score=None``: they were reached
+        through the graph, not scored.
         """
         for neighbor_id, depth in neighbour_ids.items():
             if len(results) >= self._expand_k:
                 return
             if neighbor_id in seed_map:
                 continue
-            try:
-                neighbor_node = self._fetch_node(neighbor_id)
-                if neighbor_node:
-                    neighbor_node.metadata["graph_depth"] = depth
-                    neighbor_node.metadata["retrieval_mode"] = "graph_expanded"
-                    results.append(NodeWithScore(node=neighbor_node, score=None))
-            except (ValueError, RuntimeError, OSError, KeyError, ConnectionError, _VelesDBError) as exc:
-                logger.debug("Failed to fetch neighbour node %s: %s", neighbor_id, exc)
+            neighbor_node = self._fetch_node(neighbor_id)
+            if neighbor_node is not None:
+                neighbor_node.metadata["graph_depth"] = depth
+                neighbor_node.metadata["retrieval_mode"] = "graph_expanded"
+                results.append(NodeWithScore(node=neighbor_node, score=None))
 
     def _extract_node_id(self, node: Any) -> Optional[int]:
         """The graph id of a seed: the point id its node id is stored under.
@@ -429,7 +439,9 @@ class GraphRetriever(BaseRetriever):
         Returns:
             ``(node_id, depth)`` pairs in traversal order.
         """
-        results = self._graph_collection.traverse_bfs(
+        graph = self._graph_collection
+        traverse = graph.traverse_dfs if self._strategy == "dfs" else graph.traverse_bfs
+        results = traverse(
             source_id,
             max_depth=self._max_depth,
             limit=self._expand_k * 2,
@@ -448,16 +460,20 @@ class GraphRetriever(BaseRetriever):
 
         Raises:
             requests.exceptions.Timeout: If the request exceeds ``timeout_ms``.
+            RuntimeError: If the server answers anything but 200.
+            ImportError: If ``requests`` is not installed
+                (``pip install 'velesdb-common[rest]'``).
         """
-        import requests
-
-        url = f"{self._server_url}/collections/{self._collection_name}/graph/traverse"
-        payload = build_graph_rest_payload(
-            source_id, self._max_depth, self._expand_k, self._rel_types
+        return traverse_graph_rest(
+            self._server_url,
+            self._collection_name,
+            source_id,
+            max_depth=self._max_depth,
+            expand_k=self._expand_k,
+            rel_types=self._rel_types,
+            timeout_ms=self._timeout_ms,
+            strategy=self._strategy,
         )
-        timeout_sec = self._timeout_ms / 1000.0
-        response = requests.post(url, json=payload, timeout=timeout_sec)
-        return parse_graph_traverse_results(response)
 
     def _fetch_node(self, node_id: int) -> Optional[TextNode]:
         """Fetch a node by its **internal integer ID** (already hashed).
@@ -469,17 +485,12 @@ class GraphRetriever(BaseRetriever):
         :meth:`~VelesDBVectorStore.get_nodes` instead would re-hash the
         int's string form and return nothing, making graph expansion a
         silent no-op.
+
+        Returns ``None`` when the vector store holds no such point; a store
+        that fails to answer raises.
         """
-        try:
-            vs = self._index._vector_store
-            fetcher = getattr(vs, "get_nodes_by_int_ids", None)
-            if fetcher is None:
-                return None
-            results = fetcher([node_id])
-            return results[0] if results else None
-        except (ValueError, RuntimeError, OSError, KeyError, ConnectionError, _VelesDBError) as exc:
-            logger.debug("Failed to fetch node %s from vector store: %s", node_id, exc)
-        return None
+        results = self._index._vector_store.get_nodes_by_int_ids([node_id])
+        return results[0] if results else None
 
 
 class GraphQARetriever(GraphRetriever):
