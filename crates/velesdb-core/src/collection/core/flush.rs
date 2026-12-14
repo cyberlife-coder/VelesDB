@@ -6,39 +6,17 @@
 //! - Delta/deferred buffer draining into HNSW
 //! - Secondary index and sparse index persistence
 
+use super::run_to_end::RunToEnd;
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
 use crate::error::{Error, Result};
 use crate::storage::{PayloadStorage, VectorStorage};
 
-/// The steps of one flush: each runs whatever an earlier one did, and the
-/// flush returns the first error once all have run.
-///
-/// A flush is how a collection reaches disk — on shutdown it is the last
-/// chance to — so one step failing must not leave every later one undone.
-#[derive(Default)]
-struct FlushSteps {
-    first_error: Option<Error>,
-}
-
-impl FlushSteps {
-    /// Records `result` of the step `name`; returns whether it succeeded.
-    fn run(&mut self, name: &str, result: Result<()>) -> bool {
-        match result {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::warn!("flush: {name} failed: {e}");
-                self.first_error.get_or_insert(e);
-                false
-            }
-        }
-    }
-
-    /// The first error any step returned.
-    fn finish(self) -> Result<()> {
-        self.first_error.map_or(Ok(()), Err)
-    }
-}
+/// The operation a flush's steps are logged under ([`RunToEnd`]): each
+/// runs whatever an earlier one did, and the flush returns the first error
+/// once all have run — a flush is how a collection reaches disk, on
+/// shutdown the last chance to.
+const FLUSH: &str = "flush";
 
 impl Collection {
     /// Issue #423 Component 3: Threshold for periodic HNSW save in `flush()`.
@@ -65,7 +43,7 @@ impl Collection {
     /// Returns the first error a step returned: a storage write, a link the
     /// async index builder could not make, an index save.
     pub fn flush(&self) -> Result<()> {
-        let mut steps = FlushSteps::default();
+        let mut steps = RunToEnd::new(FLUSH);
         steps.run("config", self.save_config());
         // Issue #423: vector_storage.flush() is now a fast path (WAL + mmap
         // only, no vectors.idx serialization). The WAL provides crash recovery
@@ -111,7 +89,7 @@ impl Collection {
     ///
     /// Returns the first error a step returned.
     pub fn flush_full(&self) -> Result<()> {
-        let mut steps = FlushSteps::default();
+        let mut steps = RunToEnd::new(FLUSH);
         let vectors_durable = self.flush_core_storage(&mut steps);
         self.flush_derived_indexes(&mut steps);
         // Write the deferred vectors.idx AFTER all other flush steps, and only
@@ -128,7 +106,7 @@ impl Collection {
     ///
     /// Extracted from `flush_full` to keep its CC under the Codacy limit
     /// after adding the BM25 snapshot/WAL step (#389).
-    fn flush_core_storage(&self, steps: &mut FlushSteps) -> bool {
+    fn flush_core_storage(&self, steps: &mut RunToEnd) -> bool {
         steps.run("config", self.save_config());
         let vectors = self.storage.vector_storage.write().flush();
         #[cfg(test)]
@@ -164,7 +142,7 @@ impl Collection {
     ///
     /// BM25 (issue #389) is ordered AFTER sparse so the collection-level
     /// flush semantics remain "durable → truncate WAL" uniformly for both.
-    fn flush_derived_indexes(&self, steps: &mut FlushSteps) {
+    fn flush_derived_indexes(&self, steps: &mut RunToEnd) {
         steps.run("secondary indexes", self.flush_secondary_indexes());
         steps.run("sparse indexes", self.flush_sparse_indexes());
         steps.run("BM25 index", self.flush_bm25_index());

@@ -1514,7 +1514,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   removed first, under the delete's storage write guards, so a refused
   cascade fails the delete with nothing removed and no edge can be added to
   the ids until the delete is over; once the rows are removed every later
-  step runs, and the first error is returned at the end.
+  step runs, and the first error is returned at the end. That held for the
+  steps after the storage guards only: a BM25 WAL refusing the removal
+  returned with the row still in the vector index and its sparse vectors
+  still posted, a payload store failing once the vectors were removed left
+  the vector index and BM25 holding the row, and neither moved the write
+  generation. Now, once a store removed rows, every step runs whatever an
+  earlier one answered — the vector index, the quantizer cache, BM25 and the
+  secondary indexes (which follow a payload removal the store made), the
+  sparse indexes, the caches, the statistics and the generation — on a
+  vector, metadata or graph collection alike, and the first error is
+  returned at the end; a failure of the first store removes nothing and is
+  returned at once.
 
 - **A delete no longer removes the sparse vectors of a point stored
   again** (core, 2026-12-14). `Collection::delete` removed a point's

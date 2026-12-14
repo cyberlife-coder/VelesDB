@@ -34,6 +34,8 @@ mod crud_read_delete_tests;
 mod crud_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod delete_cascade_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod delete_fault_tests;
 mod flush;
 #[cfg(all(test, feature = "persistence"))]
 mod flush_defer_tests;
@@ -76,6 +78,7 @@ mod row_write_fault_tests;
 mod rows;
 #[cfg(all(test, feature = "persistence"))]
 mod rows_tests;
+mod run_to_end;
 mod scroll;
 #[cfg(all(test, feature = "persistence"))]
 mod scroll_tests;

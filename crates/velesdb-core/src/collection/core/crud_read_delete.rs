@@ -6,16 +6,17 @@
 //! - `len()`, `is_empty()`, `all_ids()` — collection-level accessors
 
 use super::crud_indexing::TextWalShared;
+use super::run_to_end::RunToEnd;
 use crate::collection::expiry::{is_payload_expired, now_unix_secs};
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::point::Point;
 use crate::storage::{PayloadStorage, VectorStorage};
 
 /// What a delete's guarded part did: how many of its ids were rows, and
-/// whether their sparse vectors went with them — the rows are removed
-/// either way.
+/// the first error of the steps that ran once rows were removed — the rows
+/// are removed either way ([`Collection::unindex_removed_rows`]).
 type Deleted = (usize, Result<()>);
 
 impl Collection {
@@ -133,7 +134,7 @@ impl Collection {
         // Taken before any node lock or storage guard: a delete waiting for
         // a BM25 snapshot holds up no read (`text_wal_shared`).
         let text_wal = self.text_wal_shared();
-        let (removed, sparse) = if rows == RowUniverse::Payloads {
+        let (removed, unindexed) = if rows == RowUniverse::Payloads {
             self.delete_metadata_only(ids, &text_wal)?
         } else {
             self.delete_vector_core_stores(ids, rows, &text_wal)?
@@ -141,8 +142,8 @@ impl Collection {
         drop(text_wal);
         #[cfg(test)]
         super::write_hooks::after_delete_stores();
-        // The rows are gone, and their sparse vectors with them or not
-        // (`sparse`). Everything that follows runs, whatever failed: a
+        // The rows are gone, and every index followed them, whatever one of
+        // them answered (`unindexed`). Everything that follows runs too: a
         // delete that stopped here would leave the rows removed behind
         // caches, a deferred indexer and statistics that still hold them.
         // The first error is returned once it has all run.
@@ -153,7 +154,7 @@ impl Collection {
 
         self.bump_generation_with_mirror_deletes(ids);
         self.report_delete(ids.len());
-        sparse.map(|()| removed)
+        unindexed.map(|()| removed)
     }
 
     /// Removes every edge connected to each node id a delete is about to
@@ -240,6 +241,10 @@ impl Collection {
     /// the BM25 removes — O(1) fsyncs per batch under the write locks, not
     /// O(N) (finding C3).
     ///
+    /// The payload store's removal failing fails the delete with nothing
+    /// removed; once it removed the rows, the rest runs to its end
+    /// ([`Self::unindex_removed_rows`]).
+    ///
     /// The node locks of `ids` are held throughout, as every delete holds
     /// them ([`Self::write_both_stores`]): a row write of one of them, which
     /// holds them from its payload store through its sparse vectors
@@ -262,12 +267,10 @@ impl Collection {
                 .collect();
             let removed = count_rows(RowUniverse::Payloads, ids, &old_payloads, |_| false);
 
+            // The first store: a failure removed nothing, and is returned.
             payload_storage.delete_batch(ids)?;
-            // Issue #389: WAL-before-apply for BM25 removes so crash recovery
-            // replays the remove — batched, one barrier for the whole batch.
-            self.change_text_index_ordered(text_wal, &[], ids)?;
-            self.unindex_deleted(ids, &old_payloads);
-            Ok((removed, self.delete_from_sparse_indexes(ids)))
+            let unindexed = self.unindex_removed_rows(ids, &old_payloads, Ok(()), text_wal);
+            Ok((removed, unindexed))
         })
     }
 
@@ -318,6 +321,15 @@ impl Collection {
     ///   entries are exactly what a re-issued delete of the same ids cleans
     ///   up.
     ///
+    /// # A step that fails
+    ///
+    /// The edge cascade and the vector store's removal fail the delete with
+    /// nothing removed; so does the payload store's when no id had a vector.
+    /// Once a store removed rows, every later step runs whatever an earlier
+    /// one answered — the vector index, the quantizer cache, then
+    /// [`Self::unindex_removed_rows`] — and the first error is returned at
+    /// the end, as the rest of the delete runs (`delete_counted`).
+    ///
     /// LOCK ORDER: text_wal(1a, shared, held by the caller) →
     /// node_locks(1c) → vector_storage(2) → payload_storage(3) →
     /// edge_wal_lock(3b), released → caches(4), released → as
@@ -343,22 +355,53 @@ impl Collection {
                 .map(|&id| payload_storage.retrieve(id).ok().flatten())
                 .collect();
             let removed = count_rows(rows, ids, &old_payloads, |id| vector_storage.contains(id));
+            let had_vectors = ids.iter().any(|&id| vector_storage.contains(id));
 
-            // ONE durability barrier per store for the whole batch (see rustdoc).
+            // ONE durability barrier per store for the whole batch (see
+            // rustdoc). A store's failure removed nothing from it: returned
+            // at once while nothing is removed, else the delete runs on.
             vector_storage.delete_batch(ids)?;
-            payload_storage.delete_batch(ids)?;
-            // Issue #389: WAL-before-apply for BM25 removes so crash recovery
-            // replays the remove — batched, one barrier for the whole batch.
-            self.change_text_index_ordered(text_wal, &[], ids)?;
-
+            let payloads = match payload_storage.delete_batch(ids) {
+                Err(e) if !had_vectors => return Err(e.into()),
+                deleted => deleted.map_err(Error::from),
+            };
             for &id in ids {
                 self.storage.index.remove(id);
                 pq_cache.remove(&id);
             }
             drop(pq_cache);
-            self.unindex_deleted(ids, &old_payloads);
-            Ok((removed, self.delete_from_sparse_indexes(ids)))
+            let unindexed = self.unindex_removed_rows(ids, &old_payloads, payloads, text_wal);
+            Ok((removed, unindexed))
         })
+    }
+
+    /// The steps of a delete once its stores removed rows, run to the end
+    /// ([`RunToEnd`]): each runs whatever an earlier one answered, and the
+    /// first error is returned once all have run — a delete that stopped
+    /// at a refusal left rows removed from storage in indexes that still
+    /// held them. `payloads` is what the payload store's removal answered:
+    /// BM25 (WAL-before-apply, one barrier for the batch, issue #389) and
+    /// the secondary, label and range indexes follow the payloads, so they
+    /// follow a removal the store made; the sparse indexes follow the rows.
+    ///
+    /// LOCK ORDER: as the caller's, which holds the storage write guards:
+    /// the BM25 index; as [`Self::index_payload_writes`], released;
+    /// sparse_indexes(9) → sparse_wal(9a).
+    fn unindex_removed_rows(
+        &self,
+        ids: &[u64],
+        old_payloads: &[Option<serde_json::Value>],
+        payloads: Result<()>,
+        text_wal: &TextWalShared<'_>,
+    ) -> Result<()> {
+        let mut steps = RunToEnd::new("delete");
+        if steps.run("payload storage", payloads) {
+            let text = self.change_text_index_ordered(text_wal, &[], ids);
+            steps.run("BM25 index", text);
+            self.unindex_deleted(ids, old_payloads);
+        }
+        steps.run("sparse indexes", self.delete_from_sparse_indexes(ids));
+        steps.finish()
     }
 
     /// Removes deleted rows from the secondary, label and range indexes:
