@@ -41,7 +41,7 @@ from llamaindex_velesdb.node_builder import (
     build_points as _build_points,
     flush_in_batches as _flush_in_batches,
 )
-from llamaindex_velesdb.query_contract import nodes_filter
+from llamaindex_velesdb.query_contract import designates_nothing, nodes_filter
 from llamaindex_velesdb.search_ops import SearchOpsMixin
 from llamaindex_velesdb.graph_ops import GraphOpsMixin
 from llamaindex_velesdb.scroll_ops import (  # noqa: F401  # pylint: disable=unused-import
@@ -58,6 +58,19 @@ from llamaindex_velesdb.scroll_ops import (  # noqa: F401  # pylint: disable=unu
 # what LlamaIndex declares on every store and ``**kwargs`` may carry.
 _OWN_PARAMETERS = {"path", "collection_name", "metric", "storage_mode", "search_quality"}
 _SPARSE_VECTORS = ("sparse_vectors",)
+
+
+
+def _delete_points(collection: velesdb.Collection, core_filter: Optional[dict]) -> None:
+    """Delete the points ``core_filter`` selects (all of them for ``None``).
+
+    The ids are read before anything is deleted, so the scan does not walk
+    a collection that changes under it.
+    """
+    ids = [point["id"] for point in iter_points(collection, core_filter)]
+    for start in range(0, len(ids), _REF_DOC_SCAN_BATCH):
+        collection.delete(ids[start : start + _REF_DOC_SCAN_BATCH])
+
 
 # Re-export for backward compatibility and discoverability.
 __all__ = [
@@ -452,6 +465,55 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             if len(rows) < _REF_DOC_SCAN_BATCH:
                 break
 
+    def delete_nodes(
+        self,
+        node_ids: Optional[List[str]] = None,
+        filters: Optional[MetadataFilters] = None,
+        **delete_kwargs: Any,
+    ) -> None:
+        """Delete the stored nodes a caller designates.
+
+        Implements the LlamaIndex vector-store protocol
+        (``VectorStoreIndex.delete_nodes`` calls it).
+
+        Args:
+            node_ids: LlamaIndex node ids. An id that is not stored is not
+                an error; an empty list designates nothing.
+            filters: Metadata filters, with the meaning they have in
+                :meth:`query`. With ``node_ids``, both restrict the deletion.
+            **delete_kwargs: None is read; any keyword is a ``TypeError``.
+
+        Raises:
+            ValueError: If the call designates every node — neither
+                argument given, or filters that restrict nothing.
+                :meth:`clear` is the call that empties the store.
+        """
+        refuse_unknown_kwargs("delete_nodes", delete_kwargs)
+        core_filter = nodes_filter(filters, node_ids)
+        if core_filter is None and node_ids is None:
+            raise ValueError(
+                "delete_nodes needs node_ids, or filters that restrict something; "
+                "clear() deletes every node"
+            )
+        collection = self._open_existing_collection()
+        if collection is None or designates_nothing(node_ids):
+            return
+        if filters is None:
+            collection.delete([point_id(node_id) for node_id in node_ids])
+            return
+        _delete_points(collection, core_filter)
+
+    def clear(self) -> None:
+        """Delete every node, keeping the collection.
+
+        The collection stays, with its dimension, metric and storage mode:
+        the store takes new nodes right after. Implements the LlamaIndex
+        vector-store protocol (``VectorMemory.reset`` calls it).
+        """
+        collection = self._open_existing_collection()
+        if collection is not None:
+            _delete_points(collection, None)
+
     def add_bulk(self, nodes: List[BaseNode], **add_kwargs: Any) -> List[str]:
         """Bulk insert optimized for large batches.
 
@@ -549,7 +611,8 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 points (``point_id`` gives the point of a node id, as on
                 the insertion path in ``node_builder``).
             filters: Metadata filters, with the meaning they have in
-                :meth:`query`. With ``node_ids``, both restrict the answer.
+                :meth:`query`. With ``node_ids``, both restrict the answer;
+                an empty ``node_ids`` list designates nothing.
 
         For callers that already hold the integer point IDs (e.g. graph
         traversals), :meth:`get_nodes_by_int_ids` takes them as they are.
@@ -559,8 +622,10 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         """
         if node_ids is None and filters is None:
             raise ValueError("get_nodes needs node_ids or filters")
+        if designates_nothing(node_ids):
+            return []
         if filters is None:
-            return self.get_nodes_by_int_ids([point_id(nid) for nid in node_ids or ()])
+            return self.get_nodes_by_int_ids([point_id(nid) for nid in node_ids])
         collection = self._open_existing_collection()
         if collection is None:
             return []

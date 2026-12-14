@@ -1518,6 +1518,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **LlamaIndex: `delete_nodes` and `clear`** (integrations, 2026-12-14).
+  `VelesDBVectorStore` inherited both from LlamaIndex's base class, where
+  they raise `NotImplementedError`, so `VectorStoreIndex.delete_nodes` and
+  `VectorMemory.reset` failed on a VelesDB store. `delete_nodes(node_ids,
+  filters)` deletes the nodes the ids, the metadata filters, or both
+  designate — the filters with the meaning they have in `query()`; an id
+  that is not stored is not an error, an empty id list designates nothing,
+  and a call that designates every node (no argument, or filters that
+  restrict nothing) is refused with a `ValueError` pointing at `clear()`.
+  `clear()` deletes every node and keeps the collection, with its
+  dimension, metric and storage mode. Neither creates a collection on a
+  store that has none.
+
 - **`velesdb_common.filters`: comparison conditions that mean the same on
   every engine the floor admits** (integrations, 2026-12-14). One owner for
   what the LlamaIndex and Haystack filter translations share: `compare`,

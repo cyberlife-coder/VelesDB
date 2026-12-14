@@ -100,6 +100,8 @@ VelesDBVectorStore(
 | `add_streaming(nodes, batch_size=100, sparse_vectors=None)` | Stream-insert embedded nodes in batches via the ingestion channel; returns node IDs |
 | `stream_insert(nodes, sparse_vectors=None)` | Send embedded nodes through `Collection.stream_insert` in one call (append-only) |
 | `delete(ref_doc_id)` | Delete by document ID |
+| `delete_nodes(node_ids=None, filters=None)` | Delete nodes by their IDs, by metadata filters, or by both. A call that designates every node is refused — that is `clear()` |
+| `clear()` | Delete every node; the collection stays, with its dimension, metric and storage mode |
 | `get_nodes(node_ids=None, filters=None)` | Retrieve nodes by their IDs, by metadata filters, or by both |
 | `get_nodes_by_int_ids(int_ids)` | Retrieve nodes by VelesDB internal point IDs |
 | `flush()` | Flush pending changes to disk |

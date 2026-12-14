@@ -86,6 +86,16 @@ def nodes_filter(
     return conditions.as_filter(conditions.all_of(parts)) if parts else None
 
 
+def designates_nothing(node_ids: Optional[Sequence[str]]) -> bool:
+    """Whether ``node_ids`` was given and is empty.
+
+    For ``get_nodes`` and ``delete_nodes`` the ids are the caller's own
+    designation, and an empty one designates no node — unlike the empty
+    list LlamaIndex's retriever puts in every query.
+    """
+    return node_ids is not None and len(node_ids) == 0
+
+
 def query_filter(query: Any) -> Optional[dict]:
     """The engine filter of ``query``: ``filters``, ``node_ids`` and ``doc_ids``."""
     return nodes_filter(
