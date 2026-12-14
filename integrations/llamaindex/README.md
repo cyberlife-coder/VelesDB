@@ -97,6 +97,7 @@ VelesDBVectorStore(
 | **Core Operations** | |
 | `add(nodes, sparse_vectors=None)` | Add nodes with embeddings, and one sparse vector per node when given |
 | `add_bulk(nodes)` | Bulk insert (faster for large batches); dense vectors and payloads only |
+| `enable_streaming(config=None)` | Enable the streaming channel `stream_insert` and `add_streaming` need; call it once before them (it creates no collection). Takes an optional `velesdb.StreamingIngestConfig`. A streamed node becomes readable shortly after the insert returns, not before |
 | `add_streaming(nodes, batch_size=100, sparse_vectors=None)` | Stream-insert embedded nodes in batches via the ingestion channel; returns node IDs |
 | `stream_insert(nodes, sparse_vectors=None)` | Send embedded nodes through `Collection.stream_insert` in one call (append-only) |
 | `delete(ref_doc_id)` | Delete by document ID |

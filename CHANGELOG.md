@@ -1518,6 +1518,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Integrations: `enable_streaming()` on the three vector stores**
+  (integrations, 2026-12-14). `stream_insert`, `add_texts_streaming`
+  (LangChain), `add_streaming` (LlamaIndex) and `write_documents_streaming`
+  (Haystack) forward to the engine's streaming channel, which refuses a
+  collection it was not enabled on — and the stores had no public way to
+  enable it: the documented path was a private accessor of the store, or
+  opening the collection a second time. `enable_streaming(config=None)` is
+  now a method of `VelesDBVectorStore` (both packages) and
+  `VelesDBDocumentStore`, implemented once in
+  `velesdb_common.collection_admin`. It takes an optional
+  `velesdb.StreamingIngestConfig`, creates no collection, and on a store
+  that has none yet the request is applied when the first streaming insert
+  creates it. Without the call a streaming insert still raises the engine's
+  `RuntimeError` ("streaming is not configured on this collection"); nothing
+  is enabled on the caller's behalf. The READMEs state the call and that a
+  streamed item becomes readable shortly after the insert returns.
+
 - **LlamaIndex: `delete_nodes` and `clear`** (integrations, 2026-12-14).
   `VelesDBVectorStore` inherited both from LlamaIndex's base class, where
   they raise `NotImplementedError`, so `VectorStoreIndex.delete_nodes` and

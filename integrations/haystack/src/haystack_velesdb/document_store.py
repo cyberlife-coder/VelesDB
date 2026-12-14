@@ -359,6 +359,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         self._scroll_limit = scroll_limit
         self._db: Optional[Any] = None
         self._collection: Optional[Any] = None
+        self._streaming: Optional[dict] = None
 
     # ------------------------------------------------------------------
     # Internal connection management
@@ -538,7 +539,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
             return 0
         _refuse_reserved_meta(documents)
         sparse_by_id = _build_sparse_by_id(documents, sparse_vectors)
-        col = self._get_collection()
+        col = self._with_streaming(self._get_collection())
         points = _documents_to_points(
             documents, sparse_by_id, vectors_required=not col.is_metadata_only()
         )
@@ -583,7 +584,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         sparse_by_id = _build_sparse_by_id(documents, sparse_vectors)
         _refuse_reserved_meta(documents)
         int_id_map = _build_int_id_map(documents)
-        col = self._get_collection()
+        col = self._with_streaming(self._get_collection())
         survivors = _resolve_survivors_for_policy(col, documents, int_id_map, policy)
         if survivors is None:
             return 0

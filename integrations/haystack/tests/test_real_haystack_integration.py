@@ -179,10 +179,10 @@ def test_duplicate_policy_skip_with_real_haystack(tmp_path) -> None:
 # ---------------------------------------------------------------------------
 # Streaming ingestion — real velesdb Collection.stream_insert (issue #1548)
 #
-# The real binding requires ``Collection.enable_streaming()`` before
-# ``stream_insert`` will accept points (it raises "streaming is not
-# configured on this collection" otherwise) — same caller-managed contract
-# already documented for LangChain/LlamaIndex in ECOSYSTEM_PARITY.md.
+# The real binding requires streaming to be enabled before ``stream_insert``
+# will accept points (it raises "streaming is not configured on this
+# collection" otherwise): the store's ``enable_streaming()``, as in the
+# LangChain and LlamaIndex stores.
 # ---------------------------------------------------------------------------
 
 
@@ -191,7 +191,7 @@ def test_stream_insert_round_trips_via_real_velesdb(tmp_path) -> None:
     flush interval, default ~50ms) — poll for eventual visibility instead of
     asserting immediately after ``stream_insert`` returns."""
     store = _store(tmp_path)
-    store._get_collection().enable_streaming()
+    store.enable_streaming()
 
     count = store.stream_insert(_docs())
     assert count == 3
@@ -204,7 +204,7 @@ def test_stream_insert_round_trips_via_real_velesdb(tmp_path) -> None:
 
 def test_write_documents_streaming_round_trips_via_real_velesdb(tmp_path) -> None:
     store = _store(tmp_path)
-    store._get_collection().enable_streaming()
+    store.enable_streaming()
 
     written = store.write_documents_streaming(_docs(), batch_size=2)
     assert written == 3

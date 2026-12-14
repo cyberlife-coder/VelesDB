@@ -112,6 +112,7 @@ print(result["retriever"]["documents"])
 | `write_documents(documents, policy, sparse_vectors=None)` | Upsert documents; returns count written. `sparse_vectors` is an optional list with one entry per document (another length is a `ValueError`, in the three write methods) — each entry a flat `dict[int, float]` or a named `dict[str, dict[int, float]]` mapping (e.g. `{"bge_m3": {0: 1.5}}`); a named mapping creates that sparse index for later hybrid retrieval |
 | `stream_insert(documents, sparse_vectors=None)` | Insert documents through VelesDB's streaming ingestion channel in one call (append-only, no `DuplicatePolicy` check); returns count inserted. See "Note on streaming ingestion" below |
 | `write_documents_streaming(documents, policy, sparse_vectors=None, batch_size=100)` | Same `DuplicatePolicy` semantics as `write_documents`, but sent through the streaming channel in `batch_size`-sized chunks — better throughput for large bulk loads. See "Note on streaming ingestion" below |
+| `enable_streaming(config=None)` | Enable the streaming channel the two streaming writes need. See "Note on streaming ingestion" below |
 | `flush()` | Flush pending changes to disk. See "Note on streaming ingestion" below |
 | `filter_documents(filters)` | Scroll the documents a Haystack filter selects, up to `scroll_limit`. See "Note on filters" below |
 | `embedding_retrieval(query_embedding, top_k, filters, scale_score, fusion=None, fusion_params=None)` | Vector similarity search. `fusion` selects a `velesdb.FusionStrategy` (`"average"`, `"maximum"`, `"rrf"`, `"weighted_rrf"`, `"weighted"`, `"relative_score"` / `"rsf"`) applied via `Collection.multi_query_search`, changing the ranking; `fusion_params` configures it (e.g. `{"dense_weight": 0.7, "sparse_weight": 0.3}` for `"rsf"`, `{"weights": [...]}` for `"weighted_rrf"`). `filters` restrict a fused search as they do a dense one |
@@ -190,10 +191,14 @@ score (`fusion=...`) is never rescaled, but one that is still a distance
 velesdb-core, through `velesdb_common.scores`.
 
 **Note on streaming ingestion:** `stream_insert()` and `write_documents_streaming()`
-forward to the underlying `velesdb.Collection.stream_insert`, which requires
-the collection to have `enable_streaming()` called on it first — the same
-caller-managed contract as the LangChain and LlamaIndex integrations (see
-`docs/reference/ECOSYSTEM_PARITY.md`). The channel batches asynchronously on
+forward to the engine's streaming channel, which refuses a collection it was
+not enabled on (`RuntimeError`, "streaming is not configured on this
+collection"). Call `document_store.enable_streaming()` once first — on a fresh
+store too: it creates nothing, and the request is applied when the first
+streaming write creates the collection. It takes an optional
+`velesdb.StreamingIngestConfig` (buffer size, batch size, flush interval), and
+is the same call on the LangChain and LlamaIndex stores. Streaming belongs to
+the open collection, so a new process enables it again. The channel batches asynchronously on
 its own background interval (engine default ~50ms), so a point may not be
 immediately visible to reads right after either call returns; `flush()`
 flushes pending changes to disk but does **not** guarantee streaming-channel

@@ -59,6 +59,8 @@ class CollectionAdminMixin:
         - ``self._collection`` — the bound ``VectorCollection`` or ``None``.
         - ``self.collection_name`` — the name of the active collection.
         - ``self._configured_metric()`` — the store's canonical metric.
+        - ``self._streaming`` — ``None`` until :meth:`enable_streaming` is
+          called (the stores that have streaming inserts declare it).
     """
 
     def _configured_metric(self) -> str:
@@ -83,6 +85,43 @@ class CollectionAdminMixin:
                 check_persisted_metric(stored, self._configured_metric(), self.collection_name)
                 self._collection = stored
         return self._collection
+
+    def enable_streaming(self, config: Any = None) -> None:
+        """Enable streaming ingestion: the prerequisite of the streaming inserts.
+
+        The engine's streaming channel refuses a collection it was not
+        enabled on (``RuntimeError``, "streaming is not configured on this
+        collection"), so call this once before the store's streaming
+        inserts. On a store whose collection does not exist yet nothing is
+        created: the request is kept and applied to the collection the
+        first streaming insert creates. Streaming is a property of the open
+        collection, not of the stored one — a new process enables it again.
+
+        A streamed item is merged asynchronously: it becomes readable
+        shortly after the insert returns, not before.
+
+        Args:
+            config: Optional ``velesdb.StreamingIngestConfig`` (buffer size,
+                batch size, flush interval). ``None`` uses the engine's
+                defaults. Calling again replaces the configuration.
+        """
+        self._streaming = {"config": config, "applied": False}
+        collection = self._open_existing_collection()
+        if collection is not None:
+            self._with_streaming(collection)
+
+    def _with_streaming(self, collection: Any) -> Any:
+        """``collection``, with the streaming :meth:`enable_streaming` asked for.
+
+        Every streaming insert passes its collection through here, so a
+        request made before the collection existed is applied to it. Without
+        a request nothing is enabled, and the engine's refusal propagates.
+        """
+        request = self._streaming
+        if request is not None and not request["applied"]:
+            collection.enable_streaming(request["config"])
+            request["applied"] = True
+        return collection
 
     def create_metadata_collection(self, name: str) -> None:
         """Create a metadata-only collection (no vectors).

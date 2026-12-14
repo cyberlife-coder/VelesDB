@@ -156,6 +156,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
     _dimension: Optional[int] = PrivateAttr(default=None)
     _search_quality: Optional[str] = PrivateAttr(default=None)
     _config: Optional[velesdb.VelesConfigOptions] = PrivateAttr(default=None)
+    _streaming: Optional[dict] = PrivateAttr(default=None)
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -558,7 +559,8 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             return 0
 
         points = self._points_to_write(nodes, kwargs.get("sparse_vectors"))
-        self._get_collection(len(points[0]["vector"])).stream_insert(points)
+        collection = self._with_streaming(self._get_collection(len(points[0]["vector"])))
+        collection.stream_insert(points)
         return len(points)
 
     def add_streaming(
@@ -591,7 +593,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             return []
 
         points = self._points_to_write(nodes, add_kwargs.get("sparse_vectors"))
-        collection = self._get_collection(len(points[0]["vector"]))
+        collection = self._with_streaming(self._get_collection(len(points[0]["vector"])))
         _flush_in_batches(collection, points, batch_size)
         return [node.node_id for node in nodes]
 

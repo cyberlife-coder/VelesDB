@@ -82,6 +82,7 @@ VelesDBVectorStore(
 **Core Operations:**
 - `add_texts(texts, metadatas=None, ids=None)` - Add texts to the store
 - `add_texts_bulk(texts, metadatas=None, ids=None)` - Bulk insert (faster for large batches)
+- `enable_streaming(config=None)` - Enable the streaming channel `stream_insert` and `add_texts_streaming` need; call it once before them (it creates no collection). Takes an optional `velesdb.StreamingIngestConfig`. A streamed text becomes readable shortly after the insert returns, not before
 - `add_texts_streaming(texts, metadatas=None, ids=None, ...)` - Stream-insert via the bounded-channel ingestion pipeline (returns the list of inserted IDs)
 - `stream_insert(texts, metadatas=None, sparse_vectors=None, ids=None)` - Embed and send all texts through `Collection.stream_insert` in one call (append-only)
 - `delete(ids)` - Delete documents by ID

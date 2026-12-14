@@ -155,6 +155,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         self._config = config
         self._db: Optional[velesdb.Database] = None
         self._collection: Optional[velesdb.Collection] = None
+        self._streaming: Optional[dict] = None
 
     @property
     def collection_name(self) -> str:
@@ -530,7 +531,8 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             texts_list, embeddings, metadatas, ids, sparse_vectors,
         )
 
-        self._get_collection(len(embeddings[0])).stream_insert(points)
+        collection = self._with_streaming(self._get_collection(len(embeddings[0])))
+        collection.stream_insert(points)
         return len(points)
 
     def add_texts_streaming(
@@ -577,7 +579,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
 
         result_ids, points = self._texts_to_points(texts_list, embeddings, metadatas, ids)
 
-        collection = self._get_collection(len(embeddings[0]))
+        collection = self._with_streaming(self._get_collection(len(embeddings[0])))
         _flush_stream_batches(collection, points, batch_size)
 
         return result_ids
