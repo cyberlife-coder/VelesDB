@@ -158,9 +158,9 @@ HISTORICAL_VERSION_CONTEXT_RE = re.compile(
 # qualifiers above, which may stand anywhere in the sentence, a floor is the
 # phrase around the version itself, so `at least two nodes run velesdb-core
 # X.Y.Z` stays a current claim. `since X.Y.Z` is read above. One list for the
-# guard and for scripts/bump_version.py, which asks this module.
-MINIMUM_BEFORE_RE = re.compile(r"(?:\bat\s+least|>=|≥)\s*$", re.IGNORECASE)
-MINIMUM_AFTER_RE = re.compile(r"^\s*or\s+(?:later|newer|above|higher)\b", re.IGNORECASE)
+# guard and for scripts/bump_version.py, which asks this module. `\0` stands
+# for the version in its sentence.
+MINIMUM_VERSION_RE = re.compile(r"(?:\bat\s+least|>=|≥)\s*\0|\0\s*or\s+(?:later|newer|above|higher)\b", re.IGNORECASE)
 
 # Sentence and paragraph boundaries, used to scope the search above. A version
 # number is `1.2.3`, never `1. 2. 3`, so a sentence break cannot fall inside
@@ -437,8 +437,8 @@ def line_of(text: str, offset: int) -> int:
     return text.count("\n", 0, offset) + 1
 
 
-def historical_context_window(text: str, match: "re.Match[str]") -> str:
-    """The prose a historical qualifier is allowed to live in, for one match.
+def _sentence_bounds(text: str, match: "re.Match[str]") -> "tuple[int, int]":
+    """Where the prose a historical qualifier may live in starts and ends, for one match.
 
     Scoped to the sentence around the match, not to the physical line. Prose
     wraps: `supported since velesdb-memory` can end one line and `0.14.1` open
@@ -446,12 +446,6 @@ def historical_context_window(text: str, match: "re.Match[str]") -> str:
     qualifier, and calls a correctly-framed reference stale. Bounded by the
     enclosing paragraph so a qualifier in a neighbouring one never leaks in.
     """
-    start, end = _sentence_bounds(text, match)
-    return text[start:end]
-
-
-def _sentence_bounds(text: str, match: "re.Match[str]") -> "tuple[int, int]":
-    """Where the sentence of `match` starts and ends, inside its paragraph."""
     para_start = 0
     for brk in PARAGRAPH_BREAK_RE.finditer(text, 0, match.start()):
         para_start = brk.end()
@@ -466,15 +460,10 @@ def _sentence_bounds(text: str, match: "re.Match[str]") -> "tuple[int, int]":
 
 
 def is_historical_version_reference(text: str, match: "re.Match[str]") -> bool:
-    """Whether nearby prose explicitly frames a version as historical, or as a floor."""
-    window = historical_context_window(text, match)
-    return HISTORICAL_VERSION_CONTEXT_RE.search(window) is not None or is_minimum_version_reference(text, match)
-
-
-def is_minimum_version_reference(text: str, match: "re.Match[str]") -> bool:
-    """Whether the phrase right around the version, in its sentence, states it as a minimum."""
+    """Whether its sentence frames a version as historical, or the phrase right around it as a floor."""
     start, end = _sentence_bounds(text, match)
-    return bool(MINIMUM_BEFORE_RE.search(text[start : match.start()]) or MINIMUM_AFTER_RE.match(text[match.end() : end]))
+    phrase = f"{text[start : match.start()]}\0{text[match.end() : end]}"
+    return bool(HISTORICAL_VERSION_CONTEXT_RE.search(text[start:end]) or MINIMUM_VERSION_RE.search(phrase))
 
 
 # --------------------------------------------------------------------------
