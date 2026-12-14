@@ -348,3 +348,58 @@ def test_collection_name_matches_the_core_validator():
         validate_collection_name("con")
     with pytest.raises(SecurityError, match="cannot be empty"):
         validate_collection_name("")
+
+
+# --- metric names: core's grammar, through the binding -----------------------
+# ``validate_metric`` compared the lowercased name with the canonical list,
+# so it refused every alias core reads ("l2", "ip", "inner", "dotproduct"):
+# a collection the binding creates for ``metric="l2"`` could not be opened
+# through an adapter with the same argument.
+
+@pytest.mark.parametrize(
+    "name, canonical",
+    [("cosine", "cosine"), ("COSINE", "cosine"), ("l2", "euclidean"), ("L2", "euclidean"),
+     ("ip", "dot"), ("inner", "dot"), ("dotproduct", "dot"), ("Hamming", "hamming"),
+     ("jaccard", "jaccard")],
+)
+def test_a_metric_alias_core_reads_is_its_canonical_name(name, canonical):
+    import velesdb
+
+    assert velesdb.metric_normalize(name) == canonical
+    assert security.validate_metric(name) == canonical
+
+
+@pytest.mark.parametrize("name", ["manhattan", "cos", "", "l3"])
+def test_a_metric_core_does_not_know_is_refused(name):
+    with pytest.raises(SecurityError, match="Invalid metric"):
+        security.validate_metric(name)
+
+
+def test_every_canonical_metric_is_accepted_and_nothing_is_listed_twice():
+    import velesdb
+
+    for name in velesdb.DISTANCE_METRICS:
+        assert security.validate_metric(name) == name
+    assert not hasattr(security, "METRIC_ALIASES")
+
+
+@pytest.mark.parametrize("metric", [None, 7, ["cosine"]])
+def test_a_metric_that_is_not_a_string_is_refused_before_core_reads_it(metric):
+    with pytest.raises(SecurityError, match="must be a string"):
+        security.validate_metric(metric)
+
+
+# --- a name is the whole string ---------------------------------------------
+# ``re.match(r"^...$")`` lets a trailing newline through: ``$`` matches before
+# it. ``"docs\n"`` was a valid collection name and ``"col\n"`` a valid column.
+
+@pytest.mark.parametrize("name", ["docs\n", "docs\r\n", "a\nb"])
+def test_a_collection_name_with_a_line_end_is_refused(name):
+    with pytest.raises(SecurityError):
+        security.validate_collection_name(name)
+
+
+@pytest.mark.parametrize("name", ["col\n", "a.b\n"])
+def test_a_column_name_with_a_line_end_is_refused(name):
+    with pytest.raises(SecurityError):
+        security.validate_column_name(name)

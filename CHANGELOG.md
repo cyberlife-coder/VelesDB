@@ -1427,6 +1427,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Python integrations: a metric name is read by core's alias table, and a
+  name is the whole string** (integrations, 2026-12-14).
+  `velesdb_common.security.validate_metric` compared the lowercased name
+  with the five canonical names, so `metric="l2"`, `"ip"`, `"inner"` or
+  `"dotproduct"` — aliases velesdb-core reads and the binding's
+  `create_collection` accepts — was a `SecurityError` in the LangChain,
+  LlamaIndex and Haystack stores. `validate_collection_name` and
+  `validate_column_name` matched with `re.match(r"^…$")`, whose `$` also
+  matches before a final newline: `"docs\n"` was a valid collection name.
+  After: the metric goes through `velesdb.metric_normalize` (core's
+  `DistanceMetric::parse_alias`), the validator returns the canonical name
+  the store then uses for its score direction, and lists no alias itself;
+  the two name validators use `re.fullmatch`.
+
 - **TypeScript SDK: `getNodeDegree` refuses an answer that carries no
   degree** (sdk, 2026-12-14). The REST backend read `in_degree` and
   `out_degree` with a `?? 0`, so an empty body, a proxy's page, a renamed

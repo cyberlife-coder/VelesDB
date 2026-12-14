@@ -36,8 +36,13 @@ MAX_PATH_LENGTH = 4096           # Max path length
     _STORAGE_MODES,
     _CONDITION_TYPES,
     _core_validate_search_quality,
+    _core_metric_normalize,
 ) = binding_names(
-    "DISTANCE_METRICS", "STORAGE_MODES", "CONDITION_TYPES", "validate_search_quality"
+    "DISTANCE_METRICS",
+    "STORAGE_MODES",
+    "CONDITION_TYPES",
+    "validate_search_quality",
+    "metric_normalize",
 )
 ALLOWED_METRICS = frozenset(_DISTANCE_METRICS)
 ALLOWED_STORAGE_MODES = frozenset(_STORAGE_MODES)
@@ -275,25 +280,32 @@ def validate_query(query: str) -> str:
 
 
 def validate_metric(metric: str) -> str:
-    """Validate distance metric.
+    """Validate a distance metric name and return its canonical form.
+
+    The name is read by velesdb-core's alias table, through
+    ``velesdb.metric_normalize``: every spelling the engine accepts when it
+    creates a collection is accepted here (``"l2"`` is ``"euclidean"``,
+    ``"ip"`` and ``"inner"`` are ``"dot"``), and an alias core learns is
+    accepted with the next wheel. This package lists none of them.
 
     Args:
-        metric: Distance metric name.
+        metric: Distance metric name, canonical or an alias.
 
     Returns:
-        Validated metric (lowercase).
+        The canonical metric name (one of ``ALLOWED_METRICS``).
 
     Raises:
-        SecurityError: If metric is not allowed.
+        SecurityError: If metric is not a string or not a name core knows.
     """
     if not isinstance(metric, str):
         raise SecurityError(f"Metric must be a string, got {type(metric).__name__}")
-    metric_lower = metric.lower()
-    if metric_lower not in ALLOWED_METRICS:
+    canonical = _core_metric_normalize(metric)
+    if canonical not in ALLOWED_METRICS:
         raise SecurityError(
-            f"Invalid metric '{metric}'. Allowed: {', '.join(sorted(ALLOWED_METRICS))}"
+            f"Invalid metric '{metric}'. Allowed: {', '.join(sorted(ALLOWED_METRICS))} "
+            "and the aliases velesdb-core reads for them"
         )
-    return metric_lower
+    return canonical
 
 
 def validate_storage_mode(mode: str) -> str:
@@ -366,7 +378,7 @@ def validate_collection_name(name: str) -> str:
     # at write time, so a client must not admit them either.
     if len(name) > 128:
         raise SecurityError("Collection name exceeds maximum length of 128")
-    if not re.match(r"^[a-zA-Z0-9_][a-zA-Z0-9_-]*$", name):
+    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]*", name):
         raise SecurityError(
             "Collection name can only contain alphanumeric characters, "
             "underscores, and hyphens, and cannot start with a hyphen"
@@ -399,7 +411,7 @@ def validate_column_name(name: str) -> str:
     if len(name) > 256:
         raise SecurityError("Column name exceeds maximum length of 256")
     # Allow alphanumeric, underscore, dot; must start with letter or underscore
-    if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_.]*$", name):
+    if not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_.]*", name):
         raise SecurityError(
             "Column name must start with a letter or underscore and can only "
             "contain alphanumeric characters, underscores, and dots"

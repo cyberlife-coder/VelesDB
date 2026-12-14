@@ -75,7 +75,7 @@ direct use by end users.
 | `validate_collection_name` | function | Alphanumeric + underscore, ≤ 64 chars |
 | `validate_column_name` | function | Column identifier charset (alphanumeric, `_`, `.` for nested paths) |
 | `validate_dimension` | function | Within `MIN_DIMENSION`..=`MAX_DIMENSION` |
-| `validate_metric` | function | Against `ALLOWED_METRICS` |
+| `validate_metric` | function | A metric name read by velesdb-core's alias table (`velesdb.metric_normalize`): returns the canonical name (`"l2"` → `"euclidean"`, `"ip"` → `"dot"`), refuses a name core does not know |
 | `validate_storage_mode` | function | Against `ALLOWED_STORAGE_MODES` / `STORAGE_MODE_ALIASES` |
 | `validate_path` | function | Filesystem path bounds + character rules |
 | `validate_k` | function | k value in `[1, MAX_K_VALUE]` |

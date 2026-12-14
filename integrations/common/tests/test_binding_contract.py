@@ -149,7 +149,7 @@ def test_a_binding_without_cores_fusion_grammar_fails_the_import(tmp_path):
         """
         __version__ = "7.9.0"
         DISTANCE_METRICS = STORAGE_MODES = CONDITION_TYPES = []
-        validate_search_quality = hash_id = metric_higher_is_better = len
+        validate_search_quality = metric_normalize = hash_id = metric_higher_is_better = len
         """,
         "import velesdb_common.fusion",
     )
