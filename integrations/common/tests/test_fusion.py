@@ -39,7 +39,7 @@ def test_an_unset_weight_is_left_to_core():
 
 
 @pytest.mark.parametrize(
-    "fusion, params, key",
+    "name, params, key",
     [
         # The review's cases: each used to build the strategy's defaults.
         ("rrf", {"K": 10}, "K"),
@@ -53,18 +53,18 @@ def test_an_unset_weight_is_left_to_core():
         ("weighted_rrf", {"weights": [0.5, 0.5], "unrelated": 1}, "unrelated"),
     ],
 )
-def test_a_key_the_strategy_does_not_read_is_refused_by_name(fusion, params, key):
+def test_a_key_the_strategy_does_not_read_is_refused_by_name(name, params, key):
     """Before: a key of another strategy, or of none, was dropped and the
     strategy built with its defaults."""
     with pytest.raises(ValueError) as refusal:
-        build_fusion_strategy(fusion, params)
+        build_fusion_strategy(name, params)
 
     message = str(refusal.value)
     assert repr(key) in message and "fusion_params" in message
 
 
 def test_the_keys_each_strategy_reads_are_accepted():
-    for fusion, params in [
+    for name, params in [
         ("rrf", {"k": 30}),
         ("weighted_rrf", {"weights": [0.6, 0.4], "k": 30}),
         ("average", {}),
@@ -72,7 +72,7 @@ def test_the_keys_each_strategy_reads_are_accepted():
         ("weighted", {"avg_weight": 0.5, "max_weight": 0.3, "hit_weight": 0.2}),
         ("relative_score", {"dense_weight": 0.7, "sparse_weight": 0.3}),
     ]:
-        assert isinstance(build_fusion_strategy(fusion, params), velesdb.FusionStrategy)
+        assert isinstance(build_fusion_strategy(name, params), velesdb.FusionStrategy)
 
 
 def test_relative_score_takes_its_weights_one_way():
