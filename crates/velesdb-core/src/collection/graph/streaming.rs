@@ -14,8 +14,9 @@ use std::time::Instant;
 /// traversal (issue #906).
 ///
 /// ~800 KB for an `FxHashSet<u64>` of this size. The streaming iterators
-/// switch to approximate mode at this bound; the eager BFS/DFS helpers stop
-/// expanding and return the bounded result they have accumulated so far.
+/// drop the visited set at this bound and deduplicate on the parent map
+/// alone; the eager BFS/DFS helpers stop expanding and return the bounded
+/// result they have accumulated so far.
 pub const MAX_VISITED_SIZE: usize = 100_000;
 
 /// Configuration for streaming traversal.
@@ -28,9 +29,11 @@ pub struct StreamingConfig {
     pub max_depth: u32,
     /// Maximum number of results to yield (None = unlimited).
     pub limit: Option<usize>,
-    /// Maximum size of visited set before switching to approximate mode.
-    /// When exceeded, the iterator stops tracking visited nodes exactly,
-    /// which may cause some nodes to be visited multiple times in cyclic graphs.
+    /// Maximum size of the visited set. When exceeded, the set is dropped
+    /// and the parent map alone tells a reached node from a new one: a node
+    /// is still yielded once, and memory keeps growing by one parent entry
+    /// per reached node — `limit`, `max_depth` and `deadline` are the bounds
+    /// on a traversal's total size.
     pub max_visited_size: usize,
     /// Filter by relationship types (empty = all types).
     pub rel_types: Vec<String>,
@@ -144,12 +147,17 @@ impl BfsBookkeeping {
         self.rel_types_set.is_empty() || self.rel_types_set.contains(label)
     }
 
-    /// Records a visited target, handling overflow when the visited set exceeds
-    /// `max_visited_size`. Returns `true` if the target should be processed.
+    /// Records a visited target; returns `true` if it should be processed.
+    ///
+    /// Once the visited set has outgrown `max_visited_size` it is dropped and
+    /// `parent_map` answers instead: it holds one entry per reached node
+    /// already. A node is therefore reached once in either mode, which keeps
+    /// the parent pointers a tree rooted at the source — the property
+    /// `reconstruct_path` needs to terminate.
     #[inline]
     fn try_visit(&mut self, target: u64) -> bool {
         if self.visited_overflow {
-            return true;
+            return target != self.source_id && !self.parent_map.contains_key(&target);
         }
         if self.visited.contains(&target) {
             return false;
@@ -286,7 +294,7 @@ fn expand_concurrent(
 ///
 /// - Queue: O(width × depth) - typically small for sparse graphs
 /// - Visited: O(min(nodes_traversed, max_visited_size))
-/// - Total: Bounded by `max_visited_size` configuration
+/// - Parent map: O(nodes_traversed), one entry per yielded node
 ///
 /// # Example
 ///
@@ -328,8 +336,8 @@ impl<'a> BfsIterator<'a> {
 
     /// Returns true if the visited set has overflowed its limit.
     ///
-    /// When overflowed, cycle detection is disabled and some nodes
-    /// may be visited multiple times.
+    /// When overflowed, the visited set is empty and the parent map alone
+    /// deduplicates; a node is still yielded once.
     #[must_use]
     pub fn is_visited_overflow(&self) -> bool {
         self.core.visited_overflow

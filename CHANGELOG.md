@@ -1348,6 +1348,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A streaming BFS that outgrows its visited set ends on a cyclic graph**
+  (core, Python, 2026-12-14). Past `max_visited_size` reached nodes the
+  iterator dropped its visited set and accepted every edge target, including
+  one it had already reached: `1 -> 2 -> 3 -> 2` with `max_visited = 2`
+  re-parented node 2 under node 3, the parent pointers became a loop, and
+  rebuilding the path of node 2 never ended — one thread spinning and
+  allocating until the process ran out of memory (the reproducing test died
+  on a 4 GiB allocation under a 3 GiB cap).
+  `GraphStore.traverse_bfs_streaming` reaches it with a small
+  `max_visited`; a collection's BFS reaches it through its
+  streaming fallback once a traversal passes 100 000 nodes on a graph with
+  a cycle. After: past the bound the parent map, which already holds one
+  entry per reached node, tells a reached node from a new one, so a node is
+  yielded once, at its shortest path, and the source is never a result. The
+  "approximate mode" that could yield a node several times is gone; memory
+  still grows by one parent entry per reached node, as before, and `limit`,
+  `max_depth` and `deadline` remain the bounds.
+
 - **A vector write behind an unreplayable WAL survives the next open** (core,
   2026-12-13). A `vectors.wal` in which the scan from its first byte
   reaches no CRC-valid record — a pre-CRC legacy
