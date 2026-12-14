@@ -88,6 +88,33 @@ fn an_edge_added_behind_a_torn_wal_tail_survives_the_next_open() {
     );
 }
 
+/// An edge the store refuses — its id is taken — leaves nothing in the
+/// WAL. Left there, it is replayed onto any snapshot that no longer holds
+/// the edge it collided with: here the one a flush writes after the node
+/// of that edge was deleted, when the process stops before the WAL is
+/// emptied behind it.
+#[test]
+fn a_refused_edge_is_not_replayed_onto_a_later_snapshot() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let wal = dir.path().join("edges.wal");
+    let graph = graph(dir.path());
+    graph.add_edge(edge(5, 1, 2)).expect("test: edge 5");
+    graph.flush().expect("test: snapshot holds edge 5");
+
+    graph
+        .add_edge(edge(5, 3, 4))
+        .expect_err("the id is taken: refused");
+    graph.delete(&[1]).expect("test: node 1 and its edges go");
+    let before_the_flush = std::fs::read(&wal).expect("test: WAL");
+    graph.flush().expect("test: snapshot without edge 5");
+    drop(graph);
+    // The process stopped between the snapshot and the truncation.
+    std::fs::write(&wal, before_the_flush).expect("test: WAL as it was");
+
+    let reopened = Collection::open(dir.path().to_path_buf()).expect("test: reopen");
+    assert_eq!(reopened.edge_count(), 0, "the refused edge never existed");
+}
+
 /// The append that creates `edges.wal` is acknowledged like any other. If
 /// the directory entry of the new file cannot be made durable, a power cut
 /// loses the file and the edge with it: the edge is refused, and nothing

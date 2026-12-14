@@ -106,6 +106,14 @@ impl Collection {
         // a multi-write entry. Position 3b — acquired here while STILL
         // holding `nodes` (positions 2 and 3): see `GraphStore::edge_wal_lock`.
         let mut edge_wal = self.graph.edge_wal_lock.lock();
+        // An edge the store refuses is refused before it is logged: its id
+        // is read under the lock every change of the store's edges holds,
+        // so what the WAL holds is what the store applied. A refused edge
+        // left in the WAL would be replayed onto any snapshot that no
+        // longer holds the edge it collided with.
+        if self.graph.edge_store.contains_edge(edge.id()) {
+            return Err(Error::EdgeExists(edge.id()));
+        }
         crate::collection::graph::edge_wal::wal_append_add(
             &mut edge_wal,
             &crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path),
@@ -170,6 +178,8 @@ impl Collection {
         // lock spans append + apply (see add_edge). Position 3b, acquired
         // while STILL holding `nodes` (positions 2 and 3).
         let mut edge_wal = self.graph.edge_wal_lock.lock();
+        // Only the edges the store will take are logged (see add_edge).
+        let edges = self.edges_the_store_takes(edges);
         crate::collection::graph::edge_wal::wal_append_add_batch(
             &mut edge_wal,
             &crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path),
@@ -187,6 +197,17 @@ impl Collection {
         // Released only once the batch is applied (see add_edge).
         drop(nodes);
         Ok(count)
+    }
+
+    /// The edges of a batch the store will take: those whose id it does not
+    /// hold, the first of each id. The caller holds the edge WAL lock, so
+    /// the store's edges do not change until the batch is applied.
+    fn edges_the_store_takes(&self, edges: Vec<GraphEdge>) -> Vec<GraphEdge> {
+        let mut ids = std::collections::HashSet::with_capacity(edges.len());
+        edges
+            .into_iter()
+            .filter(|edge| !self.graph.edge_store.contains_edge(edge.id()) && ids.insert(edge.id()))
+            .collect()
     }
 
     /// Replays the edge WAL on top of the loaded `edge_store` snapshot.
