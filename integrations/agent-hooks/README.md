@@ -165,15 +165,23 @@ is the only copy of the library every host ships as `lib/common.sh` — the
 `# >>> only: <host>…` regions in it name which hosts each block belongs to,
 and the installer generates each staged tree's copy from it. Edit that file,
 never a generated one; `python3 scripts/sync-agent-hooks.py --stage DIR`
-builds every host's installable tree for inspection.
+builds every host's installable tree under `DIR`, for inspection or for an
+install by hand. It builds a new tree and replaces nothing: give it a
+directory of its own each time (`"$(mktemp -d)"`), not one it already staged
+into.
 
 <details>
 <summary>Doing it by hand</summary>
 
+The hooks are copied from a **staged** tree, never from
+`claude-code/hooks/` itself: that directory holds no `lib/common.sh` (see
+above), and every hook sources it.
+
 ```bash
+STAGED="$(mktemp -d)"
+python3 /path/to/velesdb/scripts/sync-agent-hooks.py --stage "$STAGED"
 mkdir -p ~/.claude/hooks/velesdb-memory
-cp /path/to/velesdb/integrations/agent-hooks/claude-code/hooks/*.sh ~/.claude/hooks/velesdb-memory/
-cp -r /path/to/velesdb/integrations/agent-hooks/claude-code/hooks/lib ~/.claude/hooks/velesdb-memory/
+cp -R "$STAGED/claude-code/." ~/.claude/hooks/velesdb-memory/
 chmod +x ~/.claude/hooks/velesdb-memory/*.sh
 ```
 
@@ -234,11 +242,15 @@ recall-before-edit guard is stricter: it stays disabled unless that file sets
 teammates):
 
 ```bash
+STAGED="$(mktemp -d)"
+python3 /path/to/velesdb/scripts/sync-agent-hooks.py --stage "$STAGED"
 mkdir -p .claude/hooks/velesdb-memory
-cp /path/to/velesdb/integrations/agent-hooks/claude-code/hooks/*.sh .claude/hooks/velesdb-memory/
-cp -r /path/to/velesdb/integrations/agent-hooks/claude-code/hooks/lib .claude/hooks/velesdb-memory/
+cp -R "$STAGED/claude-code/." .claude/hooks/velesdb-memory/
 chmod +x .claude/hooks/velesdb-memory/*.sh
 ```
+
+As for the global install, the copy comes from a staged tree, which is the
+only place the composed `lib/common.sh` exists.
 
 Then merge [`claude-code/settings-snippet.json`](claude-code/settings-snippet.json)
 (which uses `$CLAUDE_PROJECT_DIR`-relative paths — only correct when the

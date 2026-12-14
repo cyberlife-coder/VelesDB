@@ -60,7 +60,7 @@ Usage:
     python3 scripts/sync-agent-hooks.py --install --client all     # every supported client
     python3 scripts/sync-agent-hooks.py --install --dry-run        # say it, write nothing
     python3 scripts/sync-agent-hooks.py --uninstall --client codex # remove ours, only ours
-    python3 scripts/sync-agent-hooks.py --stage /tmp/hooks         # installable trees, nowhere near HOME
+    python3 scripts/sync-agent-hooks.py --stage "$(mktemp -d)"     # installable trees, nowhere near HOME
 """
 
 from __future__ import annotations
@@ -817,13 +817,40 @@ def run_uninstall(dry_run: bool, client: str = "claude") -> int:
     return 0
 
 
+def stage_refusal(target: Path) -> "str | None":
+    """Why the host trees cannot be built under `target`, or None.
+
+    Decided before anything is written, so a refused run leaves `target` as
+    it found it: a path that is, or sits below, something other than a
+    directory, and a directory that already holds one of the host trees.
+    """
+    nearest = next(path for path in (target, *target.parents) if path.exists())
+    if not nearest.is_dir():
+        return f"{nearest} is not a directory"
+    present = [host_dir for host_dir in HOST_DIRS.values() if (target / host_dir).exists()]
+    if present:
+        return f"{target} already holds {', '.join(present)}"
+    return None
+
+
 def run_stage(target: Path) -> int:
     """Build every host's installable hooks tree under `target/<host>/`.
 
     What `--install` would lay down, written nowhere near HOME: the harness
     runs hooks from these staged trees, which is also how the composed
     library gets exercised with `shared/` absent.
+
+    A new tree every time: a staged tree is copied from or inspected, and one
+    replaced in part would mix two versions of the hooks.
     """
+    refusal = stage_refusal(target)
+    if refusal is not None:
+        print(
+            f"{refusal}: --stage builds a new tree and replaces nothing. "
+            'Give it a directory of its own, e.g. --stage "$(mktemp -d)".',
+            file=sys.stderr,
+        )
+        return 1
     for client, host_dir in HOST_DIRS.items():
         try:
             stage_source(client, target / host_dir)

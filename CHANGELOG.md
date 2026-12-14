@@ -1790,6 +1790,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Agent hooks: the install by hand copies hooks that can run, and can be
+  repeated** (integrations, 2026-12-14). Both "by hand" blocks of
+  `integrations/agent-hooks/README.md` copied `claude-code/hooks/` out of
+  the checkout. That directory holds no `lib/common.sh` — the library is
+  composed when a tree is staged — and every hook sources it, so the
+  installed hooks failed at their first line. The blocks now stage a tree
+  with `python3 scripts/sync-agent-hooks.py --stage "$(mktemp -d)"` and copy
+  from it; the hook test suite reads the two blocks out of the README, runs
+  them twice in a sandbox, and runs the hooks they installed.
+  `--stage DIR` builds a new tree and replaces nothing, and now says so: on
+  a directory that already holds a host tree, on a regular file, or below
+  one, it exits 1 with one sentence naming the cause and `mktemp -d`, having
+  written nothing — where it used to end in a Python traceback, after
+  writing part of the trees in the second case. An empty existing directory
+  (what `mktemp -d` returns) is a valid target. The usage text shows the
+  same form.
+
 - **LangGraph: the `recall` tool says what a hit carries** (integrations,
   2026-12-14). The tool's description — the text the model reads to choose
   a tool — said each hit's `metadata` "is always `None` on this path" and

@@ -1131,6 +1131,30 @@ class ManualInstructionsAgree(unittest.TestCase):
         body = self.README.read_text(encoding="utf-8")
         self.assertIn("sync-agent-hooks.py", body)
 
+    def test_the_by_hand_install_copies_a_staged_tree(self) -> None:
+        """The host directories hold no `lib/common.sh`: it is composed when
+        a tree is staged. A `cp` out of the source therefore installs hooks
+        that cannot start, so every documented copy reads a staged tree."""
+        body = self.README.read_text(encoding="utf-8")
+        copies = [
+            line
+            for line in body.splitlines()
+            if line.startswith("cp ") and "hooks/velesdb-memory" in line
+        ]
+        self.assertEqual(len(copies), 2, "the global and the per-project copy")
+        for line in copies:
+            self.assertIn('"$STAGED/claude-code/', line)
+            self.assertNotIn("integrations/agent-hooks/", line)
+
+    def test_the_by_hand_install_stages_into_a_new_directory_each_time(self) -> None:
+        """`--stage` builds a new tree and replaces nothing, so a fixed
+        staging path fails the second time the instructions are followed."""
+        body = self.README.read_text(encoding="utf-8")
+        self.assertNotIn("/tmp/velesdb-hooks", body)
+        self.assertEqual(body.count('STAGED="$(mktemp -d)"'), 2)
+        self.assertNotIn("/tmp/hooks", load_installer().__doc__)
+        self.assertIn('--stage "$(mktemp -d)"', load_installer().__doc__)
+
 
 class HarnessIsWired(unittest.TestCase):
     """`hooks.test.sh` was documented six times and run by nothing."""
@@ -1465,6 +1489,81 @@ class SharedLibraryComposition(unittest.TestCase):
                 (staged / "shared").exists(),
                 "the staged trees must carry no composition source — an install is standalone",
             )
+
+
+def tree_of(root: Path) -> "list[str]":
+    """Every path under ROOT, relative, sorted — what a refused run must leave."""
+    return sorted(str(path.relative_to(root)) for path in root.rglob("*"))
+
+
+class StageBuildsANewTree(unittest.TestCase):
+    """`--stage DIR` builds trees that are not there yet, or says why not.
+
+    It never replaces a tree: a staged tree is something a reader copies
+    from or inspects, and a half-replaced one would mix two versions. What it
+    refuses, it refuses before writing anything and in one sentence — the
+    by-hand instructions run it, and a Python traceback is not an answer to
+    someone following a README.
+    """
+
+    def stage(self, target: Path, home: Path) -> "subprocess.CompletedProcess[str]":
+        return run("--stage", str(target), home=home)
+
+    def assert_refused(self, result: "subprocess.CompletedProcess[str]") -> None:
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("mktemp -d", result.stderr)
+
+    def test_an_empty_directory_is_a_valid_target(self) -> None:
+        """`mktemp -d` hands over a directory that already exists."""
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "made-by-mktemp"
+            target.mkdir()
+            result = self.stage(target, Path(tmp))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((target / "claude-code" / "lib" / "common.sh").is_file())
+
+    def test_a_second_run_on_the_same_directory_is_refused_in_one_sentence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "staged"
+            self.assertEqual(self.stage(target, Path(tmp)).returncode, 0)
+            before = tree_of(target)
+
+            result = self.stage(target, Path(tmp))
+
+            self.assert_refused(result)
+            self.assertIn("replaces nothing", result.stderr)
+            self.assertEqual(tree_of(target), before)
+
+    def test_a_directory_holding_one_host_tree_is_refused_before_any_write(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "partial"
+            (target / "windsurf").mkdir(parents=True)
+
+            result = self.stage(target, Path(tmp))
+
+            self.assert_refused(result)
+            self.assertEqual(tree_of(target), ["windsurf"])
+
+    def test_a_regular_file_is_refused_in_one_sentence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "a-file"
+            target.write_text("not a directory", encoding="utf-8")
+
+            result = self.stage(target, Path(tmp))
+
+            self.assert_refused(result)
+            self.assertIn("not a directory", result.stderr)
+            self.assertEqual(target.read_text(encoding="utf-8"), "not a directory")
+
+    def test_a_path_below_a_regular_file_is_refused_in_one_sentence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            blocker = Path(tmp) / "a-file"
+            blocker.write_text("not a directory", encoding="utf-8")
+
+            result = self.stage(blocker / "staged", Path(tmp))
+
+            self.assert_refused(result)
 
 
 @unittest.skipUnless(
