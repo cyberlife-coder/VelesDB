@@ -128,7 +128,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **What to change:** write embedded documents to a vector collection, or
   drop their vectors before writing them to a metadata-only one.
 
-- **BREAKING — Haystack: nothing a `Document` carries is dropped**
+- **BREAKING — Haystack: what a `Document` carries is written or refused**
   (integrations, 2026-12-14). `write_documents` kept a document's id,
   content, meta and embedding, and wrote its `sparse_embedding` and `blob`
   as if they were absent; no read returned an embedding, so
@@ -141,7 +141,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cannot keep, is a `ValueError` naming the document and the field, and
   nothing is written. `filter_documents` returns each document's
   `embedding`; `embedding_retrieval` and `VelesDBEmbeddingRetriever` take
-  `return_embedding` (default `False`, as in Haystack's own stores). The
+  `return_embedding` (default `False`, as in Haystack's own stores). A
+  `sparse_embedding` is written and searched but not read back: no
+  `velesdb` binding (8.2.0 included) returns a sparse vector from `get`,
+  `scroll` or a search, so every read returns `sparse_embedding=None`. The
+  store reads it from a point that carries one
+  (`haystack_velesdb.document_fields.sparse_embedding_from_point`), so a
+  binding that returns it needs no change here. The
   floor is `haystack-ai>=2.0.1`, the first whose `Document` has
   `sparse_embedding`.
   **What to change:** a `meta` key named `_blob` is now refused: rename it.

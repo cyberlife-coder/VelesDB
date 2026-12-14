@@ -1,12 +1,15 @@
 """How a ``Document``'s fields beyond id, content and meta are stored.
 
-Every field a ``Document`` carries is kept or refused by name; none is
-dropped silently:
+Every field a ``Document`` carries is written or refused by name:
 
 - ``embedding`` is the point's dense vector, read back from it.
 - ``sparse_embedding`` is the point's sparse vector (the default sparse
   index), the one ``write_documents(sparse_vectors=...)`` also writes: both
-  for one document is refused.
+  for one document is refused. It is searched, but **not read back** on the
+  ``velesdb`` bindings of today: their ``get``, ``scroll`` and searches
+  return no sparse vector, so a document comes back with
+  ``sparse_embedding=None``. A point that carries one (``sparse_vector``,
+  the key a write sends) is read: :func:`sparse_embedding_from_point`.
 - ``blob`` is stored in the payload under :data:`BLOB_FIELD`, its bytes in
   base64, and read back as the same ``ByteStream``.
 - A field the store has nowhere to keep (``dataframe`` in Haystack 2.x,
@@ -30,6 +33,8 @@ __all__ = [
     "embedding_of",
     "fill_embeddings",
     "refuse_unstorable_fields",
+    "sparse_embedding_from_point",
+    "sparse_field",
     "sparse_embedding_of",
     "sparse_vector_of",
 ]
@@ -91,6 +96,23 @@ def sparse_embedding_of(doc: Document) -> Optional[Dict[int, float]]:
     return None if sparse is None else sparse_vector_of(sparse)
 
 
+def sparse_embedding_from_point(point: Dict[str, Any]) -> Optional[Any]:
+    """The ``SparseEmbedding`` of a fetched, scrolled or found *point*, if it has one.
+
+    The default sparse index's vector, as a write sends it: a flat
+    ``{index: value}`` under ``sparse_vector``. ``None`` when the point
+    carries none — what every ``velesdb`` binding returns today — or only
+    named indexes, which are not a ``Document`` field.
+    """
+    sparse = point.get("sparse_vector")
+    if not isinstance(sparse, dict) or not sparse or any(isinstance(key, str) for key in sparse):
+        return None
+    from haystack.dataclasses import SparseEmbedding  # pylint: disable=import-outside-toplevel
+
+    indices = sorted(int(index) for index in sparse)
+    return SparseEmbedding(indices=indices, values=[float(sparse[index]) for index in indices])
+
+
 def embedding_of(point: Dict[str, Any]) -> Optional[List[float]]:
     """The dense vector of a scrolled or fetched *point*, as Python floats."""
     vector = point.get("vector")
@@ -104,10 +126,23 @@ def fill_embeddings(collection: Any, documents: List[Document]) -> List[Document
 
     A search result carries no vector: the points are fetched by id
     (``Collection.get``), one call for the whole list. The documents are
-    copied, not changed in place (Haystack warns against that).
+    copied, not changed in place (Haystack warns against that). A fetched
+    point's sparse vector is read too, when the binding returns one.
     """
     points = collection.get([point_id(doc.id) for doc in documents]) if documents else []
-    return [
-        dataclasses.replace(doc, embedding=embedding_of(point) if point is not None else None)
-        for doc, point in zip(documents, points)
-    ]
+    return [_with_vectors(doc, point or {}) for doc, point in zip(documents, points)]
+
+
+def _with_vectors(doc: Document, point: Dict[str, Any]) -> Document:
+    """*doc* with the dense and sparse vectors of its stored *point*."""
+    return dataclasses.replace(doc, embedding=embedding_of(point), **sparse_field(point))
+
+
+def sparse_field(point: Dict[str, Any]) -> Dict[str, Any]:
+    """``{"sparse_embedding": ...}`` when *point* carries one, else ``{}``.
+
+    A keyword set only then: a ``Document`` without the field (a stand-in,
+    an older Haystack) is built as before.
+    """
+    sparse = sparse_embedding_from_point(point)
+    return {} if sparse is None else {"sparse_embedding": sparse}

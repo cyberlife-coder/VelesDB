@@ -1,4 +1,4 @@
-"""Nothing a ``Document`` carries is dropped silently.
+"""What a ``Document`` carries is written or refused by name.
 
 Before: ``write_documents`` kept the id, the content, the meta and the dense
 embedding. A ``sparse_embedding`` and a ``blob`` were written as if absent,
@@ -6,6 +6,8 @@ and no read returned an embedding — ``filter_documents`` gave back documents
 that were not the ones written. Now the sparse embedding goes to the sparse
 index, the blob round-trips, a field the store cannot keep is refused by
 name, and the embedding comes back where Haystack's own stores return it.
+The sparse embedding is not read back: no binding returns it yet
+(``test_real_haystack_sparse_read.py``).
 """
 
 from __future__ import annotations

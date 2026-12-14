@@ -19,6 +19,7 @@ from haystack_velesdb.document_fields import (
     blob_from_payload,
     embedding_of,
     fill_embeddings,
+    sparse_field,
     sparse_vector_of,
 )
 from haystack_velesdb.filters import InvalidFilterError, translate_filters
@@ -147,6 +148,7 @@ def _result_to_doc(
         score=score,
         embedding=embedding,
         blob=blob_from_payload(payload.get(BLOB_FIELD)),
+        **sparse_field(result),
     )
 
 
@@ -262,8 +264,10 @@ class VelesDBDocumentStore(CollectionAdminMixin):
     ) -> List[Document]:
         """Return documents matching *filters*, or all documents when *None*.
 
-        Each comes back as it was written: content, meta, ``blob`` and
-        ``embedding`` (as Haystack's own stores return it here).
+        Each comes back with its content, meta, ``blob`` and ``embedding``
+        (as Haystack's own stores return it here). Its ``sparse_embedding``
+        comes back only from a binding that returns sparse vectors, which
+        no ``velesdb`` release does yet: ``None`` until then.
 
         *filters* must follow the standard Haystack 2.x filter dict shape
         (see https://docs.haystack.deepset.ai/docs/metadata-filtering).
