@@ -917,10 +917,12 @@ fn build_traversal_config(
     rel_types: Option<Vec<String>>,
     timeout_ms: Option<u64>,
 ) -> TraversalConfig {
+    // A parameter left unset takes core's default (`TraversalConfig::default`).
+    let defaults = TraversalConfig::default();
     TraversalConfig {
-        min_depth: min_depth.unwrap_or(1),
-        max_depth: max_depth.unwrap_or(3),
-        limit: limit.unwrap_or(100),
+        min_depth: min_depth.unwrap_or(defaults.min_depth),
+        max_depth: max_depth.unwrap_or(defaults.max_depth),
+        limit: limit.unwrap_or(defaults.limit),
         rel_types: rel_types.unwrap_or_default(),
         deadline: timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms)),
     }

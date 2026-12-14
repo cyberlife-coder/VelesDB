@@ -33,7 +33,7 @@ use velesdb_core::collection::graph::{
 #[pyclass(from_py_object)]
 #[derive(Clone)]
 pub struct StreamingConfig {
-    /// Maximum traversal depth (default: 3).
+    /// Maximum traversal depth (default: core's `DEFAULT_MAX_DEPTH`, 3).
     #[pyo3(get, set)]
     pub max_depth: usize,
     /// Memory bound of the visited set (default: 10000). Core's
@@ -58,15 +58,20 @@ pub struct StreamingConfig {
 #[pymethods]
 impl StreamingConfig {
     #[new]
-    #[pyo3(signature = (max_depth=3, max_visited=10000, relationship_types=None, limit=None, deadline_ms=None))]
+    #[pyo3(signature = (max_depth=None, max_visited=10000, relationship_types=None, limit=None, deadline_ms=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
-        max_depth: usize,
+        max_depth: Option<usize>,
         max_visited: usize,
         relationship_types: Option<Vec<String>>,
         limit: Option<usize>,
         deadline_ms: Option<u64>,
     ) -> Self {
+        // An unset depth is core's (`StreamingConfig::default`), so the two
+        // cannot drift.
+        let max_depth = max_depth.unwrap_or_else(|| {
+            usize::try_from(CoreStreamingConfig::default().max_depth).unwrap_or(usize::MAX)
+        });
         Self {
             max_depth,
             max_visited,
@@ -412,7 +417,7 @@ impl GraphStore {
         config: Option<StreamingConfig>,
         direction: &str,
     ) -> PyResult<Vec<TraversalResult>> {
-        let config = config.unwrap_or_else(|| StreamingConfig::new(3, 10_000, None, None, None));
+        let config = config.unwrap_or_else(|| StreamingConfig::new(None, 10_000, None, None, None));
         let core_config = CoreTraversalConfig {
             min_depth: 1,
             max_depth: max_depth_u32(config.max_depth)?,

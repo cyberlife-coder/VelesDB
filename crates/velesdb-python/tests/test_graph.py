@@ -168,6 +168,10 @@ class TestStreamingConfig:
         assert config.max_visited == 10000
         assert config.relationship_types is None
 
+    def test_an_unset_depth_is_core_s_default(self):
+        """``max_depth=None`` takes core's default, as leaving it out does."""
+        assert StreamingConfig(max_depth=None).max_depth == StreamingConfig().max_depth == 3
+
     def test_custom_config(self):
         """Test custom StreamingConfig values."""
         config = StreamingConfig(max_depth=5, max_visited=500)

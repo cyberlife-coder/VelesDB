@@ -164,22 +164,23 @@ fn cmd_graph_traverse(db: &Database, parts: &[&str]) -> CommandResult {
     };
 
     let algo = parse_flag(parts, "--algo").unwrap_or_else(|| "bfs".to_string());
+    // A flag left out takes core's default (`TraversalConfig::default`).
+    let defaults = TraversalConfig::default();
     let max_depth: u32 = parse_flag(parts, "--depth")
         .and_then(|s| s.parse().ok())
-        .unwrap_or(3);
+        .unwrap_or(defaults.max_depth);
     let limit: usize = parse_flag(parts, "--limit")
         .and_then(|s| s.parse().ok())
-        .unwrap_or(100);
+        .unwrap_or(defaults.limit);
     let rel_types = parse_flag(parts, "--rel-types")
         .map(|s| graph_display::parse_rel_types(&s))
         .unwrap_or_default();
 
     let config = TraversalConfig {
-        min_depth: 1,
         max_depth,
         limit,
         rel_types,
-        deadline: None,
+        ..defaults
     };
 
     let algo_label = match algo.as_str() {

@@ -1887,7 +1887,7 @@ class StreamingConfig:
 
     def __init__(
         self,
-        max_depth: int = 3,
+        max_depth: Optional[int] = None,
         max_visited: int = 10000,
         relationship_types: Optional[List[str]] = None,
         limit: Optional[int] = None,

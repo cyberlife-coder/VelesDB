@@ -279,8 +279,13 @@ impl PlanGenerator {
         query: &QueryCharacteristics,
         stats: &CollectionStats,
     ) -> CandidatePlan {
-        let max_depth = query.max_depth.unwrap_or(3);
-        let limit = query.limit.unwrap_or(100);
+        // An unbounded traversal is costed at the defaults it runs with.
+        let max_depth = query
+            .max_depth
+            .unwrap_or(crate::collection::graph::DEFAULT_MAX_DEPTH);
+        let limit = query.limit.unwrap_or_else(|| {
+            u64::try_from(crate::collection::graph::DEFAULT_TRAVERSAL_LIMIT).unwrap_or(u64::MAX)
+        });
 
         // Estimate average degree from stats
         let avg_degree = if stats.row_count > 0 {
