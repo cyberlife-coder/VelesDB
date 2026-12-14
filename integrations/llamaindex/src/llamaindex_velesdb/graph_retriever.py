@@ -401,8 +401,8 @@ class GraphRetriever(BaseRetriever):
         expands from the node the loader linked, whatever its metadata holds
         and whether its node id is a decimal or any other string. Edges added by hand
         must use ``point_id(node.node_id)`` as ``source`` / ``target`` too.
-        LangChain reads the stored point id back from ``metadata["_int_id"]``
-        instead; both name the same point.
+        The LangChain retriever derives its seed the same way, from the
+        document's id; neither reads the point id out of the metadata.
         """
         node_id = getattr(node, "node_id", None)
         return None if node_id is None else point_id(node_id)

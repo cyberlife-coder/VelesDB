@@ -27,7 +27,7 @@ Internal use, and integrating VelesDB as a **backend component** of your own pro
 
 ## Why this matters for gap-closing recommendations
 
-The MIT integrations (`langchain`, `llamaindex`, `haystack`, `common`) wrap the **Core-Licensed** Python binding. That is the *intended* shape: an MIT thin layer that **calls** the licensed engine. It stays clean — and license-compliant — only as long as the MIT layer does **not embed or copy** core's protected logic.
+The MIT integrations (`langchain`, `llamaindex`, `haystack`, `langgraph`, `common`) wrap the **Core-Licensed** Python binding. That is the *intended* shape: an MIT thin layer that **calls** the licensed engine. It stays clean — and license-compliant — only as long as the MIT layer does **not embed or copy** core's protected logic.
 
 Therefore the audit's remediation rules are:
 
