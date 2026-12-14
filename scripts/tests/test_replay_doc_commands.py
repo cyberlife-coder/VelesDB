@@ -193,7 +193,35 @@ class RefusedCommandTests(unittest.TestCase):
     def test_a_command_to_another_server(self) -> None:
         for url in ("https://example.com/v1/a", "localhost:8080/v1/a", "http://localhost:9090/v1/a"):
             with self.subTest(url=url):
-                self.assertIn(f"no word of it starts with {HOST}", self.refused(f"curl {url}").out)
+                self.assertIn(f"`{url}` is not {HOST}, the server of the page", self.refused(f"curl {url}").out)
+
+    def test_a_url_that_only_starts_like_the_server_is_another_server(self) -> None:
+        for url in (f"{HOST}.evil/v1/a", f"{HOST}1/v1/a", "http://localhost:80801/v1/a", f"http://u@evil.com:8080@{HOST[7:]}x/v1/a"):
+            with self.subTest(url=url):
+                self.assertIn(f"`{url}` is not {HOST}", self.refused(f"curl {url}").out)
+
+    def test_the_server_named_in_an_option_value_is_not_a_request_target(self) -> None:
+        cases = (
+            (f"curl -e {HOST}/ https://example.com/v1/a", "https://example.com/v1/a"),
+            (f"curl --referer {HOST}/ https://example.com/v1/a", "https://example.com/v1/a"),
+            (f"curl -H 'Origin: {HOST}' https://example.com/v1/a", "https://example.com/v1/a"),
+            (f"curl -x {HOST} https://example.com/v1/a", "https://example.com/v1/a"),
+        )
+        for command, target in cases:
+            with self.subTest(command=command):
+                self.assertIn(f"`{target}` is not {HOST}", self.refused(command).out)
+
+    def test_every_target_of_a_command_is_held_to_the_server(self) -> None:
+        self.assertIn("several requests", self.refused(f"curl {HOST}/v1/a https://example.com/v1/b").out)
+        self.assertIn("several requests", self.refused(f"curl --url https://example.com/v1/b {HOST}/v1/a").out)
+
+    def test_a_command_with_no_url_names_no_request(self) -> None:
+        self.assertIn("it names no URL", self.refused("curl --silent -H 'Accept: application/json'").out)
+
+    def test_a_url_given_with_the_url_option_is_run_against_the_server(self) -> None:
+        run = Replay(self, fence(f"curl --url {HOST}/v1/a -e {HOST}/"))
+        self.assertEqual(run.code, 0, run.out + run.err)
+        self.assertIn(f"{SERVER}/v1/a", run.calls[0]["argv"])
 
     def test_a_command_fed_by_a_pipe_or_a_file(self) -> None:
         self.assertIn("a pipe", self.refused(f"echo '{{}}' | curl -d @- {HOST}/v1/a").out)

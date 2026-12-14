@@ -10,7 +10,7 @@ cannot see that; only running the page top to bottom can.
 What it does. For each page of `PAGES`, every code block labelled as shell
 (`bash`, `sh`, `shell`, `zsh`, `console`) is read by `doc_shell_lexer.py`, and
 each command whose first word is `curl` is run with the real `curl`, with the
-words the page wrote. Only one thing is changed: a word that starts with the
+words the page wrote. Only one thing is changed: a word that is a URL on the
 server the page names (`http://localhost:8080`) starts with `--server` instead.
 The status of the answer is then held to what the page announces:
 
@@ -21,8 +21,13 @@ The status of the answer is then held to what the page announces:
 
 The replay expands nothing and feeds nothing: a command with a variable or a
 substitution, a command fed by a pipe or a file, one that carries `--next`,
-one where `curl` is not the first word and one that does not address the
-server of the page are findings, and are not run. An announcement with no
+one where `curl` is not the first word, one that names several URLs or none,
+and one that sends a request anywhere but the server of the page are
+findings, and are not run. The URLs of a command are read as curl reads them
+(`doc_curl_arguments.py`, the reader the curl guard uses): the plain words
+and the values of `--url`, never the value of another option such as
+`-e`/`--referer` or `-H`. A URL is the server of the page when its scheme,
+host and port are those of `http://localhost:8080`, with no user in it. An announcement with no
 command under it, or written another way, is a finding too.
 
 What it leaves aside is printed as `not run` and counted: a command that is
@@ -50,10 +55,12 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import doc_shell_lexer as shell  # noqa: E402  (a sibling module, not a package)
+import doc_curl_arguments as curl_arguments  # noqa: E402  (a sibling module, not a package)
+import doc_shell_lexer as shell  # noqa: E402
 
 NAME = "replay-doc-commands"
 #: The pages replayed, in this order, each against the same server.
@@ -105,8 +112,24 @@ def _expanded(command: shell.Command, _words: list[str]) -> str:
     return "a shell would expand part of it (a variable or a substitution), and the replay expands nothing" if expands else ""
 
 
-def _several(_command: shell.Command, words: list[str]) -> str:
-    return "`--next` makes it several requests with one status to announce" if "--next" in words else ""
+def _is_origin(url: str) -> bool:
+    """True for a URL on the server of the page: its scheme, host and port, and no user."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    named = (parts.scheme, parts.hostname, port, parts.username)
+    return named == ("http", "localhost", 8080, None) and url.startswith(ORIGIN)
+
+
+def _several(command: shell.Command, _words: list[str]) -> str:
+    requests = curl_arguments.requests(command)
+    if len(requests) > 1:
+        return "`--next` makes it several requests with one status to announce"
+    if len(requests[0].targets()) > 1:
+        return "it names several URLs, which curl sends as several requests with one status to announce"
+    return ""
 
 
 def _fed(command: shell.Command, _words: list[str]) -> str:
@@ -115,9 +138,13 @@ def _fed(command: shell.Command, _words: list[str]) -> str:
     return f"its standard input is {command.stdin.kind}, which the replay does not feed"
 
 
-def _elsewhere(_command: shell.Command, words: list[str]) -> str:
-    here = any(word.startswith(ORIGIN) for word in words)
-    return "" if here else f"no word of it starts with {ORIGIN}, the server of the page"
+def _elsewhere(command: shell.Command, _words: list[str]) -> str:
+    """Why a request target is not the server of the page; an option's value is no target."""
+    targets = curl_arguments.requests(command)[0].targets()
+    if not targets:
+        return "it names no URL"
+    foreign = next((target for target in targets if not _is_origin(target)), "")
+    return f"`{foreign}` is not {ORIGIN}, the server of the page" if foreign else ""
 
 
 #: Why a curl command is not run, first reason first.
@@ -201,7 +228,7 @@ class Runner:
 
     def answer(self, step: Step, where: str) -> tuple[str, str]:
         """The status and the body curl got for `step`."""
-        words = [self.server + word[len(ORIGIN) :] if word.startswith(ORIGIN) else word for word in step.words]
+        words = [self.server + word[len(ORIGIN) :] if _is_origin(word) else word for word in step.words]
         argv = [self.curl, "--silent", "--show-error", "--max-time", MAX_TIME, "--write-out", "\n%{http_code}", *words]
         try:
             with tempfile.TemporaryDirectory() as scratch:

@@ -19,7 +19,9 @@ the fence language. A command is curl's when one of its words is `curl` or
 command word is read as the command it comments out.
 
 The words after the command word are curl's arguments (a data option and its
-value, glued or not, the options that take a value, `--next`). Every URL of a
+value, glued or not, the options that take a value, `--next`), read by
+`scripts/doc_curl_arguments.py`, which `replay-doc-commands.py` reads them
+with too. Every URL of a
 request is judged: its `--url` values and the plain words that look like a
 URL, or the first plain word when none does. The method is the last `-X`, or
 POST with a body and GET with `-G`. Only a request carrying a data option is
@@ -80,27 +82,11 @@ from typing import Iterator
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import doc_shell_lexer as shell  # noqa: E402  (a sibling module, not a package)
+from doc_curl_arguments import DATA, Body, Request, curl_at, requests  # noqa: E402
 
 SPEC = "docs/openapi.json"
 JSON = "application/json"
 NAME = "check-curl-openapi"
-
-DATA = frozenset(("--data", "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode", "--json"))
-#: The short options that take a value, by the long name the guard knows them under.
-SHORT = {
-    "d": "--data", "X": "--request", "H": "--header", "o": "--output", "u": "--user", "A": "--user-agent",
-    "e": "--referer", "b": "--cookie", "c": "--cookie-jar", "w": "--write-out", "m": "--max-time",
-    "x": "--proxy", "F": "--form", "T": "--upload-file", "K": "--config", "E": "--cert", "r": "--range",
-    "z": "--time-cond", "y": "--speed-time", "Y": "--speed-limit", "C": "--continue-at", "Q": "--quote",
-    "U": "--proxy-user", "D": "--dump-header",
-}  # fmt: skip
-#: Every option whose next word is its value, and so neither a URL nor a body.
-VALUED = DATA | frozenset(SHORT.values()) | frozenset((
-    "--url", "--connect-timeout", "--retry", "--retry-delay", "--retry-max-time", "--cacert", "--capath",
-    "--key", "--resolve", "--unix-socket", "--form-string", "--oauth2-bearer", "--max-redirs",
-    "--limit-rate", "--interface", "--ciphers", "--proto", "--proto-default", "--noproxy", "--trace",
-    "--trace-ascii", "--stderr", "--aws-sigv4", "--tls-max", "--pinnedpubkey",
-))  # fmt: skip
 
 URL = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://)?(?P<authority>[^/?#]*)(?P<path>/[^?#]*)?")
 LOOKS_LIKE_A_URL = re.compile(r"://|^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?=[:/]|$)", re.IGNORECASE)
@@ -120,7 +106,6 @@ ELISIONS = (
 CURL_IN_TEXT = re.compile(r"(?:^|[\s;|&(`$/\\])curl(?:\.exe)?(?=\s)", re.IGNORECASE)
 DATA_IN_TEXT = re.compile(r"(?:^|\s)(?:-[A-Za-z]*d|--data(?:-raw|-binary|-ascii|-urlencode)?|--json)(?=[\s'\"@{$]|$)")
 
-NO_VALUE = "a data option with no value: curl stops on it and sends nothing"
 STRAY = (
     "a data option on a line of its own: the curl command above ended at a comment or at a line break "
     "that is not continued, and never sends this body"
@@ -135,27 +120,6 @@ INSIDE_A_STRING = "a curl command with a data option stands inside a quoted stri
 
 class CannotRun(Exception):
     """The guard could not read what it judges; the answer is 2, never 0."""
-
-
-@dataclass
-class Body:
-    text: str = ""
-    #: What holds the body when the page does not.
-    hidden: str = ""
-    broken: str = ""
-
-
-@dataclass
-class Request:
-    line: int
-    method: str = ""
-    urls: list[str] = field(default_factory=list)
-    plain: list[str] = field(default_factory=list)
-    bodies: list[Body] = field(default_factory=list)
-    query: bool = False
-    #: A finding that needs no schema, and a reason not to judge at all.
-    broken: str = ""
-    unjudged: str = ""
 
 
 @dataclass
@@ -248,88 +212,13 @@ def _closed(schema: dict) -> bool:
 # -- from a command to its requests ---------------------------------------
 
 
-def _from_standard_input(stdin: shell.Stdin | None) -> Body:
-    if stdin is None:
-        return Body(hidden="standard input, which nothing on the page feeds")
-    if stdin.kind == "a here-document":
-        return Body(text=stdin.text)
-    return Body(hidden=f"standard input, fed by {stdin.kind}")
-
-
-def _body(name: str, value: shell.Word | None, stdin: shell.Stdin | None) -> Body:
-    if value is None:
-        return Body(broken=NO_VALUE)
-    if value.hidden:
-        return Body(hidden=value.hidden)
-    if name == "--data-raw" or not value.text.startswith("@"):
-        return Body(text=value.text)
-    return _from_standard_input(stdin) if value.text == "@-" else Body(hidden=f"the file `{value.text[1:]}`")
-
-
-class _Arguments:
-    """The words after the command word, read into requests."""
-
-    def __init__(self, command: shell.Command, words: list[shell.Word]) -> None:
-        self.stdin, self.rest = command.stdin, iter(words)
-        self.request = Request(command.line)
-
-    def requests(self) -> Iterator[Request]:
-        for word in self.rest:
-            if word.text == "--next":
-                yield self.request
-                self.request = Request(word.line)
-            else:
-                self._argument(word)
-        yield self.request
-
-    def _argument(self, word: shell.Word) -> None:
-        text = word.text
-        if text.startswith("--"):
-            self._option(text, None)
-        elif text.startswith("-") and len(text) > 1:
-            self._cluster(text)
-        else:
-            self.request.plain.append(text)
-
-    def _cluster(self, text: str) -> None:
-        """`-sS`, `-XPOST`, `-d'{}'`: the first letter that takes a value takes the rest."""
-        for index, letter in enumerate(text[1:], start=2):
-            if letter == "G":
-                self.request.query = True
-            if letter in SHORT:
-                glued = shell.Word(text[index:], self.request.line) if text[index:] else None
-                self._option(SHORT[letter], glued)
-                return
-
-    def _option(self, name: str, glued: shell.Word | None) -> None:
-        if name == "--get":
-            self.request.query = True
-        if name in VALUED:
-            self._valued(name, glued or next(self.rest, None))
-
-    def _valued(self, name: str, value: shell.Word | None) -> None:
-        if name in DATA:
-            self.request.bodies.append(_body(name, value, self.stdin))
-        elif value is None:
-            return
-        elif name == "--request":
-            self.request.method = value.text.upper()
-        elif name == "--url":
-            self.request.urls.append(value.text)
-
-
-def _curl_at(command: shell.Command) -> int | None:
-    return next((index for index, word in enumerate(command.words) if shell.is_curl(word.text)), None)
-
-
 def _is_data_option(text: str) -> bool:
     return text in DATA or (text.startswith("-") and not text.startswith("--") and "d" in text)
 
 
 def _command_requests(command: shell.Command, after_curl: bool) -> Iterator[Request]:
-    index = _curl_at(command)
-    if index is not None:
-        yield from (request for request in _Arguments(command, command.words[index + 1 :]).requests() if request.bodies)
+    if curl_at(command) is not None:
+        yield from (request for request in requests(command) if request.bodies)
     elif after_curl and _cut_off(command):
         yield Request(command.line, broken=_cut_off(command))
 
@@ -404,7 +293,7 @@ def _region_requests(region: shell.Region) -> Iterator[Request]:
         yield from _command_requests(command, after_curl)
         for word in command.words:
             yield from _swallowed(region, word)
-        after_curl = _curl_at(command) is not None
+        after_curl = curl_at(command) is not None
     if lexed.unread and _hides_a_body(lexed.unread):
         yield _unclosed(region, lexed.unread)
 

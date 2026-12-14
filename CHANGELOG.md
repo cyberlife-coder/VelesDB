@@ -1165,7 +1165,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   URL, reading the page with the shell lexer the curl guard uses. A command
   must answer `2xx` or the status announced above it; a command it cannot
   run as a shell would is a finding, and each command is printed with its
-  status. The `server` leg of the `test` job starts the debug binary it has
+  status. The URLs of a command are read as curl reads them, by the reader
+  the curl guard uses too (`scripts/doc_curl_arguments.py`): a command runs
+  only when it names one URL and that URL's scheme, host and port are those
+  of `http://localhost:8080`, so a page server named in the value of `-e` or
+  `-H` beside a request to another host no longer sends that request out of
+  CI. The `server` leg of the `test` job starts the debug binary it has
   just tested on an empty directory and replays the tour; the path filter
   of `ci.yml` counts the page as a change that starts the leg. The replay
   compares statuses, not bodies: what it does not see is declared in
