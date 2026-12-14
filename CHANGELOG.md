@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — LangChain: `delete()` without ids is refused** (integrations,
+  2026-12-14). `delete()` and `delete(None)` returned `None` and deleted
+  nothing, where LangChain's contract reads `None` as "delete everything".
+  After: a `ValueError` that names the call removing every document,
+  `store.client.delete_collection(store.collection_name)`; the store does
+  not wipe a collection implicitly. `delete([])` still deletes nothing.
+  **What to change:** pass the ids, or drop the collection as the message
+  says.
+
 - **BREAKING — LangChain: `GraphRetriever` refuses a keyword it does not
   take** (integrations, 2026-12-14). Pydantic dropped an unknown keyword:
   `GraphRetriever(..., bogus=1)` or a misspelt `seedk=5` built a retriever

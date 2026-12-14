@@ -324,14 +324,15 @@ class TestUninitializedCollection:
         result = vs.delete(["some-id"])
         assert result is False
 
-    def test_delete_with_none_ids_returns_none(self, temp_db_path, embeddings):
+    def test_delete_with_none_ids_is_refused(self, temp_db_path, embeddings):
+        """``None`` is "delete all" in LangChain's contract: never a silent no-op."""
         vs = VelesDBVectorStore(
             embedding=embeddings,
             path=temp_db_path,
             collection_name="none-ids-delete",
         )
-        result = vs.delete(None)
-        assert result is None
+        with pytest.raises(ValueError, match="delete_collection"):
+            vs.delete(None)
 
     def test_delete_with_empty_ids_returns_none(self, temp_db_path, embeddings):
         vs = VelesDBVectorStore(

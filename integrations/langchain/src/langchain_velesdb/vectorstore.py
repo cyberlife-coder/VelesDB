@@ -339,14 +339,26 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         """Delete documents by ID.
 
         Args:
-            ids: List of document IDs to delete.
+            ids: List of document IDs to delete. Required: ``None`` would be
+                "delete everything" in LangChain's contract, and this store
+                does not do that implicitly.
             **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             True if deletion was successful, False if no collection exists,
-            None if no IDs were provided.
+            None if ``ids`` is empty.
+
+        Raises:
+            ValueError: ``ids`` is ``None``; the message names the call that
+                removes every document.
         """
         refuse_unknown_kwargs("delete", kwargs)
+        if ids is None:
+            raise ValueError(
+                "delete() needs the ids to delete; it does not delete everything "
+                "implicitly. To remove every document, drop the collection: "
+                "store.client.delete_collection(store.collection_name)."
+            )
         if not ids:
             return None
 
