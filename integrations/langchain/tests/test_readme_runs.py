@@ -188,3 +188,12 @@ def test_the_client_is_the_database_the_store_writes(session):
     store = session.names["vectorstore"]
     assert store.client is store._get_db()
     assert "knowledge_base" in store.client.list_collections()
+
+
+def test_the_engine_stable_filter_block_keeps_documents_without_the_field(session):
+    """``differs(..., absent_matches=True)`` means the same on every engine."""
+    not_tech = session.names["not_tech"]
+
+    assert not_tech, "the block selected nothing"
+    assert all(doc.metadata.get("category") != "tech" for doc in not_tech)
+    assert any("category" not in doc.metadata for doc in not_tech)

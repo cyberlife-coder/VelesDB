@@ -329,6 +329,26 @@ tech_docs = vectorstore.similarity_search_with_filter(
 )
 ```
 
+`filter=` is the engine's own filter JSON, passed to `velesdb` unchanged: the
+store neither translates nor checks its conditions, so their meaning is the
+installed engine's. One case differs between the engines the package admits:
+a `neq`, or a `not` around a comparison, on a field a document does not have.
+The `velesdb` 8.2.0 wheel selects that document; later engines select it
+neither under the comparison nor under its negation. For a filter whose
+meaning does not depend on the engine, build the conditions with
+`velesdb_common.filters`: `differs(field, value, absent_matches=...)` says
+on which side a document without the field falls, and a comparison built
+with `compare(..., exact=True)` can go under `negate(...)`.
+
+```python
+from velesdb_common.filters import as_filter, differs
+
+not_tech = vectorstore.similarity_search(
+    "database", k=5,
+    filter=as_filter(differs("category", "tech", absent_matches=True)),
+)
+```
+
 ### Streaming inserts
 
 The streaming inserts go through the engine's bounded ingestion channel, which
