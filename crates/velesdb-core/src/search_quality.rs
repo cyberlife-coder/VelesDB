@@ -25,7 +25,7 @@ pub enum SearchQuality {
     /// Exhaustive unless the index's exact-distance features are off: every
     /// stored vector is scored, so it returns the exact top-k under the index's
     /// own distance, ties aside. This variant leaves the graph —
-    /// `try_search_special_quality` routes it straight to `search_brute_force`
+    /// `search_with_quality_needing` routes it straight to `search_brute_force`
     /// before `ef_search` is ever consulted, so [`Self::ef_search`]'s
     /// `4096.max(k * 100)` is not the number this mode runs at. The scan is
     /// O(n / cores). An index built with those features off (`new_fast_insert`,

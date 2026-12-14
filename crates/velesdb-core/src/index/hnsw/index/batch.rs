@@ -1,6 +1,6 @@
 //! Batch operations for HnswIndex.
 
-use super::HnswIndex;
+use super::{HnswIndex, IndexRowScores, NativeSearch};
 use crate::index::hnsw::native::PARALLEL_BATCH_MIN;
 use crate::index::hnsw::params::SearchQuality;
 use crate::pools;
@@ -313,11 +313,11 @@ impl HnswIndex {
 
     /// Performs batch search for multiple queries in parallel.
     ///
-    /// `Perfect`, `Adaptive`, `AutoTune`, and an index of at most 100 vectors whose graph holds at
-    /// least one slot and whose exact-distance features are on, run [`Self::search_with_quality`]
-    /// per query. Otherwise, when the quality calls for two-stage reranking and the index's
-    /// exact-distance features are on, the method runs HNSW search for all queries (rayon), then
-    /// reranks each query's candidates on GPU or SIMD; failing that, it runs HNSW-only search.
+    /// Each query returns what [`Self::search_with_quality`] returns for it,
+    /// scored by the same scorer ([`Self::row_scores`]). While the index is
+    /// large enough for an oversampled candidate pool, the walks of all
+    /// queries run first (rayon), then each query's candidates are rescored
+    /// on GPU or SIMD; otherwise every query runs as a single search.
     ///
     /// # Arguments
     ///
@@ -347,45 +347,31 @@ impl HnswIndex {
     ) -> crate::error::Result<Vec<Vec<ScoredResult>>> {
         self.validate_batch_dimensions(queries)?;
 
-        // Perfect, Adaptive, AutoTune, or very small collections: delegate to
-        // search_with_quality per-query to match single-query behavior.
-        // - Perfect: brute force (the exact top-k) unless exact-distance
-        //   features are off
-        // - Adaptive: uses spread-based two-phase escalation (not batch-compatible)
-        // - AutoTune: computes auto-ef range per dataset/dim/k (issue #699 follow-up)
-        // - Small (<=100): uses brute-force for fully-connected graph safety
-        //
-        // Without AutoTune in this list, batch + AutoTune would fall through to the
-        // standard ef_search_for_scale HNSW path below — same fixed quality for every
-        // query — which silently disables the adaptive ef-range mechanism that the
-        // single-query path applies via try_search_special_quality.
-        if matches!(
-            quality,
-            SearchQuality::Perfect | SearchQuality::Adaptive { .. } | SearchQuality::AutoTune
-        ) || (self.len() <= 100 && self.enable_vector_storage && self.graph_vector_count() > 0)
-        {
-            return pools::map(queries, |query| self.search_with_quality(query, k, quality))
-                .into_iter()
-                .collect();
-        }
-
-        // Aligned with single-query path (search.rs:339): use ef_search_for_scale
-        // so batch and single-query produce the same ef value for the same quality
-        // profile when dataset_size > 10K. Without this, batch queries on large
-        // datasets would silently use a lower ef than equivalent single queries,
-        // breaking the implicit contract that single and batch with the same
-        // quality return the same results. See issue #694.
+        // Aligned with single-query path: use ef_search_for_scale so batch and
+        // single-query produce the same ef value for the same quality profile
+        // when dataset_size > 10K. See issue #694.
         let ef_search = quality.ef_search_for_scale(k, self.len());
-
-        // Two-stage GPU/SIMD reranking for Balanced/Accurate/Custom qualities.
-        if let Some(rerank_k) = self.should_two_stage_rerank(quality, k, ef_search) {
-            return Ok(self.search_batch_with_rerank(queries, k, rerank_k, ef_search));
+        let rescored = matches!(
+            self.row_scores(NativeSearch::Automatic, quality, k),
+            IndexRowScores::Rerank { .. }
+        );
+        match self.oversampled_pool(quality, k, ef_search) {
+            // The walks of every query, then their candidates rescored on
+            // GPU or SIMD.
+            Some(pool) if rescored => {
+                Ok(self.search_batch_with_rerank(queries, k, pool, ef_search))
+            }
+            // Past oversampling, and under Adaptive or AutoTune, whose walk
+            // is per query: each query's rows rescored as a single search's.
+            _ if rescored => Ok(pools::map(queries, |query| {
+                self.search_rescored(query, k, k, quality)
+            })),
+            // The exhaustive scan (Perfect, a small index) or the graph's
+            // own score (exact distances off): the single-query search.
+            _ => pools::map(queries, |query| self.search_with_quality(query, k, quality))
+                .into_iter()
+                .collect(),
         }
-
-        // Fast path: HNSW-only search for each query (rayon parallel)
-        Ok(pools::map(queries, |query| {
-            self.search_hnsw_only(query, k, ef_search)
-        }))
     }
 
     /// Validates that all query vectors have the correct dimension.

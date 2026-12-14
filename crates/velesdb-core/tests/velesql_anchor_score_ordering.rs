@@ -1,4 +1,5 @@
-//! The number of graph anchors, including unembedded nodes, selects the NEAR scorer.
+//! An anchored `NEAR` row carries the score of its stored vector, whatever the
+//! number of graph anchors, unembedded nodes included, that selects its read.
 #![cfg(feature = "persistence")]
 
 use std::collections::HashMap;
@@ -44,7 +45,7 @@ fn graph_at_exact_boundary() -> (tempfile::TempDir, Database) {
 }
 
 #[test]
-fn anchored_order_uses_the_actual_scorer_on_both_sides_of_ten_thousand() {
+fn an_anchored_row_keeps_its_score_on_both_sides_of_ten_thousand_anchors() {
     let (_dir, db) = graph_at_exact_boundary();
     let graph = db.get_graph_collection("nodes").expect("collection");
     let payload = serde_json::json!({"kind":"row"});
@@ -58,13 +59,12 @@ fn anchored_order_uses_the_actual_scorer_on_both_sides_of_ten_thousand() {
     graph
         .upsert_node_payloads(&[(10_001, &payload)])
         .expect("one additional, graph-only anchor");
-    let native = ranked(&db, "similarity() DESC", 3, "");
+    let walked = ranked(&db, "similarity() DESC", 3, "");
     assert_eq!(
-        native,
-        [(1, 0), (2, 0), (3, 0)],
-        "the graph rounds both tiny contributions to zero"
+        walked, direct,
+        "one anchor more moves the read to the bitmap walk, whose rows their stored vectors score too"
     );
-    assert_eq!(ranked(&db, "similarity() DESC, id ASC", 3, ""), native);
+    assert_eq!(ranked(&db, "similarity() DESC, id ASC", 3, ""), walked);
     assert_eq!(
         ranked(&db, "similarity(vector,[1,0]) DESC", 1, ""),
         direct[..1]

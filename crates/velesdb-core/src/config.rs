@@ -74,7 +74,7 @@ pub enum SearchMode {
     /// path cannot enforce that cap.
     ///
     /// This doc said the opposite until #2246 — that `SearchQuality::Perfect`
-    /// "stays on the graph" at `ef_search = 4096`. `try_search_special_quality`
+    /// "stays on the graph" at `ef_search = 4096`. `search_with_quality_needing`
     /// routes it to `search_brute_force`. #2239 corrected that claim in
     /// `params.rs` and missed this copy of it.
     Perfect,

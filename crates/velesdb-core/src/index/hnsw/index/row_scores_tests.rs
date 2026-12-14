@@ -1,0 +1,261 @@
+//! A search scores each row it returns on the vector the index stores for
+//! it, whatever the depth it reads to.
+
+use crate::distance::DistanceMetric;
+use crate::index::hnsw::index::{HnswIndex, IndexRowScores, NativeSearch};
+use crate::index::VectorIndex;
+use crate::scored_result::ScoredResult;
+use crate::SearchQuality;
+
+const DIM: u64 = 8;
+const ROWS: u64 = 400;
+
+const QUALITIES: [SearchQuality; 6] = [
+    SearchQuality::Fast,
+    SearchQuality::Balanced,
+    SearchQuality::Accurate,
+    SearchQuality::Custom(64),
+    SearchQuality::Adaptive {
+        min_ef: 32,
+        max_ef: 512,
+    },
+    SearchQuality::AutoTune,
+];
+
+pub(super) fn vector(id: u64) -> Vec<f32> {
+    (0..DIM)
+        .map(|axis| {
+            let mixed = (id * 31 + axis * 17).wrapping_mul(2_654_435_761) % 1_000;
+            f32::from(u16::try_from(mixed).expect("test: below 1000")) / 1_000.0 + 0.001
+        })
+        .collect()
+}
+
+fn filled(index: HnswIndex) -> HnswIndex {
+    for id in 0..ROWS {
+        index.insert(id, &vector(id));
+    }
+    index
+}
+
+pub(super) fn index(metric: DistanceMetric) -> HnswIndex {
+    let dimension = usize::try_from(DIM).expect("test: dimension");
+    filled(HnswIndex::new(dimension, metric).expect("test: index"))
+}
+
+fn fast_insert_index(metric: DistanceMetric) -> HnswIndex {
+    let dimension = usize::try_from(DIM).expect("test: dimension");
+    filled(HnswIndex::new_fast_insert(dimension, metric).expect("test: index"))
+}
+
+pub(super) fn query() -> Vec<f32> {
+    vector(ROWS + 7)
+}
+
+pub(super) fn bits(rows: &[ScoredResult]) -> Vec<(u64, u32)> {
+    rows.iter().map(|r| (r.id, r.score.to_bits())).collect()
+}
+
+/// `rows`, each with the score its stored vector gives it.
+pub(super) fn on_stored_vectors(index: &HnswIndex, rows: &[ScoredResult]) -> Vec<(u64, u32)> {
+    bits(&index.rerank_candidates_simd(&query(), rows))
+}
+
+fn evens() -> roaring::RoaringBitmap {
+    (0..ROWS)
+        .filter(|id| id % 2 == 0)
+        .map(|id| u32::try_from(id).expect("test: small id"))
+        .collect()
+}
+
+#[test]
+fn a_default_search_scores_its_rows_on_their_stored_vectors_at_any_depth() {
+    for metric in [DistanceMetric::Cosine, DistanceMetric::Jaccard] {
+        let index = index(metric);
+        for quality in QUALITIES {
+            for k in [10, 150, 250, 400] {
+                let rows = index
+                    .search_with_quality(&query(), k, quality)
+                    .expect("test: search");
+                assert_eq!(rows.len(), k, "{metric:?} {quality:?} k={k}");
+                assert_eq!(
+                    bits(&rows),
+                    on_stored_vectors(&index, &rows),
+                    "{metric:?} {quality:?} k={k}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_batch_scores_its_rows_as_a_single_search_does() {
+    let index = index(DistanceMetric::Cosine);
+    let query = query();
+    for quality in QUALITIES {
+        for k in [10, 250] {
+            let single = index
+                .search_with_quality(&query, k, quality)
+                .expect("test: search");
+            let batch = index
+                .search_batch_parallel(&[&query], k, quality)
+                .expect("test: batch");
+            assert_eq!(bits(&batch[0]), bits(&single), "{quality:?} k={k}");
+        }
+    }
+}
+
+#[test]
+fn a_bitmap_walk_scores_its_rows_on_their_stored_vectors() {
+    for metric in [DistanceMetric::Cosine, DistanceMetric::Jaccard] {
+        let index = index(metric);
+        let allowed = evens();
+        for quality in QUALITIES {
+            let rows = index
+                .search_with_quality_and_bitmap(&query(), 20, quality, &allowed)
+                .expect("test: bitmap search");
+            assert_eq!(rows.len(), 20, "{metric:?} {quality:?}");
+            let stored: Vec<_> = index
+                .rerank_candidates_simd(&query(), &rows)
+                .iter()
+                .map(|r| (r.id, metric.clamp_score(r.score).to_bits()))
+                .collect();
+            assert_eq!(bits(&rows), stored, "{metric:?} {quality:?}");
+        }
+    }
+}
+
+/// The premise of the tests above: the graph's score of a row is not the
+/// score of its stored vector, so a search that returned it would fail them.
+#[test]
+fn an_index_without_exact_distances_returns_the_graph_score() {
+    let index = fast_insert_index(DistanceMetric::Cosine);
+    let rows = index
+        .search_with_quality(&query(), 250, SearchQuality::Balanced)
+        .expect("test: search");
+    let walked = index.search_hnsw_only(&query(), 250, SearchQuality::Balanced.ef_search(250));
+    assert_eq!(bits(&rows), bits(&walked));
+    assert_ne!(bits(&rows), on_stored_vectors(&index, &rows));
+}
+
+#[test]
+fn the_scorer_of_a_default_search_does_not_depend_on_its_depth() {
+    let index = index(DistanceMetric::Cosine);
+    let rescored = IndexRowScores::Rerank { device: false };
+    for quality in QUALITIES {
+        for pool in [1, 10, 199, 200, 201, 400, 4_000] {
+            assert_eq!(
+                index.row_scores(NativeSearch::Automatic, quality, pool),
+                rescored,
+                "{quality:?} pool={pool}"
+            );
+            assert_eq!(
+                index.row_scores(NativeSearch::Bitmap, quality, pool),
+                IndexRowScores::Bitmap,
+                "{quality:?} pool={pool}"
+            );
+        }
+    }
+    let perfect = SearchQuality::Perfect;
+    assert_eq!(
+        index.row_scores(NativeSearch::Automatic, perfect, 10),
+        IndexRowScores::Arena
+    );
+    assert_eq!(
+        index.row_scores(NativeSearch::Bitmap, perfect, 10),
+        IndexRowScores::Bitmap
+    );
+}
+
+#[test]
+fn an_index_without_exact_distances_scores_by_the_graph() {
+    let index = fast_insert_index(DistanceMetric::Cosine);
+    for quality in QUALITIES.into_iter().chain([SearchQuality::Perfect]) {
+        assert_eq!(
+            index.row_scores(NativeSearch::Automatic, quality, 10),
+            IndexRowScores::Graph,
+            "{quality:?}"
+        );
+    }
+    assert_eq!(
+        index.row_scores(NativeSearch::Bitmap, SearchQuality::Balanced, 10),
+        IndexRowScores::Graph
+    );
+    // A `Perfect` bitmap search scans its bitmap's rows whatever the index.
+    assert_eq!(
+        index.row_scores(NativeSearch::Bitmap, SearchQuality::Perfect, 10),
+        IndexRowScores::Bitmap
+    );
+}
+
+#[test]
+fn an_index_small_enough_to_scan_scores_as_its_scan_does() {
+    let index = HnswIndex::new(2, DistanceMetric::Cosine).expect("test: index");
+    for id in 0..100_u16 {
+        index.insert(u64::from(id), &[1.0, f32::from(id)]);
+    }
+    for quality in QUALITIES {
+        assert_eq!(
+            index.row_scores(NativeSearch::Automatic, quality, 10),
+            IndexRowScores::Arena,
+            "{quality:?}"
+        );
+        assert_eq!(
+            index.row_scores(NativeSearch::Bitmap, quality, 10),
+            IndexRowScores::Bitmap,
+            "{quality:?}"
+        );
+    }
+}
+
+#[cfg(feature = "persistence")]
+#[test]
+fn a_rerank_option_names_its_scorer_at_any_quality_and_depth() {
+    let index = index(DistanceMetric::Cosine);
+    assert_eq!(NativeSearch::of(None), NativeSearch::Automatic);
+    for quality in QUALITIES.into_iter().chain([SearchQuality::Perfect]) {
+        for pool in [10, 400] {
+            assert_eq!(
+                index.row_scores(NativeSearch::of(Some(false)), quality, pool),
+                IndexRowScores::Graph,
+                "{quality:?}"
+            );
+            assert_eq!(
+                index.row_scores(NativeSearch::of(Some(true)), quality, pool),
+                IndexRowScores::Rerank { device: false },
+                "{quality:?}"
+            );
+            assert_eq!(
+                index.full_depth_row_scores(quality, None),
+                index.row_scores(NativeSearch::Automatic, quality, pool),
+                "{quality:?}"
+            );
+        }
+    }
+}
+
+/// A pool wider than `k` exists only while the index holds more than twice
+/// `k` rows, under the qualities that walk at a fixed `ef_search`.
+#[test]
+fn a_search_oversamples_only_while_the_index_is_large_enough() {
+    let index = index(DistanceMetric::Cosine);
+    let pool =
+        |quality: SearchQuality, k: usize| index.oversampled_pool(quality, k, quality.ef_search(k));
+    assert_eq!(pool(SearchQuality::Fast, 10), Some(48));
+    assert_eq!(pool(SearchQuality::Balanced, 10), Some(80));
+    assert_eq!(pool(SearchQuality::Accurate, 10), Some(256));
+    assert_eq!(pool(SearchQuality::Balanced, 199), Some(597));
+    assert_eq!(pool(SearchQuality::Balanced, 200), None);
+    assert_eq!(pool(SearchQuality::AutoTune, 10), None);
+    assert_eq!(
+        pool(
+            SearchQuality::Adaptive {
+                min_ef: 32,
+                max_ef: 512
+            },
+            10
+        ),
+        None
+    );
+    assert_eq!(pool(SearchQuality::Perfect, 10), None);
+}

@@ -9,6 +9,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (core, REST server, CLI, Tauri, Python, mobile): a `NEAR` row
+  carries the score of its stored vector at every `LIMIT`** (core,
+  2026-12-14). In 8.2.0 the score of a row depended on how deep the search
+  read. A page of fewer than half the collection's rows returned each row
+  with the score of the vector the index stores for it. A deeper page, a
+  search at `mode='adaptive'` or `mode='autotune'`, and a search an indexed
+  filter restricts returned the graph's own score instead — under Cosine
+  and Jaccard a `1 - distance` that differs from the stored vector's score in
+  its last bits and ties rows the stored vectors tell apart. The same row
+  changed score with `LIMIT`, and so did its rank: on a Jaccard collection
+  of 128 rows of which two have a non-zero similarity to the query,
+  `ORDER BY similarity() DESC LIMIT 70` returned 70 rows at score `0` in id
+  order. After: a row of a `NEAR` carries the score of its stored vector at
+  any `LIMIT` and `OFFSET`, under every `mode`, with or without a filter,
+  under one sort key or several (`ORDER BY similarity() DESC, id ASC` reads
+  the same scores as `ORDER BY similarity() DESC`). The Jaccard page above
+  starts with its two non-zero rows. Two cases still return the graph's
+  score, as before: `WITH (rerank=false)`, and an index built without exact
+  distances (`HnswIndex::new_fast_insert`, `with_params_full(.., false)`).
+  In Rust, `HnswIndex::search_with_quality`, `search_batch_parallel` and
+  `search_with_quality_and_bitmap` return those scores too. Under
+  Euclidean, DotProduct and Hamming the graph's score already was the stored
+  vector's, bit for bit: nothing changes. Cost: a search that returned the
+  graph's score now reads the stored vector of each row it returns once
+  more. Migration: a caller that kept Cosine or Jaccard scores from deep
+  pages, adaptive modes or filtered searches and compares them bit for bit
+  re-reads them; a caller that wants the graph's score asks for it with
+  `WITH (rerank=false)`.
+
 - **BREAKING (core, REST server, CLI, Tauri, Python, WASM): a compound one
   of whose operands is an aggregation is refused** (core, 2026-11-20).
   `SELECT COUNT(*) FROM a UNION ALL SELECT COUNT(*) FROM b` — or a `UNION`

@@ -11,7 +11,7 @@
 //! nothing reads as a signal.
 //!
 //! Both errors were made the same way — reading `ef_search()` without checking
-//! which arm of `try_search_special_quality` runs — so the corrections are
+//! which arm of `search_with_quality_needing` runs — so the corrections are
 //! pinned by behaviour rather than restated in prose.
 
 use velesdb_core::{Database, DistanceMetric, Point, SearchMode, SearchQuality, VelesConfig};

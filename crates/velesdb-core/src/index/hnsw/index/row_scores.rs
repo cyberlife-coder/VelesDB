@@ -1,18 +1,136 @@
-//! Scores of individual mapped rows when a SQL order reads an entire ranking.
+//! Which scorer gives a search's rows their score, decided in one place, and
+//! the scores of individual mapped rows when a SQL order reads an entire
+//! ranking.
+//!
+//! A graph walk ranks its candidates by the graph's own distance. Unless the
+//! caller asks for that score, or the index was built without exact
+//! distances, a row leaves the index with the score of the vector the index
+//! stores for it — whatever the depth the search read to, so the same row
+//! carries the same score on a short page, on a page past half the index and
+//! in an ordered scan of every row. [`HnswIndex::row_scores`] is that rule:
+//! every search asks it which scorer to run, and every reader of a search's
+//! rows asks it which scorer ran.
 
 use super::HnswIndex;
+#[cfg(feature = "persistence")]
 use crate::scored_result::ScoredResult;
 use crate::SearchQuality;
 
 /// The native scorer that gives a NEAR result its primary score.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IndexRowScores {
+    /// The graph's distance, turned into the metric's score.
     Graph,
+    /// The stored vector's score, as the exhaustive scan computes it.
     Arena,
+    /// The stored vector's score, clamped to the metric's range, as the
+    /// scan of a bitmap's rows computes it.
     Bitmap,
+    /// The stored vector's score, as a rescoring of the walk's candidates
+    /// computes it — on the device when the candidates are many enough.
     Rerank { device: bool },
 }
 
+/// Which of the index's searches runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NativeSearch {
+    /// The search of a quality profile, nothing else asked.
+    Automatic,
+    /// The graph walk restricted to a bitmap of admitted ids.
+    Bitmap,
+    /// The caller asked for the stored vectors' scores (`rerank = true`).
+    #[cfg(feature = "persistence")]
+    Reranked,
+    /// The caller asked for the graph's scores (`rerank = false`).
+    #[cfg(feature = "persistence")]
+    GraphOnly,
+}
+
+#[cfg(feature = "persistence")]
+impl NativeSearch {
+    /// The unrestricted search a `rerank` option asks for.
+    pub(crate) const fn of(rerank: Option<bool>) -> Self {
+        match rerank {
+            None => Self::Automatic,
+            Some(true) => Self::Reranked,
+            Some(false) => Self::GraphOnly,
+        }
+    }
+}
+
+impl HnswIndex {
+    /// The scorer of the rows `search` returns at `quality`, of a candidate
+    /// pool of `pool` rows (which only chooses the device of a rescoring).
+    ///
+    /// | search | scorer |
+    /// |---|---|
+    /// | `GraphOnly` | the graph |
+    /// | `Reranked` | the stored vectors, rescored |
+    /// | `Bitmap` | the stored vectors, clamped; the graph with exact distances off, `Perfect` aside |
+    /// | `Automatic` | the graph with exact distances off; the exhaustive scan under `Perfect` or on an index small enough to scan; the stored vectors, rescored, otherwise |
+    ///
+    /// Neither `k` nor the index's size against it is an input: a default
+    /// search returns the stored vector's score at any depth.
+    pub(crate) fn row_scores(
+        &self,
+        search: NativeSearch,
+        quality: SearchQuality,
+        pool: usize,
+    ) -> IndexRowScores {
+        match search {
+            #[cfg(feature = "persistence")]
+            NativeSearch::GraphOnly => IndexRowScores::Graph,
+            #[cfg(feature = "persistence")]
+            NativeSearch::Reranked => self.rerank_row_scores(pool),
+            NativeSearch::Bitmap => self.bitmap_walk_scores(quality),
+            NativeSearch::Automatic => self.automatic_scores(quality, pool),
+        }
+    }
+
+    fn bitmap_walk_scores(&self, quality: SearchQuality) -> IndexRowScores {
+        if self.scans_bitmap_rows(quality) || self.enable_vector_storage {
+            IndexRowScores::Bitmap
+        } else {
+            IndexRowScores::Graph
+        }
+    }
+
+    fn automatic_scores(&self, quality: SearchQuality, pool: usize) -> IndexRowScores {
+        if !self.enable_vector_storage {
+            return IndexRowScores::Graph;
+        }
+        if self.scans_every_row(quality) {
+            return IndexRowScores::Arena;
+        }
+        self.rerank_row_scores(pool)
+    }
+
+    /// Whether a default search at `quality` scans every stored vector
+    /// rather than walk the graph.
+    pub(super) fn scans_every_row(&self, quality: SearchQuality) -> bool {
+        self.exact_small_index()
+            || (quality == SearchQuality::Perfect && self.enable_vector_storage)
+    }
+
+    /// Whether a bitmap search at `quality` scans every row of its bitmap
+    /// rather than walk the graph.
+    pub(super) fn scans_bitmap_rows(&self, quality: SearchQuality) -> bool {
+        quality == SearchQuality::Perfect || self.exact_small_index()
+    }
+
+    fn rerank_row_scores(&self, candidates: usize) -> IndexRowScores {
+        #[cfg(feature = "gpu")]
+        let device = crate::gpu::GpuAccelerator::should_rerank_gpu(candidates, self.dimension);
+        #[cfg(not(feature = "gpu"))]
+        let device = {
+            let _ = (self, candidates);
+            false
+        };
+        IndexRowScores::Rerank { device }
+    }
+}
+
+#[cfg(feature = "persistence")]
 impl HnswIndex {
     /// Whether a native prefix can be ranked by a device reduction instead
     /// of the original row's host SIMD calculation. Planning does not need
@@ -30,25 +148,11 @@ impl HnswIndex {
         ) {
             return false;
         }
-        let device_rerank =
-            crate::gpu::GpuAccelerator::should_rerank_gpu(self.len(), self.dimension);
-        if rerank == Some(true) {
-            return device_rerank;
+        match self.full_depth_row_scores(quality, rerank) {
+            IndexRowScores::Rerank { device } => device,
+            IndexRowScores::Arena | IndexRowScores::Bitmap => false,
+            IndexRowScores::Graph => self.inner.read().gpu_traversal_eligible(self.dimension),
         }
-        if self.searches_arena_exhaustively(quality, rerank) {
-            return false;
-        }
-        let graph = self.inner.read().gpu_traversal_eligible(self.dimension);
-        let automatic = rerank.is_none()
-            && self.enable_vector_storage
-            && matches!(
-                quality,
-                SearchQuality::Fast
-                    | SearchQuality::Balanced
-                    | SearchQuality::Accurate
-                    | SearchQuality::Custom(_)
-            );
-        graph || (automatic && device_rerank)
     }
 
     /// Only a supported metric on the eligible full-precision graph can
@@ -69,11 +173,7 @@ impl HnswIndex {
     }
 
     pub(crate) fn bitmap_row_scores(&self, quality: SearchQuality) -> IndexRowScores {
-        if quality == SearchQuality::Perfect || self.exact_small_index() {
-            IndexRowScores::Bitmap
-        } else {
-            IndexRowScores::Graph
-        }
+        self.row_scores(NativeSearch::Bitmap, quality, self.len())
     }
 
     pub(crate) fn searches_arena_exhaustively(
@@ -81,34 +181,17 @@ impl HnswIndex {
         quality: SearchQuality,
         rerank: Option<bool>,
     ) -> bool {
-        rerank.is_none()
-            && (self.exact_small_index()
-                || (quality == SearchQuality::Perfect && self.enable_vector_storage))
+        self.full_depth_row_scores(quality, rerank) == IndexRowScores::Arena
     }
 
-    /// At full depth, the automatic two-stage rerank cannot fire:
-    /// `should_two_stage_rerank` requires more than twice the requested rows.
+    /// The scorer of a search that reads every row: the one
+    /// [`Self::row_scores`] gives the same search at any other depth.
     pub(crate) fn full_depth_row_scores(
         &self,
         quality: SearchQuality,
         rerank: Option<bool>,
     ) -> IndexRowScores {
-        match rerank {
-            Some(true) => self.rerank_row_scores(self.len()),
-            None if self.searches_arena_exhaustively(quality, None) => IndexRowScores::Arena,
-            Some(false) | None => IndexRowScores::Graph,
-        }
-    }
-
-    fn rerank_row_scores(&self, candidates: usize) -> IndexRowScores {
-        #[cfg(feature = "gpu")]
-        let device = crate::gpu::GpuAccelerator::should_rerank_gpu(candidates, self.dimension);
-        #[cfg(not(feature = "gpu"))]
-        let device = {
-            let _ = (self, candidates);
-            false
-        };
-        IndexRowScores::Rerank { device }
+        self.row_scores(NativeSearch::of(rerank), quality, self.len())
     }
 
     /// Scores only the mapped ids in `candidates`, preserving their order.
@@ -172,6 +255,7 @@ impl HnswIndex {
     }
 }
 
+#[cfg(feature = "persistence")]
 /// Both rerankers return the mapped rows in input order. An unmapped row
 /// retains the caller's current-storage score.
 fn apply_reranked_scores(candidates: &mut [ScoredResult], rescored: &[ScoredResult]) {
@@ -182,3 +266,7 @@ fn apply_reranked_scores(candidates: &mut [ScoredResult], rescored: &[ScoredResu
         }
     }
 }
+
+#[cfg(test)]
+#[path = "row_scores_tests.rs"]
+mod tests;

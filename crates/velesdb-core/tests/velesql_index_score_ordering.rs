@@ -1,4 +1,5 @@
-//! Original-vector keys and the native search score are different orderings.
+//! A `NEAR` row carries the score of its stored vector at every depth; under
+//! Cosine the original-vector key is a different ordering.
 #![cfg(feature = "persistence")]
 
 use std::collections::HashMap;
@@ -172,12 +173,52 @@ fn check_cosine_modes(db: &Database, q: &[f32]) {
     }
 }
 
+/// A row of pseudo-random coordinates: no two rows tie under Cosine.
+fn spread(id: u64) -> Vec<f32> {
+    (0..8_u64)
+        .map(|axis| {
+            let mixed = (id * 31 + axis * 17).wrapping_mul(2_654_435_761) % 1_000;
+            f32::from(u16::try_from(mixed).expect("below 1000")) / 1_000.0 + 0.001
+        })
+        .collect()
+}
+
+/// The score of a row does not depend on how deep the page reads: a short
+/// page, a page past half the index, the whole index and the compound key's
+/// ordered scan all return the score of the row's stored vector.
 #[test]
-fn a_jaccard_graph_tie_and_the_original_threshold_have_independent_scores() {
+fn a_near_row_keeps_its_score_at_every_limit() {
+    let q = spread(1_000);
+    let points = (1..=300)
+        .map(|id| Point::new(id, spread(id), None))
+        .collect();
+    let (_dir, db) = collection(DistanceMetric::Cosine, StorageMode::Full, points);
+    let near = "vector NEAR $q ORDER BY similarity() DESC";
+    let full = run(&db, &q, &format!("{near}, id ASC LIMIT 300"));
+    assert_eq!(full.len(), 300);
+    for limit in [5, 100, 200, 300] {
+        assert_eq!(
+            run(&db, &q, &format!("{near} LIMIT {limit}")),
+            full[..limit],
+            "LIMIT {limit}"
+        );
+        for hint in ["mode='fast'", "mode='accurate'", "ef_search=64"] {
+            let page = run(&db, &q, &format!("{near} LIMIT {limit} WITH ({hint})"));
+            let scores: HashMap<u64, u32> = full.iter().copied().collect();
+            assert_eq!(page.len(), limit, "LIMIT {limit} {hint}");
+            for (id, score) in page {
+                assert_eq!(scores[&id], score, "row {id} LIMIT {limit} {hint}");
+            }
+        }
+    }
+}
+
+/// Jaccard's graph ties every row of this collection at zero, and two of
+/// them have a stored vector the query tells apart: the page holds those,
+/// at any depth and under any key.
+#[test]
+fn a_jaccard_graph_tie_is_split_by_the_stored_vectors() {
     let q = [1.0, 0.0];
-    // Fewer rows than the page's `LIMIT` have a non-zero exact score: a page
-    // of three then ends on a tie whichever candidates a rerank scored, so
-    // the read always goes on to the depth where the graph's scores answer.
     let points = (1..=128)
         .map(|id| {
             let v = match id {
@@ -190,28 +231,30 @@ fn a_jaccard_graph_tie_and_the_original_threshold_have_independent_scores() {
         .collect();
     let (_dir, db) = collection(DistanceMetric::Jaccard, StorageMode::Full, points);
     let near = "vector NEAR $q ORDER BY";
-    let native = run(&db, &q, &format!("{near} similarity() DESC LIMIT 3"));
-    assert_eq!(native, [(1, 0), (2, 0), (3, 0)]);
-    let original = run(
-        &db,
-        &q,
-        &format!("{near} similarity(vector, $q) DESC LIMIT 3"),
-    );
-    assert_eq!(
-        original,
-        [(2, 1e-8_f32.to_bits()), (128, 4e-9_f32.to_bits()), (1, 0)]
-    );
-    for key in ["similarity() DESC, id ASC", "id ASC"] {
+    let stored = [(2, 1e-8_f32.to_bits()), (128, 4e-9_f32.to_bits()), (1, 0)];
+    for key in [
+        "similarity() DESC",
+        "similarity() DESC, id ASC",
+        "similarity(vector, $q) DESC",
+    ] {
         assert_eq!(
             run(&db, &q, &format!("{near} {key} LIMIT 3")),
-            native,
+            stored,
             "{key}"
         );
     }
+    assert_eq!(
+        run(&db, &q, &format!("{near} similarity() DESC LIMIT 70"))[..3],
+        stored
+    );
+    assert_eq!(
+        run(&db, &q, &format!("{near} id ASC LIMIT 3")),
+        [(1, 0), (2, 1e-8_f32.to_bits()), (3, 0)]
+    );
     for key in ["similarity() DESC", "similarity(vector, $q) DESC"] {
         let threshold = format!("similarity(vector, $q) > 0.000000005 ORDER BY {key} LIMIT 1");
-        assert_eq!(run(&db, &q, &threshold), original[..1]);
+        assert_eq!(run(&db, &q, &threshold), stored[..1]);
         let threshold = format!("similarity(vector, $q) > 0.000000003 ORDER BY {key} LIMIT 2");
-        assert_eq!(run(&db, &q, &threshold), original[..2]);
+        assert_eq!(run(&db, &q, &threshold), stored[..2]);
     }
 }

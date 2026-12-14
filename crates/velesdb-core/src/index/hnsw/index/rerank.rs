@@ -36,7 +36,7 @@ impl HnswIndex {
         // would produce.
         let ef_search = SearchQuality::Accurate.ef_search_for_scale(rerank_k, self.len());
         let adaptive_rerank_k = self
-            .should_two_stage_rerank(SearchQuality::Accurate, k, ef_search)
+            .oversampled_pool(SearchQuality::Accurate, k, ef_search)
             .unwrap_or(rerank_k.min(self.len().max(k)));
         self.search_with_rerank_with_ef(query, k, adaptive_rerank_k, ef_search)
     }
