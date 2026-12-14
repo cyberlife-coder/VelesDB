@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — Python integrations: a read never creates a collection, a
+  reopened store reads what is stored, and a store refuses another metric
+  than its collection's** (integrations, 2026-12-14). In the LangChain,
+  LlamaIndex and Haystack stores every vector search (and, in Haystack,
+  `count_documents`, `filter_documents` and `delete_documents`) went
+  through the create-on-write path: asking a fresh store a question left
+  an empty collection on disk, of the dimension of the question. The
+  LangChain and LlamaIndex paths that did not create looked only at the
+  collection the instance had already written to, so a store opened on an
+  existing database answered `get_by_ids` / `get_nodes` with `[]`,
+  `delete` with `False`, `is_empty()` with `True`, `scroll`, `text_search`
+  and VelesQL with nothing, until its first write or vector search. And
+  the constructor's `metric` decided which way a score points whatever the
+  stored collection's metric was: a Euclidean collection opened with the
+  default `metric="cosine"` had its distances read as similarities and its
+  relevance ranked backwards, silently. After: one owner,
+  `CollectionAdminMixin._open_existing_collection` in `velesdb-common`,
+  binds the stored collection on first use for every read and creates
+  nothing — a read on a store with no collection returns its empty answer;
+  only a write creates. On that first use the stored metric is compared
+  with the store's (`check_persisted_metric`), and a mismatch is a
+  `ValueError` naming both and the argument to pass. **What to change:**
+  build the store with the metric the collection was created with
+  (`metric="euclidean"`, or any alias core reads for it); code that
+  relied on a search to create the collection must write first.
+
 - **BREAKING (Python integrations): one rule for the point a document id is
   stored under** (integrations, 2026-12-14). Three rules were in use.
   LangChain read an id with `int()`: `"007"`, `" 7 "`, `"+7"`, `"٧"` and

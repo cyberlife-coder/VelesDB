@@ -32,7 +32,7 @@ class MultiQueryOpsMixin:
 
     Expects the host class to provide:
         - ``self._embedding``: Embeddings model
-        - ``self._get_collection(dimension)``: Returns or creates the collection
+        - ``self._open_existing_collection()``: The stored collection, or ``None``
     """
 
     def _validate_and_embed_queries(
@@ -50,7 +50,8 @@ class MultiQueryOpsMixin:
             k: Top-k value to validate.
 
         Returns:
-            A ``(query_embeddings, collection)`` tuple.
+            A ``(query_embeddings, collection)`` tuple; ``([], None)`` when
+            no collection is stored — a search creates none.
         """
         validate_queries_batch(
             queries,
@@ -59,9 +60,10 @@ class MultiQueryOpsMixin:
             validate_text_fn=validate_text,
             k=k,
         )
-        query_embeddings = [self._embedding.embed_query(q) for q in queries]
-        collection = self._get_collection(len(query_embeddings[0]))
-        return query_embeddings, collection
+        collection = self._open_existing_collection()
+        if collection is None:
+            return [], None
+        return [self._embedding.embed_query(q) for q in queries], collection
 
     def _run_batch_search(self, queries: List[str], k: int) -> List[List[dict]]:
         """Validate, embed, and execute a batch search, returning raw results.
@@ -74,6 +76,8 @@ class MultiQueryOpsMixin:
             Raw list-of-lists of result dicts from the collection.
         """
         query_embeddings, collection = self._validate_and_embed_queries(queries, k)
+        if collection is None:
+            return [[] for _ in queries]
         searches = [{"vector": emb, "top_k": k} for emb in query_embeddings]
         return collection.batch_search(searches)
 
@@ -133,6 +137,8 @@ class MultiQueryOpsMixin:
         """
         query_embeddings, collection = self._validate_and_embed_queries(queries, k)
         fusion_strategy = self._build_fusion_strategy(fusion, fusion_params)
+        if collection is None:
+            return []
         return collection.multi_query_search(
             vectors=query_embeddings,
             top_k=k,

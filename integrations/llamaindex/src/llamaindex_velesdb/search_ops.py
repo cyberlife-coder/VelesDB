@@ -53,12 +53,24 @@ def _filter_by_threshold(
     )
 
 
+def _require_embeddings(queries: List[VectorStoreQuery]) -> None:
+    """Refuse a batch in which a query has no embedding."""
+    missing = [i for i, q in enumerate(queries) if q.query_embedding is None]
+    if missing:
+        raise ValueError(
+            f"Queries at indices {missing} have no embedding. "
+            "All queries in a batch must have a query_embedding set."
+        )
+
+
 class SearchOpsMixin:
     """Mixin providing all search and query operations for VelesDBVectorStore.
 
     Expects the host class to provide:
-        - ``self._collection``: Optional VelesDB collection (may be None)
-        - ``self._get_collection(dimension)``: Returns or creates the collection
+        - ``self._open_existing_collection()``: The stored collection, or
+          ``None``; never creates one
+        - ``self._stored_collection(dimension)``: The same, refusing a vector
+          of another dimension than the stored one
         - ``self._build_query_result(results, higher_is_better=...)``: Converts
           result dicts to VectorStoreQueryResult, given the direction of
           their scores
@@ -96,8 +108,9 @@ class SearchOpsMixin:
         if query.query_embedding is None:
             return VectorStoreQueryResult(nodes=[], similarities=[], ids=[])
 
-        dimension = len(query.query_embedding)
-        collection = self._get_collection(dimension)
+        collection = self._stored_collection(len(query.query_embedding))
+        if collection is None:
+            return VectorStoreQueryResult(nodes=[], similarities=[], ids=[])
 
         k = query.similarity_top_k or 10
 
@@ -308,8 +321,9 @@ class SearchOpsMixin:
         validate_k(similarity_top_k)
         validate_weight(vector_weight, "vector_weight")
 
-        dimension = len(query_embedding)
-        collection = self._get_collection(dimension)
+        collection = self._stored_collection(len(query_embedding))
+        if collection is None:
+            return VectorStoreQueryResult(nodes=[], similarities=[], ids=[])
 
         results = collection.hybrid_search(
             vector=query_embedding,
@@ -344,10 +358,11 @@ class SearchOpsMixin:
         validate_text(query_str)
         validate_k(similarity_top_k)
 
-        if self._collection is None:
+        collection = self._open_existing_collection()
+        if collection is None:
             return VectorStoreQueryResult(nodes=[], similarities=[], ids=[])
 
-        results = self._collection.text_search(query_str, top_k=similarity_top_k)
+        results = collection.text_search(query_str, top_k=similarity_top_k)
 
         # A BM25 relevance, not a metric score: higher is better.
         return self._build_query_result(results, higher_is_better=True)
@@ -378,7 +393,8 @@ class SearchOpsMixin:
         """
         if k < 1:
             raise ValueError("k must be a positive integer")
-        if self._collection is None:
+        stored = self._open_existing_collection()
+        if stored is None:
             return VectorStoreQueryResult(nodes=[], similarities=[], ids=[])
 
         collection = validate_collection_name(collection)
@@ -394,7 +410,7 @@ class SearchOpsMixin:
         )
         validate_query(query_str)
 
-        results = self._collection.query(query_str)
+        results = stored.query(query_str)
         # No NEAR clause, so no metric score: core scores every match 1.0.
         return self._build_query_result(results, higher_is_better=True)
 
@@ -414,15 +430,14 @@ class SearchOpsMixin:
         # Security: Validate batch size
         validate_batch_size(len(queries))
 
-        missing = [i for i, q in enumerate(queries) if q.query_embedding is None]
-        if missing:
-            raise ValueError(
-                f"Queries at indices {missing} have no embedding. "
-                "All queries in a batch must have a query_embedding set."
-            )
+        _require_embeddings(queries)
 
         dimension = len(queries[0].query_embedding)  # type: ignore[arg-type]
-        collection = self._get_collection(dimension)
+        collection = self._stored_collection(dimension)
+        if collection is None:
+            return [
+                VectorStoreQueryResult(nodes=[], similarities=[], ids=[]) for _ in queries
+            ]
 
         searches = [{"vector": q.query_embedding, "top_k": q.similarity_top_k or 10}
                     for q in queries]
@@ -470,9 +485,10 @@ class SearchOpsMixin:
         if not query_embeddings:
             return VectorStoreQueryResult(nodes=[], similarities=[], ids=[])
 
-        dimension = len(query_embeddings[0])
-        collection = self._get_collection(dimension)
         fusion_strategy = self._build_fusion_strategy(fusion, fusion_params)
+        collection = self._stored_collection(len(query_embeddings[0]))
+        if collection is None:
+            return VectorStoreQueryResult(nodes=[], similarities=[], ids=[])
 
         results = collection.multi_query_search(
             vectors=query_embeddings,
@@ -522,8 +538,9 @@ class SearchOpsMixin:
             SecurityError: If ``top_k`` fails validation.
         """
         validate_k(top_k)
-        dimension = len(query_embedding)
-        collection = self._get_collection(dimension)
+        collection = self._stored_collection(len(query_embedding))
+        if collection is None:
+            return VectorStoreQueryResult(nodes=[], similarities=[], ids=[])
         results = collection.search_with_ef(
             query_embedding, top_k=top_k, ef_search=ef_search,
         )
@@ -555,8 +572,9 @@ class SearchOpsMixin:
             SecurityError: If ``top_k`` fails validation.
         """
         validate_k(top_k)
-        dimension = len(query_embedding)
-        collection = self._get_collection(dimension)
+        collection = self._stored_collection(len(query_embedding))
+        if collection is None:
+            return []
         raw = collection.search_ids(query_embedding, top_k=top_k)
         # search_ids returns [{id, score}, ...] — no payload.
         return [str(entry["id"]) for entry in raw]

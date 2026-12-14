@@ -46,8 +46,7 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
     Expects the host class to provide:
         - ``self._embedding``: Embeddings model
         - ``self._metric``: Distance metric name (e.g. ``"cosine"``)
-        - ``self._collection``: Optional VelesDB collection (may be None)
-        - ``self._get_collection(dimension)``: Returns or creates the collection
+        - ``self._open_existing_collection()``: The stored collection, or ``None``
         - ``self._to_document(result)``: Converts a result dict to a Document
 
     Batch and multi-query methods are inherited from
@@ -104,8 +103,9 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
             scores (higher-is-better under every metric) rather than the
             metric's own.
         """
-        dimension = len(query_embedding)
-        collection = self._get_collection(dimension)
+        collection = self._open_existing_collection()
+        if collection is None:
+            return [], False
 
         if sparse_vector is not None:
             return self._run_sparse_search(
@@ -501,8 +501,10 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
         validate_k(k)
         validate_weight(vector_weight, "vector_weight")
 
+        collection = self._open_existing_collection()
+        if collection is None:
+            return []
         query_embedding = self._embedding.embed_query(query)
-        collection = self._get_collection(len(query_embedding))
 
         search_kwargs: dict[str, Any] = {
             "vector": query_embedding,
@@ -540,13 +542,14 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
         validate_text(query)
         validate_k(k)
 
-        if self._collection is None:
+        collection = self._open_existing_collection()
+        if collection is None:
             raise ValueError("Collection not initialized. Add documents first.")
 
         if filter:
-            results = self._collection.text_search(query, top_k=k, filter=filter)
+            results = collection.text_search(query, top_k=k, filter=filter)
         else:
-            results = self._collection.text_search(query, top_k=k)
+            results = collection.text_search(query, top_k=k)
 
         return _results_to_docs_with_score(results)
 
@@ -576,7 +579,8 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
         """
         if k < 1:
             raise ValueError("k must be a positive integer")
-        if self._collection is None:
+        stored = self._open_existing_collection()
+        if stored is None:
             raise ValueError("Collection not initialized. Add documents first.")
 
         collection = validate_collection_name(collection)
@@ -592,7 +596,7 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
         )
         validate_query(query_str)
 
-        results = self._collection.query(query_str)
+        results = stored.query(query_str)
         documents: List[Document] = []
         for result in results:
             text, metadata = payload_to_doc_parts(result)

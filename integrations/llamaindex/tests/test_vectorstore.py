@@ -198,8 +198,9 @@ class TestQueryFilterTranslation:
         store = VelesDBVectorStore(path=temp_dir, collection_name="filter_translation")
         recording_collection = _RecordingCollection()
         store._db = _RecordingDatabase(recording_collection)
-        store._collection = None
-        store._dimension = None
+        # A query reads the collection the store is bound to; it creates none.
+        store._collection = recording_collection
+        store._dimension = 3
 
         query = VectorStoreQuery(
             query_embedding=[0.1, 0.2, 0.3],
@@ -209,8 +210,7 @@ class TestQueryFilterTranslation:
 
         store.query(query)
 
-        assert store._db.create_collection_calls == 1
-        assert store._db.get_collection_calls == 1
+        assert store._db.create_collection_calls == 0
         assert recording_collection.search_with_filter_called is True
         assert recording_collection.search_called is False
         assert recording_collection.search_filter == {
@@ -222,9 +222,8 @@ class TestQueryFilterTranslation:
         from llamaindex_velesdb.errors import VelesDBCapabilityError
 
         store = VelesDBVectorStore(path=temp_dir, collection_name="filter_missing_method")
-        store._db = _RecordingDatabase(_SearchOnlyCollection())
-        store._collection = None
-        store._dimension = None
+        store._collection = _SearchOnlyCollection()
+        store._dimension = 3
 
         query = VectorStoreQuery(
             query_embedding=[0.1, 0.2, 0.3],
@@ -979,7 +978,7 @@ class TestSearchQualityLlamaIndex:
 
         store._collection = _MockCollection()
         store._dimension = 4
-        store._get_collection = lambda _dim: _MockCollection()  # type: ignore[method-assign]
+        store._stored_collection = lambda _dim: _MockCollection()  # type: ignore[method-assign]
 
         q = VectorStoreQuery(query_embedding=[0.1, 0.2, 0.3, 0.4], similarity_top_k=5)
         store.query(q)
@@ -1007,7 +1006,7 @@ class TestSearchQualityLlamaIndex:
             def info(self):
                 return {"dimension": 4}
 
-        store._get_collection = lambda _dim: _MockCollection()  # type: ignore[method-assign]
+        store._stored_collection = lambda _dim: _MockCollection()  # type: ignore[method-assign]
 
         q = VectorStoreQuery(query_embedding=[0.1, 0.2, 0.3, 0.4], similarity_top_k=3)
         store.query(q)
@@ -1031,7 +1030,7 @@ class TestSearchQualityLlamaIndex:
             def info(self):
                 return {"dimension": 4}
 
-        store._get_collection = lambda _dim: _MockCollection()  # type: ignore[method-assign]
+        store._stored_collection = lambda _dim: _MockCollection()  # type: ignore[method-assign]
 
         q = VectorStoreQuery(query_embedding=[0.1, 0.2, 0.3, 0.4], similarity_top_k=4)
         store.query(q, search_quality="perfect")

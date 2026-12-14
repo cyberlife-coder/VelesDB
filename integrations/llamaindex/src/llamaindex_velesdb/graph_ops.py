@@ -20,7 +20,8 @@ class GraphOpsMixin(GraphOpsBase):
     """Mixin providing VelesQL query and graph operations for VelesDBVectorStore.
 
     Expects the host class to provide:
-        - ``self._collection``: Optional VelesDB collection (may be None)
+        - ``self._open_existing_collection()``: The stored collection, or
+          ``None``; never creates one
     """
 
     def velesql(
@@ -51,9 +52,10 @@ class GraphOpsMixin(GraphOpsBase):
                 returns them as dicts.
         """
         validate_query(query_str)
-        if self._collection is None:
+        collection = self._open_existing_collection()
+        if collection is None:
             return VectorStoreQueryResult(nodes=[], similarities=[], ids=[])
-        results = self._collection.query(query_str, params)
+        results = collection.query(query_str, params)
         if any(is_aggregate_row(result) for result in results):
             raise ValueError(
                 "velesql() returns nodes, and an aggregate (COUNT, SUM, AVG, MIN, "
@@ -84,10 +86,11 @@ class GraphOpsMixin(GraphOpsBase):
             SecurityError: If query fails validation.
         """
         validate_query(query_str)
-        if self._collection is None:
+        collection = self._open_existing_collection()
+        if collection is None:
             return VectorStoreQueryResult(nodes=[], similarities=[], ids=[])
 
-        results = self._collection.match_query(query_str, params=params, **kwargs)
+        results = collection.match_query(query_str, params=params, **kwargs)
         nodes: List[TextNode] = []
         similarities: List[float] = []
         ids: List[str] = []

@@ -91,7 +91,7 @@ class MMRSearchMixin:
     """Mixin providing by-vector and MMR search for VelesDBVectorStore.
 
     Expects the host class to provide ``self._embedding``,
-    ``self._collection``, ``self._run_vector_search(...)`` and
+    ``self._open_existing_collection()``, ``self._run_vector_search(...)`` and
     ``self._to_document(result)``.
     """
 
@@ -179,8 +179,10 @@ class MMRSearchMixin:
 
     def _candidates_with_vectors(self, results: List[dict]) -> List[tuple]:
         """Pair search results with their stored vectors (skips missing)."""
+        if not results:
+            return []
         ids = [result["id"] for result in results]
-        points = self._collection.get(ids)
+        points = self._open_existing_collection().get(ids)
         vectors_by_id = {
             point["id"]: point["vector"] for point in points if point is not None
         }

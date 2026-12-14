@@ -542,23 +542,25 @@ class VelesDBDocumentStore(CollectionAdminMixin):
             self._db = velesdb.Database(self._path)
         return self._db
 
+    def _configured_metric(self) -> str:
+        """The canonical metric this store was built with."""
+        return self._metric
+
     def _get_collection(self) -> Any:
-        """Return the VelesDB collection, opening or creating it as needed."""
-        db = self._get_db()
-        if self._collection is None:
-            col: Optional[Any] = None
-            try:
-                col = db.get_collection(self._collection_name)
-            except KeyError:
-                pass
-            if col is None:
-                col = db.create_collection(
-                    self._collection_name,
-                    dimension=self._embedding_dim,
-                    metric=self._metric,
-                )
-            self._collection = col
-        return self._collection
+        """The collection a write goes to: the stored one, or a new one.
+
+        Only the write paths call this. A read goes through
+        ``_open_existing_collection`` and creates nothing.
+        """
+        collection = self._open_existing_collection()
+        if collection is None:
+            collection = self._get_db().create_collection(
+                self._collection_name,
+                dimension=self._embedding_dim,
+                metric=self._metric,
+            )
+            self._collection = collection
+        return collection
 
     # ------------------------------------------------------------------
     # DocumentStore protocol
@@ -566,7 +568,10 @@ class VelesDBDocumentStore(CollectionAdminMixin):
 
     def count_documents(self) -> int:
         """Return the total number of documents in the store."""
-        result = self._get_collection().count()
+        collection = self._open_existing_collection()
+        if collection is None:
+            return 0
+        result = collection.count()
         return result if isinstance(result, int) else 0
 
     def filter_documents(
@@ -594,8 +599,10 @@ class VelesDBDocumentStore(CollectionAdminMixin):
             ValueError: When *filters* is structurally malformed.
         """
         veles_filter = _translate_haystack_filter(filters)
-        col = self._get_collection()
+        col = self._open_existing_collection()
         documents: List[Document] = []
+        if col is None:
+            return documents
         for batch in col.scroll(filter=veles_filter):
             for raw in batch:
                 if len(documents) >= self._scroll_limit:
@@ -750,10 +757,10 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         document_ids: Optional[List[str]] = None,
     ) -> None:
         """Delete documents identified by their Haystack string IDs."""
-        if not document_ids:
+        collection = self._open_existing_collection() if document_ids else None
+        if collection is None:
             return
-        int_ids = [point_id(did) for did in document_ids]
-        self._get_collection().delete(int_ids)
+        collection.delete([point_id(did) for did in document_ids])
 
     def flush(self) -> None:
         """Flush pending changes to disk.
@@ -767,8 +774,9 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         the streaming channel may only become visible to reads after that
         interval elapses.
         """
-        if self._collection is not None:
-            self._collection.flush()
+        collection = self._open_existing_collection()
+        if collection is not None:
+            collection.flush()
 
     def embedding_retrieval(
         self,
@@ -816,7 +824,10 @@ class VelesDBDocumentStore(CollectionAdminMixin):
                 query_embedding, top_k, filters, fusion, fusion_params
             )
         veles_filter = _translate_haystack_filter(filters)
-        results: List[dict] = self._get_collection().search_request(
+        collection = self._open_existing_collection()
+        if collection is None:
+            return []
+        results: List[dict] = collection.search_request(
             velesdb.SearchOptions(
                 vector=query_embedding,
                 k=top_k,
@@ -846,7 +857,10 @@ class VelesDBDocumentStore(CollectionAdminMixin):
                 "separate dense embedding_retrieval call or omit fusion."
             )
         strategy = build_fusion_strategy(fusion, fusion_params)
-        results: List[dict] = self._get_collection().multi_query_search(
+        collection = self._open_existing_collection()
+        if collection is None:
+            return []
+        results: List[dict] = collection.multi_query_search(
             vectors=[query_embedding],
             top_k=top_k,
             fusion=strategy,

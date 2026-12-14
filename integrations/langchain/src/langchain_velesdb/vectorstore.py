@@ -170,25 +170,31 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         return self._db
 
     def _get_collection(self, dimension: int) -> velesdb.Collection:
-        """Get or create the collection.
+        """The collection a write goes to: the stored one, or a new one.
+
+        Only the write paths call this. A read goes through
+        ``_open_existing_collection`` and creates nothing.
 
         Args:
-            dimension: Vector dimension for the collection.
+            dimension: Vector dimension for a collection created here.
 
         Returns:
             The VelesDB collection.
         """
-        if self._collection is None:
-            db = self._get_db()
-            self._collection = db.get_collection(self._collection_name)
-            if self._collection is None:
-                self._collection = db.create_collection(
-                    self._collection_name,
-                    dimension=dimension,
-                    metric=self._metric,
-                    storage_mode=self._storage_mode,
-                )
-        return self._collection
+        collection = self._open_existing_collection()
+        if collection is None:
+            collection = self._get_db().create_collection(
+                self._collection_name,
+                dimension=dimension,
+                metric=self._metric,
+                storage_mode=self._storage_mode,
+            )
+            self._collection = collection
+        return collection
+
+    def _configured_metric(self) -> str:
+        """The canonical metric this store was built with."""
+        return self._metric
 
     @staticmethod
     def _to_point_id(id_str: str) -> int:
@@ -306,11 +312,12 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         if not ids:
             return None
 
-        if self._collection is None:
+        collection = self._open_existing_collection()
+        if collection is None:
             return False
 
         int_ids = [self._to_point_id(id_str) for id_str in ids]
-        self._collection.delete(int_ids)
+        collection.delete(int_ids)
         return True
 
     @classmethod
@@ -416,11 +423,12 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         Returns:
             List of Documents (or empty for missing IDs).
         """
-        if not ids or self._collection is None:
+        collection = self._open_existing_collection() if ids else None
+        if collection is None:
             return []
 
         int_ids = [self._to_point_id(id_str) for id_str in ids]
-        points = self._collection.get(int_ids)
+        points = collection.get(int_ids)
         return [
             self._to_document(point)
             for point in points
@@ -433,7 +441,8 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         Returns:
             Dict with name, dimension, metric, storage_mode, point_count.
         """
-        if self._collection is None:
+        collection = self._open_existing_collection()
+        if collection is None:
             return {
                 "name": self._collection_name,
                 "dimension": 0,
@@ -441,12 +450,13 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 "point_count": 0,
             }
 
-        return self._collection.info()
+        return collection.info()
 
     def flush(self) -> None:
         """Flush all pending changes to disk."""
-        if self._collection is not None:
-            self._collection.flush()
+        collection = self._open_existing_collection()
+        if collection is not None:
+            collection.flush()
 
     def is_empty(self) -> bool:
         """Check if the collection is empty.
@@ -454,9 +464,8 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         Returns:
             True if empty, False otherwise.
         """
-        if self._collection is None:
-            return True
-        return self._collection.is_empty()
+        collection = self._open_existing_collection()
+        return collection is None or collection.is_empty()
 
     def stream_insert(
         self,

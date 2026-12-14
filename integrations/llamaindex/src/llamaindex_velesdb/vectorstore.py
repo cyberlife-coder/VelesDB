@@ -67,6 +67,23 @@ logger = logging.getLogger(__name__)
 _REF_DOC_SCAN_BATCH = 1000
 
 
+def _check_dimension(info: dict, name: str, dimension: int) -> None:
+    """Refuse a vector the stored collection cannot hold."""
+    stored = info.get("dimension", 0)
+    if stored == 0 and dimension > 0:
+        raise ValueError(
+            f"Collection '{name}' is metadata-only "
+            f"(dimension=0) but requested dimension={dimension}. "
+            f"Use a vector collection."
+        )
+    if stored not in (0, dimension):
+        raise ValueError(
+            f"Collection '{name}' exists with dimension "
+            f"{stored}, but got vectors of dimension {dimension}. "
+            f"Use a different collection name or matching dimension."
+        )
+
+
 class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, ScrollOpsMixin, BasePydanticVectorStore):
     """VelesDB vector store for LlamaIndex.
 
@@ -273,46 +290,54 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             self._db = _open_database(self.path, self._config)
         return self._db
 
+    def _configured_metric(self) -> str:
+        """The canonical metric this store was built with."""
+        return self.metric
+
+    def _stored_collection(self, dimension: int) -> Optional[velesdb.Collection]:
+        """The stored collection for vectors of ``dimension``, or ``None``.
+
+        The way a vector search reaches the collection: it creates nothing,
+        and refuses a vector the stored collection cannot hold.
+
+        Raises:
+            ValueError: If the collection is stored with another dimension,
+                or with another metric than the store's.
+        """
+        collection = self._open_existing_collection()
+        if collection is not None and self._dimension != dimension:
+            _check_dimension(collection.info(), self.collection_name, dimension)
+            self._dimension = dimension
+        return collection
+
     def _get_collection(self, dimension: int) -> velesdb.Collection:
-        """Get or create the collection.
+        """The collection a write goes to: the stored one, or a new one.
+
+        Only the write paths call this. A read goes through
+        ``_stored_collection`` or ``_open_existing_collection`` and creates
+        nothing.
 
         Args:
-            dimension: Expected vector dimension.
+            dimension: Vector dimension of what is written.
 
         Returns:
             The VelesDB collection.
 
         Raises:
-            ValueError: If collection exists with different dimension.
+            ValueError: If the collection is stored with another dimension,
+                or with another metric than the store's.
         """
-        if self._collection is None or self._dimension != dimension:
-            db = self._get_db()
-            self._collection = db.get_collection(self.collection_name)
-            if self._collection is None:
-                self._collection = db.create_collection(
-                    self.collection_name,
-                    dimension=dimension,
-                    metric=self.metric,
-                    storage_mode=self.storage_mode,
-                )
-            else:
-                # Validate existing collection dimension matches
-                info = self._collection.info()
-                existing_dim = info.get("dimension", 0)
-                if existing_dim == 0 and dimension > 0:
-                    raise ValueError(
-                        f"Collection '{self.collection_name}' is metadata-only "
-                        f"(dimension=0) but requested dimension={dimension}. "
-                        f"Use a vector collection."
-                    )
-                if existing_dim != 0 and existing_dim != dimension:
-                    raise ValueError(
-                        f"Collection '{self.collection_name}' exists with dimension "
-                        f"{existing_dim}, but got vectors of dimension {dimension}. "
-                        f"Use a different collection name or matching dimension."
-                    )
+        collection = self._stored_collection(dimension)
+        if collection is None:
+            collection = self._get_db().create_collection(
+                self.collection_name,
+                dimension=dimension,
+                metric=self.metric,
+                storage_mode=self.storage_mode,
+            )
+            self._collection = collection
             self._dimension = dimension
-        return self._collection
+        return collection
 
     @property
     def client(self) -> velesdb.Database:
@@ -384,17 +409,12 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             ref_doc_id: Reference document ID to delete.
             **delete_kwargs: Additional arguments.
         """
-        collection = self._collection or self._open_existing_collection()
+        collection = self._open_existing_collection()
         if collection is None:
             return
 
         self._delete_nodes_of_ref_doc(collection, ref_doc_id)
         collection.delete([point_id(ref_doc_id)])
-
-    def _open_existing_collection(self) -> Optional[velesdb.Collection]:
-        """Bind to the named collection if it already exists on disk."""
-        self._collection = self._get_db().get_collection(self.collection_name)
-        return self._collection
 
     def _delete_nodes_of_ref_doc(
         self, collection: velesdb.Collection, ref_doc_id: str
@@ -539,28 +559,32 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         returned from a graph traversal). :meth:`get_nodes` takes node id
         strings; the decimal of a point id is the node id of that point.
         """
-        if not int_ids or self._collection is None:
+        collection = self._open_existing_collection() if int_ids else None
+        if collection is None:
             return []
-        points = self._collection.get(int_ids)
+        points = collection.get(int_ids)
         return [self._node_from_result(pt) for pt in points if pt]
 
     def get_collection_info(self) -> dict:
         """Get collection configuration information."""
-        if self._collection is None:
+        collection = self._open_existing_collection()
+        if collection is None:
             return {
                 "name": self.collection_name,
                 "dimension": 0,
                 "metric": self.metric,
                 "point_count": 0,
             }
-        return self._collection.info()
+        return collection.info()
 
     def flush(self) -> None:
         """Flush all pending changes to disk."""
-        if self._collection is not None:
-            self._collection.flush()
+        collection = self._open_existing_collection()
+        if collection is not None:
+            collection.flush()
 
     def is_empty(self) -> bool:
         """Check if the collection is empty."""
-        return self._collection is None or self._collection.is_empty()
+        collection = self._open_existing_collection()
+        return collection is None or collection.is_empty()
 

@@ -157,8 +157,12 @@ class _FakeSearchOptions:
 
 
 class _FakeCollection:
-    def __init__(self) -> None:
+    def __init__(self, dimension: int = 768, metric: str = "cosine") -> None:
         self._points: dict = {}  # int_id -> point dict
+        self._info = {"dimension": dimension, "metric": metric}
+
+    def info(self) -> dict:
+        return dict(self._info)
 
     def upsert(self, points: list) -> int:
         for p in points:
@@ -260,15 +264,14 @@ class _FakeDatabase:
     def __init__(self, path: str) -> None:
         self._collections: dict = {}
 
-    def get_collection(self, name: str) -> _FakeCollection:
-        if name not in self._collections:
-            raise KeyError(name)
-        return self._collections[name]
+    def get_collection(self, name: str) -> Optional[_FakeCollection]:
+        # The binding answers None for a collection that is not stored.
+        return self._collections.get(name)
 
     def create_collection(
         self, name: str, dimension: int, metric: str
     ) -> _FakeCollection:
-        col = _FakeCollection()
+        col = _FakeCollection(dimension, metric)
         self._collections[name] = col
         return col
 
@@ -505,13 +508,23 @@ def test_reserved_meta_keys_do_not_corrupt_payload() -> None:
     assert "content" not in docs[0].meta
 
 
-def test_get_collection_catches_key_error_and_creates_collection() -> None:
-    """_get_collection catches KeyError from get_collection and falls back to create_collection."""
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_key_error_path")
-    # The fake raises KeyError for unknown collections; _get_collection should
-    # catch it and call create_collection instead of letting the error propagate.
+def test_a_read_on_a_store_with_no_collection_creates_none() -> None:
+    """Counting used to go through the create-on-write path."""
+    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_read_creates_none")
+
     assert store.count_documents() == 0
-    assert store._collection is not None
+    assert store.filter_documents() == []
+    assert store._collection is None
+    assert store._get_db()._collections == {}
+
+
+def test_a_write_creates_the_collection_it_does_not_find() -> None:
+    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_write_creates")
+
+    store.write_documents([_MOD.Document(id="a", content="x", embedding=[0.1, 0.2])])
+
+    assert store.count_documents() == 1
+    assert list(store._get_db()._collections) == ["t_write_creates"]
 
 
 def test_write_documents_skip_policy_does_not_overwrite_existing() -> None:
@@ -617,32 +630,6 @@ def test_a_point_without_doc_id_is_the_document_of_its_decimal_id() -> None:
 
     assert (doc.id, doc.content) == ("12345", "orphan")
     assert point_id(doc.id) == 12345
-
-
-def test_get_collection_returns_none_and_creates_collection() -> None:
-    """_get_collection handles SDK returning None (the production SDK behavior)."""
-    class _FakeDatabaseReturnsNone:
-        def __init__(self, path: str) -> None:
-            self._collections: dict = {}
-
-        def get_collection(self, name: str) -> Optional[_FakeCollection]:
-            return None  # Real VelesDB SDK returns None for unknown collections.
-
-        def create_collection(
-            self, name: str, dimension: int, metric: str
-        ) -> _FakeCollection:
-            col = _FakeCollection()
-            self._collections[name] = col
-            return col
-
-    original_velesdb = _MOD.velesdb
-    try:
-        _MOD.velesdb = types.SimpleNamespace(Database=_FakeDatabaseReturnsNone)  # type: ignore
-        store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_none_path")
-        assert store.count_documents() == 0
-        assert store._collection is not None
-    finally:
-        _MOD.velesdb = original_velesdb
 
 
 # ---------------------------------------------------------------------------

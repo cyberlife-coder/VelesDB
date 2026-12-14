@@ -21,7 +21,8 @@ logger = logging.getLogger(__name__)
 class ScrollOpsMixin:
     """Mixin that adds cursor-paginated ``scroll()`` to the vector store.
 
-    Depends on ``self._collection`` being a ``velesdb.Collection`` or ``None``
+    Depends on ``self._open_existing_collection()`` returning the stored
+    ``velesdb.Collection`` or ``None``
     and on ``self._to_document()`` accepting a raw VelesDB result dict.
     """
 
@@ -57,10 +58,9 @@ class ScrollOpsMixin:
             *next_cursor* is an ``int`` to pass on the next call, or ``None``
             when the collection is exhausted.
         """
-        if self._collection is None:  # type: ignore[attr-defined]
+        collection = self._open_existing_collection()  # type: ignore[attr-defined]
+        if collection is None:
             return [], None
-        raw_batch, next_cursor = _scroll_one_batch(
-            self._collection, cursor, batch_size, filter  # type: ignore[attr-defined]
-        )
+        raw_batch, next_cursor = _scroll_one_batch(collection, cursor, batch_size, filter)
         docs: List[Document] = [self._to_document(pt) for pt in raw_batch]  # type: ignore[attr-defined]
         return docs, next_cursor

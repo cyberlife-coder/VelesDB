@@ -19,7 +19,8 @@ class GraphOpsMixin(GraphOpsBase):
     """Mixin providing VelesQL query and graph operations for VelesDBVectorStore.
 
     Expects the host class to provide:
-        - ``self._collection``: Optional VelesDB collection (may be None)
+        - ``self._open_existing_collection()``: The stored collection, or
+          ``None``; never creates one
     """
 
     def query(
@@ -49,10 +50,11 @@ class GraphOpsMixin(GraphOpsBase):
         """
         validate_query(query_str)
 
-        if self._collection is None:
+        collection = self._open_existing_collection()
+        if collection is None:
             raise ValueError("Collection not initialized. Add documents first.")
 
-        results = self._collection.query(query_str, params)
+        results = collection.query(query_str, params)
         return [query_row_to_doc(result) for result in results]
 
     def match_query(
@@ -64,10 +66,11 @@ class GraphOpsMixin(GraphOpsBase):
         """Execute a MATCH query and convert results to LangChain Documents."""
         validate_query(query_str)
 
-        if self._collection is None:
+        collection = self._open_existing_collection()
+        if collection is None:
             raise ValueError("Collection not initialized. Add documents first.")
 
-        results = self._collection.match_query(query_str, params=params, **kwargs)
+        results = collection.match_query(query_str, params=params, **kwargs)
         documents: List[Document] = []
         for result in results:
             projected = result.get("projected", {})

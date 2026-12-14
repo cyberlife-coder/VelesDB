@@ -1066,7 +1066,9 @@ class TestSearchQualityLangChain:
                 calls.append({"quality": quality, "top_k": top_k})
                 return [{"payload": {"text": "hello"}, "score": 0.9}]
 
-        store._get_collection = lambda _dim: _MockCollection()  # type: ignore[method-assign]
+        # A search reads the bound collection: it never goes through the
+        # create-on-write path, so the stand-in is bound, not created.
+        store._collection = _MockCollection()
         results = store.similarity_search("test query", k=5)
 
         assert len(calls) == 1
@@ -1093,7 +1095,9 @@ class TestSearchQualityLangChain:
             def search_request(self, opts):
                 return self.search(opts.vector, top_k=opts.k)
 
-        store._get_collection = lambda _dim: _MockCollection()  # type: ignore[method-assign]
+        # A search reads the bound collection: it never goes through the
+        # create-on-write path, so the stand-in is bound, not created.
+        store._collection = _MockCollection()
         results = store.similarity_search("test query", k=3)
 
         assert len(calls) == 1
@@ -1116,7 +1120,9 @@ class TestSearchQualityLangChain:
                 calls.append(quality)
                 return []
 
-        store._get_collection = lambda _dim: _MockCollection()  # type: ignore[method-assign]
+        # A search reads the bound collection: it never goes through the
+        # create-on-write path, so the stand-in is bound, not created.
+        store._collection = _MockCollection()
         store.similarity_search_with_score("query", k=4, search_quality="perfect")
 
         assert calls == ["perfect"]

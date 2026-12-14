@@ -1,13 +1,17 @@
 """Collection administration mixin shared across VelesDB Python integrations.
 
-Provides ``create_metadata_collection``, ``is_metadata_only``, and
-``train_pq`` — three methods whose logic is identical in both the
-LangChain and LlamaIndex adapters.
+Owns how a store reaches its collection without creating it
+(``_open_existing_collection``) and the check that the store and the
+collection agree on the metric (``check_persisted_metric``), and provides
+``create_metadata_collection``, ``is_metadata_only`` and ``train_pq`` —
+logic that is identical in the LangChain, LlamaIndex and Haystack adapters.
 
 Host classes must expose:
     - ``self._get_db()`` returning a ``velesdb.Database`` instance.
-    - ``self._collection`` — the active collection or ``None``.
+    - ``self._collection`` — the bound collection or ``None``.
     - ``self.collection_name`` — the current collection name string.
+    - ``self._configured_metric()`` — the canonical metric the store was
+      built with.
 """
 
 from __future__ import annotations
@@ -15,14 +19,70 @@ from __future__ import annotations
 from typing import Any, Dict, Optional
 
 
+def check_persisted_metric(collection: Any, metric: str, name: str) -> None:
+    """Refuse a store whose metric is not the one its collection is stored with.
+
+    A store uses its ``metric`` to decide which way a score points. Built
+    with another metric than the collection's, it would read a distance as a
+    similarity (or the reverse) and rank relevance backwards, silently.
+
+    A collection that stores no vector — metadata-only, or a graph without
+    embeddings — reports dimension 0 and has no metric to differ from.
+
+    Args:
+        collection: The stored collection.
+        metric: The canonical metric the store was built with
+            (``validate_metric`` output, so any alias has been resolved).
+        name: The collection's name, for the message.
+
+    Raises:
+        ValueError: naming both metrics and the argument that fixes it.
+    """
+    info = collection.info()
+    if not info.get("dimension"):
+        return
+    stored = info["metric"]
+    if stored != metric:
+        raise ValueError(
+            f"Collection '{name}' is stored with metric '{stored}', but this store "
+            f"was built with metric '{metric}': its scores would be read the wrong "
+            f"way round. Build the store with metric='{stored}', or use another "
+            "collection name."
+        )
+
+
 class CollectionAdminMixin:
     """Mixin providing collection-level admin operations for VelesDB adapters.
 
     Expects the host class to provide:
         - ``self._get_db()`` — returns or creates the active database.
-        - ``self._collection`` — the active ``VectorCollection`` or ``None``.
+        - ``self._collection`` — the bound ``VectorCollection`` or ``None``.
         - ``self.collection_name`` — the name of the active collection.
+        - ``self._configured_metric()`` — the store's canonical metric.
     """
+
+    def _configured_metric(self) -> str:
+        """The canonical metric the store was built with."""
+        raise NotImplementedError
+
+    def _open_existing_collection(self) -> Any:
+        """The store's collection if it is stored, ``None`` otherwise.
+
+        The one way a read reaches the collection: it binds the stored
+        collection on first use — so a store opened on an existing database
+        reads it without having written — and never creates one. Only a
+        write creates a collection.
+
+        Raises:
+            ValueError: when the stored collection's metric is not the
+                store's (:func:`check_persisted_metric`).
+        """
+        if self._collection is None:
+            stored = self._get_db().get_collection(self.collection_name)
+            if stored is not None:
+                check_persisted_metric(stored, self._configured_metric(), self.collection_name)
+                self._collection = stored
+        return self._collection
 
     def create_metadata_collection(self, name: str) -> None:
         """Create a metadata-only collection (no vectors).
@@ -42,9 +102,8 @@ class CollectionAdminMixin:
         Returns:
             True if metadata-only, False if vector collection.
         """
-        if self._collection is None:
-            return False
-        return self._collection.is_metadata_only()
+        collection = self._open_existing_collection()
+        return collection is not None and collection.is_metadata_only()
 
     def train_pq(self, m: int = 8, k: int = 256, opq: bool = False) -> Any:
         """Train Product Quantization on the collection.

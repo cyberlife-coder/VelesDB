@@ -348,8 +348,9 @@ class TestQueryEdgeCases:
                 return self.collection
 
         store._db = _MockDb()
-        store._collection = None
-        store._dimension = None
+        # A query reads the collection the store is bound to; it creates none.
+        store._collection = _DenseOnlyCollection()
+        store._dimension = 3
 
         query = VectorStoreQuery(
             query_embedding=[0.1, 0.2, 0.3],
@@ -393,8 +394,9 @@ class TestQueryEdgeCases:
                 return self.collection
 
         store._db = _MockDb()
-        store._collection = None
-        store._dimension = None
+        # A query reads the collection the store is bound to; it creates none.
+        store._collection = _DenseOnlyCollection()
+        store._dimension = 3
 
         query = VectorStoreQuery(
             query_embedding=[0.1, 0.2, 0.3],
@@ -481,7 +483,7 @@ class TestDimensionMismatch:
 
         class _MockCollectionWithDim:
             def info(self):
-                return {"dimension": 4, "name": "dim-mismatch", "point_count": 1}
+                return {"dimension": 4, "metric": "cosine", "name": "dim-mismatch", "point_count": 1}
 
         class _MockDbExisting:
             def __init__(self):
