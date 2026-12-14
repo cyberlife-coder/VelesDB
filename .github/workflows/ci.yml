@@ -297,6 +297,17 @@ jobs:
         if: needs.code-changed.outputs.relevant == 'true'
         run: cargo check --workspace --no-default-features --exclude velesdb-python
 
+      # The check above compiles core without `persistence`; it runs nothing.
+      # The value rules of `WITH (mode = ...)` (V013) and `ef_search` (V014)
+      # were compiled only with that feature, so the browser's build accepted
+      # `WITH (mode = 'warp')` while every native suite, all built with it,
+      # stayed green. This suite uses the parser and validator alone and is
+      # the one test of that build on the host; `scripts/tests/
+      # test_ci_test_gate.py` pins the step here.
+      - name: Test the VelesQL WITH rules without persistence
+        if: needs.code-changed.outputs.relevant == 'true'
+        run: cargo test -p velesdb-core --no-default-features --test velesql_with_rules_every_build
+
       # The workspace check above unifies features across crates, so a feature
       # that only compiles because a SIBLING feature happens to be on still
       # passes it. Each optional feature of velesdb-memory is therefore checked
@@ -1575,6 +1586,10 @@ jobs:
       # e.g. memory_wedge_web.rs's JS-marshalling regression tests) compile
       # to empty binaries under the native test job and are invisible to the
       # cargo check above — without this step they never run in CI at all.
+      # It runs every one of them, with no `--test` filter: among them
+      # velesql_with_rules_web.rs, the `WITH` rules as the browser build of
+      # core (no `persistence`) enforces them. `scripts/tests/
+      # test_ci_test_gate.py` pins that reach.
       - name: Install wasm-pack
         if: needs.code-changed.outputs.relevant == 'true'
         uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13

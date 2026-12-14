@@ -5,6 +5,8 @@ from __future__ import annotations
 import subprocess
 import contextlib
 import io
+import re
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -100,6 +102,77 @@ class CommandContractTests(unittest.TestCase):
                 ),
             ),
         )
+
+
+REPO = Path(__file__).resolve().parents[2]
+CI_WORKFLOW = REPO / ".github" / "workflows" / "ci.yml"
+
+
+def ci_job(text: str, name: str) -> str:
+    """The body of top-level job `name` in a workflow, up to the next job."""
+    start = re.search(rf"^  {re.escape(name)}:$", text, re.MULTILINE)
+    if start is None:
+        raise AssertionError(f"no `{name}:` job in the workflow")
+    end = re.compile(r"^  [a-z0-9][a-z0-9-]*:$", re.MULTILINE).search(text, start.end())
+    return text[start.end() : end.start() if end else len(text)]
+
+
+def ci_success_needs(text: str) -> list[str]:
+    """The jobs the merge gate waits for."""
+    match = re.search(r"^  ci-success:$.*?^    needs:\s*\[([^\]]*)\]", text, re.MULTILINE | re.DOTALL)
+    if match is None:
+        raise AssertionError("no `ci-success:` job with an inline `needs:` list")
+    return [job.strip() for job in match.group(1).split(",") if job.strip()]
+
+
+class WithRulesEveryBuildTests(unittest.TestCase):
+    """The `WITH` value rules are tested on the builds without `persistence`.
+
+    They were compiled only with that feature, so the browser's build of core
+    accepted `WITH (mode = 'warp')`, and no CI job ran a test of a build
+    without it: the host suite `velesql_with_rules_every_build` and the
+    wasm-bindgen suite `velesql_with_rules_web` existed and ran nowhere a
+    failure could block a merge.
+    """
+
+    HOST_STEP = (
+        "cargo test -p velesdb-core --no-default-features "
+        "--test velesql_with_rules_every_build"
+    )
+
+    def test_the_lint_job_tests_core_without_its_default_features(self) -> None:
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn(f"run: {self.HOST_STEP}\n", ci_job(text, "lint"))
+        self.assertTrue(
+            (REPO / "crates" / "velesdb-core" / "tests" / "velesql_with_rules_every_build.rs").is_file()
+        )
+
+    def test_the_wasm_gate_reaches_every_web_suite(self) -> None:
+        # `wasm-pack test` runs every test target of the crate unless the
+        # stage filters them or the manifest stops discovering them.
+        (stage,) = ci_test_runner.wasm_stages("wasm-pack")
+        self.assertNotIn("--test", stage.command)
+        manifest = tomllib.loads(
+            (REPO / "crates" / "velesdb-wasm" / "Cargo.toml").read_text(encoding="utf-8")
+        )
+        self.assertIsNot(manifest.get("package", {}).get("autotests"), False)
+        self.assertTrue(
+            (REPO / "crates" / "velesdb-wasm" / "tests" / "velesql_with_rules_web.rs").is_file()
+        )
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn(
+            "run: python3 scripts/run-wasm-bindgen-tests.py --root .", ci_job(text, "wasm-check")
+        )
+
+    def test_both_jobs_block_the_merge(self) -> None:
+        needs = ci_success_needs(CI_WORKFLOW.read_text(encoding="utf-8"))
+        self.assertIn("lint", needs)
+        self.assertIn("wasm-check", needs)
+
+    def test_the_job_reader_stops_at_the_next_job(self) -> None:
+        text = "jobs:\n  lint:\n    run: a\n  wasm-check:\n    run: b\n"
+        self.assertEqual(ci_job(text, "lint"), "\n    run: a\n")
+        self.assertEqual(ci_job(text, "wasm-check"), "\n    run: b\n")
 
 
 if __name__ == "__main__":
