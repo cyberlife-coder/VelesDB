@@ -1517,8 +1517,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and one that stands inside a quoted string running over a line break.
 - **Four statements of the contract pages match the workflows** (docs,
   2026-12-14). `AGENTS.md` said an edit of a pull request's body makes
-  `CI Success` fail after a 40-minute wait; the check waits up to two hours
-  and reports the verdict of the run that did the work on that commit.
+  `CI Success` fail after a 40-minute wait, and that `pr-governance`
+  ignores the edit. The edit runs `pr-governance` again on the edited
+  body, with `mcp-doc-contract` and `CI Success`, and `CI Success` polls
+  the other runs on that commit for up to two hours: green as soon as the
+  one that completed last succeeded, red when it did not and none is still
+  running. It does not read `pr-governance`'s result, so only a new push
+  clears a body that failed.
   `QUALITY_BAR.md` said the 100K recall tests run in no CI workflow; the
   `recall-100k-rust` job of `perf-gate-e2e.yml` runs them every night,
   outside `CI Success`, and the page now calls the floor a nightly check,
