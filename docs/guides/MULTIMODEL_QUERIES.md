@@ -71,7 +71,7 @@ All SDKs return results in a unified **HybridResult** format:
 | Field | Type | Description |
 |-------|------|-------------|
 | `nodeId` / `node_id` | u64 | Point/node identifier |
-| `vectorScore` / `vector_score` | f32? | Vector similarity score: the `vector_score` component core tagged the row with (every row a vector scored carries one); `null` on a row no vector scored |
+| `vectorScore` / `vector_score` | f32? | Vector similarity score: the `vector_score` component core tagged the row with (a `NEAR` row, a row a `similarity()` threshold scored, a graph `MATCH` row `similarity()` scored); `null` on a row that carries none, which includes a row fused from `NEAR` and `SPARSE_NEAR` and a `NEAR_FUSED` row |
 | `graphScore` / `graph_score` | f32? | Reserved: no execution path computes a graph relevance score, so it is `null` on every row |
 | `fusedScore` / `fused_score` | f32 | Combined score |
 | `bindings` | object? | Matched node properties |
@@ -106,10 +106,16 @@ ORDER BY 0.7 * vector_score + 0.3 * bm25_score DESC
 LIMIT 10
 ```
 
-The engine records two components on a row, `vector_score` and `bm25_score`.
-`graph_score` parses as a score variable but is reserved: it reads `0` beside
-a recorded component, and the row's primary score on a row that carries none
-(see [Score Variables](../VELESQL_SPEC.md#score-variables)).
+The engine records two components on a row, `vector_score` where a dense
+search scored it and `bm25_score` where a text `MATCH` did, and reads each
+variable from that record: a component the record does not hold reads `0`.
+A row that carries no record at all (a `SPARSE_NEAR` row, a row fused from
+`NEAR` and `SPARSE_NEAR`, a `NEAR_FUSED` row, a graph `MATCH` row) gives its
+primary score to every variable, whatever its name. `graph_score` parses as a
+score variable but is reserved, so it reads `0` in the query above; in a graph
+`MATCH` it is accepted inside an arithmetic expression only, where it reads the
+`similarity()` score, or `0` when the statement has none. The table by
+statement is in [Score Variables](../VELESQL_SPEC.md#score-variables).
 
 ## Fusion Strategies
 

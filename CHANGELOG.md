@@ -1439,6 +1439,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of each arm and `esac` across the lines of a step and drops the patterns
   only; the word the `case` tests, the body of each arm and a `)` outside a
   `case` are read as before, each held by a test.
+- **The score-variable tables say what each variable reads today**
+  (docs + test, 2026-12-14). `docs/VELESQL_SPEC.md` and
+  `docs/guides/MULTIMODEL_QUERIES.md` gave, for a graph `MATCH`, values the
+  engine does not produce, and had no row for fused rows. Measured on a
+  server built from this tree: the engine records a component in two cases
+  only (`vector_score` for a dense search, `bm25_score` for a text `MATCH`),
+  and on a row that carries none every component variable reads the row's
+  primary score. So on a row fused from `NEAR` and `SPARSE_NEAR`, and on a
+  `NEAR_FUSED` row, `vector_score`, `bm25_score`, `sparse_score` and
+  `graph_score` all read the fused score; in a graph `MATCH` they read the
+  `similarity()` score inside an arithmetic `ORDER BY`, `0` when the
+  statement has no `similarity()` condition, and a variable alone is
+  refused (`V015`). `fused_score` is the row's primary score, fused or not,
+  and `similarity()` is refused (`V006`) where no vector search runs. The
+  spec has one table row per kind of statement, and
+  `crates/velesdb-core/tests/score_variable_doc_table.rs` runs a statement
+  for each row and requires the page to print it. That a variable reads a
+  score it does not name is registered in `docs/TECH_DEBT_REGISTRY.md`; the
+  engine is not changed here.
 - **The API reference no longer shows an upsert a metadata-only collection
   refuses** (docs, 2026-12-14). `docs/reference/api-reference.md` told the
   reader to fill a `metadata_only` collection through

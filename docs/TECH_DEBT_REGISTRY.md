@@ -183,6 +183,43 @@ across all three kinds. The distinct public surfaces (`VectorCollection` /
 `GraphCollection` / `MetadataCollection`) already provide kind-scoped APIs; the
 shared backing store is a deliberate, honest design choice, not residual debt.
 
+## A score variable reads a score it does not name
+
+**Finding.** VelesQL has five score variables (`vector_score`, `bm25_score`,
+`sparse_score`, `graph_score`, `fused_score`). The engine records a component
+on a row in two cases only, `vector_score` for a dense search and `bm25_score`
+for a text `MATCH`, and `ScoreContext::resolve_variable`
+(`crates/velesdb-core/src/velesql/score_context.rs`) gives the row's primary
+score to every component variable of a row that carries no record. Three kinds
+of rows are in that case and answer a name with another score:
+
+| Rows | What every component variable reads | Where the record is lost |
+|------|-------------------------------------|--------------------------|
+| Fused from `NEAR` and `SPARSE_NEAR` | the fused score, `vector_score` and `sparse_score` included | the fusion builds untagged results (`collection/search/query/hybrid_sparse.rs`) |
+| `NEAR_FUSED` | the fused score | `fused_dispatch.rs` routes to `multi_query_search`, which returns untagged results |
+| Ordered by a graph `MATCH` (arithmetic `ORDER BY`) | the `similarity()` score, or `0` when the statement has none; `graph_score` and `bm25_score` included | `match_exec/order_by.rs` builds its context with `ScoreContext::new`, which carries no component |
+
+On a `SPARSE_NEAR` row the same fallback makes `sparse_score` read the sparse
+score, which is the one case where it gives the expected value; `vector_score`
+and `bm25_score` read it too.
+
+**Mitigation in place.** `docs/VELESQL_SPEC.md` (Score Variables) prints what
+each variable reads for each kind of statement, and
+`crates/velesdb-core/tests/score_variable_doc_table.rs` holds that table to the
+engine, so a change of behaviour and the page move together.
+
+**Remediation.** A core change, outside the documentation branch that
+registered this entry: tag fused rows with the components that went into the
+fusion (`vector_score`, and a recorded `sparse_score`), give the graph `MATCH`
+ordering the row's real components, and decide what a variable with no
+component on the row is: `0` everywhere, or a refusal at validation, as the
+bare form already is in a graph `MATCH` (`V015`). The table of the spec and
+its test then change in the same pull request.
+
+**Status: OPEN.**
+
+---
+
 ## Contract rules held by review — six rules no CI job checks
 
 **Finding.** `AGENTS.md` lists six rules under "Held by review": a pull
