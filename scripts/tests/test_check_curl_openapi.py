@@ -174,6 +174,35 @@ class NotReadTests(Verdicts):
         self.assertUnseen(f"<code>curl -X POST {URL} -d {self.BODY}</code>\n")
 
 
+class UrlEncodedDataTests(Verdicts):
+    """`--data-urlencode` sends its content URL-encoded: `{"a": 1}` leaves as
+    `%7B%22a%22...`, which no JSON operation reads, whatever it holds."""
+
+    def test_a_json_content_type_with_url_encoded_data_is_refused(self) -> None:
+        for header in ("-H 'Content-Type: application/json'", '--header "content-type: application/json; charset=utf-8"'):
+            with self.subTest(header=header):
+                self.assertRefused(fence(f"curl -X POST {URL} {header} --data-urlencode '{GOOD}'"), "--data-urlencode does not send JSON")
+
+    def test_url_encoded_data_is_never_judged_as_a_json_body(self) -> None:
+        self.assertNotJudged(fence(f"curl -X POST {URL} --data-urlencode '{BAD}'"), "--data-urlencode sends a URL-encoded form")
+
+
+class ShellHereDocumentTests(Verdicts):
+    """A here-document fed to a shell is a script on the page: its commands are read."""
+
+    def test_a_curl_command_in_a_here_document_fed_to_a_shell_is_judged(self) -> None:
+        for shell in ("sh", "bash", "zsh", "bash -s", "/bin/sh -s --", "sh -e", "bash --norc", "bash -s -- one two", "sh -"):
+            with self.subTest(shell=shell):
+                page = fence(f"{shell} <<'EOF'", "set -e", f"curl -X POST {URL} -d '{BAD}'", "EOF")
+                self.assertRefused(page, UNKNOWN, line=4)
+                self.assertAccepted(page.replace(BAD, GOOD))
+
+    def test_a_here_document_fed_to_another_program_is_data(self) -> None:
+        for program in ("cat", "tee script.sh", "python3 -", "sh -c 'echo hi'", "bash -ec 'echo hi'", "bash script.sh", "sh -- script.sh"):
+            with self.subTest(program=program):
+                self.assertUnseen(fence(f"{program} <<'EOF'", f"curl -X POST {URL} -d '{BAD}'", "EOF"))
+
+
 class CommandLineTests(unittest.TestCase):
     def test_a_tree_whose_bodies_match_answers_0_and_counts_them(self) -> None:
         root = tree(self, {"README.md": post("/collections", GOOD), "docs/guides/a.md": post("/query", '{"query": "SELECT 1"}')})

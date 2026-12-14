@@ -16,7 +16,9 @@ character, command by command, as POSIX shell, PowerShell or cmd according to
 the fence language. A command is curl's when one of its words is `curl` or
 `curl.exe` by base name, in any case: `sudo curl`, `/usr/bin/curl` and
 `ID=$(curl ...)` are read alike. A run of comment lines that starts with the
-command word is read as the command it comments out.
+command word is read as the command it comments out. A here-document fed to a
+shell (`sh`, `bash`, `zsh`, `ksh`, `dash`) that reads it as its script (no
+`-c`, and no script operand unless `-s` is given) is read as shell too.
 
 The words after the command word are curl's arguments (a data option and its
 value, glued or not, the options that take a value, `--next`), read by
@@ -44,6 +46,9 @@ one. Then, at the top level of the body only:
 - a body the page does not hold: a file, a variable, the output of a command,
   a standard input fed by a pipe or a file. A here-document is on the page and
   is judged like a body written in the command;
+- a `--data-urlencode` body in a command whose `-H` says JSON: curl sends the
+  content URL-encoded, never as JSON. Without such a header the body is
+  printed as `not judged`;
 - a quote, a substitution or a here-document that is never closed in a shell
   block or in one with no language, when the word `curl` and a data option
   stand in what it cuts, from the command it cuts to the end of the block;
@@ -116,6 +121,10 @@ CUT_BY_AMPERSAND = (
 )
 WRITE_IT = "write the JSON in the command or in a here-document"
 INSIDE_A_STRING = "a curl command with a data option stands inside a quoted string"
+URL_ENCODED = "--data-urlencode does not send JSON: it URL-encodes its content (`{` leaves as `%7B`)"
+JSON_CONTENT_TYPE = re.compile(r"\s*content-type\s*:\s*application/json\b", re.IGNORECASE)
+#: The programs that read a here-document fed to them as their script.
+SHELL_PROGRAMS = frozenset(("sh", "bash", "zsh", "ksh", "dash"))
 
 
 class CannotRun(Exception):
@@ -284,6 +293,35 @@ def _swallowed(region: shell.Region, word: shell.Word) -> Iterator[Request]:
         yield Request(word.line, unjudged=f"this `{region.language}` block is not shell: {INSIDE_A_STRING}, and was not read")
 
 
+def _shell_arguments(words: list[str]) -> tuple[set[str], list[str]]:
+    """The short option letters of a shell's arguments, and its operands.
+
+    A long option (`--norc`) is neither; after `--` every word is an operand.
+    """
+    end = words.index("--") if "--" in words else len(words)
+    head, tail = words[:end], words[end + 1 :]
+    letters = {letter for word in head if word.startswith("-") and not word.startswith("--") for letter in word[1:]}
+    return letters, [word for word in head if not word.startswith("-")] + tail
+
+
+def _reads_its_script(words: list[str]) -> bool:
+    """A shell reads its standard input as its script with no `-c` and no
+    script operand, or with `-s` (`bash -s -- arg`)."""
+    letters, operands = _shell_arguments(words)
+    return "c" not in letters and (not operands or "s" in letters)
+
+
+def _script(command: shell.Command) -> shell.Region | None:
+    """The here-document a shell runs as its script, read as a region of its own."""
+    stdin = command.stdin
+    if not command.words or stdin is None or stdin.kind != "a here-document":
+        return None
+    texts = [word.text for word in command.words]
+    if Path(texts[0]).name not in SHELL_PROGRAMS or not _reads_its_script(texts[1:]):
+        return None
+    return shell.Region(stdin.line + 1, "sh", stdin.text)
+
+
 def _region_requests(region: shell.Region) -> Iterator[Request]:
     """Every request a code region holds, and what in it could not be read."""
     lexed = shell.lex(region.text, region.language, region.line)
@@ -293,6 +331,9 @@ def _region_requests(region: shell.Region) -> Iterator[Request]:
         yield from _command_requests(command, after_curl)
         for word in command.words:
             yield from _swallowed(region, word)
+        script = _script(command)
+        if script is not None:
+            yield from _region_requests(script)
         after_curl = curl_at(command) is not None
     if lexed.unread and _hides_a_body(lexed.unread):
         yield _unclosed(region, lexed.unread)
@@ -380,7 +421,18 @@ def _judge_bodies(spec: Spec, request: Request, operation: dict, verdict: Verdic
     else:
         schema = spec.schema(content[JSON]["schema"])
         for body in request.bodies:
-            _judge_body(verdict, body, ours, schema)
+            if body.url_encoded:
+                _judge_url_encoded(verdict, request)
+            else:
+                _judge_body(verdict, body, ours, schema)
+
+
+def _judge_url_encoded(verdict: Verdict, request: Request) -> None:
+    """`--data-urlencode` content is no JSON body: a finding when the command says JSON."""
+    if any(JSON_CONTENT_TYPE.match(header) for header in request.headers):
+        verdict.findings.append(URL_ENCODED)
+    else:
+        verdict.unjudged = "--data-urlencode sends a URL-encoded form, not a JSON body"
 
 
 def _unrouted(request: Request, url: str, path: str | None, ours: bool) -> Verdict:

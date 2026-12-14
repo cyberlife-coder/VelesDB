@@ -51,6 +51,8 @@ class Body:
     #: What holds the body when the page does not.
     hidden: str = ""
     broken: str = ""
+    #: Sent by `--data-urlencode`: the content leaves URL-encoded, never as JSON.
+    url_encoded: bool = False
 
 
 @dataclass
@@ -63,6 +65,8 @@ class Request:
     plain: list[str] = field(default_factory=list)
     bodies: list[Body] = field(default_factory=list)
     query: bool = False
+    #: The values of `-H`/`--header`, in order.
+    headers: list[str] = field(default_factory=list)
     #: A finding that needs no schema, and a reason not to judge at all.
     broken: str = ""
     unjudged: str = ""
@@ -85,6 +89,8 @@ def _body(name: str, value: shell.Word | None, stdin: shell.Stdin | None) -> Bod
         return Body(broken=NO_VALUE)
     if value.hidden:
         return Body(hidden=value.hidden)
+    if name == "--data-urlencode":
+        return Body(text=value.text, url_encoded=True)
     if name == "--data-raw" or not value.text.startswith("@"):
         return Body(text=value.text)
     return _from_standard_input(stdin) if value.text == "@-" else Body(hidden=f"the file `{value.text[1:]}`")
@@ -140,6 +146,8 @@ class Arguments:
             self.request.method = value.text.upper()
         elif name == "--url":
             self.request.urls.append(value.text)
+        elif name == "--header":
+            self.request.headers.append(value.text)
 
 
 def curl_at(command: shell.Command) -> int | None:
