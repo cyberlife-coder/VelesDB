@@ -18,11 +18,16 @@ Two modes:
     it moves with that version and only with it. An added or modified stamp
     line is accepted when an owning version — the workspace's, or the one
     the `velesdb-memory` train carries on its own — moves forward in the same
-    diff, every stamp of the line carries the value its owner now has, and
-    the line carries the new value. That is what `scripts/bump_version.py`
-    produces, and the release commit is checked like any other. Every other
-    edit of a stamp line is refused: a hand edit on develop is a conflict at
-    the next back-merge.
+    diff, every version of the line that one of our names introduces carries
+    the value its owner now has, and the line carries the new value. The
+    owner is told by the name: a crate of the workspace or of the memory
+    train. A stamp no package introduces (`currently X.Y.Z`) may carry
+    either train's version, and a version nothing introduces is not read.
+    That is what `scripts/bump_version.py` produces, and the release commit
+    is checked like any other. Every other edit of a stamp line is refused:
+    a hand edit on develop is a conflict at the next back-merge. A page that
+    is renamed adds no line; one rewritten past the similarity git pairs
+    names by reads as a new page.
 
 Also refuses a hardcoded `X.Y.Z` literal inside a `contains(...)` assertion
 in Rust test files — the serve_tests.rs "8.1.0" that failed the back-merge
@@ -98,7 +103,15 @@ STAMP_RE = re.compile(
 ANY_TRIPLE_RE = re.compile(r"(?<![\d.])" + _TRIPLE)
 #: Where each owning version is declared: the workspace's, and the one the
 #: `velesdb-memory` train (the crate and its node binding) carries on its own.
-OWNING_MANIFESTS = ("Cargo.toml", "crates/velesdb-memory/Cargo.toml")
+OWNING_MANIFESTS = {WORKSPACE: "Cargo.toml", MEMORY: "crates/velesdb-memory/Cargo.toml"}
+TRAIN = {WORKSPACE: "the workspace", MEMORY: "the memory train"}
+#: The owner of a stamp no package introduces (`currently X.Y.Z`,
+#: `Applies to: VelesDB X.Y.Z`): it cannot be told, so either train's version
+#: is accepted there.
+EITHER = "either"
+#: The words that introduce a version, and the train each stands for.
+INTRODUCER_RE = re.compile(r"(?i)" + _NAME + r"|\b(?:covers\b|currently\b|applies to:)")
+OWNER_OF = {**PACKAGES, "covers": WORKSPACE}
 MANIFEST_VERSION_RE = re.compile(r'^version\s*=\s*"([^"]+)"', re.M)
 HARDCODED_VERSION_ASSERT_RE = re.compile(r'\.contains\(\s*"(\d+\.\d+\.\d+)"\s*\)')
 VERSIONED_MD_EXCLUDE = re.compile(r"(^|/)CHANGELOG\.md$")
@@ -237,35 +250,71 @@ def _moved_forward(before: "str | None", now: str) -> bool:
     return new > old
 
 
-def owning_versions(root: Path, base: str) -> "tuple[set[str], set[str]]":
-    """(what each owning version is now, the ones this diff moved forward)."""
-    current: set[str] = set()
-    released: set[str] = set()
-    for manifest in OWNING_MANIFESTS:
+def owning_versions(root: Path, base: str) -> "tuple[dict[str, str], dict[str, str]]":
+    """(the version each train declares now, the ones this diff moved forward), by train."""
+    current: "dict[str, str]" = {}
+    released: "dict[str, str]" = {}
+    for owner, manifest in OWNING_MANIFESTS.items():
         path = root / manifest
         now = declared_version(path.read_text(encoding="utf-8")) if path.exists() else None
         if now is None:
             continue
-        current.add(now)
+        current[owner] = now
         if _moved_forward(_version_at(root, base, manifest), now):
-            released.add(now)
+            released[owner] = now
     return current, released
 
 
 def stamp_values(line: str) -> "list[str]":
     """The version of every stamp of a line."""
-    return [next(v for v in m.groups() if v) for m in STAMP_RE.finditer(line)]
+    return [m.group(m.lastindex) for m in STAMP_RE.finditer(line)]
 
 
-def stamp_refusal(line: str, current: "set[str]", released: "set[str]") -> str:
+def versions_of(line: str) -> "list[tuple[str, str | None]]":
+    """Every version of a stamped line, with the train it is held to.
+
+    A version belongs to the last of our names before it on the line, however
+    far: on a stamped line `velesdb-wasm 8.3.0 loads it, 7.0.0 did not` holds
+    two versions of the workspace. EITHER when the word before it names no
+    package, or when it is a stamp no word of ours precedes (the footer of a
+    crate outside the list). None when nothing introduces it: the format
+    version in another cell of the row is not a stamp.
+    """
+    words = [(m.end(), OWNER_OF.get(m.group().lower(), EITHER)) for m in INTRODUCER_RE.finditer(line)]
+    shaped = {m.start(m.lastindex) for m in STAMP_RE.finditer(line)}
+    found: "list[tuple[str, str | None]]" = []
+    for m in ANY_TRIPLE_RE.finditer(line):
+        before = [owner for end, owner in words if end <= m.start()]
+        found.append((m.group(), before[-1] if before else (EITHER if m.start() in shaped else None)))
+    return found
+
+
+def _stray(value: str, owner: "str | None", current: "dict[str, str]") -> str:
+    """How a version departs from the one its owner declares, or ""."""
+    if owner is None:
+        return ""
+    if owner in current:
+        return "" if value == current[owner] else f"{value} where {TRAIN[owner]} declares {current[owner]}"
+    return "" if value in current.values() else f"{value}, which no owning version declares"
+
+
+def _moved(value: str, owner: "str | None", released: "dict[str, str]") -> bool:
+    """True when a version is the one this diff moved its owner to."""
+    if owner in OWNING_MANIFESTS:
+        return released.get(owner) == value
+    return value in released.values()
+
+
+def stamp_refusal(line: str, current: "dict[str, str]", released: "dict[str, str]") -> str:
     """Why an added stamp line is not one its owning version produced, or ""."""
     if not released:
         return "no owning version changes in this diff"
-    stray = sorted(set(stamp_values(line)) - current)
+    versions = versions_of(line)
+    stray = list(dict.fromkeys(filter(None, (_stray(value, owner, current) for value, owner in versions))))
     if stray:
-        return f"it carries {', '.join(stray)}, which no owning version declares"
-    if not released & set(ANY_TRIPLE_RE.findall(line)):
-        return f"it does not carry {' or '.join(sorted(released))}, the version this diff moves to"
+        return "it carries " + "; ".join(stray)
+    if not any(_moved(value, owner, released) for value, owner in versions):
+        return f"it does not carry {' or '.join(sorted(released.values()))}, the version this diff moves to"
     return ""
 
 

@@ -314,6 +314,59 @@ class DiffModeTests(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("0.19.0", out)
 
+    def refused(self, base: "dict[str, str]", change: "dict[str, str]") -> str:
+        repo = self.repo(base)
+        repo.write(change)
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        return out
+
+    def test_a_workspace_stamp_does_not_take_the_version_of_the_memory_train(self):
+        out = self.refused(
+            {"docs/WASM.md": "Requires velesdb-wasm 8.2.0 or later.\n"},
+            {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', "docs/WASM.md": "Requires velesdb-wasm 0.19.0 or later.\n"},
+        )
+        self.assertIn("0.19.0 where the workspace declares 8.2.0", out)
+
+    def test_a_memory_stamp_does_not_take_the_version_of_the_workspace(self):
+        out = self.refused(
+            {"docs/MEM.md": "velesdb-memory 0.18.0 ships it.\n"},
+            {"Cargo.toml": 'version = "8.3.0"\n', "docs/MEM.md": "velesdb-memory 8.3.0 ships it.\n"},
+        )
+        self.assertIn("8.3.0 where the memory train declares 0.18.0", out)
+
+    def test_every_version_a_name_introduces_on_the_line_is_read(self):
+        out = self.refused(
+            {"docs/WASM.md": "velesdb-wasm 8.2.0 loads it.\n"},
+            {"Cargo.toml": 'version = "8.3.0"\n', "docs/WASM.md": "velesdb-wasm 8.3.0 loads it, 7.0.0 did not.\n"},
+        )
+        self.assertIn("7.0.0 where the workspace declares 8.3.0", out)
+
+    def test_the_new_version_under_another_owner_s_name_does_not_cover_the_line(self):
+        out = self.refused(
+            {"docs/MEM.md": "velesdb-memory 0.18.0 ships it.\n"},
+            {"Cargo.toml": 'version = "8.3.0"\n', "docs/MEM.md": "velesdb-memory 0.18.0 ships it (see v8.3.0 notes), reworded.\n"},
+        )
+        self.assertIn("8.3.0 where the memory train declares 0.18.0", out)
+
+    def test_a_stamp_no_name_introduces_is_held_to_either_owner(self):
+        # `currently X.Y.Z` names no package: the version of either train is
+        # accepted, any other is refused.
+        base = {"docs/NOTE.md": "The release is currently 8.2.0 here.\n"}
+        repo = self.repo(base)
+        repo.write({"Cargo.toml": 'version = "8.3.0"\n', "docs/NOTE.md": "The release is currently 8.3.0 here.\n"})
+        self.assertEqual(repo.verdict()[0], 0)
+        out = self.refused(base, {"Cargo.toml": 'version = "8.3.0"\n', "docs/NOTE.md": "The release is currently 8.3.1 here, 8.3.0 soon.\n"})
+        self.assertIn("8.3.1, which no owning version declares", out)
+
+    def test_a_version_no_name_introduces_is_left_alone(self):
+        # crates/velesdb-migrate/README.md: the format version of the first
+        # cell is no stamp, and the release moves the last one.
+        row = "| VelesDB destination format | 8.0.0 | Written through `velesdb-core` {} |\n"
+        repo = self.repo({"crates/velesdb-migrate/README.md": row.format("8.2.0")})
+        repo.write({"Cargo.toml": 'version = "8.3.0"\n', "crates/velesdb-migrate/README.md": row.format("8.3.0")})
+        self.assertEqual(repo.verdict()[0], 0)
+
     PAGE = "# Guide\n\nA first paragraph.\n\nA second one, longer than the first.\n\n"
 
     def test_a_page_that_is_renamed_adds_no_stamp(self):

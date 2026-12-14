@@ -1408,6 +1408,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/check-curl-openapi.py` refuses a curl command with a data option
   in what an open quote, substitution or here-document cuts, wherever in it,
   and one that stands inside a quoted string running over a line break.
+- **The version-stamp guard holds each stamp to the train that owns it**
+  (tooling, 2026-12-14). The guard's text said every stamp of a changed
+  line carries the value its owner now has; the code accepted the value of
+  either owner, and read one version per name. In a memory release
+  `Requires velesdb-wasm 0.19.0` passed, in a workspace release
+  `velesdb-memory 8.3.0 ships it` passed, and so did a second version after
+  the first (`velesdb-wasm 8.3.0 loads it, 7.0.0 did not`). The owner is now
+  told by the name that introduces the version (a crate of the workspace,
+  or the memory crate and its Node addon), every version one of those names
+  introduces on the line is read, and the new version counts for the line
+  only where it does not stand under the other train's name. A stamp no
+  package introduces (`currently X.Y.Z`) may carry either train's version;
+  a version nothing introduces is not read.
 - **Renaming a stamped page is no longer refused as a hand-edited stamp**
   (tooling, 2026-12-14). `scripts/check-version-stamps.py --base` asked git
   for the diff of each page by its new name, and a renamed page then reads
