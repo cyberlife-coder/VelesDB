@@ -1395,6 +1395,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/tests/test_crate_contract_pages.py` now holds the eleven crate
   pages to the links, lints, CI legs and dependents they name.
 
+- **`docs/SOUNDNESS.md` covers the production files that hold `unsafe`, and
+  a test holds it there** (docs, 2026-12-14). Three files were absent from
+  the page (`contiguous_file_arena.rs`, `storage/log_payload_io.rs`,
+  `velesdb-node/src/tasks.rs`); each now has its section, written from the
+  code. The page also described `unsafe` the code no longer has: the
+  `Send`/`Sync` impls of `NativeHnswInner` and `DistanceEngine` (both are
+  auto-derived, behind a compile-time assertion), `into_vector_unchecked`,
+  and a PyO3 pointer pattern; those sections are removed or say what the
+  code does. `scripts/tests/test_soundness_coverage.py` derives the list of
+  production files with `unsafe` (36, in three crates) and fails when one is
+  not named on the page, when the page's inventory names a file that holds
+  none, or when the count or the crate list it states drifts.
+  `docs/reference/ARCHITECTURE.md` no longer says each `unsafe` block is
+  justified there, and its concurrency row names what uses `DashMap`, what
+  is sharded 16 ways, and that the collection registries are
+  `RwLock<HashMap>`.
 - **The attribution guard's push advice gives the reason that is true**
   (tooling, 2026-12-14). A refused pull request title or body was told to
   push a commit because "`CI Success` is skipped on an `edited` event". It is

@@ -518,10 +518,10 @@ The following architectural changes, originally identified in the January 2026 t
 
 | Change | Before (v0.8.x) | After (v1.6.0) |
 |--------|---------|--------|
-| **Concurrency** | Global `RwLock<HashMap>` | `DashMap` + 16-shard storage |
+| **Concurrency** | Global `RwLock<HashMap>` | `DashMap` for the HNSW id mappings (`index/hnsw/sharded_mappings.rs`) and a 16-shard `RwLock<FxHashMap>` offset index for mmap storage (`storage/sharded_index.rs`). The three collection registries of `Database` are `RwLock<HashMap>` (see [Database](#database)) |
 | **Memory** | `Vec<f32>` allocations per read | Zero-copy `&[f32]` from mmap |
 | **SIMD Dispatch** | Per-call feature detection | `OnceLock` function pointer |
-| **Unsafe** | `'static` lifetime tricks | No self-referential crate; each `unsafe` block is justified in [`SOUNDNESS.md`](../SOUNDNESS.md) |
+| **Unsafe** | `'static` lifetime tricks | No self-referential crate; every production file that holds `unsafe` is covered in [`SOUNDNESS.md`](../SOUNDNESS.md), a list `scripts/tests/test_soundness_coverage.py` derives from the tree |
 
 The original audit plan document has been retired; ongoing architectural debt
 is tracked in [`docs/TECH_DEBT_REGISTRY.md`](../TECH_DEBT_REGISTRY.md).

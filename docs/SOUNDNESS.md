@@ -4,6 +4,13 @@
 > **Last Updated**: 2026-06-12 (full production unsafe audit — 34 source files;
 > inventory: `grep -rlE 'unsafe (\{|fn|impl)' crates/velesdb-core/src --include='*.rs'`,
 > test-only files excluded)
+>
+> **Inventory today**: **36 production files** hold `unsafe`, in the crates
+> `velesdb-core`, `velesdb-node` and `velesdb-wasm`.
+> [`scripts/tests/test_soundness_coverage.py`](../scripts/tests/test_soundness_coverage.py)
+> derives that list from the tree and fails when one of those files is not
+> named on this page, when the inventory below names a file that holds none,
+> or when this count or this list of crates drifts.
 
 ## Table of Contents
 
@@ -13,10 +20,9 @@
 4. [Memory-Mapped I/O](#memory-mapped-io)
 5. [Pointer Operations](#pointer-operations)
 6. [HNSW Graph Unsafe Operations](#hnsw-graph-unsafe-operations)
-7. [API-Contract `unsafe` (No UB)](#api-contract-unsafe-no-ub)
-8. [Concurrency](#concurrency)
-9. [FFI Boundaries](#ffi-boundaries)
-10. [Soundness Checklist](#soundness-checklist)
+7. [Concurrency](#concurrency)
+8. [FFI Boundaries](#ffi-boundaries)
+9. [Soundness Checklist](#soundness-checklist)
 
 ---
 
@@ -36,13 +42,13 @@ VelesDB uses `unsafe` code in the following categories:
 | **Prefetch (x86)** | Software prefetch hints (`_mm_prefetch`) | `simd_native/prefetch.rs`, `perf_optimizations.rs` |
 | **Prefetch (ARM64)** | Inline ASM `prfm` instructions | `simd_neon_prefetch.rs` |
 | **Alloc** | Custom aligned allocations + RAII | `perf_optimizations.rs`, `alloc_guard.rs`, `contiguous_ops.rs`, `contiguous_resize.rs` |
-| **Mmap** | Memory-mapped file I/O | `storage/mmap.rs`, `storage/mmap_capacity.rs`, `storage/mmap/wal_replay.rs`, `storage/guard.rs` |
+| **Mmap** | Memory-mapped file I/O | `storage/mmap.rs`, `storage/mmap_capacity.rs`, `storage/mmap/wal_replay.rs`, `storage/guard.rs`, `contiguous_file_arena.rs` |
 | **Pointers** | Raw pointer operations for performance | `storage/vector_bytes.rs`, `storage/compaction.rs` |
+| **OS handles (Windows)** | Reopening a file by handle to truncate an append-only log | `storage/log_payload_io.rs` |
 | **HNSW unchecked** | `get_unchecked` on hot-path vector access | `index/hnsw/native/graph/neighbors.rs`, `search.rs`, `search_state.rs` |
 | **HNSW drop order** | `ManuallyDrop::drop` for field ordering | `index/hnsw/index/mod.rs`, `index/hnsw/index/vacuum.rs` |
-| **Send/Sync** | Manual `Send`/`Sync` impls | `index/hnsw/native_inner.rs`, `simd_native/dispatch/mod.rs` |
-| **API-contract marker** | `unsafe fn` flagging a logical (not memory) contract | `collection/any_collection.rs` |
-| **FFI** | Python (PyO3), WASM, Mobile bindings | `velesdb-python/`, `velesdb-wasm/`, `velesdb-mobile/` |
+| **Send/Sync** | Manual `Send`/`Sync` impls | `perf_optimizations.rs`, `alloc_guard.rs`, `storage/guard.rs`, `contiguous_file_arena.rs` |
+| **FFI** | WASM byte reinterpretation; a napi trait method that is `unsafe` by signature | `velesdb-wasm/src/serialization.rs`, `velesdb-node/src/tasks.rs` |
 
 > The former `MaybeUninit` graph-edge memory pool
 > (`collection/graph/memory_pool/`) has been **removed from the codebase**; its
@@ -146,10 +152,10 @@ let vb = vld1q_f32(b.as_ptr().add(offset));
 sum = vfmaq_f32(sum, va, vb);
 ```
 
-### Module: `crates/velesdb-core/src/simd_native/dispatch/` (5 files)
+### Module: `crates/velesdb-core/src/simd_native/dispatch/` (4 files with `unsafe`)
 
 **Files**:
-- `simd_native/dispatch/mod.rs` — `unsafe impl Send/Sync for DistanceEngine`
+- `simd_native/dispatch/mod.rs` — no `unsafe`: holds `DistanceEngine`, see below
 - `simd_native/dispatch/dot.rs` — Dot product dispatch to AVX-512/AVX2/scalar
 - `simd_native/dispatch/euclidean.rs` — Euclidean/L2 dispatch + `scale_inplace_avx2`
 - `simd_native/dispatch/cosine.rs` — Cosine similarity dispatch
@@ -170,14 +176,16 @@ pub fn dot_product_native(a: &[f32], b: &[f32]) -> f32 {
 }
 ```
 
-**`dispatch/mod.rs`**: Contains `unsafe impl Send/Sync for DistanceEngine`.
+**`dispatch/mod.rs`**: `DistanceEngine` holds only `fn(...)` pointers and a
+`usize`, so it is `Send + Sync` by auto-derivation and carries no
+`unsafe impl`. A compile-time assertion in the module keeps it so: a field
+that is not `Send + Sync` breaks the build there.
 
 ```rust
-// SAFETY: DistanceEngine stores only function pointers and a usize dimension.
-// - Condition 1: Function pointers are Copy + Send + Sync.
-// - Condition 2: usize is a primitive with no interior mutability.
-unsafe impl Send for DistanceEngine {}
-unsafe impl Sync for DistanceEngine {}
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<DistanceEngine>();
+};
 ```
 
 **`dispatch/euclidean.rs`**: Contains `unsafe fn scale_inplace_avx2()` for
@@ -670,6 +678,65 @@ revisiting this impl. (Verified: no `Cargo.toml` in the workspace enables a
 version-only form, and `velesdb-core`'s `[dependencies.parking_lot]` table
 declares `version` only.)
 
+### Module: `crates/velesdb-core/src/contiguous_file_arena.rs`
+
+**Struct**: `FileArena` — the file mapping behind a file-backed
+`ContiguousVectors` buffer (compiled with `persistence` only). The arena *is*
+the file: the f32 region starts `DATA_OFFSET` (4096) bytes into the mapping.
+
+**Unsafe operations**:
+1. `map()` — `MmapOptions::new().len(len).map_mut(file)`
+2. `derive_data_ptr()` — `map.as_mut_ptr().add(DATA_OFFSET)`, cast to
+   `NonNull<f32>` and cached in `data`
+3. `evict()` — `unchecked_advise(UncheckedAdvice::DontNeed)` over the arena's
+   own mapping (Unix only)
+4. `unsafe impl Send for FileArena` and `unsafe impl Sync for FileArena`
+
+**Invariants**:
+1. **One arena per file.** `from_file` takes an exclusive advisory lock
+   (`fs2::FileExt::try_lock_exclusive`) before anything else and fails with
+   `WouldBlock` when another holder has it. Two arenas over one path would be
+   two `&mut [f32]` views of the same bytes, so this lock is what the
+   `Send`/`Sync` impls here and on `ContiguousVectors` rest on. Nothing that
+   alters the file runs before it: `create` opens with `truncate(false)` and
+   the discard happens in `size_locked_file`, under the lock.
+2. **The file covers the mapping.** `size_locked_file` brings the file to
+   `DATA_OFFSET + byte_len` with `fs2::FileExt::allocate` before `map` runs,
+   and the type only ever grows the file. Blocks are reserved up front, so a
+   full disk is an `io::Error` at that call and not a `SIGBUS` on a later
+   store. `total_len` refuses a length that overflows `usize`.
+3. **The data pointer is in bounds and aligned.** `derive_data_ptr` checks
+   `map.len() >= DATA_OFFSET` before the `add`; the base of a mapping is
+   page-aligned and `DATA_OFFSET` is one page, so the pointer satisfies the
+   alignment `slice::from_raw_parts::<f32>` requires.
+4. **Moving the arena does not move the bytes.** The mapping's address belongs
+   to the kernel, so the `NonNull<f32>` that `ContiguousVectors` holds stays
+   valid when the `FileArena` it owns is moved.
+5. **`grow` never leaves a dangling pointer.** The file is extended and the
+   replacement mapping established first; `self.data` is pointed at the new
+   mapping before `self.map` is replaced, and an error at any step leaves the
+   arena unchanged.
+6. **`&self` does not write.** Shared references reach `data_ptr`, `flush`,
+   `evict` and `path`. `evict` flushes, then discards resident pages that the
+   kernel repopulates from the page cache of the same file, so a slice derived
+   from the mapping reads back what it read before. `grow` takes `&mut self`.
+
+**Why It's Sound**:
+```rust
+// SAFETY: `add` requires the result to stay inside the allocation.
+// - Condition 1: the length check above proves `DATA_OFFSET` is within
+//   the mapping.
+// - Condition 2: `as_mut_ptr` returns the mapping's base, which is
+//   non-null and page-aligned, so the offset pointer is non-null and
+//   at least 4096-byte aligned.
+let ptr = unsafe { map.as_mut_ptr().add(DATA_OFFSET) };
+```
+
+**Limits stated by the module**: the mapped bytes are native-endian f32, so an
+arena file is not portable between targets of different endianness; and no CI
+job runs this crate's tests on Windows, where the grow ordering is the one
+`MmapStorage::ensure_capacity` uses.
+
 ---
 
 ## Pointer Operations
@@ -725,6 +792,36 @@ pub(super) fn bytes_to_vector(bytes: &[u8], dimension: usize) -> Vec<f32> {
 ```rust
 // SAFETY: fallocate is a valid syscall, fd is a valid file descriptor
 let ret = unsafe { libc::fallocate(fd, mode, offset as libc::off_t, len as libc::off_t) };
+```
+
+### Module: `crates/velesdb-core/src/storage/log_payload_io.rs`
+
+**Function**: `truncate_append_file()`, Windows build only (`#[cfg(windows)]`).
+The other targets call `File::set_len` and hold no `unsafe` here. It is
+reached from `discard_torn_record`, which drops the fragment a failed append
+left at the end of the payload WAL.
+
+**Unsafe operations**:
+1. `ReOpenFile(file.as_raw_handle(), GENERIC_WRITE, …)` — an append-only
+   Windows handle has no right to resize its file, so the same file is
+   reopened by handle with write access; by handle, so that a path moved or
+   replaced in the meantime cannot redirect the repair
+2. `std::fs::File::from_raw_handle(handle)` on the handle `ReOpenFile` returned
+
+**Invariants**:
+1. The `&File` borrow keeps the source handle open for the whole call
+2. The result is compared with `INVALID_HANDLE_VALUE` and the function returns
+   `io::Error::last_os_error()` before the handle is wrapped
+3. `from_raw_handle` receives a handle nothing else owns: `ReOpenFile` creates
+   a new one, and the `File` built from it closes it when `set_len` returns,
+   on success and on failure
+
+**Why It's Sound**:
+```rust
+// SAFETY: from_raw_handle takes sole ownership of a valid file handle.
+// - ReOpenFile returned a fresh handle and its failure sentinel was checked.
+let repair_file = unsafe { std::fs::File::from_raw_handle(handle) };
+repair_file.set_len(len)
 ```
 
 ---
@@ -824,56 +921,28 @@ unsafe { ManuallyDrop::drop(&mut *inner_guard); }
 *inner_guard = ManuallyDrop::new(new_inner);
 ```
 
-### Send/Sync: `native_inner.rs`
+### Send/Sync: no manual impl in the HNSW types
 
-**Module**: `crates/velesdb-core/src/index/hnsw/native_inner.rs`
+`NativeHnswInner` (`index/hnsw/native_inner.rs`) carries no `unsafe impl`. Every
+field is lock- or atomic-protected or itself `Send + Sync`; its only raw
+pointer lives in `ContiguousVectors`, whose own impls are justified under
+[Memory Allocation](#memory-allocation). The module holds a compile-time
+assertion in their place, as `DistanceEngine` does:
 
-**Operations**: `unsafe impl Send for NativeHnswInner` and `unsafe impl Sync for NativeHnswInner`
-
-**Invariants**:
-1. Internal mutability is synchronized via `parking_lot::RwLock` and atomics
-2. No thread-affine resources (thread-local state, file descriptors) are stored
-3. All exposed APIs respect the lock hierarchy (vectors → layers → neighbors)
-
-**Why It's Sound**:
 ```rust
-// SAFETY: `NativeHnswInner` is `Send` because ownership transfer preserves invariants.
-// - Condition 1: Internal mutability is synchronized via `parking_lot::RwLock`/atomics.
-// - Condition 2: No thread-affine resources are stored in the wrapper.
-unsafe impl Send for NativeHnswInner {}
-
-// SAFETY: `NativeHnswInner` is `Sync` because shared references are concurrency-safe.
-// - Condition 1: Concurrent access to mutable graph state is lock/atomic protected.
-// - Condition 2: Exposed APIs do not bypass synchronization primitives.
-unsafe impl Sync for NativeHnswInner {}
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<NativeHnswInner>();
+};
 ```
 
----
+A field that is not `Send + Sync` therefore breaks the build at that line,
+where an unconditional `unsafe impl` would have hidden it.
 
-## API-Contract `unsafe` (No UB)
-
-### Module: `crates/velesdb-core/src/collection/any_collection.rs`
-
-**Function**: `AnyCollection::into_vector_unchecked()` — converts any
-collection variant (`Vector`/`Graph`/`Metadata`) into a `VectorCollection`
-without checking the variant.
-
-**Why it is marked `unsafe`**: violating the caller contract is **not**
-memory-unsafe and cannot cause UB. The marker flags a *logical* contract:
-calling vector-specific methods on a `VectorCollection` obtained from a
-`Graph` or `Metadata` variant yields logically unsound results (empty or
-misleading), because the underlying storage holds no homogeneous vector index.
-
-**Invariants (caller contract)**:
-1. Branch on `is_vector()` first and only invoke vector-specific methods on
-   the `Vector` variant, **or**
-2. Restrict usage to the surface shared by all three collection kinds
-   (`config`, `flush`, `diagnostics`, `name`, `point_count`,
-   `execute_query_str`) — this is what the Python/Mobile/Tauri bindings do.
-
-Prefer the safe, variant-checked `into_vector()` (returns `Result`) when the
-caller can branch. A type-safe refactor eliminating this method is tracked in
-`docs/TECH_DEBT_REGISTRY.md` (pre-seed audit finding F2.2).
+The manual impls of the tree are four, each justified with its module:
+`ContiguousVectors` (`perf_optimizations.rs`), `AllocGuard` (`alloc_guard.rs`,
+`Send` only), `VectorSliceGuard` (`storage/guard.rs`) and `FileArena`
+(`contiguous_file_arena.rs`).
 
 ---
 
@@ -1157,21 +1226,9 @@ behavior or data inconsistency can occur:
 
 ## FFI Boundaries
 
-### PyO3 (`crates/velesdb-python/`)
-
-**Pattern**: `Arc::as_ptr` for lifetime management
-```rust
-fn get_core_memory(&self) -> PyResult<CoreSemanticMemory<'_>> {
-    // SAFETY: We own the Arc, so the pointer is valid for lifetime of self
-    let db_ref = unsafe { &*Arc::as_ptr(&self.db) };
-    CoreSemanticMemory::new_from_db(db_ref, self.dimension).map_err(to_py_err)
-}
-```
-
-**Why It's Sound**:
-- `Arc` is owned by `self`
-- Returned reference has lifetime `'_` tied to `&self`
-- No use-after-free possible while `self` exists
+`velesdb-python`, `velesdb-mobile` and `tauri-plugin-velesdb` hold no `unsafe`
+in their sources: PyO3, UniFFI and Tauri generate the boundary code. Two
+binding crates do.
 
 ### WASM (`crates/velesdb-wasm/src/serialization.rs`)
 
@@ -1187,6 +1244,31 @@ let data_as_bytes: &mut [u8] = unsafe {
 1. WASM is always little-endian (spec requirement)
 2. f32 is 4 bytes, IEEE 754
 3. Buffer allocated with correct size before reinterpret
+
+### Node (`crates/velesdb-node/src/tasks.rs`)
+
+The crate root carries `#![deny(unsafe_code)]`; this impl is its one
+`#[allow(unsafe_code)]`.
+
+**Pattern**: a trait method that is `unsafe` by signature
+```rust
+#[allow(unsafe_code)]
+impl ToNapiValue for JsonOut {
+    // SAFETY: napi's trait-level contract on `to_napi_value` is satisfied by
+    // delegating verbatim to `serde_json::Value`; no unsafe op is added here.
+    unsafe fn to_napi_value(env: napi::sys::napi_env, val: Self) -> Result<napi::sys::napi_value> {
+        serde_json::Value::to_napi_value(env, val.0)
+    }
+}
+```
+
+**Why It's Sound**:
+- `napi::bindgen_prelude::ToNapiValue` declares `to_napi_value` as an
+  `unsafe fn`, so an implementation has to be one
+- `JsonOut` is a newtype over `serde_json::Value`, and the body passes `env`
+  and the inner value to napi's own implementation for that type without
+  touching either: the contract the caller upholds for `JsonOut` is the one it
+  upholds for `serde_json::Value`
 
 ---
 
