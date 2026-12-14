@@ -1527,9 +1527,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that line and none read it. It says 0.18.0, and `check-version-sync.py`
   now reads it among the memory train's lines (`MEMORY_TARGETS`, reader
   `memory_cadence`), so the next memory release fails its check until the
-  line follows. `ROADMAP.md` still says `velesdb-memory` (0.17.1): that line
-  is a memory stamp, and the stamp guard lets it move only in the diff of a
-  memory release.
+  line follows. The line that opens the memory section of `ROADMAP.md` had
+  the same fault, `velesdb-memory` (0.17.1): it says 0.18.0, a catch-up the
+  stamp guard accepts, and is read the same way (reader
+  `roadmap_memory_line`).
 - **The API reference no longer shows an upsert a metadata-only collection
   refuses** (docs, 2026-12-14). `docs/reference/api-reference.md` told the
   reader to fill a `metadata_only` collection through

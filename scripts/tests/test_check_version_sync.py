@@ -155,6 +155,33 @@ class MemoryCadenceTests(unittest.TestCase):
         self.assertEqual(cvs._read_memory_cadence(root / "ARCHITECTURE.md"), cvs._read_memory_crate_version(root))
 
 
+class RoadmapMemoryLineTests(unittest.TestCase):
+    """The memory section of ROADMAP.md opens on the version of
+    `velesdb-memory` it plans from, and nothing read it: it said 0.17.1 in a
+    tree whose memory crate declares 0.18.0, left behind by the release."""
+
+    LINE = "`velesdb-memory` ({version}) versions and releases on its own 0.x cadence, decoupled from the workspace majors.\n"
+
+    def test_reads_the_version_of_the_line(self):
+        path = _readme("## velesdb-memory line\n\n" + self.LINE.format(version="0.18.0"))
+        self.addCleanup(path.unlink)
+        self.assertEqual(cvs._read_roadmap_memory_line(path), "0.18.0")
+
+    def test_a_page_without_the_line_is_an_error_not_a_silent_skip(self):
+        path = _readme("## velesdb-memory line\n\nversions on its own cadence.\n")
+        self.addCleanup(path.unlink)
+        with self.assertRaises(RuntimeError):
+            cvs._read_roadmap_memory_line(path)
+
+    def test_the_line_is_a_memory_target(self):
+        self.assertIn(("ROADMAP.md", "roadmap_memory_line"), cvs.MEMORY_TARGETS)
+        self.assertIs(cvs._READERS["roadmap_memory_line"], cvs._read_roadmap_memory_line)
+
+    def test_the_line_of_this_tree_is_the_version_the_memory_crate_declares(self):
+        root = SCRIPT_PATH.parent.parent
+        self.assertEqual(cvs._read_roadmap_memory_line(root / "ROADMAP.md"), cvs._read_memory_crate_version(root))
+
+
 class NodeReadmeIsActuallyPolicedTests(unittest.TestCase):
     """A reader nothing invokes protects nothing.
 
