@@ -39,6 +39,10 @@ class CommandWordTests(Verdicts):
     def test_a_string_above_a_command_does_not_swallow_it(self) -> None:
         self.assertRefused(fence('echo "it\'s ready"', f"{POST} -d '{BAD}'"), UNKNOWN, line=3)
 
+    def test_nested_arithmetic_above_a_command_does_not_hide_it(self) -> None:
+        self.assertRefused(fence("x=$(( (1 + (2 << 3)) ))", f"{POST} -d '{BAD}'"), UNKNOWN, line=3)
+        self.assertRefused(fence("(( n = (1 + (2 << 3)) ))", f"{POST} -d '{BAD}'"), UNKNOWN, line=3)
+
     def test_a_line_break_right_after_the_command_word_is_read(self) -> None:
         self.assertRefused(fence("curl \\", f"  -X POST {URL} \\", f"  -d '{BAD}'"), UNKNOWN, line=2)
         self.assertRefused(fence("curl\\", f" {URL} -d '{BAD}'"), UNKNOWN)

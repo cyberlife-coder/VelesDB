@@ -1408,6 +1408,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/check-curl-openapi.py` refuses a curl command with a data option
   in what an open quote, substitution or here-document cuts, wherever in it,
   and one that stands inside a quoted string running over a line break.
+- **The curl guard reads shell arithmetic at any depth of parentheses**
+  (tooling, 2026-12-14). `x=$(( (1 + (2 << 3)) ))` above a curl command was
+  refused as "a here-document opened here is never closed": arithmetic was
+  recognised with one level of nested parentheses, and beyond it the `<<`
+  was read as a here-document. `$(( … ))` and `(( … ))` are now read by
+  parenthesis depth; two parentheses one of which closes alone are
+  subshells, and a subshell inside `$( … )` no longer ends the substitution
+  at its own parenthesis. The guard's declared blind spot says what is left.
 - **The curl guard refuses a body cut off by an unquoted `&`** (tooling,
   2026-12-14). `curl -X PUT .../points?wait=true&ordering=strong -d '{...}'`
   is two commands for a shell: the `&` runs the first half in the background

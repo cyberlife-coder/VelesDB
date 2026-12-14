@@ -174,13 +174,10 @@ class ShLexer:
     )  # fmt: skip
     PARTS: tuple[tuple[str, str], ...] = (("'", "_single"), ('"', "_double"), ("$", "_expansion"), ("`", "_back_tick"))
     INSIDE: tuple[tuple[str, str], ...] = (("\\", "_quoted_escape"), ("$", "_expansion"), ("`", "_back_tick"))
-    #: A `<<` between the parentheses of an arithmetic expansion is a shift.
-    ARITHMETIC = re.compile(r"""\$\(\((?:[^()'";`]|\([^()'";`]*\))*\)\)""")
-    #: The arithmetic command, `(( … ))` with no `$`: the three expressions of
-    #: a `for` are separated by `;` inside it.
-    ARITHMETIC_COMMAND = re.compile(r"""\(\((?:[^()'"`]|\([^()'"`]*\))*\)\)""")
+    #: What an arithmetic command `(( … ))` cannot hold, and so marks two
+    #: parentheses that are something else. Empty in a shell that has none.
+    NOT_ARITHMETIC = "'\"`"
     EXPANSIONS: tuple[tuple[re.Pattern[str], str], ...] = (
-        (ARITHMETIC, "a variable"),
         (re.compile(r"\$\{[^}\n]*\}"), "a variable"),
         (re.compile(r"\$(?:[A-Za-z_]\w*|[0-9@*#?!$-])"), "a variable"),
     )
@@ -193,6 +190,8 @@ class ShLexer:
         self.current: Command | None = None
         self.pending: list[_Here] = []
         self.closers: list[str] = []
+        #: The subshells open inside each substitution being read.
+        self.subshells: list[int] = []
         self.piped = False
         self.word_end = -1
         #: Where the last command read whole ended, outside any substitution.
@@ -223,7 +222,7 @@ class ShLexer:
             self._blanks()
             if self.pos >= len(self.text):
                 return False
-            if closer and self.text.startswith(closer, self.pos):
+            if closer and self.text.startswith(closer, self.pos) and not (closer == ")" and self.subshells[-1]):
                 return True
             self._token()
 
@@ -280,20 +279,37 @@ class ShLexer:
         self._separated(prefix)
         self.pos += len(prefix)
         self._end()
+        if self.subshells:
+            self.subshells[-1] += (prefix == "(") - (prefix == ")")
+
+    def _arithmetic_end(self, opened: int, stops: str) -> int:
+        """Where the arithmetic whose `((` is at `opened` ends, or -1 when it is none.
+
+        Parentheses are counted, to any depth, and the expression ends on the
+        `))` met at depth zero. A lone `)` there, a character of `stops` or
+        the end of the region mean two parentheses that are not arithmetic:
+        `((a) | (b))` is two subshells. So do two parentheses that hold a
+        `curl`: a shell without arithmetic runs what they hold.
+        """
+        depth, pos = 0, opened + 2
+        while pos < len(self.text) and self.text[pos] not in stops:
+            char = self.text[pos]
+            if char == ")" and depth == 0:
+                held = self.text[opened + 2 : pos].split()
+                return pos + 2 if self.text.startswith("))", pos) and not any(map(is_curl, held)) else -1
+            depth += (char == "(") - (char == ")")
+            pos += 1
+        return -1
 
     def _arithmetic(self, prefix: str) -> None:
-        """`(( a << b ))` is one word, and its `<<` a shift, not a here-document.
-
-        Two parentheses that hold a `curl` stay two subshells: a shell without
-        the arithmetic command runs what they hold, so the words are kept.
-        """
-        found = self.ARITHMETIC_COMMAND.match(self.text, self.pos)
-        if found is None or any(is_curl(word) for word in found.group()[2:-2].split()):
+        """`(( a << b ))` is one word, and its `<<` a shift, not a here-document."""
+        end = self._arithmetic_end(self.pos, self.NOT_ARITHMETIC)
+        if end < 0:
             self._separator(prefix[:1])
             return
         line = self.line()
-        self._command(line).words.append(Word(found.group(), line))
-        self.pos = self.word_end = found.end()
+        self._command(line).words.append(Word(self.text[self.pos : end], line))
+        self.pos = self.word_end = end
 
     def _pipe(self, prefix: str) -> None:
         self._separated(prefix)
@@ -445,7 +461,20 @@ class ShLexer:
         parts.literal('"')
         self.pos += 2
 
+    def _arithmetic_expansion(self, parts: _Parts) -> bool:
+        """Read `$(( … ))` whole; a `;` in it makes it a command substitution."""
+        if not (self.NOT_ARITHMETIC and self.text.startswith("$((", self.pos)):
+            return False
+        end = self._arithmetic_end(self.pos + 1, self.NOT_ARITHMETIC + ";")
+        if end < 0:
+            return False
+        parts.expansion(self.text[self.pos : end], "a variable")
+        self.pos = end
+        return True
+
     def _expansion(self, parts: _Parts) -> None:
+        if self._arithmetic_expansion(parts):
+            return
         for pattern, kind in self.EXPANSIONS:
             found = pattern.match(self.text, self.pos)
             if found:
@@ -478,9 +507,11 @@ class ShLexer:
         outer, mark = (self.current, self.piped, self.after), len(self.commands)
         self.current, self.piped, self.after = None, False, ("", False, -1)
         self.closers.append(closer)
+        self.subshells.append(0)
         closed = self._commands(closer)
         self._end()
         self.closers.pop()
+        self.subshells.pop()
         self.current, self.piped, self.after = outer
         if not closed:
             del self.commands[mark:]
@@ -497,6 +528,7 @@ class PowerShellLexer(ShLexer):
     ESCAPE = "`"
     JOINS = False
     CONTINUATIONS = ()
+    NOT_ARITHMETIC = ""
     TOKENS = (
         ("\n", "_newline"), ("<#", "_block_comment"), ("#", "_comment"), ("||", "_separator"),
         ("&&", "_separator"), ("|", "_pipe"), (";", "_separator"), ("&", "_separator"),
@@ -545,6 +577,7 @@ class CmdLexer(ShLexer):
     ESCAPE = "^"
     JOINS = False
     CONTINUATIONS = ()
+    NOT_ARITHMETIC = ""
     ENDS = " \t\r\n|&()<>"
     TOKENS = (
         ("\n", "_newline"), ("::", "_label"), ("||", "_separator"), ("&&", "_separator"), ("|", "_pipe"),

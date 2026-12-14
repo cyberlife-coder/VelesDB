@@ -195,6 +195,29 @@ class ShellTests(unittest.TestCase):
         )
         self.assertEqual(commands("N=$( (( 1 << 2 )) && echo 4 )\ncurl a\n")[-1], ["curl", "a"])
 
+    def test_arithmetic_is_read_by_parenthesis_depth_at_any_nesting(self) -> None:
+        for text in ("x=$(( (1 + (2 << 3)) ))", "(( a = (1 + ((2 << 3) * (4 << b))) ))", "echo $(( ((1 << 2)) ))", "(( a = 1 <<\n 2 ))"):
+            with self.subTest(text=text):
+                lexed = lexer.lex(f"{text}\ncurl a\n", "sh")
+                self.assertEqual([[word.text for word in command.words] for command in lexed.commands][-1], ["curl", "a"])
+                self.assertEqual(lexed.commands[0].words[-1].text, text.removeprefix("echo "))
+                self.assertIsNone(lexed.unread)
+                self.assertIsNone(lexed.commands[0].stdin)
+
+    def test_parentheses_that_close_one_at_a_time_are_subshells(self) -> None:
+        self.assertEqual(commands("((echo a) | (jq .))\n"), [["echo", "a"], ["jq", "."]])
+        self.assertEqual(commands("X=$((echo a); echo b)\n"), [["echo", "a"], ["echo", "b"], ["X=$((echo a); echo b)"]])
+
+    def test_a_subshell_inside_a_substitution_does_not_close_it(self) -> None:
+        self.assertEqual(commands("Y=$( (a) | (b; (c)) ) d\n"), [["a"], ["b"], ["c"], ["Y=$( (a) | (b; (c)) )", "d"]])
+        self.assertEqual(lexer.lex("Y=$( (a) d\n", "sh").unread.what, "substitution")
+
+    def test_an_arithmetic_expansion_does_not_hide_a_curl(self) -> None:
+        self.assertEqual(commands("X=$((curl a -d b))\n")[0], ["curl", "a", "-d", "b"])
+
+    def test_the_other_shells_have_no_arithmetic_expansion(self) -> None:
+        self.assertEqual(commands("$x = $((Get-Date).Year)\n", "powershell")[0], ["Get-Date"])
+
     def test_two_parentheses_around_a_curl_are_two_subshells(self) -> None:
         self.assertEqual(commands("((curl a))\n"), [["curl", "a"]])
         self.assertEqual(commands("((cd d; curl a) | jq .)\n"), [["cd", "d"], ["curl", "a"], ["jq", "."]])
