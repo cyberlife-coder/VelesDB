@@ -37,6 +37,7 @@ import type {
 } from '../types';
 import type { FilterInput } from '../filter';
 import { ValidationError, VelesDBError } from '../types';
+import { parsePointId } from '../backends/point-id';
 import {
   requireNonEmptyString,
   requireVector,
@@ -205,6 +206,9 @@ export function scroll(
 ): Promise<ScrollResponse> {
   requireNonEmptyString(collection, 'Collection name');
 
+  if (request?.cursor !== undefined) {
+    parsePointId(request.cursor, 'Scroll cursor');
+  }
   if (request?.batchSize !== undefined) {
     if (request.batchSize < 1 || request.batchSize > 10000) {
       throw new ValidationError('batchSize must be between 1 and 10000');

@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (TypeScript SDK): the `scroll` cursor is read by the id gate**
+  (sdk, 2026-12-14). `ScrollRequest.cursor` is the id of the point to
+  resume after — the server reads it as a u64 — and it was the one id the
+  SDK still sent as written: `'abc'` and `1.5` went to the server to be
+  refused there, `2 ** 53 + 2` went out as another integer than the one
+  typed, and `null` was sent as "no cursor". After: the cursor goes through
+  `parsePointId` on the client and in the REST backend; anything that is
+  not a u64 is a `ValidationError` (`VALIDATION_ERROR`) before a request is
+  sent, and `'007'` is sent as `7`. A `nextCursor` a page returned is
+  accepted back as it came.
+  What to change: omit `cursor` to start from the beginning instead of
+  passing `null`; catch `ValidationError` where the server's refusal of a
+  malformed cursor was handled.
+
 - **BREAKING (TypeScript SDK): `getNodeDegree` refuses an answer that carries no
   degree** (sdk, 2026-12-14). The REST backend read `in_degree` and
   `out_degree` with a `?? 0`, so an empty body, a proxy's page, a renamed

@@ -14,7 +14,11 @@ import type { DistanceMetric, StorageMode } from './core';
 
 /** Request parameters for cursor-based scroll pagination. */
 export interface ScrollRequest {
-  /** Cursor position to resume from. Omit to start from beginning. */
+  /**
+   * The id of the point to resume after: the `nextCursor` of the previous
+   * page. Read by the id gate like every point id (a `ValidationError` for
+   * anything that is not a u64). Omit to start from the beginning.
+   */
   cursor?: string | number;
   /** Number of points per page (1-10000, default 100). */
   batchSize?: number;

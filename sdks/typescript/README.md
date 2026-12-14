@@ -136,7 +136,9 @@ const results = await db.search('products', queryVector, { k: 10 });
 > `relate`, `unrelate` and `getRelations`, the sources of `traverseGraph`,
 > `traverseParallel` and `streamTraverse`, the node id of `getNodeDegree`,
 > `getNodeEdges`, `getNodePayload` and `upsertNodePayload` (the ids `listNodes`
-> returns, decimal strings included), and the point id of `setTtlDurable`.
+> returns, decimal strings included), the point id of `setTtlDurable`, the
+> ids of `streamInsert`, `streamUpsertPoints` and `storeSemanticFact`, and
+> the `cursor` of `scroll` (the id of the point to resume after).
 > On the WASM backend `relate`, `unrelate`, `getRelations`, `traverseGraph`,
 > `traverseParallel`, `setTtlDurable` and the four node-keyed methods are not
 > available: the client still refuses a bad id first, and a call with a valid
@@ -534,7 +536,7 @@ while (hasMore) {
 
 | Field (`ScrollRequest`) | Type | Default | Description |
 |-------------------------|------|---------|-------------|
-| `cursor` | `string \| number` | - | Cursor from previous `ScrollResponse.nextCursor` |
+| `cursor` | `string \| number` | - | Cursor from previous `ScrollResponse.nextCursor`: the id of the point to resume after, read by the id gate (the **Ids** note under [REST Backend](#rest-backend-server)) (anything that is not a u64 is a `ValidationError`; omit the field to start from the beginning) |
 | `batchSize` | `number` | `100` | Points per page |
 | `filter` | `object` | - | Optional payload filter expression |
 

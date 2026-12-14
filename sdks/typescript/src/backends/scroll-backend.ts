@@ -8,6 +8,7 @@ import type { ScrollRequest, ScrollResponse } from '../types';
 import type { BaseTransport } from './shared';
 import { throwOnError, collectionPath } from './shared';
 import { normalizeFilter } from '../filter';
+import { parsePointId } from './point-id';
 
 /** Minimal transport interface for scroll operations. */
 export type ScrollTransport = BaseTransport;
@@ -27,7 +28,9 @@ interface ScrollApiResponse {
  *
  * @param transport - Transport for HTTP requests
  * @param collection - Collection name
- * @param request - Optional scroll parameters (cursor, batchSize, filter)
+ * @param request - Optional scroll parameters (cursor, batchSize, filter).
+ *   The cursor is the id of the point to resume after: anything that is not
+ *   a u64 is a `ValidationError` before a request is sent.
  * @returns Scroll response with points and next cursor
  */
 export async function scroll(
@@ -38,7 +41,8 @@ export async function scroll(
   // Build request body, mapping camelCase → snake_case
   const body: Record<string, unknown> = {};
   if (request?.cursor !== undefined) {
-    body.cursor = request.cursor;
+    // "Resume after this point": the cursor is a point id, read by the gate.
+    body.cursor = parsePointId(request.cursor, 'Scroll cursor');
   }
   if (request?.batchSize !== undefined) {
     body.batch_size = request.batchSize;
