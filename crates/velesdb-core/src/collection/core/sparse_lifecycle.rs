@@ -39,11 +39,15 @@ fn discover_named_indexes(path: &Path) -> BTreeSet<String> {
         .collect()
 }
 
+/// The name of the sparse index the file `file_name` belongs to, if it is
+/// one that says an index of that name is there: its snapshot manifest,
+/// its metadata, or its WAL. An index that was written and never flushed
+/// has a WAL and nothing else.
 fn sparse_name(file_name: &str) -> Option<String> {
     let suffix = file_name.strip_prefix("sparse-")?;
-    suffix
-        .strip_suffix(".snapshot")
-        .or_else(|| suffix.strip_suffix(".meta"))
+    [".snapshot", ".meta", ".wal"]
+        .iter()
+        .find_map(|extension| suffix.strip_suffix(extension))
         .map(str::to_string)
 }
 
