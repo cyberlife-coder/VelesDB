@@ -773,19 +773,30 @@ def _script(command: list[str]) -> tuple[str, bool] | None:
     is `python -m <module>`, an installed module otherwise. Inline code (`-c`, `-e`,
     `-p`, `-`) and a bare interpreter run no file.
     """
+    words = _without_assignments(command)
+    if not words:
+        return None
+    if INTERPRETER_RE.match(posixpath.basename(words[0])):
+        return _interpreted(words[1:])
+    return (words[0], SCRIPT_SUFFIX_RE.search(words[0]) is not None) if "/" in words[0] else None
+
+
+def _without_assignments(command: list[str]) -> list[str]:
+    """The command past its leading `NAME=value` words and `env`."""
     words = command[:]
     while words and (ASSIGNMENT_WORD_RE.match(words[0]) or words[0] == "env"):
         words.pop(0)
-    if not words:
-        return None
-    if not INTERPRETER_RE.match(posixpath.basename(words[0])):
-        return (words[0], SCRIPT_SUFFIX_RE.search(words[0]) is not None) if "/" in words[0] else None
-    arguments = iter(words[1:])
-    for word in arguments:
+    return words
+
+
+def _interpreted(arguments: list[str]) -> tuple[str, bool] | None:
+    """The file an interpreter runs from its arguments; None for inline code or none."""
+    rest = iter(arguments)
+    for word in rest:
         if word in INLINE_CODE_FLAGS:
             return None
         if word == MODULE_FLAG:
-            module = next(arguments, "")
+            module = next(rest, "")
             return (module.replace(".", "/") + ".py", False) if module else None
         if not word.startswith("-"):
             return word, True
@@ -804,14 +815,17 @@ def script_builds(root: Path, path: str, exempt: dict[str, str] = SCRIPTS_THAT_O
     text = (root / path).read_text(encoding="utf-8", errors="replace")
     if SCRIPT_TOOL_RE.search(text):
         return True
-    for name in dict.fromkeys(SCRIPT_NAME_RE.findall(text)):
-        for base in (posixpath.dirname(path), ""):
-            candidate = posixpath.normpath(posixpath.join(base, name.lstrip("/")))
-            if not candidate.startswith(("..", "/")) and (root / candidate).is_file():
-                if script_builds(root, candidate, exempt, seen | {path}):
-                    return True
-                break
-    return False
+    named = (_repository_file(root, path, name) for name in dict.fromkeys(SCRIPT_NAME_RE.findall(text)))
+    return any(script_builds(root, candidate, exempt, seen | {path}) for candidate in named if candidate)
+
+
+def _repository_file(root: Path, path: str, name: str) -> str | None:
+    """The file of the repository `name` resolves to, against the directory of `path` first, then the root."""
+    for base in (posixpath.dirname(path), ""):
+        candidate = posixpath.normpath(posixpath.join(base, name.lstrip("/")))
+        if not candidate.startswith(("..", "/")) and (root / candidate).is_file():
+            return candidate
+    return None
 
 
 # --- the walk: what each job installs, and what each call needs ------------------------
@@ -923,17 +937,26 @@ class _Walk:
 
     def _visit_segment(self, where: str, step: Step, line: int, command: list[str], shell: _Shell) -> None:
         if command and command[0] in DIRECTORY_COMMANDS:
-            target = _change_directory(command, shell, _cd)
-            self.found += [f"{where} changes to a directory the guard cannot resolve: {target!r}"] if target else []
+            self._change_directory(where, command, shell)
             return
         text = " ".join(command)
         explained = range(step.first, step.last)
         self.found += _pin_findings(line, _pins(text), lambda: self.reasons.given(explained, self.needs))
-        line_env = self._rustup(where, step, text, shell.directory) or self._environment(command, text, shell) or shell.exported
+        line_env = self._line_toolchain(where, step, command, shell)
         for match in PLUS_RE.finditer(text):
             self.require(where, step, match.group(1))
         if self.script(where, shell.directory, command) or BUILD_RE.search(text):
             self.require(where, step, self.toolchain(step, shell.directory, line_env))
+
+    def _change_directory(self, where: str, command: list[str], shell: _Shell) -> None:
+        target = _change_directory(command, shell, _cd)
+        if target:
+            self.found.append(f"{where} changes to a directory the guard cannot resolve: {target!r}")
+
+    def _line_toolchain(self, where: str, step: Step, command: list[str], shell: _Shell) -> str | None:
+        """The toolchain this command line runs under: `rustup run`, a prefix, or an export."""
+        text = " ".join(command)
+        return self._rustup(where, step, text, shell.directory) or self._environment(command, text, shell) or shell.exported
 
     def _environment(self, command: list[str], text: str, shell: _Shell) -> str | None:
         """RUSTUP_TOOLCHAIN set for this command; record what `export` and $GITHUB_ENV set for later."""
@@ -985,26 +1008,48 @@ def findings(text: str, channel: str, root: Path = REPO_ROOT) -> list[str]:
 def auto_install_findings(text: str) -> list[str]:
     """Where a workflow or composite action lets rustup install a toolchain on its own."""
     workflow = parse(text)
-    found = list(workflow.problems)
-    composite = "jobs" not in _pairs(workflow.root)
-    if not composite and workflow.env.get(AUTO_INSTALL) != AUTO_INSTALL_OFF:
+    if "jobs" in _pairs(workflow.root):
+        found, allowed = _workflow_auto_install(workflow)
+    else:
+        found, allowed = _composite_auto_install(workflow)
+    return list(workflow.problems) + found + _auto_install_mentions(workflow, allowed)
+
+
+def _workflow_auto_install(workflow: Workflow) -> tuple[list[str], set[int]]:
+    """A workflow turns it off in its top-level env; that key is the one mention allowed."""
+    found = []
+    if workflow.env.get(AUTO_INSTALL) != AUTO_INSTALL_OFF:
         found.append(f'the workflow does not set {AUTO_INSTALL}: "{AUTO_INSTALL_OFF}" in its top-level env')
     allowed = {id(key) for key, _ in [_pairs(_value(_pairs(workflow.root), "env")).get(AUTO_INSTALL, (None, None))]}
-    if composite:
-        for name, job in workflow.jobs.items():
-            for index, step in enumerate(job.steps):
-                if step.env.get(AUTO_INSTALL) != AUTO_INSTALL_OFF:
-                    found.append(f'{name}: step {index} of a composite action does not set {AUTO_INSTALL}: "{AUTO_INSTALL_OFF}"')
-        steps = _value(_pairs(_value(_pairs(workflow.root), "runs")), "steps")
-        items = steps.value if isinstance(steps, yaml.SequenceNode) else []
-        allowed = {id(pair[0]) for item in items if (pair := _pairs(_value(_pairs(item), "env")).get(AUTO_INSTALL))}
-    # Past the one key that turns it off, any mention may set, unset or re-enable it
-    # (`env -u`, `unset`, `Remove-Item Env:`, a `shell:` wrapper, `$GITHUB_ENV`): no form is parsed.
+    return found, allowed
+
+
+def _composite_auto_install(workflow: Workflow) -> tuple[list[str], set[int]]:
+    """A composite action turns it off in every step's env; those keys are the mentions allowed."""
+    found = [
+        f'{name}: step {index} of a composite action does not set {AUTO_INSTALL}: "{AUTO_INSTALL_OFF}"'
+        for name, job in workflow.jobs.items()
+        for index, step in enumerate(job.steps)
+        if step.env.get(AUTO_INSTALL) != AUTO_INSTALL_OFF
+    ]
+    steps = _value(_pairs(_value(_pairs(workflow.root), "runs")), "steps")
+    items = steps.value if isinstance(steps, yaml.SequenceNode) else []
+    allowed = {id(pair[0]) for item in items if (pair := _pairs(_value(_pairs(item), "env")).get(AUTO_INSTALL))}
+    return found, allowed
+
+
+def _auto_install_mentions(workflow: Workflow, allowed: set[int]) -> list[str]:
+    """Every mention of the variable but the allowed keys.
+
+    Past the one key that turns it off, any mention may set, unset or re-enable it
+    (`env -u`, `unset`, `Remove-Item Env:`, a `shell:` wrapper, `$GITHUB_ENV`): no form is parsed.
+    """
     scalars = [key for key, _, _ in _mapping_pairs(workflow.root)] + [node for node, _ in _value_scalars(workflow.root)]
-    for node in scalars:
-        if isinstance(node, yaml.ScalarNode) and id(node) not in allowed and AUTO_INSTALL_MENTION_RE.search(node.value):
-            found.append(f"line {node.start_mark.line + 1} {AUTO_INSTALL_PAST_TOP_LEVEL}: {node.value.strip()[:80]!r}")
-    return found
+    return [
+        f"line {node.start_mark.line + 1} {AUTO_INSTALL_PAST_TOP_LEVEL}: {node.value.strip()[:80]!r}"
+        for node in scalars
+        if isinstance(node, yaml.ScalarNode) and id(node) not in allowed and AUTO_INSTALL_MENTION_RE.search(node.value)
+    ]
 
 
 # --- Dockerfiles, which have no parser at hand: fail closed -------------------------
@@ -1876,7 +1921,8 @@ SCRIPTS = {
     "scripts/lint.py": "print('no build here')\n",
 }
 SCRIPT_FORMS = ("bash scripts/gates.sh", "sh scripts/gates.sh", "./scripts/gates.sh", "python3 -B scripts/outer.py",
-                "cd scripts && ./gates.sh", "FOO=1 bash scripts/gates.sh")
+                "cd scripts && ./gates.sh", "FOO=1 bash scripts/gates.sh", "env FOO=1 bash scripts/gates.sh",
+                "python3 -m scripts.outer")
 
 
 def _in_repository(steps: str, files: dict[str, str] | None = None) -> list[str]:
@@ -1906,6 +1952,19 @@ class ScriptAndConditionTests(unittest.TestCase):
 
     def test_a_script_that_reaches_no_tool_is_not_a_build(self) -> None:
         self.assertEqual([], _in_repository("      - run: python3 scripts/lint.py\n"))
+
+    def test_a_script_named_outside_the_repository_is_not_followed(self) -> None:
+        """A name that climbs out of the repository is no file of it, even where such a file exists."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repository"
+            (root / "scripts").mkdir(parents=True)
+            (root / "scripts" / "outer.sh").write_text("bash ../../gates.sh\n", encoding="utf-8")
+            (Path(tmp) / "gates.sh").write_text("cargo build\n", encoding="utf-8")
+            self.assertFalse(script_builds(root, "scripts/outer.sh"))
+
+    def test_a_directory_change_runs_nothing_itself(self) -> None:
+        """`cd` is read for where it goes, never as a command: a directory named `cargo` builds nothing."""
+        self.assertEqual([], _in_repository("      - run: cd cargo && ls\n", {"cargo/README": "x\n"}))
 
     def test_a_script_that_cannot_be_read_is_a_finding(self) -> None:
         for form in ("bash scripts/missing.sh", "bash \"$DIR/gates.sh\"", "./scripts/missing.py",
