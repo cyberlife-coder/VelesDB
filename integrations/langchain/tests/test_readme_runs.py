@@ -178,9 +178,32 @@ def test_the_aggregate_block_returns_one_document_per_group(session, answers_agg
 
 
 def test_the_graph_retriever_block_returns_the_seed_documents(session):
-    """The graph holds no edge yet, so the answer is the vector seeds."""
-    graph_docs = session.names["graph_docs"]
-    assert 1 <= len(graph_docs) <= 3
+    """The graph holds no edge yet, so the answer is the ``seed_k`` vector
+    seeds, best first.
+
+    No later block writes to the store, but the streaming block's texts
+    become readable when the ingestion channel drains, as the README says:
+    the seeds are the top three of the store with any of them visible."""
+    graph_docs = [(d.id, d.page_content) for d in session.names["graph_docs"]]
+    streamed = set(session.names["streamed_ids"])
+    ranked = [
+        (d.id, d.page_content)
+        for d in session.names["vectorstore"].similarity_search("What is VelesDB?", k=10)
+    ]
+    possible = [
+        [doc for doc in ranked if doc[0] not in streamed or doc[0] in visible][:3]
+        for visible in _subsets(streamed)
+    ]
+    assert len(graph_docs) == 3
+    assert graph_docs in possible, (graph_docs, possible)
+
+
+def _subsets(items):
+    items = sorted(items)
+    return [
+        {item for bit, item in enumerate(items) if mask >> bit & 1}
+        for mask in range(1 << len(items))
+    ]
     assert session.names["vectorstore"].client.get_graph_collection("kg") is not None
 
 

@@ -91,6 +91,23 @@ def test_a_cleared_memory_starts_again_on_the_stored_clock(tmp_path):
     assert _stamps(memory)[0] >= int(time.time()) - 1
 
 
+def test_a_cleared_memory_stamps_after_what_another_writer_left(tmp_path):
+    """``clear`` restarts the clock at the newest event still stored.
+
+    Restarting it at zero would stamp the next turn with the wall clock,
+    before an event another writer stamped ahead of it.
+    """
+    memory = VelesDBChatMemory(path=str(tmp_path), dimension=4)
+    _turn(memory, 0)
+    ahead = int(time.time()) + 100
+    memory._memory.episodic.record(10**12, '{"role": "human", "content": "other"}', ahead)
+
+    memory.clear()  # deletes this instance's turns, not the other writer's
+    _turn(memory, 1)
+
+    assert _stamps(memory) == [ahead, ahead + 1, ahead + 2]
+
+
 def _millisecond_store(path: str) -> int:
     """A store whose two turns were stamped in milliseconds; its newest stamp."""
     db = velesdb.Database(path)

@@ -115,6 +115,19 @@ def test_fused_hybrid_scores_pass_through(db_dir):
     assert _texts(relevance)[0] == "near"
 
 
+def test_fused_scores_are_not_rescaled_as_cosine_scores(db_dir):
+    """Under ``cosine`` a plain score is mapped from [-1, 1] to [0, 1]; a
+    fused score is not a cosine and keeps its value: RRF's ``1 / (60 + rank)``
+    summed over two branches stays far below the 0.5 the rescaling would
+    start at."""
+    store = _store(db_dir, "cosine", sparse=True)
+
+    fused = store.similarity_search_with_score(QUERY, k=3, sparse_vector={1: 1.0, 2: 0.5})
+
+    assert _texts(fused)[0] == "near"
+    assert all(0.0 < score <= 2.0 / 61.0 for _, score in fused)
+
+
 def test_graph_retriever_threshold_keeps_the_closest_seeds(db_dir):
     retriever = GraphRetriever(
         vector_store=_store(db_dir, "euclidean"),

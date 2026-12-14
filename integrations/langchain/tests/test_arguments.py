@@ -58,12 +58,40 @@ FILTERED = {
     "retriever_mmr": lambda s: s.as_retriever(
         search_type="mmr", search_kwargs={"k": 4, "filter": ENGLISH}
     ).invoke("alpha"),
+    "similarity_search_by_vector": lambda s: s.similarity_search_by_vector(VECTOR, k=4, filter=ENGLISH),
+    "max_marginal_relevance_search_by_vector": lambda s: s.max_marginal_relevance_search_by_vector(
+        VECTOR, k=4, fetch_k=4, filter=ENGLISH
+    ),
+    "scroll": lambda s: s.scroll(batch_size=10, filter=ENGLISH)[0],
 }
 
 
 @pytest.mark.parametrize("name", sorted(FILTERED))
 def test_a_filter_given_to_a_search_restricts_it(store, name):
     assert set(_contents(FILTERED[name](store))) == {"beta", "delta"}
+
+
+def test_a_filter_given_to_similarity_search_ids_restricts_it(store):
+    assert len(store.similarity_search_ids("alpha", k=4)) == 4
+    assert len(store.similarity_search_ids("alpha", k=4, filter=ENGLISH)) == 2
+
+
+def test_a_filter_given_to_text_search_restricts_it(make_store):
+    built = make_store(collection_name="words")
+    built.add_texts(
+        ["red apple", "red berry", "red cherry"],
+        metadatas=[{"lang": "fr"}, {"lang": "en"}, {"lang": "fr"}],
+    )
+
+    assert _contents(built.text_search("red", k=3)) == ["red apple", "red berry", "red cherry"]
+    assert _contents(built.text_search("red", k=3, filter=ENGLISH)) == ["red berry"]
+
+
+def test_the_retriever_returns_four_documents_by_default(make_store):
+    built = make_store(collection_name="many")
+    built.add_texts([f"text {n}" for n in range(10)])
+
+    assert len(built.as_retriever().invoke("text")) == 4
 
 
 UNKNOWN = {
