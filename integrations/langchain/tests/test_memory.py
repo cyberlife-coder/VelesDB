@@ -1,11 +1,12 @@
 """Tests for VelesDB LangChain Memory integration (EPIC-010/US-006)."""
 
 import pytest
+from velesdb_common.testing import require_extra
 import tempfile
 
 # Skip all tests if dependencies are not installed
 pytest.importorskip("velesdb")
-pytest.importorskip("langchain")
+require_extra("langchain", "dev")
 
 
 class TestVelesDBChatMemory:

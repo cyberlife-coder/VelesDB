@@ -7,7 +7,7 @@ collection, or a memory beside the store — failed with ``[VELES-031]``.
 
 from __future__ import annotations
 
-import pytest
+from velesdb_common.testing import require_extra
 
 from .conftest import HashEmbeddings
 
@@ -24,7 +24,7 @@ def test_a_store_per_collection_on_one_path(make_store):
 
 
 def test_a_memory_beside_a_store_on_the_same_path(make_store, tmp_path):
-    pytest.importorskip("langchain", reason="the memory classes need the classic langchain package")
+    require_extra("langchain", "dev")
     from langchain_velesdb import VelesDBSemanticMemory
 
     store = make_store()

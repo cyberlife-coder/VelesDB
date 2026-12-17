@@ -3,38 +3,12 @@
 from __future__ import annotations
 
 import hashlib
-import importlib
-import os
 from typing import List
 
 import pytest
 from langchain_core.embeddings import Embeddings
 
 DIMENSION = 8
-
-
-def _require_the_dev_extra() -> None:
-    """Refuse to run where the `dev` extra is installed and classic
-    ``langchain`` does not import (review r5 L2).
-
-    The memory tests skip without classic ``langchain``, which only the
-    `dev` extra brings. scripts/run-integration-suite.py installs that
-    extra and says so (``VELESDB_SUITE_EXTRAS``); there a skip would hide
-    the memory tests from CI, so a missing import is an error instead.
-    """
-    if "dev" not in os.environ.get("VELESDB_SUITE_EXTRAS", "").split(","):
-        return
-    try:
-        importlib.import_module("langchain.memory.chat_memory")
-    except ImportError as exc:
-        raise pytest.UsageError(
-            "the dev extra is installed (VELESDB_SUITE_EXTRAS) and declares classic "
-            f"langchain, which does not import ({exc}): the memory tests would be "
-            "skipped, so the suite does not run"
-        ) from exc
-
-
-_require_the_dev_extra()
 
 
 class HashEmbeddings(Embeddings):

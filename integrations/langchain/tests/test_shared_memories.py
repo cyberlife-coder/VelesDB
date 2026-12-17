@@ -9,9 +9,10 @@ database was reopened, and each stamped from its own clock (review r2 M2).
 import tempfile
 
 import pytest
+from velesdb_common.testing import require_extra
 
 pytest.importorskip("velesdb")
-pytest.importorskip("langchain.memory.chat_memory")
+require_extra("langchain.memory.chat_memory", "dev")
 
 
 @pytest.fixture

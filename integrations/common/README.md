@@ -226,6 +226,7 @@ wheel and on the tree binding.
 | `traversal_strategy` | function | Maps a retriever's `expansion_strategy` (`"breadth_first"` / `"depth_first"`) to the engine's `"bfs"` / `"dfs"`; refuses any other name |
 | `open_native_graph` | function | Opens (or attaches to) a native-backend graph collection |
 | `is_timeout_exception` | function | Cross-backend timeout-error predicate |
+| `testing.require_extra` | function | For the integration test suites only: imports a module an extra brings; where the suite runner declares that extra (`VELESDB_SUITE_EXTRAS`) a failed import is a `pytest.UsageError`, elsewhere it skips like `pytest.importorskip` (pytest is imported when it is called, never by the adapters) |
 
 ## License
 

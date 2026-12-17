@@ -12,8 +12,9 @@ from __future__ import annotations
 import math
 
 import pytest
+from velesdb_common.testing import require_extra
 
-pytest.importorskip("langchain")
+require_extra("langchain", "dev")
 
 from .conftest import DIMENSION, HashEmbeddings  # noqa: E402
 

@@ -9,9 +9,10 @@ was accepted too (the model allows extra fields for its runtime handles).
 import tempfile
 
 import pytest
+from velesdb_common.testing import require_extra
 
 pytest.importorskip("velesdb")
-pytest.importorskip("langchain.memory.chat_memory")
+require_extra("langchain.memory.chat_memory", "dev")
 
 
 @pytest.fixture

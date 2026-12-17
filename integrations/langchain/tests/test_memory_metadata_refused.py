@@ -9,9 +9,10 @@ dropped is now refused before anything is stored or embedded.
 import tempfile
 
 import pytest
+from velesdb_common.testing import require_extra
 
 pytest.importorskip("velesdb")
-pytest.importorskip("langchain.memory.chat_memory")
+require_extra("langchain.memory.chat_memory", "dev")
 
 VECTOR = [1.0, 0.0, 0.0, 0.0]
 
