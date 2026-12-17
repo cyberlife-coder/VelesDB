@@ -1157,13 +1157,19 @@ def _hook_root_env(client: str, plan: dict):
 
 
 def _deploy_hooks(sync: types.ModuleType, client: str, plan: dict) -> str:
+    """Install CLIENT's hooks in process; a refusal's own words are its status
+    (a malformed registry is named by the installer's one reader)."""
+    said = io.StringIO()
     try:
         with _hook_root_env(client, plan), contextlib.redirect_stdout(io.StringIO()), \
-                contextlib.redirect_stderr(io.StringIO()):
+                contextlib.redirect_stderr(said):
             rc = sync.main(["--install", "--client", client])
-    except (OSError, SystemExit, ValueError) as e:  # ValueError: a malformed registry (JSONDecodeError)
+    except (OSError, SystemExit, ValueError) as e:
         return f"hooks {client}: FAILED: {e}"
-    return f"hooks {client}: {'ok' if rc == 0 else f'FAILED (exit {rc})'}"
+    if rc == 0:
+        return f"hooks {client}: ok"
+    detail = " ".join(said.getvalue().split())
+    return f"hooks {client}: FAILED (exit {rc})" + (f": {detail}" if detail else "")
 
 
 def install_hooks(plan: dict) -> list[str]:

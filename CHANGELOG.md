@@ -2642,6 +2642,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   retrievers read their bounds through `velesdb_common.graph.read_retriever_numbers`
   and traverse through one `traverse_graph_native`).
 
+- **Agent hooks: a malformed registry is refused by name in every mode,
+  and never rewritten** (tooling, 2026-12-17). `read_settings` returned what
+  `json.loads` gave, and every mode walked it as if it had the right shape:
+  a registry that was not JSON, not an object, or held a list where a
+  mapping belongs ended `--check`, `--install` and `--uninstall` in a
+  traceback; `--uninstall` rewrote `{"hooks": []}`; `--install` rewrote
+  `{"hooks": {"SessionStart": {}}}` and a group whose `hooks` was not a
+  list, dropping what it could not read; `--client all` installed every
+  client before the malformed one; and the install wizard let an
+  `AttributeError` escape. `agent_hooks_registry.read_settings` is now the
+  one reader and validates the document: a JSON object whose `hooks` is an
+  object of events, each a list of matcher groups holding a `hooks` list of
+  handler objects (for Windsurf, a list of handlers with a `command` or
+  `powershell` string), any `command` a string. A document that breaks
+  this is refused with the file and its JSON path (`refusing registry
+  ~/.claude/settings.json: "hooks"."SessionStart" is an object, not a
+  list`), exit 1, before anything is written, in every mode; `--client all`
+  reads every client's registry before it changes any; the wizard's
+  `hooks <client>: FAILED` status carries the refusal. Foreign content of
+  the right shape (a handler without a `command`, such as a prompt hook) is
+  kept as before. **What to change:** fix or move a registry the installer
+  names, then run it again.
+
 - **Agent hooks: the installer's client half is its own module** (tooling,
   2026-12-14). `scripts/sync-agent-hooks.py` had grown past the 500-line
   file budget. Each client's root, hook table and matchers, the handler the

@@ -302,11 +302,116 @@ def handler_for(event: str, script: str, client: str = "claude") -> dict:
 
 
 def read_settings(client: str = "claude") -> dict:
+    """CLIENT's registry document, read and validated; `{}` when there is none.
+
+    The one reader of a registry: every mode, and the install wizard, walk
+    what it returns. A document that cannot be read, is not JSON, or does
+    not have the shape the walkers rely on is refused by name, never
+    rewritten and never dropped in part.
+
+    Raises:
+        SystemExit: naming the file and what is wrong with it.
+    """
+    refusal, document = _load_settings(client)
+    if refusal is not None:
+        raise SystemExit(refusal)
+    return document
+
+
+def settings_refusal(client: str = "claude") -> "str | None":
+    """Why CLIENT's registry document cannot be used, or None (see `read_settings`)."""
+    return _load_settings(client)[0]
+
+
+def _load_settings(client: str) -> "tuple[str | None, dict]":
     path = settings_path(client)
     if not path.is_file():
-        return {}
-    # utf-8-sig: an editor-written registry may start with a BOM.
-    return json.loads(path.read_text(encoding="utf-8-sig"))
+        return None, {}
+    try:
+        # utf-8-sig: an editor-written registry may start with a BOM.
+        document = json.loads(path.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as exc:
+        problem = f"the document is not valid JSON ({exc.msg} at line {exc.lineno}, column {exc.colno})"
+    except (OSError, UnicodeDecodeError) as exc:
+        problem = f"the document cannot be read ({exc})"
+    else:
+        problem = _document_problem(document, client)
+    if problem is None:
+        return None, document
+    return (
+        f"refusing registry {path}: {problem}. Nothing was changed; fix or move "
+        "the file and run again",
+        {},
+    )
+
+
+#: How a JSON value is named in a refusal.
+_JSON_KINDS = ((bool, "a boolean"), (dict, "an object"), (list, "a list"), (str, "a string"),
+               ((int, float), "a number"), (type(None), "null"))
+_ABSENT = object()
+
+
+def _not(where: str, value: object, wanted: str) -> str:
+    kind = "missing" if value is _ABSENT else next(
+        name for kinds, name in _JSON_KINDS if isinstance(value, kinds)
+    )
+    return f"{where} is {kind}, not {wanted}"
+
+
+def _document_problem(document: object, client: str) -> "str | None":
+    """What is wrong with a parsed registry, located by its JSON path."""
+    if not isinstance(document, dict):
+        return _not("the document", document, "a JSON object")
+    hooks = document.get("hooks", {})
+    if not isinstance(hooks, dict):
+        return _not('"hooks"', hooks, "an object of events")
+    for event, entries in hooks.items():
+        problem = _entries_problem(f'"hooks"."{event}"', entries, client)
+        if problem is not None:
+            return problem
+    return None
+
+
+def _entries_problem(where: str, entries: object, client: str) -> "str | None":
+    """One event's entries: a list of groups, or of handlers for Windsurf."""
+    if not isinstance(entries, list):
+        return _not(where, entries, "a list")
+    check = _windsurf_handler_problem if client == "windsurf" else _group_problem
+    for index, entry in enumerate(entries):
+        problem = check(f"{where}[{index}]", entry)
+        if problem is not None:
+            return problem
+    return None
+
+
+def _group_problem(where: str, group: object) -> "str | None":
+    if not isinstance(group, dict):
+        return _not(where, group, "a matcher group object")
+    handlers = group.get("hooks", _ABSENT)
+    if not isinstance(handlers, list):
+        return _not(f'{where}."hooks"', handlers, "a list of handlers")
+    for index, handler in enumerate(handlers):
+        problem = _handler_problem(f'{where}."hooks"[{index}]', handler)
+        if problem is not None:
+            return problem
+    return None
+
+
+def _handler_problem(where: str, handler: object) -> "str | None":
+    if not isinstance(handler, dict):
+        return _not(where, handler, "a handler object")
+    command = handler.get("command", "")
+    if not isinstance(command, str):
+        return _not(f'{where}."command"', command, "a string")
+    return None
+
+
+def _windsurf_handler_problem(where: str, handler: object) -> "str | None":
+    """A Windsurf handler runs `command` (or, on Windows, `powershell`)."""
+    problem = _handler_problem(where, handler)
+    if problem is None and not any(isinstance(handler.get(key), str) for key in ("command", "powershell")):
+        problem = f'{where} has no "command" string'
+    return problem
 
 
 def is_ours(hook: dict, client: str = "claude") -> bool:

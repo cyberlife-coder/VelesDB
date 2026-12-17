@@ -93,6 +93,7 @@ from agent_hooks_registry import (  # noqa: E402,F401
     merge_entries,
     read_settings,
     settings_path,
+    settings_refusal,
     settings_write_target,
     source_for,
     strip_entries,
@@ -585,6 +586,18 @@ def run_stage(raw: str, clients: "tuple[str, ...]" = tuple(HOST_DIRS), dry_run: 
     return 0
 
 
+def registry_refusals(clients: "tuple[str, ...]") -> "list[str]":
+    """Print and return why any of `clients`' registry documents cannot be used.
+
+    Every client's registry is read before any is changed, in every mode:
+    `--client all` installs none when one document is malformed.
+    """
+    refusals = [message for message in map(settings_refusal, clients) if message is not None]
+    for message in refusals:
+        print(message, file=sys.stderr)
+    return refusals
+
+
 def chosen_clients(client: "str | None", default: str) -> "tuple[str, ...]":
     """The hosts `--client` names: `all` (or, for `--stage`, no `--client`)
     is every host; no `--client` is `default` for the other modes."""
@@ -618,6 +631,8 @@ def main(argv: "list[str] | None" = None) -> int:
     if args.stage is not None:
         return run_stage(args.stage, chosen_clients(args.client, "all"), args.dry_run)
     clients = chosen_clients(args.client, "claude")
+    if registry_refusals(clients):
+        return 1
     results = []
     for client in clients:
         if len(clients) > 1:
