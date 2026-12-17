@@ -1642,6 +1642,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request; `scripts/tests/test_docs_only_reach.py` fails if a condition
   comes back on the way to one of them. The compile and test steps of the
   job keep the filter.
+- **One clock dates a release and bounds its day** (tooling, 2026-12-17).
+  The bumpers dated a line with the local day, and the stamp guard refused
+  a day after the date of the commit the diff ends on. On a pull request
+  that commit is GitHub's merge commit, dated in UTC, and a release bumped
+  and checked before it is committed runs on a later day than the last
+  commit: a pre-commit check of a release made the next morning was refused.
+  The bumpers now date with the UTC day (`release_day()` in
+  `scripts/bump_version.py`), and the guard bounds the day by the UTC day it
+  runs on.
 - **The stamp guard names a moved stamp line as moved** (tooling,
   2026-12-17). A stamp line moved within a page was refused with a reason
   that was not the cause: "its rule writes no date" or "no owning version

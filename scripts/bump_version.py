@@ -657,6 +657,12 @@ def _swept(rule_for_claim: "dict[str, str]", enumerated: "set[tuple[str, str]]")
 USAGE = "usage: bump_version.py [--memory] X.Y.Z [YYYY-MM-DD]  ({})"
 
 
+def release_day(now: "datetime.datetime | None" = None) -> datetime.date:
+    """The day a release runs on: the UTC day, the one clock the bumpers date
+    with and check-version-stamps.py bounds a dated line by."""
+    return (now or datetime.datetime.now(datetime.timezone.utc)).astimezone(datetime.timezone.utc).date()
+
+
 def _arguments(argv: "list[str]") -> "tuple[str, datetime.date]":
     """The version and the bump date of a command line.
 
@@ -668,7 +674,7 @@ def _arguments(argv: "list[str]") -> "tuple[str, datetime.date]":
         # with trailing `-amd64`/`-blue`-style tokens. Reject rather than mangle.
         raise ValueError(USAGE.format("release versions only, no pre-release suffix"))
     try:
-        date = datetime.date.fromisoformat(argv[2]) if len(argv) == 3 else datetime.date.today()
+        date = datetime.date.fromisoformat(argv[2]) if len(argv) == 3 else release_day()
     except ValueError:
         raise ValueError(USAGE.format("bump date must be ISO")) from None
     return argv[1], date

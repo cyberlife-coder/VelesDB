@@ -8,10 +8,13 @@ running it twice.
 from __future__ import annotations
 
 import datetime
+import os
+import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
-from scripts.tests.version_stamps_fixture import ROOT, StampRepo, bump
+from scripts.tests.version_stamps_fixture import ROOT, StampRepo, bump, mod
 
 PARITY = "docs/reference/ECOSYSTEM_PARITY.md"
 PARITY_LINE = "Last updated: {} (v{} + notes; velesdb-memory {})\n"
@@ -94,6 +97,29 @@ class BumperPolicyTests(unittest.TestCase):
         repo = self.repo({"docs/X.md": "# X\n\nIt was introduced in velesdb-memory 0.14.0.\n"})
         repo.write({"docs/X.md": "# X\n\nIt was introduced in velesdb-memory 0.15.0.\n"})
         self.assertEqual(repo.verdict()[0], 1)
+
+    def test_a_release_run_on_a_day_after_the_last_commit_passes(self):
+        # r6 M2: the bound was HEAD's committer date, so a release bumped and
+        # checked before it is committed, on a later day, was refused.
+        base = "# Parity\n\n" + PARITY_LINE.format("2026-01-01", "8.2.0", "0.18.0")
+        repo = self.repo({PARITY: base})
+        env = {**os.environ, "GIT_COMMITTER_DATE": "2026-01-02T12:00:00+00:00"}
+        subprocess.run(["git", "-C", str(repo.root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--amend", "--no-edit"], check=True, env=env)
+        day = bump.release_day().isoformat()
+        repo.write({"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', PARITY: "# Parity\n\n" + PARITY_LINE.format(day, "8.2.0", "0.19.0")})
+        self.assertEqual(repo.verdict(), self.PASSED)
+
+    def test_one_clock_the_utc_day(self):
+        # The bumper dates with the UTC day, and the guard bounds by it.
+        evening = datetime.datetime(2026, 12, 17, 23, 30, tzinfo=datetime.timezone(datetime.timedelta(hours=-5)))
+        self.assertEqual(bump.release_day(evening), datetime.date(2026, 12, 18))
+        self.assertEqual(bump.release_day(datetime.datetime(2026, 12, 18, 0, 30, tzinfo=datetime.timezone(datetime.timedelta(hours=2)))), datetime.date(2026, 12, 17))
+        base = "# Parity\n\n" + PARITY_LINE.format("2026-11-09", "8.2.0", "0.18.0")
+        for day, code in (("2026-12-18", 0), ("2026-12-19", 1)):
+            with self.subTest(day=day), mock.patch.object(mod.BUMPER, "release_day", return_value=datetime.date(2026, 12, 18)):
+                repo = self.repo({PARITY: base})
+                repo.write({"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', PARITY: "# Parity\n\n" + PARITY_LINE.format(day, "8.2.0", "0.19.0")})
+                self.assertEqual(repo.verdict()[0], code)
 
 
 if __name__ == "__main__":

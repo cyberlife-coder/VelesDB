@@ -24,7 +24,8 @@ Two modes:
     version each owner declares at the head — both trains composed on a
     line they share. Where a rule dates the line, which it does only when
     the line's version moves, the day is the run's: one that exists, not
-    before the page's, not after the commit's. A
+    before the page's, not after the UTC day the guard runs (the bumpers'
+    clock; a commit's date is no bound, GitHub's merge commit dates a PR). A
     release is therefore accepted, and so is a stale line brought up by
     running the bumper at the current version; a line moved, reworded, set
     to any other value, or removed is refused, and so is a line that names
@@ -405,7 +406,7 @@ class Sides(NamedTuple):
     base: Side
     now: Side
     moved: "set[int]"
-    #: The last day a release in this diff can have run: the commit's.
+    #: The last day a release in this diff can have run: today, on the bumpers' UTC clock.
     latest: datetime.date
 
 
@@ -417,12 +418,7 @@ def _sides(root: Path, base: str, names: "tuple[str, ...]", swept: "set[str]", v
     page = Page(root / names[-1], formats)
     now = (root / names[-1]).read_text(encoding="utf-8")
     moved = set().union(*(page.train_lines(now, owner) for owner in verdict.released))
-    return Sides(_side(page, _base_text(root, base, names[0]), verdict), _side(page, now, verdict), moved, _commit_day(root))
-
-
-def _commit_day(root: Path) -> datetime.date:
-    """The day of the commit the diff ends on."""
-    return datetime.date.fromisoformat(_git(root, "log", "-1", "--format=%cs", "HEAD").strip())
+    return Sides(_side(page, _base_text(root, base, names[0]), verdict), _side(page, now, verdict), moved, BUMPER.release_day())
 
 
 def changed_pages(root: Path, base: str) -> "list[tuple[str, ...]]":
@@ -518,13 +514,13 @@ def _off_day(line: str, before: str, latest: datetime.date) -> str:
     """Why the day of a line a release dates is no day it could have run, or "".
 
     Not before the day the page had (`before`, "" for a new line), not after
-    the commit, and a day that exists.
+    the UTC day the guard runs, and a day that exists.
     """
     day, first = BUMPER.stamp_date_of(line), BUMPER.stamp_date_of(before)
     if day is not None and (first is None or day >= first) and day <= latest:
         return ""
     floor = f"not before {first}, the page's, " if first else ""
-    return f"its date is not a day the release ran ({floor}not after {latest}, the commit's)"
+    return f"its date is not a day the release ran ({floor}not after {latest}, today in UTC)"
 
 
 NOTHING_MOVED = "no owning version changes in this diff"

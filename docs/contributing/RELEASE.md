@@ -118,8 +118,11 @@ the version each owner declares at the head: the workspace version of the
 root `Cargo.toml`, and the version `crates/velesdb-memory/Cargo.toml` declares
 for the memory train. On a line both trains write (the Node addon's README
 footer names both), the two runs are composed. A line a rule dates takes the
-day the bumper runs, and only where its version moves: that day is accepted
-if it exists, is not before the day the page had and not after the commit's.
+day the bumper runs, and only where its version moves. One clock dates and
+checks: the bumpers write the UTC day, and the day is accepted if it exists,
+is not before the day the page had and not after the UTC day the guard runs
+(a commit's date is no bound: a pull request is checked on GitHub's merge
+commit, and a release can be bumped and checked before it is committed).
 On a line the rule writes no date on, such as a guide's `*Version X.Y.Z --
 Last updated: …*` header, and on a dated line whose version does not move, the
 date stays the one the page had. Lines are paired by place, so a stamp line moved is not
