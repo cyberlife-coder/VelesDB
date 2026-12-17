@@ -597,9 +597,10 @@ guard released between chunks and before the merge, no position-11 lock
 held — so a point overwritten or deleted since it was queued is scored on
 its new vector or skipped, never on the copy its source took. The score is
 the one the index gives the row once it holds it: the vector is scored in
-the form the index stores it (`HnswIndex::score_as_stored` — a Cosine index
-stores it normalized), which the metric alone decides, so no lock of the
-index is taken to score a pending point. An index
+the form the index stores it (`HnswIndex::score_as_stored`, in the form
+`HnswIndex::stores_unit_norm` names — the graph's distance engine keeps a
+Cosine vector unit-norm), a rule fixed when the index is built, so no lock
+of the index is taken to score a pending point. An index
 result whose id is pending is dropped before the merge: the index may still
 hold an older vector for it, and storage is the one place a search reads a
 pending point's vector from. When the dropped results leave fewer than the
@@ -653,7 +654,7 @@ merge, about 4 000 by the last). The index's own locks
 (2): a delete removes from the index under the storage write guard, a
 merge inserts under the read guard, and no path takes `vector_storage`
 while holding an index lock. An id the graph already holds as storage
-does (compared normalized for Cosine, as the graph keeps it) is not
+does (compared in the form the graph keeps it, `stores_unit_norm`) is not
 inserted again. The merge settles an id it inserted, found held already,
 found deleted, or found holding a vector of the wrong dimension (logged and
 left out of the index: no merge could insert it). One it could not read or

@@ -224,10 +224,10 @@ impl HnswIndex {
     /// between the lookups.
     fn slots_holding(&self, pairs: &[(u64, Vec<f32>)]) -> Vec<bool> {
         let inner = self.inner.read();
-        // The graph keeps a Cosine vector normalized (its distance engine is
-        // built pre-normalized), so a stored vector is compared in that form,
-        // as crash recovery's stale-vector pass compares it.
-        let normalize = self.metric == crate::DistanceMetric::Cosine;
+        // A stored vector is compared in the form the graph keeps it
+        // ([`Self::stores_unit_norm`]), as crash recovery's stale-vector pass
+        // compares it.
+        let normalize = self.stores_unit_norm();
         let same_vector: Vec<Option<usize>> = inner.with_contiguous_vectors(|arena| {
             pairs
                 .iter()

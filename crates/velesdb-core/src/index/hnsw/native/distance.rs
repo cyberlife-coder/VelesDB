@@ -129,8 +129,15 @@ impl CachedSimdDistance {
         Self {
             metric,
             engine: crate::simd_native::DistanceEngine::new(dimension),
-            pre_normalized: metric == DistanceMetric::Cosine,
+            pre_normalized: Self::prenormalizes(metric),
         }
+    }
+
+    /// Whether [`Self::new_prenormalized`] keeps `metric`'s vectors
+    /// unit-norm: the rule behind the graph's `stores_unit_norm` and
+    /// `HnswIndex::stores_unit_norm`.
+    pub(crate) const fn prenormalizes(metric: DistanceMetric) -> bool {
+        matches!(metric, DistanceMetric::Cosine)
     }
 }
 

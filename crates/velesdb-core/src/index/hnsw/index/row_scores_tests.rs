@@ -470,3 +470,23 @@ fn only_an_oversampled_rescoring_feeds_the_rerank_latency_average() {
         "control: an oversampled rescoring feeds the average"
     );
 }
+
+/// The index scores a row in the form its graph keeps the vector: one rule,
+/// the graph's distance engine's, under every metric and either
+/// constructor.
+#[test]
+fn the_index_and_its_graph_keep_one_stored_form() {
+    for metric in [
+        DistanceMetric::Cosine,
+        DistanceMetric::Euclidean,
+        DistanceMetric::DotProduct,
+        DistanceMetric::Hamming,
+        DistanceMetric::Jaccard,
+    ] {
+        for index in [index(metric), fast_insert_index(metric)] {
+            let graph_form = index.inner.read().scoring_graph().stores_unit_norm();
+            assert_eq!(index.stores_unit_norm(), graph_form, "{metric:?}");
+            assert_eq!(graph_form, metric == DistanceMetric::Cosine, "{metric:?}");
+        }
+    }
+}

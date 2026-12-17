@@ -70,6 +70,16 @@ impl HnswIndex {
         Ok(results)
     }
 
+    /// Whether the graph keeps each vector unit-norm — its distance engine's
+    /// rule ([`CachedSimdDistance::prenormalizes`]), which every graph of an
+    /// `HnswIndex` is built with. Asking takes no lock: the metric is fixed
+    /// at construction.
+    ///
+    /// [`CachedSimdDistance::prenormalizes`]: crate::index::hnsw::native::CachedSimdDistance::prenormalizes
+    pub(crate) const fn stores_unit_norm(&self) -> bool {
+        crate::index::hnsw::native::CachedSimdDistance::prenormalizes(self.metric)
+    }
+
     /// The score the index gives `vector` once it stores it, for a vector
     /// read from the collection's storage. The graph keeps a Cosine vector
     /// normalized, so the vector is put in that form first — the kernel of
@@ -78,12 +88,13 @@ impl HnswIndex {
     /// scores outside the index, then carry bit for bit the score the
     /// index's own search gives them.
     ///
-    /// Takes no lock of the index: the metric is fixed at construction and
-    /// the stored form is built in a thread-local buffer, so a scan calls
-    /// it under the storage guards it already holds.
+    /// Takes no lock of the index: the stored form is the graph's
+    /// ([`Self::stores_unit_norm`]), fixed at construction, and it is built
+    /// in a thread-local buffer, so a scan calls it under the storage guards
+    /// it already holds.
     #[cfg(feature = "persistence")]
     pub(crate) fn score_as_stored(&self, query: &[f32], vector: &[f32]) -> f32 {
-        if self.metric != crate::DistanceMetric::Cosine {
+        if !self.stores_unit_norm() {
             return self.compute_distance(query, vector);
         }
         STORED_FORM.with(|scratch| {
