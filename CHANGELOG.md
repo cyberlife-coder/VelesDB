@@ -511,8 +511,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or `removeEdge`, or the id the SDK chose for the point it wrote) are
   unchanged.
   What to change: against a velesdb-server, compare `trainPq`'s result with
-  `'trained'` where it was compared with `'PQ training initiated'`; nothing
-  else. A test double or a gateway that answered these routes with `{}` must
+  `'trained'` where it was compared with `'PQ training initiated'`, and
+  narrow a `query()` answer as below. A test double or a gateway that answered these routes with `{}` must
   answer with the route's fields (`{ "results": [] }`, `{ "added": 0 }`,
   `{ "message": "Index deleted", "label": ..., "property": ... }`, a `done`
   event at the end of a traversal stream, `{ "status": "ok" }` from
@@ -538,8 +538,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   node for an aggregation. `result` must now be an object (one row) or a
   list (groups), `meta` is read like a SELECT's and returned, and an
   aggregation's `stats` is the new `AggregationStats` type, which has no
-  `scannedNodes`. What to change: read an aggregation's row count from
-  `meta.count`, not `stats.scannedNodes`; a test double answering
+  `scannedNodes`. What to change: `db.query()` answers `QueryApiResponse`,
+  and `stats.scannedNodes` is now on its rows member only, so
+  `answer.stats.scannedNodes` no longer compiles on the union — in a SELECT
+  caller too, whose code compiled against 8.2.0. Narrow the answer with the
+  new `isAggregationResponse(answer)` first (`if
+  (!isAggregationResponse(answer)) { answer.stats.scannedNodes }`), and read
+  an aggregation's row count from `meta.count`. A test double answering
   `/aggregate` sends `result`, `timing_ms` and `meta`.
 
 - **BREAKING (TypeScript SDK): the `scroll` cursor is read by the id gate**

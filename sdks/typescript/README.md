@@ -771,6 +771,23 @@ const fused = await db.query('docs',
 );
 ```
 
+`query()` answers a `QueryApiResponse`, one of two shapes: a statement's rows (`QueryResponse`:
+`results`, `stats.scannedNodes`, `tookMs`, `meta`) or an aggregation's answer
+(`AggregationQueryResponse`: `result` — one row's object, or a list of groups — `stats` without a
+scanned-node count, and `meta`, whose `count` is the number of rows). Narrow the answer with
+`isAggregationResponse` before reading a field only one of them has:
+
+```typescript
+import { isAggregationResponse } from '@wiscale/velesdb-sdk';
+
+const answer = await db.query('documents', 'SELECT * FROM documents LIMIT 5');
+if (isAggregationResponse(answer)) {
+  console.log(answer.result, answer.meta?.count);
+} else {
+  console.log(answer.results, answer.stats.scannedNodes);
+}
+```
+
 `query()` takes no options: core's `QueryRequest` is `query`, `params` and `collection`. The server's query timeout is its guard-rails `timeoutMs` (`db.updateGuardRails`).
 
 > **WASM backend:** The number of rows is the statement's `LIMIT`, capped at core's 100,000, or core's default of 10: `params.k` is not read, as on REST. A `LIMIT` value core's u64 parser refuses — `LIMIT -1`, `LIMIT +5`, `LIMIT 1e3`, or one too large for a u64 — is refused with `BAD_REQUEST`, as core's parser refuses it; clauses the backend does not evaluate stay `NOT_SUPPORTED`. An executor error core defines keeps core's code as its typed error, on `query()` and `matchQuery()` alike — the binding throws it with the code of core's error, which the SDK reads from `error.code`, never from the message: a `$name` the statement references but `params` does not bind, or binds to a value its position cannot take, is a `QueryParameterError` (`VELES-038`), as REST's `VELESQL_PARAMETER_ERROR` is; a statement core's validator refuses a `QueryError` (`VELES-010`, its `[Vnnn]` code in the message), as are the `INSERT`/`UPDATE` refusals core words the same way; any query vector (`NEAR`, `NEAR_FUSED`, `similarity()`, `matchQuery()`'s vector) on a metadata-only collection a `SearchNotSupportedError` (`VELES-015`); a query vector of another dimension a `DimensionMismatchError` (`VELES-004`) — both checked before any row is read, whatever the operator, the `NOT`/`OR` around the leaf or the rows that would match, as core checks them; a `matchQuery()` whose `_collection` names no collection a `CollectionNotFoundError` (`VELES-002`), and one that is not a non-empty string a `QueryParameterError`; a refusal of the binding's own — a statement core runs and the binding does not — stays `BAD_REQUEST`.
