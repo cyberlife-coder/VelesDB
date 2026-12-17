@@ -91,7 +91,7 @@ GLUED = [
 
 
 @pytest.mark.parametrize("statement, word, keyword", GLUED, ids=[word for _, word, _ in GLUED])
-def test_a_keyword_glued_into_a_word_is_refused_and_the_backtick_escape_named(statement, word, keyword):
+def test_a_keyword_glued_into_a_word_is_refused_and_both_remedies_named(statement, word, keyword):
     _parses(statement)
 
     for check in (
@@ -102,8 +102,9 @@ def test_a_keyword_glued_into_a_word_is_refused_and_the_backtick_escape_named(st
             check()
         message = str(refusal.value)
         assert f"the word {word!r} holds {keyword}" in message
-        assert f"`{word}`" in message and "backticks" in message
-        assert "Database.execute_query" in message
+        assert f"if it is a column, property or AS alias name, quote it with backticks (`{word}`)" in message
+        assert NO_QUOTED_FORM in message
+        assert "Database.execute_query" in message and "read_collections()" in message
 
 
 @pytest.mark.parametrize(
@@ -125,8 +126,45 @@ def test_a_bare_name_holding_a_keyword_is_refused_with_its_escape():
     statement = "SELECT * FROM docs WHERE selected = 1 LIMIT 5"
     _parses(statement)
 
-    with pytest.raises(ValueError, match=r"quote a name that holds it with backticks \(`selected`\)"):
+    with pytest.raises(ValueError, match=r"quote it with backticks \(`selected`\)"):
         admit_read_statement("query", statement, OWN)
+
+
+# Review r5 M1 (probe p6): the message promised a backtick escape for every
+# name, but the grammar has no quoted form for a label, a relationship type,
+# a node alias, an @collection or a similarity() field: the quoted statement
+# does not parse.
+NO_QUOTED_FORM = (
+    "VelesQL has no quoted form for a label, a relationship type, a node alias, "
+    "an @collection or a similarity() field"
+)
+UNQUOTABLE = [
+    ("MATCH (a:Selection) RETURN a LIMIT 5", "MATCH (a:`Selection`) RETURN a LIMIT 5", "Selection"),
+    ("MATCH (a)-[:JOINED]->(b) RETURN a, b LIMIT 5", "MATCH (a)-[:`JOINED`]->(b) RETURN a, b LIMIT 5", "JOINED"),
+    (
+        "MATCH (selected)-[:KNOWS]->(b) RETURN selected LIMIT 5",
+        "MATCH (`selected`)-[:KNOWS]->(b) RETURN `selected` LIMIT 5",
+        "selected",
+    ),
+    (
+        "SELECT * FROM docs WHERE similarity(selection_vec, $v) > 0.5 LIMIT 5",
+        "SELECT * FROM docs WHERE similarity(`selection_vec`, $v) > 0.5 LIMIT 5",
+        "selection_vec",
+    ),
+]
+
+
+@pytest.mark.parametrize("statement, quoted, word", UNQUOTABLE, ids=[word for _, _, word in UNQUOTABLE])
+def test_a_name_with_no_quoted_form_is_sent_to_the_remedy_that_works(statement, quoted, word):
+    _parses(statement)
+    with pytest.raises(velesdb.VelesQLSyntaxError):
+        velesdb.VelesQL.parse(quoted)
+
+    message = _refusal(lambda: admit_collections("match_query", statement, OWN))
+
+    assert NO_QUOTED_FORM in message
+    assert "run the statement through Database.execute_query" in message
+    assert "read_collections()" in message
 
 
 # Review r5 H1 (probes p1, p3, p7): each was admitted and ran the other

@@ -376,9 +376,11 @@ def admit_collections(method: str, query_str: str, collection_name: str) -> None
     A ``MATCH`` node annotation (``(a@name)``) is admitted when it names the
     store's collection. The grammar matches its keywords without a word
     boundary (``UNIONSELECT`` is ``UNION`` then ``SELECT``), so a bare word
-    holding one of those keywords is refused as well; the message names the
-    backtick escape for a name. Those statements run through
-    ``Database.execute_query``.
+    holding one of those keywords is refused as well. The message names the
+    backtick escape for a column, property or ``AS`` alias name only: the
+    grammar has no quoted form for a label, a relationship type, a node
+    alias, an ``@collection`` or a ``similarity()`` field. Those statements
+    run through ``Database.execute_query``.
 
     Raises:
         ValueError: naming the store's collection and what was refused.
@@ -445,9 +447,11 @@ def _refuse_glued_keyword(method: str, tokens: List[Token], collection_name: str
                 f"{method}() runs on this store's collection {collection_name!r}, and "
                 f"the word {token.text!r} holds {keyword}, which VelesQL reads as a "
                 "keyword even inside a word, so the statement may read a collection "
-                "its parse does not name and cannot be checked: quote a name that "
-                f"holds it with backticks (`{token.text}`), or run the statement "
-                "through Database.execute_query"
+                "its parse does not name and cannot be checked: if it is a column, "
+                f"property or AS alias name, quote it with backticks (`{token.text}`); "
+                "VelesQL has no quoted form for a label, a relationship type, a node "
+                "alias, an @collection or a similarity() field, so for those "
+                f"{ENGINE_REMEDY}"
             )
 
 

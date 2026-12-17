@@ -447,10 +447,15 @@ by "a collection the parse names that is not the store's"):
   `EXCEPT`, and a subquery (any `SELECT` past the statement's own) — run
   those through `Database.execute_query`;
 - a bare word that holds `SELECT`, `UNION`, `INTERSECT`, `EXCEPT` or `JOIN`
-  inside it (`UNIONSELECT`, `DESCUNION`, `LEFTJOIN`, `selected`): the
-  grammar matches its keywords without a word boundary, so the word may be
-  one of those constructs. Quote a name that holds one with backticks
-  (`` `selected` ``);
+  anywhere inside it (`UNIONSELECT`, `DESCUNION`, `LEFTJOIN`, `selected`,
+  `intersection_count`, `a.joined_at`, a `:Selection` label, a `:JOINED`
+  relationship type): the grammar matches its keywords without a word
+  boundary, so the word may be one of those constructs. A column, property
+  or `AS` alias name that holds one can be backtick-quoted
+  (`` `selected` ``). VelesQL has no quoted form for a label, a
+  relationship type, a node alias, an `@collection` or a `similarity()`
+  field, so a statement with such a name runs through
+  `Database.execute_query` (or on a `velesdb` with `read_collections()`);
 - a `--` or a `/*` anywhere in the statement — a comment, an edge arrow
   such as `<--` in a `MATCH`, or inside a literal or a name: the fallback
   does not read comments (a `-->` is one, and a quote inside it could hide

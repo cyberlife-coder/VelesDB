@@ -370,8 +370,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   boundary (`UNIONSELECT` is `UNION` then `SELECT`; `DESCUNION`, `trueUNION`
   and `LEFTJOIN` end a clause and start a compound query or a join), so a
   bare word that holds `SELECT`, `UNION`, `INTERSECT`, `EXCEPT` or `JOIN`
-  is refused too, and the message names the backtick escape for a name
-  that holds one (`` `selected` ``). `SELECT EDGES` is refused as not supported here,
+  is refused too. The message names the backtick escape (`` `selected` ``)
+  for a column, property or `AS` alias name only: VelesQL has no quoted
+  form for a label, a relationship type, a node alias, an `@collection` or
+  a `similarity()` field (review r5: the message promised one, and the
+  quoted statement did not parse), so for those it names
+  `Database.execute_query`. `SELECT EDGES` is refused as not supported here,
   read from the statement's real head (`SELECTEDGES`, `SELECT EDGESFROM`,
   and after `LET` clauses alike)
   (it reads edges, not points). `match_query()` and `explain()` refuse the
@@ -387,8 +391,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `store.aggregate`.
   **What to change:** run DDL and DML, `SELECT EDGES`, a `JOIN`, a
   compound query, a subquery and a `MATCH` annotating another collection
-  through `velesdb.Database.execute_query`; backtick-quote a bare name that
-  holds `SELECT`, `UNION`, `INTERSECT`, `EXCEPT` or `JOIN`; on a `velesdb`
+  through `velesdb.Database.execute_query`; backtick-quote a column,
+  property or `AS` alias name that holds `SELECT`, `UNION`, `INTERSECT`,
+  `EXCEPT` or `JOIN`, and run a statement whose label, relationship type,
+  node alias or `similarity()` field holds one through `execute_query`; on a `velesdb`
   without `read_collections()` (8.2.0), drop every `--` comment and run a
   statement that needs a `--` or `/*` (a `MATCH` with `<--`, a literal
   holding one) through `Database.execute_query`; drop a `_collection`
