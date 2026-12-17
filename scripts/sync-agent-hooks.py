@@ -67,6 +67,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import re
 import shutil
@@ -84,6 +85,7 @@ if _HERE not in sys.path:
 # names for the wizard and the installer's tests, as before the split.
 from agent_hooks_registry import (  # noqa: E402,F401
     HOST_DIRS,
+    client_root,
     devin_root,
     entry_state,
     hooks_for,
@@ -101,9 +103,11 @@ from agent_hooks_registry import (  # noqa: E402,F401
     write_settings,
 )
 from agent_hooks_staging import (  # noqa: E402
+    failure_reason,
     stage_all,
     stage_refusal,
     unusable_path,
+    unwritable_path,
 )
 
 REPO = Path(__file__).resolve().parents[1]
@@ -386,15 +390,48 @@ def _link_refusal(client: str) -> "str | None":
 def _unsafe_destination(client: str, installing: bool) -> "str | None":
     """Why the registry or the hook tree may not be written, or `None`.
 
-    Read off the paths alone: what `_link_refusal` refuses, and for an
-    install a directory either is to be created in that cannot be (a link
-    to nothing, or a file). An uninstall creates nothing: where no
-    directory can be, nothing is installed and it has nothing to do.
+    Read off the paths alone: what `_link_refusal` refuses; for an install
+    a directory either is to be created in that cannot be (a link to
+    nothing, or a file) — an uninstall creates nothing: where no directory
+    can be, nothing is installed and it has nothing to do; and, in both, a
+    directory written in that cannot be written.
     """
     refusal = _link_refusal(client)
-    if refusal is not None or not installing:
+    if refusal is None and installing:
+        refusal = unusable_path(settings_path(client).parent) or unusable_path(hooks_target(client).parent)
+    if refusal is not None:
         return refusal
-    return unusable_path(settings_path(client).parent) or unusable_path(hooks_target(client).parent)
+    found = (unwritable_path(path) for path in _written_directories(client, installing))
+    return next((message for message in found if message is not None), None)
+
+
+def _written_directories(client: str, installing: bool) -> "list[Path]":
+    """The directories an install or an uninstall of CLIENT writes in.
+
+    An install writes beside the registry and beside the hook tree (each
+    directory created as needed, so its nearest existing ancestor is what
+    is written), and empties the tree it replaces; an uninstall writes only
+    where it finds something: beside an existing registry, and in every
+    directory of an existing tree and beside it.
+    """
+    registry, tree = settings_write_target(client), hooks_target(client)
+    found = [registry.parent] if installing or registry.is_file() else []
+    if installing or tree.is_dir():
+        found.append(tree.parent)
+    if tree.is_dir():
+        found += [tree, *(path for path in tree.rglob("*") if path.is_dir())]
+    return found
+
+
+@contextlib.contextmanager
+def _writing(path: Path):
+    """Name PATH in an `OSError` raised while it is written that names no file."""
+    try:
+        yield
+    except OSError as exc:
+        if exc.filename is None:
+            exc.filename = str(path)
+        raise
 
 
 def _print_states(
@@ -501,8 +538,10 @@ def run_install(dry_run: bool, client: str = "claude") -> int:
     if dry_run:
         _print_install_plan(client, drifted + absent, extras, extra_entries)
         return 0
-    install_scripts(client)
-    write_settings(merge_entries(read_settings(client), client), client)
+    with _writing(hooks_target(client)):
+        install_scripts(client)
+    with _writing(settings_path(client)):
+        write_settings(merge_entries(read_settings(client), client), client)
     for _event, script in hooks_for(client):
         print(f"  installed {script}")
     print(f"  reconciled {len(hooks_for(client))} entr(y/ies) in {settings_path(client).name}")
@@ -523,8 +562,10 @@ def run_uninstall(dry_run: bool, client: str = "claude") -> int:
         print(f"  would remove {len(hooks_for(client))} entr(y/ies) from {settings_path(client)}")
         return 0
     if registry.is_file():
-        write_settings(strip_entries(read_settings(client), client), client)
-    uninstall_scripts(client)
+        with _writing(registry):
+            write_settings(strip_entries(read_settings(client), client), client)
+    with _writing(target):
+        uninstall_scripts(client)
     print(f"  removed shipped hook files from {target}")
     print(f"  removed {len(hooks_for(client))} entr(y/ies) from {settings_path(client).name}")
     return 0
@@ -651,13 +692,24 @@ def main(argv: "list[str] | None" = None) -> int:
     for client in clients:
         if len(clients) > 1:
             print(f"{client}:")
-        if args.check:
-            results.append(run_check(args.strict, client))
-        elif args.uninstall:
-            results.append(run_uninstall(args.dry_run, client))
-        else:
-            results.append(run_install(args.dry_run, client))
+        try:
+            results.append(_run_client(args, client))
+        except OSError as exc:
+            # Checked before any client was written, a write can still fail
+            # (a full disk, a race): it is named, and no later client is written.
+            mode = "--uninstall" if args.uninstall else "--install"
+            print(f"{mode} --client {client}: {failure_reason(exc, client_root(client))}", file=sys.stderr)
+            return 1
     return max(results, default=0)
+
+
+def _run_client(args: argparse.Namespace, client: str) -> int:
+    """Run the mode ARGS chose for one client."""
+    if args.check:
+        return run_check(args.strict, client)
+    if args.uninstall:
+        return run_uninstall(args.dry_run, client)
+    return run_install(args.dry_run, client)
 
 
 if __name__ == "__main__":

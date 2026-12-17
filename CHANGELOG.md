@@ -2707,14 +2707,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   create under a file or a broken link — an uninstall creates none, so a
   client root that is a file or a link to nothing is a client with nothing
   installed: `--uninstall` has nothing to do and `--check` reports its
-  hooks absent, as before) and, for an install, its source tree, checked as `--stage`
+  hooks absent, as before; and a directory the mode writes in that the user
+  cannot write — review r6: it ended in a `PermissionError` traceback,
+  after `--client all` had written the earlier clients, while its dry run
+  passed) and, for an install, its source tree, checked as `--stage`
   checks it (review r6: no committed `lib/common.sh`, a shared library
   that is readable UTF-8 and composes; a malformed one used to fail only
   once `~/.codex/hooks` had been created, and a dry run passed) — so `--client all`
   writes nothing when a later client refuses (review r5: the destinations
   were checked as each client was written, after the earlier ones), and
   its dry run refuses what its real run refuses; the wizard's
-  `hooks <client>: FAILED` status carries the refusal. Foreign content of
+  `hooks <client>: FAILED` status carries the refusal. A write that fails
+  all the same (a full disk, a race) is refused by name —
+  `--install --client codex: Permission denied (~/.codex/hooks.json)` —
+  exit 1, and no later client is written. Foreign content of
   the right shape (a handler without a `command`, such as a prompt hook) is
   kept as before. **What to change:** fix or move a registry the installer
   names, then run it again.

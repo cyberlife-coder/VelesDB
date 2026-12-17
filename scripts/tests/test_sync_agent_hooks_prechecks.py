@@ -14,11 +14,18 @@ client passes before any client is written:
   `--check` and `--uninstall` too, which create nothing. A client root that
   is a file or a dangling link is a client that is not installed: `--check`
   reports it absent, as on develop, and `--uninstall` has nothing to do.
+* M2: nothing checked that the directories written in can be written. A
+  registry directory or hook tree the user cannot write ended in a
+  `PermissionError` traceback after earlier clients were written. The
+  directories each mode writes in are now checked before any client is
+  written (`os.access`; the container runs as root, so it is stood in
+  for), and an `OSError` while writing all the same is refused by name.
 """
 
 from __future__ import annotations
 
 import contextlib
+import errno
 import io
 import os
 import shutil
@@ -153,6 +160,74 @@ class OnlyAnInstallNeedsItsDirectoriesCreatable(unittest.TestCase):
                     self.assertEqual(code, 1, out + err)
                     self.assertIn(says, err)
                     self.assertTrue(unchanged, "nothing is written")
+
+
+
+def _denying(*denied: Path):
+    """An `os.access` that says no for DENIED and asks the real one otherwise."""
+    real = os.access
+
+    def access(path, mode, *args, **kwargs):
+        return False if Path(path) in denied else real(path, mode, *args, **kwargs)
+
+    return access
+
+
+class EveryDirectoryWrittenInIsCheckedFirst(unittest.TestCase):
+    def setUp(self) -> None:
+        if shutil.which("jq") is None:
+            self.skipTest("jq is not installed: every install is refused for it")
+        self.installer = Installer(self)
+        self.home = self.installer.home
+
+    def refused_in_both_modes(self, mode: str, unwritable: Path) -> None:
+        before = _snapshot(self.home)
+        said = {}
+        for dry_run in ((), ("--dry-run",)):
+            with self.subTest(mode=mode, dry_run=bool(dry_run)):
+                with mock.patch.object(self.installer.module.os, "access", _denying(unwritable)):
+                    code, out, err = self.installer.main(mode, "--client", "all", *dry_run)
+                self.assertEqual(code, 1, out + err)
+                self.assertIn(f"{unwritable} is not writable", err)
+                self.assertEqual(_snapshot(self.home), before, "nothing is written for any client")
+                said[bool(dry_run)] = err
+        self.assertEqual(said[True], said[False], "a dry run refuses what the real run refuses")
+
+    def test_an_install_into_a_directory_it_cannot_write_is_refused(self) -> None:
+        (self.home / ".claude").mkdir()
+        (self.home / ".codex").mkdir()
+        self.refused_in_both_modes("--install", self.home / ".codex")
+
+    def test_an_uninstall_from_a_tree_it_cannot_write_is_refused(self) -> None:
+        self.assertEqual(self.installer.main("--install", "--client", "all")[0], 0)
+        self.refused_in_both_modes("--uninstall", self.home / ".codex" / "hooks" / "velesdb-memory" / "lib")
+
+    def test_an_uninstall_with_nothing_installed_writes_nothing_and_needs_nothing(self) -> None:
+        with mock.patch.object(self.installer.module.os, "access", _denying(self.home)):
+            code, out, err = self.installer.main("--uninstall", "--client", "all")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(_snapshot(self.home), {})
+
+    def test_a_write_that_fails_all_the_same_is_refused_by_name(self) -> None:
+        denied = PermissionError(errno.EACCES, "Permission denied")
+        self.installer.patch(self, "write_settings", mock.Mock(side_effect=denied))
+        code, out, err = self.installer.main("--install", "--client", "codex")
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(err, f"--install --client codex: Permission denied ({self.home / '.codex' / 'hooks.json'})\n")
+
+    def test_a_failed_write_ends_the_run_before_the_next_client(self) -> None:
+        real = self.installer.module.install_scripts
+
+        def codex_cannot(client: str = "claude") -> None:
+            if client == "codex":
+                raise OSError(errno.EROFS, "Read-only file system", "/somewhere/codex")
+            real(client)
+
+        self.installer.patch(self, "install_scripts", codex_cannot)
+        code, out, err = self.installer.main("--install", "--client", "all")
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(err, "--install --client codex: Read-only file system (/somewhere/codex)\n")
+        self.assertFalse((self.home / ".codeium").exists(), "no client after the failure is written")
 
 
 if __name__ == "__main__":
