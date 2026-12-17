@@ -120,7 +120,10 @@ So is a stale stamp line brought up to date by running the bumper at the
 current version: a line a release missed is fixed by the tool that owns it,
 never by hand. The memory line of `ROADMAP.md` was one: the memory release to
 0.18.0, done by hand before the memory train had a bumper, left it naming
-0.17.1. Any other edit of a stamp line is refused, on `main` and on `develop`
+0.17.1. Either bumper run at the current version writes the stale lines and
+nothing else: a line already current is left as it is, its date and the rest
+of its sentence included, and a dated line takes the day of the run only where
+its version moves, whichever train runs. Any other edit of a stamp line is refused, on `main` and on `develop`
 alike: a stamp set by hand to any value but the one its bumper writes, half of
 a line brought up, a date changed on a stamped line (the `*Version X.Y.Z --
 Last updated: …*` header of a guide included), a stamp line moved, removed or

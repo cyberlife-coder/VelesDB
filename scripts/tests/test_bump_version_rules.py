@@ -254,7 +254,7 @@ CASES = {
     'doc_last_updated_memory_version': Case(
         1,
         'Last updated: 2026-01-01 (v4.5.6; velesdb-memory 1.2.3)\nvelesdb-memory 1.2.3 shipped it.\n',
-        'Last updated: 2026-01-01 (v4.5.6; velesdb-memory 9.8.7)\nvelesdb-memory 1.2.3 shipped it.\n',
+        'Last updated: 2027-02-03 (v4.5.6; velesdb-memory 9.8.7)\nvelesdb-memory 1.2.3 shipped it.\n',
     ),
     'cargo_lock_memory': Case(
         1,

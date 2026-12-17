@@ -164,28 +164,39 @@ def _stamp_date(line: str, date: "datetime.date") -> str:
 
 
 def _bump_last_updated(text: str, ver: str, date: "datetime.date") -> "tuple[str, int]":
-    """Rewrite the version AND the date on the single `Last updated: ...`
-    stamp line. A version-only rewrite used to produce stamps claiming a
-    version that did not exist on the stamped date (the bump leaves the date
-    behind); bumping both keeps the stamp meaning "doc revision at bump time".
+    """Move the version of the single `Last updated: ...` stamp line, and date it.
 
-    Prefer the disambiguated `VelesDB vX.Y.Z`; otherwise the first `(vX.Y.Z`.
+    A version-only rewrite used to produce stamps claiming a version that did
+    not exist on the stamped date; moving both keeps the stamp meaning "doc
+    revision at bump time". Prefer the disambiguated `VelesDB vX.Y.Z`;
+    otherwise the first `(vX.Y.Z`.
     """
     # Case-insensitive and tolerant of markdown bold (`**Last Updated**:`).
-    m = re.search(r"(?i)last updated\*{0,2}:[^\n]*", text)
-    if not m:
+    line = re.search(r"(?i)last updated\*{0,2}:[^\n]*", text)
+    prefix = r"(VelesDB v)" if line and re.search(r"VelesDB v" + VERSION_RE, line.group(0)) else r"(\(v)"
+    return _move_dated_line(text, line, prefix + VERSION_RE, ver, date)
+
+
+def _bump_last_updated_memory(text: str, ver: str, date: "datetime.date") -> "tuple[str, int]":
+    """The same for the memory version a `Last updated:` line names."""
+    line = re.search(r"Last updated:[^\n]*velesdb-memory\s+" + VERSION_RE + r"[^\n]*", text)
+    return _move_dated_line(text, line, r"(velesdb-memory\s+)" + VERSION_RE, ver, date)
+
+
+def _move_dated_line(text: str, line: "re.Match[str] | None", pattern: str, ver: str, date: "datetime.date") -> "tuple[str, int]":
+    """Move the version `pattern` captures on a dated line; the line takes `date` only if its version moves.
+
+    One policy for both trains: a run at the version the line already carries
+    writes nothing, its day included. The count is the match, not the change:
+    a run to the version a line holds is a no-op, not a MISS.
+    """
+    if line is None:
         return text, 0
-    line = m.group(0)
-    # Count the MATCH, not whether the text changed — a re-bump to the same
-    # version is a legitimate no-op match (count 1), not a MISS (count 0).
-    if re.search(r"VelesDB v" + VERSION_RE, line):
-        new_line, c = re.subn(r"(VelesDB v)" + VERSION_RE, r"\g<1>" + ver, line, count=1)
-    else:
-        new_line, c = re.subn(r"(\(v)" + VERSION_RE, r"\g<1>" + ver, line, count=1)
-    if c:
-        new_line = _stamp_date(new_line, date)
-        text = text[: m.start()] + new_line + text[m.end():]
-    return text, c
+    old = line.group(0)
+    new, count = re.subn(pattern, r"\g<1>" + ver, old, count=1)
+    if new != old:
+        new = _stamp_date(new, date)
+    return text[: line.start()] + new + text[line.end() :], count
 
 
 #: The guard's OWN claim name -> the rewrite rule that repairs it. The
@@ -296,9 +307,11 @@ def _bump_roadmap_current(text: str, ver: str) -> "tuple[str, int]":
     bump moved the release and kept the clause, and 8.1.0 and 8.2.0 went out
     with predecessors that were not theirs. A bump does not know what was
     published before, so it drops the clause from the sentence it rewrites
-    instead of carrying it to a release it was not written for.
+    instead of carrying it to a release it was not written for. A run at the
+    release the header already covers writes nothing: the clause goes when
+    the release it was written for does.
     """
-    return ROADMAP_HEADER_RE.subn(r"\g<1>" + ver + r"\g<2>", text, count=1)
+    return ROADMAP_HEADER_RE.subn(lambda m: m.group(0) if m.group(0).startswith("covers v" + ver + " ") else m.group(1) + ver + m.group(2), text, count=1)
 
 
 class _Sub(NamedTuple):
@@ -383,7 +396,6 @@ PATTERN_RULES: "dict[str, tuple[_Sub, ...]]" = {
         _Sub(r"(`velesdb-node v)" + VER + r"(`)", every=True),
         _Sub(r"(@wiscale/velesdb-memory-node@)" + VER, every=True),
     ),
-    "doc_last_updated_memory_version": (_Sub(r"(Last updated:[^\n]*velesdb-memory\s+)" + VER),),
     "cargo_lock_memory": (_Sub(r'(name = "velesdb-memory"\nversion = ")' + VER + r'(")'),),
     "cargo_lock_node": (_Sub(r'(name = "velesdb-node"\nversion = ")' + VER + r'(")'),),
     "memory_cadence": (_Sub(r"(?m)(^\|\s*\*\*`velesdb-memory`\*\*[^\n]*?cadence \(currently )" + VER + r"(\))"),),
@@ -439,6 +451,7 @@ SPECIAL_RULES: "dict[str, Callable[[str, _Bump], tuple[str, int]]]" = {
     "prose_core_version": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["prose_core_version"], bump.ver),
     "prose_memory_version": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["prose_memory_version"], bump.ver),
     "doc_last_updated_version": lambda text, bump: _bump_last_updated(text, bump.ver, bump.date),
+    "doc_last_updated_memory_version": lambda text, bump: _bump_last_updated_memory(text, bump.ver, bump.date),
 }
 
 

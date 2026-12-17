@@ -1642,6 +1642,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request; `scripts/tests/test_docs_only_reach.py` fails if a condition
   comes back on the way to one of them. The compile and test steps of the
   job keep the filter.
+- **A bumper run at the current version writes only what is stale**
+  (tooling, 2026-12-17). The documented fix for a stamp a release left
+  behind is to run its bumper at the current version, and that run rewrote
+  lines that were already current: `bump_version.py 8.2.0` on a tree at
+  8.2.0 re-dated the `Last updated:` lines of `ECOSYSTEM_PARITY.md` and
+  `VELESQL_CONFORMANCE_MATRIX.md` and dropped the clause of the `ROADMAP.md`
+  header, and the stamp guard refused the commit as hand edits. Both
+  bumpers are now idempotent: at the version a line carries they write
+  nothing on it. One date policy holds for both trains on a dated line: it
+  takes the day of the run where its version moves and keeps its day
+  otherwise. The memory bumper moved the `velesdb-memory` version of the
+  parity matrix's `Last updated:` line without dating it, leaving the day of
+  another release beside the new version; it now dates it like the
+  workspace bumper does.
 - **The memory train has a bumper: `bump_version.py --memory X.Y.Z`**
   (tooling, 2026-12-14). `velesdb-memory` and its Node addon version on
   their own, and no script wrote their lines: each memory release was done
