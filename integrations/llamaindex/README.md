@@ -527,7 +527,9 @@ first. Which collections it reads is then decided one of two ways:
 
 - where the installed `velesdb`'s parse names them
   (`ParsedStatement.read_collections()`), that list is the one verdict:
-  every collection it names must be the store's own;
+  every collection it names, and the statement's `FROM`, must be the
+  store's own. An answer that is not a list of non-empty names (or a
+  `read_collections` that is not a method, or raises) is refused by name;
 - on a `velesdb` without it, such as the published 8.2.0 wheel, a
   fail-closed fallback reads the statement token by token (a word inside a
   `'literal'`, or a `"quoted"` or backtick-quoted name, is never taken for

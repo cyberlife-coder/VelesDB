@@ -11,7 +11,7 @@ stood in for here by its own parse, with ``read_collections()`` added.
 
 from __future__ import annotations
 
-from typing import Any, List
+from typing import Any, Callable, List
 
 import pytest
 
@@ -109,3 +109,109 @@ def test_a_binding_without_the_engine_list_keeps_the_fallback():
 
     with pytest.raises(ValueError, match="the word 'selected' holds SELECT"):
         admit_read_statement("query", "SELECT * FROM docs WHERE selected = 1 LIMIT 5", OWN)
+
+
+# Review r5 M2 (probe p5): the seam took whatever read_collections() gave.
+# A str was read letter by letter, a None entry or an empty list admitted
+# FROM other, and an exception or a property escaped unnamed.
+class _Answering(_EngineParse):
+    """The binding's parse, with ``read_collections()`` answering ``answer()``."""
+
+    def __init__(self, parsed: Any, answer: Callable[[], Any]) -> None:
+        super().__init__(parsed, [])
+        self._answer = answer
+
+    def read_collections(self) -> Any:
+        return self._answer()
+
+
+def _boom() -> Any:
+    raise RuntimeError("engine boom")
+
+
+SUBQUERY = "SELECT * FROM docs WHERE x = (SELECT COUNT(*) FROM other)"
+BAD_ANSWERS = [
+    (_boom, SUBQUERY, "read_collections() raised RuntimeError: engine boom"),
+    (lambda: "docs", SUBQUERY, "read_collections() answered 'docs', not a list of collection names"),
+    (lambda: None, SUBQUERY, "read_collections() answered None, not a list of collection names"),
+    (lambda: {"docs"}, SUBQUERY, "read_collections() answered {'docs'}, not a list of collection names"),
+    (lambda: [None], SUBQUERY, "read_collections() answered [None], and None is not a collection name"),
+    (lambda: ["docs", None], SUBQUERY, "answered ['docs', None], and None is not a collection name"),
+    (lambda: ["docs", ""], SUBQUERY, "answered ['docs', ''], and '' is not a collection name"),
+    (lambda: [b"other"], SUBQUERY, "answered [b'other'], and b'other' is not a collection name"),
+]
+
+
+@pytest.mark.parametrize(
+    "answer, statement, problem",
+    BAD_ANSWERS,
+    ids=["raises", "str", "none", "set", "none-entry", "none-after-own", "empty-name", "bytes"],
+)
+def test_an_engine_answer_that_is_not_a_list_of_names_is_refused_by_name(monkeypatch, answer, statement, problem):
+    real = statements._parse
+    monkeypatch.setattr(statements, "_parse", lambda query_str: _Answering(real(query_str), answer))
+
+    for check in (
+        lambda: admit_read_statement("query", statement, OWN),
+        lambda: admit_collections("match_query", statement, OWN),
+        lambda: statements.engine_read_collections(statements._parse(statement)),
+    ):
+        with pytest.raises(ValueError) as refusal:
+            check()
+        message = str(refusal.value)
+        assert "velesdb's ParsedStatement." in message and problem in message
+        assert "Database.execute_query" in message
+
+
+@pytest.mark.parametrize("answer", [lambda: [], lambda: ("docs",)], ids=["empty", "own-tuple"])
+def test_the_from_name_is_a_floor_under_the_engine_list(monkeypatch, answer):
+    real = statements._parse
+    monkeypatch.setattr(statements, "_parse", lambda query_str: _Answering(real(query_str), answer))
+
+    with pytest.raises(ValueError, match="the statement names 'other'"):
+        admit_read_statement("query", "SELECT * FROM other LIMIT 5", OWN)
+    assert admit_read_statement("query", "SELECT * FROM docs LIMIT 5", OWN).kind == READ
+
+
+def test_an_engine_name_is_compared_as_written(engine_reads):
+    engine_reads("DOCS")
+
+    with pytest.raises(ValueError, match="as the engine reads it, names 'DOCS'"):
+        admit_read_statement("query", "SELECT * FROM docs LIMIT 5", OWN)
+
+
+class _AsProperty(_EngineParse):
+    @property
+    def read_collections(self) -> Any:  # type: ignore[override]
+        return ["docs"]
+
+
+class _AsRaisingProperty(_EngineParse):
+    @property
+    def read_collections(self) -> Any:  # type: ignore[override]
+        raise KeyError("x")
+
+
+class _AsValue(_EngineParse):
+    def __init__(self, parsed: Any, reads: List[str]) -> None:
+        super().__init__(parsed, reads)
+        self.read_collections = ["docs"]  # type: ignore[method-assign,assignment]
+
+
+@pytest.mark.parametrize(
+    "double, problem",
+    [
+        (_AsProperty, "read_collections is an attribute, not a method"),
+        (_AsRaisingProperty, "read_collections is an attribute, not a method"),
+        (_AsValue, "read_collections is a list, not a method"),
+    ],
+    ids=["property", "raising-property", "value"],
+)
+def test_a_read_collections_that_is_not_a_method_is_refused_by_name(monkeypatch, double, problem):
+    real = statements._parse
+    monkeypatch.setattr(statements, "_parse", lambda query_str: double(real(query_str), ["docs"]))
+
+    with pytest.raises(ValueError) as refusal:
+        admit_read_statement("query", "SELECT * FROM docs LIMIT 5", OWN)
+
+    assert problem in str(refusal.value)

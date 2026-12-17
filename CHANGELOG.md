@@ -349,8 +349,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a `ValueError` before anything runs. Where the installed `velesdb`'s
   parse names the collections a statement reads
   (`ParsedStatement.read_collections()`), that list is the one verdict and
-  every collection in it must be the store's own; no published wheel has it
-  yet. Otherwise, on 8.2.0 and the binding built from this tree today, the
+  every collection in it must be the store's own, as must the `FROM`; an
+  answer that is not a list of non-empty names, a `read_collections` that
+  is not a method, and one that raises are refused by name (review r5: a
+  `str` answer was read letter by letter, and `[]` or `[None]` admitted
+  `FROM other`). No published wheel has it yet. Otherwise, on 8.2.0 and the binding built from this tree today, the
   collections are read fail-closed. That fallback does not read comments: a
   `--` or a `/*` anywhere in the text — a comment, an edge arrow such as
   `<--`, or inside a literal or a name — is refused before anything else

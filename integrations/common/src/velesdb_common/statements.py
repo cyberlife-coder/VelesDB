@@ -11,6 +11,7 @@ refused, or raised, by name — the same on every binding.
 
 from __future__ import annotations
 
+import inspect
 import re
 from dataclasses import dataclass
 from typing import Any, Iterator, List, Optional, Tuple
@@ -389,6 +390,9 @@ def admit_collections(method: str, query_str: str, collection_name: str) -> None
     _admit_tokens(method, tokens, parsed, reads, collection_name)
 
 
+_ABSENT = object()
+
+
 def engine_read_collections(parsed: Any) -> Optional[List[str]]:
     """The collections the engine's parse says a statement reads, if it says.
 
@@ -396,9 +400,45 @@ def engine_read_collections(parsed: Any) -> Optional[List[str]]:
     every collection a statement reads (``FROM``, ``JOIN``, subqueries in
     any clause, compound branches, ``MATCH`` annotations); ``None`` on a
     binding without it, such as the published 8.2.0 wheel.
+
+    Raises:
+        ValueError: ``read_collections`` is there but is not a method, the
+            call raised, or its answer is not a list (or tuple) of non-empty
+            ``str`` names — named, never read as a verdict.
     """
-    reader = getattr(parsed, "read_collections", None)
-    return list(reader()) if callable(reader) else None
+    static = inspect.getattr_static(parsed, "read_collections", _ABSENT)
+    if static is _ABSENT:
+        return None
+    if inspect.isdatadescriptor(static):
+        raise _engine_refusal("read_collections is an attribute, not a method")
+    reader = getattr(parsed, "read_collections")
+    if not callable(reader):
+        raise _engine_refusal(f"read_collections is a {type(reader).__name__}, not a method")
+    try:
+        answer = reader()
+    except Exception as exc:
+        raise _engine_refusal(f"read_collections() raised {type(exc).__name__}: {exc}") from exc
+    return _engine_names(answer)
+
+
+def _engine_names(answer: Any) -> List[str]:
+    """``answer`` as collection names, or a refusal naming what is wrong."""
+    if not isinstance(answer, (list, tuple)):
+        raise _engine_refusal(f"read_collections() answered {answer!r}, not a list of collection names")
+    for name in answer:
+        if not isinstance(name, str) or not name:
+            raise _engine_refusal(
+                f"read_collections() answered {list(answer)!r}, and {name!r} is not a collection name"
+            )
+    return list(answer)
+
+
+def _engine_refusal(problem: str) -> ValueError:
+    return ValueError(
+        f"velesdb's ParsedStatement.{problem}, so the collections the statement reads "
+        "cannot be checked: run it through Database.execute_query, or reinstall a "
+        "velesdb whose read_collections() answers a list of names"
+    )
 
 
 def _admit_tokens(
@@ -408,6 +448,7 @@ def _admit_tokens(
     if reads is None:
         _admit_by_fallback(method, tokens, parsed, collection_name)
         return
+    require_own_collection(method, parsed.collection_name, collection_name, "the statement")
     for named in reads:
         require_own_collection(
             method, named, collection_name, "the statement, as the engine reads it,"
