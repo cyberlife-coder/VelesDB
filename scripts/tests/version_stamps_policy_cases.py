@@ -81,6 +81,8 @@ class BumperPolicyTests(unittest.TestCase):
         for before, after in (
             ("Requires velesdb-memory 0.14.0 or later.\n", "Requires velesdb-memory 0.15.0 or later.\n"),
             ("Needs at least velesdb-memory 0.14.0 on the host.\n", "Needs at least velesdb-memory 0.16.0 on the host.\n"),
+            ("Needs at least `@wiscale/velesdb-memory-node@0.14.0`.\n", "Needs at least `@wiscale/velesdb-memory-node@0.16.0`.\n"),
+            ("Any **velesdb-memory 0.14.0** (or later) works.\n", "Any **velesdb-memory 0.15.0** (or later) works.\n"),
             ("Requires velesdb-wasm 8.1.0 or later.\n", "Requires velesdb-wasm 8.0.0 or later.\n"),
         ):
             with self.subTest(before=before):

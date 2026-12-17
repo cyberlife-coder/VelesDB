@@ -59,6 +59,7 @@ import datetime as _dt
 import re
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -118,26 +119,17 @@ MD_INLINE_LINK_RE = re.compile(r"\]\(\s*<?([^)>\s]+)")
 MD_REF_LINK_RE = re.compile(r"(?m)^\s*\[[^\]]+\]:\s*<?([^>\s]+)")
 
 
-class VersionClaim:
+class VersionClaim(NamedTuple):
     """One shape of hardcoded version claim found in documentation."""
 
-    def __init__(
-        self,
-        name: str,
-        crate: str,
-        pattern: "re.Pattern[str]",
-        exact: bool,
-        description: str = "",
-        allow_historical: bool = False,
-    ) -> None:
-        self.name = name
-        self.crate = crate
-        self.pattern = pattern
-        # exact=True  -> the captured X.Y.Z must equal the manifest version.
-        # exact=False -> the captured pin may be a prefix (4, 4.0, 4.0.0).
-        self.exact = exact
-        self.description = description
-        self.allow_historical = allow_historical
+    name: str
+    crate: str
+    pattern: "re.Pattern[str]"
+    # exact=True  -> the captured X.Y.Z must equal the manifest version.
+    # exact=False -> the captured pin may be a prefix (4, 4.0, 4.0.0).
+    exact: bool
+    description: str = ""
+    allow_historical: bool = False
 
 
 # Old versions remain useful when the prose makes their historical role
@@ -159,8 +151,14 @@ HISTORICAL_VERSION_CONTEXT_RE = re.compile(
 # phrase around the version itself, so `at least two nodes run velesdb-core
 # X.Y.Z` stays a current claim. `since X.Y.Z` is read above. One list for the
 # guard and for the release bumper, which asks this module. `\0` stands
-# for the version in its sentence.
-MINIMUM_VERSION_RE = re.compile(r"(?:\bat\s+least|>=|≥)\s*\0|\0\s*or\s+(?:later|newer|above|higher)\b", re.IGNORECASE)
+# for the version in its sentence; the marks of code and bold around it, a
+# package scope before it, brackets and `X+` after it are the page's
+# formatting. `or higher-level` is no floor.
+MINIMUM_VERSION_RE = re.compile(
+    r"(?:\bat\s+least|>=|≥)[\s`*_]*(?:@[\w-]+/)?\0"
+    r"|\0[`*_]*(?:\+(?![\w.])|\s*\(?or\s+(?:later|newer|above|higher)(?![\w-]))",
+    re.IGNORECASE,
+)
 
 # Sentence and paragraph boundaries, used to scope the search above. A version
 # number is `1.2.3`, never `1. 2. 3`, so a sentence break cannot fall inside

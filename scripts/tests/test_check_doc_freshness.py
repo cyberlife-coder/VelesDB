@@ -391,6 +391,22 @@ class VersionGuardTests(FreshnessGuardTestCase):
         self.write("docs/ALPHA.md", ALPHA_CLEAN + floors)
         self.assertGuardPasses("versions")
 
+    def test_a_formatted_floor_is_a_floor(self) -> None:
+        # r5 L3: the floor as pages write it, in code or bold, in brackets, or `X+`.
+        floors = (
+            "\nRequires `velesdb-wasm 3.12.0` or later.\n"
+            "Needs at least **VelesDB 2.1.0** on the page.\n"
+            "Install velesdb-core 3.0.0 (or later) first.\n"
+            "Any velesdb-memory 0.9.0+ build reads it.\n"
+            "Pin at least `@wiscale/velesdb-memory-node@0.9.0` here.\n"
+        )
+        self.write("docs/ALPHA.md", ALPHA_CLEAN + floors)
+        self.assertGuardPasses("versions")
+
+    def test_a_word_that_starts_with_a_floor_word_is_no_floor(self) -> None:
+        self.write("docs/ALPHA.md", ALPHA_CLEAN + "\nUse velesdb-core 3.12.0 or higher-level bindings.\n")
+        self.assertGuardFails("versions", "[prose-core-version]", "says 3.12.0")
+
     def test_a_release_tag_named_as_history_is_not_a_current_claim(self) -> None:
         # r5 M2: the tag claim follows the history rule of the prose claims.
         self.write("docs/ALPHA.md", ALPHA_CLEAN + "\nThe bug was fixed in the velesdb-memory-v0.9.0 tag.\n")

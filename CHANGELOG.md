@@ -1642,6 +1642,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request; `scripts/tests/test_docs_only_reach.py` fails if a condition
   comes back on the way to one of them. The compile and test steps of the
   job keep the filter.
+- **A floor is read as a page writes it** (tooling, 2026-12-17). The floor
+  test of the docs freshness guard, which the bumpers and the stamp guard
+  also apply, missed a floor in code or bold (`` `velesdb-wasm 8.1.0` or
+  later ``, `at least **VelesDB 8.1.0**`), behind a package scope (`at least
+  @wiscale/velesdb-memory-node@0.14.0`), in brackets (`(or later)`) or
+  written `8.1.0+`, and took `velesdb-core 8.2.0 or higher-level bindings`
+  for one. It reads all of these as a page means them now; no claim of the
+  tree changes reading.
 - **A floor is prose to the stamp guard on both trains** (tooling,
   2026-12-17). The floor entry below said the stamp guard reads a minimum
   version as prose; that held for the workspace only. The guard reads every
