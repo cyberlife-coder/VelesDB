@@ -2,6 +2,7 @@
 //! it, whatever the depth it reads to.
 
 use crate::distance::DistanceMetric;
+use crate::index::hnsw::index::rerank::take_rescorings;
 use crate::index::hnsw::index::{HnswIndex, IndexRowScores, NativeSearch};
 use crate::index::VectorIndex;
 use crate::scored_result::ScoredResult;
@@ -322,17 +323,31 @@ fn a_near_score_refuses_another_dimension_and_ranks_a_nan_last() {
 /// A forced rerank scores each candidate on its stored vector once: the
 /// search that finds the candidates already did where the index keeps exact
 /// distances, and the rerank does where the index returns the graph's
-/// score.
+/// score. Observed at the rescoring itself: the rows the forced rerank
+/// rescores are those the search that finds its candidates rescores, and no
+/// more; on an index without exact distances, each candidate once.
 #[test]
 fn a_forced_rerank_scores_each_candidate_once() {
     let query = query();
+    let rescored = |rescorings: Vec<(bool, usize)>| -> usize {
+        rescorings.iter().map(|&(_, rows)| rows).sum()
+    };
     for metric in [DistanceMetric::Cosine, DistanceMetric::Jaccard] {
         let exact = index(metric);
         for quality in QUALITIES {
-            let (rows, rescored) = exact
-                .search_forced_rerank(&query, 10, 40, quality)
+            take_rescorings();
+            exact
+                .search_with_quality_needing(&query, 40, 10, quality)
+                .expect("test: search");
+            let by_the_search = rescored(take_rescorings());
+            let rows = exact
+                .search_with_rerank_quality(&query, 10, 40, quality)
                 .expect("test: forced rerank");
-            assert_eq!(rescored, 0, "{metric:?} {quality:?}");
+            assert_eq!(
+                rescored(take_rescorings()),
+                by_the_search,
+                "{metric:?} {quality:?}"
+            );
             assert_eq!(rows.len(), 10, "{metric:?} {quality:?}");
             assert_eq!(
                 bits(&rows),
@@ -341,10 +356,11 @@ fn a_forced_rerank_scores_each_candidate_once() {
             );
         }
         let graph = fast_insert_index(metric);
-        let (rows, rescored) = graph
-            .search_forced_rerank(&query, 10, 40, SearchQuality::Balanced)
+        take_rescorings();
+        let rows = graph
+            .search_with_rerank_quality(&query, 10, 40, SearchQuality::Balanced)
             .expect("test: forced rerank");
-        assert_eq!(rescored, 40, "{metric:?}");
+        assert_eq!(rescored(take_rescorings()), 40, "{metric:?}");
         assert_eq!(bits(&rows), on_stored_vectors(&graph, &rows), "{metric:?}");
     }
 }

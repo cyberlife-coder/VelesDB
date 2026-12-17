@@ -89,36 +89,22 @@ impl HnswIndex {
         rerank_k: usize,
         initial_quality: SearchQuality,
     ) -> crate::error::Result<Vec<ScoredResult>> {
-        let (rows, _) = self.search_forced_rerank(query, k, rerank_k, initial_quality)?;
-        Ok(rows)
-    }
-
-    /// [`Self::search_with_rerank_quality`], and the number of candidates it
-    /// scored on their stored vectors itself: none when the search that
-    /// found them already did, so that no candidate is scored twice.
-    pub(super) fn search_forced_rerank(
-        &self,
-        query: &[f32],
-        k: usize,
-        rerank_k: usize,
-        initial_quality: SearchQuality,
-    ) -> crate::error::Result<(Vec<ScoredResult>, usize)> {
         self.validate_dimension(query)?;
 
         // `Perfect` stays exhaustive: its scan scores every stored vector.
         let mut candidates =
             self.search_with_quality_needing(query, rerank_k, k, initial_quality)?;
-        // The search says who scored its rows: only the graph's scores are
+        // Each candidate is scored on its stored vector once. The search
+        // says who scored its rows: only the graph's scores are
         // left to replace. Rows it scored on their stored vectors already
         // come best first by that score.
         let scorer = self.row_scores(NativeSearch::Automatic, initial_quality, rerank_k);
         if scorer != IndexRowScores::Graph {
             candidates.truncate(k);
-            return Ok((candidates, 0));
+            return Ok(candidates);
         }
         let device = self.rescores_on_device(candidates.len());
-        let rows = self.rerank_sort_and_truncate(query, &candidates, k, device);
-        Ok((rows, candidates.len()))
+        Ok(self.rerank_sort_and_truncate(query, &candidates, k, device))
     }
 
     /// Rescores `candidates` on `device` or the host, sorts, truncates, and
@@ -332,7 +318,7 @@ fn record_rescoring(device: bool, rows: usize) {
 
 /// The rescorings of a candidate list run on this thread since the last
 /// call, oldest first: the device each ran on and the rows it scored.
-#[cfg(all(test, feature = "gpu"))]
+#[cfg(test)]
 pub(super) fn take_rescorings() -> Vec<(bool, usize)> {
     RESCORINGS.with(std::cell::RefCell::take)
 }
