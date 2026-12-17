@@ -372,18 +372,28 @@ def collect_states(client: str = "claude") -> "tuple[list[str], list[str], list[
     return fine, drifted, absent
 
 
-def _unsafe_destination(client: str) -> "str | None":
-    """Why the registry or the hook tree may not be written, or `None`.
-
-    Read off the paths alone: a registry that is not a file or a link to
-    one, a hook tree that is a link or holds one, and a directory either is
-    to be created in that cannot be (a link to nothing, or a file).
-    """
+def _link_refusal(client: str) -> "str | None":
+    """A registry that is not a file or a link to one, or a hook tree that
+    is a link or holds one: what no mode follows. `None` otherwise."""
     try:
         settings_write_target(client)
         hooks_write_target(client)
     except SystemExit as exc:
         return str(exc)
+    return None
+
+
+def _unsafe_destination(client: str, installing: bool) -> "str | None":
+    """Why the registry or the hook tree may not be written, or `None`.
+
+    Read off the paths alone: what `_link_refusal` refuses, and for an
+    install a directory either is to be created in that cannot be (a link
+    to nothing, or a file). An uninstall creates nothing: where no
+    directory can be, nothing is installed and it has nothing to do.
+    """
+    refusal = _link_refusal(client)
+    if refusal is not None or not installing:
+        return refusal
     return unusable_path(settings_path(client).parent) or unusable_path(hooks_target(client).parent)
 
 
@@ -412,7 +422,7 @@ def _missing_jq(installed: bool) -> "list[str]":
 
 
 def run_check(strict: bool, client: str = "claude") -> int:
-    unsafe = _unsafe_destination(client)
+    unsafe = _link_refusal(client)
     if unsafe is not None:
         print(f"Unsafe agent-hook installation: {unsafe}", file=sys.stderr)
         return 1
@@ -568,7 +578,7 @@ def _client_refusals(client: str, installing: bool) -> "list[str]":
     """CLIENT's full no-write check: its document, its destinations, and for
     an install its source tree — present, and everything `--stage` checks
     of it (`host_refusal`), since an install stages it the same way."""
-    found = [settings_refusal(client), _unsafe_destination(client)]
+    found = [settings_refusal(client), _unsafe_destination(client, installing)]
     if installing:
         found.append(_install_refusal(source_for(client)) or host_refusal(client))
     return [message for message in found if message is not None]

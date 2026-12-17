@@ -2703,8 +2703,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `--uninstall`, dry run or not, run every selected client's full
   no-write check before any client is written — its registry document, its
   destinations (a registry that is a directory or a link to nothing, a hook
-  tree that is a link or holds one, a directory to create under a file or a
-  broken link) and, for an install, its source tree, checked as `--stage`
+  tree that is a link or holds one, and for an install a directory to
+  create under a file or a broken link — an uninstall creates none, so a
+  client root that is a file or a link to nothing is a client with nothing
+  installed: `--uninstall` has nothing to do and `--check` reports its
+  hooks absent, as before) and, for an install, its source tree, checked as `--stage`
   checks it (review r6: no committed `lib/common.sh`, a shared library
   that is readable UTF-8 and composes; a malformed one used to fail only
   once `~/.codex/hooks` had been created, and a dry run passed) — so `--client all`

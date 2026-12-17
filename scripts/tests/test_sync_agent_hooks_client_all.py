@@ -61,6 +61,10 @@ def _hooks_is_a_file(home: Path) -> str:
     return str(home / LAST / "hooks")
 
 
+#: Unsafe only for an install: there is no directory to create the tree
+#: in, but an uninstall creates nothing and finds nothing installed there.
+INSTALL_ONLY = {"hooks-is-a-file"}
+
 UNSAFE = {
     "registry-directory": _registry_directory,
     "dangling-registry": _dangling_registry,
@@ -102,6 +106,8 @@ class ClientAllChecksEveryDestinationFirst(unittest.TestCase):
         for name, make_unsafe in UNSAFE.items():
             refusals = {}
             for mode in MODES:
+                if name in INSTALL_ONLY and mode[0] == "--uninstall":
+                    continue
                 with self.subTest(unsafe=name, mode=mode):
                     home = self._home()
                     named = make_unsafe(home)
@@ -118,7 +124,19 @@ class ClientAllChecksEveryDestinationFirst(unittest.TestCase):
                     refusals[mode] = result.stderr.replace(str(home), "HOME")
             with self.subTest(unsafe=name, same_refusal_in_dry_run=True):
                 self.assertEqual(refusals[("--install",)], refusals[("--install", "--dry-run")])
-                self.assertEqual(refusals[("--uninstall",)], refusals[("--uninstall", "--dry-run")])
+                if name not in INSTALL_ONLY:
+                    self.assertEqual(refusals[("--uninstall",)], refusals[("--uninstall", "--dry-run")])
+
+    def test_an_uninstall_writes_nothing_where_a_tree_cannot_be_created(self) -> None:
+        for name in INSTALL_ONLY:
+            for mode in MODES[2:]:
+                with self.subTest(unsafe=name, mode=mode):
+                    home = self._home()
+                    UNSAFE[name](home)
+                    before = _snapshot(home)
+                    result = run(*mode, "--client", "devin", home=home)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(_snapshot(home), before)
 
     def test_every_client_checked_is_named_once(self) -> None:
         home = self._home()
