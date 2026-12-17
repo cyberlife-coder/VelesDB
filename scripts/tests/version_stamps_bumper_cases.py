@@ -136,6 +136,17 @@ class BumperLineTests(unittest.TestCase):
                 self.assertNotIn("no owning version changes", out)
                 self.assertNotIn("writes no date", out)
 
+    def test_a_line_a_moved_train_adds_beside_its_line_in_place_is_added(self):
+        # r6 M1: a memory release that also adds a second copy of the node
+        # footer, the first still in its place, was refused as "a stamp line
+        # moved" (passed at a62ddce3c). Nothing left its place: the copy is
+        # added, and it is the line the release writes.
+        rel, footer = "crates/velesdb-node/README.md", self.NODE.format("0.19.0", "0.19.0", "8.2.0")
+        page = {rel: "# Node\n\n" + self.NODE.format("0.18.0", "0.18.0", "8.2.0")}
+        for after in ("# Node\n\n" + footer + "\nMore.\n\n" + footer, "# Node\n\n" + footer + "\n" + footer):
+            with self.subTest(after=after):
+                self.assertEqual(self.verdict(page, {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', rel: after}), self.PASSED)
+
     def test_prose_moved_past_a_current_stamp_line_is_not_a_stamp_edit(self):
         # The stamp line's text is the one the bumper writes, before and after;
         # a line diff cannot tell this from the paragraph moving, and nothing

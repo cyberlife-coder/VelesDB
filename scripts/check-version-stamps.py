@@ -449,31 +449,48 @@ def page_refusals(sides: Sides, verdict: Verdict) -> "list[tuple[str, str]]":
     removed), and a stamp line added where the base had none is accepted
     only from a train the diff moves, as that train writes it.
     """
+    changed = _changed_blocks(sides)
+    moves = Moves({i for lost, _ in changed for i in lost}, sorted(j for _, extra in changed for j in extra))
+    return [refusal for lost, extra in changed for refusal in _block_refusals(sides, verdict, moves, lost, extra)]
+
+
+def _changed_blocks(sides: Sides) -> "list[tuple[list[int], list[int]]]":
+    """The stamp lines each changed block of the diff leaves unaccounted for, of the base and of the head."""
     blocks = difflib.SequenceMatcher(None, sides.base.lines, sides.now.lines, autojunk=False).get_opcodes()
-    return [refusal for tag, i1, i2, j1, j2 in blocks if tag != "equal" for refusal in _block_refusals(sides, verdict, range(i1, i2), range(j1, j2))]
+    return [_stamp_lines(sides, *_unmatched(sides, range(i1, i2), range(j1, j2))) for tag, i1, i2, j1, j2 in blocks if tag != "equal"]
 
 
-def _block_refusals(sides: Sides, verdict: Verdict, olds: range, news: range) -> "list[tuple[str, str]]":
-    lost, extra = _stamp_lines(sides, *_unmatched(sides, olds, news))
-    refused = [(sides.now.lines[j], _moved_why(sides, j) or (_edit_why(sides, verdict, lost[0], j) if lost else _added_why(sides, verdict, j))) for j in extra]
+class Moves(NamedTuple):
+    """The stamp lines of the page that left their place, and the head's stamp lines no base line accounts for at theirs."""
+
+    gone: "set[int]"
+    arrived: "list[int]"
+
+
+def _block_refusals(sides: Sides, verdict: Verdict, moves: Moves, lost: "list[int]", extra: "list[int]") -> "list[tuple[str, str]]":
+    refused = [(sides.now.lines[j], _moved_why(sides, moves, j) or (_edit_why(sides, verdict, lost[0], j) if lost else _added_why(sides, verdict, j))) for j in extra]
     if refused or not lost:
         return [(line, why) for line, why in refused if why]
-    return [(sides.base.lines[lost[0]], _gone_why(sides, verdict, lost[0]))]
+    return [(sides.base.lines[lost[0]], _gone_why(sides, verdict, moves, lost[0]))]
 
 
 MOVED = "a stamp line moved: the bumpers write it at line {} of the page, where it stood, not at line {}"
 
 
-def _moved_why(sides: Sides, new: int) -> str:
-    """The move, when line `new` is what the bumpers write in place of a stamp line of the base elsewhere; or ""."""
+def _moved_why(sides: Sides, moves: Moves, new: int) -> str:
+    """The move, when line `new` is what the bumpers write in place of a stamp line of the base gone from its place; or "".
+
+    Only a line that left its place can have moved: one the bumpers account
+    for where it stood is still there, and a copy of it elsewhere is added.
+    """
     line = sides.now.lines[new]
-    old = next((i for i in sorted(sides.base.stamps) if _accounted(sides, i, line)), None)
+    old = next((i for i in sorted(moves.gone) if _accounted(sides, i, line)), None)
     return "" if old is None else MOVED.format(old + 1, new + 1)
 
 
-def _gone_why(sides: Sides, verdict: Verdict, old: int) -> str:
+def _gone_why(sides: Sides, verdict: Verdict, moves: Moves, old: int) -> str:
     """Why a stamp line of the base that the diff takes out is refused."""
-    new = next((j for j, line in enumerate(sides.now.lines) if _accounted(sides, old, line)), None)
+    new = next((j for j in moves.arrived if _accounted(sides, old, sides.now.lines[j])), None)
     if new is not None:
         return MOVED.format(old + 1, new + 1)
     return "the line the release writes is gone" if verdict.released else NOTHING_MOVED

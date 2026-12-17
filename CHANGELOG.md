@@ -1642,6 +1642,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request; `scripts/tests/test_docs_only_reach.py` fails if a condition
   comes back on the way to one of them. The compile and test steps of the
   job keep the filter.
+- **A stamp line has moved only when it left its place** (tooling,
+  2026-12-17). The stamp guard named a line a move when it was what the
+  bumpers write for any stamp line of the base, the line still in its place
+  included: a memory release that also added a second copy of the
+  `velesdb-node` README footer, the first copy unmoved, was refused as "a
+  stamp line moved". A line now moved only from a base line the diff takes
+  out of its place; a copy beside a line in place is an added line, accepted
+  when a train the diff moves writes it.
 - **One clock dates a release and bounds its day** (tooling, 2026-12-17).
   The bumpers dated a line with the local day, and the stamp guard refused
   a day after the date of the commit the diff ends on. On a pull request

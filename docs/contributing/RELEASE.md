@@ -126,7 +126,9 @@ commit, and a release can be bumped and checked before it is committed).
 On a line the rule writes no date on, such as a guide's `*Version X.Y.Z --
 Last updated: …*` header, and on a dated line whose version does not move, the
 date stays the one the page had. Lines are paired by place, so a stamp line moved is not
-the line the bumper writes there. A release of either train is therefore
+the line the bumper writes there; it has moved only when it is gone from its
+place, and a copy a moved train writes beside a line still in its place is an
+added line, accepted as that train writes it. A release of either train is therefore
 accepted, since it is what the script writes.
 
 So is a stale stamp line brought up to date by running the bumper at the
