@@ -97,7 +97,7 @@ class Statement:
     grouped: bool = False
 
 
-def _statement(tokens: List[Token], parsed: Any) -> Statement:
+def _statement(tokens: Optional[List[Token]], parsed: Any) -> Statement:
     return Statement(
         kind=_kind(tokens, parsed),
         collection=parsed.collection_name,
@@ -165,25 +165,36 @@ def _parse(query_str: str) -> Any:
         raise ValueError(str(exc)) from exc
 
 
-def _read(query_str: str) -> Tuple[Any, List[Token]]:
-    """The engine's parse of ``query_str`` and its tokens."""
-    return _parse(query_str), lex(query_str)
+def _tokens_if_any(query_str: str) -> Optional[List[Token]]:
+    """The tokens, or ``None`` when the lexer cannot read the statement.
+
+    Where they only classify a statement the engine parsed (never decide
+    its collections), a statement the lexer cannot read — a quote inside a
+    comment — is classified from the parse alone.
+    """
+    try:
+        return lex(query_str)
+    except ValueError:
+        return None
 
 
 def _admission(
     method: str, query_str: str, collection_name: str
-) -> Tuple[Any, Optional[List[str]], List[Token]]:
+) -> Tuple[Any, Optional[List[str]], Optional[List[Token]]]:
     """The parse, the engine's list of read collections (if any), and the tokens.
 
-    Without the engine's list the fallback decides, and it does not read
-    comments: a statement holding ``--`` or ``/*`` is refused before it is
-    lexed (:func:`_refuse_unread_text`).
+    With the engine's list, that list is the only own-collection verdict:
+    the tokens only classify, and a lexer failure is no refusal. Without
+    it the fallback decides, and it does not read comments: a statement
+    holding ``--`` or ``/*`` is refused before it is lexed
+    (:func:`_refuse_unread_text`), and an unreadable one is refused.
     """
     parsed = _parse(query_str)
     reads = engine_read_collections(parsed)
-    if reads is None:
-        _refuse_unread_text(method, query_str, collection_name)
-    return parsed, reads, lex(query_str)
+    if reads is not None:
+        return parsed, reads, _tokens_if_any(query_str)
+    _refuse_unread_text(method, query_str, collection_name)
+    return parsed, None, lex(query_str)
 
 
 #: What the fallback does not read: a ``--`` comment (an edge arrow such as
@@ -223,9 +234,15 @@ def _select_list(tokens: List[Token]) -> List[Token]:
     return listed
 
 
-def _calls_an_aggregate(tokens: List[Token], columns: List[str]) -> bool:
-    """Whether a column the parser names like an aggregate is one, called."""
+def _calls_an_aggregate(tokens: Optional[List[Token]], columns: List[str]) -> bool:
+    """Whether a column the parser names like an aggregate is one, called.
+
+    Without tokens, a column the parser names like an aggregate is taken
+    for one.
+    """
     names = {name.upper() for name in _AGGREGATE_COLUMNS.intersection(columns)}
+    if tokens is None:
+        return bool(names)
     listed = _select_list(tokens)
     return any(
         token.kind == "word" and token.text.upper() in names and after.text == "("
@@ -233,7 +250,7 @@ def _calls_an_aggregate(tokens: List[Token], columns: List[str]) -> bool:
     )
 
 
-def _kind(tokens: List[Token], parsed: Any) -> str:
+def _kind(tokens: Optional[List[Token]], parsed: Any) -> str:
     if parsed.is_ddl():
         return DDL
     if parsed.is_dml():
@@ -294,13 +311,14 @@ def _head(tokens: List[Token]) -> int:
     return index
 
 
-def _selects_edges(tokens: List[Token], parsed: Any) -> bool:
+def _selects_edges(tokens: Optional[List[Token]], parsed: Any) -> bool:
     """Whether the statement is ``SELECT EDGES``, however its head is spelled.
 
     Its keywords have no word boundary (``SELECTEDGES``, ``SELECT
-    EDGESFROM``), and ``LET`` clauses may come first.
+    EDGESFROM``), and ``LET`` clauses may come first. Without tokens it
+    cannot tell, and the statement is refused by its kind instead.
     """
-    if parsed.is_select() or parsed.is_match():
+    if tokens is None or parsed.is_select() or parsed.is_match():
         return False
     head = _head(tokens)
     spelled = "".join(token.text.upper() for token in tokens[head:head + 2] if token.kind == "word")
@@ -322,8 +340,8 @@ def classify(query_str: str) -> Statement:
     Raises:
         ValueError: the statement does not parse; carries the engine's message.
     """
-    parsed, tokens = _read(query_str)
-    return _statement(tokens, parsed)
+    parsed = _parse(query_str)
+    return _statement(_tokens_if_any(query_str), parsed)
 
 
 def admit_read_statement(

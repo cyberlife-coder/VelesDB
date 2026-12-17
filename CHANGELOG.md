@@ -353,7 +353,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answer that is not a list of non-empty names, a `read_collections` that
   is not a method, and one that raises are refused by name (review r5: a
   `str` answer was read letter by letter, and `[]` or `[None]` admitted
-  `FROM other`). No published wheel has it yet. Otherwise, on 8.2.0 and the binding built from this tree today, the
+  `FROM other`). It is then the only own-collection verdict: no rule of
+  the fallback applies, and a statement the lexer cannot read (a quote
+  inside a comment) is classified from the parse instead of being refused.
+  No published wheel has it yet. Otherwise, on 8.2.0 and the binding built from this tree today, the
   collections are read fail-closed. That fallback does not read comments: a
   `--` or a `/*` anywhere in the text — a comment, an edge arrow such as
   `<--`, or inside a literal or a name — is refused before anything else

@@ -19,9 +19,11 @@ velesdb = pytest.importorskip("velesdb")
 
 from velesdb_common import statements  # noqa: E402
 from velesdb_common.statements import (  # noqa: E402
+    AGGREGATE,
     READ,
     admit_collections,
     admit_read_statement,
+    classify,
 )
 
 OWN = "docs"
@@ -215,3 +217,37 @@ def test_a_read_collections_that_is_not_a_method_is_refused_by_name(monkeypatch,
         admit_read_statement("query", "SELECT * FROM docs LIMIT 5", OWN)
 
     assert problem in str(refusal.value)
+
+
+# Review r5 L1 (probe p5): with the engine's list present, the lexer still
+# refused what the engine admitted: a quote in a comment was an
+# "unterminated literal". The engine's list is the only own-collection
+# verdict; a statement the lexer cannot read is classified from the parse.
+ENGINE_ADMITS = [
+    ("SELECT * FROM docs LIMIT 5 --> don't", READ),
+    ("SELECT * FROM docs WHERE x <-- it's\n 5", READ),
+    ("SELECT * FROM docs WHERE `a/*b` = 1 LIMIT 5", READ),
+    ("SELECT * FROM docs WHERE t = 'a--b' LIMIT 5", READ),
+    ("MATCH (a)<--(b) RETURN a LIMIT 5", READ),
+    ("SELECT COUNT(*) FROM docs -- it's the count", AGGREGATE),
+    ("SELECT cat, COUNT(*) FROM docs GROUP BY cat -- don't", AGGREGATE),
+]
+
+
+@pytest.mark.parametrize("statement, kind", ENGINE_ADMITS, ids=[str(index) for index in range(len(ENGINE_ADMITS))])
+def test_no_lexer_rule_refuses_what_the_engine_admits(engine_reads, statement, kind):
+    try:
+        velesdb.VelesQL.parse(statement)
+    except velesdb.VelesQLSyntaxError:
+        pytest.skip("this grammar does not parse the shape")
+    engine_reads(OWN)
+
+    assert admit_read_statement("query", statement, OWN).kind == kind
+    admit_collections("match_query", statement, OWN)
+
+
+def test_classify_reads_a_statement_its_lexer_cannot():
+    statement = "SELECT COUNT(*) FROM docs -- it's the count"
+
+    assert classify(statement).kind == AGGREGATE
+    assert classify("SELECT * FROM docs LIMIT 5 -- don't").kind == READ
