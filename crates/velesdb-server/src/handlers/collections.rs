@@ -41,9 +41,8 @@ pub async fn list_collections(State(state): State<Arc<AppState>>) -> impl IntoRe
     responses(
         (status = 201, description = "Collection created. A directory of that name without `config.json` — a create that did not finish — is first moved aside whole, to `<name>.unreadable-<unix milliseconds>` in the data directory", body = Object),
         (status = 400, description = "Invalid request", body = ErrorResponse),
-        (status = 409, description = "A collection of that name exists", body = ErrorResponse),
-        (status = 422, response = crate::types::MalformedBody),
-        (status = 500, description = "The name's directory holds a collection that could not be opened; the message says why and nothing was changed. DELETE the collection to move its directory aside and free the name", body = ErrorResponse)
+        (status = 409, description = "A collection of that name exists (`VELES-001`), or the name's directory holds a collection that could not be opened (`VELES-039`): the message says why, and that the open retried for the create may have cut a torn WAL tail or moved a sparse index that does not decode aside. DELETE the collection to move its directory aside and free the name", body = ErrorResponse),
+        (status = 422, response = crate::types::MalformedBody)
     )
 )]
 pub async fn create_collection(
@@ -492,7 +491,8 @@ fn sanity_hints(
     responses(
         (status = 200, description = "Collection deleted. A collection on disk that could not be opened, or a directory without `config.json` (a create that did not finish), is dropped too: its directory is moved aside whole, to `<name>.unreadable-<unix milliseconds>` in the data directory, and the name is free", body = Object),
         (status = 404, description = "Collection not found", body = ErrorResponse),
-        (status = 500, description = "The collection's directory could not be removed or moved aside, or the collection could not be opened and its directory is a link; nothing was moved or deleted in that last case", body = ErrorResponse)
+        (status = 409, description = "The collection could not be opened and its directory is a link, which the database does not rename (`VELES-039`); nothing was moved or deleted but what the open retried for the delete may have done", body = ErrorResponse),
+        (status = 500, description = "The collection's directory could not be removed or moved aside", body = ErrorResponse)
     )
 )]
 pub async fn delete_collection(

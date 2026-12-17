@@ -66,6 +66,7 @@ fn every_variant() -> Vec<Error> {
             name: "v".into(),
             reason: "not bound".into(),
         },
+        Error::create_over_unopenable("c", "why"),
     ]
 }
 
@@ -113,6 +114,7 @@ fn variant_index(err: &Error) -> usize {
         Error::IncompatibleSchemaVersion { .. } => 35,
         Error::AccessDenied(_) => 36,
         Error::QueryParameter { .. } => 37,
+        Error::CollectionUnopenable { .. } => 38,
     }
 }
 
@@ -124,7 +126,7 @@ fn test_every_variant_is_listed() {
         indices, expected,
         "every_variant lists each variant once, in order"
     );
-    assert_eq!(indices.len(), 38, "a variant is missing from every_variant");
+    assert_eq!(indices.len(), 39, "a variant is missing from every_variant");
 }
 
 #[test]
@@ -416,6 +418,32 @@ fn test_query_parameter_is_its_own_caller_error() {
     assert!(err.is_caller_error());
     assert!(err.is_recoverable());
     assert_eq!(err.to_string(), "[VELES-038] Query parameter $v: not bound");
+}
+
+#[test]
+fn test_collection_unopenable_is_its_own_conflict() {
+    // A create of a name whose collection cannot be opened, and the delete
+    // of such a collection behind a link, are refused by what is on disk,
+    // not by an engine failure (VELES-006): their own code, a caller-side
+    // conflict that never counts toward a circuit breaker.
+    for err in [
+        Error::create_over_unopenable("c", "config.json: bad"),
+        Error::delete_of_unopenable_link("c", "config.json: bad"),
+    ] {
+        assert_eq!(err.code(), "VELES-039");
+        assert!(err.is_caller_error());
+        assert!(err.is_recoverable());
+        let message = err.to_string();
+        assert!(
+            message
+                .starts_with("[VELES-039] Collection 'c' could not be opened (config.json: bad); "),
+            "{message}"
+        );
+        assert!(
+            message.contains("may have cut a torn WAL tail"),
+            "{message}"
+        );
+    }
 }
 
 // -------------------------------------------------------------------------

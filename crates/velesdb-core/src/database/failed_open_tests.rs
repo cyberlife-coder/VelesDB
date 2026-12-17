@@ -126,7 +126,7 @@ fn a_create_over_a_collection_that_cannot_be_opened_is_refused_with_the_reason()
     let created = create_c(&db);
 
     assert!(
-        matches!(&created, Err(Error::Storage(why)) if why.contains("could not be opened")),
+        matches!(&created, Err(e) if e.code() == "VELES-039" && e.to_string().contains("could not be opened")),
         "the name is not free, and the error says why its collection is not open: {created:?}"
     );
     assert_eq!(
@@ -248,7 +248,7 @@ fn a_collection_whose_config_cannot_be_parsed_at_start_up_is_dropped_by_a_delete
 
     let created = create_c(&db);
     assert!(
-        matches!(&created, Err(Error::Storage(why)) if why.contains("config.json")),
+        matches!(&created, Err(e) if e.code() == "VELES-039" && e.to_string().contains("config.json")),
         "{created:?}"
     );
     db.delete_collection("c").expect("dropped: moved aside");
@@ -284,7 +284,7 @@ fn a_collection_whose_config_cannot_be_parsed_on_the_lazy_path_is_dropped_by_a_d
     );
     let created = create_c(&db);
     assert!(
-        matches!(&created, Err(Error::Storage(why)) if why.contains("config.json")),
+        matches!(&created, Err(e) if e.code() == "VELES-039" && e.to_string().contains("config.json")),
         "{created:?}"
     );
     db.delete_collection("c").expect("dropped: moved aside");
@@ -312,7 +312,7 @@ fn a_delete_refuses_a_collection_behind_a_link_that_cannot_be_opened() {
     let deleted = db.delete_collection("c");
 
     assert!(
-        matches!(&deleted, Err(Error::Storage(why)) if why.contains("behind a link")),
+        matches!(&deleted, Err(e) if e.code() == "VELES-039" && e.to_string().contains("is a link")),
         "{deleted:?}"
     );
     assert_eq!(std::fs::read(target.join("kept.bin")).expect("left"), KEPT);

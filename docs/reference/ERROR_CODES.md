@@ -390,6 +390,15 @@ version incompatibility, or internal bugs:
 - **Surfaces**: REST `400 Bad Request` with `code = "VELES-038"` (e.g. `/collections/{name}/match`); the VelesQL endpoints (`/query`, `/aggregate`, `/query/explain`) answer `422` with `error.code = "VELESQL_PARAMETER_ERROR"` and `error.details.parameter` naming it, in place of the endpoint's own `VELESQL_*` code; Python `VelesQLParameterError`, a `ValueError` subclass; TypeScript SDK `QueryParameterError`, a `QueryError` subclass (from `VELES-038` or `VELESQL_PARAMETER_ERROR`); mobile `VelesError.Database` with `code = "VELES-038"`; Tauri `CommandError.code = "VELES-038"`.
 - **Recoverable**: Yes -- a caller error; it never counts toward a circuit breaker.
 
+### VELES-039: CollectionUnopenable
+
+- **Variant**: `CollectionUnopenable { name: String, reason: String, refused: String }`
+- **Message**: `Collection '{name}' could not be opened ({reason}); {refused}`. For a create, `refused` reads "the create is refused", says that the open retried for it may have cut a torn WAL tail (kept beside the WAL as `<wal>.unreadable-<ms>`) or moved a sparse index that does not decode aside and changed nothing else, and asks to repair the directory or drop the collection; for a delete, it reads "the delete is refused: its directory is a link, which the database does not rename", with the same account of the open, and asks to repair the directory the link leads to or remove the link.
+- **Cause**: The name's directory holds a collection whose open failed, and that failed again when the request opened it once more: a create of the name (`Database::create_*`, `CREATE COLLECTION`) is refused, and so is a delete of it (`Database::delete_collection`, `DROP COLLECTION`) when its directory is a link — the database renames only a directory of its own data directory. That open may have done what any open does: cut a torn WAL tail, kept beside the WAL, or moved a sparse index that does not decode aside (STORAGE_FORMAT, "Quarantine Files").
+- **Resolution**: Repair the collection's directory (the reason names what failed), or drop the collection, which moves a directory of the data directory aside and frees the name; for a link, repair the directory it leads to, or remove the link.
+- **Surfaces**: REST `409 Conflict` on `POST /collections` and `DELETE /collections/{name}`; Python `VelesDBError`; TypeScript SDK `CollectionUnopenableError`; Node, mobile (`VelesError.Database`) and Tauri (`CommandError.code`) carry `VELES-039`; the CLI prints the message.
+- **Recoverable**: Yes -- a conflict with what is on disk; it never counts toward a circuit breaker.
+
 ---
 
 ## Programmatic Usage
@@ -481,6 +490,7 @@ try {
 | VELES-036 | `IncompatibleSchemaVersion` | **No** | Schema |
 | VELES-037 | `AccessDenied` | Yes | Access |
 | VELES-038 | `QueryParameter` | Yes | VelesQL |
+| VELES-039 | `CollectionUnopenable` | Yes | Database |
 
 ## Python SDK Exception Hierarchy
 

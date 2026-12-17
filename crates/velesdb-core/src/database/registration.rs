@@ -411,8 +411,8 @@ impl Database {
     ///
     /// `Error::CollectionNotFound` when no open of the name's directory
     /// failed, or the directory is gone or holds no collection any more;
-    /// `Error::Storage` when the collection is behind a link and cannot be
-    /// opened; the I/O error of a move that failed.
+    /// `Error::CollectionUnopenable` when the collection is behind a link
+    /// and cannot be opened; the I/O error of a move that failed.
     pub(super) fn drop_unregistered(&self, name: &str) -> Result<Dropped> {
         let not_found = || Error::CollectionNotFound(name.to_string());
         let dir = self.collection_dir(name)?;
@@ -443,11 +443,7 @@ impl Database {
     /// refused and says why the collection is not open.
     fn move_unopenable_aside(&self, name: &str, dir: &Path, reason: &str) -> Result<()> {
         if std::fs::symlink_metadata(dir)?.file_type().is_symlink() {
-            return Err(Error::Storage(format!(
-                "collection '{name}' is behind a link and could not be opened ({reason}). \
-                 Nothing was moved or deleted: repair the directory the link leads to, or \
-                 remove the link"
-            )));
+            return Err(Error::delete_of_unopenable_link(name, reason));
         }
         let remembered = self.open_dirs.failure(dir);
         let moved = crate::storage::quarantine::move_directory_aside(dir)?;
@@ -535,12 +531,7 @@ impl Database {
             return exists();
         }
         match self.open_any_from_disk(name) {
-            OnDisk::Unopenable(reason) => Error::Storage(format!(
-                "collection '{name}' cannot be created: its directory holds a \
-                 collection that could not be opened ({reason}). Nothing was \
-                 changed: repair the directory, or drop the collection, which \
-                 moves the directory aside and frees the name"
-            )),
+            OnDisk::Unopenable(reason) => Error::create_over_unopenable(name, &reason),
             OnDisk::Opened | OnDisk::Nothing | OnDisk::OpenAs(_) => exists(),
         }
     }

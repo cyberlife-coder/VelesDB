@@ -66,6 +66,7 @@ use velesdb_core::{Filter, Point, SearchResult};
 /// | VELES-036  | `IncompatibleSchemaVersion` | `VelesDBError`              |
 /// | VELES-037  | `AccessDenied`            | `PermissionError`             |
 /// | VELES-038  | `QueryParameter`          | `VelesQLParameterError` (a `ValueError`) |
+/// | VELES-039  | `CollectionUnopenable`    | `VelesDBError`                |
 ///
 /// The class comes from the error's code, through [`PYTHON_CLASSES`]; a
 /// code the table does not list — a future variant added under the

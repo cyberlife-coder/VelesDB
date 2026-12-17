@@ -137,7 +137,9 @@ pub(crate) fn http_status_for_error(e: &velesdb_core::Error) -> StatusCode {
         | Error::NodeNotFound(_) => StatusCode::NOT_FOUND,
 
         // 409 Conflict
-        Error::CollectionExists(_) | Error::EdgeExists(_) => StatusCode::CONFLICT,
+        Error::CollectionExists(_) | Error::EdgeExists(_) | Error::CollectionUnopenable { .. } => {
+            StatusCode::CONFLICT
+        }
 
         // 403 Forbidden — the database's observer policy turned the request down
         Error::AccessDenied(_) => StatusCode::FORBIDDEN,

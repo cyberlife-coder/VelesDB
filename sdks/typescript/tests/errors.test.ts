@@ -47,20 +47,21 @@ import {
   IncompatibleSchemaVersionError,
   AccessDeniedError,
   QueryParameterError,
+  CollectionUnopenableError,
   parseVelesError,
   VELES_ERROR_CODES,
 } from '../src/errors';
 import { VelesDBError } from '../src/types';
 
 // ============================================================================
-// Structural contract: 38 codes, 38 classes, all extend VelesError
+// Structural contract: 39 codes, 39 classes, all extend VelesError
 // ============================================================================
 
 describe('VELES error codes — structural contract', () => {
-  it('exports exactly 38 codes (VELES-001 to VELES-038)', () => {
-    expect(VELES_ERROR_CODES).toHaveLength(38);
+  it('exports exactly 39 codes (VELES-001 to VELES-039)', () => {
+    expect(VELES_ERROR_CODES).toHaveLength(39);
     expect(VELES_ERROR_CODES[0]).toBe('VELES-001');
-    expect(VELES_ERROR_CODES[37]).toBe('VELES-038');
+    expect(VELES_ERROR_CODES[38]).toBe('VELES-039');
   });
 
   it('every VELES error class extends VelesError (and VelesDBError)', () => {
@@ -128,6 +129,7 @@ describe('VELES typed classes — verbatim code preservation', () => {
     [IncompatibleSchemaVersionError, 'VELES-036', 'IncompatibleSchemaVersionError'],
     [AccessDeniedError, 'VELES-037', 'AccessDeniedError'],
     [QueryParameterError, 'VELES-038', 'QueryParameterError'],
+    [CollectionUnopenableError, 'VELES-039', 'CollectionUnopenableError'],
   ];
 
   it.each(cases)('%s preserves code %s and name %s', (Cls, expectedCode, expectedName) => {
@@ -168,6 +170,12 @@ describe('parseVelesError — code → typed class routing', () => {
   it('routes VELES-037 to AccessDeniedError', () => {
     const err = parseVelesError('VELES-037', 'read denied by policy');
     expect(err).toBeInstanceOf(AccessDeniedError);
+  });
+
+  it('routes VELES-039 to CollectionUnopenableError', () => {
+    const err = parseVelesError('VELES-039', "[VELES-039] Collection 'c' could not be opened (x); the create is refused");
+    expect(err).toBeInstanceOf(CollectionUnopenableError);
+    expect(err.code).toBe('VELES-039');
   });
 
   it('routes VELES-038 to QueryParameterError, which is still a QueryError', () => {

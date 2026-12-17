@@ -77,12 +77,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `<name>.unreadable-<unix ms>` in the data directory, remove nothing in
     it, and free the name. The observer is told of the delete. A
     directory under such a name is no collection: start-up skips it.
-  - **a create is refused with `Error::Storage`** (`VELES-006`; REST 500,
-    where it was 409). The message gives the reason the open failed and
-    the two ways out: repair the directory, or drop the collection.
-  - **a delete is refused with `Error::Storage`** (REST 500, where it was
-    404) when the name's directory is a link: what a link leads to is not
-    the database's to rename. Nothing is moved or removed.
+  - **a create is refused with `Error::CollectionUnopenable`**
+    (`VELES-039`, a new variant of the `#[non_exhaustive]` enum, where it
+    was `CollectionExists`, `VELES-001`; REST 409 as before). The message
+    gives the reason the open failed, says what the open retried for the
+    create may have done — cut a torn WAL tail, kept beside the WAL, or
+    moved a sparse index that does not decode aside — and nothing else,
+    and the two ways out: repair the directory, or drop the collection.
+  - **a delete is refused with `Error::CollectionUnopenable`**
+    (`VELES-039`; REST 409, where it was 404) when the name's directory is
+    a link: what a link leads to is not the database's to rename. Nothing
+    is moved or removed but what the open retried for the delete may have
+    done.
   - a getter still returns `None` (REST 404) and tries the open again on
     every call, so a directory repaired in place is usable without a
     restart.
@@ -94,11 +100,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   delete answers `CollectionNotFound`, the create creates. A directory
   holding `config.json` that no open was ever tried on — copied in while
   the database runs and never asked for — is not touched by a delete,
-  which answers `CollectionNotFound` (one without `config.json` is a create
-  that did not finish, moved aside: see the entry above). Migration: a client that took 404 on the delete or
-  409 on the create of such a name for the final answer now gets 200 and
-  500; to use the name again, drop the collection, then recover by hand
-  what is wanted from the `.unreadable-<unix ms>` directory.
+  which answers `CollectionNotFound` (one without `config.json` is a
+  create that did not finish, moved aside: see the entry above).
+  Migration: a client that took 404 on the delete of such a name for the
+  final answer now gets 200 (409, `VELES-039`, for a link), and the
+  create's 409 carries `VELES-039` where it carried `VELES-001`; to use
+  the name again, drop the collection, then recover by hand what is
+  wanted from the `.unreadable-<unix ms>` directory.
 
 - **BREAKING (core): a sparse index that cannot be loaded is moved aside
   or fails the collection's open; it is no longer left out and written

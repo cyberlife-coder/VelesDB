@@ -263,6 +263,28 @@ pub enum Error {
         /// Why it cannot be bound: unbound, or the value it should have.
         reason: String,
     },
+
+    /// A collection on disk that cannot be opened stands in the way
+    /// (VELES-039).
+    ///
+    /// The name's directory holds a collection whose open failed, and that
+    /// failed again when the request opened it once more: a create of the
+    /// name is refused, and so is a delete of it when its directory is a
+    /// link, which the database does not rename. That open may have done
+    /// what any open does — cut a torn WAL tail, kept beside the WAL, or
+    /// moved a sparse index that does not decode aside — and nothing else
+    /// was changed. A conflict with what is on disk, not a malformed
+    /// request: REST answers `409 Conflict`, and it never counts toward a
+    /// circuit breaker.
+    #[error("[VELES-039] Collection '{name}' could not be opened ({reason}); {refused}")]
+    CollectionUnopenable {
+        /// The collection's name.
+        name: String,
+        /// Why its open failed.
+        reason: String,
+        /// What was refused, and what the caller does about it.
+        refused: String,
+    },
 }
 
 impl Error {
@@ -317,6 +339,39 @@ impl Error {
         Self::Query("Pattern must have at least one node".to_string())
     }
 
+    /// [`Error::CollectionUnopenable`] for a create of `name`, whose
+    /// directory holds a collection that could not be opened for `reason`.
+    #[must_use]
+    pub(crate) fn create_over_unopenable(name: &str, reason: &str) -> Self {
+        Self::CollectionUnopenable {
+            name: name.to_string(),
+            reason: reason.to_string(),
+            refused: format!(
+                "the create is refused. The open retried for it may have cut a torn WAL tail, \
+                 kept beside the WAL as `<wal>.unreadable-<ms>`, or moved a sparse index that \
+                 does not decode aside; nothing else was changed. Repair the directory, or \
+                 drop '{name}', which moves the directory aside and frees the name"
+            ),
+        }
+    }
+
+    /// [`Error::CollectionUnopenable`] for a delete of `name`, whose
+    /// directory is a link to a collection that could not be opened for
+    /// `reason`.
+    #[must_use]
+    pub(crate) fn delete_of_unopenable_link(name: &str, reason: &str) -> Self {
+        Self::CollectionUnopenable {
+            name: name.to_string(),
+            reason: reason.to_string(),
+            refused: "the delete is refused: its directory is a link, which the database does \
+                      not rename. The open retried for it may have cut a torn WAL tail, kept \
+                      beside the WAL as `<wal>.unreadable-<ms>`, or moved a sparse index that \
+                      does not decode aside; nothing was moved or deleted otherwise. Repair the \
+                      directory the link leads to, or remove the link"
+                .to_string(),
+        }
+    }
+
     /// Returns the error code (e.g., "VELES-001").
     #[must_use]
     pub const fn code(&self) -> &'static str {
@@ -359,6 +414,7 @@ impl Error {
             Self::IncompatibleSchemaVersion { .. } => "VELES-036",
             Self::AccessDenied(_) => "VELES-037",
             Self::QueryParameter { .. } => "VELES-038",
+            Self::CollectionUnopenable { .. } => "VELES-039",
         }
     }
 
@@ -422,7 +478,8 @@ impl Error {
             | Self::InvalidDimension { .. }
             | Self::InvalidCollectionName { .. }
             | Self::AccessDenied(_)
-            | Self::QueryParameter { .. } => true,
+            | Self::QueryParameter { .. }
+            | Self::CollectionUnopenable { .. } => true,
             Self::GuardRail { kind, .. } => kind.is_caller_error(),
             Self::Storage(_)
             | Self::Index(_)

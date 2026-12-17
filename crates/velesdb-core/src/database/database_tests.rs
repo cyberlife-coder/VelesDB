@@ -421,9 +421,9 @@ fn test_create_collection_rejects_existing_on_disk_dir_not_loaded() {
     let db = Database::open(dir.path()).unwrap();
     let result = db.create_collection("orphaned", 8, DistanceMetric::Cosine);
     // The name is taken, and the refusal says by what: a collection that
-    // could not be opened, and why.
+    // could not be opened (VELES-039), and why.
     assert!(
-        matches!(&result, Err(Error::Storage(why)) if why.contains("config.json")),
+        matches!(&result, Err(e @ Error::CollectionUnopenable { .. }) if e.to_string().contains("config.json")),
         "{result:?}"
     );
 }

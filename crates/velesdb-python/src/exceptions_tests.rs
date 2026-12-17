@@ -472,6 +472,14 @@ fn every_variant_with_class(py: Python<'_>) -> Vec<(CoreError, Bound<'_, PyType>
             },
             crate::velesql::VelesQLParameterError::type_object(py),
         ),
+        (
+            CoreError::CollectionUnopenable {
+                name: "c".into(),
+                reason: "x".into(),
+                refused: "the create is refused".into(),
+            },
+            VelesDBError::type_object(py),
+        ),
     ]
 }
 

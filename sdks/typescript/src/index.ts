@@ -92,6 +92,7 @@ export {
   IncompatibleSchemaVersionError,
   AccessDeniedError,
   QueryParameterError,
+  CollectionUnopenableError,
   VELESQL_PARAMETER_ERROR,
   parseVelesError,
   VELES_ERROR_CODES,

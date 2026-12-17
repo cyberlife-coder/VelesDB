@@ -101,19 +101,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: A collection of that name exists
+          description: "A collection of that name exists (`VELES-001`), or the name's directory holds a collection that could not be opened (`VELES-039`): the message says why, and that the open retried for the create may have cut a torn WAL tail or moved a sparse index that does not decode aside. DELETE the collection to move its directory aside and free the name"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           $ref: "#/components/responses/MalformedBody"
-        "500":
-          description: The name's directory holds a collection that could not be opened; the message says why and nothing was changed. DELETE the collection to move its directory aside and free the name
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}":
     get:
       tags:
@@ -165,8 +159,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The collection could not be opened and its directory is a link, which the database does not rename (`VELES-039`); nothing was moved or deleted but what the open retried for the delete may have done
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "500":
-          description: The collection's directory could not be removed or moved aside, or the collection could not be opened and its directory is a link; nothing was moved or deleted in that last case
+          description: The collection's directory could not be removed or moved aside
           content:
             application/json:
               schema:
