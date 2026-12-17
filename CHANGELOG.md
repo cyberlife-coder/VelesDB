@@ -83,7 +83,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   more. Migration: a caller that kept Cosine or Jaccard scores from deep
   pages, adaptive modes or filtered searches and compares them bit for bit
   re-reads them; a caller that wants the graph's score asks for it with
-  `WITH (rerank=false)`.
+  `WITH (rerank=false)`. `mode='perfect'` reads every row whatever
+  `rerank`: in 8.2.0 `WITH (rerank=true)` ran it as an `accurate` walk and
+  `WITH (rerank=false)` as a walk returning the graph's score, on an
+  unfiltered `NEAR` and on one filtered after the search; both now read
+  every row, the option choosing only the score the rows carry, as on a
+  `NEAR` filtered by an index bitmap already.
 
 - **BREAKING (core, REST server, CLI, Tauri, Python, mobile): a Cosine row
   scored from the collection's storage carries the score the index gives

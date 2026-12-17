@@ -229,7 +229,9 @@ impl HnswIndex {
     /// the default search without one, the graph's scores under
     /// `Some(false)` — the walk alone, at the `ef_search` the quality gives
     /// `k` — and the stored vectors' scores of a wider candidate pool under
-    /// `Some(true)`.
+    /// `Some(true)`. A search that reads every row (`Perfect`, an index
+    /// small enough to scan) reads every row under either option: the
+    /// option chooses the score the rows carry, never the depth.
     ///
     /// # Errors
     ///
@@ -251,6 +253,9 @@ impl HnswIndex {
             }
             Some(false) => {
                 self.validate_dimension(query)?;
+                if self.scans_every_row(quality) {
+                    return Ok(self.graph_scored_scan(query, k));
+                }
                 // Issue #699 follow-up: the scaled ef of the quality, so "no
                 // rerank" suppresses the rescoring and not the walk's budget.
                 let ef_search = quality.ef_search_for_scale(k, self.len()).max(k);

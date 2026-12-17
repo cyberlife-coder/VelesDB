@@ -80,7 +80,7 @@ impl HnswIndex {
     ///
     /// | search | scorer |
     /// |---|---|
-    /// | `GraphOnly` | the graph |
+    /// | `GraphOnly` | the graph (`Perfect` still reads every row) |
     /// | `Reranked` | the stored vectors, rescored |
     /// | `BitmapScan` | the stored vectors, clamped |
     /// | `Bitmap` | the stored vectors, clamped: the scan of the bitmap under `Perfect` or on an index small enough to scan, else the walk; the graph with exact distances off |

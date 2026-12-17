@@ -75,7 +75,8 @@ impl HnswIndex {
     /// Searches with SIMD-based re-ranking using a custom quality for initial search.
     ///
     /// Like [`Self::search_with_rerank`], it re-ranks whether or not
-    /// `enable_vector_storage` is set.
+    /// `enable_vector_storage` is set. Under `Perfect` the candidates come
+    /// from the exhaustive scan, which reads every row.
     ///
     /// # Errors
     ///
@@ -104,18 +105,13 @@ impl HnswIndex {
     ) -> crate::error::Result<(Vec<ScoredResult>, usize)> {
         self.validate_dimension(query)?;
 
-        // Avoid recursion if initial_quality is Perfect
-        let actual_quality = if matches!(initial_quality, SearchQuality::Perfect) {
-            SearchQuality::Accurate
-        } else {
-            initial_quality
-        };
+        // `Perfect` stays exhaustive: its scan scores every stored vector.
         let mut candidates =
-            self.search_with_quality_needing(query, rerank_k, k, actual_quality)?;
+            self.search_with_quality_needing(query, rerank_k, k, initial_quality)?;
         // The search says who scored its rows: only the graph's scores are
         // left to replace. Rows it scored on their stored vectors already
         // come best first by that score.
-        let scorer = self.row_scores(NativeSearch::Automatic, actual_quality, rerank_k);
+        let scorer = self.row_scores(NativeSearch::Automatic, initial_quality, rerank_k);
         if scorer != IndexRowScores::Graph {
             candidates.truncate(k);
             return Ok((candidates, 0));

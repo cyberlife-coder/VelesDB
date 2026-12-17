@@ -271,3 +271,50 @@ fn perfect_scores_a_fast_insert_index_on_its_stored_vectors_on_every_path() {
         assert_eq!(bits(filtered), exact, "{metric:?} bitmap");
     }
 }
+
+/// `Perfect` reads every row whatever `rerank`: no graph walk runs, and the
+/// page is the exhaustive scan's — its stored scores, or under
+/// `rerank = false` the graph's score of the rows it keeps, as the scan of
+/// an all-admitting bitmap gives them.
+#[cfg(feature = "persistence")]
+#[test]
+fn perfect_reads_every_row_whatever_rerank() {
+    use crate::index::hnsw::index::{HnswIndex, NativeSearch};
+    use crate::index::VectorIndex;
+    use crate::SearchQuality;
+    let spread = |id: u64| -> Vec<f32> {
+        (0..8_u64)
+            .map(|axis| (f32::from(u16::try_from(id * 7 + axis * 13).expect("small")) * 0.37).sin())
+            .collect()
+    };
+    let bits = |rows: &[crate::scored_result::ScoredResult]| -> Vec<(u64, u32)> {
+        rows.iter().map(|r| (r.id, r.score.to_bits())).collect()
+    };
+    let index = HnswIndex::new(8, DistanceMetric::Cosine).expect("test: index");
+    for id in 0..300 {
+        index.insert(id, &spread(id));
+    }
+    let query = spread(1_000);
+    let every: roaring::RoaringBitmap = (0..300).collect();
+    for rerank in [None, Some(true), Some(false)] {
+        let before = crate::index::hnsw::auto_walks();
+        let page = index
+            .search_as(&query, 10, SearchQuality::Perfect, rerank)
+            .expect("test: search");
+        assert_eq!(
+            crate::index::hnsw::auto_walks() - before,
+            0,
+            "{rerank:?}: a walk ran"
+        );
+        let scanned = index
+            .search_bitmap(
+                &query,
+                10,
+                SearchQuality::Perfect,
+                &every,
+                NativeSearch::within_bitmap(rerank, false),
+            )
+            .expect("test: bitmap scan");
+        assert_eq!(bits(&page), bits(&scanned), "{rerank:?}");
+    }
+}

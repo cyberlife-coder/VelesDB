@@ -196,6 +196,18 @@ impl HnswIndex {
         self.scan_stored_rows(query, k)
     }
 
+    /// The `k` rows the exhaustive scan keeps ([`Self::scan_every_row`]),
+    /// each carrying the graph's score, best first by it: the scan of a
+    /// search that reads every row and returns the graph's score, as the
+    /// scan of a bitmap does for the same search (`scan_bitmap`).
+    #[cfg(feature = "persistence")]
+    pub(super) fn graph_scored_scan(&self, query: &[f32], k: usize) -> Vec<ScoredResult> {
+        let rows = self.scan_every_row(query, k);
+        let mut rows = self.graph_scored(query, &rows);
+        self.metric.sort_scored_results(&mut rows);
+        rows
+    }
+
     /// Performs brute-force search: the exact top-k under the index's own
     /// distance, ties aside.
     ///
