@@ -1642,6 +1642,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request; `scripts/tests/test_docs_only_reach.py` fails if a condition
   comes back on the way to one of them. The compile and test steps of the
   job keep the filter.
+- **The memory `Last updated:` locator stays on its line** (tooling,
+  2026-12-17). The locator the memory bumper and `check-version-sync.py`
+  share allowed a line break between `velesdb-memory` and its version: a
+  version opening the line after a `Last updated:` line was read as the
+  stamp, and the bumper dated that next line. The blank between them is now
+  spaces or tabs only.
 - **The stamp tests read the day from the bumpers' clock** (tooling,
   2026-12-17). Three tests of the stamp guard took "today" from the host's
   local day while the bumpers and the guard read the UTC day: on a host

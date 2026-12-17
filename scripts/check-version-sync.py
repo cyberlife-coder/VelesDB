@@ -433,8 +433,10 @@ def last_updated_memory(text: str) -> "re.Match[str] | None":
     """The memory version of a `Last updated:` line, group 1: the first
     `velesdb-memory X.Y.Z` of the first such line. The one locator the reader
     below and the bumper's writer share, so a line that names two memory
-    versions is written and read at the same place."""
-    return re.search(r"Last updated:[^\n]*?velesdb-memory\s+(\d+\.\d+\.\d+)", text)
+    versions is written and read at the same place. Bounded to the line (the
+    blank is `[ \t]+`): a version opening the next line is not this stamp,
+    and the line the bumper dates is the `Last updated:` line."""
+    return re.search(r"Last updated:[^\n]*?velesdb-memory[ \t]+(\d+\.\d+\.\d+)", text)
 
 
 def _read_doc_last_updated_memory_version(path: Path) -> str:

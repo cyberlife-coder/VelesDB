@@ -17,6 +17,7 @@ each other even when neither is compared to the manifest yet.
 from __future__ import annotations
 
 import contextlib
+import datetime
 import importlib.util
 import io
 import sys
@@ -168,6 +169,20 @@ class LastUpdatedMemoryVersionTests(unittest.TestCase):
         self.addCleanup(path.unlink)
         self.assertEqual(cvs._read_doc_last_updated_memory_version(path), "0.19.0")
         self.assertIn("velesdb-memory 0.17.1", written)
+
+    def test_the_locator_stays_on_the_last_updated_line(self):
+        # r7 L-2: `\s+` crossed the line break, so a version opening the next
+        # line was read as the stamp, and the bumper dated that line.
+        text = "# Matrix\n\nLast updated: 2026-07-30 (v4.2.0) · see velesdb-memory\n0.18.0 is the crate, 2026-01-01.\n"
+        self.assertIsNone(cvs.last_updated_memory(text))
+        spec = importlib.util.spec_from_file_location("bump_version_for_sync_l2", SCRIPT_PATH.parent / "bump_version.py")
+        bump = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bump)
+        written = bump.release_rewrite(text, Path("docs/reference/ECOSYSTEM_PARITY.md"), ["doc_last_updated_memory_version"], "0.19.0", bump.release_day())
+        self.assertEqual(written, text)
+        on_line = "Last updated: 2026-07-30 (v4.2.0; velesdb-memory\t0.18.0)\nNext line 2026-01-01.\n"
+        moved = bump.release_rewrite(on_line, Path("docs/reference/ECOSYSTEM_PARITY.md"), ["doc_last_updated_memory_version"], "0.19.0", datetime.date(2026, 12, 17))
+        self.assertEqual(moved, "Last updated: 2026-12-17 (v4.2.0; velesdb-memory\t0.19.0)\nNext line 2026-01-01.\n")
 
     def test_the_parity_matrix_is_actually_policed(self):
         self.assertIn(
