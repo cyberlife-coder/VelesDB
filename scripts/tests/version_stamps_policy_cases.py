@@ -75,6 +75,24 @@ class BumperPolicyTests(unittest.TestCase):
         code, out = repo.verdict()
         self.assertEqual(code, 1, out)
 
+    def test_a_floor_is_prose_on_either_train(self):
+        # r5 M3: the memory floor was refused by name, the workspace one read
+        # as prose. A floor stays true at every release; no bumper writes it.
+        for before, after in (
+            ("Requires velesdb-memory 0.14.0 or later.\n", "Requires velesdb-memory 0.15.0 or later.\n"),
+            ("Needs at least velesdb-memory 0.14.0 on the host.\n", "Needs at least velesdb-memory 0.16.0 on the host.\n"),
+            ("Requires velesdb-wasm 8.1.0 or later.\n", "Requires velesdb-wasm 8.0.0 or later.\n"),
+        ):
+            with self.subTest(before=before):
+                repo = self.repo({"docs/X.md": "# X\n\n" + before})
+                repo.write({"docs/X.md": "# X\n\n" + after})
+                self.assertEqual(repo.verdict(), self.PASSED)
+
+    def test_a_memory_version_named_as_history_is_still_held(self):
+        repo = self.repo({"docs/X.md": "# X\n\nIt was introduced in velesdb-memory 0.14.0.\n"})
+        repo.write({"docs/X.md": "# X\n\nIt was introduced in velesdb-memory 0.15.0.\n"})
+        self.assertEqual(repo.verdict()[0], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

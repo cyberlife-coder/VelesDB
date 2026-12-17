@@ -1642,6 +1642,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request; `scripts/tests/test_docs_only_reach.py` fails if a condition
   comes back on the way to one of them. The compile and test steps of the
   job keep the filter.
+- **A floor is prose to the stamp guard on both trains** (tooling,
+  2026-12-17). The floor entry below said the stamp guard reads a minimum
+  version as prose; that held for the workspace only. The guard reads every
+  line naming a memory version as a stamp by name, and refused an edit of
+  `Requires velesdb-memory 0.14.0 or later`. It now applies the docs
+  freshness guard's floor test before it holds a memory line, so a floor
+  is prose whichever train it names; a memory version named as history is
+  still held.
 - **The memory bumper leaves history and floors as they are** (tooling,
   2026-12-17). Three of its writers move every occurrence on a page: the
   crate README footer (`` `velesdb-memory vX.Y.Z` ``), the Node addon's

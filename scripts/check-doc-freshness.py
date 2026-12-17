@@ -463,8 +463,13 @@ def _sentence_bounds(text: str, match: "re.Match[str]") -> "tuple[int, int]":
 def is_historical_version_reference(text: str, match: "re.Match[str]") -> bool:
     """Whether its sentence frames a version as historical, or the phrase right around it as a floor."""
     start, end = _sentence_bounds(text, match)
-    phrase = f"{text[start : match.start()]}\0{text[match.end() : end]}"
-    return bool(HISTORICAL_VERSION_CONTEXT_RE.search(text[start:end]) or MINIMUM_VERSION_RE.search(phrase))
+    return bool(HISTORICAL_VERSION_CONTEXT_RE.search(text[start:end])) or is_minimum_version_reference(text, match)
+
+
+def is_minimum_version_reference(text: str, match: "re.Match[str]") -> bool:
+    """Whether the phrase right around a version, in its sentence, states it as a floor."""
+    start, end = _sentence_bounds(text, match)
+    return MINIMUM_VERSION_RE.search(f"{text[start : match.start()]}\0{text[match.end() : end]}") is not None
 
 
 # --------------------------------------------------------------------------

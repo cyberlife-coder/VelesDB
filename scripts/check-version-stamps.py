@@ -334,9 +334,12 @@ def memory_lines(text: str) -> "set[int]":
 
     Read by name, and only to refuse: such a line is one a bumper writes, or
     one that names a memory version as history (`since velesdb-memory
-    0.14.1`), which no bumper writes and no edit may move.
+    0.14.1`), which no bumper writes and no edit may move. A floor
+    (`velesdb-memory 0.14.0 or later`) is prose, on this train as on the
+    workspace's: the docs freshness guard's test, which the bumpers apply.
     """
-    return {n for n, line in enumerate(text.split("\n")) if MEMORY_STAMP_RE.search(line)}
+    floor = BUMPER.load_guard().is_minimum_version_reference
+    return {text.count("\n", 0, m.start()) for m in MEMORY_STAMP_RE.finditer(text) if not floor(text, m)}
 
 
 def _undated(line: str) -> str:

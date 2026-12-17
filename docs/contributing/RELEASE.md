@@ -106,7 +106,10 @@ there (the page's targets, and the sweep's rules when the docs freshness guard
 reads the page), and keeps the lines they change. A rule added to the script
 is a line the guard holds, with nothing else to edit. A line that names a
 memory version no bumper writes, history, is held as well: no edit may move
-it. A line no rule rewrites and no memory name stamps is prose, edited like
+it. A floor (`Requires velesdb-memory X.Y.Z or later`, `at least
+velesdb-wasm X.Y.Z`) is prose on either train: true at every release, written
+by no bumper, and read by the test the docs freshness guard and the bumpers
+apply. A line no rule rewrites and no memory name stamps is prose, edited like
 any other.
 
 A changed stamp line, on either side of the diff, is accepted if and only if
