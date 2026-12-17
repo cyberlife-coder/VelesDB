@@ -246,8 +246,41 @@ def test_no_lexer_rule_refuses_what_the_engine_admits(engine_reads, statement, k
     admit_collections("match_query", statement, OWN)
 
 
-def test_classify_reads_a_statement_its_lexer_cannot():
+def test_classify_reads_a_statement_with_a_quote_in_a_comment():
     statement = "SELECT COUNT(*) FROM docs -- it's the count"
 
     assert classify(statement).kind == AGGREGATE
     assert classify("SELECT * FROM docs LIMIT 5 -- don't").kind == READ
+
+
+# Review r6 L1: the parser names COUNT(*) and a plain column `Count` alike
+# (`parsed.columns == ["Count"]`). With a quote in a comment the lexer had no
+# tokens, and the tokenless rule took the column for an aggregate.
+COUNT_OR_COLUMN = [
+    ("SELECT Count FROM docs -- it's a column", READ),
+    ("SELECT COUNT(*) FROM docs -- it's", AGGREGATE),
+]
+
+
+@pytest.mark.parametrize("statement, kind", COUNT_OR_COLUMN, ids=["column", "call"])
+def test_a_column_named_like_an_aggregate_is_told_from_the_call(engine_reads, statement, kind):
+    assert classify(statement).kind == kind
+    engine_reads(OWN)
+    assert admit_read_statement("query", statement, OWN).kind == kind
+
+
+def _unlexable(query_str: str) -> Any:
+    raise ValueError("the statement has an unterminated literal at offset 0, so it cannot be checked")
+
+
+def test_without_tokens_a_column_named_like_an_aggregate_is_refused(engine_reads, monkeypatch):
+    monkeypatch.setattr(statements, "lex", _unlexable)
+    engine_reads(OWN)
+
+    for check in (lambda: classify("SELECT Count FROM docs"), lambda: admit_read_statement("query", "SELECT Count FROM docs", OWN)):
+        with pytest.raises(ValueError) as refused:
+            check()
+        message = str(refused.value)
+        assert "'Count'" in message and "cannot be classified" in message
+        assert "Database.execute_query" in message
+    assert classify("SELECT name FROM docs").kind == READ

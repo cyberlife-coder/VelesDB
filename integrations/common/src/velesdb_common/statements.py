@@ -46,12 +46,15 @@ _NOT_A_READ = {
 
 # VelesQL's quoting forms (the engine's ``grammar.pest``): a ``'...'``
 # literal with ``''`` for a quote, a ``"..."`` name with ``""`` for one, a
-# backtick-quoted name, and a ``$name`` parameter. Nothing else is skipped:
-# a ``--`` comment is not read as one (``-`` is a symbol), so no text is ever
-# hidden from the tokens. The own-collection fallback refuses a statement
-# holding ``--`` or ``/*`` before it lexes (:func:`admit_collections`). No
-# alternative can match one text two ways, so a scan is linear in the
-# statement's length.
+# backtick-quoted name, and a ``$name`` parameter; and its one comment,
+# ``--`` to the end of the line (``\n`` only), skipped where it stands
+# outside a quoting form, as the grammar skips it. Checked by parsing on the
+# tree and the 8.2.0 bindings: ``/* */`` is no comment (it does not parse)
+# and stays symbols, and ``5--3`` or ``$a--b`` start a comment after ``5`` or
+# ``$a``. The own-collection fallback does not rely on this: it refuses a
+# statement holding ``--`` or ``/*`` before it lexes
+# (:func:`admit_collections`). No alternative can match one text two ways,
+# so a scan is linear in the statement's length.
 _TOKEN = re.compile(
     r"""
     (?P<space>\s+)
@@ -61,11 +64,12 @@ _TOKEN = re.compile(
     |(?P<parameter>\$[A-Za-z_][A-Za-z0-9_]*)
     |(?P<word>[A-Za-z_][A-Za-z0-9_]*)
     |(?P<number>[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)
+    |(?P<comment>--[^\n]*)
     |(?P<symbol>[^'"`])
     """,
     re.VERBOSE | re.DOTALL,
 )
-_SKIPPED = frozenset({"space"})
+_SKIPPED = frozenset({"space", "comment"})
 _OPENED = {"'": "literal", '"': "quoted name", "`": "quoted name"}
 #: The keywords of every construct whose collections the parse does not name.
 #: The grammar matches a keyword without a word boundary (``UNIONSELECT`` is
@@ -124,10 +128,10 @@ def lex(query_str: str) -> List[Token]:
     """Split ``query_str`` into VelesQL tokens: words, quoted names, literals.
 
     Every own-collection check reads these tokens, so a word inside a
-    literal or a quoted name is never taken for a clause. Nothing is
-    skipped but whitespace: ``--`` and ``/*`` are symbols here, so no text
-    can hide from the tokens (the fallback refuses a statement holding
-    either before it lexes).
+    literal or a quoted name is never taken for a clause. Whitespace and a
+    ``--`` comment are skipped exactly as the grammar skips them; ``/*`` is
+    two symbols, as the grammar has no block comment (the fallback refuses
+    a statement holding ``--`` or ``/*`` before it lexes).
 
     Raises:
         ValueError: a literal or a quoted name is not closed.
@@ -169,8 +173,9 @@ def _tokens_if_any(query_str: str) -> Optional[List[Token]]:
     """The tokens, or ``None`` when the lexer cannot read the statement.
 
     Where they only classify a statement the engine parsed (never decide
-    its collections), a statement the lexer cannot read — a quote inside a
-    comment — is classified from the parse alone.
+    its collections), a statement the lexer cannot read is classified from
+    the parse alone, where the parse alone can tell
+    (:func:`_calls_an_aggregate`).
     """
     try:
         return lex(query_str)
@@ -237,12 +242,23 @@ def _select_list(tokens: List[Token]) -> List[Token]:
 def _calls_an_aggregate(tokens: Optional[List[Token]], columns: List[str]) -> bool:
     """Whether a column the parser names like an aggregate is one, called.
 
-    Without tokens, a column the parser names like an aggregate is taken
-    for one.
+    The parser names ``COUNT(*)`` and a plain column ``Count`` alike, so
+    only the tokens tell them apart. Without tokens, a statement whose
+    columns include such a name is refused rather than guessed at.
+
+    Raises:
+        ValueError: no tokens, and a column is named like an aggregate.
     """
     names = {name.upper() for name in _AGGREGATE_COLUMNS.intersection(columns)}
+    if tokens is None and names:
+        raise ValueError(
+            f"the statement selects {sorted(_AGGREGATE_COLUMNS.intersection(columns))[0]!r}, "
+            "which the parser names alike for an aggregate call and for a column, and "
+            "the statement cannot be read to tell which, so it cannot be classified: "
+            "run it through Database.execute_query"
+        )
     if tokens is None:
-        return bool(names)
+        return False
     listed = _select_list(tokens)
     return any(
         token.kind == "word" and token.text.upper() in names and after.text == "("
@@ -338,7 +354,9 @@ def classify(query_str: str) -> Statement:
         ``None`` when it names none.
 
     Raises:
-        ValueError: the statement does not parse; carries the engine's message.
+        ValueError: the statement does not parse (carrying the engine's
+            message), or the lexer cannot read a statement that selects a
+            column named like an aggregate, so it cannot be classified.
     """
     parsed = _parse(query_str)
     return _statement(_tokens_if_any(query_str), parsed)

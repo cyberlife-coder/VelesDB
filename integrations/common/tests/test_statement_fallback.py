@@ -224,13 +224,13 @@ def test_a_dash_dash_or_a_slash_star_anywhere_is_refused_before_lexing(statement
         assert "unterminated" not in message
 
 
-def test_the_lexer_reads_no_comment_and_no_arrow():
-    tokens = lex("MATCH (a)<--(b)-->(c) -- x /* y */")
+def test_the_fallback_refuses_a_comment_the_lexer_could_skip():
+    # The lexer skips a -- comment as the grammar does; the fallback still
+    # refuses the raw text first, so no reading of a comment is relied on.
+    assert [token.text for token in lex("MATCH (a)<--(b) RETURN a")] == ["MATCH", "(", "a", ")", "<"]
+    message = _refusal(lambda: admit_collections("match_query", "MATCH (a)<--(b) RETURN a", OWN))
 
-    assert [token.text for token in tokens] == [
-        "MATCH", "(", "a", ")", "<", "-", "-", "(", "b", ")", "-", "-", ">", "(", "c", ")",
-        "-", "-", "x", "/", "*", "y", "*", "/",
-    ]
+    assert "the statement holds '--' at offset 10" in message
 
 
 def test_a_join_the_parse_reports_is_refused_whatever_the_tokens_say(fallback):

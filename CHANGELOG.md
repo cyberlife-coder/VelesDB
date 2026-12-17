@@ -354,8 +354,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is not a method, and one that raises are refused by name (review r5: a
   `str` answer was read letter by letter, and `[]` or `[None]` admitted
   `FROM other`). It is then the only own-collection verdict: no rule of
-  the fallback applies, and a statement the lexer cannot read (a quote
-  inside a comment) is classified from the parse instead of being refused.
+  the fallback applies. The tokens only classify there, and the lexer reads
+  a `--` comment to the end of the line exactly as the grammar does
+  (review r6: it did not, so a quote inside a comment left it without
+  tokens, and the tokenless rule took a plain column `Count` for
+  `COUNT(*)` — the parse names both `Count` — and answered rows as an
+  aggregate); `/* */` is no VelesQL comment, and neither binding parses
+  it. A statement the lexer still cannot read is classified from the parse
+  where the parse can tell, and refused by name ("cannot be classified")
+  where it selects a column named like an aggregate.
   No published wheel has it yet. Otherwise, on 8.2.0 and the binding built from this tree today, the
   collections are read fail-closed. That fallback does not read comments: a
   `--` or a `/*` anywhere in the text — a comment, an edge arrow such as
@@ -364,7 +371,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hid the next line, a `JOIN` or a subquery on another collection, from a
   check that read `-->` as an arrow). The rest is read from the statement's
   tokens (`velesdb_common.statements.lex`: `'...'` literals with `''`,
-  `"..."` and backtick-quoted names; nothing else is skipped), never from
+  `"..."` and backtick-quoted names; a `--` comment cannot reach it), never from
   its text: a `FROM` or a `MATCH` node annotation (`(a@name)`)
   naming another collection; every construct whose collections the parse
   does not name on any binding, whatever they name, the store's own
