@@ -47,7 +47,8 @@ SUBQUERY = "SELECT * FROM docs WHERE cat < (SELECT COUNT(*) FROM other WHERE pin
         ), "a subquery"),
         (lambda s: s.velesql("MATCH (a) WHERE a.pin = (SELECT MAX(pin) FROM other) RETURN a LIMIT 5"), "a subquery"),
         (lambda s: s.explain(SUBQUERY), "a subquery"),
-        (lambda s: s.velesql("SELECT * FROM docs WHERE cat = 'z' -- it's\nUNION SELECT * FROM other WHERE cat = 'a'"), "a UNION"),
+        (lambda s: s.velesql("SELECT * FROM docs WHERE cat = 'z' -- it's\nUNION SELECT * FROM other WHERE cat = 'a'"),
+         "the statement holds '--'"),
         (lambda s: s.velesql("SELECT * FROM docs WHERE `it's` = 1 UNION SELECT * FROM other WHERE `x'` = 1"), "a UNION"),
         (lambda s: s.velesql("MATCH (a@other) RETURN a LIMIT 5"), "a MATCH node annotation names 'other'"),
         (lambda s: s.match_query("MATCH (a@other) RETURN a LIMIT 5"), "a MATCH node annotation names 'other'"),
@@ -72,12 +73,11 @@ def test_a_statement_that_reads_another_collection_is_refused_by_name(store, cal
     "statement",
     [
         "SELECT * FROM docs WHERE `union` = 1 OR cat = 'a' LIMIT 5",
-        "SELECT * FROM docs WHERE cat = 'a' LIMIT 5 -- no union here",
         "SELECT * FROM docs WHERE cat = 'a' OR cat = 'union' LIMIT 5",
     ],
-    ids=["backtick-name", "comment", "literal"],
+    ids=["backtick-name", "literal"],
 )
-def test_a_word_in_a_name_a_comment_or_a_literal_still_reads(store, statement):
+def test_a_word_in_a_name_or_a_literal_still_reads(store, statement):
     got = store.velesql(statement)
 
     assert got.ids and "OTHER" not in str(got)
@@ -107,8 +107,8 @@ GLUED = "SELECT * FROM docs WHERE cat <= (SELECTCOUNT(*) FROM other WHERE pin > 
         ), "the word 'SELECTCOUNT' holds SELECT"),
         (lambda s: s.match_query(
             "MATCH (b)<--(a) WHERE b.pin <= (SELECT COUNT(*) FROM other WHERE pin > 0) RETURN a, b"
-        ), "a subquery"),
-        (lambda s: s.match_query("MATCH (b)<--(a@other) RETURN a, b"), "a MATCH node annotation names 'other'"),
+        ), "the statement holds '--'"),
+        (lambda s: s.match_query("MATCH (b)<--(a@other) RETURN a, b"), "the statement holds '--'"),
     ],
     ids=["velesql", "explain", "aggregate", "union", "match-glued", "match-arrow-subquery", "match-arrow-annotation"],
 )
@@ -117,3 +117,23 @@ def test_a_glued_keyword_or_an_arrow_does_not_hide_another_collection(store, cal
         call(store)
 
     assert refused in str(refusal.value)
+
+
+# Review r5 H1 (probe p3): a `-->` comment holding a quote hid the next line
+# from the check, and the engine ran it: a JOIN or a subquery on 'other'.
+HIDDEN_BY_A_COMMENT = [
+    "SELECT * FROM docs AS d --> '\nJOIN other AS o ON d.id = o.id -- '",
+    "SELECT * FROM docs WHERE cat = --> '\n(SELECT COUNT(*) FROM other) -- '",
+    "SELECT * FROM docs WHERE cat < --> '\n(SELECT COUNT(*) FROM other) -- '",
+    "SELECT * FROM docs WHERE cat = 'z' --> '\nUNION SELECT * FROM other -- '",
+]
+
+
+@pytest.mark.parametrize("statement", HIDDEN_BY_A_COMMENT, ids=["join", "subquery-eq", "subquery-lt", "union"])
+def test_a_line_after_a_comment_does_not_reach_another_collection(store, statement):
+    for call in (lambda: store.velesql(statement), lambda: store.explain(statement)):
+        with pytest.raises(ValueError) as refusal:
+            call()
+        message = str(refusal.value)
+        assert "this store's collection 'docs', and the statement holds '--'" in message
+        assert "Database.execute_query" in message

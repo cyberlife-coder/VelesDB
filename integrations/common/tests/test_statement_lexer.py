@@ -43,7 +43,6 @@ def _parses(statement: str) -> None:
         ("SELECT cat, COUNT(*) FROM docs GROUP BY cat HAVING COUNT(*) > (SELECT MAX(pin) FROM other)", "a subquery"),
         ("SELECT COUNT(*) FROM docs WHERE n < (SELECT MAX(pin) FROM other)", "a subquery"),
         ("MATCH (a:Doc) WHERE a.n = (SELECT MAX(pin) FROM other) RETURN a LIMIT 5", "a subquery"),
-        ("SELECT * FROM docs WHERE k = 99 -- it's\nUNION SELECT * FROM other WHERE tag = 'secret'", "a UNION"),
         ("SELECT * FROM docs WHERE `it's` = 1 UNION SELECT * FROM other WHERE `x'` = 1", "a UNION"),
         ('SELECT * FROM docs WHERE "it\'s" = 1 UNION SELECT * FROM other', "a UNION"),
         ("SELECT * FROM docs WHERE tag = 'it''s' UNION SELECT * FROM other", "a UNION"),
@@ -51,7 +50,7 @@ def _parses(statement: str) -> None:
     ],
     ids=[
         "where-subquery", "count-binary-search", "own-subquery", "having-subquery",
-        "aggregate-subquery", "match-subquery", "union-after-comment-quote",
+        "aggregate-subquery", "match-subquery",
         "union-after-backtick-quote", "union-after-dq-quote", "union-after-doubled-quote", "join",
     ],
 )
@@ -86,7 +85,6 @@ def test_a_match_annotation_naming_another_collection_is_refused(statement):
     [
         "SELECT * FROM docs WHERE `union` = 1 LIMIT 5",
         'SELECT * FROM docs WHERE "join" = 1 LIMIT 5',
-        "SELECT * FROM docs LIMIT 5 -- no union here, no join, no select",
         "SELECT * FROM docs WHERE tag = 'union' LIMIT 5",
         "SELECT * FROM docs WHERE tag = 'it''s a union' LIMIT 5",
         "SELECT * FROM docs WHERE tag = '(SELECT x FROM other)' LIMIT 5",
@@ -96,7 +94,7 @@ def test_a_match_annotation_naming_another_collection_is_refused(statement):
         "LET s = 1 SELECT * FROM docs LIMIT 5",
     ],
 )
-def test_a_word_in_a_name_a_literal_or_a_comment_is_not_a_construct(statement):
+def test_a_word_in_a_name_or_a_literal_is_not_a_construct(statement):
     _parses(statement)
 
     assert admit_read_statement("query", statement, OWN).kind == READ
@@ -118,7 +116,6 @@ def test_select_edges_is_refused_as_not_supported_here_not_as_a_write():
         ("SELECT COUNT(*) FROM docs", AGGREGATE),
         ("select cat, count(*) from docs group by cat", AGGREGATE),
         ("SELECT * FROM docs WHERE tag = 'COUNT(x)'", READ),
-        ("SELECT * FROM docs -- COUNT(*)\nLIMIT 2", READ),
     ],
 )
 def test_an_aggregate_is_read_from_the_tokens(statement, kind):
@@ -127,9 +124,9 @@ def test_an_aggregate_is_read_from_the_tokens(statement, kind):
     assert admit_read_statement("query", statement, OWN).kind == kind
 
 
-def test_the_lexer_reads_every_quoting_and_comment_form():
+def test_the_lexer_reads_every_quoting_form():
     tokens = lex(
-        "SELECT `a b`, \"c\"\"d\" FROM docs WHERE t = 'it''s' -- join\n"
+        "SELECT `a b`, \"c\"\"d\" FROM docs WHERE t = 'it''s'\n"
         "AND $v > 1.5"
     )
 

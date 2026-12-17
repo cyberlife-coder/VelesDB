@@ -530,12 +530,12 @@ first. Which collections it reads is then decided one of two ways:
   every collection it names must be the store's own;
 - on a `velesdb` without it, such as the published 8.2.0 wheel, a
   fail-closed fallback reads the statement token by token (a word inside a
-  `'literal'`, a `"quoted"` or backtick-quoted name, or a `--` comment is
-  never taken for a clause) and refuses every construct whose collections
-  the parse does not name, as listed below.
+  `'literal'`, or a `"quoted"` or backtick-quoted name, is never taken for
+  a clause; comments are not read at all) and refuses every construct whose
+  collections the parse does not name, as listed below.
 
-Refused with a `ValueError` before anything runs (the third, fourth and
-fifth items are the fallback's; with `read_collections()` they are replaced
+Refused with a `ValueError` before anything runs (the third to sixth items
+are the fallback's; with `read_collections()` they are replaced
 by "a collection the parse names that is not the store's"):
 
 - a statement that writes or changes the schema (`INSERT`, `UPDATE`,
@@ -545,7 +545,8 @@ by "a collection the parse names that is not the store's"):
 - a `FROM`, or a `MATCH` node annotation (`(a@name)`), naming another
   collection — the store's own name is admitted;
 - every construct whose collections the parse does not name, whatever they
-  name, the store's own included: a `JOIN`, a `UNION`, `INTERSECT` or
+  name, the store's own included: a `JOIN` (in the text, or reported by
+  the parse's `has_joins()` / `join_count`), a `UNION`, `INTERSECT` or
   `EXCEPT`, and a subquery (any `SELECT` past the statement's own) — run
   those through `Database.execute_query`;
 - a bare word that holds `SELECT`, `UNION`, `INTERSECT`, `EXCEPT` or `JOIN`
@@ -553,12 +554,13 @@ by "a collection the parse names that is not the store's"):
   grammar matches its keywords without a word boundary, so the word may be
   one of those constructs. Quote a name that holds one with backticks
   (`` `selected` ``);
-- a `/* */` comment, which VelesQL does not have (`--` runs to the end of
-  the line);
+- a `--` or a `/*` anywhere in the statement — a comment, an edge arrow
+  such as `<--` in a `MATCH`, or inside a literal or a name: the fallback
+  does not read comments (a `-->` is one, and a quote inside it could hide
+  the next line from a reader that tried), so it refuses them wherever they
+  stand. Run such a statement through `Database.execute_query`, or use a
+  `velesdb` whose parse has `read_collections()`;
 - a `_collection` parameter.
-
-An edge arrow (`<--`, `-->`, `<-`, `->`) is read as an arrow, never as the
-start of a `--` comment.
 
 `match_query()` and `explain()` refuse the same collections.
 

@@ -29,6 +29,11 @@ OTHER = "other"
 _AGGREGATE_COLUMNS = frozenset({"Count", "Sum", "Avg", "Min", "Max"})
 # A compound query's set operators: the parse names the first FROM only.
 _SET_OPERATORS = ("UNION", "INTERSECT", "EXCEPT")
+#: What runs a statement the own-collection fallback cannot check.
+ENGINE_REMEDY = (
+    "run the statement through Database.execute_query, or use a velesdb whose "
+    "ParsedStatement has read_collections()"
+)
 #: The query parameter that points a statement at another collection.
 COLLECTION_PARAM = "_collection"
 
@@ -38,19 +43,17 @@ _NOT_A_READ = {
     OTHER: "is not a SELECT or a MATCH",
 }
 
-# VelesQL's lexical forms (the engine's ``grammar.pest``): a ``'...'``
+# VelesQL's quoting forms (the engine's ``grammar.pest``): a ``'...'``
 # literal with ``''`` for a quote, a ``"..."`` name with ``""`` for one, a
-# backtick-quoted name, a ``$name`` parameter, a ``--`` comment, and the
-# edge arrows ``<-``, ``->`` (``<--`` is ``<-`` then ``-``, which the grammar
-# reads as an edge, never as a ``<`` and a comment). Arrows are read before
-# comments: the lexer may show a word the engine skips, never the reverse.
-# VelesQL has no ``/* */`` comment. No alternative can match one text two
-# ways, so a scan is linear in the statement's length.
+# backtick-quoted name, and a ``$name`` parameter. Nothing else is skipped:
+# a ``--`` comment is not read as one (``-`` is a symbol), so no text is ever
+# hidden from the tokens. The own-collection fallback refuses a statement
+# holding ``--`` or ``/*`` before it lexes (:func:`admit_collections`). No
+# alternative can match one text two ways, so a scan is linear in the
+# statement's length.
 _TOKEN = re.compile(
     r"""
     (?P<space>\s+)
-    |(?P<arrow><--|-->|<-|->)
-    |(?P<line_comment>--[^\n]*)
     |(?P<string>'(?:[^']|'')*')
     |(?P<quoted>"(?:[^"]|"")*")
     |(?P<backticked>`[^`]*`)
@@ -61,7 +64,7 @@ _TOKEN = re.compile(
     """,
     re.VERBOSE | re.DOTALL,
 )
-_SKIPPED = frozenset({"space", "line_comment"})
+_SKIPPED = frozenset({"space"})
 _OPENED = {"'": "literal", '"': "quoted name", "`": "quoted name"}
 #: The keywords of every construct whose collections the parse does not name.
 #: The grammar matches a keyword without a word boundary (``UNIONSELECT`` is
@@ -113,22 +116,20 @@ def _token(found: "re.Match[str]") -> Optional[Token]:
         return Token("name", text[1:-1])
     if kind == "parameter":
         return Token("parameter", text[1:])
-    if kind == "arrow":
-        return Token("symbol", text)
     return Token(kind, text)
 
 
 def lex(query_str: str) -> List[Token]:
-    """Split ``query_str`` into VelesQL tokens; ``--`` comments are dropped.
+    """Split ``query_str`` into VelesQL tokens: words, quoted names, literals.
 
     Every own-collection check reads these tokens, so a word inside a
-    literal, a quoted name or a comment is never taken for a clause, and a
-    clause after a quote inside a comment is never hidden. An edge arrow
-    (``<--``, ``-->``, ``<-``, ``->``) is one symbol, read before a comment.
+    literal or a quoted name is never taken for a clause. Nothing is
+    skipped but whitespace: ``--`` and ``/*`` are symbols here, so no text
+    can hide from the tokens (the fallback refuses a statement holding
+    either before it lexes).
 
     Raises:
-        ValueError: a literal or a quoted name is not closed, or the
-            statement holds ``/*``: VelesQL has no ``/* */`` comment.
+        ValueError: a literal or a quoted name is not closed.
     """
     tokens: List[Token] = []
     position = 0
@@ -139,11 +140,6 @@ def lex(query_str: str) -> List[Token]:
             raise ValueError(
                 f"the statement has an unterminated {opened} at offset {position}, "
                 "so it cannot be checked"
-            )
-        if query_str.startswith("/*", position):
-            raise ValueError(
-                f"the statement holds '/*' at offset {position}, and VelesQL has no "
-                "/* */ comment (only '--' to the end of the line), so it cannot be checked"
             )
         token = _token(found)
         if token is not None:
@@ -171,6 +167,43 @@ def _parse(query_str: str) -> Any:
 def _read(query_str: str) -> Tuple[Any, List[Token]]:
     """The engine's parse of ``query_str`` and its tokens."""
     return _parse(query_str), lex(query_str)
+
+
+def _admission(
+    method: str, query_str: str, collection_name: str
+) -> Tuple[Any, Optional[List[str]], List[Token]]:
+    """The parse, the engine's list of read collections (if any), and the tokens.
+
+    Without the engine's list the fallback decides, and it does not read
+    comments: a statement holding ``--`` or ``/*`` is refused before it is
+    lexed (:func:`_refuse_unread_text`).
+    """
+    parsed = _parse(query_str)
+    reads = engine_read_collections(parsed)
+    if reads is None:
+        _refuse_unread_text(method, query_str, collection_name)
+    return parsed, reads, lex(query_str)
+
+
+#: What the fallback does not read: a ``--`` comment (an edge arrow such as
+#: ``<--`` starts with one too) and a ``/*``.
+_UNREAD_MARKS = ("--", "/*")
+
+
+def _refuse_unread_text(method: str, query_str: str, collection_name: str) -> None:
+    """Refuse a ``--`` or ``/*`` anywhere in the text, comment or not."""
+    found = [(query_str.find(mark), mark) for mark in _UNREAD_MARKS if mark in query_str]
+    if not found:
+        return
+    offset, mark = min(found)
+    raise ValueError(
+        f"{method}() runs on this store's collection {collection_name!r}, and the "
+        f"statement holds {mark!r} at offset {offset}. This velesdb cannot name the "
+        "collections a statement reads, and the check that stands in for it does not "
+        "read comments, so it refuses '--' and '/*' wherever they stand (a comment, an "
+        "edge arrow such as '<--', or inside a literal or a name): "
+        f"{ENGINE_REMEDY}"
+    )
 
 
 def _select_list(tokens: List[Token]) -> List[Token]:
@@ -303,7 +336,7 @@ def admit_read_statement(
             edges, which no such method returns), or may read another
             collection than ``collection_name`` (:func:`admit_collections`).
     """
-    parsed, tokens = _read(query_str)
+    parsed, reads, tokens = _admission(method, query_str, collection_name)
     if _selects_edges(tokens, parsed):
         raise ValueError(
             f"{method}() runs SELECT and MATCH statements on the store's points, and "
@@ -317,7 +350,7 @@ def admit_read_statement(
             f"{method}() runs SELECT and MATCH statements only, and this one "
             f"{reason}: run it through Database.execute_query"
         )
-    _admit_tokens(method, tokens, parsed, collection_name)
+    _admit_tokens(method, tokens, parsed, reads, collection_name)
     refuse_collection_param(method, params, collection_name)
     return statement
 
@@ -330,12 +363,16 @@ def admit_collections(method: str, query_str: str, collection_name: str) -> None
     collection it names must be ``collection_name``. Otherwise the fallback
     below decides.
 
-    The statement's tokens (:func:`lex`) are read, never its text: a word in
-    a literal, a quoted name or a comment is not a clause. Fails closed: the
+    The fallback does not read comments: a ``--`` or ``/*`` anywhere in the
+    text (a comment, an edge arrow such as ``<--``, or inside a literal or a
+    name) is refused before anything else. Then the statement's tokens
+    (:func:`lex`) are read, never its text: a word in a literal or a quoted
+    name is not a clause. Fails closed: the
     parse names a statement's first ``FROM`` only, on every binding, so
     every construct that can name another collection is refused by name,
     whatever it names — a ``UNION``, ``INTERSECT`` or ``EXCEPT``, a
-    ``JOIN``, and a subquery (any ``SELECT`` past the statement's own).
+    ``JOIN`` (in the tokens, or reported by the parse's ``has_joins()`` or
+    ``join_count``), and a subquery (any ``SELECT`` past the statement's own).
     A ``MATCH`` node annotation (``(a@name)``) is admitted when it names the
     store's collection. The grammar matches its keywords without a word
     boundary (``UNIONSELECT`` is ``UNION`` then ``SELECT``), so a bare word
@@ -346,8 +383,8 @@ def admit_collections(method: str, query_str: str, collection_name: str) -> None
     Raises:
         ValueError: naming the store's collection and what was refused.
     """
-    parsed, tokens = _read(query_str)
-    _admit_tokens(method, tokens, parsed, collection_name)
+    parsed, reads, tokens = _admission(method, query_str, collection_name)
+    _admit_tokens(method, tokens, parsed, reads, collection_name)
 
 
 def engine_read_collections(parsed: Any) -> Optional[List[str]]:
@@ -362,9 +399,10 @@ def engine_read_collections(parsed: Any) -> Optional[List[str]]:
     return list(reader()) if callable(reader) else None
 
 
-def _admit_tokens(method: str, tokens: List[Token], parsed: Any, collection_name: str) -> None:
+def _admit_tokens(
+    method: str, tokens: List[Token], parsed: Any, reads: Optional[List[str]], collection_name: str
+) -> None:
     """One verdict: the engine's list where the binding has one, else the fallback."""
-    reads = engine_read_collections(parsed)
     if reads is None:
         _admit_by_fallback(method, tokens, parsed, collection_name)
         return
@@ -380,7 +418,7 @@ def _admit_by_fallback(method: str, tokens: List[Token], parsed: Any, collection
     for named in _annotations(tokens):
         require_own_collection(method, named, collection_name, "a MATCH node annotation")
     _refuse_glued_keyword(method, tokens, collection_name)
-    construct = _unchecked_construct(tokens, own_selects=0 if parsed.is_match() else 1)
+    construct = _unchecked_construct(tokens, parsed)
     if construct is not None:
         raise ValueError(
             f"{method}() runs on this store's collection {collection_name!r}, and "
@@ -420,14 +458,21 @@ def _annotations(tokens: List[Token]) -> Iterator[str]:
             yield named.text if named.kind == "word" else ""
 
 
-def _unchecked_construct(tokens: List[Token], own_selects: int) -> Optional[str]:
+def _engine_joins(parsed: Any) -> bool:
+    """Whether the binding's parse reports a ``JOIN`` (``has_joins()``, ``join_count``)."""
+    has_joins = getattr(parsed, "has_joins", None)
+    return bool(getattr(parsed, "join_count", 0)) or (callable(has_joins) and bool(has_joins()))
+
+
+def _unchecked_construct(tokens: List[Token], parsed: Any) -> Optional[str]:
     """The first construct whose collections the parse does not name."""
     words = _words(tokens)
     for operator in _SET_OPERATORS:
         if operator in words:
             return f"a {operator}"
-    if "JOIN" in words:
+    if "JOIN" in words or _engine_joins(parsed):
         return "a JOIN"
+    own_selects = 0 if parsed.is_match() else 1
     if words.count("SELECT") > own_selects:
         return "a subquery (a SELECT inside the statement)"
     return None
@@ -543,6 +588,7 @@ __all__ = [
     "READ",
     "WRITE",
     "COLLECTION_PARAM",
+    "ENGINE_REMEDY",
     "Statement",
     "Token",
     "admit_collections",

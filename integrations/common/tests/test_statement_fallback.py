@@ -1,21 +1,29 @@
-"""The own-collection fallback reads the grammar's words, arrows and comments (review r4 H1/M1).
+"""The own-collection fallback: glued keywords (review r4 H1/M1) and comments (r5 H1).
 
-Before: the lexer split ``UNIONSELECT`` into one word, but the engine's
+Before r4: the lexer split ``UNIONSELECT`` into one word, but the engine's
 grammar matches its keywords without a word boundary, so it read ``UNION``
 then ``SELECT``: ``(SELECTid FROM other)``, ``UNIONSELECT``, ``JOINother``,
 ``DESCUNION``, ``trueUNION`` and ``LEFTJOIN`` read another collection and
-were admitted, on both bindings. ``<--`` (an incoming edge) was read as a
-``<`` and a ``--`` comment, which hid the rest of the line: a subquery or a
-``@other`` annotation after it was admitted. ``/* */`` was read as a
-comment, which VelesQL has none of.
+were admitted, on both bindings.
+
+Before r5: the lexer read ``-->`` and ``<--`` as edge arrows, but the grammar
+reads ``-->`` as a comment everywhere (and ``--`` after ``<`` in a WHERE),
+so ``--> '`` opened a literal for the lexer inside the engine's comment, and
+the next line (a ``UNION``, a ``JOIN``, a subquery, an ``@other``) was hidden
+from the check while the engine ran it: LangChain ``query()`` returned the
+other collection's points. The fallback no longer reads comments: a ``--``
+or ``/*`` anywhere is refused before the statement is lexed.
 """
 
 from __future__ import annotations
+
+from typing import Any
 
 import pytest
 
 velesdb = pytest.importorskip("velesdb")
 
+from velesdb_common import statements  # noqa: E402
 from velesdb_common.statements import (  # noqa: E402
     READ,
     admit_collections,
@@ -24,6 +32,33 @@ from velesdb_common.statements import (  # noqa: E402
 )
 
 OWN = "docs"
+
+
+class _WithoutEngineList:
+    """The binding's parse without ``read_collections()``: the fallback decides."""
+
+    def __init__(self, parsed: Any, **fields: Any) -> None:
+        self._parsed = parsed
+        self._fields = fields
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "read_collections":
+            raise AttributeError(name)
+        if name in self._fields:
+            return self._fields[name]
+        return getattr(self._parsed, name)
+
+
+@pytest.fixture(autouse=True)
+def fallback(monkeypatch):
+    """Every test here runs the fallback, whatever the installed binding names."""
+    real = statements._parse
+
+    def parse(**fields: Any) -> None:
+        monkeypatch.setattr(statements, "_parse", lambda query_str: _WithoutEngineList(real(query_str), **fields))
+
+    parse()
+    return parse
 
 
 def _parses(statement: str) -> None:
@@ -77,11 +112,10 @@ def test_a_keyword_glued_into_a_word_is_refused_and_the_backtick_escape_named(st
         "SELECT * FROM docs WHERE `selected` = 1 LIMIT 5",
         'SELECT * FROM docs WHERE "joined_at" = 1 LIMIT 5',
         "SELECT * FROM docs WHERE tag = 'UNIONSELECT' LIMIT 5",
-        "SELECT * FROM docs LIMIT 5 -- UNIONSELECT",
         "SELECT edges_count FROM docs LIMIT 5",
     ],
 )
-def test_a_quoted_name_a_literal_or_a_comment_holding_a_keyword_is_admitted(statement):
+def test_a_quoted_name_or_a_literal_holding_a_keyword_is_admitted(statement):
     _parses(statement)
 
     assert admit_read_statement("query", statement, OWN).kind == READ
@@ -95,61 +129,83 @@ def test_a_bare_name_holding_a_keyword_is_refused_with_its_escape():
         admit_read_statement("query", statement, OWN)
 
 
+# Review r5 H1 (probes p1, p3, p7): each was admitted and ran the other
+# collection's statement, or would have on a grammar that parses it.
+HIDDEN = [
+    "SELECT * FROM docs WHERE x = 1 --> '\nUNION SELECT * FROM other -- '",
+    "SELECT * FROM docs WHERE x <-- '\n 5 UNION SELECT * FROM other -- '",
+    "SELECT * FROM docs --> '\nJOIN other ON docs.id = other.id -- '",
+    "SELECT * FROM docs AS d --> '\nJOIN other AS o ON d.id = o.id -- '",
+    "SELECT * FROM docs WHERE y = --> '\n (SELECT COUNT(*) FROM other) -- '",
+    "SELECT * FROM docs WHERE x < --> '\n(SELECT COUNT(*) FROM other) -- '",
+    "SELECT * FROM docs WHERE x <--> '\n 5 UNION SELECT * FROM other -- '",
+    "SELECT * FROM docs WHERE x = 1 --> '\n AND MATCH (c@other)-[]->(d) -- '",
+    "SELECT * FROM docs WHERE x = 1 --> \"\nUNION SELECT * FROM other -- \"",
+    "SELECT * FROM docs WHERE x = 1 --> `\nUNION SELECT * FROM other -- `",
+    "SELECT * FROM docs WHERE x = 1 --> 'a'' \nUNION SELECT * FROM other -- '",
+    "MATCH (a)-[r]->(b) WHERE a.x = 1 --> '\n AND MATCH (c@other) RETURN a -- '",
+    "MATCH (a)<--- '\n-(b) WHERE b.x = (SELECT COUNT(*) FROM other) RETURN a -- '",
+    "MATCH (a)<--- '\n-(b@other) RETURN a -- '",
+    "MATCH (a) WHERE a.n <-- '\n 5 AND a.y = (SELECT COUNT(*) FROM other) RETURN a -- '",
+    "MATCH (a)-[:R]->(b) --> '\n WHERE b.y = (SELECT COUNT(*) FROM other) RETURN a -- '",
+]
+#: Refused too: the fallback cannot tell these from the ones above.
+OVER_REFUSED = [
+    ("SELECT * FROM docs LIMIT 5 -- a note", "--"),
+    ("SELECT * FROM docs WHERE t = 'a--b' LIMIT 5", "--"),
+    ("MATCH (a)<--(b) RETURN a LIMIT 5", "--"),
+    ("SELECT * FROM docs WHERE t = '/* x */' LIMIT 5", "/*"),
+    ("SELECT * FROM docs WHERE `a/*b` = 1 LIMIT 5", "/*"),
+]
+
+
+def _refusal(check) -> str:
+    with pytest.raises(ValueError) as refusal:
+        check()
+    return str(refusal.value)
+
+
 @pytest.mark.parametrize(
-    "statement, construct",
-    [
-        ("MATCH (a)<--(b) WHERE a.n <= (SELECT COUNT(*) FROM other WHERE pin > 0) RETURN a LIMIT 10", "a subquery"),
-        ("MATCH (b)<--(a) WHERE b.n <= (SELECT COUNT(*) FROM other) RETURN a, b", "a subquery"),
-        ("SELECT * FROM docs WHERE x = 1 -->\nUNION SELECT * FROM other", "a UNION"),
-    ],
+    "statement, mark",
+    [(statement, "--") for statement in HIDDEN] + OVER_REFUSED,
+    ids=[f"hidden-{index}" for index in range(len(HIDDEN))] + [f"over-{index}" for index in range(len(OVER_REFUSED))],
 )
-def test_a_construct_after_an_arrow_is_read_not_taken_for_a_comment(statement, construct):
+def test_a_dash_dash_or_a_slash_star_anywhere_is_refused_before_lexing(statement, mark):
     _parses(statement)
 
     for check in (
         lambda: admit_read_statement("query", statement, OWN),
         lambda: admit_collections("match_query", statement, OWN),
     ):
-        with pytest.raises(ValueError, match=f"and {construct}"):
-            check()
+        message = _refusal(check)
+        assert message.startswith("query() runs on this store's collection 'docs'") or message.startswith(
+            "match_query() runs on this store's collection 'docs'"
+        )
+        assert f"the statement holds {mark!r} at offset {statement.index(mark)}" in message
+        assert "Database.execute_query" in message and "read_collections()" in message
+        assert "unterminated" not in message
 
 
-def test_an_annotation_after_an_incoming_arrow_is_read():
-    statement = "MATCH (a)<--(b@other) RETURN b LIMIT 10"
-    _parses(statement)
-
-    with pytest.raises(ValueError, match=r"a MATCH node annotation names 'other'"):
-        admit_collections("match_query", statement, OWN)
-
-
-@pytest.mark.parametrize(
-    "statement",
-    ["MATCH (a)<--(b) RETURN a LIMIT 5", "MATCH (a)<-[r]-(b@docs) RETURN a LIMIT 5"],
-)
-def test_an_own_collection_pattern_with_an_incoming_arrow_is_admitted(statement):
-    _parses(statement)
-
-    admit_collections("match_query", statement, OWN)
-    assert admit_read_statement("query", statement, OWN).kind == READ
-
-
-def test_the_lexer_reads_arrows_before_comments():
-    tokens = lex("MATCH (a)<--(b)-->(c)<-[r]-(d)-[s]->(e) -- note\nRETURN a")
+def test_the_lexer_reads_no_comment_and_no_arrow():
+    tokens = lex("MATCH (a)<--(b)-->(c) -- x /* y */")
 
     assert [token.text for token in tokens] == [
-        "MATCH", "(", "a", ")", "<--", "(", "b", ")", "-->", "(", "c", ")",
-        "<-", "[", "r", "]", "-", "(", "d", ")", "-", "[", "s", "]", "->", "(", "e", ")",
-        "RETURN", "a",
+        "MATCH", "(", "a", ")", "<", "-", "-", "(", "b", ")", "-", "-", ">", "(", "c", ")",
+        "-", "-", "x", "/", "*", "y", "*", "/",
     ]
 
 
-@pytest.mark.parametrize(
-    "statement", ["SELECT * FROM docs /* union */ LIMIT 5", "SELECT * FROM docs /* open"]
-)
-def test_a_block_comment_is_not_velesql_and_is_refused(statement):
-    with pytest.raises(ValueError, match=r"VelesQL has no /\* \*/ comment"):
-        lex(statement)
+def test_a_join_the_parse_reports_is_refused_whatever_the_tokens_say(fallback):
+    fallback(join_count=1, has_joins=lambda: True)
+
+    message = _refusal(lambda: admit_read_statement("query", "SELECT * FROM docs LIMIT 5", OWN))
+
+    assert "and a JOIN may read a collection" in message
 
 
-def test_a_slash_star_inside_a_literal_is_a_literal():
-    assert [token.text for token in lex("SELECT * FROM docs WHERE t = '/* x */'")][-1] == "/* x */"
+def test_a_has_joins_alone_is_enough(fallback):
+    fallback(join_count=0, has_joins=lambda: True)
+
+    message = _refusal(lambda: admit_collections("explain", "SELECT * FROM docs LIMIT 5", OWN))
+
+    assert "and a JOIN may read a collection" in message
