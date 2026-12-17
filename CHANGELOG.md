@@ -1360,7 +1360,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not the user scope. Detection runs no program. A server table that is not
   an object (a list in a hand-edited Zed or OpenCode config) now reads as no
   entry, where it crashed detection. The wizard's test module fails any test
-  that reaches a harness CLI it did not patch.
+  that reaches a harness CLI it did not patch, and the daemon installer's
+  uninstall test unwires through fake `claude` and `codex` instead of the
+  developer's own.
 
 - **A vector write behind an unreplayable WAL survives the next open** (core,
   2026-12-13). A `vectors.wal` in which the scan from its first byte

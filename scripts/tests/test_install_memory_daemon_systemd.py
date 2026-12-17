@@ -43,6 +43,9 @@ FAKES = {
     # FAKE_LISTENER=pid:command: that process listens on the port; else nothing does
     "lsof": '#!/bin/sh\n[ -n "${FAKE_LISTENER:-}" ] || exit 1\necho "${FAKE_LISTENER%%:*}"\n',
     "ps": '#!/bin/sh\necho "${FAKE_LISTENER#*:}"\n',
+    # The client CLIs the installer wires and unwires: on the developer's PATH
+    # they would rewrite the developer's own configuration.
+    **{cli: f'#!/bin/sh\nprintf "{cli} %s\\n" "$*" >> "$FAKE_CLIENT_LOG"\n' for cli in ("claude", "codex")},
 }
 
 
@@ -61,6 +64,7 @@ class SystemdUnitTests(unittest.TestCase):
             path.write_text(body, encoding="utf-8")
             path.chmod(0o755)
         self.log = self.root / "systemctl.log"
+        self.client_log = self.root / "clients.log"
         self.unit = self.home / ".config" / "systemd" / "user" / "velesdb-memory.service"
 
     def run_script(self, body: str, shell_xdg: "str | None" = None, **env: str) -> subprocess.CompletedProcess:
@@ -69,6 +73,7 @@ class SystemdUnitTests(unittest.TestCase):
             "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
             "HOME": str(self.home),
             "FAKE_SYSTEMCTL_LOG": str(self.log),
+            "FAKE_CLIENT_LOG": str(self.client_log),
             **env,
         }
         full_env.pop("XDG_CONFIG_HOME", None)
@@ -137,6 +142,8 @@ class SystemdUnitTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--user disable --now velesdb-memory.service", self.calls())
         self.assertFalse(self.unit.exists())
+        self.assertEqual(self.client_log.read_text(encoding="utf-8").splitlines(),
+                         ["claude mcp remove velesdb-memory -s user", "codex mcp remove velesdb-memory"])
 
     def test_an_untrusted_local_ca_gets_instructions_never_a_root_command(self) -> None:
         sudo_log = self.root / "sudo.log"
