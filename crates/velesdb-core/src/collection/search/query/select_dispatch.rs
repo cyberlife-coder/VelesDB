@@ -193,6 +193,13 @@ impl Collection {
 
     /// Dispatches the main SELECT query path and returns the candidate count
     /// alongside the rows admitted by its graph predicates.
+    ///
+    /// GraphFirst by anchor ids: AND-required MATCH predicates are evaluated
+    /// FIRST so retrieval is exhaustive within the graph matches instead of
+    /// bounded by an over-fetch window. The cache carries the computed anchor
+    /// sets into the exact post-filter. `fetch_anchor_candidates` hydrates
+    /// anchors in ascending-id order up to the candidate window chosen by
+    /// `Collection::select_fetch_window`.
     pub(super) fn dispatch_main_select(
         &self,
         stmt: &crate::velesql::SelectStatement,
@@ -208,13 +215,6 @@ impl Collection {
         let (cbo_strategy, cbo_over_fetch) =
             self.compute_cbo_strategy(stmt, extracted.filter_condition.as_ref(), limit);
 
-        // GraphFirst by anchor ids: AND-required MATCH predicates are
-        // evaluated FIRST so retrieval is exhaustive within the graph
-        // matches instead of bounded by an over-fetch window. The cache
-        // carries the computed anchor sets into the exact post-filter.
-        //
-        // `fetch_anchor_candidates` hydrates anchors in ascending-id order
-        // up to the candidate window chosen by `Collection::select_fetch_window`.
         let mut graph_cache = super::where_eval::GraphMatchEvalCache::default();
         let anchored = self.try_anchored_fetch(
             stmt,

@@ -298,33 +298,42 @@ impl Collection {
         query: &HybridQuery<'_>,
         metric: crate::DistanceMetric,
     ) -> Result<HybridStreams> {
-        let as_scored = |results: Vec<SearchResult>| {
-            results
-                .into_iter()
-                .map(|r| crate::scored_result::ScoredResult::new(r.point.id, r.score))
-                .collect()
-        };
-        let vector_scored = match (query.anchors, query.filter) {
-            (Some(anchors), filter) => as_scored(self.search_near_within_anchors(
+        let vector_scored = self.hybrid_vector_branch(query, metric)?;
+        let text_scored = self.bm25_rows_where(
+            query.text,
+            query.depth,
+            RowUniverse::Vectors,
+            |id| query.anchors.is_none_or(|anchors| anchors.contains(&id)),
+            query.filter,
+        );
+        Ok((vector_scored, text_scored))
+    }
+
+    /// The vector branch of [`Self::hybrid_streams`]: the anchored search,
+    /// the filtered one, or the index read the options resolve to.
+    fn hybrid_vector_branch(
+        &self,
+        query: &HybridQuery<'_>,
+        metric: crate::DistanceMetric,
+    ) -> Result<Vec<crate::scored_result::ScoredResult>> {
+        let results = match (query.anchors, query.filter) {
+            (Some(anchors), filter) => self.search_near_within_anchors(
                 query.vector,
                 anchors,
                 filter,
                 query.depth,
                 query.opts,
-            )?),
-            (None, Some(filter)) => as_scored(self.search_with_filter_and_opts(
-                query.vector,
-                query.depth,
-                filter,
-                query.opts,
-            )?),
+            )?,
+            (None, Some(filter)) => {
+                self.search_with_filter_and_opts(query.vector, query.depth, filter, query.opts)?
+            }
             // The index read the options resolve to, not `search`: the latter
             // pins `Balanced` and so ignores the configured `[search]`
             // quality (#2430). The nearest live rows: an expired one takes
             // no place.
             (None, None) => {
                 let read = self.index_read(query.opts)?;
-                as_scored(self.nearest_live(
+                self.nearest_live(
                     &super::live::Nearest::rows(query.vector, metric, query.depth),
                     |asked| {
                         self.search_merging_pending(
@@ -335,17 +344,13 @@ impl Collection {
                             |n| read.nearest(&self.storage.index, query.vector, n, None),
                         )
                     },
-                )?)
+                )?
             }
         };
-        let text_scored = self.bm25_rows_where(
-            query.text,
-            query.depth,
-            RowUniverse::Vectors,
-            |id| query.anchors.is_none_or(|anchors| anchors.contains(&id)),
-            query.filter,
-        );
-        Ok((vector_scored, text_scored))
+        Ok(results
+            .into_iter()
+            .map(|r| crate::scored_result::ScoredResult::new(r.point.id, r.score))
+            .collect())
     }
 
     /// Computes RRF fused scores and per-component score breakdowns.
