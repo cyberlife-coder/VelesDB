@@ -143,10 +143,16 @@ def _snapshot(root: Path) -> "list[tuple[str, str]]":
 
 
 class StageLeavesDirAsItFoundIt(unittest.TestCase):
-    """Review r5 L1: the trees are staged in a private directory beside DIR
-    and moved into DIR only once every host is staged, so a real run that
-    fails part way (a full disk, a copy error, a move that fails) leaves DIR
-    as it found it by construction, not only when a pre-check saw it coming."""
+    """Review r5 L1: the trees are staged in a private directory and moved
+    into DIR only once every host is staged, so a real run that fails part
+    way (a full disk, a copy error, a move that fails) leaves DIR as it
+    found it by construction, not only when a pre-check saw it coming.
+
+    Review r6 M3/M4: that directory sat beside DIR, so a DIR that is a
+    mount point (a tmpfs) failed every move with EXDEV, and a DIR in a
+    parent it could not write was refused. It is now a hidden directory
+    inside DIR: the moves never leave DIR's filesystem, and only DIR (or,
+    for a new DIR, its nearest existing ancestor) must be writable."""
 
     def setUp(self) -> None:
         self.installer = load_installer()
@@ -235,13 +241,54 @@ class StageLeavesDirAsItFoundIt(unittest.TestCase):
                     self.assertIn(f"{unwritable} is not writable", err)
                     self.assertEqual(_snapshot(target), before)
 
-    def test_a_staged_run_leaves_no_staging_directory_beside_dir(self) -> None:
+    def test_a_staged_run_leaves_no_staging_directory_in_or_beside_dir(self) -> None:
         for target in self.targets():
             with self.subTest(target=target.name):
                 code, out, err = self.stage(target)
                 self.assertEqual(code, 0, err)
                 self.assertTrue({"claude-code", "codex", "devin", "windsurf"} <= {p.name for p in target.iterdir()})
                 self.assertEqual([p.name for p in self.tmp.iterdir() if p.name.startswith(".")], [])
+                self.assertEqual([p.name for p in target.iterdir() if p.name.startswith(".")], [])
+
+    def test_a_dir_on_a_filesystem_of_its_own_is_staged_from_inside_it(self) -> None:
+        # A mount point is stood in for: a move that leaves DIR, or comes
+        # into it from outside, crosses filesystems and fails with EXDEV.
+        real = os.replace
+        for target in self.targets():
+            sources = []
+
+            def within_dir(source, destination, target=target, sources=sources):
+                sources.append(Path(source))
+                if not (Path(source).is_relative_to(target) and Path(destination).is_relative_to(target)):
+                    raise OSError(errno.EXDEV, "Invalid cross-device link", str(destination))
+                return real(source, destination)
+
+            with self.subTest(target=target.name):
+                with mock.patch.object(self.installer.os, "replace", within_dir):
+                    code, out, err = self.stage(target)
+                self.assertEqual(code, 0, err)
+                self.assertTrue({"claude-code", "codex", "devin", "windsurf"} <= {p.name for p in target.iterdir()})
+                self.assertEqual(len(sources), 4)
+                for source in sources:
+                    self.assertEqual(source.parent.parent, target, "the staging directory sits inside DIR")
+                    self.assertTrue(source.parent.name.startswith(".staging-"), source)
+
+    def test_an_existing_dir_in_a_parent_it_cannot_write_is_staged(self) -> None:
+        # Root writes anywhere, so the permission is stood in for.
+        target = self.tmp / "existing"
+        target.mkdir()
+        real = os.access
+
+        def parent_unwritable(path, mode, *args, **kwargs):
+            return False if Path(path) == self.tmp else real(path, mode, *args, **kwargs)
+
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                with mock.patch.object(self.installer.os, "access", parent_unwritable):
+                    code, out, err = self.stage(target, dry_run)
+                self.assertEqual(code, 0, err)
+                self.assertNotIn("not writable", err)
+        self.assertTrue({"claude-code", "codex", "devin", "windsurf"} <= {p.name for p in target.iterdir()})
 
 
 class StageHelpNamesItsHosts(unittest.TestCase):

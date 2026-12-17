@@ -2743,15 +2743,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the third host left the first two staged under `DIR`. Every selected host
   is now validated before anything is written, in both modes: a dry run
   refuses exactly what a real run refuses, and a refused real run leaves
-  `DIR` as it found it. That check also refuses, by name, a `DIR` (or the
-  directory it is created in) that cannot be written, and a link to nothing
-  where a host tree goes. A real run that fails all the same part way (a
+  `DIR` as it found it. That check also refuses, by name, a `DIR` (or, for
+  a new one, the nearest existing directory it is created in) that cannot
+  be written, and a link to nothing where a host tree goes. A real run that fails all the same part way (a
   copy, a full disk, a move) leaves `DIR` as it found it too, by
-  construction (review r5): the trees are staged in a private directory
-  beside `DIR` and moved into it only once every host is staged, a failure
-  undoes the moves and the directories it created, and the `OSError` is a
-  named refusal that says `DIR` is as it was (or, if it could not be put
-  back, says so). The `--stage` help says `--client` chooses the hosts.
+  construction (review r5): the trees are staged in a hidden `.staging-*`
+  directory inside `DIR` (a new `DIR` is created first) and moved into
+  place only once every host is staged, a failure undoes the moves and the
+  directories it created, and the `OSError` is a named refusal that says
+  `DIR` is as it was (or, if it could not be put back, says so). Staging
+  inside `DIR` (review r6) means the moves never cross filesystems — a
+  `DIR` that is a mount point, such as a tmpfs, failed every move with
+  `EXDEV` when the staging directory sat beside it — and that only `DIR`,
+  or for a new `DIR` its nearest existing ancestor, must be writable: a
+  `DIR` whose parent cannot be written is no longer refused. The `--stage`
+  help says `--client` chooses the hosts.
 
 - **Agent hooks: `--stage` with an empty path no longer installs** (tooling,
   2026-12-14). `python3 scripts/sync-agent-hooks.py --stage ""` — what the

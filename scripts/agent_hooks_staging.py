@@ -35,17 +35,15 @@ def unusable_path(target: Path) -> "str | None":
 
 
 def unwritable_path(target: Path) -> "str | None":
-    """Which directory `--stage target` must write in and may not, or None.
+    """Why nothing can be written at `target`, or None.
 
-    An existing target takes the host trees, and its parent the private
-    staging directory beside it; a new one is created, with that staging
-    directory, under its nearest existing ancestor.
+    What is written there lands in `target` when it exists, and otherwise
+    in the nearest existing ancestor, which the missing directories are
+    created in: that one directory must be writable and searchable.
     """
     nearest = next(path for path in (target, *target.parents) if path.exists())
-    needed = (target, target.parent) if nearest == target else (nearest,)
-    for path in needed:
-        if not os.access(path, os.W_OK | os.X_OK):
-            return f"{path} is not writable"
+    if not os.access(nearest, os.W_OK | os.X_OK):
+        return f"{nearest} is not writable"
     return None
 
 
@@ -56,7 +54,8 @@ def stage_refusal(raw: str) -> "str | None":
     as it found it: no path at all (what `--stage "$(mktemp -d)"` passes when
     `mktemp` failed), a path that is or sits below a symbolic link to
     nothing or anything else that is not a directory, a directory it cannot
-    write in, and a directory that already holds one of the host trees (a
+    write in (an existing target, or the nearest existing ancestor a new one
+    is created in: nothing is written anywhere else), and a directory that already holds one of the host trees (a
     link to nothing in its place included).
     """
     if not raw.strip():
@@ -76,17 +75,20 @@ def stage_all(
 ) -> "str | None":
     """Stage every host of `clients` under `target` with `build`, or say why not.
 
-    The trees are built in a private directory beside `target` and moved
-    into it only once every host is staged; a failure part way (a copy, a
-    full disk, a move) undoes what was done, so `target` is left as it was
-    found by construction. Returns the refusal, `None` once staged.
+    The trees are built in a hidden directory inside `target` (created
+    first when it is new) and moved into place only once every host is
+    staged: the moves never leave `target`'s filesystem, so a `target` that
+    is a mount point stages like any other, and nothing is written outside
+    it. A failure part way (a copy, a full disk, a move) undoes what was
+    done, the directories it created included, so `target` is left as it
+    was found by construction. Returns the refusal, `None` once staged.
     """
     found = _listing(target)
-    created = [path for path in (target.parent, *target.parent.parents) if not os.path.lexists(path)]
+    created = [path for path in (target, *target.parents) if not os.path.lexists(path)]
     staging = None
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.staging-", dir=target.parent))
+        target.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=target))
         for client in clients:
             build(client, staging / HOST_DIRS[client])
         _move_into_place(staging, target, [HOST_DIRS[client] for client in clients])
@@ -105,8 +107,6 @@ def _listing(target: Path) -> "list[str] | None":
 
 def _move_into_place(staging: Path, target: Path, host_dirs: "list[str]") -> None:
     """Move each staged tree into `target`, undoing the moves if one fails."""
-    made = not target.exists()
-    target.mkdir(exist_ok=True)
     moved = []
     try:
         for host_dir in host_dirs:
@@ -115,8 +115,6 @@ def _move_into_place(staging: Path, target: Path, host_dirs: "list[str]") -> Non
     except OSError:
         for path in moved:
             shutil.rmtree(path, ignore_errors=True)
-        if made:
-            target.rmdir()
         raise
 
 
