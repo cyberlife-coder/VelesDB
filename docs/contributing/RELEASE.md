@@ -124,8 +124,10 @@ test the docs freshness guard and the bumpers apply. Every other line is
 prose, and the guard does not read it: a sentence written next to a stamp,
 or a paragraph moved past one, is no stamp edit.
 
-The base page and the head page hold the same stamps in the same order: a
-stamp added (a second copy of a footer, a new sample pinning `velesdb-core =
+The head page holds the stamps of the page the bumpers write from the base,
+in the same order (a release may drop one: the workspace release drops the
+roadmap header's clause on the packages published before, and the memory
+version it names): a stamp added (a second copy of a footer, a new sample pinning `velesdb-core =
 "X.Y.Z"`, a new sentence naming the current `VelesDB X.Y.Z` on a page the
 sweep reads, a new page that carries one), removed (an edit that rewords a
 stamp until no rule matches it is one), or moved past another stamp is

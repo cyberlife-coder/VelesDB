@@ -387,32 +387,34 @@ def _base_text(root: Path, base: str, name: str) -> str:
 
 
 class Sides(NamedTuple):
-    """A changed page: its text and its stamps at the base and at the head."""
+    """A changed page: the base, what the bumpers write from it, the head, and the stamps of the last two."""
 
     base: "list[str]"
+    written: "list[str]"
     now: "list[str]"
     was: "list[Occurrence]"
     held: "list[Occurrence]"
 
 
-ADDED = "a stamp added: the base page holds no such stamp ({}), and no bumper writes one where none was"
-REMOVED = "a stamp removed: the base page holds it ({}), and the head page does not"
-REORDERED = "the stamps of the page are not in the order of the base page: a stamp moved past another"
+ADDED = "a stamp added: the page the bumpers write from the base holds no such stamp ({}), and no bumper writes one where none was"
+REMOVED = "a stamp removed: the bumpers write it ({}), and the head page does not hold it"
+REORDERED = "the stamps of the page are not in the order the bumpers write them: a stamp moved past another"
 
 
 def page_refusals(page: Page, base_text: str, now_text: str, verdict: Verdict) -> "list[tuple[str, str]]":
     """(line, why) for each stamp of the page the head does not hold as the bumpers write it.
 
     A stamp is an occurrence a bumper's own locator finds (a rule of a
-    train), or a memory version named by name. The base and the head hold
-    the same occurrences in the same order; each head occurrence is the line
-    the bumpers write from its base occurrence at the head's versions. Prose
-    is not read.
+    train), or a memory version named by name. The head holds the
+    occurrences of the page the bumpers write from the base at the head's
+    versions, in the same order (a rule a release applies may drop one, as
+    the roadmap header's clause), and each head occurrence is the line the
+    bumpers write there. Prose is not read.
     """
-    sides = Sides(base_text.split("\n"), now_text.split("\n"), page.occurrences(base_text), page.occurrences(now_text))
+    written, free = page.expected(base_text, verdict.expected)
+    sides = Sides(base_text.split("\n"), written, now_text.split("\n"), page.occurrences("\n".join(written)), page.occurrences(now_text))
     if [o.kind for o in sides.was] != [o.kind for o in sides.held]:
         return _set_refusals(sides)
-    written, free = page.expected(base_text, verdict.expected)
     trains = _trains_by_line(sides.was)
     judged = [(sides.now[new], _edit_why(verdict, sides.base[old], written[old], sides.now[new], (old in free, trains[old]))) for old, new in _pairs(sides)]
     return [(line, why) for line, why in judged if why]
@@ -436,7 +438,7 @@ def _set_refusals(sides: Sides) -> "list[tuple[str, str]]":
     refused: "dict[str, str]" = {}
     for kind in dict.fromkeys(o.kind for o in sides.was + sides.held):
         was, held = _lines_of(sides.was, kind), _lines_of(sides.held, kind)
-        refused.update({sides.base[line]: REMOVED.format(kind) for line in reversed(was[len(held) :])})
+        refused.update({sides.written[line]: REMOVED.format(kind) for line in reversed(was[len(held) :])})
         refused.update({sides.now[line]: ADDED.format(kind) for line in reversed(held[len(was) :])})
     if refused:
         return list(refused.items())

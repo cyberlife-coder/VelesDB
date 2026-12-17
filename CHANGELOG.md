@@ -1657,9 +1657,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a `velesdb-core` name was held to the workspace. The guard now reads the
   stamps of a page as the bumpers' own rules find them, each rule run alone,
   so a stamp is known by its train and rule, plus each memory version the
-  page names by name. The base and the head must hold the same stamps in
-  the same order, and each stamp of the head must be the line the bumpers
-  write from its stamp at the base, for the versions the head declares,
+  page names by name. The head must hold the stamps of the page the
+  bumpers write from the base, for the versions the head declares, in the
+  same order, and each of them must be the line the bumpers write there,
   with the day window of a dated line kept. Prose is not read: a stamp moved
   past a paragraph, or a sentence written next to it, is accepted. A stamp
   added is refused, so a second copy of the node README footer in a memory

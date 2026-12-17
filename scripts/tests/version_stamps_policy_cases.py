@@ -74,6 +74,18 @@ class BumperPolicyTests(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertNotIn("stale version stamp", out)
 
+    def test_a_stamp_the_release_itself_drops_is_not_a_stamp_removed(self):
+        # Found by the round-13 release simulation: the workspace release
+        # drops the roadmap header's clause on the packages published before,
+        # and with it the memory version it names. The head holds the stamps
+        # of the page the bumpers write, not those of the base.
+        header = ROADMAP_HEADER.replace("are 7.1.0.", "are 7.1.0 and `velesdb-memory` 0.16.0.")
+        repo = self.repo({"ROADMAP.md": header})
+        self.run_bumpers(repo, "ROADMAP.md", {"workspace": "8.3.0", "memory": "0.18.0"}, bump.release_day())
+        self.assertNotIn("velesdb-memory", (repo.root / "ROADMAP.md").read_text(encoding="utf-8"))
+        repo.write({"Cargo.toml": 'version = "8.3.0"\n'})
+        self.assertEqual(repo.verdict(), self.PASSED)
+
     def test_a_moved_dated_line_takes_a_day_the_release_could_run(self):
         # r5 L1: a memory release accepted any date on the line it dates. A
         # day is the bumper's to set, within what the diff can know: not
