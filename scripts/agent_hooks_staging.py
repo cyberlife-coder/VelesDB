@@ -85,7 +85,7 @@ def stage_all(
     interrupt (Ctrl-C) is undone the same way, then raised again.
     """
     found = _listing(target)
-    created = [path for path in (target, *target.parents) if not os.path.lexists(path)]
+    created = _missing_directories(target)
     staging = None
     # The path being written, named by a failure that names none itself.
     writing = [target]
@@ -105,6 +105,11 @@ def stage_all(
     finally:
         if staging is not None:
             shutil.rmtree(staging, ignore_errors=True)
+
+
+def _missing_directories(target: Path) -> "list[Path]":
+    """`target` and its ancestors that do not exist yet, deepest first."""
+    return [path for path in (target, *target.parents) if not os.path.lexists(path)]
 
 
 def _listing(target: Path) -> "list[str] | None":
