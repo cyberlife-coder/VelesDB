@@ -48,6 +48,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   group holding the aggregate's object. Migration: call
   `execute_statement` (or `execute_aggregate`) for an aggregation.
 
+- **BREAKING (VelesQL): a `NEAR` beside a text or graph `MATCH` runs with
+  its `WITH` search options** (core, 2026-12-14). `WITH (mode, quality,
+  ef_search, rerank)` was accepted on `vector NEAR $v AND title MATCH 'x'` and on
+  `vector NEAR $v AND MATCH (d:Doc)`, and ignored: the hybrid's dense
+  branch and the graph-anchored search read the index at the collection's
+  configured quality, and a filtered `NEAR` dropped `rerank`. After: every
+  dense stream reads the index through one `IndexRead` built from the
+  statement's options — alone, filtered, the hybrid's dense branch
+  (filtered or not, under any `USING FUSION`) and the anchored bitmap
+  search — so `mode = 'perfect'` over `limits.max_perfect_mode_vectors` is
+  refused there as on a `NEAR` alone, and `rerank` reranks or not as it
+  says. An exact plan the executor picks for a `NEAR` (a selective
+  filter's scan, a small anchor set, an ordered scan) reads them too: it
+  ranks every admitted row exactly, which meets any quality, and refuses a
+  `perfect` over the cap the same way. A test runs every `SELECT` shape
+  past the validator and checks that the executor reads the options
+  exactly where `velesql::reads_with_option` accepts them.
+  Breaking for a statement that ran before: `mode = 'perfect'` (or
+  `quality`) over `limits.max_perfect_mode_vectors` is now refused (a
+  capacity `GuardRail` error) beside a text `MATCH`, on the graph-anchored
+  search, on a small anchor set scored exactly and on the GraphFirst scan
+  the planner picks for a selective filter — each ran at the configured
+  quality and answered — and `rerank` now applies on the filtered and
+  bitmap reads, so their scores, and the order of rows near a tie, can
+  change. Migration: give an `ef_search` beside `perfect` (it wins over the
+  mode: the search walks the graph at that ef, and its `rerank` runs), ask
+  for a lower mode, or raise `limits.max_perfect_mode_vectors`; leave
+  `rerank` unset to keep the engine's choice.
+
 - **BREAKING (Tauri): the `query` command returns an aggregation one row
   per group, routed by core** (tauri, core, 2026-12-14). The plugin wrote
   its own aggregation test and shape: a `GROUP BY` answered one row whose
@@ -1695,24 +1724,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scan; `tests/ordered_scan_score_source.rs` compares every row's score
   with and without the `ORDER BY`, rerank on and off, on the filtered,
   bitmap and anchored paths.
-
-- **VelesQL: a `NEAR` beside a text or graph `MATCH` runs with its `WITH`
-  search options** (core, 2026-12-14). `WITH (mode, quality, ef_search,
-  rerank)` was accepted on `vector NEAR $v AND title MATCH 'x'` and on
-  `vector NEAR $v AND MATCH (d:Doc)`, and ignored: the hybrid's dense
-  branch and the graph-anchored search read the index at the collection's
-  configured quality, and a filtered `NEAR` dropped `rerank`. After: every
-  dense stream reads the index through one `IndexRead` built from the
-  statement's options — alone, filtered, the hybrid's dense branch
-  (filtered or not, under any `USING FUSION`) and the anchored bitmap
-  search — so `mode = 'perfect'` over `limits.max_perfect_mode_vectors` is
-  refused there as on a `NEAR` alone, and `rerank` reranks or not as it
-  says. An exact plan the executor picks for a `NEAR` (a selective
-  filter's scan, a small anchor set, an ordered scan) reads them too: it
-  ranks every admitted row exactly, which meets any quality, and refuses a
-  `perfect` over the cap the same way. A test runs every `SELECT` shape past the validator and checks that
-  the executor reads the options exactly where `velesql::reads_with_option`
-  accepts them.
 
 - **WASM VelesQL: a joined row carries the score core gives it, and a
   `MATCH` that names no collection is refused as in core** (WASM,

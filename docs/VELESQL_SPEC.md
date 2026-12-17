@@ -2068,9 +2068,12 @@ listed, were never read by a query: they are refused like any unknown key
 The executor routes a `similarity()` by the same rule the validator reads
 (`velesql::needs_exact_similarity_scan`), so an accepted option always
 reaches an index read. A plan that scores every candidate exactly instead —
-a small graph-anchor set, or an `ORDER BY` the index cannot cut — meets any
-quality and still refuses a `perfect` over `limits.max_perfect_mode_vectors`,
-as [Search Modes](guides/SEARCH_MODES.md) details.
+a small graph-anchor set, the GraphFirst scan the planner picks for a
+selective filter beside a `NEAR` (a full metadata scan scored by vector
+similarity), or an `ORDER BY` the index cannot cut — meets any quality and
+still refuses a `perfect` over `limits.max_perfect_mode_vectors`, as
+[Search Modes](guides/SEARCH_MODES.md) details. An `ef_search` beside the
+mode wins over it there too, and the plan runs.
 
 **Engines.** These rules are the validator's and hold in every engine. The
 WASM executor differs in two ways, both from how it runs: it accepts the
