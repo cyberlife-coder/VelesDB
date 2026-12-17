@@ -1659,6 +1659,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   foreign value, or a day not yet come, is still refused. A second copy of
   the node README footer at the current version, refused again by the entry
   below, passes; removed stamps and stamps moved past another stay refused.
+- **The CLI integration tests start `velesdb` offline** (tests,
+  2026-12-17). Outside CI the `velesdb` binary sends an update check to
+  `velesdb.com` when it starts, and six test files of `velesdb-cli` started
+  it without `VELESDB_NO_UPDATE_CHECK=1`, so a local `cargo test` reached the
+  network. Every CLI test now starts the binary through one launcher,
+  `crates/velesdb-cli/tests/common/mod.rs`, which sets the variable and
+  drops `VELESDB_CONFIG`; the update-check wiring tests keep their loopback
+  endpoints. `scripts/tests/test_binary_tests_stay_offline.py` refuses an
+  integration test that starts `velesdb` or `velesdb-server` anywhere else.
 - **The systemd installer tests unregister through fake MCP clients**
   (tests, 2026-12-17). The uninstall test of
   `scripts/tests/test_install_memory_daemon_systemd.py` sourced

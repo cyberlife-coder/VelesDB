@@ -7,9 +7,11 @@ use predicates::prelude::*;
 use std::fs;
 use tempfile::TempDir;
 
+mod common;
+
 /// Get the CLI binary command
 fn velesdb_cmd() -> Command {
-    Command::cargo_bin("velesdb").unwrap()
+    common::velesdb()
 }
 
 // =============================================================================

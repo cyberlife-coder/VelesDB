@@ -8,9 +8,11 @@ use predicates::prelude::*;
 use std::fs;
 use tempfile::TempDir;
 
+mod common;
+
 /// Get the CLI binary command
 fn velesdb_cmd() -> Command {
-    Command::cargo_bin("velesdb").unwrap()
+    common::velesdb()
 }
 
 /// Helper: create a vector collection via core API and return (`db_path`, `TempDir`).
