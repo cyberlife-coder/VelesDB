@@ -205,22 +205,37 @@ fn a_jaccard_row_scores_in_range_and_alike_on_every_path() {
         for (read, rows) in reads {
             let rows = rows.expect("test: search");
             assert!(!rows.is_empty(), "{read} k={k}");
-            for row in rows {
-                let stored = &vectors[usize::try_from(row.id).expect("test: id")];
-                assert!(
-                    (low..=high).contains(&row.score),
-                    "{read} k={k} row {}: {} out of range",
-                    row.id,
-                    row.score
-                );
-                assert_eq!(
-                    row.score.to_bits(),
-                    index.score_as_stored(&query, stored).to_bits(),
-                    "{read} k={k} row {}",
-                    row.id
-                );
-            }
+            let label = format!("{read} k={k}");
+            assert_scored_as_stored(&index, &vectors, &query, &rows, &label);
         }
+    }
+}
+
+/// Every row of `rows` carries the score its stored vector gives it, inside
+/// the metric's declared range.
+#[cfg(feature = "persistence")]
+fn assert_scored_as_stored(
+    index: &super::HnswIndex,
+    vectors: &[Vec<f32>],
+    query: &[f32],
+    rows: &[crate::scored_result::ScoredResult],
+    label: &str,
+) {
+    let (low, high) = index.metric.score_range().expect("test: bounded");
+    for row in rows {
+        let stored = &vectors[usize::try_from(row.id).expect("test: id")];
+        assert!(
+            (low..=high).contains(&row.score),
+            "{label} row {}: {} out of range",
+            row.id,
+            row.score
+        );
+        assert_eq!(
+            row.score.to_bits(),
+            index.score_as_stored(query, stored).to_bits(),
+            "{label} row {}",
+            row.id
+        );
     }
 }
 
