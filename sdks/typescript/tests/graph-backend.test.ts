@@ -247,7 +247,7 @@ describe('traverseGraph', () => {
     },
   };
 
-  it('POSTs with all snake_case defaults when optional fields omitted', async () => {
+  it('leaves an omitted max_depth / limit to the server (core defaults)', async () => {
     const transport = buildTransport();
     (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
       baseReply
@@ -261,8 +261,6 @@ describe('traverseGraph', () => {
       {
         source: 10,
         strategy: 'bfs',
-        max_depth: 3,
-        limit: 100,
         rel_types: [],
       }
     );
@@ -447,7 +445,7 @@ describe('createGraphCollection', () => {
 describe('traverseParallel', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('POSTs to /graph/traverse/parallel with snake_case defaults', async () => {
+  it('POSTs to /graph/traverse/parallel leaving omitted bounds to the server', async () => {
     const transport = buildTransport();
     (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       data: {
@@ -464,8 +462,6 @@ describe('traverseParallel', () => {
       '/collections/kg/graph/traverse/parallel',
       {
         sources: [1, 2, 3],
-        max_depth: 3,
-        limit: 100,
         rel_types: [],
       }
     );

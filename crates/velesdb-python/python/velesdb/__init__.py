@@ -352,10 +352,14 @@ class GraphCollection:
     ) -> None:
         self._inner.upsert_node(_as_id(node_id), dict(payload or {}), vector)
 
-    def bfs(self, start_id: int, max_depth: int = 3, limit: int = 100) -> list[dict[str, Any]]:
+    def bfs(
+        self, start_id: int, max_depth: int | None = None, limit: int | None = None
+    ) -> list[dict[str, Any]]:
         return self._inner.traverse_bfs(start_id, max_depth=max_depth, limit=limit)
 
-    def dfs(self, start_id: int, max_depth: int = 3, limit: int = 100) -> list[dict[str, Any]]:
+    def dfs(
+        self, start_id: int, max_depth: int | None = None, limit: int | None = None
+    ) -> list[dict[str, Any]]:
         return self._inner.traverse_dfs(start_id, max_depth=max_depth, limit=limit)
 
     def close(self) -> None:

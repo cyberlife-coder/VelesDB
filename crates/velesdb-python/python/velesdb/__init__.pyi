@@ -2701,8 +2701,8 @@ class GraphCollection(_GraphCollectionMembers):
     def bfs(
         self,
         start_id: int,
-        max_depth: int = 3,
-        limit: int = 100,
+        max_depth: Optional[int] = None,
+        limit: Optional[int] = None,
     ) -> List[TraversalResultDict]:
         """Compatibility alias for :meth:`traverse_bfs`."""
         ...
@@ -2710,8 +2710,8 @@ class GraphCollection(_GraphCollectionMembers):
     def dfs(
         self,
         start_id: int,
-        max_depth: int = 3,
-        limit: int = 100,
+        max_depth: Optional[int] = None,
+        limit: Optional[int] = None,
     ) -> List[TraversalResultDict]:
         """Compatibility alias for :meth:`traverse_dfs`."""
         ...

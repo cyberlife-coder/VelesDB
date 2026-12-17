@@ -1475,15 +1475,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   imports pass `--continue-on-error` to restore the old shape, now with an
   explicit error summary instead of silence.
 
-- **Python, CLI: an unset traversal depth or limit is core's default**
-  (python, cli, core, 2026-12-14). `DEFAULT_MAX_DEPTH` (3) and
-  `DEFAULT_TRAVERSAL_LIMIT` (100) were copied as literals into the Python
-  `traverse` configuration, the Python `StreamingConfig` signature, the
-  CLI's `.graph traverse` flags and the query planner's cost estimate, so a
-  change of core's default would have left four surfaces on the old one.
-  Each now reads `TraversalConfig::default()` (or the constants), and
-  `tests/traversal_defaults_guard.rs` fails on a literal default
-  reintroduced beside a `max_depth`. `StreamingConfig(max_depth=None)` is
+- **Python, CLI, TypeScript: an unset traversal depth or limit is core's
+  default** (python, cli, core, TypeScript SDK, 2026-12-14).
+  `DEFAULT_MAX_DEPTH` (3) and `DEFAULT_TRAVERSAL_LIMIT` (100) were copied as literals into the
+  Python `traverse` configuration, the Python `StreamingConfig` signature,
+  the Python facade's `bfs` / `dfs`, the CLI's `.graph traverse` and
+  `graph traverse` flags, the TypeScript SDK's traverse requests and the
+  query planner's cost estimate, so a change of core's default would have
+  left those surfaces on the old one. Each now reads
+  `TraversalConfig::default()` (or the constants), or leaves the bound
+  unset for the engine to apply: the facade's `bfs(start)` passes `None`,
+  and the TypeScript SDK omits `max_depth` / `limit` it was not given,
+  which the server fills with core's defaults.
+  `tests/traversal_defaults_guard.rs` reads the Rust, Python and
+  TypeScript sources under `crates/` and `sdks/` and fails on a literal
+  default reintroduced beside a `max_depth` — a fallback, a parameter
+  default or a clap flag default. `StreamingConfig(max_depth=None)` is
   accepted and means core's default; every call of 8.2.0 behaves as before.
 
 ### Added

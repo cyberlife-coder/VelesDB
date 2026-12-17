@@ -150,6 +150,18 @@ export async function getEdges(
   return (response.data?.edges ?? []).map(toGraphEdge);
 }
 
+/**
+ * The traversal bounds a request sets, in wire form. A bound left out is not
+ * sent, so the server applies core's traversal default rather than a copy of
+ * it kept here.
+ */
+function traversalBounds(request: { maxDepth?: number; limit?: number }): Record<string, number> {
+  const bounds: Record<string, number> = {};
+  if (request.maxDepth !== undefined) bounds.max_depth = request.maxDepth;
+  if (request.limit !== undefined) bounds.limit = request.limit;
+  return bounds;
+}
+
 export async function traverseGraph(
   transport: GraphTransport,
   collection: string,
@@ -161,8 +173,7 @@ export async function traverseGraph(
     {
       source: request.source,
       strategy: request.strategy ?? 'bfs',
-      max_depth: request.maxDepth ?? 3,
-      limit: request.limit ?? 100,
+      ...traversalBounds(request),
       rel_types: request.relTypes ?? [],
     }
   );
@@ -243,8 +254,7 @@ export async function traverseParallel(
     `${collectionPath(collection)}/graph/traverse/parallel`,
     {
       sources: request.sources,
-      max_depth: request.maxDepth ?? 3,
-      limit: request.limit ?? 100,
+      ...traversalBounds(request),
       rel_types: request.relTypes ?? [],
     }
   );
