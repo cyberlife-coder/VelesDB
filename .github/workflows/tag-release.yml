@@ -74,18 +74,12 @@ jobs:
           case "$TAG" in
             velesdb-memory-v*)
               VERSION="${TAG#velesdb-memory-v}"
+              # release-memory.yml calls release-mcpb.yml itself, behind its
+              # upgrade guard: dispatching it here too would publish to the
+              # MCP registry twice, the second time unguarded.
               gh workflow run release-memory.yml \
                 --ref "$TAG" \
                 --field version="$VERSION"
-              # release-mcpb.yml has no prerelease trigger; mirror that here.
-              case "$VERSION" in
-                *-*) echo "Prerelease $VERSION: skipping release-mcpb.yml" ;;
-                *)
-                  gh workflow run release-mcpb.yml \
-                    --ref "$TAG" \
-                    --field version="$VERSION"
-                  ;;
-              esac
               ;;
             *)
               gh workflow run release.yml \

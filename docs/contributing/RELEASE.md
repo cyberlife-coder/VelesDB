@@ -12,7 +12,7 @@ VelesDB uses **6 GitHub Actions workflows**:
 | `tag-release.yml` | Manual dispatch on develop/main | Guarded tag creation when direct git push is impossible |
 | `release.yml` | Tag `v*` | Full publication |
 | `release-memory.yml` | Tag `velesdb-memory-v*` | Independent `velesdb-memory` publication |
-| `release-mcpb.yml` | Tag `velesdb-memory-vX.Y.Z` (final version) | MCPB bundles + publication to the MCP registry |
+| `release-mcpb.yml` | Called by `release-memory.yml` (final version, after its upgrade guard); manual dispatch re-packages an existing release | MCPB bundles + publication to the MCP registry |
 | `bench-regression.yml` | Pull request to `main` or `develop` | Regression benchmarks |
 
 ## Publishing a Release
@@ -115,9 +115,11 @@ move the tag.
 The train is inferred from the tag, not from an extra field: a `vX.Y.Z` tag is
 checked against `origin/main`, a `velesdb-memory-vX.Y.Z` tag against
 `origin/develop` — an inconsistent tag/branch pair is impossible to enter.
-After the tag push, the workflow triggers `release-memory.yml` on it, then
-`release-mcpb.yml` unless the version is a pre-release — that workflow only
-listens to final-version tags.
+After the tag push, the workflow triggers `release-memory.yml` on it.
+`release-memory.yml` calls `release-mcpb.yml` itself, for a final version
+only, once its upgrade guard has passed: every publishing job of the train
+waits for that guard, so a red guard holds the crate, npm, the MCP registry
+and the GitHub Release assets alike.
 
 ### 6. The `release.yml` workflow publishes automatically
 

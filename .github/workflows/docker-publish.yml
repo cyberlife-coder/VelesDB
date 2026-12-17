@@ -1,13 +1,14 @@
 name: Docker Publish
 
+# Called by release.yml (`publish-docker`) once the workspace release has passed
+# its pre-publish validation (`validate-all`). It used to start on the tag push
+# itself, in parallel with release.yml, so an image reached GHCR whatever that
+# gate said -- and a tag created by tag-release.yml (a GITHUB_TOKEN push, which
+# starts no `push.tags` workflow) published no image at all. Inside the call
+# `github.ref` is the caller's, the vX.Y.Z tag, which the semver tags below
+# read. The dispatch stays for a manual re-push from a tag ref.
 on:
-  push:
-    tags:
-      # v3.12.0-style workspace tags only. A bare "v*" also matches the
-      # velesdb-memory-vX.Y.Z tag series (it starts with a "v" too), which
-      # triggered this workflow with an empty semver tag list and failed
-      # every run since velesdb-memory-v0.8.0.
-      - "v[0-9]*"
+  workflow_call:
   workflow_dispatch:
 
 concurrency:

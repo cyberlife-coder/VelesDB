@@ -1154,6 +1154,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keeps its weekly run on unchanged code: applying newly released queries is
   its purpose. To test an unchanged commit anyway, use `workflow_dispatch`.
 
+- **Release: nothing publishes past a train's pre-publish gate** (CI,
+  2026-12-17). In `release-memory.yml`, npm, the release notes and the
+  daemon-archive and wizard assets of the GitHub Release published even when
+  the Upgrade Guard failed (only the crates.io job waited for it), and
+  `release-mcpb.yml` started on the tag push in parallel with the guard and
+  published to the MCP registry whatever it said. In `release.yml`, the GitHub
+  Release read every need through `always()` except `validate-all`, and
+  `docker-publish.yml` pushed images on the tag in parallel with it (and
+  pushed none for a tag created by `tag-release.yml`). Now every publishing
+  job of the memory train waits for `upgrade-guard` and every one of the
+  workspace train for `validate-all`; `release-mcpb.yml` and
+  `docker-publish.yml` are called by their train behind that gate (each keeps
+  a manual dispatch), `tag-release.yml` no longer dispatches
+  `release-mcpb.yml` itself, and `scripts/tests/test_release_publish_gates.py`
+  refuses a publishing job, or a tag-triggered publisher outside the trains,
+  that can run past the gate.
+
 ### Added
 
 - **`velesql::{parse_projection_item, ProjectionItem, parse_property_path}`** (#2797):

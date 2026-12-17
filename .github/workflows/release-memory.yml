@@ -50,6 +50,10 @@ on:
         description: 'Build and attach the packaged install wizard (per-target binaries + source bundle) to the GitHub Release'
         type: boolean
         default: true
+      publish_mcpb:
+        description: 'Build the .mcpb bundles, attach them to the GitHub Release and publish server.json to the MCP registry'
+        type: boolean
+        default: true
 
 concurrency:
   group: release-memory-${{ github.ref }}
@@ -164,12 +168,13 @@ jobs:
   # the create, the body ends up being the crate's own CHANGELOG section. This
   # is what release.yml already does for the workspace train.
   #
-  # `needs: [validate]` only — the notes must not ride on the optional
-  # daemon-archive build, which a dispatch can turn off.
+  # `needs: [validate, upgrade-guard]` — the notes must not ride on the
+  # optional daemon-archive build, which a dispatch can turn off, and nothing
+  # is published before the upgrade guard has passed (see upgrade-guard).
   publish-release-notes:
     name: Publish release notes
     runs-on: ubuntu-latest
-    needs: [validate]
+    needs: [validate, upgrade-guard]
     permissions:
       contents: write
     steps:
@@ -220,6 +225,12 @@ jobs:
   #
   # Publishing is irreversible, so the crate is replayed against the last
   # published release (upgrade, rollback, kill mid-write) before it ships.
+  #
+  # The one owner of "may this release publish": every job that publishes
+  # anything -- crates.io, npm, the MCP registry, an asset or the notes of the
+  # GitHub Release -- needs it, directly or through a job that does. A red
+  # guard holds the whole release, not only the crate
+  # (scripts/tests/test_release_publish_gates.py).
   upgrade-guard:
     name: Upgrade Guard
     needs: validate
@@ -397,7 +408,7 @@ jobs:
   publish-npm:
     name: Publish npm
     runs-on: ubuntu-latest
-    needs: [validate, build-node]
+    needs: [validate, build-node, upgrade-guard]
     if: |
       needs.validate.outputs.is_prerelease == 'false' &&
       (github.event_name == 'push' || inputs.publish_npm)
@@ -505,6 +516,28 @@ jobs:
           done
           echo "❌ Public registry versions still disagree with the release manifest"
           exit 1
+
+  # ===========================================================================
+  # 6b. MCPB bundles + MCP registry (release-mcpb.yml), behind the guard
+  # ===========================================================================
+  #
+  # release-mcpb.yml used to start on the same tag push, in parallel with this
+  # pipeline, so the MCP registry received a release whose upgrade guard had
+  # not run -- or had failed. It is now called from here and only from here
+  # (its own dispatch re-packages an existing release by hand). Final versions
+  # only, as its tag filter always was.
+  publish-mcpb:
+    name: Publish MCPB
+    needs: [validate, upgrade-guard]
+    if: |
+      needs.validate.outputs.is_prerelease == 'false' &&
+      (github.event_name == 'push' || inputs.publish_mcpb)
+    permissions:
+      contents: write
+      id-token: write
+    uses: ./.github/workflows/release-mcpb.yml
+    with:
+      version: ${{ needs.validate.outputs.version }}
 
   # ===========================================================================
   # 7. Build the daemon binary for each platform (--features ollama,http,extract)
@@ -627,7 +660,7 @@ jobs:
   # CHANGELOG section, so the race no longer decides what the release says.
   publish-daemon-archive:
     name: Attach daemon archives to release
-    needs: [validate, build-daemon-archive]
+    needs: [validate, build-daemon-archive, upgrade-guard]
     if: github.event_name == 'push' || inputs.publish_daemon_archive
     runs-on: ubuntu-latest
     permissions:
@@ -738,7 +771,7 @@ jobs:
   # Same release, same create-if-missing race as publish-daemon-archive above.
   publish-wizard:
     name: Attach install wizard to release
-    needs: [validate, build-wizard, build-wizard-source]
+    needs: [validate, build-wizard, build-wizard-source, upgrade-guard]
     if: github.event_name == 'push' || inputs.publish_wizard
     runs-on: ubuntu-latest
     permissions:

@@ -10,13 +10,19 @@ name: Publish MCPB to MCP Registry
 # it supports npm/pypi/nuget/oci/mcpb. mcpb (a GitHub-release binary bundle) is
 # the on-brand path for a single offline Rust binary — no Node, no Docker.
 #
-# Triggers: velesdb-memory-vX.Y.Z tags, or manual workflow_dispatch with a
-# version that already has a matching git tag / release.
+# Triggers: called by release-memory.yml (`publish-mcpb`) once that release's
+# upgrade guard has passed -- never on the tag push itself, which ran this in
+# parallel with the guard and published to the MCP registry whatever the guard
+# said -- or a manual workflow_dispatch that re-packages a version whose
+# velesdb-memory-vVERSION release already exists.
 
 on:
-  push:
-    tags:
-      - 'velesdb-memory-v[0-9]+.[0-9]+.[0-9]+'
+  workflow_call:
+    inputs:
+      version:
+        description: 'velesdb-memory version to package as mcpb, e.g. 0.2.0'
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       version:
@@ -42,13 +48,17 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       tag: ${{ steps.v.outputs.tag }}
     steps:
+      # `inputs.version` under both triggers. Not `github.event_name`: inside
+      # a called workflow it is the caller's event (`push` on a tag).
       - id: v
         shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="${{ github.event.inputs.version }}"
-          else
-            VERSION="${GITHUB_REF#refs/tags/velesdb-memory-v}"
+          set -euo pipefail
+          if [ -z "$VERSION" ]; then
+            echo "::error::no velesdb-memory version given"
+            exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=velesdb-memory-v$VERSION" >> "$GITHUB_OUTPUT"
