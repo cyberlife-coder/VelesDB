@@ -72,7 +72,7 @@ impl Database {
         }
 
         let collection_path = self.collection_dir(name)?;
-        if collection_path.exists() {
+        if collection_path.exists() && !self.free_interrupted_create(name, &collection_path)? {
             return Err(self.taken_on_disk_error(name));
         }
 

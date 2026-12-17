@@ -42,8 +42,9 @@ collection_directory/
 
 A data directory can also hold `<collection>.unreadable-<unix ms>[-<n>]`
 directories beside its collections: collections that could not be opened
-and were dropped (see Quarantine Files). They are no collections: start-up
-skips them.
+and were dropped, and directories without `config.json` — creates that did
+not finish — that an open, a create or a delete of their name moved aside
+(see Quarantine Files). They are no collections: start-up skips them.
 
 ## Configuration File (config.json)
 
@@ -344,6 +345,7 @@ there for a manual recovery and can be removed.
 | `edges.wal.unreadable-<ms>`, `bm25.wal.unreadable-<ms>`, `sparse[-name].wal.unreadable-<ms>` | The torn tail of the WAL — a last frame cut short, or a run of zero bytes to the end (Torn tail vs mid-stream corruption) | `open()`, which writes and syncs the copy, then cuts the WAL where its replay stopped, so the next append is read back. An open that can neither keep nor cut the tail fails, and leaves the WAL as it was |
 | `sparse[-name].*.unreadable-<ms>`, `.sparse[-name].next.*.unreadable-<ms>` | Every file of a sparse index that could not be decoded, under one time | `open()` (see Sparse Index Snapshots) |
 | `<collection>.unreadable-<ms>/` (in the data directory) | The whole directory of a collection that could not be opened | `Database::delete_collection` / `DROP COLLECTION` on that name: the directory is renamed, nothing in it is removed, and the name is free again |
+| `<collection>.unreadable-<ms>/` (in the data directory) | A directory without `config.json`: a create that did not finish (a create writes `config.json` last) | The database's open, a create of that name and a delete of it: the directory is renamed whole and the name is free — the delete succeeds. A create that fails removes its directory and what it wrote in it |
 
 ## Graph Edge Snapshot (edge_store.bin)
 
@@ -584,6 +586,7 @@ VelesDB handles corruption gracefully:
 | Missing sparse index file (one the manifest or the directory names) | The collection's open fails; nothing is moved. A quarantine file beside the index changes nothing |
 | Sparse index file of a format version this build does not read, or that cannot be read | The collection's open fails; nothing is moved |
 | Collection that fails to open | Left out of the database, the reason logged as an error; a create of its name is refused with the reason (`VELES-006`), `DROP COLLECTION` moves its directory to `<name>.unreadable-<ms>` and frees the name |
+| Collection directory without `config.json` (a create that did not finish) | Moved to `<name>.unreadable-<ms>` by the database's open, a create or a delete of the name; the name is free |
 
 See `tests/crash_recovery/corruption.rs` for comprehensive corruption tests.
 

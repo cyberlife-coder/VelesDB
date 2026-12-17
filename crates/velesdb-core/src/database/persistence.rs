@@ -70,13 +70,19 @@ impl Database {
     /// a valid collection name. Directories with invalid names are skipped
     /// with a warning — except a collection directory a delete moved aside
     /// (`storage::quarantine`), which is no collection and is expected.
+    /// A directory without `config.json` under a name a create could have
+    /// made is a create that did not finish: its name is returned too, and
+    /// its load moves it aside (`Database::open_any_from_disk`).
     fn loadable_collection_name(entry: &std::fs::DirEntry) -> Option<String> {
         let path = entry.path();
-        if !path.is_dir() || !path.join("config.json").exists() {
+        if !path.is_dir() || crate::storage::quarantine::is_quarantine_name(&entry.file_name()) {
             return None;
         }
-        if crate::storage::quarantine::is_quarantine_name(&entry.file_name()) {
-            return None;
+        if !path.join("config.json").exists() {
+            let name = entry.file_name().into_string().ok()?;
+            return crate::validation::validate_collection_name(&name)
+                .is_ok()
+                .then_some(name);
         }
         Self::validated_collection_name(&path)
     }

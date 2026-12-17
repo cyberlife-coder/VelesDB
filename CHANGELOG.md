@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): a
+  collection directory without `config.json` is a create that did not
+  finish, moved aside** (core, REST server, CLI, Python, Node, mobile,
+  Tauri, 2026-12-14). Before: a create stopped before it wrote
+  `config.json` — its last file — left a directory that no open loaded
+  and that held the name for good: a create of the name was refused
+  `CollectionExists` (`VELES-001`) and a delete of it `CollectionNotFound`
+  (`VELES-002`); a create that failed removed its directory only if it had
+  written nothing in it. After: the database's open, a create of the name
+  and a delete of it move such a directory, whole, to
+  `<name>.unreadable-<unix ms>` in the data directory, log it, and free the
+  name — the create then proceeds, the delete succeeds; a create that fails
+  removes its directory and what it wrote. Migration: a directory under the
+  data directory whose name is a valid collection name and that holds no
+  `config.json` is renamed by the next open; keep files that are no
+  collection outside the data directory.
+
 - **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): an
   open cuts the torn tail of a graph, BM25 or sparse WAL, fails when it can
   neither keep nor cut it, and refuses a whole entry that is no entry**
@@ -74,10 +91,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the directory again first. A collection repaired in between is opened
   and registered — the create then answers `CollectionExists`, the delete
   removes it — and a directory removed in between is forgotten: the
-  delete answers `CollectionNotFound`, the create creates. A directory no
-  open was ever tried on — copied in while the database runs and never
-  asked for — is not touched by a delete, which answers
-  `CollectionNotFound`. Migration: a client that took 404 on the delete or
+  delete answers `CollectionNotFound`, the create creates. A directory
+  holding `config.json` that no open was ever tried on — copied in while
+  the database runs and never asked for — is not touched by a delete,
+  which answers `CollectionNotFound` (one without `config.json` is a create
+  that did not finish, moved aside: see the entry above). Migration: a client that took 404 on the delete or
   409 on the create of such a name for the final answer now gets 200 and
   500; to use the name again, drop the collection, then recover by hand
   what is wanted from the `.unreadable-<unix ms>` directory.

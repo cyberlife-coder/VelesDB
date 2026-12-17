@@ -17,6 +17,14 @@
 //! name, and the name is free again ([`Database::drop_unregistered`]).
 //! Neither answers from memory alone: the directory is opened again
 //! first, since it may have been repaired or removed in between.
+//!
+//! # A create that did not finish
+//!
+//! A directory without `config.json` — which a create writes last — holds
+//! no collection: a create stopped before its end. The database's open, a
+//! create and a delete of its name move it aside whole, under a quarantine
+//! name, and the name is free ([`Database::free_interrupted_create`]). A
+//! create that fails removes its directory and all it wrote.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -91,8 +99,10 @@ impl Kind for MetadataCollection {
 /// claimed for the name.
 ///
 /// Dropped before the collection is registered — the create failed — it
-/// gives all three back, and removes the directory if the create left it
-/// empty.
+/// gives all three back, and removes the directory with all the create
+/// wrote in it: it made the directory (`create_dir`), so nothing else is
+/// in it, and a directory left without `config.json` would hold the name
+/// as an interrupted create ([`Database::free_interrupted_create`]).
 pub(super) struct Reservation<'a> {
     db: &'a Database,
     lock: NameLock<'a>,
@@ -164,9 +174,16 @@ impl<'a> Reservation<'a> {
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
         if let Some((path, claim)) = self.made.take() {
+            // Removed under the claim: no other name claims it meanwhile.
+            if let Err(error) = std::fs::remove_dir_all(&path) {
+                tracing::warn!(
+                    path = %path.display(),
+                    %error,
+                    "a create that failed could not remove its directory: the next \
+                     open, create or delete of the name moves it aside"
+                );
+            }
             drop(claim);
-            // Empty only if the create wrote nothing; what it wrote stays.
-            let _ = std::fs::remove_dir(&path);
         }
         if self.counted {
             *self.db.creating.lock() -= 1;
@@ -264,6 +281,15 @@ impl Database {
                 // No collection here any more: nothing of one to remember.
                 if let Some(remembered) = self.open_dirs.failure(path) {
                     remembered.forget();
+                }
+                // A create that did not finish: its name is free.
+                if let Err(error) = self.move_interrupted_create_aside(name, path) {
+                    tracing::error!(
+                        collection = name,
+                        path = %path.display(),
+                        %error,
+                        "a create that did not finish could not be moved aside"
+                    );
                 }
                 return OnDisk::Nothing;
             }
@@ -363,13 +389,17 @@ impl Database {
 
     /// What a delete does with `name`, which no registry holds, under the
     /// name's lock: `Ok(Dropped::MovedAside)` when the name's directory
-    /// held a collection that cannot be opened, now moved aside;
-    /// `Ok(Dropped::OpensNow)` when that collection opens now and is
-    /// registered — the delete goes on and removes it.
+    /// held a collection that cannot be opened, or a create that did not
+    /// finish, now moved aside; `Ok(Dropped::OpensNow)` when that
+    /// collection opens now and is registered — the delete goes on and
+    /// removes it.
     ///
     /// A delete answers from what the database has looked at. A directory
-    /// no open was tried on is not its to remove on a name alone, and the
-    /// name is not found. One whose open failed is known to hold a
+    /// without `config.json` holds no collection — a create stopped before
+    /// it wrote it — and is moved aside whole
+    /// ([`Database::free_interrupted_create`]). Another directory no open
+    /// was tried on is not its to remove on a name alone, and the name is
+    /// not found. One whose open failed is known to hold a
     /// collection this database cannot use: it is looked at again, since
     /// it may have been repaired or removed by hand in between, and, if it
     /// still cannot be opened, moved aside whole
@@ -386,6 +416,9 @@ impl Database {
     pub(super) fn drop_unregistered(&self, name: &str) -> Result<Dropped> {
         let not_found = || Error::CollectionNotFound(name.to_string());
         let dir = self.collection_dir(name)?;
+        if self.free_interrupted_create(name, &dir)? {
+            return Ok(Dropped::MovedAside);
+        }
         if self.open_dirs.failure(&dir).is_none() {
             return Err(not_found());
         }
@@ -430,6 +463,60 @@ impl Database {
         Ok(())
     }
 
+    /// Moves the directory `dir` of `name` aside when it holds a create that
+    /// did not finish: a directory of the data directory itself — no link
+    /// — without `config.json`, which a create writes last
+    /// (`Collection::create_from_config`). Whatever the create wrote is
+    /// kept, under a quarantine name beside it
+    /// (`storage::quarantine::move_directory_aside`), and the name is free.
+    /// `true` when it was one, now moved. For a caller that holds the
+    /// name's lock and the directory's claim.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of a move that failed; `dir` is then where it was.
+    fn move_interrupted_create_aside(&self, name: &str, dir: &Path) -> Result<bool> {
+        let is_dir = std::fs::symlink_metadata(dir).is_ok_and(|found| found.is_dir());
+        let config = std::fs::symlink_metadata(dir.join("config.json"));
+        if !is_dir || !config.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            return Ok(false);
+        }
+        let remembered = self.open_dirs.failure(dir);
+        let moved = crate::storage::quarantine::move_directory_aside(dir)?;
+        if let Some(remembered) = remembered {
+            remembered.forget();
+        }
+        tracing::warn!(
+            collection = name,
+            moved = %moved.display(),
+            "a directory without config.json — a create that did not finish — is kept \
+             under a quarantine name; the name is free"
+        );
+        Ok(true)
+    }
+
+    /// [`Database::move_interrupted_create_aside`] for a create or a delete
+    /// of `name`, which holds its lock and no claim of its directory `dir`:
+    /// the directory is claimed for the name first, so one another name
+    /// holds — a create of it in progress, under another spelling of one
+    /// directory — is left alone.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of a directory that cannot be looked at, or of a move
+    /// that failed.
+    pub(super) fn free_interrupted_create(&self, name: &str, dir: &Path) -> Result<bool> {
+        let claim = match self.open_dirs.claim(name, dir) {
+            Ok(Ok(claim)) => claim,
+            Ok(Err(_)) => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
+        let moved = self.move_interrupted_create_aside(name, dir);
+        drop(claim);
+        moved
+    }
+
     /// The error of a create of `name` whose directory exists:
     /// `CollectionExists`, unless the directory holds a collection whose
     /// open failed and fails again now — then why.
@@ -462,7 +549,8 @@ impl Database {
 /// What [`Database::open_any_from_disk`] found in a name's directory.
 #[derive(Debug)]
 pub(super) enum OnDisk {
-    /// No directory, or one that holds no `config.json`.
+    /// No directory, or one that holds no `config.json` — a create that
+    /// did not finish, moved aside.
     Nothing,
     /// The directory is open under this other name, which holds its claim.
     OpenAs(String),

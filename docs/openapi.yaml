@@ -89,7 +89,7 @@ paths:
         required: true
       responses:
         "201":
-          description: Collection created
+          description: Collection created. A directory of that name without `config.json` — a create that did not finish — is first moved aside whole, to `<name>.unreadable-<unix milliseconds>` in the data directory
           content:
             application/json:
               schema:
@@ -154,7 +154,7 @@ paths:
           type: string
       responses:
         "200":
-          description: "Collection deleted. A collection on disk that could not be opened is dropped too: its directory is moved aside whole, to `<name>.unreadable-<unix milliseconds>` in the data directory, and the name is free"
+          description: "Collection deleted. A collection on disk that could not be opened, or a directory without `config.json` (a create that did not finish), is dropped too: its directory is moved aside whole, to `<name>.unreadable-<unix milliseconds>` in the data directory, and the name is free"
           content:
             application/json:
               schema:
