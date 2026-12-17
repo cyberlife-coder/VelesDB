@@ -12,27 +12,27 @@ Two modes:
   * structural (always): every `Applies to: velesdb-core X.Y.Z` footer in
     a Markdown file must equal the workspace version in the root
     Cargo.toml, so a half-bumped tree is caught on either branch.
-  * diff-scoped (--base REF): a stamp line of a Markdown page (CHANGELOGs
-    excluded — they are governed by check-changelog-zones.py) is a line a
-    bumper writes, and only a bumper: `scripts/bump_version.py` for the
-    workspace train, `scripts/bump_version.py --memory` for the memory
-    train. The guard does not describe a stamp, it asks the bumpers, applying
-    the rules each release applies to that page (its targets, and the sweep
-    when the docs freshness guard reads the page) and keeping the lines they
-    change. A line of the diff that is a stamp, on either side, is accepted
-    iff it is the line the bumpers write there, from the base page, for the
-    version each owner declares at the head — both trains composed on a
-    line they share. Where a rule dates the line, which it does only when
-    the line's version moves, the day is the run's: one that exists, not
-    before the page's, not after the UTC day the guard runs (the bumpers'
-    clock; a commit's date is no bound, GitHub's merge commit dates a PR). A
-    release is therefore accepted, and so is a stale line brought up by
-    running the bumper at the current version; a line moved, reworded, set
-    to any other value, or removed is refused, and so is a line that names
-    a version as history (no bumper writes one). A hand edit on develop is
-    a conflict at the next back-merge. A page that is renamed adds no line;
-    one rewritten past the similarity git pairs names by reads as a new
-    page.
+  * diff-scoped (--base REF): the stamps of a Markdown page (CHANGELOGs
+    excluded — they are governed by check-changelog-zones.py) are written by
+    a bumper, and only a bumper: `scripts/bump_version.py` for the workspace
+    train, `scripts/bump_version.py --memory` for the memory train. A stamp
+    is an occurrence the bumpers' own locators find on the page: a line a
+    rule of a train writes (the page's targets, and the sweep when the docs
+    freshness guard reads the page), known by its train and rule, and each
+    memory version the page names by name, history included, which no bumper
+    writes and no edit may move. The train is the locator's, never a name
+    read on the line. The base and the head hold the same occurrences in the
+    same order: a stamp added (a new page's included), removed, or moved
+    past another is refused, and prose is not read. Each head occurrence is
+    the line the bumpers write from its base occurrence at the version each
+    owner declares at the head, both trains composed on a line they share;
+    where a rule dates the line, which it does only when the line's version
+    moves, the day is one that exists, not before the page's, not after the
+    UTC day the guard runs (the bumpers' clock), and any other date is kept.
+    A release is therefore accepted, and so is a stale line brought up by
+    running the bumper at the current version. A page that is renamed adds
+    no stamp; one rewritten past the similarity git pairs names by reads as
+    a new page.
 
 Also refuses a hardcoded `X.Y.Z` literal inside a `contains(...)` assertion
 in Rust test files — the serve_tests.rs "8.1.0" that failed the back-merge
@@ -43,8 +43,6 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import difflib
-import itertools
 import importlib.util
 import re
 import subprocess
@@ -77,7 +75,6 @@ PACKAGES = {
     "velesdb-memory-node": MEMORY,
     "velesdb-node": MEMORY,
 }
-_NAME = r"\b(?:" + "|".join(PACKAGES) + r")(?![\w-])"
 
 _MEMORY_NAME = r"\b(?:" + "|".join(name for name, owner in PACKAGES.items() if owner == MEMORY) + r")(?![\w-])"
 #: A line naming a version of the memory train, held by name whether its
@@ -103,8 +100,6 @@ ANY_TRIPLE_RE = re.compile(r"(?<![\d.])" + _TRIPLE)
 #: `velesdb-memory` train (the crate and its node binding) carries on its own.
 OWNING_MANIFESTS = {WORKSPACE: "Cargo.toml", MEMORY: "crates/velesdb-memory/Cargo.toml"}
 TRAIN = {WORKSPACE: "the workspace", MEMORY: "the memory train"}
-#: The names that introduce a version, and the train each stands for.
-INTRODUCER_RE = re.compile(r"(?i)" + _NAME)
 
 
 def _load_bumper():
@@ -298,57 +293,34 @@ def owning_versions(root: Path, base: str) -> Verdict:
     return Verdict(current, expected, released)
 
 
-def versions_of(line: str) -> "list[tuple[str, str | None]]":
-    """Every version of a line, with the train it is held to.
+def memory_names(text: str) -> "list[int]":
+    """The 0-based line of each memory version `text` names by name, one per name.
 
-    A bare version belongs to the last of our names before it on the line,
-    however far: `velesdb-wasm 8.3.0 loads it, 7.0.0 did not` holds two
-    versions of the workspace. None when no name of ours precedes it (the
-    format version in another cell of the row), and for a release named by
-    its tag, `vX.Y.Z`, outside the memory footer: neither is held to a train
-    here; the line the bumper writes holds the rest.
-    """
-    words = [(m.end(), PACKAGES[m.group().lower()]) for m in INTRODUCER_RE.finditer(line)]
-    shaped = {m.start(m.lastindex) for m in MEMORY_STAMP_RE.finditer(line)}
-    return [(m.group(), _owner(line, m.start(), words, shaped)) for m in ANY_TRIPLE_RE.finditer(line)]
-
-
-def _owner(line: str, at: int, words: "list[tuple[int, str]]", shaped: "set[int]") -> "str | None":
-    """The train the version at `at` is held to, or None when it is held to none."""
-    if at not in shaped and line[:at][-1:].isalpha():
-        return None
-    before = [owner for end, owner in words if end <= at]
-    return before[-1] if before else None
-
-
-def _stray(value: str, owner: "str | None", current: "dict[str, str]") -> str:
-    """How a version departs from the one its owner declares, or ""."""
-    if owner is None or owner not in current:
-        return ""
-    return "" if value == current[owner] else f"{value} where {TRAIN[owner]} declares {current[owner]}"
-
-
-def line_strays(line: str, current: "dict[str, str]") -> "list[str]":
-    """How the versions our names introduce on a line depart from those their trains declare."""
-    return list(dict.fromkeys(filter(None, (_stray(value, owner, current) for value, owner in versions_of(line)))))
-
-
-def memory_lines(text: str) -> "set[int]":
-    """The 0-based lines of `text` that name a version of the memory train.
-
-    Read by name, and only to refuse: such a line is one a bumper writes, or
-    one that names a memory version as history (`since velesdb-memory
-    0.14.1`), which no bumper writes and no edit may move. A floor
-    (`velesdb-memory 0.14.0 or later`) is prose, on this train as on the
-    workspace's: the docs freshness guard's test, which the bumpers apply.
+    Read by name, and only to refuse: such a version is one a bumper writes,
+    or one a page names as history (`since velesdb-memory 0.14.1`, the
+    `velesdb-memory-v0.14.1` tag), which no bumper writes and no edit may
+    move. A floor (`velesdb-memory 0.14.0 or later`) is prose, on this train
+    as on the workspace's: the docs freshness guard's test, which the
+    bumpers apply.
     """
     floor = BUMPER.load_guard().is_minimum_version_reference
-    return {text.count("\n", 0, m.start()) for m in MEMORY_STAMP_RE.finditer(text) if not floor(text, m)}
+    return [text.count("\n", 0, m.start()) for m in MEMORY_STAMP_RE.finditer(text) if not floor(text, m)]
 
 
 def _undated(line: str) -> str:
     """The line with its date set aside: the day a release runs is no diff's to know."""
     return BUMPER._stamp_date(line, SOME_DAY)
+
+
+class Occurrence(NamedTuple):
+    """A stamp of a page: the line it stands on, and what wrote it (`train:rule`)."""
+
+    line: int
+    kind: str
+
+    @property
+    def train(self) -> str:
+        return self.kind.split(":", 1)[0]
 
 
 class Page(NamedTuple):
@@ -368,10 +340,15 @@ class Page(NamedTuple):
             raise RuntimeError(f"{self.path}: a release rule adds or removes a line; the guard cannot pair them")
         return lines
 
-    def train_lines(self, text: str, owner: str) -> "set[int]":
-        """The 0-based lines of `text` the bumper of `owner` writes."""
+    def rule_lines(self, text: str, fmt: str) -> "list[int]":
+        """The 0-based lines of `text` the rule `fmt` of a bumper writes: its own locator, run at two probes."""
         lines = text.split("\n")
-        return {n for version, date in PROBES for n, (old, new) in enumerate(zip(lines, self.written(text, {owner: version}, date))) if old != new}
+        return sorted({n for version, date in PROBES for n, (old, new) in enumerate(zip(lines, BUMPER.release_rewrite(text, self.path, [fmt], version, date).split("\n"))) if old != new})
+
+    def occurrences(self, text: str) -> "list[Occurrence]":
+        """The stamps of `text` in page order: each line a rule of a train writes, by rule, and each memory version named by name."""
+        found = [Occurrence(n, f"{owner}:{fmt}") for owner, formats in self.formats.items() for fmt in dict.fromkeys(formats) for n in self.rule_lines(text, fmt)]
+        return sorted(found + [Occurrence(n, f"{MEMORY}:named") for n in memory_names(text)])
 
     def expected(self, text: str, versions: "dict[str, str]") -> "tuple[list[str], set[int]]":
         """What the bumpers write from `text` at `versions`, and the lines they date.
@@ -383,44 +360,9 @@ class Page(NamedTuple):
         return one, {n for n, (first, second) in enumerate(zip(one, other)) if first != second}
 
 
-class Side(NamedTuple):
-    """One side of a page's diff."""
-
-    lines: "list[str]"
-    #: The 0-based lines that are stamps: written by a bumper, or named for the memory train.
-    stamps: "set[int]"
-    #: What the bumpers write from this side, and the lines whose date is theirs.
-    expected: "list[str]"
-    free: "set[int]"
-
-
-def _side(page: Page, text: str, verdict: Verdict) -> Side:
-    if not text:
-        return Side([], set(), [], set())
-    stamps = memory_lines(text).union(*(page.train_lines(text, owner) for owner in TRAINS))
-    expected, free = page.expected(text, verdict.expected)
-    return Side(text.split("\n"), stamps, expected, free)
-
-
-class Sides(NamedTuple):
-    """A changed page: the side the diff starts from, the side it ends on, and the lines a moved train writes there."""
-
-    base: Side
-    now: Side
-    moved: "set[int]"
-    #: The last day a release in this diff can have run: today, on the bumpers' UTC clock.
-    latest: datetime.date
-
-
-TRAINS = (WORKSPACE, MEMORY)
-
-
-def _sides(root: Path, base: str, names: "tuple[str, ...]", swept: "set[str]", verdict: Verdict) -> Sides:
+def _page(root: Path, names: "tuple[str, ...]", swept: "set[str]") -> Page:
     formats = {WORKSPACE: BUMPER.page_formats(names, swept), MEMORY: BUMPER.memory_page_formats(names, swept)}
-    page = Page(root / names[-1], formats)
-    now = (root / names[-1]).read_text(encoding="utf-8")
-    moved = set().union(*(page.train_lines(now, owner) for owner in verdict.released))
-    return Sides(_side(page, _base_text(root, base, names[0]), verdict), _side(page, now, verdict), moved, BUMPER.release_day())
+    return Page(root / names[-1], formats)
 
 
 def changed_pages(root: Path, base: str) -> "list[tuple[str, ...]]":
@@ -441,99 +383,99 @@ def _base_text(root: Path, base: str, name: str) -> str:
     return shown.stdout if shown.returncode == 0 else ""
 
 
-def page_refusals(sides: Sides, verdict: Verdict) -> "list[tuple[str, str]]":
-    """(line, why) for each stamp line the diff changes into one no bumper writes.
+class Sides(NamedTuple):
+    """A changed page: its text and its stamps at the base and at the head."""
 
-    The diff is read line by line from the base. Where it changes lines, the
-    lines it ends on are matched, in order, against those the bumpers write
-    from the lines it started from: a stamp line left unmatched on either
-    side is an edit no bumper makes (moved, reworded, set to another value,
-    removed), and a stamp line added where the base had none is accepted
-    only from a train the diff moves, as that train writes it.
+    base: "list[str]"
+    now: "list[str]"
+    was: "list[Occurrence]"
+    held: "list[Occurrence]"
+
+
+ADDED = "a stamp added: the base page holds no such stamp ({}), and no bumper writes one where none was"
+REMOVED = "a stamp removed: the base page holds it ({}), and the head page does not"
+REORDERED = "the stamps of the page are not in the order of the base page: a stamp moved past another"
+
+
+def page_refusals(page: Page, base_text: str, now_text: str, verdict: Verdict) -> "list[tuple[str, str]]":
+    """(line, why) for each stamp of the page the head does not hold as the bumpers write it.
+
+    A stamp is an occurrence a bumper's own locator finds (a rule of a
+    train), or a memory version named by name. The base and the head hold
+    the same occurrences in the same order; each head occurrence is the line
+    the bumpers write from its base occurrence at the head's versions. Prose
+    is not read.
     """
-    changed = _changed_blocks(sides)
-    moves = Moves({i for lost, _ in changed for i in lost}, sorted(j for _, extra in changed for j in extra))
-    return [refusal for lost, extra in changed for refusal in _block_refusals(sides, verdict, moves, lost, extra)]
+    sides = Sides(base_text.split("\n"), now_text.split("\n"), page.occurrences(base_text), page.occurrences(now_text))
+    if [o.kind for o in sides.was] != [o.kind for o in sides.held]:
+        return _set_refusals(sides)
+    written, free = page.expected(base_text, verdict.expected)
+    trains = _trains_by_line(sides.was)
+    judged = [(sides.now[new], _edit_why(verdict, sides.base[old], written[old], sides.now[new], (old in free, trains[old]))) for old, new in _pairs(sides)]
+    return [(line, why) for line, why in judged if why]
 
 
-def _changed_blocks(sides: Sides) -> "list[tuple[list[int], list[int]]]":
-    """The stamp lines each changed block of the diff leaves unaccounted for, of the base and of the head."""
-    blocks = difflib.SequenceMatcher(None, sides.base.lines, sides.now.lines, autojunk=False).get_opcodes()
-    return [_stamp_lines(sides, *_unmatched(sides, range(i1, i2), range(j1, j2))) for tag, i1, i2, j1, j2 in blocks if tag != "equal"]
+def _trains_by_line(occurrences: "list[Occurrence]") -> "dict[int, set[str]]":
+    """The trains whose stamps stand on each line, by the locators that found them."""
+    trains: "dict[int, set[str]]" = {}
+    for occurrence in occurrences:
+        trains.setdefault(occurrence.line, set()).add(occurrence.train)
+    return trains
 
 
-class Moves(NamedTuple):
-    """The stamp lines of the page that left their place, and the head's stamp lines no base line accounts for at theirs."""
-
-    gone: "set[int]"
-    arrived: "list[int]"
+def _pairs(sides: Sides) -> "list[tuple[int, int]]":
+    """(base line, head line) of each pair of occurrences, the n-th with the n-th, once per pair of lines."""
+    return list(dict.fromkeys((was.line, held.line) for was, held in zip(sides.was, sides.held)))
 
 
-def _block_refusals(sides: Sides, verdict: Verdict, moves: Moves, lost: "list[int]", extra: "list[int]") -> "list[tuple[str, str]]":
-    refused = [(sides.now.lines[j], _moved_why(sides, moves, j) or (_edit_why(sides, verdict, lost[0], j) if lost else _added_why(sides, verdict, j))) for j in extra]
-    if refused or not lost:
-        return [(line, why) for line, why in refused if why]
-    return [(sides.base.lines[lost[0]], _gone_why(sides, verdict, moves, lost[0]))]
+def _set_refusals(sides: Sides) -> "list[tuple[str, str]]":
+    """The stamps one side holds and the other does not, paired by rule and rank within it; or the move."""
+    refused: "dict[str, str]" = {}
+    for kind in dict.fromkeys(o.kind for o in sides.was + sides.held):
+        was, held = _lines_of(sides.was, kind), _lines_of(sides.held, kind)
+        refused.update({sides.base[line]: REMOVED.format(kind) for line in reversed(was[len(held) :])})
+        refused.update({sides.now[line]: ADDED.format(kind) for line in reversed(held[len(was) :])})
+    if refused:
+        return list(refused.items())
+    first = next(held for was, held in zip(sides.was, sides.held) if was.kind != held.kind)
+    return [(sides.now[first.line], REORDERED)]
 
 
-MOVED = "a stamp line moved: the bumpers write it at line {} of the page, where it stood, not at line {}"
+def _lines_of(occurrences: "list[Occurrence]", kind: str) -> "list[int]":
+    return [o.line for o in occurrences if o.kind == kind]
 
 
-def _moved_why(sides: Sides, moves: Moves, new: int) -> str:
-    """The move, when line `new` is what the bumpers write in place of a stamp line of the base gone from its place; or "".
+NOTHING_MOVED = "no owning version changes in this diff"
 
-    Only a line that left its place can have moved: one the bumpers account
-    for where it stood is still there, and a copy of it elsewhere is added.
+
+def _edit_why(verdict: Verdict, before: str, written: str, line: str, place: "tuple[bool, set[str]]") -> str:
+    """Why `line` is not what the bumpers write from `before` (`written`), or "".
+
+    `place` says whether the bumpers date the line (its version moves) and
+    which trains own its stamps, by the locators that found them.
     """
-    line = sides.now.lines[new]
-    old = next((i for i in sorted(moves.gone) if _accounted(sides, i, line)), None)
-    return "" if old is None else MOVED.format(old + 1, new + 1)
+    dated, trains = place
+    if not dated:
+        return "" if line == written else _hand_edit_why(verdict, before, written, line, trains)
+    if _undated(line) == _undated(written):
+        return _off_day(line, before, BUMPER.release_day())
+    return _hand_edit_why(verdict, before, written, line, trains)
 
 
-def _gone_why(sides: Sides, verdict: Verdict, moves: Moves, old: int) -> str:
-    """Why a stamp line of the base that the diff takes out is refused."""
-    new = next((j for j in moves.arrived if _accounted(sides, old, sides.now.lines[j])), None)
-    if new is not None:
-        return MOVED.format(old + 1, new + 1)
-    return "the line the release writes is gone" if verdict.released else NOTHING_MOVED
-
-
-def _stamp_lines(sides: Sides, lost: "list[int]", extra: "list[int]") -> "tuple[list[int], list[int]]":
-    """The unaccounted lines that are stamps, of the base and of the head."""
-    return [i for i in lost if i in sides.base.stamps], [j for j in extra if j in sides.now.stamps]
-
-
-def _unmatched(sides: Sides, olds: range, news: range) -> "tuple[list[int], list[int]]":
-    """The lines of a changed block, on each side, that the bumpers do not account for.
-
-    Paired by place: the n-th line the block ends on stands where the n-th
-    line it started from stood, and is the line the bumpers write there or
-    is not. A stamp line moved, even by a line, is lost where it was and
-    extra where it went.
-    """
-    lost: "list[int]" = []
-    extra: "list[int]" = []
-    for old, new in itertools.zip_longest(olds, news):
-        if old is not None and new is not None and _accounted(sides, old, sides.now.lines[new]):
-            continue
-        lost += [] if old is None else [old]
-        extra += [] if new is None else [new]
-    return lost, extra
-
-
-def _accounted(sides: Sides, old: int, line: str) -> bool:
-    """Whether `line` is what the bumpers write in place of line `old` of the base, on any day where it is theirs."""
-    written = sides.base.expected[old]
-    if old not in sides.base.free:
-        return line == written
-    return _undated(line) == _undated(written) and not _off_day(line, sides.base.lines[old], sides.latest)
+def _hand_edit_why(verdict: Verdict, before: str, written: str, line: str, trains: "set[str]") -> str:
+    """Why a line the bumpers do not write is refused: nothing moved, a version of a train, or the line they write."""
+    edited = set(ANY_TRIPLE_RE.findall(line)) - set(ANY_TRIPLE_RE.findall(before))
+    if not verdict.released and written == before and edited <= set(verdict.current.values()):
+        return NOTHING_MOVED
+    stray = _positional_strays(line, written, {verdict.expected[t]: t for t in trains if t in verdict.expected})
+    return "it carries " + "; ".join(stray) if stray else f"{_not_written(verdict)}: {written.strip()!r}"
 
 
 def _off_day(line: str, before: str, latest: datetime.date) -> str:
     """Why the day of a line a release dates is no day it could have run, or "".
 
-    Not before the day the page had (`before`, "" for a new line), not after
-    the UTC day the guard runs, and a day that exists.
+    Not before the day the page had (`before`), not after the UTC day the
+    guard runs, and a day that exists.
     """
     day, first = BUMPER.stamp_date_of(line), BUMPER.stamp_date_of(before)
     if day is not None and (first is None or day >= first) and day <= latest:
@@ -542,48 +484,11 @@ def _off_day(line: str, before: str, latest: datetime.date) -> str:
     return f"its date is not a day the release ran ({floor}not after {latest}, today in UTC)"
 
 
-NOTHING_MOVED = "no owning version changes in this diff"
-
-
-def _edit_why(sides: Sides, verdict: Verdict, old: int, new: int) -> str:
-    """Why the stamp line `new` is not the one the bumpers write for line `old` of the base."""
-    line, before, written = sides.now.lines[new], sides.base.lines[old], sides.base.expected[old]
-    if not line_strays(line, verdict.current) and not verdict.released and written == before:
-        return NOTHING_MOVED
-    stray = line_strays(line, verdict.current) or _positional_strays(line, written, verdict)
-    if stray:
-        return "it carries " + "; ".join(stray)
-    if _undated(line) != _undated(written):
-        return f"{_not_written(verdict)}: {written.strip()!r}"
-    if old in sides.base.free:
-        return _off_day(line, before, sides.latest)
-    return f"{_not_written(verdict)}: its rule writes no date, and keeps the one the page had"
-
-
-def _added_why(sides: Sides, verdict: Verdict, new: int) -> str:
-    """Why the stamp line `new`, where the base had none, is not one a moved train writes, or ""."""
-    line = sides.now.lines[new]
-    stray = line_strays(line, verdict.current)
-    if stray:
-        return "it carries " + "; ".join(stray)
-    if not verdict.released:
-        return NOTHING_MOVED
-    if new not in sides.moved:
-        return f"no train this diff moves writes it ({_not_written(verdict)[len('not the line the release writes for '):]})"
-    written = sides.now.expected[new]
-    if new not in sides.now.free:
-        return "" if line == written else f"{_not_written(verdict)}: {written.strip()!r}"
-    if _undated(line) != _undated(written):
-        return f"{_not_written(verdict)}: {written.strip()!r}"
-    return _off_day(line, "", sides.latest)
-
-
-def _positional_strays(line: str, written: str, verdict: Verdict) -> "list[str]":
-    """The versions of `line` that differ from those the bumpers write at the same place, by train."""
+def _positional_strays(line: str, written: str, owners: "dict[str, str]") -> "list[str]":
+    """The versions of `line` that differ from those the bumpers write at the same place, credited to a train of the line's stamps."""
     held, wanted = ANY_TRIPLE_RE.findall(line), ANY_TRIPLE_RE.findall(written)
     if len(held) != len(wanted):
         return []
-    owners = {version: owner for owner, version in reversed(list(verdict.expected.items()))}
     return [f"{a} where {TRAIN[owners[b]]} declares {b}" for a, b in zip(held, wanted) if a != b and b in owners]
 
 
@@ -593,12 +498,31 @@ def _not_written(verdict: Verdict) -> str:
 
 
 def page_violations(root: Path, base: str, names: "tuple[str, ...]", verdict: Verdict, swept: "set[str]") -> "list[str]":
-    """The refusals of one page: every stamp line the diff changes into one no bumper writes."""
+    """The refusals of one page: every stamp the diff leaves as no bumper writes it."""
+    page = _page(root, names, swept)
+    now = (root / names[-1]).read_text(encoding="utf-8")
     return [
         f"{names[-1]}: edits a version stamp: {line.strip()!r} — {why}. A stamp is the line a bumper writes "
         "(scripts/bump_version.py, `--memory` for the memory train), never one set by hand"
-        for line, why in page_refusals(_sides(root, base, names, swept, verdict), verdict)
+        for line, why in page_refusals(page, _base_text(root, base, names[0]), now, verdict)
     ]
+
+
+def stale_violations(root: Path, verdict: Verdict, swept: "set[str]") -> "list[str]":
+    """Every line of the head tree's pages that both bumpers, run at the tree's own versions, would rewrite."""
+    violations: "list[str]" = []
+    for rel in _tracked(root, "*.md"):
+        if VERSIONED_MD_EXCLUDE.search(rel) or not (root / rel).is_file():
+            continue
+        text = (root / rel).read_text(encoding="utf-8")
+        written = _page(root, (rel,), swept).written(text, verdict.current, BUMPER.release_day())
+        violations += [
+            f"{rel}:{n}: stale version stamp {old.strip()!r}: the bumpers at the tree's versions write {new.strip()!r}; "
+            "run scripts/bump_version.py at the current version (`--memory` for the memory train)"
+            for n, (old, new) in enumerate(zip(text.split("\n"), written), start=1)
+            if old != new
+        ]
+    return violations
 
 
 def diff_violations(root: Path, base: str) -> list[str]:

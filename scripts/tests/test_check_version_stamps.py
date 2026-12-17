@@ -254,7 +254,7 @@ class ReleaseLineTests(unittest.TestCase):
         repo.write({"Cargo.toml": 'version = "8.3.0"\n', "docs/GUIDE.md": "# Guide\n\nA paragraph.\n"})
         code, out = repo.verdict()
         self.assertEqual(code, 1, out)
-        self.assertIn("the line the release writes is gone", out)
+        self.assertIn("a stamp removed", out)
         repo.write({"docs/GUIDE.md": page.replace("8.2.0", "8.3.0")})
         self.assertEqual(repo.verdict()[0], 0)
 
@@ -397,14 +397,15 @@ class DiffModeTests(unittest.TestCase):
             {"docs/WASM.md": "velesdb-wasm 8.2.0 loads it.\n"},
             {"Cargo.toml": 'version = "8.3.0"\n', "docs/WASM.md": "velesdb-wasm 8.3.0 loads it, 7.0.0 did not.\n"},
         )
-        self.assertIn("7.0.0 where the workspace declares 8.3.0", out)
+        # The line the release writes holds one version; the edit added one.
+        self.assertIn("'velesdb-wasm 8.3.0 loads it.'", out)
 
     def test_the_new_version_under_another_owner_s_name_does_not_cover_the_line(self):
         out = self.refused(
             {"docs/MEM.md": "velesdb-memory 0.18.0 ships it.\n"},
             {"Cargo.toml": 'version = "8.3.0"\n', "docs/MEM.md": "velesdb-memory 0.18.0 ships it (see 8.3.0 notes), reworded.\n"},
         )
-        self.assertIn("8.3.0 where the memory train declares 0.18.0", out)
+        self.assertIn("'velesdb-memory 0.18.0 ships it.'", out)
 
     def test_a_version_no_rule_writes_is_no_stamp_on_either_train(self):
         # `currently X.Y.Z` names no package, and no rule of the release writes
@@ -524,7 +525,7 @@ class DiffModeTests(unittest.TestCase):
         repo.git("add", "-A")
         code, out = repo.verdict()
         self.assertEqual(code, 1, out)
-        self.assertIn("no owning version changes", out)
+        self.assertIn("a stamp added", out)
 
     def test_a_version_that_goes_back_is_not_a_release(self):
         # A branch cut before a release, diffed against the released base:

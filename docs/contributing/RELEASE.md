@@ -106,56 +106,63 @@ on every push to either branch that starts CI. What it reads is one diff: the
 whole pull request against its base, or the whole push against the commit the
 branch was on, however many commits that is.
 
-A stamp line is a line of a Markdown page that a bumper rewrites: the script
-above for the workspace train, the same script with `--memory` for the memory
-train. The guard does not keep its own description of one: it loads
-`bump_version.py`, applies to each changed page the rules each release applies
-there (the page's targets, and the sweep's rules when the docs freshness guard
-reads the page), and keeps the lines they change. A rule added to the script
-is a line the guard holds, with nothing else to edit. A line that names a
-memory version no bumper writes, history, is held as well, its release tag
-(`velesdb-memory-vX.Y.Z`) included: no edit may move it. A floor (`Requires velesdb-memory X.Y.Z or later`, `at least
-velesdb-wasm X.Y.Z`) is prose on either train: true at every release, written
-by no bumper, and read by the test the docs freshness guard and the bumpers
-apply. A line no rule rewrites and no memory name stamps is prose, edited like
-any other.
+A stamp is an occurrence the bumpers' own locators find on a Markdown page:
+a line a rule of the script above writes for the workspace train, or of the
+same script with `--memory` for the memory train. The guard does not keep its
+own description of one: it loads `bump_version.py`, takes each changed page's
+rules (the page's targets, and the sweep's rules when the docs freshness
+guard reads the page), and runs each rule alone, so a stamp is known by its
+train and its rule. The train is the rule's, never a name read on the line:
+a `velesdb-memory-vX.Y.Z` tag after a `velesdb-core` name is the memory
+train's. A rule added to the script is a stamp the guard holds, with nothing
+else to edit. A memory version a page names by name is a stamp as well,
+history no bumper writes included (`since velesdb-memory X.Y.Z`, its release
+tag `velesdb-memory-vX.Y.Z`): no edit may move it. A floor (`Requires
+velesdb-memory X.Y.Z or later`, `at least velesdb-wasm X.Y.Z`) is prose on
+either train: true at every release, written by no bumper, and read by the
+test the docs freshness guard and the bumpers apply. Every other line is
+prose, and the guard does not read it: a sentence written next to a stamp,
+or a paragraph moved past one, is no stamp edit.
 
-A changed stamp line, on either side of the diff, is accepted if and only if
-it is the line the bumpers write there, from the page as the base has it, for
-the version each owner declares at the head: the workspace version of the
-root `Cargo.toml`, and the version `crates/velesdb-memory/Cargo.toml` declares
-for the memory train. On a line both trains write (the Node addon's README
-footer names both), the two runs are composed. A line a rule dates takes the
-day the bumper runs, and only where its version moves. One clock dates and
-checks: the bumpers write the UTC day, and the day is accepted if it exists,
-is not before the day the page had and not after the UTC day the guard runs
-(a commit's date is no bound: a pull request is checked on GitHub's merge
-commit, and a release can be bumped and checked before it is committed).
-On a line the rule writes no date on, such as a guide's `*Version X.Y.Z --
-Last updated: …*` header, and on a dated line whose version does not move, the
-date stays the one the page had. Lines are paired by place, so a stamp line moved is not
-the line the bumper writes there; it has moved only when it is gone from its
-place, and a copy a moved train writes beside a line still in its place is an
-added line, accepted as that train writes it. A release of either train is therefore
-accepted, since it is what the script writes.
+The base page and the head page hold the same stamps in the same order: a
+stamp added (a second copy of a footer, a new sample pinning `velesdb-core =
+"X.Y.Z"`, a new sentence naming the current `VelesDB X.Y.Z` on a page the
+sweep reads, a new page that carries one), removed (an edit that rewords a
+stamp until no rule matches it is one), or moved past another stamp is
+refused. No bumper writes a stamp where none was, so the guard cannot tell a
+new stamp from one set by hand: a new stamp is refused, on a new page too.
+Each stamp of the head is then the line the bumpers write from the same stamp
+of the base, for the version each owner declares at the head: the workspace
+version of the root `Cargo.toml`, and the version
+`crates/velesdb-memory/Cargo.toml` declares for the memory train. On a line
+both trains write (the Node addon's README footer names both), the two runs
+are composed. A line a rule dates takes the day the bumper runs, and only
+where its version moves. One clock dates and checks: the bumpers write the
+UTC day, and the day is accepted if it exists, is not before the day the page
+had and not after the UTC day the guard runs (a commit's date is no bound: a
+pull request is checked on GitHub's merge commit, and a release can be bumped
+and checked before it is committed). On a line the rule writes no date on,
+such as a guide's `*Version X.Y.Z -- Last updated: …*` header, and on a dated
+line whose version does not move, the date stays the one the page had. A
+release of either train is therefore accepted, since it is what the script
+writes.
 
-So is a stale stamp line brought up to date by running the bumper at the
-current version: a line a release missed is fixed by the tool that owns it,
-never by hand. The memory line of `ROADMAP.md` was one: the memory release to
-0.18.0, done by hand before the memory train had a bumper, left it naming
-0.17.1. Either bumper run at the current version writes the stale lines and
-nothing else: a line already current is left as it is, its date and the rest
-of its sentence included, and a dated line takes the day of the run only where
-its version moves, whichever train runs. Any other edit of a stamp line is refused, on `main` and on `develop`
-alike: a stamp set by hand to any value but the one its bumper writes, half of
-a line brought up, a date changed on a stamped line (the `*Version X.Y.Z --
-Last updated: …*` header of a guide included), a stamp line moved, removed or
-reworded until no rule matches it, a stamp set to the other train's version,
-a line that names a memory version as history, an owner going back, stamps
-that arrive in a diff where no owning version moves — a new sample pinning
-`velesdb-core = "X.Y.Z"` or a new sentence naming the current `VelesDB X.Y.Z`
-on a page the sweep reads among them, since the release rewrites both. So the
-manifest and the stamps go in the same pull request or push.
+So is a stale stamp brought up to date by running the bumper at the current
+version: a line a release missed is fixed by the tool that owns it, never by
+hand. The memory line of `ROADMAP.md` was one: the memory release to 0.18.0,
+done by hand before the memory train had a bumper, left it naming 0.17.1.
+Either bumper run at the current version writes the stale lines and nothing
+else: a line already current is left as it is, its date and the rest of its
+sentence included, and a dated line takes the day of the run only where its
+version moves, whichever train runs. A stale stamp of a changed page is
+refused until that run writes it. Any other edit of a stamp line is refused,
+on `main` and on `develop` alike: a stamp set by hand to any value but the
+one its bumper writes, half of a line brought up, a date changed on a stamped
+line (the `*Version X.Y.Z -- Last updated: …*` header of a guide included),
+a word added on a stamped line, a stamp set to the other train's version, a
+line that names a memory version as history, an owner going back, a stamp
+added, removed or moved past another. So the manifest and the stamps go in
+the same pull request or push.
 
 A stamp the bump leaves on the previous version sits on a line the diff does
 not touch, so it is caught where it stands, by the guards that read the whole

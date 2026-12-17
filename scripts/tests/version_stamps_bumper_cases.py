@@ -94,8 +94,11 @@ class BumperLineTests(unittest.TestCase):
 
     def test_an_edit_of_a_line_that_is_already_current_is_refused(self):
         page = {"ROADMAP.md": self.CADENCE.format("0.18.0")}
-        out = self.refused(page, {"ROADMAP.md": self.CADENCE.format("0.18.0").replace("its own", "its very own")})
+        out = self.refused(page, {"ROADMAP.md": self.CADENCE.format("0.18.0").replace("0.x cadence", "0.x train")})
         self.assertIn("no owning version changes", out)
+        # An edit that unmakes the stamp takes it out of the page.
+        out = self.refused(page, {"ROADMAP.md": self.CADENCE.format("0.18.0").replace("its own", "its very own")})
+        self.assertIn("a stamp removed", out)
 
     def test_a_line_that_names_a_memory_version_as_history_is_not_caught_up(self):
         # r4 M1: no bumper writes these lines, so no edit of them is one.
@@ -129,8 +132,10 @@ class BumperLineTests(unittest.TestCase):
             with self.subTest(edit=edit):
                 self.assertEqual(self.verdict(page, {rel: "# Wasm\n\n" + edit}), self.PASSED)
 
-    def test_a_stamp_line_moved_is_refused(self):
-        # r4 L1: caught up and moved, in one hunk or two.
+    def test_a_stamp_moved_past_prose_is_judged_as_written(self):
+        # r4 L1 asked for a move to be refused; round 13 judges stamps by
+        # identity: prose is not read, so a stamp caught up and moved past
+        # prose, in one hunk or two, is the stamp the bumper writes.
         prose = "A paragraph.\n"
         for before, after in (
             (prose + self.CADENCE.format("0.17.1"), self.CADENCE.format("0.18.0") + prose),
@@ -139,22 +144,48 @@ class BumperLineTests(unittest.TestCase):
             ("a\n" + self.CADENCE.format("0.17.1") + "b\nc\n", "a\nB\n" + self.CADENCE.format("0.18.0") + "c\n"),
         ):
             with self.subTest(after=after):
-                out = self.refused({"ROADMAP.md": before}, {"ROADMAP.md": after})
-                # r5 L4: the refusal names the move, not a date or a release.
-                self.assertIn("a stamp line moved", out)
-                self.assertNotIn("no owning version changes", out)
-                self.assertNotIn("writes no date", out)
+                self.assertEqual(self.verdict({"ROADMAP.md": before}, {"ROADMAP.md": after}), self.PASSED)
 
-    def test_a_line_a_moved_train_adds_beside_its_line_in_place_is_added(self):
-        # r6 M1: a memory release that also adds a second copy of the node
-        # footer, the first still in its place, was refused as "a stamp line
-        # moved" (passed at a62ddce3c). Nothing left its place: the copy is
-        # added, and it is the line the release writes.
+    def test_a_stamp_moved_past_another_stamp_is_refused(self):
+        # The page holds its stamps in the order of the base.
+        rel = "docs/GUIDE.md"
+        core, memory = "Applies to: velesdb-core 8.2.0\n", "velesdb-memory 0.18.0 ships it.\n"
+        out = self.refused({rel: "# Guide\n\n" + core + memory}, {rel: "# Guide\n\n" + memory + core})
+        self.assertIn("a stamp moved past another", out)
+
+    def test_a_second_copy_of_a_stamp_is_a_stamp_added(self):
+        # r6 M1 accepted a memory release that also added a second copy of
+        # the node footer; round 13 refuses it: the base page holds one such
+        # stamp, and no bumper writes a stamp where none was.
         rel, footer = "crates/velesdb-node/README.md", self.NODE.format("0.19.0", "0.19.0", "8.2.0")
         page = {rel: "# Node\n\n" + self.NODE.format("0.18.0", "0.18.0", "8.2.0")}
         for after in ("# Node\n\n" + footer + "\nMore.\n\n" + footer, "# Node\n\n" + footer + "\n" + footer):
             with self.subTest(after=after):
-                self.assertEqual(self.verdict(page, {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', rel: after}), self.PASSED)
+                out = self.refused(page, {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', rel: after})
+                self.assertIn("a stamp added", out)
+
+    def test_a_tag_the_page_names_is_held_to_the_memory_train_not_an_earlier_name(self):
+        # r7 L-1: a memory tag after a workspace name on the line was held to
+        # the workspace ("it carries 0.19.0 where the workspace declares
+        # 8.2.0"). The train is the locator's: the tag is the memory train's.
+        rel = "docs/GPU.md"
+        line = "# GPU\n\n> Applies to: velesdb-core 8.2.0 · the velesdb-memory-v{} tag fixed the loader.\n"
+        for change in ({"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', rel: line.format("0.19.0")}, {rel: line.format("0.18.0")}):
+            with self.subTest(change=change):
+                out = self.refused({rel: line.format("0.17.0")}, change)
+                self.assertNotIn("where the workspace declares", out)
+        workspace = {"Cargo.toml": 'version = "8.3.0"\n', rel: line.format("0.17.0").replace("8.2.0", "8.3.0")}
+        self.assertEqual(self.verdict({rel: line.format("0.17.0")}, workspace), self.PASSED)
+
+    def test_prose_written_next_to_a_stamp_in_a_release_is_not_read(self):
+        # r7 L-3: a release that also wrote a sentence right above the footer
+        # was refused as "a stamp line moved": the two lines were paired by
+        # place inside one hunk.
+        rel, footer = "docs/GUIDE.md", "Last updated: 2026-11-11 · Applies to: velesdb-core {}\n"
+        page = {rel: "# Guide\n\nA paragraph.\n" + footer.format("8.2.0")}
+        for after in ("# Guide\n\nA paragraph.\nA new sentence.\n", "# Guide\n\nA reworded paragraph.\n\n"):
+            with self.subTest(after=after):
+                self.assertEqual(self.verdict(page, {"Cargo.toml": 'version = "8.3.0"\n', rel: after + footer.format("8.3.0")}), self.PASSED)
 
     def test_the_blank_line_before_a_memory_footer_is_prose(self):
         # r6 L1: the footer pattern's leading blanks spanned the line break, so
@@ -177,10 +208,13 @@ class BumperLineTests(unittest.TestCase):
         before, after = self.CADENCE.format("0.18.0") + prose, prose + self.CADENCE.format("0.18.0")
         self.assertEqual(self.verdict({"ROADMAP.md": before}, {"ROADMAP.md": after}), self.PASSED)
 
-    def test_a_stale_line_the_diff_does_not_touch_is_not_judged(self):
-        # The release would rewrite it; this diff edits another line of the page.
+    def test_a_stale_stamp_of_a_changed_page_is_held_to_what_the_bumpers_write(self):
+        # Round 13: each stamp of the head is the one the bumpers write at the
+        # head's versions, an untouched stale one too; before, a diff that
+        # edited another line of the page left it unjudged.
         page = "# Page\n\nA paragraph.\n\n" + self.CADENCE.format("0.17.1")
-        self.assertEqual(self.verdict({"ROADMAP.md": page}, {"ROADMAP.md": page.replace("A paragraph.", "A longer paragraph.")}), self.PASSED)
+        out = self.refused({"ROADMAP.md": page}, {"ROADMAP.md": page.replace("A paragraph.", "A longer paragraph.")})
+        self.assertIn("0.17.1 where the memory train declares 0.18.0", out)
         dated = "# Parity\n\nA paragraph.\n\nLast updated: 2026-11-09 (v8.2.0)\n"
         rel = "docs/reference/ECOSYSTEM_PARITY.md"
         self.assertEqual(self.verdict({rel: dated}, {rel: dated.replace("A paragraph.", "A longer paragraph.")}), self.PASSED)

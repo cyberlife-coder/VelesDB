@@ -1642,6 +1642,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request; `scripts/tests/test_docs_only_reach.py` fails if a condition
   comes back on the way to one of them. The compile and test steps of the
   job keep the filter.
+- **The stamp guard judges stamps by identity** (tooling, 2026-12-17).
+  `scripts/check-version-stamps.py --base` paired the changed lines of a
+  diff by place and credited a version to the train of the last package
+  name before it on the line, and each fix of that model opened another
+  edge: a release that also wrote a sentence right above a footer was
+  refused as "a stamp line moved", and a `velesdb-memory-vX.Y.Z` tag after
+  a `velesdb-core` name was held to the workspace. The guard now reads the
+  stamps of a page as the bumpers' own rules find them, each rule run alone,
+  so a stamp is known by its train and rule, plus each memory version the
+  page names by name. The base and the head must hold the same stamps in
+  the same order, and each stamp of the head must be the line the bumpers
+  write from its stamp at the base, for the versions the head declares,
+  with the day window of a dated line kept. Prose is not read: a stamp moved
+  past a paragraph, or a sentence written next to it, is accepted. A stamp
+  added is refused, so a second copy of the node README footer in a memory
+  release, accepted by the earlier entry on stamps that left their place,
+  is refused again, and a stale stamp of a changed page is held to what the
+  bumpers write. The line-diff pairing and the name crediting are gone.
 - **A history above the current version is flagged** (tooling,
   2026-12-17). The docs freshness guard flagged a floor above the current
   manifest version of its train, and skipped a version framed as history
