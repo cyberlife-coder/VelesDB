@@ -284,7 +284,7 @@ impl Collection {
     /// nearest vectors and the best BM25 hits among the vector rows. Each
     /// branch admits only the rows the filter matches, among the anchors
     /// when there are — the anchored or filtered vector search
-    /// ([`Self::search_near_within_anchors`], [`Self::search_with_filter`])
+    /// ([`Self::search_near_within_anchors`], [`Self::search_with_filter_and_opts`])
     /// and the BM25 walk admitting by both ([`Self::bm25_rows_where`]) — so
     /// the filter and the anchors decide which rows are fused, not which of
     /// the fused rows are kept. `metric` is the collection's, checked against
