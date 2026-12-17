@@ -67,10 +67,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import re
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 # The client half — each client's root, hook table and JSON registry — sits
@@ -527,22 +529,38 @@ def unusable_path(target: Path) -> "str | None":
     return None
 
 
+def unwritable_path(target: Path) -> "str | None":
+    """Which directory `--stage target` must write in and may not, or None.
+
+    An existing target takes the host trees, and its parent the private
+    staging directory beside it; a new one is created, with that staging
+    directory, under its nearest existing ancestor.
+    """
+    nearest = next(path for path in (target, *target.parents) if path.exists())
+    needed = (target, target.parent) if nearest == target else (nearest,)
+    for path in needed:
+        if not os.access(path, os.W_OK | os.X_OK):
+            return f"{path} is not writable"
+    return None
+
+
 def stage_refusal(raw: str) -> "str | None":
     """Why the host trees cannot be built under the path `raw`, or None.
 
     Decided before anything is written, so a refused run leaves the target
     as it found it: no path at all (what `--stage "$(mktemp -d)"` passes when
     `mktemp` failed), a path that is or sits below a symbolic link to
-    nothing or anything else that is not a directory, and a directory that
-    already holds one of the host trees.
+    nothing or anything else that is not a directory, a directory it cannot
+    write in, and a directory that already holds one of the host trees (a
+    link to nothing in its place included).
     """
     if not raw.strip():
         return "--stage was given an empty path"
     target = Path(raw)
-    unusable = unusable_path(target)
+    unusable = unusable_path(target) or unwritable_path(target)
     if unusable is not None:
         return unusable
-    present = [host_dir for host_dir in HOST_DIRS.values() if (target / host_dir).exists()]
+    present = [host_dir for host_dir in HOST_DIRS.values() if os.path.lexists(target / host_dir)]
     if present:
         return f"{target} already holds {', '.join(present)}"
     return None
@@ -581,14 +599,77 @@ def run_stage(raw: str, clients: "tuple[str, ...]" = tuple(HOST_DIRS), dry_run: 
     if refusals:
         return 1
     target = Path(raw)
+    if not dry_run:
+        failure = stage_all(target, clients)
+        if failure is not None:
+            print(failure, file=sys.stderr)
+            return 1
     for client in clients:
-        host_dir = HOST_DIRS[client]
-        if dry_run:
-            print(f"  would stage {host_dir} under {target}")
-            continue
-        stage_source(client, target / host_dir)
-        print(f"  staged {host_dir}")
+        verb = "would stage" if dry_run else "staged"
+        print(f"  {verb} {HOST_DIRS[client]}" + (f" under {target}" if dry_run else ""))
     return 0
+
+
+def stage_all(target: Path, clients: "tuple[str, ...]") -> "str | None":
+    """Stage every host of `clients` under `target`, or say why not.
+
+    The trees are built in a private directory beside `target` and moved
+    into it only once every host is staged; a failure part way (a copy, a
+    full disk, a move) undoes what was done, so `target` is left as it was
+    found by construction. Returns the refusal, `None` once staged.
+    """
+    found = _listing(target)
+    created = [path for path in (target.parent, *target.parent.parents) if not os.path.lexists(path)]
+    staging = None
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.staging-", dir=target.parent))
+        for client in clients:
+            stage_source(client, staging / HOST_DIRS[client])
+        _move_into_place(staging, target, [HOST_DIRS[client] for client in clients])
+        return None
+    except (OSError, SystemExit) as exc:
+        return _stage_failure(target, exc, found, staging, created)
+    finally:
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
+
+
+def _listing(target: Path) -> "list[str] | None":
+    """What `target` holds, or None when there is nothing there."""
+    return sorted(os.listdir(target)) if target.is_dir() else None
+
+
+def _move_into_place(staging: Path, target: Path, host_dirs: "list[str]") -> None:
+    """Move each staged tree into `target`, undoing the moves if one fails."""
+    made = not target.exists()
+    target.mkdir(exist_ok=True)
+    moved = []
+    try:
+        for host_dir in host_dirs:
+            os.replace(staging / host_dir, target / host_dir)
+            moved.append(target / host_dir)
+    except OSError:
+        for path in moved:
+            shutil.rmtree(path, ignore_errors=True)
+        if made:
+            target.rmdir()
+        raise
+
+
+def _stage_failure(
+    target: Path, exc: BaseException, found: "list[str] | None", staging: "Path | None", created: "list[Path]"
+) -> str:
+    """Undo a failed `stage_all` and name the failure, and whether it was undone."""
+    if staging is not None:
+        shutil.rmtree(staging, ignore_errors=True)
+    for path in created:
+        with contextlib.suppress(OSError):
+            path.rmdir()
+    reason = f"{exc.strerror} ({exc.filename})" if isinstance(exc, OSError) and exc.strerror else str(exc)
+    if _listing(target) == found and (found is not None or not os.path.lexists(target)):
+        return f"--stage {target}: {reason}: nothing was staged: {target} is as it was"
+    return f"--stage {target}: {reason}, and {target} could not be put back as it was: look under it before staging again"
 
 
 def _client_refusals(client: str, installing: bool) -> "list[str]":

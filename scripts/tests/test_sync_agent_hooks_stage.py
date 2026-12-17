@@ -13,7 +13,9 @@ passed it.
 from __future__ import annotations
 
 import contextlib
+import errno
 import io
+import os
 import shutil
 import tempfile
 import unittest
@@ -127,6 +129,119 @@ class StageValidatesEveryHostFirst(unittest.TestCase):
             sorted(p.name for p in self.target.iterdir()),
             ["claude-code", "codex", "devin", "windsurf"],
         )
+
+
+def _snapshot(root: Path) -> "list[tuple[str, str]]":
+    """What ROOT holds: each path under it, and whether it is a link, a directory or a file."""
+    if not os.path.lexists(root):
+        return [("", "absent")]
+    kinds = []
+    for path in sorted(root.rglob("*")):
+        kind = "link" if path.is_symlink() else "dir" if path.is_dir() else "file"
+        kinds.append((str(path.relative_to(root)), kind))
+    return [("", "dir")] + kinds
+
+
+class StageLeavesDirAsItFoundIt(unittest.TestCase):
+    """Review r5 L1: the trees are staged in a private directory beside DIR
+    and moved into DIR only once every host is staged, so a real run that
+    fails part way (a full disk, a copy error, a move that fails) leaves DIR
+    as it found it by construction, not only when a pre-check saw it coming."""
+
+    def setUp(self) -> None:
+        self.installer = load_installer()
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+    def stage(self, target: Path, dry_run: bool = False) -> "tuple[int, str, str]":
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = self.installer.run_stage(str(target), ALL_HOSTS, dry_run)
+        return code, out.getvalue(), err.getvalue()
+
+    def targets(self) -> "list[Path]":
+        existing = self.tmp / "existing"
+        existing.mkdir()
+        (existing / "unrelated.txt").write_text("kept\n", encoding="utf-8")
+        return [self.tmp / "absent", self.tmp / "absent-parent" / "deeper", existing]
+
+    def assert_as_found(self, target: Path, before: tuple, code: int, out: str, err: str, says: str) -> None:
+        self.assertEqual(code, 1, out + err)
+        self.assertNotIn("Traceback", err)
+        self.assertIn(says, err)
+        self.assertIn(f"nothing was staged: {target} is as it was", err)
+        self.assertEqual((_snapshot(target), sorted(os.listdir(self.tmp))), before, "nothing created, nothing left")
+
+    def test_a_host_that_fails_to_stage_leaves_dir_as_found(self) -> None:
+        real = self.installer.stage_source
+
+        def third_fails(client: str, staging: Path) -> None:
+            if client == "windsurf":
+                raise OSError(errno.ENOSPC, "No space left on device", str(staging))
+            real(client, staging)
+
+        with mock.patch.object(self.installer, "stage_source", third_fails):
+            for target in self.targets():
+                with self.subTest(target=target.name):
+                    before = (_snapshot(target), sorted(os.listdir(self.tmp)))
+                    self.assert_as_found(target, before, *self.stage(target), "No space left on device")
+
+    def test_a_move_that_fails_leaves_dir_as_found(self) -> None:
+        real = os.replace
+        calls = []
+
+        def second_fails(source, destination):
+            calls.append(destination)
+            if len(calls) % 2 == 0:
+                raise OSError(errno.EXDEV, "Invalid cross-device link", str(destination))
+            return real(source, destination)
+
+        for target in self.targets():
+            with self.subTest(target=target.name):
+                calls.clear()
+                before = (_snapshot(target), sorted(os.listdir(self.tmp)))
+                with mock.patch.object(self.installer.os, "replace", second_fails):
+                    result = self.stage(target)
+                self.assert_as_found(target, before, *result, "Invalid cross-device link")
+
+    def test_a_dangling_link_where_a_host_goes_is_refused_by_both_modes(self) -> None:
+        target = self.tmp / "existing"
+        target.mkdir()
+        (target / "codex").symlink_to(self.tmp / "nowhere")
+        before = _snapshot(target)
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                code, out, err = self.stage(target, dry_run)
+                self.assertEqual(code, 1, out + err)
+                self.assertIn(f"{target} already holds codex", err)
+                self.assertEqual(_snapshot(target), before)
+
+    def test_an_unwritable_dir_is_refused_by_name_in_both_modes(self) -> None:
+        # Root writes anywhere, so the permission is stood in for.
+        for target, unwritable in ((self.tmp / "existing", self.tmp / "existing"), (self.tmp / "absent" / "x", self.tmp)):
+            if target.name == "existing":
+                target.mkdir()
+            real = os.access
+
+            def access(path, mode, *args, **kwargs):
+                return False if Path(path) == unwritable else real(path, mode, *args, **kwargs)
+
+            for dry_run in (True, False):
+                with self.subTest(target=str(target), dry_run=dry_run):
+                    before = _snapshot(target)
+                    with mock.patch.object(self.installer.os, "access", access):
+                        code, out, err = self.stage(target, dry_run)
+                    self.assertEqual(code, 1, out + err)
+                    self.assertIn(f"{unwritable} is not writable", err)
+                    self.assertEqual(_snapshot(target), before)
+
+    def test_a_staged_run_leaves_no_staging_directory_beside_dir(self) -> None:
+        for target in self.targets():
+            with self.subTest(target=target.name):
+                code, out, err = self.stage(target)
+                self.assertEqual(code, 0, err)
+                self.assertTrue({"claude-code", "codex", "devin", "windsurf"} <= {p.name for p in target.iterdir()})
+                self.assertEqual([p.name for p in self.tmp.iterdir() if p.name.startswith(".")], [])
 
 
 class StageHelpNamesItsHosts(unittest.TestCase):
