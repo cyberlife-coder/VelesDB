@@ -566,10 +566,11 @@ def run_stage(raw: str, clients: "tuple[str, ...]" = tuple(HOST_DIRS), dry_run: 
 
 def _client_refusals(client: str, installing: bool) -> "list[str]":
     """CLIENT's full no-write check: its document, its destinations, and for
-    an install its source tree."""
+    an install its source tree — present, and everything `--stage` checks
+    of it (`host_refusal`), since an install stages it the same way."""
     found = [settings_refusal(client), _unsafe_destination(client)]
     if installing:
-        found.append(_install_refusal(source_for(client)))
+        found.append(_install_refusal(source_for(client)) or host_refusal(client))
     return [message for message in found if message is not None]
 
 

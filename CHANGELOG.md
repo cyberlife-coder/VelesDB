@@ -2704,7 +2704,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no-write check before any client is written — its registry document, its
   destinations (a registry that is a directory or a link to nothing, a hook
   tree that is a link or holds one, a directory to create under a file or a
-  broken link) and, for an install, its source tree — so `--client all`
+  broken link) and, for an install, its source tree, checked as `--stage`
+  checks it (review r6: no committed `lib/common.sh`, a shared library
+  that is readable UTF-8 and composes; a malformed one used to fail only
+  once `~/.codex/hooks` had been created, and a dry run passed) — so `--client all`
   writes nothing when a later client refuses (review r5: the destinations
   were checked as each client was written, after the earlier ones), and
   its dry run refuses what its real run refuses; the wizard's
