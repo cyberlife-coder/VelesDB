@@ -173,8 +173,12 @@ X.Y.Z`, a package name beside its version in a sentence or a table),
 `check-version-sync.py` for the `covers vX.Y.Z` of `ROADMAP.md`, the
 manifests it lists and the memory train's lines it holds (`MEMORY_TARGETS`),
 and the stamp guard's own pass over the tree for an `Applies to: velesdb-core
-X.Y.Z` footer. A stamp found stale that way is fixed by running its bumper at
-the current version; history is left as it is.
+X.Y.Z` footer. On a pull request or a push the stamp guard also runs both
+bumpers at the head's own versions over every Markdown page of the head tree
+(CHANGELOGs aside), in memory, and refuses each line they would rewrite: a
+stale stamp is refused wherever it stands, on a page the diff does not touch
+too. A stamp found stale that way is fixed by running its bumper at the
+current version; history is left as it is.
 
 ### 2. Update CHANGELOG.md
 

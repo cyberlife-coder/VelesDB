@@ -30,7 +30,10 @@ Two modes:
     moves, the day is one that exists, not before the page's, not after the
     UTC day the guard runs (the bumpers' clock), and any other date is kept.
     A release is therefore accepted, and so is a stale line brought up by
-    running the bumper at the current version. A page that is renamed adds
+    running the bumper at the current version. Last, both bumpers run at the
+    head's own versions over every Markdown page of the head tree
+    (CHANGELOGs aside) change nothing: a stale stamp is refused wherever it
+    stands, on a page the diff does not touch too. A page that is renamed adds
     no stamp; one rewritten past the similarity git pairs names by reads as
     a new page.
 
@@ -525,6 +528,23 @@ def stale_violations(root: Path, verdict: Verdict, swept: "set[str]") -> "list[s
     return violations
 
 
+def stale_violations(root: Path, verdict: Verdict, swept: "set[str]") -> "list[str]":
+    """Every line of the head tree's pages that both bumpers, run at the tree's own versions, would rewrite."""
+    violations: "list[str]" = []
+    for rel in _tracked(root, "*.md"):
+        if VERSIONED_MD_EXCLUDE.search(rel) or not (root / rel).is_file():
+            continue
+        text = (root / rel).read_text(encoding="utf-8")
+        written = _page(root, (rel,), swept).written(text, verdict.current, BUMPER.release_day())
+        violations += [
+            f"{rel}:{n}: stale version stamp {old.strip()!r}: the bumpers at the tree's versions write {new.strip()!r}; "
+            "run scripts/bump_version.py at the current version (`--memory` for the memory train)"
+            for n, (old, new) in enumerate(zip(text.split("\n"), written), start=1)
+            if old != new
+        ]
+    return violations
+
+
 def diff_violations(root: Path, base: str) -> list[str]:
     verdict = owning_versions(root, base)
     swept = BUMPER.swept_pages(root)
@@ -532,7 +552,7 @@ def diff_violations(root: Path, base: str) -> list[str]:
     for names in changed_pages(root, base):
         if not VERSIONED_MD_EXCLUDE.search(names[-1]):
             violations += page_violations(root, base, names, verdict, swept)
-    return violations
+    return violations + stale_violations(root, verdict, swept)
 
 
 def main(argv: "list[str] | None" = None) -> int:

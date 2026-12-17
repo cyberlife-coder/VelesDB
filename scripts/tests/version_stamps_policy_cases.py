@@ -52,6 +52,28 @@ class BumperPolicyTests(unittest.TestCase):
         self.assertIn(PARITY_LINE.format(today.isoformat(), "8.2.0", "0.18.0"), (repo.root / PARITY).read_text(encoding="utf-8"))
         self.assertEqual(repo.verdict(), self.PASSED)
 
+    def test_a_stale_stamp_anywhere_in_the_head_tree_is_refused(self):
+        # Round 13, rule 3: both bumpers run at the head's versions over the
+        # head tree change nothing, on a page the diff does not touch too.
+        cadence = "`velesdb-memory` ({}) versions and releases on its own 0.x cadence.\n"
+        repo = self.repo({"ROADMAP.md": "# Roadmap\n\n" + cadence.format("0.17.1"), "docs/NOTE.md": "# Note\n\nA paragraph.\n"})
+        repo.write({"docs/NOTE.md": "# Note\n\nA longer paragraph.\n"})
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        self.assertIn("ROADMAP.md:3: stale version stamp", out)
+        self.run_bumpers(repo, "ROADMAP.md", {"workspace": "8.2.0", "memory": "0.18.0"}, bump.release_day())
+        self.assertEqual(repo.verdict(), self.PASSED)
+
+    def test_a_tree_cut_before_a_release_is_current_at_its_own_versions(self):
+        # A branch read against a released base: its pages carry the versions
+        # its manifests declare, which the bumpers at those versions leave.
+        footer = "Last updated: 2026-11-11 · Applies to: velesdb-core {}\n"
+        repo = self.repo({"docs/GUIDE.md": footer.format("8.2.0"), "docs/NOTE.md": "# Note\n"})
+        repo.write({"Cargo.toml": 'version = "8.1.0"\n', "docs/GUIDE.md": footer.format("8.1.0"), "docs/NOTE.md": "# Note\n\nMore.\n"})
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("stale version stamp", out)
+
     def test_a_moved_dated_line_takes_a_day_the_release_could_run(self):
         # r5 L1: a memory release accepted any date on the line it dates. A
         # day is the bumper's to set, within what the diff can know: not

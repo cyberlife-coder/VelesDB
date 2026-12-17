@@ -1642,6 +1642,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request; `scripts/tests/test_docs_only_reach.py` fails if a condition
   comes back on the way to one of them. The compile and test steps of the
   job keep the filter.
+- **The stamp guard refuses a stale stamp anywhere in the tree** (tooling,
+  2026-12-17). A stamp a release left behind, on a page a pull request did
+  not touch, was not read by `check-version-stamps.py --base`. In that mode
+  the guard now also runs both bumpers at the head's own versions over
+  every Markdown page of the head tree (CHANGELOGs aside), in memory, and
+  refuses each line they would rewrite, with the bumper run that fixes it.
 - **The stamp guard judges stamps by identity** (tooling, 2026-12-17).
   `scripts/check-version-stamps.py --base` paired the changed lines of a
   diff by place and credited a version to the train of the last package
