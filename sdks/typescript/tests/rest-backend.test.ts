@@ -824,6 +824,7 @@ describe('RestBackend', () => {
           Promise.resolve({
             result: [{ category: 'tech', count: 2 }],
             timing_ms: 0.9,
+            meta: { velesql_contract_version: '3.0.0', count: 1 },
           }),
       });
 

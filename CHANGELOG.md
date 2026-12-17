@@ -507,6 +507,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   must send the server's whole `QueryResponse`: `results`, `timing_ms`,
   `took_ms`, `rows_returned` and `meta` with `velesql_contract_version` and
   `count`.
+  The aggregation answer of `query()` read its duration only (review r4
+  F4): `result` was cast as read, so `null` or `'oops'` came back as the
+  aggregation's result; the answer's `meta` was dropped; and
+  `stats.scannedNodes` was a fixed `0`, though the server counts no scanned
+  node for an aggregation. `result` must now be an object (one row) or a
+  list (groups), `meta` is read like a SELECT's and returned, and an
+  aggregation's `stats` is the new `AggregationStats` type, which has no
+  `scannedNodes`. What to change: read an aggregation's row count from
+  `meta.count`, not `stats.scannedNodes`; a test double answering
+  `/aggregate` sends `result`, `timing_ms` and `meta`.
 
 - **BREAKING (TypeScript SDK): the `scroll` cursor is read by the id gate**
   (sdk, 2026-12-14). `ScrollRequest.cursor` is the id of the point to

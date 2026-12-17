@@ -194,12 +194,21 @@ export interface QueryResponse {
   meta?: QueryResponseMeta;
 }
 
+/**
+ * Execution statistics of an aggregation. The server's `/aggregate` answer
+ * counts no scanned node, so there is no `scannedNodes` to report; the
+ * number of result rows is `meta.count`.
+ */
+export type AggregationStats = Omit<QueryStats, 'scannedNodes'>;
+
 /** Aggregation query response from VelesQL (`GROUP BY`, `COUNT`, `SUM`, etc.). */
 export interface AggregationQueryResponse {
-  /** Aggregation result payload as returned by server. */
+  /** Aggregation result payload as returned by server: one row's object, or a list of groups. */
   result: Record<string, unknown> | unknown[];
   /** Execution statistics */
-  stats: QueryStats;
+  stats: AggregationStats;
+  /** Response metadata (`meta` on the wire): the contract version and the result's row count. */
+  meta?: QueryResponseMeta;
 }
 
 /** Unified response type for `query()` (rows, aggregation, or DDL).

@@ -167,6 +167,34 @@ describe('an aggregation answer of query()', () => {
     });
   });
 
+  // Review r4 F4: `result` was cast as read (`null` and `'oops'` came back as
+  // the aggregation's result), `meta` was dropped, and `scannedNodes: 0` was
+  // reported though the server counts no scanned node for an aggregation.
+  it('returns its result and its meta, and no scanned-node count it does not have', async () => {
+    expect(await run(answer)).toEqual({
+      result: { count: 3 },
+      stats: { executionTimeMs: 0.7, strategy: 'aggregation' },
+      meta: { velesqlContractVersion: '3.0.0', count: 1 },
+    });
+    const grouped = { ...answer, result: [{ cat: 'a', count: 2 }], meta: { ...answer.meta, count: 1 } };
+    expect(await run(grouped)).toMatchObject({ result: [{ cat: 'a', count: 2 }] });
+  });
+
+  it.each([
+    ['result', { ...answer, result: null }],
+    ['result', { ...answer, result: 'oops' }],
+    ['result', { ...answer, result: 3 }],
+    ['result', { timing_ms: 0.7, meta: answer.meta }],
+    ['meta.', { result: { count: 3 }, timing_ms: 0.7 }],
+    ['meta.count', { ...answer, meta: { ...answer.meta, count: '1' } }],
+    ['meta.velesql_contract_version', { ...answer, meta: { ...answer.meta, velesql_contract_version: 3 } }],
+  ])('refuses an answer whose %s is not of its wire kind', async (field, data) => {
+    await expect(run(data)).rejects.toMatchObject({
+      code: 'INVALID_RESPONSE',
+      message: expect.stringContaining(field),
+    });
+  });
+
   it.each([
     ['without its duration', { result: { count: 3 }, meta: answer.meta }],
     ['with a duration that is not a number', { ...answer, timing_ms: '0.7' }],

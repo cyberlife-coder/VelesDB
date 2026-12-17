@@ -41,6 +41,7 @@ export type WireKind =
   | 'id'
   | 'text'
   | 'object'
+  | 'object or list'
   | 'value'
   | 'count or null'
   | 'id or null'
@@ -58,6 +59,7 @@ const ACCEPTS: Readonly<Record<WireKind, (value: unknown) => boolean>> = {
   id: isId,
   text: (v) => typeof v === 'string',
   object: (v) => typeof v === 'object' && v !== null && !Array.isArray(v),
+  'object or list': (v) => typeof v === 'object' && v !== null,
   value: (v) => v !== undefined,
   'count or null': (v) => v === null || isCount(v),
   'id or null': (v) => v === null || isId(v),

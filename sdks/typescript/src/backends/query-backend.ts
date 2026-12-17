@@ -18,7 +18,7 @@ import type {
 } from '../types';
 import type { BaseTransport, TransportResponse } from './shared';
 import { throwOnError, collectionPath } from './shared';
-import { answerOf, numberField, type WireKind } from './response-fields';
+import { answerOf, type WireKind } from './response-fields';
 
 /** REST API shape for EXPLAIN responses. */
 export interface QueryExplainApiResponse {
@@ -116,15 +116,32 @@ export function isLikelyDdlOrMutationQuery(queryString: string): boolean {
     || /^\s*SELECT\s+EDGES\b/i.test(queryString);
 }
 
-/** Wrap the raw `result` payload of an `/aggregate` answer. */
+/** The server's `AggregationResponse` (`velesdb_core::api_types`): every field is always written. */
+interface AggregationWire {
+  result: Record<string, unknown> | unknown[];
+  timing_ms: number;
+  meta: { velesql_contract_version: string; count: number };
+}
+
+/** Each field of an `/aggregate` answer `query()` returns, with its wire kind. */
+const AGGREGATION_FIELDS: Readonly<Record<string, WireKind>> = {
+  result: 'object or list',
+  timing_ms: 'number',
+  'meta.velesql_contract_version': 'text',
+  'meta.count': 'count',
+};
+
+/**
+ * An `/aggregate` answer: its `result` (one row's object, or a list of
+ * groups), its duration and its `meta`. The server counts no scanned node
+ * for an aggregation, so its stats carry none.
+ */
 function aggregationResponse(rawData: Record<string, unknown>): QueryApiResponse {
+  const data = answerOf<AggregationWire>(rawData, 'the aggregation', AGGREGATION_FIELDS);
   return {
-    result: rawData.result as Record<string, unknown> | unknown[],
-    stats: {
-      executionTimeMs: numberField(rawData, 'timing_ms', 'the aggregation'),
-      strategy: 'aggregation',
-      scannedNodes: 0,
-    },
+    result: data.result,
+    stats: { executionTimeMs: data.timing_ms, strategy: 'aggregation' },
+    meta: { velesqlContractVersion: data.meta.velesql_contract_version, count: data.meta.count },
   };
 }
 
