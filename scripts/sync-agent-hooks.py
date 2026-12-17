@@ -368,13 +368,18 @@ def collect_states(client: str = "claude") -> "tuple[list[str], list[str], list[
 
 
 def _unsafe_destination(client: str) -> "str | None":
-    """Why the registry or the hook tree may not be written, or `None`."""
+    """Why the registry or the hook tree may not be written, or `None`.
+
+    Read off the paths alone: a registry that is not a file or a link to
+    one, a hook tree that is a link or holds one, and a directory either is
+    to be created in that cannot be (a link to nothing, or a file).
+    """
     try:
         settings_write_target(client)
         hooks_write_target(client)
     except SystemExit as exc:
         return str(exc)
-    return None
+    return unusable_path(settings_path(client).parent) or unusable_path(hooks_target(client).parent)
 
 
 def _print_states(
@@ -586,6 +591,30 @@ def run_stage(raw: str, clients: "tuple[str, ...]" = tuple(HOST_DIRS), dry_run: 
     return 0
 
 
+def _client_refusals(client: str, installing: bool) -> "list[str]":
+    """CLIENT's full no-write check: its document, its destinations, and for
+    an install its source tree."""
+    found = [settings_refusal(client), _unsafe_destination(client)]
+    if installing:
+        found.append(_install_refusal(source_for(client)))
+    return [message for message in found if message is not None]
+
+
+def write_refusals(clients: "tuple[str, ...]", installing: bool) -> "list[str]":
+    """Print and return why `--install` or `--uninstall` may not write for
+    any of `clients`, each message once.
+
+    Every selected client is checked before any is written, dry run or not:
+    `--client all` writes nothing when one client's document, destination
+    or source refuses, and its dry run refuses what its real run refuses.
+    """
+    found = (message for client in clients for message in _client_refusals(client, installing))
+    refusals = list(dict.fromkeys(found))
+    for message in refusals:
+        print(message, file=sys.stderr)
+    return refusals
+
+
 def registry_refusals(clients: "tuple[str, ...]") -> "list[str]":
     """Print and return why any of `clients`' registry documents cannot be used.
 
@@ -631,7 +660,8 @@ def main(argv: "list[str] | None" = None) -> int:
     if args.stage is not None:
         return run_stage(args.stage, chosen_clients(args.client, "all"), args.dry_run)
     clients = chosen_clients(args.client, "claude")
-    if registry_refusals(clients):
+    refused = registry_refusals(clients) if args.check else write_refusals(clients, args.install)
+    if refused:
         return 1
     results = []
     for client in clients:

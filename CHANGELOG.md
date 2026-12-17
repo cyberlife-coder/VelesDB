@@ -2699,8 +2699,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `powershell` string), any `command` a string. A document that breaks
   this is refused with the file and its JSON path (`refusing registry
   ~/.claude/settings.json: "hooks"."SessionStart" is an object, not a
-  list`), exit 1, before anything is written, in every mode; `--client all`
-  reads every client's registry before it changes any; the wizard's
+  list`), exit 1, before anything is written, in every mode. `--install`
+  and `--uninstall`, dry run or not, run every selected client's full
+  no-write check before any client is written — its registry document, its
+  destinations (a registry that is a directory or a link to nothing, a hook
+  tree that is a link or holds one, a directory to create under a file or a
+  broken link) and, for an install, its source tree — so `--client all`
+  writes nothing when a later client refuses (review r5: the destinations
+  were checked as each client was written, after the earlier ones), and
+  its dry run refuses what its real run refuses; the wizard's
   `hooks <client>: FAILED` status carries the refusal. Foreign content of
   the right shape (a handler without a `command`, such as a prompt hook) is
   kept as before. **What to change:** fix or move a registry the installer
