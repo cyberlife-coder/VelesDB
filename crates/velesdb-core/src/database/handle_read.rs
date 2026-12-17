@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use super::Database;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::point::{Point, SearchResult};
 use crate::velesql::Query;
 
@@ -38,6 +38,24 @@ impl HandleRead {
             Self::Aggregate(one) => vec![aggregate_row(one)],
         }
     }
+}
+
+/// Refuses an aggregation ([`Query::is_aggregation`]) on
+/// [`Database::execute_query`], whose answer is the rows a statement reads:
+/// it used to return the rows a `COUNT(*)` counts instead of the count. The
+/// statement is validated first, so a malformed aggregation keeps its own
+/// code (a compound's `V019` among them).
+pub(super) fn refuse_aggregation_rows(query: &Query) -> Result<()> {
+    if !query.is_aggregation() {
+        return Ok(());
+    }
+    crate::velesql::QueryValidator::validate(query)?;
+    Err(Error::Query(
+        "execute_query returns rows, and this statement is an aggregation (COUNT, SUM, AVG, \
+         MIN, MAX or GROUP BY): run it through Database::execute_statement, which returns its \
+         groups, or execute_aggregate"
+            .to_string(),
+    ))
 }
 
 impl Database {

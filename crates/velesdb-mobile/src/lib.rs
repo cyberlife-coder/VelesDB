@@ -567,7 +567,10 @@ impl VelesDatabase {
     /// # Returns
     ///
     /// A [`QueryResult`] containing the result kind, rows (as JSON strings),
-    /// row count, and a human-readable status message.
+    /// row count, and a human-readable status message. An aggregation
+    /// (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, or a `GROUP BY`) returns one row
+    /// per group — one without `GROUP BY` — holding the aggregate's object,
+    /// with id `0` and score `0`, as a collection's `query` does.
     ///
     /// # Example (Swift)
     ///
@@ -592,10 +595,13 @@ impl VelesDatabase {
         let params = query::parse_params(params_json)?;
         let kind = query::classify_query(&parsed);
 
+        // Routed as every surface routes a statement: an aggregation returns
+        // one row per group, never the rows it aggregates.
         let core_results = self
             .inner
-            .execute_query(&parsed, &params)
-            .map_err(|e| VelesError::from_core("Query execution failed", e))?;
+            .execute_statement(&parsed, &params)
+            .map_err(|e| VelesError::from_core("Query execution failed", e))?
+            .into_rows();
 
         let rows: Result<Vec<QueryResultRow>, VelesError> =
             core_results.iter().map(query::to_result_row).collect();

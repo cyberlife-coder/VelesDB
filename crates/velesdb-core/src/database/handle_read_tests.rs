@@ -146,3 +146,37 @@ fn test_a_statement_is_routed_by_query_is_aggregation() {
         assert!(!query.is_aggregation(), "{statement}");
     }
 }
+
+/// `execute_query` answers rows: an aggregation, whose answer is its groups,
+/// is refused and pointed at `execute_statement` — it used to return the rows
+/// a `COUNT(*)` counts. A malformed aggregation keeps its own code, and a
+/// statement that only names one (an `EXPLAIN`) still runs.
+#[test]
+fn test_execute_query_refuses_an_aggregation() {
+    let dir = tempfile::tempdir().expect("test: temp dir");
+    let db = seeded(dir.path());
+    let parse = |statement: &str| {
+        crate::velesql::Parser::parse(statement)
+            .unwrap_or_else(|err| panic!("test: `{statement}` parses: {err}"))
+    };
+
+    for statement in [
+        "SELECT COUNT(*) FROM docs",
+        "SELECT price, COUNT(*) AS n FROM docs GROUP BY price",
+    ] {
+        let err = db
+            .execute_query(&parse(statement), &HashMap::new())
+            .expect_err(statement);
+        assert_eq!(err.code(), "VELES-010", "{statement}: {err}");
+        assert!(err.to_string().contains("execute_statement"), "{err}");
+    }
+
+    let compound = parse("SELECT COUNT(*) FROM docs UNION SELECT * FROM other");
+    let err = db
+        .execute_query(&compound, &HashMap::new())
+        .expect_err("an aggregate operand is refused");
+    assert!(err.to_string().contains("V019"), "{err}");
+
+    db.execute_query(&parse("EXPLAIN SELECT COUNT(*) FROM docs"), &HashMap::new())
+        .expect("test: an EXPLAIN of an aggregation runs");
+}

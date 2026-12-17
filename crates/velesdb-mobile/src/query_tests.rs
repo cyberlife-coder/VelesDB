@@ -469,3 +469,28 @@ fn test_query_result_row_json_structure() {
         "row JSON should contain 'score' field"
     );
 }
+
+/// An aggregation returns its groups, one row per group holding the
+/// aggregate's object, as a collection's `query` does: it used to return the
+/// rows a `COUNT(*)` counts.
+#[test]
+fn test_execute_query_aggregation_returns_its_groups() {
+    let (_tmp, db) = setup_db_with_metadata();
+    seed_metadata_docs(&db);
+
+    let count = db
+        .execute_query("SELECT COUNT(*) FROM docs".to_string(), None)
+        .expect("test: COUNT(*) runs");
+    assert_eq!(count.row_count, 1, "{count:?}");
+    let row: serde_json::Value =
+        serde_json::from_str(&count.rows[0].data_json).expect("test: row json");
+    assert_eq!(row["count"], 3, "{row}");
+
+    let grouped = db
+        .execute_query(
+            "SELECT category, COUNT(*) AS n FROM docs GROUP BY category".to_string(),
+            None,
+        )
+        .expect("test: GROUP BY runs");
+    assert_eq!(grouped.row_count, 2, "{grouped:?}");
+}

@@ -36,6 +36,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Database.execute_query` / `VelesDatabase.executeQuery`; test
   `is_dml() or is_select_edges()` where `SELECT EDGES` was counted as DML.
 
+- **BREAKING (core, mobile): `Database::execute_query` refuses an
+  aggregation** (core, mobile, 2026-12-17). It answered `SELECT COUNT(*)
+  FROM docs` with the rows the count counts — ten rows, no count — since
+  only `execute_statement` and `execute_aggregate` route an aggregation to
+  the aggregate engine. After: it fails with `VELES-010` naming
+  `Database::execute_statement` (a malformed aggregation keeps its own
+  code, a compound's `V019` among them), and mobile's database-level
+  `VelesDatabase.executeQuery` routes through `execute_statement` as its
+  collection-level `query` does, so an aggregation returns one row per
+  group holding the aggregate's object. Migration: call
+  `execute_statement` (or `execute_aggregate`) for an aggregation.
+
 - **BREAKING (Tauri): the `query` command returns an aggregation one row
   per group, routed by core** (tauri, core, 2026-12-14). The plugin wrote
   its own aggregation test and shape: a `GROUP BY` answered one row whose

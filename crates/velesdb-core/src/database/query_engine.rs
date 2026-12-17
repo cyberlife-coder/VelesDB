@@ -402,14 +402,20 @@ impl Database {
     /// and executes JOIN runtime in sequence. Query plans are cached and
     /// reused for identical queries against unchanged collections (CACHE-02).
     ///
+    /// An aggregation ([`Query::is_aggregation`]) is no row read: it runs
+    /// through [`Self::execute_statement`], which routes it to
+    /// [`Self::execute_aggregate`].
+    ///
     /// # Errors
     ///
-    /// Returns an error if the base collection or any JOIN collection is missing.
+    /// Returns an error if the base collection or any JOIN collection is
+    /// missing, and [`Error::Query`] for an aggregation.
     pub fn execute_query(
         &self,
         query: &crate::velesql::Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<Vec<SearchResult>> {
+        super::handle_read::refuse_aggregation_rows(query)?;
         // Requirement 1: read-path control-plane gate. `authorize_statement`
         // asks the observer once per collection the statement reads — its
         // target, each set-operation operand, each JOIN's secondary side, each
