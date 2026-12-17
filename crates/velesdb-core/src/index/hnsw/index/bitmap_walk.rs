@@ -1,6 +1,6 @@
 //! The graph walk restricted to a bitmap of admitted ids.
 
-use super::tied_cut::Walked;
+use super::tied_cut::{Walked, MAX_BITMAP_WALK};
 use super::{HnswIndex, IndexRowScores, NativeSearch};
 use crate::index::hnsw::params::SearchQuality;
 use crate::scored_result::ScoredResult;
@@ -63,9 +63,10 @@ impl HnswIndex {
     /// or what a `rerank` option makes of it
     /// ([`NativeSearch::within_bitmap`]): an exact scan of the bitmap when
     /// the search reads every row, else the bitmap walk, its rows scored as
-    /// [`Self::row_scores`] says `search` scores them — every
-    /// admitted candidate on its stored vector, the walk read past a cut
-    /// that splits a tie of the graph ([`Self::read_past_tied_cut`]).
+    /// [`Self::row_scores`] says `search` scores them: the rows with a claim
+    /// on the page — the walk read past a cut that splits a tie of the
+    /// graph, the same cut rule as the unrestricted walk
+    /// ([`Self::read_past_tied_cut`]) — on their stored vectors.
     ///
     /// # Errors
     ///
@@ -138,7 +139,7 @@ impl HnswIndex {
         allowed_ids: &roaring::RoaringBitmap,
     ) -> Walked {
         let (ef_search, max_ef) = self.bitmap_ef_range(quality, k);
-        let ef_search = ef_search.saturating_mul(scale);
+        let ef_search = ef_search.saturating_mul(scale).min(MAX_BITMAP_WALK);
         // Over-fetch to compensate for bitmap filtering
         let candidates_k = k.saturating_mul(4).max(ef_search);
 
@@ -149,7 +150,7 @@ impl HnswIndex {
         // hard, so ef widens the same way the unfiltered path escalates —
         // filtered, because the bitmap contract must survive escalation.
         if let Some(ef) = self.escalated_bitmap_ef(ef_search, max_ef, &walked.rows) {
-            let escalated_k = candidates_k.saturating_mul(2).min(10_000);
+            let escalated_k = candidates_k.saturating_mul(2).min(MAX_BITMAP_WALK);
             walked = self.search_hnsw_only_filtered(query, escalated_k, ef, allowed_ids);
         }
 
@@ -161,9 +162,9 @@ impl HnswIndex {
         // same ef re-runs the identical traversal and returns the same
         // candidate set — the pre-fix behavior, which made this retry pure
         // cost.)
-        if walked.rows.len() < k && candidates_k < 10_000 {
-            let retry_k = (candidates_k.saturating_mul(2)).min(10_000);
-            let retry_ef = (ef_search.saturating_mul(2)).min(10_000);
+        if walked.rows.len() < k && candidates_k < MAX_BITMAP_WALK {
+            let retry_k = (candidates_k.saturating_mul(2)).min(MAX_BITMAP_WALK);
+            let retry_ef = (ef_search.saturating_mul(2)).min(MAX_BITMAP_WALK);
             let retry = self.search_hnsw_only_filtered(query, retry_k, retry_ef, allowed_ids);
             walked = self.merged(walked, retry);
         }

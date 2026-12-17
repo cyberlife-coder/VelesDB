@@ -120,8 +120,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changes under Euclidean, DotProduct and Hamming, whose graph score is the
   stored vector's. Cost under Cosine and Jaccard: one more row asked of each
   such walk; up to two more walks when the cut splits a tie; and a walk
-  restricted to a bitmap scores on its stored vector every candidate it
-  admits, not only the rows it returns. Migration: none, unless a caller
+  restricted to a bitmap scores on its stored vector the rows it admits
+  that have a claim on the page — the same cut rule as an unrestricted
+  walk — not only the rows it returns. Migration: none, unless a caller
   relied on which rows of a graph tie a page returned.
 
 - **BREAKING (core, REST server, CLI, Tauri, Python, mobile): `WITH

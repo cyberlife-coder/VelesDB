@@ -32,6 +32,10 @@ use crate::SearchQuality;
 /// each time twice as deep as the last.
 pub(super) const DEEPER_WALKS: usize = 2;
 
+/// The deepest a bitmap walk reads, however it widens: its deeper walks,
+/// its escalation and its retry alike.
+pub(super) const MAX_BITMAP_WALK: usize = 10_000;
+
 /// What a walk read: the rows it admits, and the graph's score at its cut.
 pub(in crate::index::hnsw) struct Walked {
     /// The admitted rows, graph-scored, best first.
@@ -64,11 +68,13 @@ impl HnswIndex {
         )
     }
 
-    /// The rows of `walk(1)`, or — while the walk's cut splits a tie of the
-    /// graph at the `k`-th row — of the walk run again at twice, then four
-    /// times its depth (`walk(2)`, `walk(4)`). The rows of the last walk are
-    /// returned whatever its cut: the caller keeps the best `k` of them by
-    /// stored score.
+    /// The rows with a claim on a page of `k`: of `walk(1)`, or — while the
+    /// walk's cut splits a tie of the graph at the `k`-th row — of the walk
+    /// run again at twice, then four times its depth (`walk(2)`, `walk(4)`),
+    /// the first `k` and the rows after them the graph ties with the `k`-th
+    /// ([`keep_through_the_cut_tie`]). The caller keeps the best `k` of them
+    /// by stored score. The one cut rule of every walk whose rows are
+    /// rescored without an oversampled pool, restricted to a bitmap or not.
     pub(super) fn read_past_tied_cut(
         &self,
         k: usize,
@@ -81,7 +87,9 @@ impl HnswIndex {
             }
             walked = walk(1 << deeper);
         }
-        walked.rows
+        let mut rows = walked.rows;
+        keep_through_the_cut_tie(&mut rows, k);
+        rows
     }
 
     /// Whether the row read past the cut ties, for the graph, the last row
@@ -116,8 +124,7 @@ impl HnswIndex {
             let rows = self.graph_candidates(query, quality, asked, asked, needed);
             Walked::of_every_row(rows, asked)
         };
-        let mut rows = self.read_past_tied_cut(fetch, walk);
-        keep_through_the_cut_tie(&mut rows, fetch);
+        let rows = self.read_past_tied_cut(fetch, walk);
         self.rerank_sort_and_truncate_timed(query, &rows, fetch).0
     }
 }

@@ -269,3 +269,44 @@ fn a_walk_is_read_deeper_only_while_its_cut_ties_the_last_row_kept() {
     // A tie no walk reads past: two deeper walks, no more.
     assert_eq!(scales(&[tie(), tie(), tie(), tie()]), [1, 2, 4]);
 }
+
+/// The one cut rule: of the rows a walk read, the first `k` and those the
+/// graph ties with the `k`-th have a claim on the page; a row the graph
+/// ranks strictly after them has none, however deep the walk read.
+#[test]
+fn only_the_rows_through_the_cut_tie_have_a_claim_on_the_page() {
+    let index = tied(128);
+    let rows = index.read_past_tied_cut(2, |_| Walked {
+        rows: (0..)
+            .zip([0.9, 0.8, 0.8, 0.7])
+            .map(|(id, score)| ScoredResult::new(id, score))
+            .collect(),
+        cut: Some(0.6),
+    });
+    assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [0, 1, 2]);
+}
+
+/// A filter that admits every row returns the page no filter returns when
+/// the cut falls inside a tie of the graph: both walks keep their rows by
+/// the same cut rule.
+#[test]
+fn an_all_admitting_bitmap_returns_the_unfiltered_page_in_a_tie() {
+    for index in [tied(128), tied_under_cosine()] {
+        let every = ids_where(128, |_| true);
+        for quality in [
+            SearchQuality::Fast,
+            SearchQuality::Balanced,
+            SearchQuality::Accurate,
+            SearchQuality::Custom(64),
+            ADAPTIVE,
+        ] {
+            let plain = index
+                .search_with_quality(&QUERY, 70, quality)
+                .expect("test: search");
+            let filtered = index
+                .search_with_quality_and_bitmap(&QUERY, 70, quality, &every)
+                .expect("test: bitmap search");
+            assert_eq!(bits(&filtered), bits(&plain), "{quality:?}");
+        }
+    }
+}
