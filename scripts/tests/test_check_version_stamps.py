@@ -235,12 +235,12 @@ class ReleaseLineTests(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("not the line the release writes for the workspace 8.3.0", out)
 
-    def test_a_release_dates_a_line_whose_rule_writes_a_date_with_any_day(self):
-        # The release dates such a line with the day it runs, which no diff can know.
+    def test_a_release_dates_a_line_whose_rule_writes_a_date_with_the_day_it_runs(self):
+        # Which day no diff can know; one between the page's and the commit's.
         rel = "docs/reference/ECOSYSTEM_PARITY.md"
         page = "# Parity\n\nLast updated: {} (v{})\n"
         repo = self.repo({rel: page.format("2026-11-09", "8.2.0")})
-        repo.write({"Cargo.toml": 'version = "8.3.0"\n', rel: page.format("2027-03-04", "8.3.0")})
+        repo.write({"Cargo.toml": 'version = "8.3.0"\n', rel: page.format("2026-12-01", "8.3.0")})
         self.assertEqual(repo.verdict(), (0, "PASSED: version stamps are single-sourced.\n"))
 
     def test_a_release_that_removes_the_line_it_writes_is_refused(self):

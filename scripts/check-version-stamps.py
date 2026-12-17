@@ -22,7 +22,9 @@ Two modes:
     change. A line of the diff that is a stamp, on either side, is accepted
     iff it is the line the bumpers write there, from the base page, for the
     version each owner declares at the head — both trains composed on a
-    line they share, its date aside only where a rule dates the line. A
+    line they share. Where a rule dates the line, which it does only when
+    the line's version moves, the day is the run's: one that exists, not
+    before the page's, not after the commit's. A
     release is therefore accepted, and so is a stale line brought up by
     running the bumper at the current version; a line moved, reworded, set
     to any other value, or removed is refused, and so is a line that names
@@ -365,21 +367,13 @@ class Page(NamedTuple):
         return {n for version, date in PROBES for n, (old, new) in enumerate(zip(lines, self.written(text, {owner: version}, date))) if old != new}
 
     def expected(self, text: str, versions: "dict[str, str]") -> "tuple[list[str], set[int]]":
-        """What the bumpers write from `text` at `versions`, and the lines whose day is theirs.
+        """What the bumpers write from `text` at `versions`, and the lines they date.
 
-        A line a rule dates keeps the date it had where its version does not
-        move: a bumper run at the version a line already carries rewrites
-        nothing on it.
+        Read from the bumpers alone: a line they write differently on two
+        days is one whose version moves, and its day is the run's.
         """
-        lines = text.split("\n")
         one, other = self.written(text, versions, SOME_DAY), self.written(text, versions, OTHER_DAY)
-        out, free = [], set()
-        for n, (old, first, second) in enumerate(zip(lines, one, other)):
-            dated = first != second
-            out.append(old if dated and _undated(old) == first else first)
-            if dated and _undated(old) != first:
-                free.add(n)
-        return out, free
+        return one, {n for n, (first, second) in enumerate(zip(one, other)) if first != second}
 
 
 class Side(NamedTuple):
@@ -407,6 +401,8 @@ class Sides(NamedTuple):
     base: Side
     now: Side
     moved: "set[int]"
+    #: The last day a release in this diff can have run: the commit's.
+    latest: datetime.date
 
 
 TRAINS = (WORKSPACE, MEMORY)
@@ -417,7 +413,12 @@ def _sides(root: Path, base: str, names: "tuple[str, ...]", swept: "set[str]", v
     page = Page(root / names[-1], formats)
     now = (root / names[-1]).read_text(encoding="utf-8")
     moved = set().union(*(page.train_lines(now, owner) for owner in verdict.released))
-    return Sides(_side(page, _base_text(root, base, names[0]), verdict), _side(page, now, verdict), moved)
+    return Sides(_side(page, _base_text(root, base, names[0]), verdict), _side(page, now, verdict), moved, _commit_day(root))
+
+
+def _commit_day(root: Path) -> datetime.date:
+    """The day of the commit the diff ends on."""
+    return datetime.date.fromisoformat(_git(root, "log", "-1", "--format=%cs", "HEAD").strip())
 
 
 def changed_pages(root: Path, base: str) -> "list[tuple[str, ...]]":
@@ -486,7 +487,22 @@ def _unmatched(sides: Sides, olds: range, news: range) -> "tuple[list[int], list
 def _accounted(sides: Sides, old: int, line: str) -> bool:
     """Whether `line` is what the bumpers write in place of line `old` of the base, on any day where it is theirs."""
     written = sides.base.expected[old]
-    return _undated(line) == _undated(written) if old in sides.base.free else line == written
+    if old not in sides.base.free:
+        return line == written
+    return _undated(line) == _undated(written) and not _off_day(line, sides.base.lines[old], sides.latest)
+
+
+def _off_day(line: str, before: str, latest: datetime.date) -> str:
+    """Why the day of a line a release dates is no day it could have run, or "".
+
+    Not before the day the page had (`before`, "" for a new line), not after
+    the commit, and a day that exists.
+    """
+    day, first = BUMPER.stamp_date_of(line), BUMPER.stamp_date_of(before)
+    if day is not None and (first is None or day >= first) and day <= latest:
+        return ""
+    floor = f"not before {first}, the page's, " if first else ""
+    return f"its date is not a day the release ran ({floor}not after {latest}, the commit's)"
 
 
 NOTHING_MOVED = "no owning version changes in this diff"
@@ -500,9 +516,11 @@ def _edit_why(sides: Sides, verdict: Verdict, old: int, new: int) -> str:
     stray = line_strays(line, verdict.current) or _positional_strays(line, written, verdict)
     if stray:
         return "it carries " + "; ".join(stray)
-    if _undated(line) == _undated(written):
-        return f"{_not_written(verdict)}: its rule writes no date, and keeps the one the page had"
-    return f"{_not_written(verdict)}: {written.strip()!r}"
+    if _undated(line) != _undated(written):
+        return f"{_not_written(verdict)}: {written.strip()!r}"
+    if old in sides.base.free:
+        return _off_day(line, before, sides.latest)
+    return f"{_not_written(verdict)}: its rule writes no date, and keeps the one the page had"
 
 
 def _added_why(sides: Sides, verdict: Verdict, new: int) -> str:
@@ -516,8 +534,11 @@ def _added_why(sides: Sides, verdict: Verdict, new: int) -> str:
     if new not in sides.moved:
         return f"no train this diff moves writes it ({_not_written(verdict)[len('not the line the release writes for '):]})"
     written = sides.now.expected[new]
-    same = _undated(line) == _undated(written) if new in sides.now.free else line == written
-    return "" if same else f"{_not_written(verdict)}: {written.strip()!r}"
+    if new not in sides.now.free:
+        return "" if line == written else f"{_not_written(verdict)}: {written.strip()!r}"
+    if _undated(line) != _undated(written):
+        return f"{_not_written(verdict)}: {written.strip()!r}"
+    return _off_day(line, "", sides.latest)
 
 
 def _positional_strays(line: str, written: str, verdict: Verdict) -> "list[str]":

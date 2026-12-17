@@ -1642,6 +1642,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request; `scripts/tests/test_docs_only_reach.py` fails if a condition
   comes back on the way to one of them. The compile and test steps of the
   job keep the filter.
+- **The stamp guard reads a dated line from the bumpers alone, and bounds
+  its day** (tooling, 2026-12-17). `scripts/check-version-stamps.py` kept a
+  second model of the release beside the bumpers (a dated line "keeps the
+  date it had where its version does not move"), and accepted any date on a
+  line a release dates: a memory release could set the parity matrix's
+  `Last updated:` to a day in 2999. What a release writes is now read from
+  the bumpers only, and the day of a dated line whose version moves must
+  exist, not be before the day the page had, and not be after the commit's.
 - **A bumper run at the current version writes only what is stale**
   (tooling, 2026-12-17). The documented fix for a stamp a release left
   behind is to run its bumper at the current version, and that run rewrote

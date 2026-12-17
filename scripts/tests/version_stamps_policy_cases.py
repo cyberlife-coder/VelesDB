@@ -49,6 +49,32 @@ class BumperPolicyTests(unittest.TestCase):
         self.assertIn(PARITY_LINE.format(today.isoformat(), "8.2.0", "0.18.0"), (repo.root / PARITY).read_text(encoding="utf-8"))
         self.assertEqual(repo.verdict(), self.PASSED)
 
+    def test_a_moved_dated_line_takes_a_day_the_release_could_run(self):
+        # r5 L1: a memory release accepted any date on the line it dates. A
+        # day is the bumper's to set, within what the diff can know: not
+        # before the day the page had, not after the commit.
+        base = "# Parity\n\n" + PARITY_LINE.format("2026-11-09", "8.2.0", "0.18.0")
+        today = datetime.date.today().isoformat()
+        for train, manifest, moved in (
+            ("memory", {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n'}, ("8.2.0", "0.19.0")),
+            ("workspace", {"Cargo.toml": 'version = "8.3.0"\n'}, ("8.3.0", "0.18.0")),
+        ):
+            for day, accepted in ((today, True), ("2026-11-09", True), ("2026-01-01", False), ("2999-01-01", False), ("2026-13-45", False)):
+                with self.subTest(train=train, day=day):
+                    repo = self.repo({PARITY: base})
+                    repo.write({**manifest, PARITY: "# Parity\n\n" + PARITY_LINE.format(day, *moved)})
+                    code, out = repo.verdict()
+                    self.assertEqual(code, 0 if accepted else 1, out)
+                    if not accepted:
+                        self.assertIn("not a day the release ran", out)
+
+    def test_a_dated_line_whose_version_does_not_move_keeps_its_day(self):
+        base = "# Parity\n\n" + PARITY_LINE.format("2026-11-09", "8.2.0", "0.18.0")
+        repo = self.repo({PARITY: base})
+        repo.write({PARITY: base.replace("2026-11-09", datetime.date.today().isoformat())})
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -109,10 +109,12 @@ it is the line the bumpers write there, from the page as the base has it, for
 the version each owner declares at the head: the workspace version of the
 root `Cargo.toml`, and the version `crates/velesdb-memory/Cargo.toml` declares
 for the memory train. On a line both trains write (the Node addon's README
-footer names both), the two runs are composed. Its date is set aside on a line
-a rule dates, with the day the bumper runs; on a line it writes no date on,
-such as a guide's `*Version X.Y.Z -- Last updated: …*` header, the date stays
-the one the page had. Lines are paired by place, so a stamp line moved is not
+footer names both), the two runs are composed. A line a rule dates takes the
+day the bumper runs, and only where its version moves: that day is accepted
+if it exists, is not before the day the page had and not after the commit's.
+On a line the rule writes no date on, such as a guide's `*Version X.Y.Z --
+Last updated: …*` header, and on a dated line whose version does not move, the
+date stays the one the page had. Lines are paired by place, so a stamp line moved is not
 the line the bumper writes there. A release of either train is therefore
 accepted, since it is what the script writes.
 

@@ -163,6 +163,20 @@ def _stamp_date(line: str, date: "datetime.date") -> str:
     return new_line
 
 
+def stamp_date_of(line: str) -> "datetime.date | None":
+    """The date `_stamp_date` writes on a line, read back; None when there is none, or none that exists."""
+    iso = re.search(r"\d{4}-\d{2}-\d{2}", line)
+    long_form = re.search(r"(" + "|".join(MONTHS) + r") (\d{1,2}), (\d{4})", line)
+    try:
+        if iso:
+            return datetime.date.fromisoformat(iso.group())
+        if long_form:
+            return datetime.date(int(long_form.group(3)), MONTHS.index(long_form.group(1)) + 1, int(long_form.group(2)))
+    except ValueError:
+        return None
+    return None
+
+
 def _bump_last_updated(text: str, ver: str, date: "datetime.date") -> "tuple[str, int]":
     """Move the version of the single `Last updated: ...` stamp line, and date it.
 
