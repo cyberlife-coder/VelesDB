@@ -1642,6 +1642,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request; `scripts/tests/test_docs_only_reach.py` fails if a condition
   comes back on the way to one of them. The compile and test steps of the
   job keep the filter.
+- **The stamp tests read the day from the bumpers' clock** (tooling,
+  2026-12-17). Three tests of the stamp guard took "today" from the host's
+  local day while the bumpers and the guard read the UTC day: on a host
+  east of UTC after its local midnight they failed. They now ask
+  `release_day()`, and a test pins that its default is the UTC day on a
+  host at UTC+14. The bumper's usage text said the date defaults to
+  "today"; it names the UTC day.
 - **The memory `Last updated:` line is written where it is read** (tooling,
   2026-12-17). On a `Last updated:` line that names two memory versions, the
   memory bumper moved the first and `check-version-sync.py` read the last:

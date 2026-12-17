@@ -44,7 +44,7 @@ class BumperPolicyTests(unittest.TestCase):
     def test_both_bumpers_at_the_current_versions_fix_a_stale_line_and_pass(self):
         # r5 M1: the documented fix for a stale stamp re-dated current lines
         # and dropped the ROADMAP clause, and the guard refused its own fix.
-        today = datetime.date.today()
+        today = bump.release_day()
         repo = self.repo({PARITY: "# Parity\n\n" + PARITY_LINE.format("2026-11-09", "8.1.0", "0.18.0"), "ROADMAP.md": ROADMAP_HEADER})
         self.run_bumpers(repo, PARITY, {"workspace": "8.2.0", "memory": "0.18.0"}, today)
         self.run_bumpers(repo, "ROADMAP.md", {"workspace": "8.2.0", "memory": "0.18.0"}, today)
@@ -55,9 +55,9 @@ class BumperPolicyTests(unittest.TestCase):
     def test_a_moved_dated_line_takes_a_day_the_release_could_run(self):
         # r5 L1: a memory release accepted any date on the line it dates. A
         # day is the bumper's to set, within what the diff can know: not
-        # before the day the page had, not after the commit.
+        # before the day the page had, not after the UTC day the guard runs.
         base = "# Parity\n\n" + PARITY_LINE.format("2026-11-09", "8.2.0", "0.18.0")
-        today = datetime.date.today().isoformat()
+        today = bump.release_day().isoformat()
         for train, manifest, moved in (
             ("memory", {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n'}, ("8.2.0", "0.19.0")),
             ("workspace", {"Cargo.toml": 'version = "8.3.0"\n'}, ("8.3.0", "0.18.0")),
@@ -74,7 +74,7 @@ class BumperPolicyTests(unittest.TestCase):
     def test_a_dated_line_whose_version_does_not_move_keeps_its_day(self):
         base = "# Parity\n\n" + PARITY_LINE.format("2026-11-09", "8.2.0", "0.18.0")
         repo = self.repo({PARITY: base})
-        repo.write({PARITY: base.replace("2026-11-09", datetime.date.today().isoformat())})
+        repo.write({PARITY: base.replace("2026-11-09", bump.release_day().isoformat())})
         code, out = repo.verdict()
         self.assertEqual(code, 1, out)
 
@@ -108,6 +108,21 @@ class BumperPolicyTests(unittest.TestCase):
         day = bump.release_day().isoformat()
         repo.write({"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', PARITY: "# Parity\n\n" + PARITY_LINE.format(day, "8.2.0", "0.19.0")})
         self.assertEqual(repo.verdict(), self.PASSED)
+
+    def test_the_default_clock_is_utc_on_a_host_east_of_it(self):
+        # r7 M-1: on a host at UTC+14 the local day is already the next one;
+        # the bumpers and the guard still read the UTC day.
+        east = datetime.timezone(datetime.timedelta(hours=14))
+        instant = datetime.datetime(2026, 12, 18, 1, 0, tzinfo=east)
+
+        class EastClock(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+
+        with mock.patch.object(bump.datetime, "datetime", EastClock):
+            self.assertEqual(bump.release_day(), datetime.date(2026, 12, 17))
+            self.assertEqual(bump._arguments(["bump_version.py", "8.3.0"])[1], datetime.date(2026, 12, 17))
 
     def test_one_clock_the_utc_day(self):
         # The bumper dates with the UTC day, and the guard bounds by it.

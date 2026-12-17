@@ -26,7 +26,8 @@ Usage:
     python3 scripts/bump_version.py --memory 0.19.0 [2026-06-05]
 
 The optional second argument is the bump date (ISO) stamped onto
-`Last updated:` lines; it defaults to today.
+`Last updated:` lines; it defaults to the UTC day (`release_day()`), whatever
+the host's time zone.
 """
 
 import datetime
@@ -667,8 +668,9 @@ USAGE = "usage: bump_version.py [--memory] X.Y.Z [YYYY-MM-DD]  ({})"
 
 
 def release_day(now: "datetime.datetime | None" = None) -> datetime.date:
-    """The day a release runs on: the UTC day, the one clock the bumpers date
-    with and check-version-stamps.py bounds a dated line by."""
+    """The day a release runs on: the UTC day of `now` (the current instant
+    when omitted), never the host's local day. The bumpers date with it, and
+    check-version-stamps.py bounds a dated line by it."""
     return (now or datetime.datetime.now(datetime.timezone.utc)).astimezone(datetime.timezone.utc).date()
 
 
