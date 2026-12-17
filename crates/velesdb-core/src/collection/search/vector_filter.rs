@@ -163,24 +163,25 @@ impl Collection {
         self.search_with_filter_and_opts(query, k, filter, &opts)
     }
 
-    /// The scorer of a full-depth restricted search on this bitmap.
+    /// The scorer of a full-depth filtered search on this bitmap: the index
+    /// search it chooses, read as `opts` ask ([`IndexRead::row_scores`]).
+    ///
+    /// [`IndexRead::row_scores`]: super::index_read::IndexRead::row_scores
     pub(super) fn filtered_row_scores(
         &self,
         bitmap: &roaring::RoaringBitmap,
         opts: &crate::collection::search::query::QuerySearchOptions,
-        quality: crate::SearchQuality,
     ) -> crate::index::hnsw::index::IndexRowScores {
-        use crate::index::hnsw::index::IndexRowScores;
-        let native = self.storage.index.full_depth_row_scores(quality, None);
+        let read = self.planned_index_read(opts);
         let search = if opts.has_quality_overrides() {
             self.bitmap_search(bitmap).1
         } else {
             FilteredIndexSearch::BitmapHnsw(bitmap)
         };
         match search {
-            FilteredIndexSearch::BitmapScan(_) => IndexRowScores::Bitmap,
-            FilteredIndexSearch::BitmapHnsw(_) => self.storage.index.bitmap_row_scores(quality),
-            FilteredIndexSearch::PostFilter => native,
+            FilteredIndexSearch::BitmapScan(_) => crate::index::hnsw::index::IndexRowScores::Bitmap,
+            FilteredIndexSearch::BitmapHnsw(_) => read.row_scores(&self.storage.index, true),
+            FilteredIndexSearch::PostFilter => read.row_scores(&self.storage.index, false),
         }
     }
 

@@ -312,7 +312,7 @@ impl Collection {
         }
         if rounded {
             extracted.ordered_index_scores = Some(super::options::OrderedIndexScores::Index(
-                self.near_index_scores(path, extracted, search_opts),
+                self.near_index_scores(extracted, search_opts),
             ));
         }
         Some(pq)
@@ -359,24 +359,23 @@ impl Collection {
         (rounded || pq).then_some((rounded, pq))
     }
 
+    /// The score the search a NEAR runs on gives each row: the one read
+    /// `opts` ask for, restricted to the prefilter's bitmap when one was
+    /// built — every path reads the statement's options alike.
     fn near_index_scores(
         &self,
-        path: NearPath,
         extracted: &ExtractedComponents,
         opts: &QuerySearchOptions,
     ) -> crate::index::hnsw::index::IndexRowScores {
-        let quality = opts.resolved_quality(self.runtime_search_quality());
         if let Some(bitmap) = extracted
             .ordered_prefilter
             .as_ref()
             .and_then(|p| p.bitmap.as_ref())
         {
-            return self.filtered_row_scores(bitmap, opts, quality);
+            return self.filtered_row_scores(bitmap, opts);
         }
-        let rerank = (path == NearPath::Search)
-            .then_some(opts.force_rerank)
-            .flatten();
-        self.storage.index.full_depth_row_scores(quality, rerank)
+        self.planned_index_read(opts)
+            .row_scores(&self.storage.index, false)
     }
 
     fn near_score_path(

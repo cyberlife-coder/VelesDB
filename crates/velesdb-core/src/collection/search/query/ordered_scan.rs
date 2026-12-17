@@ -119,17 +119,20 @@ impl NativeScanScores<'_> {
 }
 
 impl ScanPlan {
+    /// The score source of the search this scan stands in for. A large
+    /// anchor set is read on the index restricted to the anchors' bitmap,
+    /// as `opts` ask ([`IndexRead::row_scores`](super::super::index_read::IndexRead::row_scores)).
     fn native_index(
         &self,
         collection: &Collection,
         extracted: &ExtractedComponents,
+        opts: &QuerySearchOptions,
     ) -> Option<crate::index::hnsw::index::IndexRowScores> {
         match extracted.ordered_index_scores {
             Some(OrderedIndexScores::Anchors) => self.anchors.as_ref().map(|_| {
                 collection
-                    .storage
-                    .index
-                    .bitmap_row_scores(collection.runtime_search_quality())
+                    .planned_index_read(opts)
+                    .row_scores(&collection.storage.index, true)
             }),
             Some(OrderedIndexScores::Index(source)) => Some(source),
             None => None,
@@ -204,13 +207,11 @@ impl Collection {
             window.leading,
         )?;
         let mut native =
-            self.native_scan_scores(&plan, context.extracted, pq_scores, window.leading);
+            self.native_scan_scores(&plan, context.extracted, opts, pq_scores, window.leading);
         #[cfg(feature = "gpu")]
         if let Some(scores) = &mut native {
             self.load_ordered_graph_hits(scores, &plan, context, opts)?;
         }
-        #[cfg(not(feature = "gpu"))]
-        let _ = opts;
         let now_secs = now_unix_secs();
         for chunk in plan.ids.chunks(CHUNK) {
             let mut rows = self.scan_chunk(chunk, context, &plan, now_secs, &mut graph_cache)?;
@@ -226,13 +227,14 @@ impl Collection {
         &self,
         plan: &'q ScanPlan,
         extracted: &ExtractedComponents,
+        opts: &QuerySearchOptions,
         pq: bool,
         leading: usize,
     ) -> Option<NativeScanScores<'q>> {
         if leading == 0 || plan.ids.is_empty() {
             return None;
         }
-        let index = plan.native_index(self, extracted);
+        let index = plan.native_index(self, extracted, opts);
         let query = plan.near.as_deref().filter(|_| pq || index.is_some())?;
         Some(NativeScanScores {
             anchors: plan.anchors.as_ref(),

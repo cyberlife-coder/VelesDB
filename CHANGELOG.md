@@ -1627,6 +1627,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **VelesQL: an `ORDER BY` beside a `NEAR` keeps the scores of the search
+  it orders** (core, 2026-12-17). Once `rerank` applied on the filtered,
+  bitmap and graph-anchored reads, the ordered scan's score predictors
+  still scored at the plan's quality without it, so a `NEAR … ORDER BY
+  idx` scored 384 of 510 rows differently from the same `NEAR` without
+  the `ORDER BY` under `rerank = true`. After: each predictor
+  (`filtered_row_scores`, the native index scores, the anchored scan) takes
+  its score source from the read's own `IndexRead` options
+  (`IndexRead::row_scores`), one owner for the search and its ordered
+  scan; `tests/ordered_scan_score_source.rs` compares every row's score
+  with and without the `ORDER BY`, rerank on and off, on the filtered,
+  bitmap and anchored paths.
+
 - **VelesQL: a `NEAR` beside a text or graph `MATCH` runs with its `WITH`
   search options** (core, 2026-12-14). `WITH (mode, quality, ef_search,
   rerank)` was accepted on `vector NEAR $v AND title MATCH 'x'` and on

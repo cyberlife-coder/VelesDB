@@ -14,7 +14,7 @@
 use crate::collection::search::query::QuerySearchOptions;
 use crate::collection::types::Collection;
 use crate::error::Result;
-use crate::index::hnsw::index::HnswIndex;
+use crate::index::hnsw::index::{HnswIndex, IndexRowScores};
 use crate::scored_result::ScoredResult;
 
 #[cfg(test)]
@@ -75,6 +75,26 @@ impl IndexRead {
             }
         }
     }
+
+    /// The score each row of a full-depth [`Self::nearest`] carries, for
+    /// a read restricted to a bitmap or not: what the ordered scan gives a
+    /// row it stands in for this read on. The arms are `nearest`'s own, so a
+    /// row scores alike whether it is searched or scanned in an order.
+    pub(crate) fn row_scores(self, index: &HnswIndex, restricted: bool) -> IndexRowScores {
+        match (self.rerank, restricted) {
+            (Some(true), true) => index.full_depth_row_scores(self.quality, Some(true)),
+            (_, true) => index.bitmap_row_scores(self.quality),
+            (rerank, false) => index.full_depth_row_scores(self.quality, rerank),
+        }
+    }
+
+    /// The read `opts` ask for, at `default` quality when they name none.
+    fn of(opts: &QuerySearchOptions, default: crate::SearchQuality) -> Self {
+        Self {
+            quality: opts.resolved_quality(default),
+            rerank: opts.force_rerank,
+        }
+    }
 }
 
 impl Collection {
@@ -90,11 +110,14 @@ impl Collection {
     pub(crate) fn index_read(&self, opts: &QuerySearchOptions) -> Result<IndexRead> {
         #[cfg(test)]
         OPTION_READS.with(|reads| reads.set(reads.get() + 1));
-        let quality = opts.resolved_quality(self.runtime_search_quality());
-        self.enforce_perfect_mode_limit(quality)?;
-        Ok(IndexRead {
-            quality,
-            rerank: opts.force_rerank,
-        })
+        let read = self.planned_index_read(opts);
+        self.enforce_perfect_mode_limit(read.quality)?;
+        Ok(read)
+    }
+
+    /// The read [`Self::index_read`] runs for `opts`, for a planner that
+    /// predicts its scores: the perfect cap is the read's to enforce.
+    pub(crate) fn planned_index_read(&self, opts: &QuerySearchOptions) -> IndexRead {
+        IndexRead::of(opts, self.runtime_search_quality())
     }
 }
