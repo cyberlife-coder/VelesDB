@@ -1642,6 +1642,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request; `scripts/tests/test_docs_only_reach.py` fails if a condition
   comes back on the way to one of them. The compile and test steps of the
   job keep the filter.
+- **The memory bumper leaves history and floors as they are** (tooling,
+  2026-12-17). Three of its writers move every occurrence on a page: the
+  crate README footer (`` `velesdb-memory vX.Y.Z` ``), the Node addon's
+  (`` `velesdb-node vX.Y.Z` `` and `@wiscale/velesdb-memory-node@X.Y.Z`) and
+  the `velesdb-memory-vX.Y.Z` tag. Each rewrote a line naming the version a
+  feature was introduced in, a package published since, or a tag a fix
+  shipped in. They now ask the docs freshness guard which occurrences it
+  reads as current, the test the sweep's writers already used, and leave
+  the history and floors it names; the guard reads a tag named as history
+  as history too. The `server.json` writer moved every `"version"` key of
+  the file; it now writes the root `version` and each `packages[*].version`,
+  the keys `check-version-sync.py` reads, through the same parse, and
+  refuses a file in another form rather than reformat it.
 - **The stamp guard reads a dated line from the bumpers alone, and bounds
   its day** (tooling, 2026-12-17). `scripts/check-version-stamps.py` kept a
   second model of the release beside the bumpers (a dated line "keeps the

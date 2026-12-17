@@ -30,6 +30,7 @@ The optional second argument is the bump date (ISO) stamped onto
 """
 
 import datetime
+import json
 import re
 import sys
 from pathlib import Path
@@ -335,6 +336,10 @@ class _Sub(NamedTuple):
     pattern: str
     #: Every match, where a page repeats the claim; the first one otherwise.
     every: bool = False
+    #: Leave a match the docs freshness guard reads as history or as a floor
+    #: (`introduced in`, `since`, `or later`): the guard's own test, so the
+    #: writer and both guards share one list of markers.
+    current_only: bool = False
 
 
 VER = VERSION_RE
@@ -404,11 +409,10 @@ PATTERN_RULES: "dict[str, tuple[_Sub, ...]]" = {
     # The memory train. Each format is a reader of check-version-sync.py
     # (MEMORY_TARGETS) or a memory claim of the docs freshness guard, and
     # writes what that reader reads.
-    "mcp_server_json": (_Sub(r'("version"\s*:\s*")' + VER + r'(")', every=True),),
     "npm_lock_pkg": (_Sub(r'("":\s*\{(?:[^{}])*?"version":\s*")' + VER + r'(")'),),
     "node_readme_stamp": (
-        _Sub(r"(`velesdb-node v)" + VER + r"(`)", every=True),
-        _Sub(r"(@wiscale/velesdb-memory-node@)" + VER, every=True),
+        _Sub(r"(`velesdb-node v)" + VER + r"(`)", every=True, current_only=True),
+        _Sub(r"(@wiscale/velesdb-memory-node@)" + VER, every=True, current_only=True),
     ),
     "cargo_lock_memory": (_Sub(r'(name = "velesdb-memory"\nversion = ")' + VER + r'(")'),),
     "cargo_lock_node": (_Sub(r'(name = "velesdb-node"\nversion = ")' + VER + r'(")'),),
@@ -417,7 +421,7 @@ PATTERN_RULES: "dict[str, tuple[_Sub, ...]]" = {
     "release_memory_cadence": (_Sub(r"(?m)(^\|[^\n]*\|[ \t]*velesdb-memory \()" + VER + r"( cadence, via)"),),
     "applies_to_memory_stamp": (_Sub(r"(Applies to:\s*velesdb-memory\s+)" + VER, every=True),),
     "cargo_dep_pin_memory": (_Sub(r'(velesdb-memory\s*=\s*(?:\{[^}\n]*?version\s*=\s*)?")' + VER + r'(")', every=True),),
-    "memory_git_tag": (_Sub(r"(velesdb-memory-v)" + VER, every=True),),
+    "memory_git_tag": (_Sub(r"(velesdb-memory-v)" + VER, every=True, current_only=True),),
 }
 
 
@@ -432,14 +436,36 @@ class _Bump(NamedTuple):
 def _apply(text: str, sub: _Sub, ver: str) -> "tuple[str, int]":
     pattern = re.compile(sub.pattern)
     repl = r"\g<1>" + ver + (r"\g<2>" if pattern.groups > 1 else "")
-    return pattern.subn(repl, text, count=0 if sub.every else 1)
+    if not sub.current_only:
+        return pattern.subn(repl, text, count=0 if sub.every else 1)
+    current = [m for m in pattern.finditer(text) if not load_guard().is_historical_version_reference(text, m)]
+    for m in reversed(current):
+        text = text[: m.start()] + m.expand(repl) + text[m.end() :]
+    return text, len(current)
+
+
+def _bump_mcp_server_json(text: str, bump: "_Bump") -> "tuple[str, int]":
+    """The versions `check-version-sync.py` reads in the registry manifest, and no other key.
+
+    Its root `version` and each `packages[*].version`, written through the
+    same parse the reader makes. The file is the form `json.dumps` writes
+    (two-space indent, ASCII escapes); one in another form is refused rather
+    than reformatted.
+    """
+    data = json.loads(text)
+    if json.dumps(data, indent=2) + "\n" != text:
+        raise RuntimeError(f"{bump.path}: not in the form json.dumps(indent=2) writes; the bumper would reformat it")
+    owners = [owner for owner in (data, *data.get("packages", [])) if "version" in owner]
+    for owner in owners:
+        owner["version"] = bump.ver
+    return json.dumps(data, indent=2) + "\n", len(owners)
 
 
 def _bump_crate_footer(text: str, bump: _Bump) -> "tuple[str, int]":
     """`` `<crate> vX.Y.Z` `` where <crate> is the README's directory, as the
     guard reads it: another crate's stamp pasted into this file is left for
     the guard to flag rather than silently rewritten."""
-    return _apply(text, _Sub(r"(`" + re.escape(bump.path.parent.name) + r" v)" + VER + r"(`)", every=True), bump.ver)
+    return _apply(text, _Sub(r"(`" + re.escape(bump.path.parent.name) + r" v)" + VER + r"(`)", every=True, current_only=True), bump.ver)
 
 
 def _bump_workspace_stamp(text: str, bump: _Bump) -> "tuple[str, int]":
@@ -460,6 +486,7 @@ def _bump_workspace_stamp(text: str, bump: _Bump) -> "tuple[str, int]":
 SPECIAL_RULES: "dict[str, Callable[[str, _Bump], tuple[str, int]]]" = {
     "roadmap_current": lambda text, bump: _bump_roadmap_current(text, bump.ver),
     "crate_footer_stamp": _bump_crate_footer,
+    "mcp_server_json": _bump_mcp_server_json,
     "workspace_stamp": _bump_workspace_stamp,
     "published_packages_core": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["published_packages_core"], bump.ver),
     "prose_core_version": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["prose_core_version"], bump.ver),

@@ -391,6 +391,11 @@ class VersionGuardTests(FreshnessGuardTestCase):
         self.write("docs/ALPHA.md", ALPHA_CLEAN + floors)
         self.assertGuardPasses("versions")
 
+    def test_a_release_tag_named_as_history_is_not_a_current_claim(self) -> None:
+        # r5 M2: the tag claim follows the history rule of the prose claims.
+        self.write("docs/ALPHA.md", ALPHA_CLEAN + "\nThe bug was fixed in the velesdb-memory-v0.9.0 tag.\n")
+        self.assertGuardPasses("versions")
+
     def test_a_floor_word_elsewhere_in_the_sentence_hides_no_current_claim(self) -> None:
         # The floor is the phrase around the version, not a word anywhere in
         # its sentence: `at least two` says nothing of the version after it.

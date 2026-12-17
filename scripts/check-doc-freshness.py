@@ -219,6 +219,7 @@ VERSION_CLAIMS: "tuple[VersionClaim, ...]" = (
         re.compile(r"velesdb-memory-v(\d+\.\d+\.\d+)"),
         exact=True,
         description="`velesdb-memory-vX.Y.Z` git tag reference",
+        allow_historical=True,
     ),
     VersionClaim(
         "published-packages-core",

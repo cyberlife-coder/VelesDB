@@ -78,7 +78,12 @@ line of `ROADMAP.md` and of `ARCHITECTURE.md`, the crates.io row of the
 channel table below), and the memory claims the docs freshness guard reads as current, such
 as the `Applies to: velesdb-memory X.Y.Z` footers of the guides. A line that
 names a memory version as history (the release a change came in, the version
-a benchmark measured) is no target of either run.
+a benchmark measured) or as a floor (`X or later`) is no target of either run:
+a writer that moves every occurrence on a page, the READMEs' footers and the
+`velesdb-memory-vX.Y.Z` tag among them, asks the docs freshness guard which
+occurrences it reads as current, and leaves the others. `server.json` moves
+its root `version` and each `packages[*].version`, the keys
+`check-version-sync.py` reads, and no other.
 
 A third thing it does not write is the supported-versions table of
 [`SECURITY.md`](../../SECURITY.md): which rows follow the first one is a support

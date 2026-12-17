@@ -436,6 +436,47 @@ class MemoryTrainTests(unittest.TestCase):
         for rel in ("docs/guides/CONTEXT_COMPILER.md", "docs/guides/MCP_SERVER_SETUP.md", "docs/reference/MCP_TOOLS.md"):
             self.assertIn((rel, "applies_to_memory_stamp"), swept)
 
+    #: r5 M2: a line naming a memory version as history, beside the current
+    #: line of the same format. Each writer moves the current one only.
+    HISTORY = {
+        "crate_footer_stamp": "The `forget` tool was introduced in `velesdb-memory v0.14.1`.\n",
+        "node_readme_stamp": "The addon is published since `@wiscale/velesdb-memory-node@0.14.0`.\n",
+        "memory_git_tag": "The bug was fixed in the velesdb-memory-v0.14.1 tag.\n",
+    }
+    CURRENT = {
+        "crate_footer_stamp": "`velesdb-memory v0.18.0` · Last updated: 2026-11-02 · [Report](x)\n",
+        "node_readme_stamp": "`velesdb-node v0.18.0` (npm `@wiscale/velesdb-memory-node@0.18.0`) · Last updated: 2026-11-02\n",
+        "memory_git_tag": "Install from the velesdb-memory-v0.18.0 tag.\n",
+    }
+
+    def test_a_writer_leaves_a_line_that_names_a_memory_version_as_history(self) -> None:
+        rel = "crates/velesdb-memory/README.md"
+        for fmt, history in self.HISTORY.items():
+            with self.subTest(fmt=fmt):
+                page = history + "\n" + self.CURRENT[fmt]
+                written = bump._rewrite(page, fmt, bump._Bump(SCRIPTS.parent / rel, "0.19.0", datetime.date(2027, 2, 3)))[0]
+                self.assertEqual(written, history + "\n" + self.CURRENT[fmt].replace("0.18.0", "0.19.0"))
+
+    def test_the_registry_manifest_moves_the_versions_the_sync_check_reads_and_no_other(self) -> None:
+        manifest = '{\n  "version": "0.18.0",\n  "packages": [\n    {\n      "version": "0.18.0",\n      "transport": {\n        "version": "2.0.0"\n      }\n    }\n  ]\n}\n'
+        written, n = bump._rewrite(manifest, "mcp_server_json", bump._Bump(SCRIPTS.parent / "server.json", "0.19.0", datetime.date(2027, 2, 3)))
+        self.assertEqual((written, n), (manifest.replace("0.18.0", "0.19.0"), 2))
+        with self.assertRaises(RuntimeError):
+            bump._rewrite(manifest.replace("\n  ", "\n    "), "mcp_server_json", bump._Bump(SCRIPTS.parent / "server.json", "0.19.0", datetime.date(2027, 2, 3)))
+
+    def test_a_memory_release_moves_only_lines_that_state_the_current_version(self) -> None:
+        # Nothing else is written: a line holding any other version of the
+        # train (history, a floor) comes back as it was.
+        root = SCRIPTS.parent
+        current = guard._READERS["toml"](root / "crates/velesdb-memory/Cargo.toml")
+        for rel, fmt in bump.memory_targets() + bump.memory_swept_targets():
+            text = (root / rel).read_text(encoding="utf-8")
+            written = bump._rewrite(text, fmt, bump._Bump(root / rel, self.PROBE, datetime.date(2027, 2, 3)))[0]
+            for old, new in zip(text.split("\n"), written.split("\n")):
+                if old != new:
+                    with self.subTest(target=rel, fmt=fmt, line=old[:80]):
+                        self.assertIn(current, old)
+
     def test_the_memory_train_is_not_written_by_the_workspace_bump(self) -> None:
         workspace = {fmt for _, fmt in bump.TARGETS} | set(bump.RULE_FOR_CLAIM.values())
         memory_only = {fmt for _, fmt in guard.MEMORY_TARGETS} - {"toml", "json", "crate_footer_stamp"}

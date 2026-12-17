@@ -238,8 +238,8 @@ CASES = {
     # MEMORY_TARGETS, and the memory claims of the sweep.
     'mcp_server_json': Case(
         2,
-        '{\n  "version": "1.2.3",\n  "packages": [\n    {"identifier": "velesdb-memory", "version": "1.2.3"}\n  ]\n}\n',
-        '{\n  "version": "9.8.7",\n  "packages": [\n    {"identifier": "velesdb-memory", "version": "9.8.7"}\n  ]\n}\n',
+        '{\n  "version": "1.2.3",\n  "packages": [\n    {\n      "identifier": "velesdb-memory",\n      "version": "1.2.3"\n    }\n  ]\n}\n',
+        '{\n  "version": "9.8.7",\n  "packages": [\n    {\n      "identifier": "velesdb-memory",\n      "version": "9.8.7"\n    }\n  ]\n}\n',
     ),
     'npm_lock_pkg': Case(
         1,
