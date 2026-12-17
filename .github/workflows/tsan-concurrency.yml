@@ -37,11 +37,21 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  # Skips every other job on a scheduled run whose commit the last scheduled
+  # run already passed (scripts/ci_schedule_skip.py owns the rule).
+  schedule-gate:
+    uses: ./.github/workflows/schedule-gate.yml
+    permissions:
+      actions: read
+      contents: read
+
   # ===========================================================================
   # ThreadSanitizer - data-race and lock-order violation detection
   # ===========================================================================
   tsan:
     name: ThreadSanitizer Concurrency Suite
+    needs: schedule-gate
+    if: ${{ !cancelled() && needs.schedule-gate.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:

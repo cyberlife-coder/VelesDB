@@ -1,0 +1,49 @@
+name: Schedule Gate
+
+# The first job of every scheduled workflow (codeql.yml excepted, see
+# scripts/tests/test_ci_schedule_skip.py). It answers one question: does this
+# scheduled run re-test a commit the workflow's last scheduled run on the same
+# branch already passed? When it does, `skip` is 'true' and every other job of
+# the caller is skipped; the summary of this job says which commit and links
+# the run that passed it. The rule and its fail-open cases live in
+# scripts/ci_schedule_skip.py, not here: a failed or cancelled last run, a
+# re-run, any event but `schedule`, and an API error all leave `skip` 'false'.
+#
+# The caller grants `actions: read` (the run listing) and `contents: read` (the
+# checkout of the script) to its `schedule-gate` job only; a called workflow
+# can narrow the caller's token, never widen it.
+on:
+  workflow_call:
+    outputs:
+      skip:
+        description: "'true' when this scheduled run would re-test a commit that already passed"
+        value: ${{ jobs.decide.outputs.skip }}
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  # rustup never installs a toolchain on its own: a Rust call reached before the
+  # job's install step fails here instead of installing mid-build.
+  RUSTUP_AUTO_INSTALL: "0"
+
+jobs:
+  decide:
+    name: Skip a commit that already passed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.decide.outputs.skip }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/ci_schedule_skip.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Decide
+        id: decide
+        run: python3 scripts/ci_schedule_skip.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

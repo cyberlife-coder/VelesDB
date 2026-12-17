@@ -1988,6 +1988,12 @@
       "workflow": ".github/workflows/github-models-probe.yml",
       "job": "probe",
       "reason": "A measurement harness, not a gate: manual-dispatch probe for #1944 whose exit 1 means 'a case scored fatal' - a result to record, which is why the workflow runs it with `|| true` and fails only on a missing result file. It refuses nothing on any merge path and sits outside CI Success by design."
+    },
+    {
+      "script": "scripts/ci_schedule_skip.py",
+      "workflow": ".github/workflows/schedule-gate.yml",
+      "job": "decide",
+      "reason": "Decides whether a scheduled run re-tests a commit its workflow's last scheduled run already passed, and writes that as the `skip` output the caller's jobs obey. It refuses nothing: every path, an unreadable API included, exits 0, and every doubt resolves to running. Its decisions are pinned by scripts.tests.test_ci_schedule_skip."
     }
   ],
   "last_updated": "2026-11-14"

@@ -1139,6 +1139,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   imports pass `--continue-on-error` to restore the old shape, now with an
   explicit error summary instead of silence.
 
+- **CI: a scheduled run no longer re-tests a commit that already passed**
+  (CI, 2026-12-17). `perf-gate-e2e` and `tsan-concurrency` each ran three
+  nights in a row on the same `develop` commit, green every time. The
+  scheduled workflows (`perf-gate-e2e`, `bench-sift1m-nightly`,
+  `tsan-concurrency`, `registry-drift`, `quality-deep`, `feature-powerset`,
+  `bench-scalability`) now start with a `schedule-gate` job
+  (`.github/workflows/schedule-gate.yml`, rule in
+  `scripts/ci_schedule_skip.py`): on a `schedule` event, every other job is
+  skipped when the commit is the head of the workflow's last completed
+  scheduled run on the same branch and that run succeeded, and the job
+  summary names the commit and links that run. A failed or cancelled last
+  run, a re-run, any other event and an unreadable API all run. `codeql`
+  keeps its weekly run on unchanged code: applying newly released queries is
+  its purpose. To test an unchanged commit anyway, use `workflow_dispatch`.
+
 ### Added
 
 - **`velesql::{parse_projection_item, ProjectionItem, parse_property_path}`** (#2797):
