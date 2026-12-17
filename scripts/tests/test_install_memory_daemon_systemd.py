@@ -3,8 +3,9 @@
 On Linux the installer runs the daemon as a systemd user unit
 (`~/.config/systemd/user/velesdb-memory.service`). These tests source the
 real script — sourcing defines its functions without running `main` — with
-fake `systemctl`, `uname`, `curl` and `lsof` first on PATH, then call its
-service functions. Nothing touches the machine's own systemd.
+fake `systemctl`, `uname`, `curl`, `lsof`, `claude` and `codex` first on
+PATH, then call its service functions. Nothing touches the machine's own
+systemd or MCP clients, and nothing reaches the network.
 """
 
 from __future__ import annotations
@@ -43,6 +44,10 @@ FAKES = {
     # FAKE_LISTENER=pid:command: that process listens on the port; else nothing does
     "lsof": '#!/bin/sh\n[ -n "${FAKE_LISTENER:-}" ] || exit 1\necho "${FAKE_LISTENER%%:*}"\n',
     "ps": '#!/bin/sh\necho "${FAKE_LISTENER#*:}"\n',
+    # The MCP clients the uninstall unregisters from: never the machine's own,
+    # which would read its config and reach the network.
+    "claude": '#!/bin/sh\nprintf "claude %s\\n" "$*" >> "$FAKE_SYSTEMCTL_LOG"\n',
+    "codex": '#!/bin/sh\nprintf "codex %s\\n" "$*" >> "$FAKE_SYSTEMCTL_LOG"\n',
 }
 
 
@@ -137,6 +142,10 @@ class SystemdUnitTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--user disable --now velesdb-memory.service", self.calls())
         self.assertFalse(self.unit.exists())
+        # The client entries go through the fakes: the machine's own `claude`
+        # reached api.anthropic.com from this test (round 14).
+        self.assertIn("claude mcp remove velesdb-memory -s user", self.calls())
+        self.assertIn("codex mcp remove velesdb-memory", self.calls())
 
     def test_an_untrusted_local_ca_gets_instructions_never_a_root_command(self) -> None:
         sudo_log = self.root / "sudo.log"

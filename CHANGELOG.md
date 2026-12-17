@@ -1659,6 +1659,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   foreign value, or a day not yet come, is still refused. A second copy of
   the node README footer at the current version, refused again by the entry
   below, passes; removed stamps and stamps moved past another stay refused.
+- **The systemd installer tests unregister through fake MCP clients**
+  (tests, 2026-12-17). The uninstall test of
+  `scripts/tests/test_install_memory_daemon_systemd.py` sourced
+  `install-memory-daemon.sh` with the machine's PATH behind its fakes, so on
+  a machine with Claude Code installed `do_uninstall` ran the real
+  `claude mcp remove`, which reached `api.anthropic.com`. The test now puts
+  fake `claude` and `codex` first on PATH and asserts the removal went to
+  them; nothing in it reaches the network.
 - **The stamp guard judges stamps by identity** (tooling, 2026-12-17).
   `scripts/check-version-stamps.py --base` paired the changed lines of a
   diff by place and credited a version to the train of the last package
