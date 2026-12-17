@@ -198,11 +198,15 @@ def host_refusal(client: str) -> "str | None":
     """Why CLIENT's tree cannot be built, read without writing anything, or None.
 
     The one check of a host, for `stage_source` and for `--stage` (whose
-    dry run must refuse what its real run refuses): a committed
-    `lib/common.sh` under the host would mean two sources of truth, and a
-    malformed shared library cannot be composed.
+    dry run must refuse what its real run refuses): every precondition the
+    writer needs. The host's source tree must be a directory; a committed
+    `lib/common.sh` under it would mean two sources of truth; the shared
+    library must be readable UTF-8 and well formed, or it cannot be composed.
     """
-    committed = source_for(client) / "lib" / "common.sh"
+    source = source_for(client)
+    if not source.is_dir():
+        return f"{source} is not a directory: {HOST_DIRS[client]} has no source tree to stage"
+    committed = source / "lib" / "common.sh"
     if committed.exists():
         return (
             f"{committed} must not exist — lib/common.sh is composed from "
@@ -213,6 +217,9 @@ def host_refusal(client: str) -> "str | None":
         compose_library(HOST_DIRS[client])
     except SystemExit as exc:
         return str(exc)
+    except (OSError, UnicodeDecodeError) as exc:
+        reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
+        return f"{SHARED_LIB} cannot be read ({reason}): lib/common.sh is composed from it"
     return None
 
 

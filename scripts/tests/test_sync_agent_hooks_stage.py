@@ -83,6 +83,39 @@ class StageValidatesEveryHostFirst(unittest.TestCase):
                 with self.subTest(label=label, dry_run=dry_run):
                     self.assert_refused_untouched(dry_run, says)
 
+    def point_source_at(self, client: str, source: Path) -> None:
+        real = self.installer.source_for
+        patcher = mock.patch.object(
+            self.installer, "source_for", lambda name: source if name == client else real(name)
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_missing_host_source_is_refused_by_both_modes(self) -> None:
+        # Review r4 F1: the dry run said it would stage it; the real run
+        # failed in copytree with a traceback, after staging two hosts.
+        self.point_source_at("windsurf", self.tmp / "gone")
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                self.assert_refused_untouched(dry_run, "has no source tree to stage")
+
+    def test_a_shared_library_that_cannot_be_read_is_refused_by_both_modes(self) -> None:
+        # Review r4 F1: FileNotFoundError and IsADirectoryError escaped the
+        # check, which caught SystemExit only.
+        (self.tmp / "a-directory").mkdir()
+        (self.tmp / "latin1.sh").write_bytes(b"x='\xe9'\n")
+        for label, library in (
+            ("missing", self.tmp / "gone.sh"),
+            ("directory", self.tmp / "a-directory"),
+            ("not-utf8", self.tmp / "latin1.sh"),
+        ):
+            patcher = mock.patch.object(self.installer, "SHARED_LIB", library)
+            patcher.start()
+            for dry_run in (True, False):
+                with self.subTest(label=label, dry_run=dry_run):
+                    self.assert_refused_untouched(dry_run, f"{library} cannot be read")
+            patcher.stop()
+
     def test_a_valid_tree_is_staged_whole_and_a_dry_run_names_it(self) -> None:
         code, out, err = self.stage(True)
         self.assertEqual((code, self.target.exists()), (0, False), err)

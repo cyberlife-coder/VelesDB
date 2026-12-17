@@ -2662,8 +2662,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tree and writes nothing; `--client` names the one host staged, and without
   it (or with `--client all`) every host is staged as before. `--install`,
   `--uninstall` and `--check` still default to `claude`.
-  The host checks (no committed `lib/common.sh` under a host, a shared
-  library that composes) ran only inside the writer. A dry run therefore
+  The host checks (a host source tree that is a directory, no committed
+  `lib/common.sh` under it, a shared library that is readable UTF-8 and
+  composes) ran only inside the writer, and a missing source tree or a
+  shared library that could not be read escaped as a traceback. A dry run therefore
   reported success where the real run refused, and a real run that refused
   the third host left the first two staged under `DIR`. Every selected host
   is now validated before anything is written, in both modes: a dry run
