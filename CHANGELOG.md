@@ -343,7 +343,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that writes or changes the schema, one that is neither a `SELECT` nor a
   `MATCH` (`SHOW`, `DESCRIBE`, `EXPLAIN`, `FLUSH`, `TRAIN`), and a
   statement that may read another collection than the store's are refused
-  with a `ValueError` before anything runs. The collections are read from
+  with a `ValueError` before anything runs. Where the installed `velesdb`'s
+  parse names the collections a statement reads
+  (`ParsedStatement.read_collections()`), that list is the one verdict and
+  every collection in it must be the store's own; no published wheel has it
+  yet. Otherwise, on 8.2.0 and the binding built from this tree today, the
+  collections are read fail-closed from
   the statement's tokens (`velesdb_common.statements.lex`: `'...'` literals
   with `''`, `"..."` and backtick-quoted names, `--` comments, and the edge
   arrows `<--`, `-->`, `<-`, `->`, read as arrows before a `--` is read as a

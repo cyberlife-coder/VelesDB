@@ -417,10 +417,21 @@ aggregate with the collection's points: on it `query()` and `aggregate()`
 raise a `RuntimeError` that says so, because those points are not the answer.
 
 `query()` and `aggregate()` run `SELECT` and `MATCH` statements on the
-store's own collection. A statement is parsed by the engine's grammar and
-then read token by token: a word inside a `'literal'`, a `"quoted"` or
-backtick-quoted name, or a `--` comment is never taken for a clause. Refused
-with a `ValueError` before anything runs:
+store's own collection. A statement is parsed by the engine's grammar
+first. Which collections it reads is then decided one of two ways:
+
+- where the installed `velesdb`'s parse names them
+  (`ParsedStatement.read_collections()`), that list is the one verdict:
+  every collection it names must be the store's own;
+- on a `velesdb` without it, such as the published 8.2.0 wheel, a
+  fail-closed fallback reads the statement token by token (a word inside a
+  `'literal'`, a `"quoted"` or backtick-quoted name, or a `--` comment is
+  never taken for a clause) and refuses every construct whose collections
+  the parse does not name, as listed below.
+
+Refused with a `ValueError` before anything runs (the third, fourth and
+fifth items are the fallback's; with `read_collections()` they are replaced
+by "a collection the parse names that is not the store's"):
 
 - a statement that writes or changes the schema (`INSERT`, `UPDATE`,
   `DELETE`, `DROP COLLECTION`, ...) and one that is neither (`SHOW`,

@@ -259,6 +259,11 @@ def admit_read_statement(
 def admit_collections(method: str, query_str: str, collection_name: str) -> None:
     """Refuse a statement that may read another collection than ``collection_name``.
 
+    Where the binding's parse names the collections a statement reads
+    (:func:`engine_read_collections`), that list is the one verdict: every
+    collection it names must be ``collection_name``. Otherwise the fallback
+    below decides.
+
     The statement's tokens (:func:`lex`) are read, never its text: a word in
     a literal, a quoted name or a comment is not a clause. Fails closed: the
     parse names a statement's first ``FROM`` only, on every binding, so
@@ -279,7 +284,32 @@ def admit_collections(method: str, query_str: str, collection_name: str) -> None
     _admit_tokens(method, tokens, parsed, collection_name)
 
 
+def engine_read_collections(parsed: Any) -> Optional[List[str]]:
+    """The collections the engine's parse says a statement reads, if it says.
+
+    A binding whose ``ParsedStatement`` has ``read_collections()`` names
+    every collection a statement reads (``FROM``, ``JOIN``, subqueries in
+    any clause, compound branches, ``MATCH`` annotations); ``None`` on a
+    binding without it, such as the published 8.2.0 wheel.
+    """
+    reader = getattr(parsed, "read_collections", None)
+    return list(reader()) if callable(reader) else None
+
+
 def _admit_tokens(method: str, tokens: List[Token], parsed: Any, collection_name: str) -> None:
+    """One verdict: the engine's list where the binding has one, else the fallback."""
+    reads = engine_read_collections(parsed)
+    if reads is None:
+        _admit_by_fallback(method, tokens, parsed, collection_name)
+        return
+    for named in reads:
+        require_own_collection(
+            method, named, collection_name, "the statement, as the engine reads it,"
+        )
+
+
+def _admit_by_fallback(method: str, tokens: List[Token], parsed: Any, collection_name: str) -> None:
+    """The fail-closed rule from the statement's tokens, for a binding that cannot say."""
     require_own_collection(method, parsed.collection_name, collection_name, "the statement")
     for named in _annotations(tokens):
         require_own_collection(method, named, collection_name, "a MATCH node annotation")
@@ -440,6 +470,7 @@ __all__ = [
     "admit_collections",
     "admit_read_statement",
     "classify",
+    "engine_read_collections",
     "lex",
     "quote_column",
     "quote_identifier",
