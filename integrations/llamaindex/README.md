@@ -572,7 +572,9 @@ by "a collection the parse names that is not the store's"):
   `velesdb` whose parse has `read_collections()`;
 - a `_collection` parameter.
 
-`match_query()` and `explain()` refuse the same collections.
+`match_query()` and `explain()` refuse the same statements: every read
+method takes one admission. An `EXPLAIN` is refused by name as well —
+`explain()` adds its own, so it takes the statement without one.
 
 > **Cross-collection `@collection` MATCH is not available through the LlamaIndex
 > integration.** `velesql()` delegates to a single `velesdb.Collection`,

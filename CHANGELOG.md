@@ -346,7 +346,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that writes or changes the schema, one that is neither a `SELECT` nor a
   `MATCH` (`SHOW`, `DESCRIBE`, `EXPLAIN`, `FLUSH`, `TRAIN`), and a
   statement that may read another collection than the store's are refused
-  with a `ValueError` before anything runs. Where the installed `velesdb`'s
+  with a `ValueError` before anything runs, by every read method alike:
+  `query()` (LlamaIndex `velesql()`), `match_query()`, `aggregate()` and
+  `explain()` take one admission (review r6: `explain()` and
+  `match_query()` checked collections only, so `explain()` planned a
+  `DELETE` or a `DROP COLLECTION`), and an `EXPLAIN` is refused by name
+  (`explain()` adds its own). Where the installed `velesdb`'s
   parse names the collections a statement reads
   (`ParsedStatement.read_collections()`), that list is the one verdict and
   every collection in it must be the store's own, as must the `FROM`; an

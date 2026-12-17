@@ -141,3 +141,28 @@ def test_a_line_after_a_comment_does_not_reach_another_collection(store, stateme
         message = str(refusal.value)
         assert "this store's collection 'docs', and the statement holds '--'" in message
         assert "Database.execute_query" in message
+
+
+# Review r6 L2: explain() and match_query() checked collections only, so
+# explain() planned a DELETE, a DROP COLLECTION or a SHOW that query()
+# refuses. Every read method takes the same admission now, and an EXPLAIN is
+# refused by name.
+EXPLAIN_REFUSES = [
+    ("DELETE FROM docs WHERE cat = 'a'", "this one writes"),
+    ("DROP COLLECTION docs", "this one changes the schema"),
+    ("SHOW COLLECTIONS", "this one is not a SELECT or a MATCH"),
+    ("SELECT EDGES FROM docs", "SELECT EDGES is not supported here"),
+    ("EXPLAIN SELECT * FROM docs", "is an EXPLAIN"),
+    ("EXPLAIN SELECT * FROM other", "is an EXPLAIN"),
+]
+
+
+@pytest.mark.parametrize(
+    "statement, says", EXPLAIN_REFUSES, ids=["delete", "drop", "show", "edges", "explain", "explain-other"]
+)
+@pytest.mark.parametrize("method", ["explain", "match_query"])
+def test_explain_and_match_query_refuse_what_every_read_method_refuses(store, method, statement, says):
+    with pytest.raises(ValueError, match=says) as refused:
+        getattr(store, method)(statement)
+
+    assert str(refused.value).startswith(f"{method}()")

@@ -11,7 +11,7 @@ from typing import Any, List, Optional
 from langchain_core.documents import Document
 
 from velesdb_common.arguments import refuse_unknown_kwargs
-from velesdb_common.statements import admit_collections, refuse_collection_param
+from velesdb_common.statements import admit_read_statement
 from velesdb_common.graph_ops_base import MATCH_OPTIONS, GraphOpsBase
 from langchain_velesdb._common import query_row_to_doc
 from langchain_velesdb.security import validate_query
@@ -81,17 +81,19 @@ class GraphOpsMixin(GraphOpsBase):
 
         Raises:
             SecurityError: If query fails validation.
-            ValueError: If the store's collection does not exist yet; if
-                the statement may read another collection than the store's
-                (:func:`velesdb_common.statements.admit_collections`: a
+            ValueError: If the store's collection does not exist yet, or
+                the statement is refused as every read method refuses it
+                (:func:`velesdb_common.statements.admit_read_statement`: a
+                write, a schema change, neither a ``SELECT`` nor a
+                ``MATCH``, ``SELECT EDGES``, an ``EXPLAIN``, a statement
+                that may read another collection than the store's — a
                 subquery, a ``MATCH`` node annotation naming another
-                collection); or if ``params`` holds ``_collection``, which
-                would run the statement on another collection.
+                collection — or ``params`` holding ``_collection``, which
+                would run it on another collection).
         """
         refuse_unknown_kwargs("match_query", kwargs, MATCH_OPTIONS)
         validate_query(query_str)
-        admit_collections("match_query", query_str, self.collection_name)
-        refuse_collection_param("match_query", params, self.collection_name)
+        admit_read_statement("match_query", query_str, self.collection_name, params)
         collection = self._statement_collection()
         results = collection.match_query(query_str, params=params, **kwargs)
         documents: List[Document] = []

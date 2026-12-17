@@ -19,7 +19,6 @@ from velesdb_common.arguments import refuse_unknown_kwargs
 from velesdb_common.security import validate_query
 from velesdb_common.statements import (
     AGGREGATE,
-    admit_collections,
     admit_read_statement,
     run_read_statement,
 )
@@ -122,12 +121,15 @@ class GraphOpsBase:
         Raises:
             SecurityError: If query fails validation.
             ValueError: If the store's collection does not exist yet, or the
-                statement may read another collection
-                (:func:`velesdb_common.statements.admit_collections`).
+                statement is refused as ``query()`` and ``match_query()``
+                refuse it (:func:`velesdb_common.statements.admit_read_statement`:
+                a write, a schema change, neither a ``SELECT`` nor a
+                ``MATCH``, ``SELECT EDGES``, another collection), or is
+                itself an ``EXPLAIN``.
         """
         refuse_unknown_kwargs("explain", kwargs)
         validate_query(query_str)
-        admit_collections("explain", query_str, self.collection_name)  # type: ignore[attr-defined]
+        admit_read_statement("explain", query_str, self.collection_name)  # type: ignore[attr-defined]
         return self._statement_collection().explain(query_str)
 
     def explain_query(self, query_str: str, **kwargs: Any) -> dict:

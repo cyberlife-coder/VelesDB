@@ -362,6 +362,31 @@ def classify(query_str: str) -> Statement:
     return _statement(_tokens_if_any(query_str), parsed)
 
 
+def _explains(tokens: Optional[List[Token]]) -> bool:
+    """Whether the statement is an ``EXPLAIN`` (glued or not, past any ``LET``)."""
+    if not tokens:
+        return False
+    head = _head(tokens)
+    return head < len(tokens) and tokens[head].kind == "word" and tokens[head].text.upper().startswith("EXPLAIN")
+
+
+def _refuse_by_head(method: str, tokens: Optional[List[Token]], parsed: Any) -> None:
+    """Refuse, by name, a ``SELECT EDGES`` and an ``EXPLAIN``."""
+    if _selects_edges(tokens, parsed):
+        raise ValueError(
+            f"{method}() runs SELECT and MATCH statements on the store's points, and "
+            "SELECT EDGES is not supported here: it reads edges, which this method "
+            "does not return"
+        )
+    if _explains(tokens):
+        remedy = (
+            "explain() adds the EXPLAIN itself, so pass the statement without it"
+            if method == "explain"
+            else "pass the statement it explains to explain()"
+        )
+        raise ValueError(f"{method}() runs SELECT and MATCH statements only, and this one is an EXPLAIN: {remedy}")
+
+
 def admit_read_statement(
     method: str, query_str: str, collection_name: str, params: Optional[dict] = None
 ) -> Statement:
@@ -370,16 +395,12 @@ def admit_read_statement(
     Raises:
         ValueError: the statement writes, changes the schema, is neither a
             ``SELECT`` nor a ``MATCH``, is a ``SELECT EDGES`` (it reads
-            edges, which no such method returns), or may read another
+            edges, which no such method returns) or an ``EXPLAIN`` (named:
+            ``explain()`` adds its own), or may read another
             collection than ``collection_name`` (:func:`admit_collections`).
     """
     parsed, reads, tokens = _admission(method, query_str, collection_name)
-    if _selects_edges(tokens, parsed):
-        raise ValueError(
-            f"{method}() runs SELECT and MATCH statements on the store's points, and "
-            "SELECT EDGES is not supported here: it reads edges, which this method "
-            "does not return"
-        )
+    _refuse_by_head(method, tokens, parsed)
     statement = _statement(tokens, parsed)
     reason = _NOT_A_READ.get(statement.kind)
     if reason is not None:
