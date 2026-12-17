@@ -522,13 +522,20 @@ def test_explain_analyze_from_name_is_nominal():
 
 
 def test_query_compound_operands_execute_on_wrapped_collection():
-    """UNION operands also carried nominal FROM names on the leaf."""
+    """An operand written with the statement's own nominal name reads the
+    wrapped collection; one naming another collection is refused, never
+    answered with the wrapped collection's rows."""
     with _Db() as db:
         collection = _seed(db)
         results = collection.query(
             "SELECT * FROM a WHERE tenant = 'acme' "
-            "UNION SELECT * FROM b WHERE tenant = 'other'"
+            "UNION SELECT * FROM a WHERE tenant = 'other'"
         )
+        with pytest.raises(Exception, match="'b'"):
+            collection.query(
+                "SELECT * FROM a WHERE tenant = 'acme' "
+                "UNION SELECT * FROM b WHERE tenant = 'other'"
+            )
     assert {r["node_id"] for r in results} == {1, 2}
 
 

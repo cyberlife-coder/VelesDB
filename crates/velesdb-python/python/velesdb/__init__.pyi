@@ -1087,14 +1087,16 @@ class Collection:
 
         The statement reads this collection, whatever its ``FROM`` names:
         the top-level ``FROM`` and every ``UNION`` / ``INTERSECT`` /
-        ``EXCEPT`` operand's (the written name stays usable as an alias, so
-        ``other.price`` still resolves), a ``JOIN`` or scalar subquery on that
-        same written name, ``SELECT EDGES``, a ``MATCH`` (whatever a
-        ``_collection`` key in ``params`` says) and the statement an
-        ``EXPLAIN`` carries. Read as written: a ``JOIN`` or scalar subquery on
-        another collection, ``SHOW`` / ``DESCRIBE``, and the ``@collection``
-        annotation of a MATCH node, which names the collection that node's
-        properties are read from. An aggregate
+        ``EXCEPT`` operand written with the same name (which stays usable as
+        an alias, so ``other.price`` still resolves), a ``JOIN`` or scalar
+        subquery on that same written name, ``SELECT EDGES``, a ``MATCH``
+        (whatever a ``_collection`` key in ``params`` says) and the statement
+        an ``EXPLAIN`` carries. A statement that reads any other collection
+        (:meth:`ParsedStatement.read_collections`) — a ``JOIN``, a scalar
+        subquery, an operand or a MATCH ``@collection`` naming it — is
+        refused with ``VelesQLError``; run it through
+        :meth:`Database.execute_query`. ``SHOW`` / ``DESCRIBE`` run as
+        written. An aggregate
         (``COUNT``, ``SUM``, ``AVG``, ``MIN``, ``MAX``, or a ``GROUP BY``)
         returns its rows: one dict of its values without ``GROUP BY``, one
         per group with it.
@@ -1845,9 +1847,17 @@ class ParsedStatement:
     def has_fusion(self) -> bool: ...
     def has_having(self) -> bool: ...
     def is_ddl(self) -> bool: ...
-    def is_dml(self) -> bool: ...
+    def is_dml(self) -> bool:
+        """Whether the statement is a DML write; ``SELECT EDGES`` reads."""
+        ...
     def is_delete(self) -> bool: ...
     def is_insert_edge(self) -> bool: ...
+    def read_collections(self) -> List[str]:
+        """Every collection the statement reads rows from, on the engine's
+        own parse: ``FROM``, compound operands, ``JOIN`` tables, scalar
+        subqueries in any clause, MATCH ``@collection`` annotations and
+        ``SELECT EDGES``; in order of first appearance, each once."""
+        ...
     @property
     def join_count(self) -> int: ...
 
@@ -2355,14 +2365,16 @@ class _GraphCollectionMembers:
 
         The statement reads this collection, whatever its ``FROM`` names:
         the top-level ``FROM`` and every ``UNION`` / ``INTERSECT`` /
-        ``EXCEPT`` operand's (the written name stays usable as an alias, so
-        ``other.price`` still resolves), a ``JOIN`` or scalar subquery on that
-        same written name, ``SELECT EDGES``, a ``MATCH`` (whatever a
-        ``_collection`` key in ``params`` says) and the statement an
-        ``EXPLAIN`` carries. Read as written: a ``JOIN`` or scalar subquery on
-        another collection, ``SHOW`` / ``DESCRIBE``, and the ``@collection``
-        annotation of a MATCH node, which names the collection that node's
-        properties are read from.
+        ``EXCEPT`` operand written with the same name (which stays usable as
+        an alias, so ``other.price`` still resolves), a ``JOIN`` or scalar
+        subquery on that same written name, ``SELECT EDGES``, a ``MATCH``
+        (whatever a ``_collection`` key in ``params`` says) and the statement
+        an ``EXPLAIN`` carries. A statement that reads any other collection
+        (:meth:`ParsedStatement.read_collections`) — a ``JOIN``, a scalar
+        subquery, an operand or a MATCH ``@collection`` naming it — is
+        refused with ``VelesQLError``; run it through
+        :meth:`Database.execute_query`. ``SHOW`` / ``DESCRIBE`` run as
+        written.
 
         Args:
             query_str: VelesQL query string

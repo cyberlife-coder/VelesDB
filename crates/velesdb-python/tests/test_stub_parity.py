@@ -68,6 +68,7 @@ def test_compatibility_stub_surface_matches_runtime() -> None:
             "is_delete",
             "is_insert_edge",
             "has_having",
+            "read_collections",
         },
         "AgentMemory": {"rollback"},
     }

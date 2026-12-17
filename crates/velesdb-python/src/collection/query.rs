@@ -392,6 +392,7 @@ pub(crate) fn run_velesql_select_ids(
 /// Execute a VelesQL MATCH query and convert results to dicts.
 pub(crate) fn run_velesql_match<F>(
     py: Python<'_>,
+    collection: &str,
     query_str: &str,
     params: Option<HashMap<String, Py<PyAny>>>,
     vector: Option<Py<PyAny>>,
@@ -407,6 +408,11 @@ where
         > + Send,
 {
     let parsed = parse_velesql(query_str)?;
+    // A handle's MATCH reads its own collection only: an `@collection` or a
+    // subquery on another is refused, as `query` refuses it (core's
+    // `velesql::scope_to_collection`).
+    let parsed =
+        velesdb_core::velesql::scope_to_collection(&parsed, collection).map_err(core_err)?;
     let match_clause = parsed
         .match_clause
         .as_ref()
@@ -466,14 +472,15 @@ impl Collection {
     ///
     /// The statement reads this collection, whatever its ``FROM`` names:
     /// the top-level ``FROM`` and every ``UNION`` / ``INTERSECT`` /
-    /// ``EXCEPT`` operand's (the written name stays usable as an alias, so
-    /// ``other.price`` still resolves), a ``JOIN`` or scalar subquery on that
-    /// same written name, ``SELECT EDGES``, a ``MATCH`` (whatever a
-    /// ``_collection`` key in ``params`` says) and the statement an
-    /// ``EXPLAIN`` carries. Read as written: a ``JOIN`` or scalar subquery on
-    /// another collection, ``SHOW`` / ``DESCRIBE``, and the ``@collection``
-    /// annotation of a MATCH node, which names the collection that node's
-    /// properties are read from.
+    /// ``EXCEPT`` operand written with the same name (which stays usable as
+    /// an alias, so ``other.price`` still resolves), a ``JOIN`` or scalar
+    /// subquery on that same written name, ``SELECT EDGES``, a ``MATCH``
+    /// (whatever a ``_collection`` key in ``params`` says) and the statement
+    /// an ``EXPLAIN`` carries. A statement that reads any other collection
+    /// (``ParsedStatement.read_collections()``) — a ``JOIN``, a scalar
+    /// subquery, an operand or a MATCH ``@collection`` naming it — is
+    /// refused with ``VelesQLError``; run it through
+    /// ``Database.execute_query``. ``SHOW`` / ``DESCRIBE`` run as written.
     ///
     /// Example:
     ///     >>> results = collection.query(
@@ -528,7 +535,7 @@ impl Collection {
         // refused, since a MATCH row carries no payload to narrow.
         let db = &self.db;
         let name = &self.name;
-        run_velesql_match(py, query_str, params, vector, move |mc, p, qv| {
+        run_velesql_match(py, name, query_str, params, vector, move |mc, p, qv| {
             run_match_on(db, name, &mc, &p, qv.as_deref(), threshold)
         })
     }
@@ -547,18 +554,14 @@ impl Collection {
     #[pyo3(signature = (query_str))]
     fn explain(&self, py: Python<'_>, query_str: &str) -> PyResult<Py<PyAny>> {
         let parsed = parse_velesql(query_str)?;
-        // The plan is built from this collection's stats AND names the query's
-        // FROM — gate both: `coll.explain("SELECT * FROM denied")` must not
-        // produce a plan for a collection the caller cannot read.
+        // The plan is this collection's: its `FROM` is nominal, as `query`
+        // reads it, and a statement reading another collection is refused
+        // (core's `velesql::scope_to_collection`) rather than planned on it.
+        let parsed = velesdb_core::velesql::scope_to_collection(&parsed, &self.name)
+            .map_err(core_err)?
+            .into_owned();
         let scope = self.authorize(QueryOperationKind::Select, None, None)?;
         deny_if_scoped(scope, "explain")?;
-        if !parsed.select.from.is_empty() && parsed.select.from != self.name {
-            let scope = self
-                .db
-                .authorize_read(&parsed.select.from, QueryOperationKind::Select, None, None)
-                .map_err(core_err)?;
-            deny_if_scoped(scope, "explain")?;
-        }
         validate_query(&parsed)?;
         let indexed = self.inner.config().indexed_fields.iter().cloned().collect();
         // `analyze()` computes fresh statistics (cardinality, size histograms)

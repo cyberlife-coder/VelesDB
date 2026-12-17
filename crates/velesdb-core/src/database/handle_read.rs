@@ -70,8 +70,9 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// `VELES-010` for a statement that writes, and whatever the statement's
-    /// own execution returns.
+    /// `VELES-010` for a statement that writes or reads another collection
+    /// ([`scope_to_collection`](crate::velesql::scope_to_collection)), and
+    /// whatever the statement's own execution returns.
     pub fn execute_handle_read(
         &self,
         collection: &str,

@@ -116,6 +116,7 @@ mod join_row;
 mod pattern_match;
 mod quality_route;
 mod query_vectors;
+mod read_collections;
 mod score_context;
 mod set_operation;
 mod side_qualifier;
@@ -388,7 +389,7 @@ pub use explain::{
     EXACT_POST_FILTER_MIN_SELECTIVITY,
 };
 pub use grouping::{row_field, GroupInput, GroupOutput, Grouper};
-pub use handle_read::{ensure_read_only, read_on_collection};
+pub use handle_read::{ensure_read_only, read_on_collection, scope_to_collection};
 #[cfg(feature = "persistence")]
 pub(crate) use json_order::compare_number_literal;
 pub(crate) use json_order::compare_numbers;

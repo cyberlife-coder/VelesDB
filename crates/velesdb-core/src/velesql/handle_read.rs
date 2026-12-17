@@ -12,15 +12,22 @@
 //!   collection, whatever its `FROM` names. The `FROM` of a handle's query is
 //!   nominal — adapters issue `SELECT * FROM vectors` against a collection of
 //!   another name.
+//! - [`scope_to_collection`] (which [`read_on_collection`] applies) refuses
+//!   a statement that reads any other collection ([`Query::read_collections`]):
+//!   a `JOIN`, a scalar subquery, a `UNION` / `INTERSECT` / `EXCEPT` operand
+//!   or a `MATCH` `@collection` naming neither the handle's collection nor
+//!   the name its own `FROM` is written with. Such a statement used to read
+//!   the other collection as written, or — an operand — the handle's own in
+//!   its place, which answered for the other collection with the wrong rows.
 //!
 //! # What is retargeted
 //!
 //! With `T` the name the top-level `FROM` is written with:
 //!
 //! - the top-level `FROM` and the `FROM` of every `UNION` / `INTERSECT` /
-//!   `EXCEPT` operand; each keeps its written name as its alias when it
-//!   declares none, so `SELECT * FROM T WHERE T.price > 0` still resolves
-//!   `T.price`;
+//!   `EXCEPT` operand written `T`; each keeps its written name as its alias
+//!   when it declares none, so `SELECT * FROM T WHERE T.price > 0` still
+//!   resolves `T.price`;
 //! - a `JOIN` whose table is `T` (a self-join), and a scalar subquery whose
 //!   `FROM` is `T`, in `WHERE` and in `HAVING`;
 //! - `SELECT EDGES FROM <any>`;
@@ -30,10 +37,12 @@
 //!
 //! # What is read as written
 //!
-//! - a `JOIN` or a scalar subquery on a collection other than `T`;
 //! - `SHOW COLLECTIONS` and `DESCRIBE`, which name no row source to scope;
-//! - the `@collection` annotations of a `MATCH`'s nodes, which name the
-//!   collection a node's properties are read from.
+//! - a `MATCH` node's `@collection` naming the handle's own collection.
+//!
+//! Every other source — a `JOIN`, a scalar subquery, an operand or an
+//! `@collection` on a collection other than `T` and the handle's — is
+//! refused by [`scope_to_collection`].
 
 use std::borrow::Cow;
 
@@ -63,9 +72,37 @@ pub fn ensure_read_only(query: &Query) -> Result<()> {
 ///
 /// # Errors
 ///
-/// [`ensure_read_only`]'s error for a statement that writes.
+/// [`ensure_read_only`]'s error for a statement that writes, then
+/// [`scope_to_collection`]'s for one that reads another collection.
 pub fn read_on_collection<'q>(query: &'q Query, collection: &str) -> Result<Cow<'q, Query>> {
     ensure_read_only(query)?;
+    scope_to_collection(query, collection)
+}
+
+/// `query` scoped to the handle of `collection`, read or not: what
+/// [`read_on_collection`] runs, for an entry point that only plans or walks
+/// a statement (`explain`, `match_query`).
+///
+/// # Errors
+///
+/// [`Error::Query`] (`VELES-010`) naming the first collection the statement
+/// reads ([`Query::read_collections`]) that is neither `collection` nor the
+/// name its own `FROM` is written with: a handle reads its own rows only,
+/// and never answers for another collection by reading its own instead.
+pub fn scope_to_collection<'q>(query: &'q Query, collection: &str) -> Result<Cow<'q, Query>> {
+    let written = written_name(query);
+    if let Some(other) = query
+        .read_collections()
+        .into_iter()
+        .find(|name| name != collection && Some(name.as_str()) != written)
+    {
+        return Err(Error::Query(format!(
+            "the handle of collection '{collection}' reads its own rows only, and this \
+             statement reads '{other}' (a JOIN, a scalar subquery, a UNION / INTERSECT / \
+             EXCEPT operand or a MATCH @collection): run it through the database's own \
+             query entry point"
+        )));
+    }
     let mut retargeted = query.clone();
     retarget_query(&mut retargeted, collection);
     Ok(if retargeted == *query {
@@ -73,6 +110,20 @@ pub fn read_on_collection<'q>(query: &'q Query, collection: &str) -> Result<Cow<
     } else {
         Cow::Owned(retargeted)
     })
+}
+
+/// The name the statement's own `FROM` is written with — nominal on a
+/// handle, which reads its collection whatever it says — or `None` for a
+/// `MATCH`, which names none.
+fn written_name(query: &Query) -> Option<&str> {
+    if let Some(IntrospectionStatement::Explain(inner)) = &query.introspection {
+        return written_name(inner);
+    }
+    if let Some(DmlStatement::SelectEdges(edges)) = &query.dml {
+        return Some(&edges.collection);
+    }
+    (query.match_clause.is_none() && !query.select.from.is_empty())
+        .then_some(query.select.from.as_str())
 }
 
 fn retarget_query(query: &mut Query, collection: &str) {

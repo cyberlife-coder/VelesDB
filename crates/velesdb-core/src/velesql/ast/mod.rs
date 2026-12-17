@@ -194,6 +194,14 @@ impl Query {
         matches!(self.dml, Some(DmlStatement::SelectEdges(_)))
     }
 
+    /// Whether this is a DML statement that writes: every one but
+    /// `SELECT EDGES`, which reads ([`Self::is_dml_query`] answers whether
+    /// the statement parsed as DML at all).
+    #[must_use]
+    pub fn is_dml_write(&self) -> bool {
+        self.is_dml_query() && !self.is_select_edges_query()
+    }
+
     /// Iterates every HAVING clause of the query — the main SELECT plus every
     /// compound operand (UNION/INTERSECT/EXCEPT) — paired with its owning
     /// statement (whose FROM/aliases scope any correlated subquery). HAVING

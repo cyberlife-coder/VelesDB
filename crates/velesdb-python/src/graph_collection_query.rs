@@ -36,14 +36,15 @@ impl PyGraphCollection {
     ///
     /// The statement reads this collection, whatever its ``FROM`` names:
     /// the top-level ``FROM`` and every ``UNION`` / ``INTERSECT`` /
-    /// ``EXCEPT`` operand's (the written name stays usable as an alias, so
-    /// ``other.price`` still resolves), a ``JOIN`` or scalar subquery on that
-    /// same written name, ``SELECT EDGES``, a ``MATCH`` (whatever a
-    /// ``_collection`` key in ``params`` says) and the statement an
-    /// ``EXPLAIN`` carries. Read as written: a ``JOIN`` or scalar subquery on
-    /// another collection, ``SHOW`` / ``DESCRIBE``, and the ``@collection``
-    /// annotation of a MATCH node, which names the collection that node's
-    /// properties are read from.
+    /// ``EXCEPT`` operand written with the same name (which stays usable as
+    /// an alias, so ``other.price`` still resolves), a ``JOIN`` or scalar
+    /// subquery on that same written name, ``SELECT EDGES``, a ``MATCH``
+    /// (whatever a ``_collection`` key in ``params`` says) and the statement
+    /// an ``EXPLAIN`` carries. A statement that reads any other collection
+    /// (``ParsedStatement.read_collections()``) — a ``JOIN``, a scalar
+    /// subquery, an operand or a MATCH ``@collection`` naming it — is
+    /// refused with ``VelesQLError``; run it through
+    /// ``Database.execute_query``. ``SHOW`` / ``DESCRIBE`` run as written.
     ///
     /// # Cross-Collection MATCH
     ///
@@ -117,7 +118,7 @@ impl PyGraphCollection {
         // refused, since a MATCH row carries no payload to narrow.
         let db = &self.db;
         let name = &self.name;
-        run_velesql_match(py, query_str, params, vector, move |mc, p, qv| {
+        run_velesql_match(py, name, query_str, params, vector, move |mc, p, qv| {
             run_match_on(db, name, &mc, &p, qv.as_deref(), threshold)
         })
     }
@@ -136,6 +137,11 @@ impl PyGraphCollection {
     #[pyo3(signature = (query_str))]
     fn explain(&self, py: Python<'_>, query_str: &str) -> PyResult<Py<PyAny>> {
         let parsed = parse_velesql(query_str)?;
+        // The plan is this graph's, as `query` reads the statement: a read
+        // of another collection is refused (`velesql::scope_to_collection`).
+        let parsed = velesdb_core::velesql::scope_to_collection(&parsed, &self.name)
+            .map_err(core_err)?
+            .into_owned();
         validate_query(&parsed)?;
         // GraphCollection does not expose the calibrated stats / indexed-field
         // set publicly; MATCH still reports a real strategy via from_match's

@@ -9,6 +9,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (core, Python, mobile, WASM): a collection handle refuses a
+  statement that reads another collection, and `read_collections()` says
+  which collections a statement reads** (core, Python, mobile, WASM,
+  2026-12-17). A handle's read retargeted every `UNION` / `INTERSECT` /
+  `EXCEPT` operand to the handle's collection, so
+  `docs.query("SELECT * FROM docs UNION SELECT * FROM other")` read `docs`
+  twice and no row of `other` appeared, silently; a `JOIN`, a scalar
+  subquery or a MATCH `@collection` naming another collection read it,
+  through a handle scoped to one. After: core's
+  `velesql::scope_to_collection` (additive, applied by `read_on_collection`
+  and so by `Database::execute_handle_read`) refuses such a statement with
+  `VELES-010`, naming the collection and the database entry point to run it
+  through; an operand, a self-join or a subquery written with the handle's
+  own name or its `FROM`'s is retargeted as before. Python
+  `Collection.query` / `explain` / `match_query`, the graph collection's,
+  and mobile `query` all apply it. The walk is one function,
+  `Query::read_collections()` (additive): the `FROM`, each `JOIN`, every
+  subquery in any clause, every compound operand, every MATCH
+  `@collection`, the collection of `SELECT EDGES`, what an `EXPLAIN`
+  carries — exposed as `ParsedStatement.read_collections()` in Python and
+  `ParsedQuery.readCollections` in WASM. `Query::is_dml_write()` (additive)
+  is a DML statement that writes: Python `ParsedStatement.is_dml()` and
+  WASM `isDml` now read it, so they are false for `SELECT EDGES`, a read.
+  Migration: run a statement that reads several collections through
+  `Database.execute_query` / `VelesDatabase.executeQuery`; test
+  `is_dml() or is_select_edges()` where `SELECT EDGES` was counted as DML.
+
 - **BREAKING (Tauri): the `query` command returns an aggregation one row
   per group, routed by core** (tauri, core, 2026-12-14). The plugin wrote
   its own aggregation test and shape: a `GROUP BY` answered one row whose

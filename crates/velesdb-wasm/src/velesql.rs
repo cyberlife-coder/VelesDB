@@ -234,10 +234,22 @@ impl ParsedQuery {
         self.inner.is_ddl_query()
     }
 
-    /// Check if this is a DML mutation (INSERT/UPDATE/DELETE/INSERT EDGE/DELETE EDGE).
+    /// Check if this is a DML mutation (INSERT/UPSERT/UPDATE/DELETE/INSERT
+    /// EDGE/DELETE EDGE/INSERT NODE). `SELECT EDGES` reads: it is not one.
     #[wasm_bindgen(getter, js_name = isDml)]
     pub fn is_dml(&self) -> bool {
-        self.inner.is_dml_query()
+        self.inner.is_dml_write()
+    }
+
+    /// Every collection the statement reads rows from, on the engine's own
+    /// parse (core's `Query::read_collections`): the `FROM` of the statement
+    /// and of every compound operand, each `JOIN`'s table, every scalar
+    /// subquery's `FROM` in any clause, every MATCH node's `@collection`,
+    /// the collection of `SELECT EDGES`, and what an `EXPLAIN` carries; in
+    /// order of first appearance, each once.
+    #[wasm_bindgen(getter, js_name = readCollections)]
+    pub fn read_collections(&self) -> Vec<String> {
+        self.inner.read_collections()
     }
 
     /// Check if this is a DELETE statement (DELETE FROM or DELETE EDGE).

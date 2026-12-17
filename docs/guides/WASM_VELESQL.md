@@ -32,7 +32,11 @@ console.log(match.matchRelationshipCount);  // 1
 `collectionName`, `columns`, `hasDistinct`, `hasWhereClause`, `hasOrderBy`,
 `hasGroupBy`, `hasJoins`, `hasFusion`, `offset`, `orderBy`, `groupBy` and
 `joinCount` — all **properties**, not calls. `limit` and `offset` are
-`bigint | undefined`.
+`bigint | undefined`. `isDml` is false for `SELECT EDGES`, a read, and
+`readCollections` lists every collection the statement reads — its `FROM`,
+each `JOIN`, the `FROM` of every subquery and compound operand, each MATCH
+`@collection` — in the order they first appear, as core's
+`Query::read_collections` returns them.
 
 ## Executing queries
 

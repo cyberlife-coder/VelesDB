@@ -137,14 +137,17 @@ binding (`Database::execute_handle_read`):
   refused: it names its own target, so run it through
   `VelesDatabase.executeQuery`.
 - **Scoped to this collection, whatever the `FROM` names.** Retargeted: the
-  top-level `FROM` and every `UNION` / `INTERSECT` / `EXCEPT` operand's (the
-  written name stays usable as an alias, so `other.price` still resolves), a
-  `JOIN` or scalar subquery on that same written name, `SELECT EDGES`, a
-  `MATCH` (whatever a `_collection` parameter says) and the statement an
-  `EXPLAIN` carries. Read as written: a `JOIN` or scalar subquery on another
-  collection, `SHOW` / `DESCRIBE`, and the `@collection` annotation of a
-  `MATCH` node, which names the collection that node's properties are read
-  from.
+  top-level `FROM` and every `UNION` / `INTERSECT` / `EXCEPT` operand written
+  with the same name (which stays usable as an alias, so `other.price` still
+  resolves), a `JOIN` or scalar subquery on that same written name, `SELECT
+  EDGES`, a `MATCH` (whatever a `_collection` parameter says) and the
+  statement an `EXPLAIN` carries. `SHOW` / `DESCRIBE` run as written.
+- **Another collection is refused.** A statement that reads any other
+  collection — a `JOIN`, a scalar subquery, an operand or a `MATCH`
+  `@collection` naming it (core's `Query::read_collections`) — fails with
+  `VELES-010`: run it through `VelesDatabase.executeQuery`. It used to read
+  that collection as written, or — an operand — this collection's rows in
+  its place.
 - **An aggregation is an aggregate.** `COUNT`, `SUM`, `AVG`, `MIN`, `MAX` or
   a `GROUP BY` returns one result per group (one without `GROUP BY`) whose
   `payload` is the aggregate's JSON object, with id `0` and score `0` — the

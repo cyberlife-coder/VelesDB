@@ -515,14 +515,15 @@ impl VelesCollection {
     /// The statement reads this collection, whatever its `FROM` names — the
     /// rule core owns for every collection handle
     /// ([`velesdb_core::Database::execute_handle_read`]): the top-level
-    /// `FROM` and every `UNION` / `INTERSECT` / `EXCEPT` operand's (the
-    /// written name stays usable as an alias, so `other.price` still
-    /// resolves), a `JOIN` or scalar subquery on that same written name,
-    /// `SELECT EDGES`, a `MATCH` (whatever a `_collection` parameter says)
-    /// and the statement an `EXPLAIN` carries. Read as written: a `JOIN` or
-    /// scalar subquery on another collection, `SHOW` / `DESCRIBE`, and the
-    /// `@collection` annotation of a MATCH node, which names the collection
-    /// that node's properties are read from.
+    /// `FROM` and every `UNION` / `INTERSECT` / `EXCEPT` operand written
+    /// with the same name (which stays usable as an alias, so `other.price`
+    /// still resolves), a `JOIN` or scalar subquery on that same written
+    /// name, `SELECT EDGES`, a `MATCH` (whatever a `_collection` parameter
+    /// says) and the statement an `EXPLAIN` carries. A statement that reads
+    /// any other collection — a `JOIN`, a scalar subquery, an operand or a
+    /// MATCH `@collection` naming it — is refused (`VELES-010`): run it
+    /// through the database's `execute_query`. `SHOW` / `DESCRIBE` run as
+    /// written.
     ///
     /// # Arguments
     ///

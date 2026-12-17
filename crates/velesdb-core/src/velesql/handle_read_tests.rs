@@ -54,24 +54,50 @@ fn test_the_from_is_retargeted_and_its_written_name_stays_an_alias() {
     assert_eq!(base_side(&aliased.select), "o");
 }
 
-#[test]
-fn test_every_compound_operand_is_retargeted() {
-    let scoped = on_docs("SELECT * FROM a UNION SELECT * FROM b WHERE b.x = 1");
-    let compound = scoped.compound.expect("test: a compound");
-    assert_eq!(scoped.select.from, "docs");
-    assert_eq!(compound.operations[0].1.from, "docs");
-    assert_eq!(base_side(&compound.operations[0].1), "b");
+/// The refusal a handle of `docs` gives `statement`, which reads `other`.
+fn refused_for_reading(statement: &str, other: &str) {
+    let err = read_on_collection(&parse(statement), "docs")
+        .expect_err(statement)
+        .to_string();
+    assert!(err.contains(&format!("'{other}'")), "{statement}: {err}");
+    assert!(err.contains("own rows only"), "{statement}: {err}");
 }
 
 #[test]
-fn test_a_self_join_is_retargeted_and_another_collection_is_read_as_written() {
-    let scoped = on_docs(
-        "SELECT * FROM vectors v JOIN vectors w ON v.id = w.id JOIN prices p ON v.id = p.id",
-    );
+fn test_every_compound_operand_on_the_written_name_is_retargeted() {
+    let scoped = on_docs("SELECT * FROM a UNION SELECT * FROM a WHERE a.x = 1");
+    let compound = scoped.compound.expect("test: a compound");
+    assert_eq!(scoped.select.from, "docs");
+    assert_eq!(compound.operations[0].1.from, "docs");
+    assert_eq!(base_side(&compound.operations[0].1), "a");
+}
+
+/// An operand on another collection is refused: reading the handle's own
+/// rows in its place answered for `b` with `docs`' rows.
+#[test]
+fn test_an_operand_on_another_collection_is_refused() {
+    for statement in [
+        "SELECT * FROM a UNION SELECT * FROM b WHERE b.x = 1",
+        "SELECT * FROM a WHERE x = 1 UNIONSELECT * FROM b",
+        "SELECT * FROM a LIMIT 5UNION SELECT * FROM b",
+        "SELECT * FROM a EXCEPT SELECT * FROM docs INTERSECT SELECT * FROM b",
+    ] {
+        refused_for_reading(statement, "b");
+    }
+}
+
+#[test]
+fn test_a_self_join_is_retargeted_and_a_join_on_another_collection_is_refused() {
+    let scoped = on_docs("SELECT * FROM vectors v JOIN vectors w ON v.id = w.id");
     assert_eq!(scoped.select.from, "docs");
     assert_eq!(scoped.select.joins[0].table, "docs");
     assert_eq!(scoped.select.joins[0].alias.as_deref(), Some("w"));
-    assert_eq!(scoped.select.joins[1].table, "prices");
+    for statement in [
+        "SELECT * FROM vectors v JOIN vectors w ON v.id = w.id JOIN prices p ON v.id = p.id",
+        "SELECT * FROM vectors AS v JOINprices ON v.id = prices.id",
+    ] {
+        refused_for_reading(statement, "prices");
+    }
 }
 
 fn subquery_from(value: &Value) -> &str {
@@ -85,7 +111,7 @@ fn subquery_from(value: &Value) -> &str {
 fn test_a_subquery_on_the_written_collection_is_retargeted() {
     let scoped = on_docs(
         "SELECT * FROM other WHERE price > (SELECT AVG(price) FROM other) \
-         AND stock < (SELECT MAX(stock) FROM depot)",
+         AND stock < (SELECT MAX(stock) FROM docs)",
     );
     let Some(crate::velesql::Condition::And(left, right)) = scoped.select.where_clause else {
         panic!("test: an AND of two comparisons");
@@ -95,11 +121,25 @@ fn test_a_subquery_on_the_written_collection_is_retargeted() {
         other => panic!("test: expected a comparison, got {other:?}"),
     };
     assert_eq!(subquery_from(&value(&left)), "docs");
-    assert_eq!(
-        subquery_from(&value(&right)),
-        "depot",
-        "a subquery on another collection is read as written"
-    );
+    assert_eq!(subquery_from(&value(&right)), "docs");
+}
+
+/// A subquery on another collection, in any clause and however glued to
+/// its keyword, is refused: it read that collection through the handle.
+#[test]
+fn test_a_subquery_on_another_collection_is_refused() {
+    for statement in [
+        "SELECT * FROM own WHERE stock < (SELECT MAX(stock) FROM depot)",
+        "SELECT * FROM own WHERE x = (SELECTid FROM depot)",
+        "SELECT * FROM own WHERE n <= (SELECTCOUNT(*) FROM depot WHERE pin > 3) LIMIT 10",
+        "SELECT cat, COUNT(*) FROM own GROUP BY cat HAVING COUNT(*) > (SELECT COUNT(*) FROM depot)",
+        "SELECT * FROM own WHERE x = (SELECT MAX(id) FROM own WHERE y = (SELECT MIN(id) FROM depot))",
+        "EXPLAIN SELECT * FROM own WHERE x = (SELECT MAX(id) FROM depot)",
+        "MATCH (a) WHERE a.x = (SELECTid FROM depot) RETURN a",
+        "SELECT EDGES FROM own WHERE target = (SELECT MAX(id) FROM depot)",
+    ] {
+        refused_for_reading(statement, "depot");
+    }
 }
 
 #[test]
@@ -131,16 +171,25 @@ fn test_show_and_describe_are_read_as_written() {
 }
 
 /// A MATCH walks the handle's collection — the engine reads a statement's
-/// own target before a `_collection` parameter — while a node's
-/// `@collection` annotation still names where its properties are read.
+/// own target before a `_collection` parameter — and a node's
+/// `@collection` naming that collection is kept; one naming another is
+/// refused, as the graph `MATCH` predicate of a `WHERE` is.
 #[test]
-fn test_a_match_walks_the_handle_s_collection_and_keeps_its_annotations() {
-    let scoped = on_docs("MATCH (a:Person)-[:KNOWS]->(b:Person@people) RETURN b");
+fn test_a_match_walks_the_handle_s_collection_and_refuses_another_annotation() {
+    let scoped = on_docs("MATCH (a:Person)<--(b:Person@docs) RETURN b");
 
     assert_eq!(scoped.select.from, "docs");
     let clause = scoped.match_clause.as_ref().expect("test: a MATCH");
     assert_eq!(
         clause.patterns[0].nodes[1].collection.as_deref(),
-        Some("people")
+        Some("docs")
     );
+    for statement in [
+        "MATCH (a:Person)-[:KNOWS]->(b:Person@people) RETURN b",
+        "MATCH (a@people) RETURN a",
+        "MATCH (a)<--(b@people) RETURN b LIMIT 10",
+        "SELECT * FROM own WHERE vector NEAR $v AND MATCH (d)-[:R]->(x@people) LIMIT 5",
+    ] {
+        refused_for_reading(statement, "people");
+    }
 }

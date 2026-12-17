@@ -139,12 +139,32 @@ impl ParsedStatement {
         self.inner.is_ddl_query()
     }
 
-    /// Check if this is a DML statement (INSERT/UPDATE/DELETE).
+    /// Check if this is a DML statement that writes (INSERT, UPSERT,
+    /// UPDATE, DELETE, INSERT/DELETE EDGE, INSERT NODE).
+    ///
+    /// ``SELECT EDGES`` reads, so it is not one.
     ///
     /// Returns:
-    ///     bool: True if this is a DML statement
+    ///     bool: True if this is a DML statement that writes
     fn is_dml(&self) -> bool {
-        self.inner.is_dml_query()
+        self.inner.is_dml_write()
+    }
+
+    /// Every collection this statement reads rows from, in order of first
+    /// appearance, each once: the ``FROM`` of the statement and of every
+    /// ``UNION`` / ``INTERSECT`` / ``EXCEPT`` operand, each ``JOIN``'s table,
+    /// every scalar subquery's ``FROM`` in any clause, every MATCH node's
+    /// ``@collection``, the collection of ``SELECT EDGES``, and what an
+    /// ``EXPLAIN`` carries. Walked on the engine's own parse, so a keyword
+    /// glued to the next word (``SELECTid``, ``UNIONSELECT``) is read as the
+    /// engine reads it. A MATCH statement names no collection of its own
+    /// (it walks the one it runs on), ``SHOW`` / ``DESCRIBE`` read no rows,
+    /// and a write's own target is not a read.
+    ///
+    /// Returns:
+    ///     list[str]: The collection names
+    fn read_collections(&self) -> Vec<String> {
+        self.inner.read_collections()
     }
 
     /// Check if this is a DELETE statement.
