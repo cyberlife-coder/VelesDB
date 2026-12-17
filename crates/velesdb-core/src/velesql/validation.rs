@@ -131,12 +131,21 @@ impl QueryValidator {
         super::validation_match_order::validate_match_order_by(clause)
     }
 
-    /// Validates a single SELECT statement (main or compound operand).
+    /// Validates a single SELECT statement (main or compound operand): its
+    /// `LIMIT` against the ceiling, then its clauses.
     fn validate_select(
         stmt: &super::ast::SelectStatement,
         config: &ValidationConfig,
     ) -> Result<(), ValidationError> {
         validate_limit(stmt.limit)?;
+        Self::validate_select_clauses(stmt, config)
+    }
+
+    /// Validates the clauses of a SELECT statement.
+    fn validate_select_clauses(
+        stmt: &super::ast::SelectStatement,
+        config: &ValidationConfig,
+    ) -> Result<(), ValidationError> {
         if let Some(ref condition) = stmt.where_clause {
             Self::validate_condition(condition, stmt.limit, config)?;
         }
