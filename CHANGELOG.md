@@ -9,6 +9,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (core, REST server, CLI, Tauri, Python, mobile, WASM,
+  TypeScript SDK): a request above a result ceiling is refused, not cut**
+  (core, 2026-12-14).
+  In 8.2.0 a `LIMIT`, `k` or `top_k` above `search.max_results` (1,000 by
+  default) was cut to it without a word — `LIMIT 10000` returned 1,000
+  rows — and so was a statement without a `LIMIT` that produced more rows
+  (a `MATCH ... RETURN`, a compound); every engine, a collection opened on
+  its own and the WASM executor included, cut a `LIMIT` above
+  `MAX_SELECT_LIMIT` (100,000) to it. After: a `Database`, and every
+  collection it serves, refuses a request for more rows than
+  `search.max_results` with `VELES-027` (`GuardRailKind::Capacity`, a
+  caller error: HTTP 400 on the REST server, 422 on `/query`), naming the
+  ceiling and how to
+  raise it, even when fewer rows match; a statement that would hand back
+  more rows is refused too. Every engine refuses a `LIMIT` above
+  `MAX_SELECT_LIMIT` at validation with `V024`
+  (`ValidationErrorKind::LimitAboveCeiling`). The surfaces: `VelesQL`
+  through `Database::execute_query` and a collection's `execute_query` /
+  `execute_query_str` (REST `/query`, the CLI, Tauri, Python, mobile), the
+  `k` of every typed-collection search (REST `/search` and its batch, the
+  SDKs' `search`, `text_search`, `hybrid_search`, `sparse_search`,
+  `multi_query_search`, ...), the MATCH entry points (`execute_match`,
+  `match_query_ordered`, `Database::match_query`, REST `/match`), and the
+  WASM executor and the TypeScript SDK's WASM-backend `query()` (`V024`
+  only, a `QueryError` in the SDK: neither has `search.max_results`). A LIMIT-less
+  aggregation in the WASM executor returns every group, past 100,000 too.
+  Unchanged: a collection opened without a `Database` has no
+  `search.max_results` ceiling; the page size of a scroll is still bounded
+  by it. Migration: ask for at most the ceiling and page with `OFFSET`, or
+  raise `search.max_results` (at most 10,000).
+
 - **BREAKING (core, REST server, CLI, Tauri, Python, mobile): a `NEAR` row
   carries the score of its stored vector at every `LIMIT`** (core,
   2026-12-14). In 8.2.0 the score of a row depended on how deep the search

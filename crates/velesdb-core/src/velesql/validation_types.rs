@@ -162,6 +162,9 @@ pub enum ValidationErrorKind {
     /// Vector groups need ranked base rows. A RIGHT or FULL JOIN can emit
     /// rows without a base point to score.
     UnscoredOuterGroup,
+    /// A `LIMIT` above [`MAX_SELECT_LIMIT`](super::MAX_SELECT_LIMIT), the
+    /// most rows any engine returns: refused rather than cut to it.
+    LimitAboveCeiling,
 }
 
 impl ValidationErrorKind {
@@ -189,6 +192,7 @@ impl ValidationErrorKind {
             Self::InvalidHaving => "V018",
             Self::CompoundAggregation => "V019",
             Self::UnscoredOuterGroup => "V020",
+            Self::LimitAboveCeiling => "V024",
         }
     }
 
@@ -225,6 +229,7 @@ impl ValidationErrorKind {
             Self::UnscoredOuterGroup => {
                 "Vector GROUP BY with RIGHT or FULL JOIN cannot rank rows without a base point"
             }
+            Self::LimitAboveCeiling => "LIMIT is above the most rows any engine returns",
         }
     }
 }

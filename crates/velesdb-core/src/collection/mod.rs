@@ -49,6 +49,8 @@ pub(crate) mod payload_mirror;
 #[cfg(feature = "persistence")]
 pub(crate) mod payload_size;
 #[cfg(feature = "persistence")]
+mod result_ceiling;
+#[cfg(feature = "persistence")]
 pub mod search;
 #[cfg(feature = "persistence")]
 pub mod streaming;

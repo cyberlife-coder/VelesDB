@@ -490,8 +490,9 @@ pub enum GuardRailKind {
     /// A query used more memory than `memory_limit_bytes`.
     Memory,
     /// A request would cross a configured capacity: `max_collections`,
-    /// `max_dimensions`, `max_vectors_per_collection`, `max_payload_size` or
-    /// `max_perfect_mode_vectors`.
+    /// `max_dimensions`, `max_vectors_per_collection`, `max_payload_size`,
+    /// `max_perfect_mode_vectors`, or `search.max_results` (the most rows one
+    /// request returns).
     Capacity,
     /// The client sent more queries per second than `rate_limit_qps`.
     RateLimit,

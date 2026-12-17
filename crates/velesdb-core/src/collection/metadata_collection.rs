@@ -224,10 +224,10 @@ impl MetadataCollection {
     ///
     /// Returns an error if storage retrieval fails.
     pub fn text_search(&self, query: &str, k: usize) -> Result<Vec<SearchResult>> {
-        // `search.max_results` bounds the caller-visible row count (#2591);
-        // `usize::MAX` when no `Database` pushed a cap at open.
+        // `search.max_results` bounds the caller-visible row count (#2591):
+        // a `k` above it is refused; no `Database`, no ceiling.
         self.inner
-            .text_search(query, k.min(self.inner.runtime_max_results()))
+            .text_search(query, self.inner.admit_result_rows(k)?)
     }
 
     /// Performs vector similarity search.
@@ -239,8 +239,7 @@ impl MetadataCollection {
     ///
     /// Returns an error if the search fails.
     pub fn search(&self, query: &[f32], k: usize) -> Result<Vec<SearchResult>> {
-        self.inner
-            .search(query, k.min(self.inner.runtime_max_results()))
+        self.inner.search(query, self.inner.admit_result_rows(k)?)
     }
 
     // -------------------------------------------------------------------------
@@ -257,9 +256,9 @@ impl MetadataCollection {
         query: &crate::velesql::Query,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<Vec<SearchResult>> {
-        let mut results = self.inner.execute_query(query, params)?;
-        results.truncate(self.inner.runtime_max_results());
-        Ok(results)
+        self.inner.admit_statement(query)?;
+        let results = self.inner.execute_query(query, params)?;
+        self.inner.admitted(results)
     }
 
     /// Executes a raw VelesQL string.
@@ -272,8 +271,7 @@ impl MetadataCollection {
         sql: &str,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<Vec<SearchResult>> {
-        let mut results = self.inner.execute_query_str(sql, params)?;
-        results.truncate(self.inner.runtime_max_results());
-        Ok(results)
+        let query = self.inner.parse_query(sql)?;
+        self.execute_query(&query, params)
     }
 }

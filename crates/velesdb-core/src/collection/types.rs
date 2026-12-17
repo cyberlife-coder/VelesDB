@@ -726,7 +726,7 @@ impl Collection {
     }
 
     /// The configured per-query result ceiling; `usize::MAX` when nothing was
-    /// pushed (a direct `Collection::create`/`open`), making the clamp a no-op.
+    /// pushed (a direct `Collection::create`/`open`), which has no ceiling.
     pub(crate) fn runtime_max_results(&self) -> usize {
         self.runtime
             .runtime_max_results

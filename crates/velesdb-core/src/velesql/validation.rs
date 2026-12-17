@@ -25,6 +25,24 @@ pub use super::validation_types::{
 /// - Complexity budget enforcement (AST depth, LIKE/ILIKE terms, graph hops)
 pub struct QueryValidator;
 
+/// Refuses (`V024`) a `LIMIT` above [`MAX_SELECT_LIMIT`](super::MAX_SELECT_LIMIT):
+/// no engine returns more rows, and a larger `LIMIT` used to be cut to it
+/// without a word. Every engine validates, the WASM executor included.
+fn validate_limit(limit: Option<u64>) -> Result<(), ValidationError> {
+    match limit {
+        Some(limit) if limit > super::MAX_SELECT_LIMIT => Err(ValidationError::new(
+            ValidationErrorKind::LimitAboveCeiling,
+            None,
+            format!("LIMIT {limit}"),
+            format!(
+                "LIMIT {limit} asks for more; ask for at most {} rows (MAX_SELECT_LIMIT)",
+                super::MAX_SELECT_LIMIT
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
 impl QueryValidator {
     /// Validates a query with default configuration.
     ///
@@ -109,6 +127,7 @@ impl QueryValidator {
     /// an `ORDER BY` the MATCH executor cannot sort by (the rule lives in
     /// `validation_match_order.rs`).
     pub fn validate_match_clause(clause: &super::MatchClause) -> Result<(), ValidationError> {
+        validate_limit(clause.return_clause.limit)?;
         super::validation_match_order::validate_match_order_by(clause)
     }
 
@@ -117,6 +136,7 @@ impl QueryValidator {
         stmt: &super::ast::SelectStatement,
         config: &ValidationConfig,
     ) -> Result<(), ValidationError> {
+        validate_limit(stmt.limit)?;
         if let Some(ref condition) = stmt.where_clause {
             Self::validate_condition(condition, stmt.limit, config)?;
         }

@@ -22,6 +22,10 @@ pub(crate) use context::ExecutedStrategyCell;
 mod limits;
 #[cfg(feature = "persistence")]
 mod resilience;
+#[cfg(feature = "persistence")]
+mod result_ceiling;
+#[cfg(feature = "persistence")]
+pub(crate) use result_ceiling::{admit_match_clause, admit_result_rows, admit_statement};
 #[cfg(all(test, feature = "persistence"))]
 mod resilience_tests;
 

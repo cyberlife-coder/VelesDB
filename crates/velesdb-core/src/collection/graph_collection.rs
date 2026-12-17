@@ -618,10 +618,10 @@ impl GraphCollection {
     /// has no embeddings, or `Error::DimensionMismatch` if the query
     /// dimension is wrong.
     pub fn search_by_embedding(&self, query: &[f32], k: usize) -> Result<Vec<SearchResult>> {
-        // `search.max_results` bounds the caller-visible row count (#2591);
-        // `usize::MAX` when no `Database` pushed a cap at open.
+        // `search.max_results` bounds the caller-visible row count (#2591):
+        // a `k` above it is refused; no `Database`, no ceiling.
         self.inner
-            .search_by_embedding(query, k.min(self.inner.runtime_max_results()))
+            .search_by_embedding(query, self.inner.admit_result_rows(k)?)
     }
 
     /// Alias for [`search_by_embedding`](Self::search_by_embedding).

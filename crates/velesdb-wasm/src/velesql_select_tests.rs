@@ -123,3 +123,14 @@ fn test_select_near_scales_with_hashmap_lookup() {
         assert!(row.id() < 500, "id should come from seeded range");
     }
 }
+
+/// A LIMIT-less aggregation hands back every group, past
+/// `MAX_SELECT_LIMIT` too: the window cuts no row the statement did not ask
+/// to cut (a `LIMIT` above that ceiling is refused at validation, `V024`).
+#[test]
+fn a_limitless_window_keeps_every_row_past_the_select_ceiling() {
+    let ceiling = usize::try_from(velesdb_core::velesql::MAX_SELECT_LIMIT).expect("test: ceiling");
+    let stmt = parse_query("SELECT cat, COUNT(*) FROM docs GROUP BY cat").select;
+    let rows = apply_limit_offset(&stmt, vec![(); ceiling + 1], u64::MAX);
+    assert_eq!(rows.len(), ceiling + 1);
+}

@@ -1910,7 +1910,8 @@ Exceptions (no implicit `LIMIT 10`):
 
 - `MATCH ... RETURN` graph queries return all matching rows, bounded by the
   cardinality guard-rail (`max_cardinality`, 100 000 rows by default): a walk
-  that would hold more rows is refused with `VELES-027`, never cut short. A
+  that would hold more rows is refused with `VELES-027`, never cut short, as
+  is one that would hand back more than the result ceiling below. A
   `LIMIT` stops the walk early only when no `ORDER BY` reorders the rows;
   under an `ORDER BY` every row is ranked before the `LIMIT` applies;
 - compound queries (`UNION` / `INTERSECT` / `EXCEPT`) evaluate their operands
@@ -1920,12 +1921,24 @@ Exceptions (no implicit `LIMIT 10`):
 Always specify `LIMIT` explicitly — both to bound vector search and for
 exhaustive retrieval beyond the default 10 rows.
 
-**Result ceiling.** A statement hands back at most `search.max_results`
-rows (1,000 by default; see [Configuration](guides/CONFIGURATION.md)). A
-`LIMIT` above the ceiling is clamped to it without an error or a warning:
-`LIMIT 10000` on a collection of 10,000 rows returns the first 1,000 rows
-of its order. The ceiling counts the rows returned, after `ORDER BY`,
-`OFFSET` and `LIMIT`; a deployment that reads deeper pages raises it.
+**Result ceilings.** No engine cuts a result to a ceiling without a word:
+a request above one is refused.
+
+- Every engine — a `Database`, a collection opened on its own, the WASM
+  executor — refuses a `LIMIT` above `MAX_SELECT_LIMIT` (100,000) at
+  validation, with `V024`.
+- A `Database` hands back at most `search.max_results` rows per request
+  (1,000 by default, at most 10,000; see
+  [Configuration](guides/CONFIGURATION.md)), through `VelesQL` and through
+  the collections it serves alike. A `LIMIT` above it, or the `k` / `top_k`
+  of a search, is refused with `VELES-027` (a guard-rail error that names
+  the ceiling and how to raise it), even when fewer rows match. A statement
+  without a `LIMIT` that would hand back more rows — a `MATCH ... RETURN`,
+  a compound, a SELECT whose default `LIMIT 10` is above a smaller ceiling
+  — is refused too. The ceiling counts the rows returned, after `ORDER BY`,
+  `OFFSET` and `LIMIT`; a deployment that reads deeper pages raises it.
+- A collection opened without a `Database` (`Collection::open`,
+  `VectorCollection::create`) has no `search.max_results` ceiling.
 
 ---
 

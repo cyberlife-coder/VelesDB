@@ -19,11 +19,11 @@ impl GraphCollection {
         query: &crate::velesql::Query,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<Vec<SearchResult>> {
-        // `search.max_results` bounds the caller-visible row count (#2591);
-        // `usize::MAX` when no `Database` pushed a cap at open.
-        let mut results = self.inner.execute_query(query, params)?;
-        results.truncate(self.inner.runtime_max_results());
-        Ok(results)
+        // `search.max_results` bounds the caller-visible row count (#2591):
+        // above it the request is refused; no `Database`, no ceiling.
+        self.inner.admit_statement(query)?;
+        let results = self.inner.execute_query(query, params)?;
+        self.inner.admitted(results)
     }
 
     /// Executes a query with instrumentation and returns plan + actual stats.
@@ -52,9 +52,8 @@ impl GraphCollection {
         sql: &str,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<Vec<SearchResult>> {
-        let mut results = self.inner.execute_query_str(sql, params)?;
-        results.truncate(self.inner.runtime_max_results());
-        Ok(results)
+        let query = self.inner.parse_query(sql)?;
+        self.execute_query(&query, params)
     }
 
     /// Executes a MATCH graph pattern query.
@@ -67,9 +66,9 @@ impl GraphCollection {
         match_clause: &crate::velesql::MatchClause,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<Vec<MatchResult>> {
-        let mut results = self.inner.execute_match(match_clause, params)?;
-        results.truncate(self.inner.runtime_max_results());
-        Ok(results)
+        self.inner.admit_match(match_clause)?;
+        let results = self.inner.execute_match(match_clause, params)?;
+        self.inner.admitted(results)
     }
 
     /// Executes a MATCH query with vector similarity scoring: a row is kept
@@ -88,14 +87,14 @@ impl GraphCollection {
         similarity_threshold: Option<f32>,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<Vec<MatchResult>> {
-        let mut results = self.inner.execute_match_with_similarity(
+        self.inner.admit_match(match_clause)?;
+        let results = self.inner.execute_match_with_similarity(
             match_clause,
             query_vector,
             similarity_threshold,
             params,
         )?;
-        results.truncate(self.inner.runtime_max_results());
-        Ok(results)
+        self.inner.admitted(results)
     }
 
     /// Executes a MATCH query through the cost-based planner, returning ordered
@@ -114,8 +113,8 @@ impl GraphCollection {
         match_clause: &crate::velesql::MatchClause,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<Vec<MatchResult>> {
-        let mut results = self.inner.match_query_ordered(match_clause, params)?;
-        results.truncate(self.inner.runtime_max_results());
-        Ok(results)
+        self.inner.admit_match(match_clause)?;
+        let results = self.inner.match_query_ordered(match_clause, params)?;
+        self.inner.admitted(results)
     }
 }

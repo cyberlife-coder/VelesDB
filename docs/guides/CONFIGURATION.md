@@ -70,7 +70,10 @@ To point at a file anywhere else, pass it explicitly:
 > entry point is guaranteed to follow it yet; #2430 tracks the audit.
 > `search.max_results` is wired too (#2591): it is the ceiling on the rows a
 > single search call or `VelesQL` query (`SELECT`, `MATCH` `RETURN`,
-> compounds) hands back — a caller `k`/`LIMIT` below the ceiling still wins.
+> compounds) hands back. A `k`, `top_k` or `LIMIT` above it is refused with
+> `VELES-027`, naming the ceiling, as is a statement without `LIMIT` that
+> would return more rows; nothing is cut. A collection opened without a
+> `Database` has no such ceiling.
 > Everything else
 > below is parsed and validated but **not** wired:
 > `search.query_timeout_ms`, `[quantization]`, `hnsw.max_layers` and
@@ -573,7 +576,7 @@ it (see the note under "What the engine actually applies", #2303).
 |-----|------|---------|-------------|
 | `default_mode` | string | `"balanced"` | Default search mode |
 | `ef_search` | int? | `null` | ef_search override (if null, uses mode value) |
-| `max_results` | int | `1000` | Maximum results per query |
+| `max_results` | int | `1000` | Most rows one request returns (1–10000); a request above it is refused |
 | `query_timeout_ms` | int | `30000` | Timeout in ms |
 
 ### Section [hnsw]

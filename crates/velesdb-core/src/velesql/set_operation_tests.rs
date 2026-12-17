@@ -244,8 +244,9 @@ fn the_better_duplicate_brings_its_component_scores() {
     }
 }
 
-/// An explicit LIMIT above the engine's ceiling is held to it, as a SELECT's
-/// is.
+/// An explicit LIMIT above the ceiling a caller passes is held to it.
+/// Validation refuses a LIMIT above the engine's ceiling (`V024`) before a
+/// compound runs; this bound is the executor's own backstop.
 #[test]
 fn an_explicit_limit_is_held_to_the_ceiling() {
     let query = parse("SELECT * FROM a UNION ALL SELECT * FROM b LIMIT 200000");

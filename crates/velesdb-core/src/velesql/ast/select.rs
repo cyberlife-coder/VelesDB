@@ -27,8 +27,8 @@ use super::with_clause::WithClause;
 ///   outer `LIMIT` caps the merged result.
 pub const DEFAULT_SELECT_LIMIT: u64 = 10;
 
-/// The largest `LIMIT` any engine honours: a larger one is capped to it, as
-/// is the fetch of a compound operand or a JOIN side.
+/// The largest `LIMIT` any engine honours: validation refuses a larger one
+/// (`V024`). The fetch of a compound operand or a JOIN side is capped to it.
 pub const MAX_SELECT_LIMIT: u64 = 100_000;
 
 /// DISTINCT mode for SELECT queries (EPIC-052 US-001).

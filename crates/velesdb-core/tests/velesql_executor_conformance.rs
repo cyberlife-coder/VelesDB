@@ -343,7 +343,7 @@ fn test_velesql_executor_conformance_number_cases_hold_on_every_path() {
             .expect("test: filler");
         let setup: &[&str] = match path {
             "secondary index" => &["CREATE INDEX ON nums (x)"],
-            "payload mirror" => &["SELECT * FROM nums WHERE x = 7.25 LIMIT 5000"; 3],
+            "payload mirror" => &["SELECT * FROM nums WHERE x = 7.25 LIMIT 1000"; 3],
             _ => &[],
         };
         for sql in setup {

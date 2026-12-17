@@ -477,14 +477,17 @@ impl Database {
             return self.execute_query_gated(&rewritten, params, probe, decisions);
         }
         crate::velesql::QueryValidator::validate(query)?;
-        let authorized = self.authorize_statement(query, params, decisions)?;
-        let mut results = self.execute_query_inner(&authorized, params, probe, decisions)?;
         // `search.max_results` is the deployment-wide ceiling on the rows one
-        // query hands back (#2591). It clamps here, at the outermost boundary,
-        // rather than inside the engine: compound operands, JOIN stages and
-        // MATCH candidate pools keep their own fetch windows, and only what
-        // the caller receives is bounded.
-        results.truncate(self.config.search.max_results);
+        // query hands back (#2591): a `LIMIT` above it is refused before the
+        // statement runs, a result that would pass it after — never cut. It
+        // holds at this outermost boundary, not inside the engine: compound
+        // operands, JOIN stages and MATCH candidate pools keep their own
+        // fetch windows, and only what the caller receives is bounded.
+        let ceiling = self.config.search.max_results;
+        crate::guardrails::admit_statement(query, ceiling)?;
+        let authorized = self.authorize_statement(query, params, decisions)?;
+        let results = self.execute_query_inner(&authorized, params, probe, decisions)?;
+        crate::guardrails::admit_result_rows(results.len(), ceiling)?;
         Ok(results)
     }
 
@@ -672,18 +675,21 @@ impl Database {
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<(Vec<SearchResult>, u64, u64)> {
         let query = authorized.query();
+        crate::guardrails::admit_statement(query, self.config.search.max_results)?;
         let coll = self.resolve_read_target(authorized, MATCH_TARGET_MISSING)?;
         let sources = self.match_sources(query.match_clause.as_ref())?;
         let counted = coll.execute_query_counted_reading(query, params, &sources)?;
-        let (mut results, nodes_visited, edges_traversed) = (
+        // MATCH `RETURN` has no implicit LIMIT: a walk that would hand back
+        // more rows than `search.max_results` is refused (#2591).
+        crate::guardrails::admit_result_rows(
+            counted.results.len(),
+            self.config.search.max_results,
+        )?;
+        Ok((
             counted.results,
             counted.nodes_visited,
             counted.edges_traversed,
-        );
-        // MATCH `RETURN` has no implicit LIMIT — `search.max_results` is the
-        // ceiling that bounds it (#2591).
-        results.truncate(self.config.search.max_results);
-        Ok((results, nodes_visited, edges_traversed))
+        ))
     }
 
     /// Executes a query and returns graph-traversal counters for EXPLAIN ANALYZE.
@@ -739,7 +745,9 @@ impl Database {
             run(query)?
         };
         if let Some(joined) = joined {
-            joined.finish(&first, rows.len().min(self.config.search.max_results))?;
+            let page =
+                crate::guardrails::admit_result_rows(rows.len(), self.config.search.max_results)?;
+            joined.finish(&first, page)?;
         }
         Ok(rows)
     }

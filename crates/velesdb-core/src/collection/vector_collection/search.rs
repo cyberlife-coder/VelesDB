@@ -8,28 +8,27 @@ use crate::point::SearchResult;
 use super::VectorCollection;
 
 impl VectorCollection {
-    /// `k` clamped to the configured `search.max_results` ceiling (#2591).
-    ///
-    /// `usize::MAX` (a no-op clamp) unless a `Database` pushed a cap at open —
-    /// a direct `VectorCollection::create`/`open` caller keeps the full `k`.
-    /// Row-returning query surfaces (`execute_query`, `execute_match`, ...)
-    /// instead truncate their result vector to the same value, so compound
-    /// operands and MATCH candidate pools keep their own fetch windows inside
-    /// the engine.
-    fn capped_k(&self, k: usize) -> usize {
-        k.min(self.inner.runtime_max_results())
+    /// `k`, refused when it is above the `search.max_results` ceiling a
+    /// `Database` pushed at open (#2591); a direct
+    /// `VectorCollection::create`/`open` has no ceiling. The row-returning
+    /// query surfaces (`execute_query`, `execute_match`, ...) refuse a
+    /// `LIMIT` above it, and a result that would pass it.
+    fn admit_k(&self, k: usize) -> Result<usize> {
+        self.inner.admit_result_rows(k)
     }
 
     /// Performs kNN vector search using the HNSW index.
     ///
-    /// Returns the `k` nearest neighbors ordered by ascending distance,
-    /// at most `search.max_results` rows when the collection was opened
-    /// through a `Database` carrying that config.
+    /// Returns the `k` nearest neighbors ordered by ascending distance. A
+    /// collection opened through a `Database` refuses a `k` above its
+    /// `search.max_results`.
     ///
     /// # Errors
     ///
     /// - Returns an error if the query dimension does not match the collection.
     /// - Returns an error if the HNSW index is not initialized.
+    /// - Returns [`crate::Error::GuardRail`] if `k` is above the
+    ///   `search.max_results` ceiling.
     ///
     /// # Examples
     ///
@@ -43,7 +42,7 @@ impl VectorCollection {
     /// # Ok::<(), velesdb_core::Error>(())
     /// ```
     pub fn search(&self, query: &[f32], k: usize) -> Result<Vec<SearchResult>> {
-        self.inner.search(query, self.capped_k(k))
+        self.inner.search(query, self.admit_k(k)?)
     }
 
     /// Performs full-text BM25 search over indexed payload fields.
@@ -63,7 +62,7 @@ impl VectorCollection {
     /// # Ok::<(), velesdb_core::Error>(())
     /// ```
     pub fn text_search(&self, query: &str, k: usize) -> Result<Vec<SearchResult>> {
-        self.inner.text_search(query, self.capped_k(k))
+        self.inner.text_search(query, self.admit_k(k)?)
     }
 
     /// Performs kNN search with an explicit `ef_search` override.
@@ -80,7 +79,7 @@ impl VectorCollection {
         ef_search: usize,
     ) -> Result<Vec<SearchResult>> {
         self.inner
-            .search_with_ef(query, self.capped_k(k), ef_search)
+            .search_with_ef(query, self.admit_k(k)?, ef_search)
     }
 
     /// Performs kNN search with a specific [`crate::SearchQuality`] profile.
@@ -99,7 +98,7 @@ impl VectorCollection {
         quality: crate::SearchQuality,
     ) -> Result<Vec<SearchResult>> {
         self.inner
-            .search_with_quality(query, self.capped_k(k), quality)
+            .search_with_quality(query, self.admit_k(k)?, quality)
     }
 
     /// Performs kNN search with a metadata filter applied post-retrieval.
@@ -118,7 +117,7 @@ impl VectorCollection {
         filter: &crate::filter::Filter,
     ) -> Result<Vec<SearchResult>> {
         self.inner
-            .search_with_filter(query, self.capped_k(k), filter)
+            .search_with_filter(query, self.admit_k(k)?, filter)
     }
 
     /// Performs kNN search with a [`crate::SearchQuality`] profile and a
@@ -144,7 +143,7 @@ impl VectorCollection {
         filter: &crate::filter::Filter,
     ) -> Result<Vec<SearchResult>> {
         self.inner
-            .search_with_quality_and_filter(query, self.capped_k(k), quality, filter)
+            .search_with_quality_and_filter(query, self.admit_k(k)?, quality, filter)
     }
 
     /// Dense kNN search with every optional knob at once — the one dispatch
@@ -192,7 +191,7 @@ impl VectorCollection {
         query: &[f32],
         k: usize,
     ) -> Result<Vec<crate::scored_result::ScoredResult>> {
-        self.inner.search_ids(query, self.capped_k(k))
+        self.inner.search_ids(query, self.admit_k(k)?)
     }
 
     /// Full-text search with metadata filter.
@@ -207,7 +206,7 @@ impl VectorCollection {
         filter: &crate::filter::Filter,
     ) -> Result<Vec<SearchResult>> {
         self.inner
-            .text_search_with_filter(query, self.capped_k(k), filter)
+            .text_search_with_filter(query, self.admit_k(k)?, filter)
     }
 
     /// Performs hybrid search combining vector kNN and BM25 full-text via RRF fusion.
@@ -236,7 +235,7 @@ impl VectorCollection {
         alpha: Option<f32>,
     ) -> Result<Vec<SearchResult>> {
         self.inner
-            .hybrid_search(vector, text, self.capped_k(k), alpha, None)
+            .hybrid_search(vector, text, self.admit_k(k)?, alpha, None)
     }
 
     /// Performs hybrid search (vector + BM25) with a metadata filter.
@@ -254,7 +253,7 @@ impl VectorCollection {
         filter: &crate::filter::Filter,
     ) -> Result<Vec<SearchResult>> {
         self.inner
-            .hybrid_search_with_filter(vector, text, self.capped_k(k), alpha, filter, None)
+            .hybrid_search_with_filter(vector, text, self.admit_k(k)?, alpha, filter, None)
     }
 
     /// Performs hybrid search (vector + BM25) with an explicit RRF constant.
@@ -276,7 +275,7 @@ impl VectorCollection {
         rrf_k: Option<u32>,
     ) -> Result<Vec<SearchResult>> {
         self.inner
-            .hybrid_search(vector, text, self.capped_k(k), alpha, rrf_k)
+            .hybrid_search(vector, text, self.admit_k(k)?, alpha, rrf_k)
     }
 
     /// Performs hybrid search (vector + BM25) with a metadata filter and an
@@ -300,7 +299,7 @@ impl VectorCollection {
         filter: &crate::filter::Filter,
     ) -> Result<Vec<SearchResult>> {
         self.inner
-            .hybrid_search_with_filter(vector, text, self.capped_k(k), alpha, filter, rrf_k)
+            .hybrid_search_with_filter(vector, text, self.admit_k(k)?, alpha, filter, rrf_k)
     }
 
     /// Performs batch kNN search with per-query metadata filters.
@@ -335,7 +334,7 @@ impl VectorCollection {
         filters: &[Option<crate::filter::Filter>],
     ) -> Result<Vec<Vec<SearchResult>>> {
         self.inner
-            .search_batch_with_filters(queries, self.capped_k(k), filters)
+            .search_batch_with_filters(queries, self.admit_k(k)?, filters)
     }
 
     /// Performs batch kNN search without filters, optimized for throughput.
@@ -364,7 +363,7 @@ impl VectorCollection {
         queries: &[&[f32]],
         k: usize,
     ) -> Result<Vec<Vec<SearchResult>>> {
-        self.inner.search_batch_parallel(queries, self.capped_k(k))
+        self.inner.search_batch_parallel(queries, self.admit_k(k)?)
     }
 
     /// Performs multi-query search fusing results from multiple query vectors.
@@ -381,7 +380,7 @@ impl VectorCollection {
         filter: Option<&crate::filter::Filter>,
     ) -> Result<Vec<SearchResult>> {
         self.inner
-            .multi_query_search(queries, self.capped_k(k), strategy, filter)
+            .multi_query_search(queries, self.admit_k(k)?, strategy, filter)
     }
 
     /// Performs multi-query search returning only IDs and fused scores.
@@ -397,7 +396,7 @@ impl VectorCollection {
         strategy: crate::fusion::FusionStrategy,
     ) -> Result<Vec<(u64, f32)>> {
         self.inner
-            .multi_query_search_ids(queries, self.capped_k(k), strategy)
+            .multi_query_search_ids(queries, self.admit_k(k)?, strategy)
     }
 
     /// Performs sparse-only search on the named index.
@@ -413,7 +412,7 @@ impl VectorCollection {
         index_name: &str,
     ) -> Result<Vec<SearchResult>> {
         crate::validation::validate_sparse_vector_is_finite(query)?;
-        let k = self.capped_k(k);
+        let k = self.admit_k(k)?;
         self.inner.sparse_hits(index_name, query, k, None, None)
     }
 
@@ -435,7 +434,7 @@ impl VectorCollection {
         filter: &crate::filter::Filter,
     ) -> Result<Vec<SearchResult>> {
         crate::validation::validate_sparse_vector_is_finite(query)?;
-        let k = self.capped_k(k);
+        let k = self.admit_k(k)?;
         self.inner
             .sparse_hits(index_name, query, k, Some(filter), None)
     }
@@ -486,7 +485,7 @@ impl VectorCollection {
         self.inner.hybrid_sparse_search_inner(
             dense_vector,
             sparse_query,
-            self.capped_k(k),
+            self.admit_k(k)?,
             strategy,
             filter,
             index_name,
@@ -504,11 +503,9 @@ impl VectorCollection {
         match_clause: &crate::velesql::MatchClause,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> crate::error::Result<Vec<crate::collection::search::query::match_exec::MatchResult>> {
-        let mut results = self.inner.execute_match(match_clause, params)?;
-        // `search.max_results` bounds the RETURN set (#2591); the executor's
-        // own post-sort LIMIT ran upstream.
-        results.truncate(self.inner.runtime_max_results());
-        Ok(results)
+        self.inner.admit_match(match_clause)?;
+        let results = self.inner.execute_match(match_clause, params)?;
+        self.inner.admitted(results)
     }
 
     /// Executes a MATCH query with vector similarity filtering: a row is kept
@@ -527,14 +524,14 @@ impl VectorCollection {
         threshold: Option<f32>,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> crate::error::Result<Vec<crate::collection::search::query::match_exec::MatchResult>> {
-        let mut results = self.inner.execute_match_with_similarity(
+        self.inner.admit_match(match_clause)?;
+        let results = self.inner.execute_match_with_similarity(
             match_clause,
             query_vector,
             threshold,
             params,
         )?;
-        results.truncate(self.inner.runtime_max_results());
-        Ok(results)
+        self.inner.admitted(results)
     }
 
     /// Executes a MATCH query through the cost-based planner, returning ordered
@@ -551,9 +548,9 @@ impl VectorCollection {
         match_clause: &crate::velesql::MatchClause,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> crate::error::Result<Vec<crate::collection::search::query::match_exec::MatchResult>> {
-        let mut results = self.inner.match_query_ordered(match_clause, params)?;
-        results.truncate(self.inner.runtime_max_results());
-        Ok(results)
+        self.inner.admit_match(match_clause)?;
+        let results = self.inner.match_query_ordered(match_clause, params)?;
+        self.inner.admitted(results)
     }
 
     /// Executes an aggregation query (GROUP BY / COUNT / SUM / AVG / MIN / MAX).
@@ -584,9 +581,9 @@ impl VectorCollection {
         query: &crate::velesql::Query,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<Vec<SearchResult>> {
-        let mut results = self.inner.execute_query(query, params)?;
-        results.truncate(self.inner.runtime_max_results());
-        Ok(results)
+        self.inner.admit_statement(query)?;
+        let results = self.inner.execute_query(query, params)?;
+        self.inner.admitted(results)
     }
 
     /// Executes a query with instrumentation and returns plan + actual stats.
@@ -694,9 +691,8 @@ impl VectorCollection {
         sql: &str,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<Vec<SearchResult>> {
-        let mut results = self.inner.execute_query_str(sql, params)?;
-        results.truncate(self.inner.runtime_max_results());
-        Ok(results)
+        let query = self.inner.parse_query(sql)?;
+        self.execute_query(&query, params)
     }
 
     /// Reorders HNSW graph nodes in BFS traversal order for improved cache locality.

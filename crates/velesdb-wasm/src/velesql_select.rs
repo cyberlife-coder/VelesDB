@@ -684,12 +684,9 @@ pub(crate) fn apply_limit_offset<T>(
     default_limit: u64,
 ) -> Vec<T> {
     let offset = usize::try_from(stmt.offset.unwrap_or(0)).unwrap_or(usize::MAX);
-    // A LIMIT past the ceiling is capped to it, as core caps it.
-    let limit = stmt
-        .limit
-        .unwrap_or(default_limit)
-        .min(velesdb_core::velesql::MAX_SELECT_LIMIT);
-    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    // No LIMIT above `MAX_SELECT_LIMIT` reaches here: validation refuses it
+    // (`V024`). A LIMIT-less aggregation keeps every group.
+    let limit = usize::try_from(stmt.limit.unwrap_or(default_limit)).unwrap_or(usize::MAX);
     rows.into_iter().skip(offset).take(limit).collect()
 }
 
