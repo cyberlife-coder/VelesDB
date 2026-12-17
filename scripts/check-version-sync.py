@@ -429,6 +429,14 @@ def _current_version(pattern: str, text: str) -> "str | None":
     return "/".join(found) if found else None
 
 
+def last_updated_memory(text: str) -> "re.Match[str] | None":
+    """The memory version of a `Last updated:` line, group 1: the first
+    `velesdb-memory X.Y.Z` of the first such line. The one locator the reader
+    below and the bumper's writer share, so a line that names two memory
+    versions is written and read at the same place."""
+    return re.search(r"Last updated:[^\n]*?velesdb-memory\s+(\d+\.\d+\.\d+)", text)
+
+
 def _read_doc_last_updated_memory_version(path: Path) -> str:
     """The `velesdb-memory X.Y.Z` half of a `Last updated: ... (vA.B.C;
     velesdb-memory X.Y.Z)` header.
@@ -437,8 +445,7 @@ def _read_doc_last_updated_memory_version(path: Path) -> str:
     workspace version in the same parenthetical: one reader can only return
     one value, and the unread half is the one that drifts.
     """
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"Last updated:[^\n]*velesdb-memory\s+(\d+\.\d+\.\d+)", text)
+    match = last_updated_memory(path.read_text(encoding="utf-8"))
     if not match:
         raise RuntimeError(
             f"No `Last updated: ... (v...; velesdb-memory X.Y.Z)` header in {path}"

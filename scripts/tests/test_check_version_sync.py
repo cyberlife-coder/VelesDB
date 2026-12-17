@@ -155,6 +155,20 @@ class LastUpdatedMemoryVersionTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             cvs._read_doc_last_updated_memory_version(path)
 
+    def test_the_writer_moves_the_occurrence_the_reader_reads(self):
+        # r6 L4: the bumper moved the first `velesdb-memory X.Y.Z` of the line
+        # and the reader read the last, so a line naming two was written at
+        # one place and read at the other.
+        line = "# Matrix\n\nLast updated: 2026-07-30 (v4.2.0; velesdb-memory 0.18.0, the API of velesdb-memory 0.17.1)\n"
+        spec = importlib.util.spec_from_file_location("bump_version_for_sync_l4", SCRIPT_PATH.parent / "bump_version.py")
+        bump = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bump)
+        written = bump.release_rewrite(line, Path("docs/reference/ECOSYSTEM_PARITY.md"), ["doc_last_updated_memory_version"], "0.19.0", bump.release_day())
+        path = _readme(written)
+        self.addCleanup(path.unlink)
+        self.assertEqual(cvs._read_doc_last_updated_memory_version(path), "0.19.0")
+        self.assertIn("velesdb-memory 0.17.1", written)
+
     def test_the_parity_matrix_is_actually_policed(self):
         self.assertIn(
             ("docs/reference/ECOSYSTEM_PARITY.md", "doc_last_updated_memory_version"),

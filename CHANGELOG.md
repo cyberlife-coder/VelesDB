@@ -1642,6 +1642,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request; `scripts/tests/test_docs_only_reach.py` fails if a condition
   comes back on the way to one of them. The compile and test steps of the
   job keep the filter.
+- **The memory `Last updated:` line is written where it is read** (tooling,
+  2026-12-17). On a `Last updated:` line that names two memory versions, the
+  memory bumper moved the first and `check-version-sync.py` read the last:
+  the release wrote one place and the check read the other. Both now locate
+  it through `last_updated_memory` in `check-version-sync.py`, the first
+  `velesdb-memory X.Y.Z` of the line.
 - **A floor above the current version is flagged** (tooling, 2026-12-17).
   Since floors became prose, the docs freshness guard skipped every one,
   including a minimum no release has reached: `Requires velesdb-wasm 9.0.0

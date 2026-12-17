@@ -193,9 +193,17 @@ def _bump_last_updated(text: str, ver: str, date: "datetime.date") -> "tuple[str
 
 
 def _bump_last_updated_memory(text: str, ver: str, date: "datetime.date") -> "tuple[str, int]":
-    """The same for the memory version a `Last updated:` line names."""
-    line = re.search(r"Last updated:[^\n]*velesdb-memory\s+" + VERSION_RE + r"[^\n]*", text)
-    return _move_dated_line(text, line, r"(velesdb-memory\s+)" + VERSION_RE, ver, date)
+    """The same for the memory version a `Last updated:` line names, at the
+    place check-version-sync.py reads it (`last_updated_memory`)."""
+    found = load_version_sync().last_updated_memory(text)
+    if found is None:
+        return text, 0
+    start, end = found.span(1)
+    head, tail = text.rfind("\n", 0, start) + 1, text.find("\n", end)
+    tail = len(text) if tail < 0 else tail
+    old = text[head:tail]
+    new = old[: start - head] + ver + old[end - head :]
+    return text[:head] + (_stamp_date(new, date) if new != old else old) + text[tail:], 1
 
 
 def _move_dated_line(text: str, line: "re.Match[str] | None", pattern: str, ver: str, date: "datetime.date") -> "tuple[str, int]":
