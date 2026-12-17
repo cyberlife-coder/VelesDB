@@ -481,7 +481,9 @@ class DiffModeTests(unittest.TestCase):
         self.assertEqual(repo.verdict(), (0, "PASSED: version stamps are single-sourced.\n"))
 
     def test_a_memory_stamp_is_not_covered_by_a_workspace_release_to_the_same_number(self):
-        repo = self.repo({"crates/velesdb-memory/Cargo.toml": 'version = "8.3.0"\n', "docs/GUIDE.md": self.PAGE})
+        # The memory train declares 0.18.0: the workspace's 8.3.0 is no value
+        # the bumpers write for it, added or edited.
+        repo = self.repo({"docs/GUIDE.md": self.PAGE})
         repo.write({"Cargo.toml": 'version = "8.3.0"\n', "docs/GUIDE.md": self.PAGE + "velesdb-memory 8.3.0 ships it.\n"})
         code, out = repo.verdict()
         self.assertEqual(code, 1, out)
@@ -518,14 +520,17 @@ class DiffModeTests(unittest.TestCase):
 
     def test_a_manifest_that_appears_is_not_a_release(self):
         # Nothing was released before it: there is no earlier version to move from.
-        repo = self.repo({"docs/GUIDE.md": self.PAGE})
+        # A line naming a memory version as history, which no bumper writes,
+        # edited to the new manifest's version: no release covers it.
+        history = "velesdb-memory {} as shipped on that date — a different machine.\n"
+        repo = self.repo({"docs/BENCHMARKS.md": self.PAGE + history.format("0.18.0")})
         repo.git("rm", "-q", "crates/velesdb-memory/Cargo.toml")
         repo.commit("no memory crate")
-        repo.write({"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', "docs/GUIDE.md": self.PAGE + "velesdb-memory 0.19.0 ships it.\n"})
+        repo.write({"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', "docs/BENCHMARKS.md": self.PAGE + history.format("0.19.0")})
         repo.git("add", "-A")
         code, out = repo.verdict()
         self.assertEqual(code, 1, out)
-        self.assertIn("a stamp added", out)
+        self.assertIn("no owning version changes", out)
 
     def test_a_version_that_goes_back_is_not_a_release(self):
         # A branch cut before a release, diffed against the released base:

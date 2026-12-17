@@ -44,6 +44,13 @@ class BumperLineTests(unittest.TestCase):
         repo.write(change)
         return repo.verdict()
 
+    def staged(self, base: "dict[str, str]", change: "dict[str, str]") -> "tuple[int, str]":
+        """The verdict on a change git tracks: a new page is one once added."""
+        repo = self.repo(base)
+        repo.write(change)
+        repo.git("add", "-A")
+        return repo.verdict()
+
     def refused(self, base: "dict[str, str]", change: "dict[str, str]") -> str:
         code, out = self.verdict(base, change)
         self.assertEqual(code, 1, out)
@@ -153,15 +160,41 @@ class BumperLineTests(unittest.TestCase):
         out = self.refused({rel: "# Guide\n\n" + core + memory}, {rel: "# Guide\n\n" + memory + core})
         self.assertIn("a stamp moved past another", out)
 
-    def test_a_second_copy_of_a_stamp_is_a_stamp_added(self):
-        # r6 M1 accepted a memory release that also added a second copy of
-        # the node footer; round 13 refuses it: the base page holds one such
-        # stamp, and no bumper writes a stamp where none was.
+    def test_a_second_copy_of_a_current_stamp_is_accepted(self):
+        # r6 M1: a memory release that also adds a second copy of the node
+        # footer. Round 13 refused it; round 14 accepts an added stamp that
+        # is the line the bumpers write at the head's versions, and refuses
+        # any other.
         rel, footer = "crates/velesdb-node/README.md", self.NODE.format("0.19.0", "0.19.0", "8.2.0")
         page = {rel: "# Node\n\n" + self.NODE.format("0.18.0", "0.18.0", "8.2.0")}
-        for after in ("# Node\n\n" + footer + "\nMore.\n\n" + footer, "# Node\n\n" + footer + "\n" + footer):
+        release = {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n'}
+        for after in ("# Node\n\n" + footer + "\nMore.\n\n" + footer, "# Node\n\n" + footer + "\n" + footer, "# Node\n\n" + footer.replace("2026-11-02", "2026-11-05") + footer):
             with self.subTest(after=after):
-                out = self.refused(page, {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', rel: after})
+                self.assertEqual(self.verdict(page, {**release, rel: after}), self.PASSED)
+        stale = "# Node\n\n" + footer + "\n" + self.NODE.format("0.18.0", "0.18.0", "8.2.0")
+        self.assertIn("a stamp added", self.refused(page, {**release, rel: stale}))
+
+    def test_a_new_page_may_carry_the_stamps_the_bumpers_write_at_the_head(self):
+        # Round 14: a new page with an `Applies to:` footer at the current
+        # version, or naming the current memory version, is the bumpers' own
+        # output; a stale or foreign value, or a day not yet come, is not.
+        rel, base = "docs/NEW.md", {"docs/GUIDE.md": "# Guide\n"}
+        footer = "# New\n\nText.\n\nLast updated: {} · Applies to: velesdb-core {}\n"
+        for page in (footer.format("2026-11-11", "8.2.0"), "# New\n\nvelesdb-memory 0.18.0 ships it.\n"):
+            with self.subTest(page=page):
+                self.assertEqual(self.staged(base, {rel: page}), self.PASSED)
+        refused = (
+            footer.format("2026-11-11", "8.1.0"),
+            footer.format("2026-11-11", "8.2.1"),
+            footer.format("2099-01-01", "8.2.0"),
+            "# New\n\nvelesdb-memory 0.17.0 ships it.\n",
+            "# New\n\nvelesdb-memory 0.19.0 ships it.\n",
+        )
+        for page in refused:
+            with self.subTest(page=page):
+                code, out = self.staged(base, {rel: page})
+                self.assertEqual(code, 1, out)
+                self.assertIn("docs/NEW.md: edits a version stamp", out)
                 self.assertIn("a stamp added", out)
 
     def test_a_tag_the_page_names_is_held_to_the_memory_train_not_an_earlier_name(self):

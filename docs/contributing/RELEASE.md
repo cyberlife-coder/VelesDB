@@ -127,13 +127,22 @@ or a paragraph moved past one, is no stamp edit.
 The head page holds the stamps of the page the bumpers write from the base,
 in the same order (a release may drop one: the workspace release drops the
 roadmap header's clause on the packages published before, and the memory
-version it names): a stamp added (a second copy of a footer, a new sample pinning `velesdb-core =
-"X.Y.Z"`, a new sentence naming the current `VelesDB X.Y.Z` on a page the
-sweep reads, a new page that carries one), removed (an edit that rewords a
-stamp until no rule matches it is one), or moved past another stamp is
-refused. No bumper writes a stamp where none was, so the guard cannot tell a
-new stamp from one set by hand: a new stamp is refused, on a new page too.
-Each stamp of the head is then the line the bumpers write from the same stamp
+version it names): a stamp removed (an edit that rewords a stamp until no
+rule matches it is one), or moved past another stamp, is refused. A stamp
+the head adds (a second copy of a footer, a new sample pinning
+`velesdb-core = "X.Y.Z"`, a new sentence naming the current `VelesDB X.Y.Z`
+on a page the sweep reads, a new page that carries one) is accepted when it
+is exactly what the bumpers write at the head's versions: a line both
+bumpers leave as it is, a memory version named by name that is the one the
+memory train declares, and a date not after the UTC day the guard runs. Any
+other added stamp is refused: a stale or foreign value, an older memory
+version named as history, a day not yet come. The rule that a stamp is never
+set by hand exists to stop wrong values; a current stamp is the bumpers' own
+output, and refusing it would block every new page with an `Applies to:`
+footer. Where the head holds more stamps of a rule than the bumpers write
+from the base, the added ones are those on lines the diff inserts, then the
+last ones.
+Each other stamp of the head is the line the bumpers write from the same stamp
 of the base, for the version each owner declares at the head: the workspace
 version of the root `Cargo.toml`, and the version
 `crates/velesdb-memory/Cargo.toml` declares for the memory train. On a line

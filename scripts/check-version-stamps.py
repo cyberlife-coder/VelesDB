@@ -21,9 +21,13 @@ Two modes:
     freshness guard reads the page), known by its train and rule, and each
     memory version the page names by name, history included, which no bumper
     writes and no edit may move. The train is the locator's, never a name
-    read on the line. The base and the head hold the same occurrences in the
-    same order: a stamp added (a new page's included), removed, or moved
-    past another is refused, and prose is not read. Each head occurrence is
+    read on the line. The head holds the occurrences of the base in the
+    same order: a stamp removed, or moved past another, is refused, and
+    prose is not read. A stamp the head adds (a new line, a new page) is
+    accepted when it is what the bumpers write at the head's versions: its
+    line is one they leave as it is, a memory version it names is the one
+    the train declares, and a date it carries is not after the UTC day the
+    guard runs; any other added stamp is refused. Each other head occurrence is
     the line the bumpers write from its base occurrence at the version each
     owner declares at the head, both trains composed on a line they share;
     where a rule dates the line, which it does only when the line's version
@@ -46,6 +50,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import difflib
 import importlib.util
 import re
 import subprocess
@@ -306,8 +311,12 @@ def memory_names(text: str) -> "list[int]":
     as on the workspace's: the docs freshness guard's test, which the
     bumpers apply.
     """
+    return [text.count("\n", 0, m.start()) for m in _memory_matches(text)]
+
+
+def _memory_matches(text: str) -> "list[re.Match[str]]":
     floor = BUMPER.load_guard().is_minimum_version_reference
-    return [text.count("\n", 0, m.start()) for m in MEMORY_STAMP_RE.finditer(text) if not floor(text, m)]
+    return [m for m in MEMORY_STAMP_RE.finditer(text) if not floor(text, m)]
 
 
 def _undated(line: str) -> str:
@@ -396,7 +405,7 @@ class Sides(NamedTuple):
     held: "list[Occurrence]"
 
 
-ADDED = "a stamp added: the page the bumpers write from the base holds no such stamp ({}), and no bumper writes one where none was"
+ADDED = "a stamp added ({}) that is not the line the bumpers write at the head's versions: {}"
 REMOVED = "a stamp removed: the bumpers write it ({}), and the head page does not hold it"
 REORDERED = "the stamps of the page are not in the order the bumpers write them: a stamp moved past another"
 
@@ -413,11 +422,62 @@ def page_refusals(page: Page, base_text: str, now_text: str, verdict: Verdict) -
     """
     written, free = page.expected(base_text, verdict.expected)
     sides = Sides(base_text.split("\n"), written, now_text.split("\n"), page.occurrences("\n".join(written)), page.occurrences(now_text))
+    sides, added = _additions(sides, page.written(now_text, verdict.current, BUMPER.release_day()), verdict)
     if [o.kind for o in sides.was] != [o.kind for o in sides.held]:
-        return _set_refusals(sides)
+        return added + _set_refusals(sides)
     trains = _trains_by_line(sides.was)
     judged = [(sides.now[new], _edit_why(verdict, sides.base[old], written[old], sides.now[new], (old in free, trains[old]))) for old, new in _pairs(sides)]
-    return [(line, why) for line, why in judged if why]
+    return added + [(line, why) for line, why in judged if why]
+
+
+def _additions(sides: Sides, head: "list[str]", verdict: Verdict) -> "tuple[Sides, list[tuple[str, str]]]":
+    """The sides without the stamps the head adds, and each added stamp that is not the bumpers' output.
+
+    A head holding more stamps of a rule than the bumpers write from the
+    base adds the surplus: those on lines the diff inserts first, then the
+    last. An added stamp is accepted when its line is what the bumpers write
+    at the head's versions (`head`: the line they leave as it is), naming
+    the version its train declares, on a day that has come.
+    """
+    added = _surplus(sides, _inserted_lines(sides.written, sides.now))
+    refused = {}
+    for occurrence in (sides.held[n] for n in added):
+        why = _added_why(occurrence, sides.now[occurrence.line], head[occurrence.line], verdict)
+        if why:
+            refused[sides.now[occurrence.line]] = ADDED.format(occurrence.kind, why)
+    return sides._replace(held=[o for n, o in enumerate(sides.held) if n not in added]), list(refused.items())
+
+
+def _surplus(sides: Sides, inserted: "set[int]") -> "list[int]":
+    """The index in `sides.held` of each stamp of a rule past the count the bumpers write: inserted lines first, then the last."""
+    added: "list[int]" = []
+    for kind in dict.fromkeys(o.kind for o in sides.held):
+        mine = [n for n, o in enumerate(sides.held) if o.kind == kind]
+        surplus = len(mine) - len(_lines_of(sides.was, kind))
+        added += sorted(mine, key=lambda n: (sides.held[n].line not in inserted, -n))[: max(surplus, 0)]
+    return added
+
+
+def _inserted_lines(written: "list[str]", now: "list[str]") -> "set[int]":
+    """The head lines the diff from the bumpers' output inserts: a copy beside the line it copies is the one not written."""
+    matcher = difflib.SequenceMatcher(None, written, now, autojunk=False)
+    return {n for tag, _, _, start, end in matcher.get_opcodes() if tag == "insert" for n in range(start, end)}
+
+
+def _added_why(occurrence: Occurrence, line: str, head: str, verdict: Verdict) -> str:
+    """Why an added stamp is not the bumpers' output at the head's versions, or "".
+
+    The bumpers leave the line as it is, every memory version it names by
+    name is the one the memory train declares (no bumper writes an older
+    one), and a date it carries is not after the UTC day the guard runs.
+    """
+    if line != head:
+        return f"they write {head.strip()!r}"
+    named = {next(filter(None, m.groups())) for m in _memory_matches(line)} if occurrence.kind == f"{MEMORY}:named" else set()
+    stray = sorted(named - {verdict.current.get(MEMORY)})
+    if stray:
+        return f"it names velesdb-memory {stray[0]} where {TRAIN[MEMORY]} declares {verdict.current.get(MEMORY)}"
+    return _off_day(line, "", BUMPER.release_day()) if BUMPER.stamp_date_of(line) else ""
 
 
 def _trains_by_line(occurrences: "list[Occurrence]") -> "dict[int, set[str]]":
@@ -434,12 +494,14 @@ def _pairs(sides: Sides) -> "list[tuple[int, int]]":
 
 
 def _set_refusals(sides: Sides) -> "list[tuple[str, str]]":
-    """The stamps one side holds and the other does not, paired by rule and rank within it; or the move."""
+    """The stamps the bumpers write and the head does not hold, paired by rule and rank; or the move.
+
+    The head's added stamps are already set aside (`_additions`).
+    """
     refused: "dict[str, str]" = {}
     for kind in dict.fromkeys(o.kind for o in sides.was + sides.held):
         was, held = _lines_of(sides.was, kind), _lines_of(sides.held, kind)
         refused.update({sides.written[line]: REMOVED.format(kind) for line in reversed(was[len(held) :])})
-        refused.update({sides.now[line]: ADDED.format(kind) for line in reversed(held[len(was) :])})
     if refused:
         return list(refused.items())
     first = next(held for was, held in zip(sides.was, sides.held) if was.kind != held.kind)

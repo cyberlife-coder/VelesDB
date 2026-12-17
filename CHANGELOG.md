@@ -1648,6 +1648,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the guard now also runs both bumpers at the head's own versions over
   every Markdown page of the head tree (CHANGELOGs aside), in memory, and
   refuses each line they would rewrite, with the bumper run that fixes it.
+- **The stamp guard accepts an added stamp the bumpers would write**
+  (tooling, 2026-12-17). `scripts/check-version-stamps.py --base` refused
+  every stamp a diff added, a new page's included, so a new page with an
+  `Applies to:` footer at the current version could not merge. An added
+  stamp (a new line or a new page) is now accepted when it is exactly what
+  the bumpers write at the head's versions: a line both bumpers leave as it
+  is, a memory version named by name that is the one the memory train
+  declares, and a date not after the UTC day the guard runs. A stale or
+  foreign value, or a day not yet come, is still refused. A second copy of
+  the node README footer at the current version, refused again by the entry
+  below, passes; removed stamps and stamps moved past another stay refused.
 - **The stamp guard judges stamps by identity** (tooling, 2026-12-17).
   `scripts/check-version-stamps.py --base` paired the changed lines of a
   diff by place and credited a version to the train of the last package
