@@ -434,7 +434,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pins every framework at the lower bound the package declares; `--plan`
   prints the steps and runs none. `velesdb-common` gains a `dev` extra (pytest) so that its own
   environment can run its suite. The script is registered in
-  `scripts/guards.json` with a refusal vector.
+  `scripts/guards.json` with a refusal vector. Each suite is told which
+  extras its environment holds (`VELESDB_SUITE_EXTRAS`), and the LangChain
+  suite refuses to run there, instead of skipping its memory tests, when
+  classic `langchain` (which its `dev` extra declares) does not import
+  (review r5: those tests skip on an environment without it, so a CI leg
+  that lost it would have passed with them unrun; a memory count capped at
+  10 000 again fails both the plain and the `--lowest` leg).
 
 - **BREAKING — Haystack: `scale_score=True` scales an inner product to
   [0, 1]** (integrations, 2026-12-14). Haystack defines the option as "a

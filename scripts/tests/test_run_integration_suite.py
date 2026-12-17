@@ -119,7 +119,20 @@ class OneEnvironmentPerPackage(unittest.TestCase):
         steps, _ = self.plan("llamaindex")
         self.assertEqual(names(steps)[-2:], ["provision NLTK data", "llamaindex suite"])
         data_dir = steps[-2].argv[-1]
-        self.assertEqual(steps[-1].env, {"NLTK_DATA": data_dir})
+        self.assertEqual(steps[-1].env, {"NLTK_DATA": data_dir, "VELESDB_SUITE_EXTRAS": "dev"})
+
+    def test_a_suite_is_told_which_extras_its_environment_holds(self) -> None:
+        # Review r5 L2: the LangChain memory tests skip where classic
+        # `langchain` is missing. The suite's environment installs the `dev`
+        # extra that declares it, so the suite is told, and its conftest
+        # refuses to run (never skips) when the extra's packages do not import.
+        for package, extras in (("langchain", "dev"), ("common", "dev,rest"), ("haystack", "dev")):
+            for lowest in (False, True):
+                if lowest and package == "common":
+                    continue
+                with self.subTest(package=package, lowest=lowest):
+                    steps, _ = self.plan(package, lowest=lowest)
+                    self.assertEqual(step_named(steps, f"{package} suite").env, {"VELESDB_SUITE_EXTRAS": extras})
 
 
 #: A stand-in for nltk with its two calls: `download` writes the resource the

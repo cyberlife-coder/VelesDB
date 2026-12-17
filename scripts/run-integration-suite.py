@@ -160,11 +160,16 @@ def lowest_versions(package: str) -> list[str]:
     return pins
 
 
+def declared_extras(package: str) -> list[str]:
+    """Every extra PACKAGE declares, sorted."""
+    return sorted(project(package).get("optional-dependencies", {}))
+
+
 def editable(package: str, with_extras: bool) -> str:
     """The `pip install -e` target of PACKAGE, with every extra it declares
     when the suite is to run (`dev` brings pytest, `rest` brings requests)."""
     path = str(INTEGRATIONS / package)
-    extras = sorted(project(package).get("optional-dependencies", {})) if with_extras else []
+    extras = declared_extras(package) if with_extras else []
     return f"{path}[{','.join(extras)}]" if extras else path
 
 
@@ -215,14 +220,18 @@ def test_targets(package: str, only: "str | None") -> tuple[str, ...]:
 
 
 def suite_steps(package: str, env: Path, only: "str | None", pytest_args: Sequence[str]) -> list[Step]:
+    """The suite of PACKAGE, told which extras its environment holds
+    (`VELESDB_SUITE_EXTRAS`): a test that needs an extra's package refuses
+    to run there when it does not import, instead of skipping."""
     python = env_python(env)
     run = (python, "-m", "pytest", *test_targets(package, only), *pytest_args)
+    extras = {"VELESDB_SUITE_EXTRAS": ",".join(declared_extras(package))}
     if package != "llamaindex":
-        return [Step(f"{package} suite", run)]
+        return [Step(f"{package} suite", run, extras)]
     data_dir = str(env.with_name(env.name + "-nltk_data"))
     return [
         Step("provision NLTK data", (python, "-c", PROVISION_NLTK, data_dir)),
-        Step(f"{package} suite", run, {"NLTK_DATA": data_dir}),
+        Step(f"{package} suite", run, {"NLTK_DATA": data_dir, **extras}),
     ]
 
 
