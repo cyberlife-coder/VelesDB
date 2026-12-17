@@ -87,11 +87,12 @@ _MEMORY_NAME = r"\b(?:" + "|".join(name for name, owner in PACKAGES.items() if o
 #: `@` of a package spec; or the `` `<name> vX.Y.Z` · Last updated: `` footer
 #: of its README. A version glued to a letter is not one (`v0.18.0` in prose
 #: names a release by its tag), and a version further on the line is not
-#: introduced by the name.
+#: introduced by the name. Every part matches within one line (blanks are
+#: `[ \t]`, never `\s`), so a match starts on the line it stamps.
 MEMORY_STAMP_RE = re.compile(
     r"(?im)(?:"
     + _MEMORY_NAME + r"(?:`?(?:[ \t]*\|)?[ \t]*\(?|@)(" + _TRIPLE + r")|"
-    r"^\s*`" + _MEMORY_NAME + r" v(" + _TRIPLE + r")` · Last updated:"
+    r"^[ \t]*`" + _MEMORY_NAME + r" v(" + _TRIPLE + r")` · Last updated:"
     r")"
 )
 #: Any dotted triple of a line, `v` prefix or not: how a line is asked whether

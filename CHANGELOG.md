@@ -1642,6 +1642,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request; `scripts/tests/test_docs_only_reach.py` fails if a condition
   comes back on the way to one of them. The compile and test steps of the
   job keep the filter.
+- **The blank line above a memory README footer is prose** (tooling,
+  2026-12-17). The stamp guard's pattern for the `` `velesdb-memory vX.Y.Z`
+  · Last updated: `` footer allowed leading blanks that crossed a line
+  break, so the match started on the blank line above the footer and that
+  line was held as a memory stamp: writing a sentence on it was refused as a
+  stamp edit. The pattern now matches within the footer's own line.
 - **A stamp line has moved only when it left its place** (tooling,
   2026-12-17). The stamp guard named a line a move when it was what the
   bumpers write for any stamp line of the base, the line still in its place

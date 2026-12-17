@@ -147,6 +147,19 @@ class BumperLineTests(unittest.TestCase):
             with self.subTest(after=after):
                 self.assertEqual(self.verdict(page, {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', rel: after}), self.PASSED)
 
+    def test_the_blank_line_before_a_memory_footer_is_prose(self):
+        # r6 L1: the footer pattern's leading blanks spanned the line break, so
+        # the blank line above the footer was held as a memory stamp and
+        # writing a sentence on it was refused.
+        rel = "crates/velesdb-memory/README.md"
+        footer = "`velesdb-memory v0.18.0` · Last updated: 2026-11-02 · [Report a docs error](https://example.test)\n"
+        page = {rel: "# Memory\n\nIntro.\n\n" + footer}
+        for after in ("# Memory\n\nIntro.\nMore.\n" + footer, "# Memory\n\nIntro.\n\nMore.\n" + footer):
+            with self.subTest(after=after):
+                self.assertEqual(self.verdict(page, {rel: after}), self.PASSED)
+        # The footer itself stays held.
+        self.refused(page, {rel: page[rel].replace("v0.18.0", "v0.17.0")})
+
     def test_prose_moved_past_a_current_stamp_line_is_not_a_stamp_edit(self):
         # The stamp line's text is the one the bumper writes, before and after;
         # a line diff cannot tell this from the paragraph moving, and nothing
