@@ -403,6 +403,21 @@ class VersionGuardTests(FreshnessGuardTestCase):
         self.write("docs/ALPHA.md", ALPHA_CLEAN + floors)
         self.assertGuardPasses("versions")
 
+    def test_a_floor_above_the_current_version_is_false(self) -> None:
+        # r6 L3: a floor no release up to now satisfies says the page needs a
+        # version that does not exist; it was flagged before floors were
+        # prose, and was no longer.
+        for floor, rule in (
+            ("Requires velesdb-wasm 9.0.0 or later.", "[prose-core-version]"),
+            ("Needs at least **VelesDB 4.1.0** on the page.", "says 4.1.0"),
+            ("Install velesdb-memory 9.9.0 or above.", "[prose-memory-version]"),
+        ):
+            with self.subTest(floor=floor):
+                self.write("docs/ALPHA.md", ALPHA_CLEAN + "\n" + floor + "\n")
+                self.assertGuardFails("versions", rule)
+        self.write("docs/ALPHA.md", ALPHA_CLEAN + f"\nRequires velesdb-wasm {WORKSPACE_VERSION} or later.\n")
+        self.assertGuardPasses("versions")
+
     def test_a_word_that_starts_with_a_floor_word_is_no_floor(self) -> None:
         self.write("docs/ALPHA.md", ALPHA_CLEAN + "\nUse velesdb-core 3.12.0 or higher-level bindings.\n")
         self.assertGuardFails("versions", "[prose-core-version]", "says 3.12.0")

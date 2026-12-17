@@ -1642,6 +1642,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request; `scripts/tests/test_docs_only_reach.py` fails if a condition
   comes back on the way to one of them. The compile and test steps of the
   job keep the filter.
+- **A floor above the current version is flagged** (tooling, 2026-12-17).
+  Since floors became prose, the docs freshness guard skipped every one,
+  including a minimum no release has reached: `Requires velesdb-wasm 9.0.0
+  or later` in a tree at 8.2.0 passed. `--guard versions` now flags a floor
+  above the current manifest version of its train; a floor at or below it
+  is still prose.
 - **One locator names the current stamp of a page** (tooling,
   2026-12-17). The README footer writers leave a version a line names as
   history (a sentence that says the version "introduced" a feature) and

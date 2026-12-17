@@ -56,7 +56,9 @@ the number of places it changed:
   the two cannot disagree on the set. It asks the guard which claims are
   current, too: a version the sentence frames as history (`since`, `fixed in`)
   or states as a minimum (`X or later`, `at least X`, `>= X`) is true at every
-  later release, and the script leaves it as it is.
+  later release, and the script leaves it as it is. A minimum above the
+  current version of its train is no floor any release has met: the guard
+  flags it as false.
 
 An existing file whose pattern matches nothing is printed as `MISS` and the
 script exits 1. It does not write `docs/openapi.{json,yaml}`, which the next

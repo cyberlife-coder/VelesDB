@@ -577,40 +577,41 @@ def _inside(root: Path, path: Path) -> bool:
     return True
 
 
+MANIFEST_OF = {"velesdb-core": "Cargo.toml [workspace.package]", "velesdb-memory": "crates/velesdb-memory/Cargo.toml"}
+
+
 def guard_versions(root: Path) -> "tuple[list[str], list[str]]":
-    failures: "list[str]" = []
-    info: "list[str]" = []
-    expected = {
-        "velesdb-core": read_workspace_version(root),
-        "velesdb-memory": read_memory_version(root),
-    }
-    info.append(
-        "Manifest versions: "
-        + ", ".join(f"{crate} {ver}" for crate, ver in sorted(expected.items()))
-    )
+    expected = {"velesdb-core": read_workspace_version(root), "velesdb-memory": read_memory_version(root)}
+    info = ["Manifest versions: " + ", ".join(f"{crate} {ver}" for crate, ver in sorted(expected.items()))]
     files = scanned_doc_files(root)
+    failures: "list[str]" = []
     claims_seen = 0
     for path in files:
         text = path.read_text(encoding="utf-8")
-        name = rel(root, path)
         for claim in VERSION_CLAIMS:
             actual = expected[claim.crate]
-            for match in claim.pattern.finditer(text):
-                claims_seen += 1
-                found = match.group(1)
-                ok = found == actual if claim.exact else pin_agrees(found, actual)
-                if ok:
-                    continue
-                if claim.allow_historical and is_historical_version_reference(text, match):
-                    continue
-                failures.append(
-                    f"{name}:{line_of(text, match.start())}: {claim.description} "
-                    f"says {found}, but {claim.crate} is {actual} "
-                    f"({'Cargo.toml [workspace.package]' if claim.crate == 'velesdb-core' else 'crates/velesdb-memory/Cargo.toml'}). "
-                    f"Fix the doc or the manifest. [{claim.name}]"
-                )
+            matches = list(claim.pattern.finditer(text))
+            claims_seen += len(matches)
+            failures += [
+                f"{rel(root, path)}:{line_of(text, m.start())}: {claim.description} says {m.group(1)}, but {claim.crate} "
+                f"is {actual} ({MANIFEST_OF[claim.crate]}). Fix the doc or the manifest. [{claim.name}]"
+                for m in matches
+                if _false_claim(claim, text, m, actual)
+            ]
     info.append(f"Scanned {len(files)} markdown file(s), {claims_seen} version claim(s).")
     return failures, info
+
+
+def _false_claim(claim: VersionClaim, text: str, match: "re.Match[str]", actual: str) -> bool:
+    """Whether `match` is a current claim the manifest does not hold, or a floor
+    above the current version: a minimum no release up to now meets is false."""
+    found = match.group(1)
+    if found == actual if claim.exact else pin_agrees(found, actual):
+        return False
+    if not (claim.allow_historical and is_historical_version_reference(text, match)):
+        return True
+    parts = [int(part) for part in found.split(".")]
+    return is_minimum_version_reference(text, match) and parts > [int(part) for part in actual.split(".")][: len(parts)]
 
 
 #: Documents an agent or a contributor is told to read FIRST. Everything they
