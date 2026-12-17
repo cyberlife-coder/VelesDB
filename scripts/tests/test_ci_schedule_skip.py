@@ -1,8 +1,8 @@
 """A scheduled run never re-tests a commit its workflow already passed.
 
-`perf-gate-e2e.yml` and `tsan-concurrency.yml` each ran three nights in a row
-on the same `develop` commit, each green: three identical verdicts bought at
-full price. The rule, owned by `scripts/ci_schedule_skip.py` and wired once
+`perf-gate-e2e.yml` and `tsan-concurrency.yml` ran night after night on an
+unchanged `develop`, green every time: identical verdicts bought at full
+price. The rule, owned by `scripts/ci_schedule_skip.py` and wired once
 per workflow through `.github/workflows/schedule-gate.yml`: on a `schedule`
 event only, every job is skipped when the commit under test is the head commit
 of the workflow's last completed scheduled run on the same branch AND that run
@@ -15,8 +15,10 @@ scheduled workflow is pinned against the real files below it.
 
 from __future__ import annotations
 
+import http.client
 import importlib.util
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -101,7 +103,10 @@ def failing_api(error: BaseException):
 
 class NonScheduleEventsAlwaysRun(unittest.TestCase):
     def test_every_other_event_runs_without_asking_the_api(self) -> None:
-        for event in ("push", "pull_request", "workflow_dispatch", "workflow_call", ""):
+        # No `workflow_call`: inside a called workflow the event is the
+        # caller's, so the gate never sees one (it lives in the top-level
+        # scheduled workflow only).
+        for event in ("push", "pull_request", "workflow_dispatch", ""):
             with self.subTest(event=event):
                 api = FakeApi([past_run(999, SHA, "success")])
                 decision = GATE.decide(schedule_env(GITHUB_EVENT_NAME=event), api)
@@ -175,11 +180,21 @@ class FailOpen(unittest.TestCase):
             urllib.error.URLError("unreachable"),
             TimeoutError("slow"),
             ValueError("not json"),
+            http.client.IncompleteRead(b"{\"workflow_"),
+            http.client.BadStatusLine("garbage"),
+            http.client.RemoteDisconnected("closed"),
         )
         for error in errors:
             with self.subTest(error=type(error).__name__):
                 decision = GATE.decide(schedule_env(), failing_api(error))
                 self.assertFalse(decision.skip)
+
+    def test_a_bug_in_the_gate_is_not_read_as_an_unreadable_api(self) -> None:
+        # The catch boundary is explicit, not `except Exception`: an error
+        # outside the reading failures fails the gate job loudly (and the
+        # callers' `!cancelled()` still runs their jobs).
+        with self.assertRaises(RuntimeError):
+            GATE.decide(schedule_env(), failing_api(RuntimeError("bug")))
 
     def test_a_malformed_answer_runs(self) -> None:
         for answer in ({}, {"workflow_runs": None}, [], {"workflow_runs": [{"id": 1}]}):
@@ -249,6 +264,35 @@ def condition(job: dict) -> str:
     return " ".join(str(job.get("if", "")).split())
 
 
+GATE_CLAUSE_RE = re.compile(
+    r"^\$\{\{ (?:!cancelled\(\)|always\(\)) && needs\.schedule-gate\.outputs\.skip != 'true'(?P<rest>.*) \}\}$"
+)
+
+
+def gate_condition_problem(expression: str) -> "str | None":
+    """Why ``expression`` is not ``${{ <status> && <gate clause> [&& (<one group>)] }}``.
+
+    Whatever follows the gate clause must be one parenthesized group: an
+    unparenthesized `a || b` after `&&` binds as `(status && gate && a) || b`,
+    and `b` then runs the job on a run the gate skipped.
+    """
+    match = GATE_CLAUSE_RE.match(" ".join(expression.split()))
+    if match is None:
+        return "does not start with the status function and the gate clause"
+    rest = match.group("rest")
+    if not rest:
+        return None
+    if not rest.startswith(" && (") or not rest.endswith(")"):
+        return f"what follows the gate clause is not one parenthesized group: {rest!r}"
+    depth = 0
+    group = rest[len(" && "):]
+    for position, char in enumerate(group):
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth == 0 and position != len(group) - 1:
+            return f"the group closes before the end: {rest!r}"
+    return None
+
+
 # A scheduled workflow exempt from the gate, and why. Each entry is a workflow
 # whose scheduled run means something on unchanged code.
 EXEMPT = {
@@ -315,7 +359,42 @@ class EveryScheduledWorkflowIsGated(unittest.TestCase):
                 if job_name == GATE_JOB:
                     continue
                 with self.subTest(workflow=name, job=job_name):
-                    self.assertRegex(condition(job), r"^\$\{\{ (!cancelled\(\)|always\(\)) && ")
+                    self.assertIsNone(gate_condition_problem(str(job.get("if", ""))))
+
+
+class GateConditionStructure(unittest.TestCase):
+    PREFIX = "${{ !cancelled() && needs.schedule-gate.outputs.skip != 'true'"
+
+    def test_accepted_shapes(self) -> None:
+        for expression in (
+            self.PREFIX + " }}",
+            self.PREFIX + " && (github.event_name == 'schedule' || inputs.run_miri) }}",
+            "${{ always() && needs.schedule-gate.outputs.skip != 'true' && (a != 'b') }}",
+        ):
+            with self.subTest(expression=expression):
+                self.assertIsNone(gate_condition_problem(expression))
+
+    def test_refused_shapes(self) -> None:
+        for expression in (
+            self.PREFIX + " && github.event_name == 'schedule' || inputs.run_miri }}",
+            self.PREFIX + " && (github.event_name == 'schedule') || (inputs.run_miri) }}",
+            self.PREFIX + " && a != 'b' }}",
+            "${{ needs.schedule-gate.outputs.skip != 'true' }}",
+            "${{ github.event_name == 'schedule' || inputs.run_miri }}",
+        ):
+            with self.subTest(expression=expression):
+                self.assertIsNotNone(gate_condition_problem(expression))
+
+    def test_the_quality_deep_precedence_mutant_is_refused(self) -> None:
+        # The real file, with miri's group unparenthesized.
+        path = WORKFLOW_DIR / "quality-deep.yml"
+        text = path.read_text(encoding="utf-8")
+        live = "&& (github.event_name == 'schedule' || inputs.run_miri) }}"
+        self.assertEqual(text.count(live), 1)
+        mutant = yaml.safe_load(
+            text.replace(live, "&& github.event_name == 'schedule' || inputs.run_miri }}")
+        )
+        self.assertIsNotNone(gate_condition_problem(mutant["jobs"]["miri"]["if"]))
 
 
 class TheGateWorkflow(unittest.TestCase):

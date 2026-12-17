@@ -517,7 +517,7 @@ jobs:
     needs: [schedule-gate, miri, loom, fuzz]
     # A pull request runs minimal-versions alone, and a scheduled run the gate
     # skipped runs nothing: a table of skipped jobs would report nothing.
-    if: ${{ always() && needs.schedule-gate.outputs.skip != 'true' && github.event_name != 'pull_request' }}
+    if: ${{ always() && needs.schedule-gate.outputs.skip != 'true' && (github.event_name != 'pull_request') }}
     steps:
       - name: Results
         run: |

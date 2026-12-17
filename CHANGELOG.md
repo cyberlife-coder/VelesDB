@@ -1140,8 +1140,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   explicit error summary instead of silence.
 
 - **CI: a scheduled run no longer re-tests a commit that already passed**
-  (CI, 2026-12-17). `perf-gate-e2e` and `tsan-concurrency` each ran three
-  nights in a row on the same `develop` commit, green every time. The
+  (CI, 2026-12-17). `perf-gate-e2e` and `tsan-concurrency` ran night after
+  night on an unchanged `develop`, green every time. The
   scheduled workflows (`perf-gate-e2e`, `bench-sift1m-nightly`,
   `tsan-concurrency`, `registry-drift`, `quality-deep`, `feature-powerset`,
   `bench-scalability`) now start with a `schedule-gate` job

@@ -9,6 +9,10 @@ name: Schedule Gate
 # scripts/ci_schedule_skip.py, not here: a failed or cancelled last run, a
 # re-run, any event but `schedule`, and an API error all leave `skip` 'false'.
 #
+# Call it from the top-level scheduled workflow only: inside a called workflow
+# the event is the caller's, so a gate nested in a reusable workflow would
+# decide on its caller's run.
+#
 # The caller grants `actions: read` (the run listing) and `contents: read` (the
 # checkout of the script) to its `schedule-gate` job only; a called workflow
 # can narrow the caller's token, never widen it.
