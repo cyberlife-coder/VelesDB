@@ -106,6 +106,15 @@ class BumperLineTests(unittest.TestCase):
                 out = self.refused({rel: "# Page\n\n" + old}, {rel: "# Page\n\n" + new})
                 self.assertIn(rel, out)
 
+    def test_a_line_that_names_a_memory_tag_as_history_is_held(self):
+        # r6 L2: `velesdb-memory-v0.14.1`, a tag named as history, was not
+        # read by name (the name stops before `-v`), so its edit passed.
+        rel = "docs/guides/MCP_SERVER_SETUP.md"
+        page = {rel: "# Setup\n\nFixed in the `velesdb-memory-v0.14.1` release.\n"}
+        for edit in ("0.14.2", "0.19.0"):
+            with self.subTest(edit=edit):
+                self.refused(page, {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', rel: page[rel].replace("0.14.1", edit)})
+
     def test_a_minimum_is_a_floor_the_release_leaves_alone(self):
         # Round 10: `Requires velesdb-wasm X.Y.Z or later` names the oldest
         # version that works, true at every later release. No bumper writes

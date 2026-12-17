@@ -337,8 +337,9 @@ class _Sub(NamedTuple):
     #: Every match, where a page repeats the claim; the first one otherwise.
     every: bool = False
     #: Leave a match the docs freshness guard reads as history or as a floor
-    #: (`introduced in`, `since`, `or later`): the guard's own test, so the
-    #: writer and both guards share one list of markers.
+    #: (`introduced in`, `since`, `or later`): the occurrences
+    #: check-version-sync.py's `current_matches` locates, the ones its readers
+    #: read, so the writer, the readers and both guards share one locator.
     current_only: bool = False
 
 
@@ -438,7 +439,7 @@ def _apply(text: str, sub: _Sub, ver: str) -> "tuple[str, int]":
     repl = r"\g<1>" + ver + (r"\g<2>" if pattern.groups > 1 else "")
     if not sub.current_only:
         return pattern.subn(repl, text, count=0 if sub.every else 1)
-    current = [m for m in pattern.finditer(text) if not load_guard().is_historical_version_reference(text, m)]
+    current = load_version_sync().current_matches(sub.pattern, text)
     for m in reversed(current):
         text = text[: m.start()] + m.expand(repl) + text[m.end() :]
     return text, len(current)

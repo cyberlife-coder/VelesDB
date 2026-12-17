@@ -81,7 +81,10 @@ names a memory version as history (the release a change came in, the version
 a benchmark measured) or as a floor (`X or later`) is no target of either run:
 a writer that moves every occurrence on a page, the READMEs' footers and the
 `velesdb-memory-vX.Y.Z` tag among them, asks the docs freshness guard which
-occurrences it reads as current, and leaves the others. `server.json` moves
+occurrences it reads as current, and leaves the others. One locator decides
+it (`current_matches` in `scripts/check-version-sync.py`): the writers move
+those occurrences, the readers of `check-version-sync.py` read those, and a
+README with a history line before its footer is written and read alike. `server.json` moves
 its root `version` and each `packages[*].version`, the keys
 `check-version-sync.py` reads, and no other.
 
@@ -105,8 +108,8 @@ train. The guard does not keep its own description of one: it loads
 there (the page's targets, and the sweep's rules when the docs freshness guard
 reads the page), and keeps the lines they change. A rule added to the script
 is a line the guard holds, with nothing else to edit. A line that names a
-memory version no bumper writes, history, is held as well: no edit may move
-it. A floor (`Requires velesdb-memory X.Y.Z or later`, `at least
+memory version no bumper writes, history, is held as well, its release tag
+(`velesdb-memory-vX.Y.Z`) included: no edit may move it. A floor (`Requires velesdb-memory X.Y.Z or later`, `at least
 velesdb-wasm X.Y.Z`) is prose on either train: true at every release, written
 by no bumper, and read by the test the docs freshness guard and the bumpers
 apply. A line no rule rewrites and no memory name stamps is prose, edited like

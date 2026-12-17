@@ -393,6 +393,42 @@ def _read_doc_toml_header(path: Path) -> str:
     return match.group(1)
 
 
+_FRESHNESS = None
+
+
+def _freshness():
+    """`check-doc-freshness.py`, beside this script, loaded once: it owns the
+    test of a version named as history or as a floor."""
+    global _FRESHNESS
+    if _FRESHNESS is None:
+        import importlib.util
+
+        guard_path = Path(__file__).resolve().parent / "check-doc-freshness.py"
+        spec = importlib.util.spec_from_file_location("check_doc_freshness_for_sync", guard_path)
+        _FRESHNESS = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_FRESHNESS)
+    return _FRESHNESS
+
+
+def current_matches(pattern: str, text: str) -> "list[re.Match[str]]":
+    """The occurrences of `pattern` on a page that are its current stamp.
+
+    The one locator of the current occurrence: every match the docs freshness
+    guard does not read as history (`introduced in`) or as a floor (`or
+    later`). The bumpers write these (`current_only`), the readers below read
+    them, and the stamp guard holds what the bumpers write: a history line
+    before a footer is left by all three.
+    """
+    test = _freshness().is_historical_version_reference
+    return [m for m in re.finditer(pattern, text) if not test(text, m)]
+
+
+def _current_version(pattern: str, text: str) -> "str | None":
+    """The version the current occurrences of `pattern` carry; several, `/`-joined, when they disagree."""
+    found = list(dict.fromkeys(m.group(1) for m in current_matches(pattern, text)))
+    return "/".join(found) if found else None
+
+
 def _read_doc_last_updated_memory_version(path: Path) -> str:
     """The `velesdb-memory X.Y.Z` half of a `Last updated: ... (vA.B.C;
     velesdb-memory X.Y.Z)` header.
@@ -448,18 +484,18 @@ def _read_node_readme_stamp(path: Path) -> str:
     advertise `v0.11.2` of a package it called `@0.11.1`.
     """
     text = path.read_text(encoding="utf-8")
-    crate = re.search(r"`velesdb-node v(\d+\.\d+\.\d+)`", text)
-    npm = re.search(r"@wiscale/velesdb-memory-node@(\d+\.\d+\.\d+)", text)
+    crate = _current_version(r"`velesdb-node v(\d+\.\d+\.\d+)`", text)
+    npm = _current_version(r"@wiscale/velesdb-memory-node@(\d+\.\d+\.\d+)", text)
     if not crate or not npm:
         raise RuntimeError(
             f"No `velesdb-node vX.Y.Z` + `@wiscale/velesdb-memory-node@X.Y.Z` footer in {path}"
         )
-    if crate.group(1) != npm.group(1):
+    if crate != npm:
         raise RuntimeError(
-            f"{path}: the footer announces velesdb-node v{crate.group(1)} but npm package "
-            f"@{npm.group(1)} — one artifact, two versions"
+            f"{path}: the footer announces velesdb-node v{crate} but npm package "
+            f"@{npm} — one artifact, two versions"
         )
-    return crate.group(1)
+    return crate
 
 
 def _read_applies_to_stamp(path: Path) -> str:
@@ -497,10 +533,10 @@ def _read_crate_footer_stamp(path: Path) -> str:
     """
     crate = path.parent.name
     text = path.read_text(encoding="utf-8")
-    match = re.search(r"`" + re.escape(crate) + r" v(\d+\.\d+\.\d+)`", text)
-    if not match:
+    version = _current_version(r"`" + re.escape(crate) + r" v(\d+\.\d+\.\d+)`", text)
+    if not version:
         raise RuntimeError(f"No `{crate} vX.Y.Z` footer stamp in {path}")
-    return match.group(1)
+    return version
 
 
 def _read_doc_version_badge(path: Path) -> str:

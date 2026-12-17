@@ -1642,6 +1642,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request; `scripts/tests/test_docs_only_reach.py` fails if a condition
   comes back on the way to one of them. The compile and test steps of the
   job keep the filter.
+- **One locator names the current stamp of a page** (tooling,
+  2026-12-17). The README footer writers leave a version a line names as
+  history (a sentence that says the version "introduced" a feature) and
+  move the footer, but
+  `check-version-sync.py` read the first occurrence on the page: a README
+  with a history line before its footer was reported out of sync after the
+  release had written it. `current_matches` in `check-version-sync.py` now
+  locates the current occurrences, by the docs freshness guard's test, for
+  the writers and for the footer readers, which also report current footers
+  that disagree. The stamp guard reads a `velesdb-memory-vX.Y.Z` tag by name,
+  so a line that names one as history is held like other memory history.
 - **The blank line above a memory README footer is prose** (tooling,
   2026-12-17). The stamp guard's pattern for the `` `velesdb-memory vX.Y.Z`
   · Last updated: `` footer allowed leading blanks that crossed a line

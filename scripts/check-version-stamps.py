@@ -84,15 +84,16 @@ _MEMORY_NAME = r"\b(?:" + "|".join(name for name, owner in PACKAGES.items() if o
 #: bumper writes it or it names the version as history: a version one of its
 #: names introduces, with nothing between them but what a page puts there (a
 #: closing back-tick, a table border, blanks, an opening parenthesis) or the
-#: `@` of a package spec; or the `` `<name> vX.Y.Z` · Last updated: `` footer
-#: of its README. A version glued to a letter is not one (`v0.18.0` in prose
+#: `@` of a package spec; the `` `<name> vX.Y.Z` · Last updated: `` footer
+#: of its README; or its release tag, `velesdb-memory-vX.Y.Z`. A version glued to a letter is not one (`v0.18.0` in prose
 #: names a release by its tag), and a version further on the line is not
 #: introduced by the name. Every part matches within one line (blanks are
 #: `[ \t]`, never `\s`), so a match starts on the line it stamps.
 MEMORY_STAMP_RE = re.compile(
     r"(?im)(?:"
     + _MEMORY_NAME + r"(?:`?(?:[ \t]*\|)?[ \t]*\(?|@)(" + _TRIPLE + r")|"
-    r"^[ \t]*`" + _MEMORY_NAME + r" v(" + _TRIPLE + r")` · Last updated:"
+    r"^[ \t]*`" + _MEMORY_NAME + r" v(" + _TRIPLE + r")` · Last updated:|"
+    r"\bvelesdb-memory-v(" + _TRIPLE + r")"
     r")"
 )
 #: Any dotted triple of a line, `v` prefix or not: how a line is asked whether

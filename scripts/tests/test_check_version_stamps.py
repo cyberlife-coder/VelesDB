@@ -111,9 +111,13 @@ class StampPatternTests(unittest.TestCase):
         line = "A missing `velesdb-memory` is installed, then `https://127.0.0.1:18090/health` answers."
         self.assertIsNone(mod.MEMORY_STAMP_RE.search(line))
 
-    def test_a_release_named_by_its_tag_is_not_a_memory_stamp(self):
-        for line in ("`velesdb-node v0.18.0` is the first release with the batch API.", "velesdb-memory-v0.18.0 is the tag"):
-            self.assertIsNone(mod.MEMORY_STAMP_RE.search(line), line)
+    def test_a_version_glued_to_a_v_in_prose_is_not_a_memory_stamp(self):
+        line = "`velesdb-node v0.18.0` is the first release with the batch API."
+        self.assertIsNone(mod.MEMORY_STAMP_RE.search(line), line)
+
+    def test_a_memory_release_tag_is_read_by_name(self):
+        # r6 L2: a tag named as history is held like any memory history line.
+        self.assertEqual(mod.MEMORY_STAMP_RE.search("velesdb-memory-v0.18.0 is the tag").group(3), "0.18.0")
 
     def test_every_crate_of_the_workspace_is_a_name_a_stamp_may_carry(self):
         # A crate that takes the workspace version belongs to the workspace

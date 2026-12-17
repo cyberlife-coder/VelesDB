@@ -86,6 +86,43 @@ class NodeReadmeStampTests(unittest.TestCase):
             cvs._read_node_readme_stamp(path)
 
 
+class CurrentOccurrenceTests(unittest.TestCase):
+    """r6 L2: the bumpers leave a history line and write the footer; the
+    readers took the first occurrence on the page, the history line, and
+    refused a README the release had written. One locator, `current_matches`,
+    decides which occurrence is the current stamp for writers and readers."""
+
+    HISTORY = "Prebuilt binaries were introduced in `velesdb-node v0.14.0` (npm `@wiscale/velesdb-memory-node@0.14.0`).\n\n---\n\n"
+
+    def test_a_node_readme_with_a_history_line_before_its_footer_reads_the_footer(self):
+        path = _readme("# velesdb-node\n\n" + self.HISTORY + FOOTER.format(crate="0.19.0", npm="0.19.0"))
+        self.addCleanup(path.unlink)
+        self.assertEqual(cvs._read_node_readme_stamp(path), "0.19.0")
+
+    def test_a_crate_readme_with_a_history_line_before_its_footer_reads_the_footer(self):
+        directory = Path(tempfile.mkdtemp()) / "velesdb-cli"
+        directory.mkdir()
+        path = directory / "README.md"
+        path.write_text("# CLI\n\n`--json` was introduced in `velesdb-cli v4.1.0`.\n\n`velesdb-cli v4.3.0` · Last updated: 2026-08-08\n", encoding="utf-8")
+        self.assertEqual(cvs._read_crate_footer_stamp(path), "4.3.0")
+
+    def test_two_current_footers_that_disagree_are_both_visible(self):
+        path = _readme("# velesdb-node\n\n" + FOOTER.format(crate="0.18.0", npm="0.18.0") + FOOTER.format(crate="0.19.0", npm="0.19.0"))
+        self.addCleanup(path.unlink)
+        self.assertEqual(cvs._read_node_readme_stamp(path), "0.18.0/0.19.0")
+
+    def test_the_bumper_writes_the_occurrences_the_readers_read(self):
+        text = "# velesdb-node\n\n" + self.HISTORY + FOOTER.format(crate="0.18.0", npm="0.18.0")
+        spec = importlib.util.spec_from_file_location("bump_version_for_sync_tests", SCRIPT_PATH.parent / "bump_version.py")
+        bump = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bump)
+        written = bump.release_rewrite(text, Path("crates/velesdb-node/README.md"), ["node_readme_stamp"], "0.19.0", bump.release_day())
+        path = _readme(written)
+        self.addCleanup(path.unlink)
+        self.assertEqual(cvs._read_node_readme_stamp(path), "0.19.0")
+        self.assertIn(self.HISTORY, written)
+
+
 class LastUpdatedMemoryVersionTests(unittest.TestCase):
     """The parity matrix's header names two versions; both must be read.
 
