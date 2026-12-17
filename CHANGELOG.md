@@ -70,8 +70,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `timeout_ms` (`validate_timeout`: a whole number of milliseconds in
     `[1, 30000]`). LangChain reads them before pydantic coerces them.
   - The memory classes of both adapters. The counts each method takes
-    (`window`, `k`, `top_k`, `limit`) go through `memory_count`
-    (`validate_k`). `confidence` and
+    (`window`, `k`, `top_k`, `limit`) go through `memory_count`: a whole
+    number in `[1, 2**64 - 1]`, the engine's `usize`, which answers up to
+    what the memory holds. A search's 10 000 cap (`validate_k`) is not a
+    memory's: 8.2.0 took any count, and the cap would have refused a
+    `limit=20000` it answered. `confidence` and
     `min_confidence` go through `memory_confidence` (`validate_weight`: a
     finite real number in `[0.0, 1.0]`). A memory's `dimension` goes
     through `validate_dimension` when it opens. A semantic `fact_id` and a

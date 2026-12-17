@@ -134,7 +134,7 @@ direct use by end users.
 | `refuse_unkept_metadata` | function | Refuses a `metadata` argument the engine's semantic or procedural memory has no room for (anything but `None` or an empty mapping), naming the method and what the engine keeps, so it is refused before anything is stored instead of dropped; a value that is no mapping is refused as such, naming its type |
 | `resolve_procedure_id` | function | Resolves a procedure name or numeric ID for `reinforce()`; a numeric ID goes through `memory_id` |
 | `store_procedure` | function | Inserts a procedural-memory entry with the canonical schema used by both integrations; reads `confidence` through `memory_confidence` first |
-| `memory_count` | function | A memory method's count argument (`k`, `top_k`, `window`, `limit`) read by `validate_k` under its own name: a whole number in `[1, MAX_K_VALUE]`, never a `bool` or `2.0` |
+| `memory_count` | function | A memory method's count argument (`k`, `top_k`, `window`, `limit`) read under its own name: a whole number in `[1, 2**64 - 1]` (the engine's `usize`; not the 10 000 search cap of `validate_k`), never a `bool` or `2.0` |
 | `memory_id` | function | A fact's `fact_id` or a procedure's numeric `name_or_id` read as a `u64` under its own name: a whole number in `[0, 2**64 - 1]`, never a `bool` (which the engine stored as id 1) or `2.0` |
 | `memory_confidence` | function | A memory method's `confidence` or `min_confidence` read by `validate_weight` under its own name: a finite real number in `[0.0, 1.0]`, never a `bool` |
 

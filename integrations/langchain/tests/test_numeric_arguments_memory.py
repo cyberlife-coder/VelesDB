@@ -111,3 +111,17 @@ def test_numbers_that_are_numbers_still_read(tmp_path):
     assert _chat(path, window=3).window == 3
     assert len(_semantic(path).query("alpha", k=1)) == 1
     assert len(_procedural(path).recall("alpha", top_k=1, min_confidence=0.0)) == 1
+
+
+def test_a_memory_count_is_not_capped_at_the_search_limit(tmp_path):
+    """Review r4 L2: ``k`` and ``window`` took ``validate_k``'s 10 000 cap,
+    a search limit the memories' engine calls do not have (a ``usize``)."""
+    path = str(tmp_path / "db")
+    memory = _semantic(path)
+
+    assert [found["content"] for found in memory.query("alpha", k=20_000)] == ["alpha"]
+    assert len(_procedural(str(tmp_path / "other")).recall("alpha", top_k=2**64 - 1)) == 1
+    chat = _chat(path, window=20_000)
+    assert chat.window == 20_000
+    with pytest.raises(ValueError, match=r"window must be at most 18446744073709551615"):
+        _chat(path, window=2**64)

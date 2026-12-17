@@ -10,7 +10,8 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from velesdb_common.arguments import require_count
 from velesdb_common.ids import U64_MAX
-from velesdb_common.security import validate_k, validate_weight
+from velesdb_common.numeric import integer
+from velesdb_common.security import SecurityError, validate_weight
 
 #: A Unix second stays below this for three thousand years; a stored stamp
 #: at or above it was written in milliseconds.
@@ -21,12 +22,16 @@ def memory_count(name: str, value: Any) -> int:
     """A memory's result count (``top_k``, ``k``, ``limit``, ``window``), read.
 
     The one reading of every count a memory method takes: a whole number
-    (a ``bool`` or a ``float`` is not one) of at least 1.
+    (a ``bool`` or a ``float`` is not one) in ``[1, 2**64 - 1]``, the
+    engine's ``usize``, which answers up to what the memory holds. A search's
+    ``k`` cap (``validate_k``, 10 000) is not a memory's.
 
     Raises:
         velesdb_common.security.SecurityError: naming the argument.
     """
-    return validate_k(value, name)
+    return integer(
+        name, value, minimum=1, maximum=U64_MAX, wrong_type=SecurityError, wrong_value=SecurityError
+    )
 
 
 def memory_confidence(name: str, value: Any) -> float:
