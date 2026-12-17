@@ -81,8 +81,8 @@ impl Collection {
         edge.ensure_persistable()?;
 
         // Position 1, hoisted before the storage guards below (positions 2
-        // and 3) so the acquisition order is never 3 → 1 (see LOCK ORDERING
-        // in collection/types.rs).
+        // and 3) so the acquisition order is never 3 → 1 (see
+        // docs/CONCURRENCY_MODEL.md, "Collection-level lock order").
         let schema = self.non_schemaless_graph_schema();
 
         // Positions 2 then 3, held from the referential-integrity check
@@ -247,8 +247,8 @@ impl Collection {
     /// Reads `config` — lock order position **1**. Callers MUST call this
     /// BEFORE [`Self::stored_nodes`] (positions 2 and 3): resolving the
     /// schema after the storage guards would invert the documented
-    /// acquisition order to 3 → 1 (see LOCK ORDERING in
-    /// `collection/types.rs`).
+    /// acquisition order to 3 → 1 (see `docs/CONCURRENCY_MODEL.md`,
+    /// "Collection-level lock order").
     /// The clone is bound first so the `config` guard dies with that statement.
     pub(super) fn non_schemaless_graph_schema(&self) -> Option<GraphSchema> {
         let declared = self.storage.config.read().graph_schema.clone();

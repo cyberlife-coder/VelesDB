@@ -406,9 +406,10 @@ correctness itself holds today via review + regression tests).
 - `crates/velesdb-core/src/index/hnsw/native/graph/locking.rs` defines a
   *separate*, private `record_lock_acquire`/`record_lock_release` pair (its own
   `LockRank` enum) that tracks a per-thread rank stack in debug builds.
-- `crates/velesdb-core/src/collection/types.rs` carries a plain-comment
-  `=== LOCK ORDERING ===` block enumerating the collection-tier order
-  (positions 1, 1b, 2, 3, 3b, 4–12).
+- `docs/CONCURRENCY_MODEL.md`'s "Collection-level lock order" section sets
+  the collection-tier order (positions 1, 1a–1c, 2, 3, 3b, 4–12, 9a); the
+  `=== LOCK ORDERING ===` comment in `crates/velesdb-core/src/collection/types.rs`
+  points to it.
 
 **What is missing**:
 - The public `assert_lock_order` has **zero production call sites** — it is

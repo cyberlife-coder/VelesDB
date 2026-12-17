@@ -282,7 +282,7 @@ impl Collection {
             crate::lock_audit::guards_held(),
             0,
             "a BM25 change or a delete takes text_wal (1a) holding no collection lock, \
-             config (1) included (collection/types.rs, LOCK ORDERING)"
+             config (1) included (docs/CONCURRENCY_MODEL.md, Collection-level lock order)"
         );
         #[cfg(test)]
         super::write_hooks::before_text_wal();

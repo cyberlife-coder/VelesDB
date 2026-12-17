@@ -256,11 +256,12 @@ Enforcement in practice, by build and by tier:
   `#[allow(dead_code)]` with no `record_lock_acquire` call site, so 1 of the 5
   core ranks is untracked even in debug.
 - **The collection tier** — `Collection`'s own field order (`config`,
-  `vector_storage`, `payload_storage`, ...; the `=== LOCK ORDERING ===` block
-  in `crates/velesdb-core/src/collection/types.rs`, and the "Collection-level
-  lock order" section below) — is **convention-only, backed by no assertion of
-  any kind.** This is the tier whose vector/payload pair actually deadlocked
-  (2026-07); its lock-order correctness rests on code review plus the regression
+  `vector_storage`, `payload_storage`, ...; set in the "Collection-level lock
+  order" section below) — is **backed by no rank assertion.** `crate::lock_audit`
+  checks three of its rules in every unit test: `config` and `text_wal` are
+  taken with no other collection lock held, and no rayon job takes one. This
+  is the tier whose vector/payload pair actually deadlocked (2026-07); the rest
+  of its lock-order correctness rests on code review plus the regression
   tests, not on any runtime mechanism.
 
 The ordinal table below is the human-readable record of the intended order; it
@@ -433,15 +434,59 @@ against the downstream rebuild lock acquisition.
 ### Collection-level lock order
 
 Separate from the HNSW `LockRank` total ordering above, `Collection`'s own
-fields (`config`, `vector_storage`, `payload_storage`, the quantization
-caches, `edge_wal_lock`, the property/range/label indexes, ...) follow a
-documentation-enforced ascending order recorded as a plain comment block at
-the top of `crates/velesdb-core/src/collection/types.rs` (`=== LOCK
-ORDERING ===`). It is not backed by a typed `LockRank`-style assertion —
-this section only narrates one addition to it: position **3b**,
-`edge_wal_lock`, sitting right after `payload_storage` (3).
+fields follow one ascending order, set here and nowhere else: code that
+takes more than one of them takes the lower position first. The fields'
+rustdoc in `crates/velesdb-core/src/collection/types.rs` names each one's
+position, and a function's `LOCK ORDER:` line the path it takes. The order
+is not backed by a typed `LockRank`-style assertion; `crate::lock_audit`
+checks two of its rules in every unit test (`config` and `text_wal` are
+taken with no other collection lock held).
 
-`edge_wal_lock` has two acquisition patterns:
+| Position | Lock | Notes |
+|----------|------|-------|
+| 1 | `config` | Taken with no other collection lock held (`lock_audit::ConfigLock`) |
+| 1a | `text_wal` | BM25 WAL append and apply against the BM25 snapshot; see below |
+| 1b | `payload_mirror` | Held while taking 2 and 3 during the lazy build |
+| 1c | `node_locks` | Every row write, from its first store through its sparse vectors, and every delete; a graph's writes that may change its nodes; a vector collection's payload write to its rows. Held while taking 2, 3 and 9 (`collection/core/size.rs`) |
+| 2 | `vector_storage` | |
+| 3 | `payload_storage` | |
+| 3b | `edge_wal_lock` | Taken under the read or write guards of 2 and 3, or with no other collection lock held; see below |
+| 4 | `pq_cache` | |
+| 5 | `pq_quantizer` → `pq_training_buffer` | |
+| 6 | `secondary_indexes` | |
+| 7 | `property_index` / `range_index` | Any order among themselves |
+| 7 | `label_index` / `graph_range_indexes` | Never both held |
+| 8 | (reserved) | The edge store uses its own sharded locks |
+| 9 | `sparse_indexes` | |
+| 9a | `sparse_wal` | The sparse WALs' append lock; only under 9 held exclusively |
+| 10 | (reserved) | The collection-level delta buffer is removed |
+| 11 | `deferred_indexer` / `async_index_builder` | Their internal locks |
+| 12 | `stats_io_mutex` | Disk I/O only, no other lock held |
+
+The HNSW index's own locks (`HnswIndex::publishing`, then `inner`, then the
+graph's) come after `vector_storage` (2): a delete removes from the index
+while holding the storage write guard, and a merge into the index
+(`Collection::index_current`) inserts each chunk while holding the storage
+read guard, so a writer waits for one chunk's read and insert. No path
+takes `vector_storage` while holding an index lock. No rayon job takes a
+collection lock, and no thread holding one waits on the global pool
+("Collection locks and rayon").
+
+`text_wal` (1a) is taken shared by every BM25 change, across its WAL append
+and its in-memory apply, always with no collection lock held
+(`Collection::text_wal_shared` checks it in every unit test): by a write's
+payload effects once its storage guards are released; by every row write
+and by a delete before their node locks and storage guards (1c, 2, 3, 4, 7,
+9), which they take under it and release before they release `text_wal`
+(`Collection::write_rows`). `flush_full` takes it exclusively, holding no
+other collection lock, across the BM25 snapshot and the WAL truncate; a
+graph's flush reads the payload log position it records beforehand, under
+`payload_storage` (3) alone. So a write waiting for that snapshot holds no
+guard a reader or another writer waits on. Nothing else is taken while it
+is held but what a row write or a delete takes after it and the BM25
+index's own locks.
+
+`edge_wal_lock` (3b) has these acquisition patterns:
 
 - `add_edge`/`add_edges_batch` (`collection/core/graph_api.rs`) hold the
   **read** guards of `vector_storage` and `payload_storage`, taken in that
@@ -462,6 +507,11 @@ this section only narrates one addition to it: position **3b**,
   removed, so a cascade the edge WAL refuses fails the delete with nothing
   removed; and a stop between the two leaves a node without edges, never an
   edge without its node.
+- a flush (`Collection::flush_edge_store`) takes it **alone** twice: to
+  copy the edge store and read the length of the WAL's acknowledged
+  entries, and, once the snapshot is written with it released, to drop the
+  entries the snapshot holds. An open's replay of `edges.wal` takes it
+  alone too.
 
 A row write and a delete each change the sparse vectors of their ids last,
 under the node locks (1c) of those ids. A row write — of a vector row, a

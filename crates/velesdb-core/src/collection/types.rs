@@ -128,86 +128,11 @@ impl CollectionType {
 pub(crate) use super::runtime_limits::RuntimeLimits;
 
 // === LOCK ORDERING ===
-// All code acquiring multiple locks on Collection MUST follow this order.
-// Acquiring in any other order risks deadlock under concurrent access.
-//
-// Canonical order (acquire lower numbers first):
-//   1. config            (taken with no other collection lock held; every
-//                          unit test checks it — `lock_audit::ConfigLock`)
-//   1a. text_wal         (BM25 WAL append + apply vs the BM25 snapshot;
-//                          see below)
-//   1b. payload_mirror   (held while acquiring 2 and 3 during the lazy build)
-//   1c. node_locks       (every row write, from its first store through
-//                          its sparse vectors, and every delete; a graph's
-//                          writes that may change its nodes; a vector
-//                          collection's payload write to its rows; held
-//                          while acquiring 2, 3 and 9 —
-//                          collection/core/size.rs)
-//   2. vector_storage
-//   3. payload_storage
-//   3b. edge_wal_lock    (see below — sometimes nested inside 2 and 3,
-//                          sometimes acquired alone)
-//   4. pq_cache
-//   5. pq_quantizer → pq_training_buffer
-//   6. secondary_indexes
-//   7. property_index / range_index         (any order among themselves)
-//   7. label_index / graph_range_indexes    (never both held; see
-//                                            docs/CONCURRENCY_MODEL.md)
-//   8. (reserved — edge_store now uses internal sharded locking)
-//   9. sparse_indexes
-//   9a. sparse_wal      (the append lock of the sparse WALs; only under 9,
-//                        held exclusively)
-//  10. (reserved — the collection-level delta buffer is removed)
-//  11. deferred_indexer / async_index_builder (internal locks)
-//  12. stats_io_mutex                         (disk I/O only, no other lock held)
-//
-// The HNSW index's own locks (`HnswIndex::publishing`, then `inner`, then
-// the graph's) come after `vector_storage` (2): a delete removes from the
-// index while holding the storage write guard, and a merge into the index
-// (`Collection::index_current`) inserts each chunk while holding the storage
-// read guard. No path takes `vector_storage` while holding an index lock.
-// That merge holds the read guard for one chunk's read and insert, and a
-// writer waits that long: on average 529 ms (95% CI 511-548 ms) for 256
-// distinct 768-d vectors into a 10K-point Cosine collection, timed inside
-// `index_current` from taking the guard to releasing it
-// (`merge_chunk_hold_benchmark`, needs `internal-bench`; 2026-10-31, 10
-// samples on a shared 4-vCPU cloud sandbox, not the reference machine). A
-// mean, not a bound: it grows with the dimension and with the graph.
-//
-// Rayon: no job on a rayon pool takes any of these locks, and no thread
-// holding one waits on the global pool; parallel work over guarded data runs
-// on `pools::on_guarded_pool`. `crate::lock_audit` (these fields' lock
-// types) checks both in every unit test. See `docs/CONCURRENCY_MODEL.md`,
-// "Collection locks and rayon".
-//
-// `edge_wal_lock` (3b) has two call patterns, both consistent with
-// 2 → 3 → 3b:
-//   - `add_edge`/`add_edges_batch` (collection/core/graph_api.rs) acquire it
-//     WHILE STILL HOLDING the read guards of `vector_storage` and
-//     `payload_storage`, taken in that order (see those functions' rustdoc
-//     for the concurrency guarantee this gives —
-//     `docs/CONCURRENCY_MODEL.md`'s "Collection-level lock order" section
-//     has the full narrative).
-//   - `remove_edge` and the delete-cascade path
-//     (collection/core/crud_read_delete.rs) acquire it ALONE, with no other
-//     collection lock held (the delete path has already dropped its
-//     storage write guards by the time it reaches the cascade).
-// Neither path ever acquires `vector_storage` or `payload_storage` while
-// already holding `edge_wal_lock` — the order stays acyclic.
-//
-// `text_wal` (1a) is taken shared by every BM25 change, across its WAL
-// append and its in-memory apply, always with no collection lock held
-// (`Collection::text_wal_shared` checks it in every unit test): by a write's
-// payload effects once its storage guards are released; by every row write
-// and by a delete before their node locks and storage guards (1c, 2, 3, 4,
-// 7, 9), which they then take under it and release before they release
-// `text_wal` (`Collection::write_rows`). `flush_full` takes it
-// exclusively, holding no other collection lock, across the BM25 snapshot
-// and the WAL truncate; a graph's flush reads the payload log position it
-// records beforehand, under `payload_storage` (3) alone. So a write waiting
-// for that snapshot holds no guard a reader or another writer waits on.
-// Nothing else is taken while it is held but what a row write or a delete
-// takes after it and the BM25 index's own locks.
+// Code that takes more than one lock of a Collection takes them in the
+// order `docs/CONCURRENCY_MODEL.md`'s "Collection-level lock order" section
+// sets: the one owner of that order, each field's position and each
+// path's acquisition pattern. A field's rustdoc below names its position;
+// a function's `LOCK ORDER:` line names the path it takes.
 
 /// Vector + payload storage, quantization caches and the columnar mirror.
 ///

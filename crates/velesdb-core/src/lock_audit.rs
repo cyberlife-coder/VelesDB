@@ -175,7 +175,8 @@ impl<T> ConfigLock<T> {
             assert!(
                 held.get() == 0,
                 "the collection configuration was locked under {} other collection lock \
-                 guard(s): it ranks first (collection/types.rs, LOCK ORDERING) — read what \
+                 guard(s): it ranks first (docs/CONCURRENCY_MODEL.md, Collection-level lock \
+                 order) — read what \
                  the write needs from it before taking any",
                 held.get()
             );
