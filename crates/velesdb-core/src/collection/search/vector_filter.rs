@@ -244,14 +244,7 @@ impl Collection {
     }
 }
 
-/// Maps an explicit `ef_search` value to a value-preserving `SearchQuality`.
-///
-/// Uses `Custom(ef)` so the exact budget is honored (the documented contract
-/// for `WITH (ef_search = N)`), instead of snapping to a coarse named profile.
-#[must_use]
-pub(crate) fn ef_to_quality(ef_search: usize) -> crate::SearchQuality {
-    crate::SearchQuality::Custom(ef_search)
-}
+pub(crate) use crate::velesql::ef_to_quality;
 
 /// The most candidates a filter's oversampling asks HNSW for beyond the
 /// points wanted.

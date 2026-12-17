@@ -243,3 +243,20 @@ fn test_a_rerank_beside_a_perfect_mode_is_refused() {
         QueryValidator::validate(&parse(&read)).unwrap_or_else(|e| panic!("{read}: {e}"));
     }
 }
+
+/// An explicit `ef_search` wins over `mode`: `mode = 'perfect', ef_search =
+/// 64` runs an HNSW walk at ef 64, not the exhaustive scan, so its `rerank`
+/// has work to do and is read, as the executor reads it. One function
+/// answers "which quality runs" for both (`quality_that_runs`).
+#[test]
+fn test_an_ef_search_beside_a_perfect_mode_keeps_rerank_read() {
+    for option in [
+        "mode = 'perfect', ef_search = 64, rerank = true",
+        "rerank = false, ef_search = 64, quality = 'perfect'",
+    ] {
+        let statement = format!("{NEAR} WITH ({option})");
+        let query = parse(&statement);
+        QueryValidator::validate(&query).unwrap_or_else(|e| panic!("{statement}: {e}"));
+        assert!(reads_with_option(&query.select, "rerank"), "{statement}");
+    }
+}

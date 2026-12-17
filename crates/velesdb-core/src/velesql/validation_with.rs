@@ -16,12 +16,13 @@
 //! |--------|-----------------------|
 //! | `timeout_ms` | returns rows, or aggregates over a `JOIN`: an aggregation over one collection runs without a time budget |
 //! | `mode`, `quality`, `ef_search`, `rerank` | returns rows from an HNSW search that applies them: a `NEAR` — alone, beside metadata filters, a text `MATCH` or a graph `MATCH` — or, without one, a `similarity(vector, $v) > t` (or `>=`) that the index bounds. The exact scan reads none of them: a `similarity()` under `NOT`, under `OR` beside a filter, on a named vector or bounded the other way, and an `ORDER BY similarity()` with no such search. Nor does a `SPARSE_NEAR` (alone, or beside a `NEAR`) or a `NEAR_FUSED`, whose dense branches run at the configured quality |
-//! | `rerank` | as above, unless the statement asks for `mode = 'perfect'` (or `quality`): the exhaustive scan scores every vector exactly, so a rerank has nothing to change and is refused beside it |
+//! | `rerank` | as above, unless the search runs `perfect`: `mode = 'perfect'` (or `quality`) with no `ef_search`, which wins over the mode. The exhaustive scan scores every vector exactly, so a rerank has nothing to change and is refused beside it |
 //! | `max_groups`, `group_limit` | has a `GROUP BY` |
 
 use super::ast::{Condition, SelectStatement, WithClause, WithOption, WithValue};
 use super::condition_tree::count_matching_leaves;
 use super::grouping::group_budget;
+use super::quality_route::quality_that_runs;
 use super::similarity_route::needs_exact_similarity_scan;
 use super::validation_types::{ValidationError, ValidationErrorKind};
 
@@ -129,23 +130,26 @@ fn unread_reason(stmt: &SelectStatement, key: &str) -> Option<String> {
     }
     if key.eq_ignore_ascii_case("rerank") && runs_perfect(stmt) {
         return Some(
-            "rerank has nothing to change beside mode = 'perfect', whose exhaustive \
-             scan scores every vector exactly: keep one of the two"
+            "rerank has nothing to change beside mode = 'perfect' with no ef_search, \
+             whose exhaustive scan scores every vector exactly: keep one of the two, \
+             or give an ef_search, which wins over the mode"
                 .to_string(),
         );
     }
     None
 }
 
-/// Whether the statement asks for the exhaustive `perfect` search, under
-/// `mode` or `quality`. The exhaustive scan scores every vector exactly, so
-/// `rerank` has nothing to change there and is refused beside it.
+/// Whether the statement's search runs the exhaustive `perfect` scan: it
+/// asks for `mode` (or `quality`) `'perfect'` and no `ef_search`, which wins
+/// over the mode as the executor resolves it ([`quality_that_runs`]). The
+/// exhaustive scan scores every vector exactly, so `rerank` has nothing to
+/// change there and is refused beside it.
 fn runs_perfect(stmt: &SelectStatement) -> bool {
     stmt.with_clause.as_ref().is_some_and(|with| {
-        matches!(
-            with.search_quality(),
-            Ok(Some(crate::SearchQuality::Perfect))
-        )
+        let (Ok(ef_search), Ok(mode)) = (with.ef_search(), with.search_quality()) else {
+            return false;
+        };
+        quality_that_runs(ef_search, mode) == Some(crate::SearchQuality::Perfect)
     })
 }
 

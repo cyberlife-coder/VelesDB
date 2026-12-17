@@ -33,10 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and post-filtered paths, and changed nothing on the bitmap paths: one
   statement, two searches, by plan. After: the `WITH` reader
   (`velesql::reads_with_option`, the validator's one rule) does not read
-  `rerank` beside a `perfect` mode, so the statement fails with `V022`
-  naming `rerank`, in core and in the WASM executor alike. The CLI REPL asks
+  `rerank` beside a search that runs `perfect`, so the statement fails with
+  `V022` naming `rerank`, in core and in the WASM executor alike. "Runs
+  `perfect`" is the executor's own resolution, one function for both
+  (`quality_that_runs`): an `ef_search` wins over the mode, so `mode =
+  'perfect', ef_search = 64, rerank = true` walks the graph at ef 64 with its
+  rerank, and runs. The CLI REPL asks
   the same reader before it adds a session option: a session `rerank` is not
-  added to a statement at `perfect` (its own mode or the session's), and a
+  added to a statement whose search runs `perfect` (its own mode or the
+  session's, with no `ef_search`), and a
   session `\set mode perfect` is not added to a statement that writes its
   own `rerank`, so a session setting still never turns a valid statement
   into a refused one. Migration from 8.2.0: drop `rerank` from a statement

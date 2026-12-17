@@ -101,16 +101,15 @@ impl QuerySearchOptions {
 
     /// The quality a search with these options runs at: an explicit
     /// `ef_search`, which wins over `mode` as `docs/VELESQL_SPEC.md` documents
-    /// and REST resolves (#2274), else `mode`, else `default` — the
-    /// collection's runtime quality, so options that name no quality (e.g.
-    /// only `rerank`) keep the configured `[search]` default (#2399). The one
-    /// resolution the plain and the filtered vector path share.
+    /// and REST resolves (#2274), else `mode`, else `default` — the one rule
+    /// the `WITH` reader applies too ([`crate::velesql::quality_that_runs`]);
+    /// `default` is the collection's runtime quality, so options that name no
+    /// quality (e.g. only `rerank`) keep the configured `[search]` default
+    /// (#2399). The one resolution the plain and the filtered vector path
+    /// share.
     #[must_use]
     pub(crate) fn resolved_quality(&self, default: crate::SearchQuality) -> crate::SearchQuality {
-        self.ef_search
-            .map(crate::collection::search::vector_filter::ef_to_quality)
-            .or(self.quality)
-            .unwrap_or(default)
+        crate::velesql::quality_that_runs(self.ef_search, self.quality).unwrap_or(default)
     }
 }
 

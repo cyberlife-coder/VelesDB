@@ -463,6 +463,25 @@ fn test_a_session_never_pairs_rerank_with_a_perfect_mode() {
     }
 }
 
+/// An inline `ef_search` wins over an inline `mode = 'perfect'`: the search
+/// walks the graph at that ef, so the session's `rerank` is read there and
+/// the REPL adds it instead of silently dropping it.
+#[test]
+fn test_a_session_rerank_reaches_a_perfect_mode_an_ef_search_overrides() {
+    use velesdb_core::velesql::WithValue;
+    let session = session_with_timeout_and_rerank();
+    let query = format!("{NEAR} WITH (mode = 'perfect', ef_search = 64)");
+    assert_eq!(
+        with_options_after(&query, &session),
+        [vec![
+            ("mode".to_string(), WithValue::String("perfect".to_string())),
+            ("ef_search".to_string(), WithValue::Integer(64)),
+            ("timeout_ms".to_string(), WithValue::Integer(250)),
+            ("rerank".to_string(), WithValue::Boolean(false)),
+        ]]
+    );
+}
+
 /// The session reaches every operand of a compound, and each is given only
 /// what it reads: the time budget goes to both, the search quality and the
 /// rerank to the vector search alone. The second operand would be refused

@@ -148,11 +148,13 @@ fn session_with_options(session: &SessionSettings) -> Vec<SessionOption> {
 /// carries two of them and none depends on which wins.
 ///
 /// Nor does the session make an option the statement already carries one
-/// the validator refuses: `rerank` is not read beside `mode = 'perfect'`
-/// (an exhaustive exact scan has nothing to rerank), so a session `rerank`
-/// is not added next to a `perfect` mode, the statement's or the session's,
-/// and a session `perfect` is not added next to an inline `rerank`, which
-/// then runs at the configured quality.
+/// the validator refuses: `rerank` is not read beside a search that runs
+/// `perfect` (an exhaustive exact scan has nothing to rerank), so a session
+/// `rerank` is not added next to a `perfect` mode, the statement's or the
+/// session's, and a session `perfect` is not added next to an inline
+/// `rerank`, which then runs at the configured quality. An inline
+/// `ef_search` wins over an inline `perfect`: that search walks the graph,
+/// reads the session's `rerank`, and is given it.
 fn inject_session_with_options(
     select: &mut velesdb_core::velesql::SelectStatement,
     options: &[SessionOption],

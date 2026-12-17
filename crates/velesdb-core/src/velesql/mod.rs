@@ -114,6 +114,7 @@ mod edge_query;
 mod hash_join;
 mod join_row;
 mod pattern_match;
+mod quality_route;
 mod query_vectors;
 mod score_context;
 mod set_operation;
@@ -129,6 +130,8 @@ pub use edge_query::EdgeQuery;
 pub use hash_join::{hash_join, JoinKeys};
 pub use join_row::{merge_side, scope_base, side_alias};
 pub use pattern_match::{element_property, has_every_label, inline_properties_hold};
+#[cfg(feature = "persistence")]
+pub(crate) use quality_route::{ef_to_quality, quality_that_runs};
 pub use query_vectors::{match_query_vectors, select_query_vectors, QueryVectorTarget};
 pub use score_context::{
     evaluate_arithmetic, evaluate_let_bindings, is_builtin_score_variable, ScoreContext,

@@ -622,3 +622,16 @@ fn a_rerank_beside_a_perfect_mode_is_v022() {
     let sql = "SELECT * FROM vecs WHERE vector NEAR [1.0, 0.0] LIMIT 2 WITH (mode = 'perfect')";
     execute(&mut db(), sql, None).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
 }
+
+/// An explicit `ef_search` wins over `mode`, as core's executor resolves it:
+/// beside `mode = 'perfect', ef_search = 64` a `rerank` is read and runs.
+#[test]
+fn a_rerank_beside_ef_search_and_a_perfect_mode_runs() {
+    for rerank in [true, false] {
+        let sql = format!(
+            "SELECT * FROM vecs WHERE vector NEAR [1.0, 0.0] LIMIT 2 \
+             WITH (mode = 'perfect', ef_search = 64, rerank = {rerank})"
+        );
+        execute(&mut db(), &sql, None).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    }
+}
