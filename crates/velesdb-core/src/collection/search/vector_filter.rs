@@ -251,7 +251,10 @@ pub(crate) use crate::velesql::ef_to_quality;
 /// points wanted.
 const OVERSAMPLE_CAP: usize = 10_000;
 
-/// Computes the oversampled candidate count for filtered search.
+/// Computes the oversampled candidate count for filtered search: the first
+/// ask only. A read this leaves short of `k` while matches remain asks again
+/// at the rate the filter measured (`live::Nearest::next_ask`), or scans
+/// exactly — the estimate sizes the first ask, never the answer.
 ///
 /// `k / selectivity` candidates, so the filter leaves `k` of them, bounded to
 /// `[k + 10, max(k + 10, 10_000)]`: the ceiling bounds the oversampling, never

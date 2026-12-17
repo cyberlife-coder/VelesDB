@@ -1654,6 +1654,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **VelesQL: a filtered `NEAR` returns every match its `LIMIT` allows**
+  (core, 2026-12-17). A filter passing few rows lost matches: with 6 of
+  3 000 points matching, `NEAR $v AND rare = 'x' LIMIT 5` returned 2, and
+  with any `WITH` option (`mode = 'accurate'`, `rerank`, `ef_search = 512`)
+  none — asking for a higher quality returned fewer rows. The read settled
+  once it had judged as many live candidates as the selectivity estimate
+  asked for — and without statistics that estimate takes a filter to pass
+  half the rows — or once a walk restricted to the filter's bitmap answered
+  short (3 of the 6 members it was restricted to). After: the estimate sizes the first ask only; a read short
+  of `LIMIT` asks again at the rate the filter measured on the last answer
+  (`Judged::needed`), or scans the live rows exactly once that would pass
+  the ask bound, so it returns `min(LIMIT, matches)` rows at every
+  selectivity and under every option. Design and prior art (ACORN, the
+  filtered-ANN surveys): `docs/decisions/filtered-near-returns-every-match.md`.
+  `tests/filtered_near_recall.rs` checks the probe shapes against brute
+  force.
+
 - **VelesQL: an `ORDER BY` beside a `NEAR` keeps the scores of the search
   it orders** (core, 2026-12-17). Once `rerank` applied on the filtered,
   bitmap and graph-anchored reads, the ordered scan's score predictors

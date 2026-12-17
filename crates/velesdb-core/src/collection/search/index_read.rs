@@ -35,6 +35,12 @@ pub(crate) struct IndexRead {
 }
 
 impl IndexRead {
+    /// The quality the read walks the index at.
+    #[cfg(test)]
+    pub(crate) const fn quality(self) -> crate::SearchQuality {
+        self.quality
+    }
+
     /// How many candidates a forced rerank re-scores for `n` results.
     fn rerank_pool(n: usize) -> usize {
         n.saturating_mul(4).max(n.saturating_add(32))

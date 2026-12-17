@@ -100,40 +100,46 @@ fn index_ids(
     ids
 }
 
-/// With `[search] ef_search` set, the bitmap branch answers as the index does
-/// at that quality.
-///
-/// The control comes first: unless `LOW_EF` and `Balanced` disagree for some
-/// query on this fixture, the assertion below cannot tell a branch that reads
-/// the configuration from one that ignores it.
+/// With `[search] ef_search` set, the bitmap branch reads the index at that
+/// quality: a full answer of the index at it is the branch's answer. A
+/// narrow beam over a sparse anchor set leaves fewer than `K` anchors, and
+/// that short answer used to be the branch's too — 3 rows for `K = 10` with
+/// 400 anchors to choose from; the read now asks again and scans exactly,
+/// so it returns `K` anchors whatever the beam found.
 #[test]
 fn test_anchor_bitmap_search_follows_the_configured_search_quality() {
     let (_dir, collection, anchors) = fixture();
     let low = SearchQuality::Custom(LOW_EF);
-    let queries = queries();
-
-    let disagreeing = queries
-        .iter()
-        .filter(|q| {
-            index_ids(&collection, q, &anchors, low)
-                != index_ids(&collection, q, &anchors, SearchQuality::Balanced)
-        })
-        .count();
-    assert!(
-        disagreeing > 0,
-        "CONTROL: ef_search={LOW_EF} and Balanced must answer differently for at least one of \
-         {QUERIES} queries, or the assertion below is vacuous"
-    );
-
     collection.set_runtime_search_quality(low);
-    for (qi, query) in queries.iter().enumerate() {
-        assert_eq!(
-            anchored_ids(&collection, query, &anchors),
-            index_ids(&collection, query, &anchors, low),
-            "the bitmap branch must use the configured [search] quality, not a hard-coded \
-             Balanced (query {qi})"
-        );
+    let read = collection
+        .index_read(&crate::collection::search::query::QuerySearchOptions::default())
+        .expect("test: index read");
+    assert_eq!(read.quality(), low, "the configured [search] quality");
+
+    let mut short = 0;
+    for (qi, query) in queries().iter().enumerate() {
+        let index = index_ids(&collection, query, &anchors, low);
+        let branch = anchored_ids(&collection, query, &anchors);
+        if index.len() == K {
+            assert_eq!(
+                branch, index,
+                "a full answer at the configured quality (query {qi})"
+            );
+        } else {
+            short += 1;
+            assert_eq!(
+                branch.len(),
+                K,
+                "a short answer settled the read (query {qi})"
+            );
+            assert!(branch.iter().all(|id| anchors.contains(id)), "query {qi}");
+        }
     }
+    assert!(
+        short > 0,
+        "CONTROL: ef_search={LOW_EF} must leave fewer than {K} anchors for at least one of \
+         {QUERIES} queries, or the short-answer assertion is vacuous"
+    );
 }
 
 /// A collection whose `[search]` is untouched keeps answering at `Balanced`:

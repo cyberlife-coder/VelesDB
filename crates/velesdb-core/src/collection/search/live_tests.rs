@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use serde_json::json;
 
-use super::{exact_scans, on_index_answered, Nearest, MAX_ASK};
+use super::{exact_scans, on_index_answered, Judged, Nearest, MAX_ASK};
 use crate::collection::search::query::QuerySearchOptions;
 use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
@@ -187,15 +187,34 @@ fn past_the_bound_a_read_scans_exactly() {
     assert!(scores.windows(2).all(|w| w[0] >= w[1]), "{scores:?}");
 }
 
-/// The bound on asking again: twice as many, never past `MAX_ASK` nor up to
-/// the stored vectors.
+/// The bound on asking again: twice as many, or the measured need when that
+/// is more, never past `MAX_ASK` nor up to the stored vectors.
 #[test]
 fn asking_again_doubles_until_the_bound() {
-    assert_eq!(Nearest::next_ask(10, 1_000), Some(20));
-    assert_eq!(Nearest::next_ask(10, 20), None);
-    assert_eq!(Nearest::next_ask(10, 21), Some(20));
-    assert_eq!(Nearest::next_ask(MAX_ASK / 2, usize::MAX), Some(MAX_ASK));
-    assert_eq!(Nearest::next_ask(MAX_ASK / 2 + 1, usize::MAX), None);
+    assert_eq!(Nearest::next_ask(10, 0, 1_000), Some(20));
+    assert_eq!(Nearest::next_ask(10, 0, 20), None);
+    assert_eq!(Nearest::next_ask(10, 0, 21), Some(20));
+    assert_eq!(Nearest::next_ask(10, 300, 1_000), Some(300));
+    assert_eq!(Nearest::next_ask(10, 1_000, 1_000), None);
+    assert_eq!(Nearest::next_ask(10, MAX_ASK + 1, usize::MAX), None);
+    assert_eq!(Nearest::next_ask(MAX_ASK / 2, 0, usize::MAX), Some(MAX_ASK));
+    assert_eq!(Nearest::next_ask(MAX_ASK / 2 + 1, 0, usize::MAX), None);
+}
+
+/// What an answer measured sizes the next ask: `k` at the rate the filter
+/// accepted live candidates, an answer accepting none still sizing one.
+#[test]
+fn an_answer_measures_how_many_candidates_the_read_needs() {
+    let query = [0.0_f32; 2];
+    let want = Nearest::judging(&query, DistanceMetric::Euclidean, 5, 40);
+    let judged = |accepted: usize, live: usize| Judged {
+        accepted: std::iter::repeat_n((0_u64, 0.0_f32), accepted).collect(),
+        live,
+        stored: live,
+    };
+    assert_eq!(judged(2, 40).needed(&want), 5 * 13);
+    assert_eq!(judged(0, 40).needed(&want), 5 * 41);
+    assert_eq!(judged(40, 40).needed(&want), 5);
 }
 
 /// Every live row is returned when the collection holds fewer than `k`.
@@ -346,12 +365,15 @@ fn a_restricted_short_answer_past_tombstones_asks_again() {
     assert_eq!(scans, 1, "the read did not scan exactly");
 }
 
-/// A restricted read's short answer from a graph holding no tombstone, no
-/// dead candidate in it, is the index's own at its quality — a walk keeps
-/// only the set's members among the nodes it visits — and settles the read
-/// as it stands (`graph_prefilter_tests.rs` pins that quality).
+/// A restricted read's short answer settles nothing while its set holds
+/// more stored vectors, from a graph holding no tombstone too: a walk
+/// restricted to a small set reaches only some of its members. It used to
+/// settle as the index's own answer at its quality, and a selective
+/// filter's `LIMIT 5` returned the 3 members the walk reached of 6
+/// (`tests/filtered_near_recall.rs`). The read asks again and, past its
+/// set's bound, scans exactly, as an unrestricted read does.
 #[test]
-fn a_restricted_short_answer_from_a_graph_without_tombstones_settles() {
+fn a_restricted_short_answer_from_a_graph_without_tombstones_asks_again() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let collection = crowded(dir.path(), 0, 100);
     assert_eq!(
@@ -360,20 +382,15 @@ fn a_restricted_short_answer_from_a_graph_without_tombstones_settles() {
         "CONTROL: a graph written once holds no tombstone"
     );
     let answer = [LIVE + 50, LIVE + 51];
-    let want = Nearest::rows(&QUERY, DistanceMetric::Cosine, 10).within(100);
-
-    let (hits, asks, scans) = read_answering(&collection, &want, &answer);
-
-    assert_eq!(hits, answer);
-    assert_eq!(asks, 1, "the read asked again");
-    assert_eq!(scans, 0, "the read scanned exactly");
-    let unrestricted = Nearest::rows(&QUERY, DistanceMetric::Cosine, 10);
-    let (hits, _, scans) = read_answering(&collection, &unrestricted, &answer);
-    assert_eq!(
-        (hits, scans),
-        (nearest_live(10), 1),
-        "an unrestricted short answer settled the read"
-    );
+    for want in [
+        Nearest::rows(&QUERY, DistanceMetric::Cosine, 10).within(100),
+        Nearest::rows(&QUERY, DistanceMetric::Cosine, 10),
+    ] {
+        let (hits, asks, scans) = read_answering(&collection, &want, &answer);
+        assert_eq!(hits, nearest_live(10), "{want:?}");
+        assert!(asks > 1, "the read did not ask again: {want:?}");
+        assert_eq!(scans, 1, "the read did not scan exactly: {want:?}");
+    }
 }
 
 /// An answer that holds every stored vector is the index running out: the
