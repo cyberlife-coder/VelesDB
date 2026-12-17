@@ -364,7 +364,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `LEFTJOIN` end a clause and start a compound query or a join), so a
   bare word that holds `SELECT`, `UNION`, `INTERSECT`, `EXCEPT` or `JOIN`
   is refused too, and the message names the backtick escape for a name
-  that holds one (`` `selected` ``). `SELECT EDGES` is refused as not supported here
+  that holds one (`` `selected` ``). `SELECT EDGES` is refused as not supported here,
+  read from the statement's real head (`SELECTEDGES`, `SELECT EDGESFROM`,
+  and after `LET` clauses alike)
   (it reads edges, not points). `match_query()` and `explain()` refuse the
   same collections. A word inside a literal, a quoted name or a comment
   (``WHERE `union` = 1``, `-- no union here`) is not a clause and is

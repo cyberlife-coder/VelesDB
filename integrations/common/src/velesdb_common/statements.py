@@ -203,8 +203,64 @@ def _kind(tokens: List[Token], parsed: Any) -> str:
     return READ
 
 
-def _selects_edges(tokens: List[Token]) -> bool:
-    return len(tokens) > 1 and _is(tokens[0], "SELECT") and _is(tokens[1], "EDGES")
+def _is_symbol(tokens: List[Token], index: int, texts: str) -> bool:
+    return index < len(tokens) and tokens[index].kind == "symbol" and tokens[index].text in texts
+
+
+def _group_end(tokens: List[Token], index: int) -> int:
+    """The index past the parenthesised group that opens at ``index``."""
+    depth = 0
+    for position in range(index, len(tokens)):
+        if tokens[position].kind == "symbol":
+            depth += (tokens[position].text == "(") - (tokens[position].text == ")")
+            if depth == 0:
+                return position + 1
+    return len(tokens)
+
+
+def _after_atom(tokens: List[Token], index: int) -> int:
+    """The index past one ``arithmetic_atom`` of the grammar, a sign included."""
+    while _is_symbol(tokens, index, "-"):
+        index += 1
+    if _is_symbol(tokens, index, "("):
+        return _group_end(tokens, index)
+    if _is_symbol(tokens, index + 1, "("):
+        return _group_end(tokens, index + 1)
+    return index + 1
+
+
+def _after_value(tokens: List[Token], index: int) -> int:
+    """The index past a ``LET`` value: atoms joined by ``+ - * /``."""
+    index = _after_atom(tokens, index)
+    while _is_symbol(tokens, index, "+-*/"):
+        index = _after_atom(tokens, index + 1)
+    return index
+
+
+def _head(tokens: List[Token]) -> int:
+    """The index of the statement's first token past its ``LET`` clauses.
+
+    The grammar reads ``LET`` without a word boundary, so ``LETa`` is
+    ``LET`` and the name ``a``.
+    """
+    index = 0
+    while index < len(tokens) and tokens[index].kind == "word" and tokens[index].text.upper().startswith("LET"):
+        index += 2 if tokens[index].text.upper() == "LET" else 1
+        index = _after_value(tokens, index + 1)
+    return index
+
+
+def _selects_edges(tokens: List[Token], parsed: Any) -> bool:
+    """Whether the statement is ``SELECT EDGES``, however its head is spelled.
+
+    Its keywords have no word boundary (``SELECTEDGES``, ``SELECT
+    EDGESFROM``), and ``LET`` clauses may come first.
+    """
+    if parsed.is_select() or parsed.is_match():
+        return False
+    head = _head(tokens)
+    spelled = "".join(token.text.upper() for token in tokens[head:head + 2] if token.kind == "word")
+    return spelled.startswith("SELECTEDGES")
 
 
 def classify(query_str: str) -> Statement:
@@ -238,7 +294,7 @@ def admit_read_statement(
             collection than ``collection_name`` (:func:`admit_collections`).
     """
     parsed, tokens = _read(query_str)
-    if _selects_edges(tokens):
+    if _selects_edges(tokens, parsed):
         raise ValueError(
             f"{method}() runs SELECT and MATCH statements on the store's points, and "
             "SELECT EDGES is not supported here: it reads edges, which this method "
