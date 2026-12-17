@@ -24,14 +24,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   removes its directory and what it wrote. Migration: a directory under the
   data directory whose name is a valid collection name and that holds no
   `config.json` is renamed by the next open; keep files that are no
-  collection outside the data directory.
+  collection outside the data directory. Per surface: REST `POST
+  /collections` creates (201) where it answered 409 `VELES-001`, and
+  `DELETE /collections/{name}` succeeds (200) where it answered 404; Python,
+  mobile, Tauri, the CLI and Node (through `velesdb-memory`) create and
+  delete where they raised, threw, printed or rejected with
+  `CollectionExists` and `CollectionNotFound`. A caller that took those
+  refusals for the name's state retries nothing: the create or delete it
+  sent now does what it asked.
 
 - **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): an
   open cuts the torn tail of a graph, BM25 or sparse WAL, fails when it can
   neither keep nor cut it, and refuses a whole entry that is no entry**
-  (core, REST server, CLI, Python, Node, mobile, Tauri, 2026-12-14). `edges.wal`, `bm25.wal` and a sparse index's `.wal` are
-  length-prefixed: a replay stops at the first entry it cannot read whole —
-  the tail a crash tore. The open left those bytes in the file, every later
+  (core, REST server, CLI, Python, Node, mobile, Tauri, 2026-12-14).
+  `edges.wal`, `bm25.wal` and a sparse index's `.wal` are length-prefixed:
+  a replay stops at the first entry it cannot read whole — the tail a
+  crash tore. The open left those bytes in the file, every later
   append went behind them, and every following open stopped at the same
   place: `add_edge`, an upsert's BM25 terms or its sparse vector returned
   `Ok` and were gone after a restart. After: the open cuts the WAL where
@@ -48,18 +56,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file, is such a tail. A whole entry that is no entry — empty, an unknown
   opcode, a body of the wrong length, bytes that do not decode — was
   skipped (`edges.wal`, `bm25.wal`) or read as a torn tail (a sparse WAL),
-  so the open passed over it, or cut the acknowledged entries behind it. It is corruption now: an open
-  of `edges.wal` or `bm25.wal` that finds one fails with `Error::Index`
+  so the open passed over it, or cut the acknowledged entries behind it.
+  It is corruption now: an open of `edges.wal` or `bm25.wal` that finds
+  one fails with `Error::Index`
   naming the file and the entry's offset, with no file changed, and a
   sparse index whose WAL holds one is moved aside whole, as any of its
-  files that does not decode. Every surface that opens a collection
-  (REST server, CLI, Python, Node, mobile, Tauri) reports that open's
-  error; what the caller changes: restore the WAL from a backup, or move
-  it aside by hand, accepting the loss of what it holds.
+  files that does not decode. What the caller changes: restore the WAL
+  from a backup, or move it aside by hand, accepting the loss of what it
+  holds. `Collection::open` returns the error. Every other surface — the
+  REST server, the CLI, Python, Node (through `velesdb-memory`), mobile
+  and Tauri — opens collections through `Database`, where such a
+  collection is one that cannot be opened (see "a collection on disk that
+  cannot be opened" below): the failure is logged with its reason, a
+  getter answers none (REST 404), a create of the name is refused with
+  `VELES-039` naming the reason (REST 409), and a delete moves the
+  directory aside.
 
-- **BREAKING (core, REST server): a collection on disk that cannot be
-  opened is reported and can be dropped, and a create of its name says why
-  it is refused** (core, REST server, 2026-12-14). Through 8.2.0 a
+- **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): a
+  collection on disk that cannot be opened is reported and can be dropped,
+  and a create of its name says why it is refused** (core, REST server,
+  CLI, Python, Node, mobile, Tauri, 2026-12-14). Through 8.2.0 a
   collection directory whose collection failed to open — a WAL that cannot
   be replayed or cut, a file of another format version, a `config.json`
   that cannot be read or parsed — was skipped at start-up behind a
@@ -93,6 +109,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     every call, so a directory repaired in place is usable without a
     restart.
 
+  Per surface, what the caller changes on such a name: REST as above.
+  Python: `delete_collection` returns where it raised
+  `CollectionNotFoundError`, and a create raises `VelesDBError` with
+  `VELES-039` in its message where it raised `CollectionExistsError`.
+  Mobile: the delete returns where it threw `VelesError.Collection`
+  (`VELES-002`), and a create throws `VelesError.Database` with `code`
+  `VELES-039` where it threw `VelesError.Collection` (`VELES-001`). Tauri:
+  the delete succeeds, and a create's `CommandError.code` is `VELES-039`
+  where it was `VELES-001`. CLI: `DROP COLLECTION` drops it (exit 0 where
+  it was 3), and a create prints the new error (exit 1, as before). Node:
+  a call of a `velesdb-memory` store that reaches such a collection
+  rejects with the new error. A caller that took the create's refusal for
+  "the name is in use, open it" drops or repairs the collection first.
+
   A create or a delete does not answer from what was remembered: it opens
   the directory again first. A collection repaired in between is opened
   and registered — the create then answers `CollectionExists`, the delete
@@ -108,9 +138,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the name again, drop the collection, then recover by hand what is
   wanted from the `.unreadable-<unix ms>` directory.
 
-- **BREAKING (core): a sparse index that cannot be loaded is moved aside
-  or fails the collection's open; it is no longer left out and written
-  over** (core, 2026-12-14). Through 8.2.0 an open logged "Skipping" for
+- **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): a
+  sparse index that cannot be loaded is moved aside or fails the
+  collection's open; it is no longer left out and written over** (core,
+  REST server, CLI, Python, Node, mobile, Tauri, 2026-12-14). Through
+  8.2.0 an open logged "Skipping" for
   any sparse index it could not load and opened the collection without
   it. The collection then held no index of that name: the next sparse
   upsert under it created an empty one that appended to the old WAL, and
@@ -150,17 +182,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   move its files (`sparse[-<name>].*`, `.sparse[-<name>].next.*`) out of
   the collection directory and open again. Through `Database`, such a
   collection is one that cannot be opened: dropping it moves its whole
-  directory aside.
+  directory aside. That is what every other surface sees, as they open
+  collections through `Database` — the REST server, the CLI, Python, Node
+  (through `velesdb-memory`), mobile and Tauri: where 8.2.0 served the
+  collection without the index, a read of it answers none (REST 404), a
+  create of its name is refused with `VELES-039` (REST 409), and a delete
+  moves it aside. A collection whose index was moved aside opens and is
+  served without that index, its files kept beside it.
 
-- **BREAKING (core): deleting a collection whose directory is a link
-  removes the collection's files** (core, 2026-12-14).
+- **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri):
+  deleting a collection whose directory is a link removes the
+  collection's files** (core, REST server, CLI, Python, Node, mobile,
+  Tauri, 2026-12-14).
   `delete_collection` and `DROP COLLECTION` on a collection whose
   directory in the data directory is a link to a directory elsewhere — a
   collection kept on another disk — removed the link and left every file
   where it was, while reporting the collection deleted. Now the directory
   the link leads to is removed with everything in it, then the link. What
   the caller changes: a caller that relied on the data surviving the
-  delete copies it before deleting.
+  delete copies it before deleting. The same holds of every surface that
+  deletes a collection: REST `DELETE /collections/{name}`, Python's
+  `delete_collection`, mobile's and Tauri's delete commands, the CLI's
+  and every VelesQL surface's `DROP COLLECTION`, and a `velesdb-memory`
+  store's (Node) removal of its collections.
 
 - **BREAKING (core, REST server, CLI, Tauri, Python, WASM): a compound one
   of whose operands is an aggregation is refused** (core, 2026-11-20).
