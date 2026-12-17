@@ -516,8 +516,10 @@ rows = vector_store.aggregate(
 ```
 
 The published `velesdb` 8.2.0 wheel answers an aggregate with the
-collection's points: on it `aggregate()` raises a `RuntimeError` that says
-so, because those points are not the answer.
+collection's points, and one without `GROUP BY` that matches no point with
+no row at all: on it `aggregate()` raises a `RuntimeError` that says so,
+because neither is the answer (such an aggregate always has exactly one
+row).
 
 `velesql()` and `aggregate()` run `SELECT` and `MATCH` statements on the
 store's own collection. A statement is parsed by the engine's grammar

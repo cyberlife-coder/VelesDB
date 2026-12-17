@@ -151,6 +151,21 @@ def test_a_group_by_without_a_group_returns_no_row():
     assert _run(_Collection([]), "SELECT cat, COUNT(*) FROM docs GROUP BY cat") == (AGGREGATE, [])
 
 
+@pytest.mark.parametrize(
+    "statement",
+    ["SELECT COUNT(*) FROM docs WHERE cat = 'none'", "SELECT MAX(n), MIN(n) FROM docs WHERE n > 100"],
+)
+def test_an_aggregate_without_group_by_answered_with_no_row_is_an_error_naming_it(statement):
+    """Review r4 M2: 8.2.0 answers it with ``[]``; it always has one row."""
+    with pytest.raises(RuntimeError) as refusal:
+        _run(_Collection([]), statement)
+
+    message = str(refusal.value)
+    assert "answered the aggregate statement with no row" in message
+    assert "without GROUP BY always has exactly one" in message
+    assert velesdb.__version__ in message
+
+
 def test_an_aggregate_the_binding_answers_with_points_is_an_error_naming_it():
     collection = _Collection([POINT, POINT])
 

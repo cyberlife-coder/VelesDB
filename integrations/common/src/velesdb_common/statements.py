@@ -85,10 +85,20 @@ class Token:
 
 @dataclass(frozen=True)
 class Statement:
-    """A parsed statement: what it does and the collection it names."""
+    """A parsed statement: what it does, the collection it names, and
+    whether it has a ``GROUP BY`` (an aggregate without one has one row)."""
 
     kind: str
     collection: Optional[str]
+    grouped: bool = False
+
+
+def _statement(tokens: List[Token], parsed: Any) -> Statement:
+    return Statement(
+        kind=_kind(tokens, parsed),
+        collection=parsed.collection_name,
+        grouped=bool(parsed.has_group_by()),
+    )
 
 
 def _token(found: "re.Match[str]") -> Optional[Token]:
@@ -279,7 +289,7 @@ def classify(query_str: str) -> Statement:
         ValueError: the statement does not parse; carries the engine's message.
     """
     parsed, tokens = _read(query_str)
-    return Statement(kind=_kind(tokens, parsed), collection=parsed.collection_name)
+    return _statement(tokens, parsed)
 
 
 def admit_read_statement(
@@ -300,7 +310,7 @@ def admit_read_statement(
             "SELECT EDGES is not supported here: it reads edges, which this method "
             "does not return"
         )
-    statement = Statement(kind=_kind(tokens, parsed), collection=parsed.collection_name)
+    statement = _statement(tokens, parsed)
     reason = _NOT_A_READ.get(statement.kind)
     if reason is not None:
         raise ValueError(
@@ -482,20 +492,32 @@ def run_read_statement(
     Raises:
         ValueError: from :func:`admit_read_statement`; nothing was run.
         RuntimeError: the statement is an aggregate and the installed
-            ``velesdb`` answered it with points — a wheel older than the
-            aggregate routing of ``Collection.query``. The points are not
-            the answer, so they are not returned.
+            ``velesdb`` answered it with points, or answered one without
+            ``GROUP BY`` with no row (it always has exactly one: ``COUNT(*)``
+            over no point is 0) — a wheel older than the aggregate routing
+            of ``Collection.query``, such as 8.2.0. Neither is the answer,
+            so nothing is returned.
     """
     statement = admit_read_statement(method, query_str, collection_name, params)
     rows = collection.query(query_str, params)
-    if statement.kind == AGGREGATE and not all(is_aggregate_row(row) for row in rows):
-        version = getattr(load_binding(), "__version__", "unknown")
-        raise RuntimeError(
-            f"velesdb {version} answered the aggregate statement with points "
-            f"instead of the aggregate's rows: {method}() cannot return the "
-            "values with this wheel. Upgrade velesdb to a release after 8.2.0."
-        )
+    if statement.kind == AGGREGATE:
+        _refuse_unanswered_aggregate(method, statement, rows)
     return statement.kind, rows
+
+
+def _refuse_unanswered_aggregate(method: str, statement: Statement, rows: List[dict]) -> None:
+    if not all(is_aggregate_row(row) for row in rows):
+        answered = "with points instead of the aggregate's rows"
+    elif not rows and not statement.grouped:
+        answered = "with no row, and an aggregate without GROUP BY always has exactly one"
+    else:
+        return
+    version = getattr(load_binding(), "__version__", "unknown")
+    raise RuntimeError(
+        f"velesdb {version} answered the aggregate statement {answered}: "
+        f"{method}() cannot return the values with this wheel. Upgrade velesdb "
+        "to a release after 8.2.0."
+    )
 
 
 def quote_identifier(name: str) -> str:

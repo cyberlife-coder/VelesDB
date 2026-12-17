@@ -86,3 +86,18 @@ def test_contains_text_search_refuses_another_collection_s_name(store):
 
     with pytest.raises(ValueError, match="collection 'docs', and collection names 'nonexistent'"):
         store.contains_text_search("nonexistent", "text", "alpha")
+
+
+@pytest.mark.parametrize(
+    "statement",
+    ["SELECT COUNT(*) FROM docs WHERE cat = 'none'", "SELECT MAX(n) FROM docs WHERE cat = 'none'"],
+)
+def test_an_aggregate_over_no_point_is_its_one_row_or_an_error_never_nothing(store, statement):
+    """Review r4 M2: 8.2.0 answered ``[]``, as if the aggregate had no value."""
+    try:
+        rows = store.aggregate(statement)
+    except RuntimeError as error:
+        assert "answered the aggregate statement with no row" in str(error)
+        return
+
+    assert len(rows) == 1

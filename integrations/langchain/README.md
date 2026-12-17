@@ -413,8 +413,10 @@ for doc in docs:
 Each group's values are in `doc.metadata` (`doc.metadata["category"]`,
 `doc.metadata["count"]`); `vectorstore.aggregate(...)` returns the rows
 themselves, as dicts. The published `velesdb` 8.2.0 wheel answers an
-aggregate with the collection's points: on it `query()` and `aggregate()`
-raise a `RuntimeError` that says so, because those points are not the answer.
+aggregate with the collection's points, and one without `GROUP BY` that
+matches no point with no row at all: on it `query()` and `aggregate()` raise
+a `RuntimeError` that says so, because neither is the answer (such an
+aggregate always has exactly one row).
 
 `query()` and `aggregate()` run `SELECT` and `MATCH` statements on the
 store's own collection. A statement is parsed by the engine's grammar

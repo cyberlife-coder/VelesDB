@@ -372,8 +372,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (``WHERE `union` = 1``, `-- no union here`) is not a clause and is
   admitted. An aggregate returns its rows — as `Document`s from
   LangChain's `query()`, as dicts from the new `aggregate()` of both
-  stores — and where the installed wheel answers it with points, a
-  `RuntimeError` says so instead of returning them; LlamaIndex's
+  stores — and where the installed wheel answers it with points, or
+  answers an aggregate without `GROUP BY` with no row (8.2.0 does for one
+  that matches no point; it always has exactly one row, `COUNT(*)` being 0),
+  a `RuntimeError` says so instead of returning them or `[]`; LlamaIndex's
   `velesql()` refuses an aggregate on every binding and names
   `store.aggregate`.
   **What to change:** run DDL and DML, `SELECT EDGES`, a `JOIN`, a
