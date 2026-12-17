@@ -56,9 +56,12 @@ the number of places it changed:
   the two cannot disagree on the set. It asks the guard which claims are
   current, too: a version the sentence frames as history (`since`, `fixed in`)
   or states as a minimum (`X or later`, `at least X`, `>= X`) is true at every
-  later release, and the script leaves it as it is. A minimum above the
-  current version of its train is no floor any release has met: the guard
-  flags it as false.
+  later release, and the script leaves it as it is. A minimum or a history
+  above the current version of its train names a release that has not run:
+  the guard flags it as false. A page therefore cannot announce an upcoming
+  minimum (`requires X.Y.Z or later`) or an upcoming feature (`introduced in
+  X.Y.Z`) before that release: write it in the release's own change, once
+  its manifest declares the version.
 
 An existing file whose pattern matches nothing is printed as `MISS` and the
 script exits 1. It does not write `docs/openapi.{json,yaml}`, which the next

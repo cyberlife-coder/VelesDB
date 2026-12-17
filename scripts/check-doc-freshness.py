@@ -603,15 +603,16 @@ def guard_versions(root: Path) -> "tuple[list[str], list[str]]":
 
 
 def _false_claim(claim: VersionClaim, text: str, match: "re.Match[str]", actual: str) -> bool:
-    """Whether `match` is a current claim the manifest does not hold, or a floor
-    above the current version: a minimum no release up to now meets is false."""
+    """Whether `match` is a current claim the manifest does not hold, or a
+    history or floor above the current version: a release that has not run
+    introduced nothing, and a minimum no release up to now meets is false."""
     found = match.group(1)
     if found == actual if claim.exact else pin_agrees(found, actual):
         return False
     if not (claim.allow_historical and is_historical_version_reference(text, match)):
         return True
     parts = [int(part) for part in found.split(".")]
-    return is_minimum_version_reference(text, match) and parts > [int(part) for part in actual.split(".")][: len(parts)]
+    return parts > [int(part) for part in actual.split(".")][: len(parts)]
 
 
 #: Documents an agent or a contributor is told to read FIRST. Everything they

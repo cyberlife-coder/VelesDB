@@ -1642,6 +1642,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request; `scripts/tests/test_docs_only_reach.py` fails if a condition
   comes back on the way to one of them. The compile and test steps of the
   job keep the filter.
+- **A history above the current version is flagged** (tooling,
+  2026-12-17). The docs freshness guard flagged a floor above the current
+  manifest version of its train, and skipped a version framed as history
+  however high: `introduced in velesdb-core 9.0.0` passed in a tree at
+  8.2.0. A history above the current version names a release that has not
+  run, and is flagged like a floor above it. `RELEASE.md` says that a page
+  cannot announce an upcoming minimum or feature before its release.
 - **The memory `Last updated:` locator stays on its line** (tooling,
   2026-12-17). The locator the memory bumper and `check-version-sync.py`
   share allowed a line break between `velesdb-memory` and its version: a

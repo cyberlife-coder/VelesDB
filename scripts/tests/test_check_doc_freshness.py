@@ -418,6 +418,18 @@ class VersionGuardTests(FreshnessGuardTestCase):
         self.write("docs/ALPHA.md", ALPHA_CLEAN + f"\nRequires velesdb-wasm {WORKSPACE_VERSION} or later.\n")
         self.assertGuardPasses("versions")
 
+    def test_history_above_the_current_version_is_false(self) -> None:
+        # r7 L-4: a version a sentence frames as history ("introduced in",
+        # "since") above the current one names a release that has not run.
+        for line, rule in (
+            ("Feature introduced in VelesDB v4.1.0.", "says 4.1.0"),
+            ("Supported since velesdb-core 9.0.0 on every platform.", "says 9.0.0"),
+            ("The tag velesdb-memory-v0.12.0 fixed it.", "says 0.12.0"),
+        ):
+            with self.subTest(line=line):
+                self.write("docs/ALPHA.md", ALPHA_CLEAN + "\n" + line + "\n")
+                self.assertGuardFails("versions", rule)
+
     def test_a_word_that_starts_with_a_floor_word_is_no_floor(self) -> None:
         self.write("docs/ALPHA.md", ALPHA_CLEAN + "\nUse velesdb-core 3.12.0 or higher-level bindings.\n")
         self.assertGuardFails("versions", "[prose-core-version]", "says 3.12.0")
