@@ -530,23 +530,6 @@ def stale_violations(root: Path, verdict: Verdict, swept: "set[str]") -> "list[s
     return violations
 
 
-def stale_violations(root: Path, verdict: Verdict, swept: "set[str]") -> "list[str]":
-    """Every line of the head tree's pages that both bumpers, run at the tree's own versions, would rewrite."""
-    violations: "list[str]" = []
-    for rel in _tracked(root, "*.md"):
-        if VERSIONED_MD_EXCLUDE.search(rel) or not (root / rel).is_file():
-            continue
-        text = (root / rel).read_text(encoding="utf-8")
-        written = _page(root, (rel,), swept).written(text, verdict.current, BUMPER.release_day())
-        violations += [
-            f"{rel}:{n}: stale version stamp {old.strip()!r}: the bumpers at the tree's versions write {new.strip()!r}; "
-            "run scripts/bump_version.py at the current version (`--memory` for the memory train)"
-            for n, (old, new) in enumerate(zip(text.split("\n"), written), start=1)
-            if old != new
-        ]
-    return violations
-
-
 def diff_violations(root: Path, base: str) -> list[str]:
     verdict = owning_versions(root, base)
     swept = BUMPER.swept_pages(root)
