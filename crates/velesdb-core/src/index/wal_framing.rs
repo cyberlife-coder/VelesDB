@@ -573,6 +573,98 @@ pub(crate) fn next_entry(data: &[u8], pos: usize, context: &str) -> Option<(usiz
     Some((body_start, body_len))
 }
 
+/// A whole frame of a WAL whose body is no entry of that WAL: corruption,
+/// not a torn tail ([`replay_frames`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NotAnEntry {
+    /// Where the frame begins: its length prefix.
+    pub(crate) offset: usize,
+    /// Why its body is no entry.
+    pub(crate) why: String,
+}
+
+impl NotAnEntry {
+    /// What an open says of it: the file, the offset and why.
+    pub(crate) fn describe(&self, context: &str, wal_path: &Path) -> String {
+        format!(
+            "{context} {}: the entry at offset {} is whole and is no entry ({}); its bytes \
+             are all there, so no crash left it, and the open neither cuts nor skips the \
+             entries after it",
+            wal_path.display(),
+            self.offset,
+            self.why
+        )
+    }
+}
+
+/// Replays the frames of `data`, a WAL's bytes, from `start`: the one
+/// replay rule of the edge, BM25 and sparse WALs. Each frame's body is
+/// handed to `apply`, which applies it, or answers why it is no entry.
+///
+/// - A frame cut short at the end of the data — too few bytes for its
+///   length prefix, or for the body the prefix declares — is a torn tail,
+///   what a crash during an append leaves: the replay stops before it, and
+///   the open cuts it off once it kept it ([`truncate_torn_tail`]). So is
+///   a run of zero bytes to the end of the data, what a crash leaves of an
+///   append whose length reached the disk before its bytes did. A length
+///   prefix damaged into declaring more bytes than the file holds reads
+///   the same way; the bytes cut are kept.
+/// - A whole frame whose body is no entry — empty, an unknown opcode, a
+///   body longer or shorter than its opcode's entry, bytes that do not
+///   decode — is corruption: its bytes are all there, and an entry after it
+///   may be acknowledged. The replay stops with [`NotAnEntry`]; nothing is
+///   cut or skipped, and each WAL's open says what follows (`STORAGE_FORMAT`,
+///   "Torn tail vs mid-stream corruption").
+pub(crate) fn replay_frames(
+    data: &[u8],
+    start: usize,
+    context: &str,
+    mut apply: impl FnMut(&[u8]) -> std::result::Result<(), String>,
+) -> std::result::Result<Replayed, NotAnEntry> {
+    let mut replayed = Replayed {
+        entries: 0,
+        good_len: start.min(data.len()),
+    };
+    while !zero_tail(data, replayed.good_len, context) {
+        let pos = replayed.good_len;
+        let Some((body_start, body_len)) = next_entry(data, pos, context) else {
+            break;
+        };
+        let body = &data[body_start..body_start + body_len];
+        let applied = if body.is_empty() {
+            Err("an empty body".to_owned())
+        } else {
+            apply(body)
+        };
+        applied.map_err(|why| NotAnEntry { offset: pos, why })?;
+        replayed.entries += 1;
+        replayed.good_len = body_start + body_len;
+    }
+    Ok(replayed)
+}
+
+/// Whether `data` from `pos` is a run of zero bytes to its end (logged at
+/// `warn`): a torn tail ([`replay_frames`]).
+fn zero_tail(data: &[u8], pos: usize, context: &str) -> bool {
+    let rest = data.get(pos..).unwrap_or_default();
+    let zeros = !rest.is_empty() && rest.iter().all(|&byte| byte == 0);
+    if zeros {
+        tracing::warn!(
+            "{context} ends in {} zero bytes at offset {pos}: a torn tail",
+            rest.len()
+        );
+    }
+    zeros
+}
+
+/// The id an entry body holds after its opcode — `rest`, exactly 8 bytes,
+/// little-endian — or why it is no such entry.
+pub(crate) fn id_entry(rest: &[u8]) -> std::result::Result<u64, String> {
+    <[u8; 8]>::try_from(rest)
+        .map(u64::from_le_bytes)
+        .map_err(|_| format!("an id entry of {} bytes, not 8", rest.len()))
+}
+
 /// Cuts the WAL at `wal_path` where its replay stopped: `data` is what the
 /// replay read of the file, `good_len` the end of the last entry it read
 /// whole. A file read to its end is not touched.

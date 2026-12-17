@@ -445,8 +445,10 @@ fn test_load_rejects_term_count_mismatch() {
     }
 }
 
-/// #897: a sparse WAL upsert header declaring a huge `nnz` (here `u32::MAX`) but a
-/// truncated body must be skipped without panicking or pre-allocating gigabytes.
+/// #897: a sparse WAL upsert header declaring a huge `nnz` (here `u32::MAX`) in
+/// a whole frame too short for it is refused, naming its offset, without
+/// panicking or pre-allocating gigabytes: a whole frame that is no entry is
+/// corruption, not a torn tail (`wal_framing::replay_frames`).
 #[test]
 fn test_wal_oversized_nnz_is_rejected() {
     use std::io::Write;
@@ -469,9 +471,9 @@ fn test_wal_oversized_nnz_is_rejected() {
     }
 
     let index = SparseInvertedIndex::new();
-    // Must not panic, must not OOM, and the truncated entry is skipped (0 replayed).
-    let replayed = wal_replay(&wal_path, &index).unwrap();
-    assert_eq!(replayed, 0, "crafted oversized-nnz entry must be skipped");
+    // Must not panic, must not OOM, and the crafted entry is refused.
+    let refused = wal_replay(&wal_path, &index).expect_err("no entry");
+    assert!(refused.to_string().contains("offset 0"), "{refused}");
     assert_eq!(index.doc_count(), 0);
 }
 
@@ -500,16 +502,21 @@ fn test_wal_zero_filled_tail_ends_replay() {
     assert_eq!(index.doc_count(), 1);
 }
 
-/// A delete frame whose body cannot hold a point id ends replay as a torn
-/// entry, as a too-short upsert does, instead of panicking or reading past it.
+/// A whole delete frame whose body cannot hold a point id is no entry: the
+/// replay refuses it, naming its offset, instead of panicking, reading past
+/// it, or cutting it as a torn tail.
 #[test]
-fn test_wal_delete_frame_too_short_for_point_id_ends_replay() {
+fn test_wal_delete_frame_too_short_for_point_id_is_refused() {
     let dir = tempdir().unwrap();
     let wal_path = dir.path().join("sparse.wal");
     wal_append_upsert(&wal_path, 42, &make_vector(vec![(1, 1.0)])).unwrap();
+    let offset = std::fs::metadata(&wal_path).unwrap().len();
     append_raw(&wal_path, &[1, 0, 0, 0, 0x02]);
 
     let index = SparseInvertedIndex::new();
-    assert_eq!(wal_replay(&wal_path, &index).unwrap(), 1);
-    assert_eq!(index.doc_count(), 1);
+    let refused = wal_replay(&wal_path, &index).expect_err("no entry");
+    assert!(
+        refused.to_string().contains(&format!("offset {offset}")),
+        "{refused}"
+    );
 }

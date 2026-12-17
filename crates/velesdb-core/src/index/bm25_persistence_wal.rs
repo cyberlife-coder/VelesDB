@@ -13,9 +13,7 @@
 //! Remove: [u32 body_len][u8 0x02][u64 point_id]
 //! ```
 //!
-//! `body_len` is the byte count *after* the prefix — it lets the replay
-//! loop skip unknown / corrupt entries without aborting the whole
-//! recovery.
+//! `body_len` is the byte count *after* the prefix.
 //!
 //! ## One append at a time, and all of it or none
 //!
@@ -26,11 +24,14 @@
 //!
 //! ## What an open cannot read
 //!
-//! A replay stops at the first entry it cannot read whole — the torn tail
-//! a crash during an append leaves. The open cuts the file there, so that
-//! the next append is not written behind bytes no replay reads past, and
-//! the bytes it cuts are first
-//! kept in `bm25.wal.unreadable-<ms>` (`wal_framing::truncate_torn_tail`).
+//! A replay reads the file by the rule of every WAL of a collection
+//! (`wal_framing::replay_frames`). It stops at the torn tail a crash during
+//! an append leaves — an entry cut short at the end of the file. The open
+//! cuts the file there, so that the next append is not written behind
+//! bytes no replay reads past, and the bytes it cuts are first kept in
+//! `bm25.wal.unreadable-<ms>` (`wal_framing::truncate_torn_tail`). A whole
+//! entry that is no entry fails the open, naming the file and the offset,
+//! with nothing changed.
 //!
 //! ## Crash-safety ordering
 //!
@@ -264,20 +265,22 @@ pub(crate) fn wal_truncate(tail: &mut WalTail<'_>, wal_path: &Path) -> Result<()
 /// Replays the BM25 WAL against the provided `index`, returning the
 /// number of entries applied.
 ///
-/// Missing WAL file returns `Ok(0)`. Unknown opcodes, empty entries and
-/// entries too short for their opcode are logged and skipped without
-/// aborting replay.
+/// Missing WAL file returns `Ok(0)`.
 ///
-/// The replay stops at the first entry it cannot read whole — a truncated
-/// final entry, what a crash during an append leaves — and the file is cut
-/// there, the bytes cut kept beside it, so that an append made after this
-/// open is not written behind them ([`wal_framing::truncate_torn_tail`]).
+/// The replay reads the file by the rule of every WAL of a collection
+/// ([`wal_framing::replay_frames`]): it stops at a torn tail — an entry cut
+/// short at the end of the file, what a crash during an append leaves —
+/// and the file is cut there, the bytes cut kept beside it, so that an
+/// append made after this open is not written behind them
+/// ([`wal_framing::truncate_torn_tail`]).
 ///
 /// # Errors
 ///
-/// Returns [`Error::Index`] if the WAL file exists but cannot be read,
-/// if a complete entry contains corrupt byte sequences that cannot
-/// be decoded, or if the file holds a tail that could not be kept and cut.
+/// Returns [`Error::Index`] if the WAL file exists but cannot be read, if
+/// it holds a whole entry that is no entry — an empty body, an unknown
+/// opcode, a body of the wrong length for its opcode, text that is not
+/// UTF-8 — naming the file and the offset, with nothing changed, or if the
+/// file holds a tail that could not be kept and cut.
 pub(crate) fn wal_replay(
     tail: &mut WalTail<'_>,
     wal_path: &Path,
@@ -288,111 +291,62 @@ pub(crate) fn wal_replay(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(Error::Index(format!("BM25 WAL read: {e}"))),
     };
-    let replayed = replay_entries(&data, index)?;
+    let replayed = replay_entries(&data, index)
+        .map_err(|corrupt| Error::Index(corrupt.describe(CTX, wal_path)))?;
     wal_framing::truncate_torn_tail(wal_path, replayed.good_len, &data, CTX)?;
     tail.emptied(wal_path);
     Ok(replayed.entries)
 }
 
-/// Applies every entry of `data` that can be read whole.
-fn replay_entries(data: &[u8], index: &Bm25Index) -> Result<wal_framing::Replayed> {
-    let mut replayed = wal_framing::Replayed::default();
-    while let Some((body_start, body_len)) = wal_framing::next_entry(data, replayed.good_len, CTX) {
-        replayed.good_len = body_start + body_len;
-        if body_len == 0 {
-            // No encoder writes an empty body; a zero-filled tail (power cut
-            // after delayed allocation) is a run of them. Nothing to apply.
-            tracing::warn!("BM25 WAL empty entry at offset {body_start}");
-            continue;
-        }
-        let op = data[body_start];
-        let mut pos = body_start + 1;
-        replayed.entries += replay_single_entry(data, op, &mut pos, body_start, body_len, index)?;
-    }
-    Ok(replayed)
+/// Applies every entry of `data` up to a torn tail, by the rule of every
+/// WAL of a collection ([`wal_framing::replay_frames`]).
+fn replay_entries(
+    data: &[u8],
+    index: &Bm25Index,
+) -> std::result::Result<wal_framing::Replayed, wal_framing::NotAnEntry> {
+    wal_framing::replay_frames(data, 0, CTX, |body| apply_entry(body, index))
 }
 
-/// Dispatches a single WAL entry to the appropriate in-memory mutation.
-fn replay_single_entry(
-    data: &[u8],
-    op: u8,
-    pos: &mut usize,
-    body_start: usize,
-    body_len: usize,
-    index: &Bm25Index,
-) -> Result<u64> {
+/// Applies a whole entry body — its opcode, then what the opcode carries —
+/// to `index`, or says why it is no entry.
+fn apply_entry(body: &[u8], index: &Bm25Index) -> std::result::Result<(), String> {
+    let Some((&op, rest)) = body.split_first() else {
+        return Err("an empty body".to_owned());
+    };
     match op {
-        WAL_OP_ADD => replay_add_entry(data, pos, body_start, body_len, index),
-        WAL_OP_REMOVE => replay_remove_entry(data, pos, body_start, body_len, index),
-        unknown => {
-            tracing::warn!("BM25 WAL unknown op 0x{unknown:02x} at offset {body_start}");
-            *pos = body_start + body_len;
-            Ok(0)
+        WAL_OP_ADD => {
+            let (id, text) = decode_add(rest)?;
+            index.add_document(id, text);
         }
+        WAL_OP_REMOVE => {
+            index.remove_document(wal_framing::id_entry(rest)?);
+        }
+        unknown => return Err(format!("unknown opcode 0x{unknown:02x}")),
     }
+    Ok(())
 }
 
-/// Replays a single `add_document` entry.
-fn replay_add_entry(
-    data: &[u8],
-    pos: &mut usize,
-    body_start: usize,
-    body_len: usize,
-    index: &Bm25Index,
-) -> Result<u64> {
-    if body_len < ADD_ENTRY_HEADER {
-        tracing::warn!("BM25 WAL add entry too short at offset {body_start}");
-        *pos = body_start + body_len;
-        return Ok(0);
+/// The `(point_id, text)` an add entry carries after its opcode: the id,
+/// the text's length, then exactly that many bytes of UTF-8.
+fn decode_add(rest: &[u8]) -> std::result::Result<(u64, &str), String> {
+    let short = || {
+        format!(
+            "an add entry of {} bytes, short of its header",
+            rest.len() + 1
+        )
+    };
+    let id = rest.get(..8).ok_or_else(short)?;
+    let len = rest.get(8..12).ok_or_else(short)?;
+    let text = &rest[12..];
+    let id = u64::from_le_bytes(id.try_into().map_err(|_| short())?);
+    let len = u32::from_le_bytes(len.try_into().map_err(|_| short())?) as usize;
+    if text.len() != len {
+        return Err(format!(
+            "an add entry declaring {len} bytes of text and holding {}",
+            text.len()
+        ));
     }
-    let id = read_le_u64(data, *pos)?;
-    *pos += 8;
-    let text_len = read_le_u32(data, *pos)? as usize;
-    *pos += 4;
-    let text_end = *pos + text_len;
-    if text_end > body_start + body_len || text_end > data.len() {
-        tracing::warn!("BM25 WAL add entry truncated at offset {body_start}");
-        *pos = body_start + body_len;
-        return Ok(0);
-    }
-    let text = std::str::from_utf8(&data[*pos..text_end])
-        .map_err(|e| Error::Index(format!("BM25 WAL add: invalid utf8 at {body_start}: {e}")))?;
-    index.add_document(id, text);
-    *pos = text_end;
-    Ok(1)
-}
-
-/// Replays a single `remove_document` entry.
-fn replay_remove_entry(
-    data: &[u8],
-    pos: &mut usize,
-    body_start: usize,
-    body_len: usize,
-    index: &Bm25Index,
-) -> Result<u64> {
-    if body_len < REMOVE_ENTRY_HEADER {
-        tracing::warn!("BM25 WAL remove entry too short at offset {body_start}");
-        *pos = body_start + body_len;
-        return Ok(0);
-    }
-    let id = read_le_u64(data, *pos)?;
-    *pos += 8;
-    index.remove_document(id);
-    Ok(1)
-}
-
-#[inline]
-fn read_le_u64(data: &[u8], pos: usize) -> Result<u64> {
-    data.get(pos..pos + 8)
-        .and_then(|b| b.try_into().ok())
-        .map(u64::from_le_bytes)
-        .ok_or_else(|| Error::Index(format!("BM25 WAL: corrupt u64 at offset {pos}")))
-}
-
-#[inline]
-fn read_le_u32(data: &[u8], pos: usize) -> Result<u32> {
-    data.get(pos..pos + 4)
-        .and_then(|b| b.try_into().ok())
-        .map(u32::from_le_bytes)
-        .ok_or_else(|| Error::Index(format!("BM25 WAL: corrupt u32 at offset {pos}")))
+    let text = std::str::from_utf8(text)
+        .map_err(|e| format!("an add entry whose text is not UTF-8: {e}"))?;
+    Ok((id, text))
 }

@@ -385,7 +385,7 @@ fn test_concurrent_add_document_safe_with_wal_append() {
 }
 
 // ---------------------------------------------------------------------------
-// Malformed frames — replay skips them instead of panicking
+// Malformed frames — a torn tail is cut, a whole frame that is no entry refused
 // ---------------------------------------------------------------------------
 
 /// Appends raw bytes to the WAL, bypassing the encoder.
@@ -414,21 +414,25 @@ fn test_wal_replay_skips_zero_filled_tail() {
     assert_eq!(replayed.len(), 1);
 }
 
-/// A remove frame whose body cannot hold a point id is skipped, whether it
-/// ends the file or sits before a valid frame — whose bytes it must not read
-/// as a point id.
+/// A whole remove frame whose body cannot hold a point id is no entry:
+/// the replay refuses it, naming the offset, rather than skip it and the
+/// valid frame after it — whose bytes it must not read as a point id
+/// either. Only a frame cut short at the end of the file is a torn tail.
 #[test]
-fn test_wal_replay_skips_remove_frame_too_short_for_point_id() {
+fn test_wal_replay_refuses_a_whole_remove_frame_too_short_for_point_id() {
     let dir = tempdir().unwrap();
     let wal_path = wal_path_for_bm25(dir.path());
     wal_append_add_document(&wal_path, 1, "alpha beta").unwrap();
-    let short_remove = [1, 0, 0, 0, 0x02];
-    append_raw(&wal_path, &short_remove);
+    let offset = std::fs::metadata(&wal_path).unwrap().len();
+    append_raw(&wal_path, &[1, 0, 0, 0, 0x02]);
     wal_append_add_document(&wal_path, 2, "gamma delta").unwrap();
-    append_raw(&wal_path, &short_remove);
+    let len = std::fs::metadata(&wal_path).unwrap().len();
 
     let replayed = Bm25Index::new();
-    let count = wal_replay(&wal_path, &replayed).expect("wal_replay");
-    assert_eq!(count, 2, "only the two add frames apply");
-    assert_eq!(replayed.len(), 2);
+    let refused = wal_replay(&wal_path, &replayed).expect_err("no entry");
+    assert!(
+        refused.to_string().contains(&format!("offset {offset}")),
+        "{refused}"
+    );
+    assert_eq!(std::fs::metadata(&wal_path).unwrap().len(), len, "not cut");
 }

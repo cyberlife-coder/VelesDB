@@ -341,7 +341,7 @@ there for a manual recovery and can be removed.
 | Name | What it holds | Written by |
 |------|---------------|------------|
 | `edge_store.bin.unreadable-<ms>` | An edge snapshot that could not be decoded, whole | `open()` (see Graph Edge Snapshot) |
-| `edges.wal.unreadable-<ms>`, `bm25.wal.unreadable-<ms>`, `sparse[-name].wal.unreadable-<ms>` | The tail of the WAL that a replay could not read — what a crash tore, and whatever lay behind it | `open()`, which writes and syncs the copy, then cuts the WAL where its replay stopped, so the next append is read back. An open that can neither keep nor cut the tail fails, and leaves the WAL as it was |
+| `edges.wal.unreadable-<ms>`, `bm25.wal.unreadable-<ms>`, `sparse[-name].wal.unreadable-<ms>` | The torn tail of the WAL — a last frame cut short, or a run of zero bytes to the end (Torn tail vs mid-stream corruption) | `open()`, which writes and syncs the copy, then cuts the WAL where its replay stopped, so the next append is read back. An open that can neither keep nor cut the tail fails, and leaves the WAL as it was |
 | `sparse[-name].*.unreadable-<ms>`, `.sparse[-name].next.*.unreadable-<ms>` | Every file of a sparse index that could not be decoded, under one time | `open()` (see Sparse Index Snapshots) |
 | `<collection>.unreadable-<ms>/` (in the data directory) | The whole directory of a collection that could not be opened | `Database::delete_collection` / `DROP COLLECTION` on that name: the directory is renamed, nothing in it is removed, and the name is free again |
 
@@ -489,6 +489,16 @@ exception: a bare `0x04` byte (the legacy compaction marker written by earlier
 versions) is recognized and skipped so post-compaction entries written by
 those versions are still recovered.
 
+The table above is the vector and payload WALs'. `edges.wal`, `bm25.wal`
+and a sparse index's WAL (`sparse[-name].wal`) are length-framed — a `u32`
+length, then a body whose first byte is the opcode — and share one replay
+rule (`index::wal_framing::replay_frames`):
+
+| What the replay finds | What it is | What the open does |
+|-----------------------|------------|--------------------|
+| A last frame cut short: too few bytes left for its length prefix, or for the body the prefix declares; or a run of zero bytes to the end of the file | A torn tail — what a crash during an append leaves | Replays every entry before it, copies the tail to `<wal>.unreadable-<ms>` (synced), then cuts it off the file, so a later append is read back; an open that can do neither fails, with the WAL as it was |
+| A whole frame whose body is no entry: empty, an unknown opcode, longer or shorter than its opcode's entry, or bytes that do not decode | Corruption — its bytes are all there, so no crash left it, and an acknowledged entry may follow it | Never cuts or skips it. `edges.wal`, `bm25.wal`: the collection's open fails, naming the file and the frame's offset; no file is moved or changed. A sparse WAL: the index is moved aside whole, as any of its files that does not decode (Sparse Index Snapshots) |
+
 ## Compaction (vectors.dat)
 
 `compact()` rewrites `vectors.dat` without deleted holes, under a staged
@@ -559,10 +569,12 @@ VelesDB handles corruption gracefully:
 
 | Corruption Type | Behavior |
 |-----------------|----------|
-| Truncated WAL (torn tail) | Replay up to last valid entry, then stop cleanly. In `edges.wal`, `bm25.wal` and a sparse WAL the tail is then copied to `<wal>.unreadable-<ms>` and cut off the file, so later appends are read back; an open that can do neither fails |
+| Truncated WAL (torn tail) | Replay up to last valid entry, then stop cleanly. In `edges.wal`, `bm25.wal` and a sparse WAL — where only a last frame cut short, or a run of zero bytes to the end, is a torn tail — the tail is then copied to `<wal>.unreadable-<ms>` and cut off the file, so later appends are read back; an open that can do neither fails |
 | Graph, BM25 or sparse WAL append that fails midway | The file is cut back to the length the append started from, and the cut synced, before the error returns; if the cut fails too, the WAL refuses appends until it could be cut back, or a flush emptied or replaced it |
 | Payload WAL append that fails midway (e.g. `ENOSPC`) | The fragment is truncated before the error returns (`log_payload_io::append_record`), so no later record lands behind it; if that truncation fails too, the error is logged and replay stops at the fragment on the next open |
-| Mid-stream WAL CRC failure | Skip the bad record, emit a metric, continue replaying later valid entries |
+| Mid-stream WAL CRC failure (vector, payload WAL) | Skip the bad record, emit a metric, continue replaying later valid entries |
+| Whole `edges.wal` or `bm25.wal` frame that is no entry | The collection's open fails, naming the file and the frame's offset; nothing is cut, skipped or moved (Torn tail vs mid-stream corruption) |
+| Whole sparse WAL frame that is no entry | Every file of the index renamed to `<file>.unreadable-<ms>`, error logged, collection opened without the index |
 | Invalid snapshot CRC | Fall back to full WAL replay |
 | Missing files | Return explicit error |
 | Bitflip in vector data (`vectors.dat`) | **Not detected** — the raw vector file carries no checksum; CRC32 protection covers WAL records and snapshots only |

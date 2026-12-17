@@ -9,9 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **BREAKING (core): an open cuts the unreadable tail of a graph, BM25 or
-  sparse WAL, and fails when it can neither keep nor cut it** (core,
-  2026-12-14). `edges.wal`, `bm25.wal` and a sparse index's `.wal` are
+- **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): an
+  open cuts the torn tail of a graph, BM25 or sparse WAL, fails when it can
+  neither keep nor cut it, and refuses a whole entry that is no entry**
+  (core, REST server, CLI, Python, Node, mobile, Tauri, 2026-12-14). `edges.wal`, `bm25.wal` and a sparse index's `.wal` are
   length-prefixed: a replay stops at the first entry it cannot read whole —
   the tail a crash tore. The open left those bytes in the file, every later
   append went behind them, and every following open stopped at the same
@@ -26,6 +27,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Error::SparseIndexError` for a sparse WAL — where 8.2.0 opened the
   collection: the WAL is left as it was. What the caller changes: make the
   collection directory writable (or free disk space) and open again.
+  Only a last entry cut short, or a run of zero bytes to the end of the
+  file, is such a tail. A whole entry that is no entry — empty, an unknown
+  opcode, a body of the wrong length, bytes that do not decode — was
+  skipped (`edges.wal`, `bm25.wal`) or read as a torn tail (a sparse WAL),
+  so the open passed over it, or cut the acknowledged entries behind it. It is corruption now: an open
+  of `edges.wal` or `bm25.wal` that finds one fails with `Error::Index`
+  naming the file and the entry's offset, with no file changed, and a
+  sparse index whose WAL holds one is moved aside whole, as any of its
+  files that does not decode. Every surface that opens a collection
+  (REST server, CLI, Python, Node, mobile, Tauri) reports that open's
+  error; what the caller changes: restore the WAL from a backup, or move
+  it aside by hand, accepting the loss of what it holds.
 
 - **BREAKING (core, REST server): a collection on disk that cannot be
   opened is reported and can be dropped, and a create of its name says why

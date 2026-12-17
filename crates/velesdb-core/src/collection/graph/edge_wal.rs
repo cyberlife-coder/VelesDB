@@ -19,9 +19,10 @@
 //! RemoveNode: [u32 body_len][u8 0x03][u64 node_id]
 //! ```
 //!
-//! `body_len` is the byte count *after* the 4-byte prefix — it lets the
-//! replay loop skip an entry it cannot decode without aborting the whole
-//! recovery.
+//! `body_len` is the byte count *after* the 4-byte prefix. An entry cut
+//! short at the end of the file is a torn tail; a whole entry that does not
+//! decode fails the open (`wal_framing::replay_frames`, `STORAGE_FORMAT`
+//! "Torn tail vs mid-stream corruption").
 //!
 //! ## Crash-safety ordering
 //!
@@ -229,23 +230,26 @@ enum ReplayOp {
 /// applied.
 ///
 /// Missing WAL file returns `Ok(0)` (full back-compat for pre-feature DBs).
-/// Unknown opcodes and undecodable bodies are logged and skipped without
-/// aborting replay.
 ///
-/// The replay stops at the first entry it cannot read whole — a truncated
-/// final entry, what a crash during an append leaves — and the file is cut
-/// there, the bytes cut kept beside it: an append made after this open is
-/// written behind it ([`wal_framing::truncate_torn_tail`]). So is
-/// everything `tail` remembered of the file forgotten: it ends where its
-/// readable entries do.
+/// The replay reads the file by the rule of every WAL of a collection
+/// ([`wal_framing::replay_frames`]): a torn tail — an entry cut short at
+/// the end of the file, what a crash during an append leaves — is cut off
+/// once it is kept beside the file, so an append made after this open is
+/// not written behind it ([`wal_framing::truncate_torn_tail`]), and
+/// everything `tail` remembered of the file is forgotten: it ends where
+/// its readable entries do. A whole entry that is no entry — an unknown
+/// opcode, a body that does not decode — fails the open, naming the file
+/// and the offset, with nothing changed: the edges are no index another
+/// store can rebuild, and an acknowledged edge change may follow it.
 ///
 /// ADD replays are idempotent: an `Error::EdgeExists` from the snapshot
 /// already containing the edge is ignored.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Index`] if the WAL file exists but cannot be read, or
-/// holds a tail that could not be kept and cut.
+/// Returns [`Error::Index`] if the WAL file exists but cannot be read,
+/// holds a whole entry that is no entry, or holds a tail that could not be
+/// kept and cut.
 pub(crate) fn wal_replay(
     tail: &mut WalTail<'_>,
     wal_path: &Path,
@@ -256,70 +260,39 @@ pub(crate) fn wal_replay(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(Error::Index(format!("Edge WAL read: {e}"))),
     };
-    let replayed = replay_entries(&data, store);
+    let replayed = replay_entries(&data, store)
+        .map_err(|corrupt| Error::Index(corrupt.describe(CTX, wal_path)))?;
     wal_framing::truncate_torn_tail(wal_path, replayed.good_len, &data, CTX)?;
     tail.emptied(wal_path);
     Ok(replayed.entries)
 }
 
-/// Applies every entry of `data` that can be read whole.
-fn replay_entries(data: &[u8], store: &ConcurrentEdgeStore) -> wal_framing::Replayed {
-    let mut replayed = wal_framing::Replayed::default();
-    while let Some((body_start, body_len)) = next_entry(data, replayed.good_len) {
-        let op = data[body_start];
-        let body = &data[body_start + 1..body_start + body_len];
-        if let Some(replay_op) = decode_entry(op, body, body_start) {
-            apply_replay_op(store, &replay_op);
-            replayed.entries += 1;
-        }
-        replayed.good_len = body_start + body_len;
-    }
-    replayed
+/// Applies every entry of `data` up to a torn tail, by the rule of every
+/// WAL of a collection ([`wal_framing::replay_frames`]).
+fn replay_entries(
+    data: &[u8],
+    store: &ConcurrentEdgeStore,
+) -> std::result::Result<wal_framing::Replayed, wal_framing::NotAnEntry> {
+    wal_framing::replay_frames(data, 0, CTX, |body| {
+        apply_replay_op(store, &decode_entry(body)?);
+        Ok(())
+    })
 }
 
-/// The entry at `pos` via the shared framing helper, rejecting a
-/// zero-length body (a torn / corrupt prefix): the replay stops there.
-fn next_entry(data: &[u8], pos: usize) -> Option<(usize, usize)> {
-    let (body_start, body_len) = wal_framing::next_entry(data, pos, CTX)?;
-    if body_len == 0 {
-        tracing::warn!("Edge WAL zero-length entry at offset {pos}");
-        return None;
-    }
-    Some((body_start, body_len))
-}
-
-/// Decodes a single WAL entry body into a [`ReplayOp`], or `None` if the
-/// opcode is unknown or the body cannot be decoded (logged + skipped).
-fn decode_entry(op: u8, body: &[u8], body_start: usize) -> Option<ReplayOp> {
-    match op {
-        WAL_OP_ADD => decode_add(body, body_start),
-        WAL_OP_REMOVE => decode_id(body, body_start).map(ReplayOp::Remove),
-        WAL_OP_REMOVE_NODE => decode_id(body, body_start).map(ReplayOp::RemoveNode),
-        unknown => {
-            tracing::warn!("Edge WAL unknown op 0x{unknown:02x} at offset {body_start}");
-            None
-        }
-    }
-}
-
-/// Decodes an ADD body (JSON-serialized `GraphEdge`).
-fn decode_add(body: &[u8], body_start: usize) -> Option<ReplayOp> {
-    match serde_json::from_slice::<GraphEdge>(body) {
-        Ok(edge) => Some(ReplayOp::Add(edge)),
-        Err(e) => {
-            tracing::warn!("Edge WAL undecodable add entry at offset {body_start}: {e}");
-            None
-        }
-    }
-}
-
-/// Decodes a single-`u64` body (Remove / RemoveNode payload).
-fn decode_id(body: &[u8], body_start: usize) -> Option<u64> {
-    let Ok(bytes) = <[u8; 8]>::try_from(body) else {
-        tracing::warn!("Edge WAL malformed id entry at offset {body_start}");
-        return None;
+/// Decodes a whole entry body — its opcode, then what the opcode carries —
+/// into a [`ReplayOp`], or says why it is no entry.
+fn decode_entry(body: &[u8]) -> std::result::Result<ReplayOp, String> {
+    let Some((&op, rest)) = body.split_first() else {
+        return Err("an empty body".to_owned());
     };
-    Some(u64::from_le_bytes(bytes))
+    match op {
+        WAL_OP_ADD => serde_json::from_slice::<GraphEdge>(rest)
+            .map(ReplayOp::Add)
+            .map_err(|e| format!("an add entry whose edge does not decode: {e}")),
+        WAL_OP_REMOVE => wal_framing::id_entry(rest).map(ReplayOp::Remove),
+        WAL_OP_REMOVE_NODE => wal_framing::id_entry(rest).map(ReplayOp::RemoveNode),
+        unknown => Err(format!("unknown opcode 0x{unknown:02x}")),
+    }
 }
 
 /// Applies a decoded [`ReplayOp`] to the edge store.

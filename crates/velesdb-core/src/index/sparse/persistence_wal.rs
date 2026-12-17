@@ -47,15 +47,6 @@ pub(super) fn read_le_u64(data: &[u8], pos: usize, context: &str) -> Result<u64>
         .ok_or_else(|| Error::SparseIndexError(format!("{context} at offset {pos}")))
 }
 
-/// Reads a little-endian `u32` from `data[pos..pos+4]`.
-#[inline]
-pub(super) fn read_le_u32(data: &[u8], pos: usize, context: &str) -> Result<u32> {
-    data.get(pos..pos + 4)
-        .and_then(|b| b.try_into().ok())
-        .map(u32::from_le_bytes)
-        .ok_or_else(|| Error::SparseIndexError(format!("{context} at offset {pos}")))
-}
-
 /// Reads a little-endian `f32` from `data[pos..pos+4]`.
 #[inline]
 pub(super) fn read_le_f32(data: &[u8], pos: usize, context: &str) -> Result<f32> {
@@ -405,14 +396,16 @@ pub fn wal_append_delete(wal_path: &Path, point_id: u64) -> Result<()> {
 
 /// Replays a sparse WAL into the given index. Returns the number of entries replayed.
 ///
-/// The replay stops at the first entry it cannot read whole, and the file
-/// is cut there, the bytes cut kept beside it in
-/// `<file name>.unreadable-<ms>`: an append made after this is not written
-/// behind them.
+/// The replay reads the file by the rule of every WAL of a collection
+/// (`wal_framing::replay_frames`): it stops at a torn tail — an entry cut
+/// short at the end of the file — and the file is cut there, the bytes cut
+/// kept beside it in `<file name>.unreadable-<ms>`: an append made after
+/// this is not written behind them.
 ///
 /// # Errors
 ///
-/// Returns an error if the WAL file cannot be read or byte sequences are corrupt.
+/// Returns an error if the WAL file cannot be read, or holds a whole entry
+/// that is no entry (named by file and offset, nothing changed).
 pub fn wal_replay(wal_path: &Path, index: &SparseInvertedIndex) -> Result<u64> {
     Ok(wal_replay_in(&mut shared().lock(), wal_path, index)?)
 }
@@ -483,8 +476,15 @@ fn replay_and_cut(
     index: &SparseInvertedIndex,
 ) -> std::result::Result<u64, LoadFault> {
     // An entry that is whole by its frame and does not decode is not a torn
-    // tail: the bytes are there, and they are not this index's.
-    let replayed = replay_wal_bytes(data, start, index).map_err(LoadFault::Undecodable)?;
+    // tail: the bytes are there, and they are not this index's. The index
+    // is undecodable, and moved aside whole (STORAGE_FORMAT).
+    let replayed =
+        wal_framing::replay_frames(data, start, APPEND_CTX, |body| apply_entry(body, index))
+            .map_err(|corrupt| {
+                LoadFault::Undecodable(Error::SparseIndexError(
+                    corrupt.describe(APPEND_CTX, wal_path),
+                ))
+            })?;
     wal_framing::truncate_torn_tail(wal_path, replayed.good_len, data, APPEND_CTX)
         .map_err(|error| LoadFault::Failed(sparse_error(error)))?;
     tail.emptied(wal_path);
@@ -551,41 +551,6 @@ pub(super) fn sync_wal(wal_path: &Path) -> Result<()> {
         .map_err(|error| Error::SparseIndexError(format!("compact WAL sync: {error}")))
 }
 
-/// Applies every entry of `data` from `start` on that can be read whole.
-fn replay_wal_bytes(
-    data: &[u8],
-    start: usize,
-    index: &SparseInvertedIndex,
-) -> Result<wal_framing::Replayed> {
-    let mut replayed = wal_framing::Replayed {
-        entries: 0,
-        good_len: start.min(data.len()),
-    };
-    while let Some((body_start, total_len)) = whole_entry(data, replayed.good_len) {
-        let op = data[body_start];
-        let applied = replay_single_entry(data, op, body_start + 1, body_start, total_len, index)?;
-        let Some((_, counted)) = applied else {
-            break;
-        };
-        replayed.entries += counted;
-        replayed.good_len = body_start + total_len;
-    }
-    Ok(replayed)
-}
-
-/// The entry at `pos` as `(body_start, total_len)`, or `None` where the
-/// replay stops: the end of the data, a torn tail, or an empty body.
-fn whole_entry(data: &[u8], pos: usize) -> Option<(usize, usize)> {
-    let (body_start, total_len) = wal_framing::next_entry(data, pos, APPEND_CTX)?;
-    if total_len == 0 {
-        // No encoder writes an empty body; a zero-filled tail (power cut
-        // after delayed allocation) is a run of them. Torn, like a short upsert.
-        tracing::warn!("Sparse WAL empty entry at offset {body_start}");
-        return None;
-    }
-    Some((body_start, total_len))
-}
-
 pub(super) fn wal_header(generation: u64) -> [u8; WAL_HEADER_LEN] {
     let mut header = [0_u8; WAL_HEADER_LEN];
     header[..4].copy_from_slice(&WAL_HEADER_MAGIC);
@@ -627,88 +592,54 @@ fn read_wal_file(wal_path: &Path) -> std::result::Result<Option<Vec<u8>>, LoadFa
     }
 }
 
-/// Replays a single WAL entry by opcode.
-fn replay_single_entry(
-    data: &[u8],
-    op: u8,
-    pos: usize,
-    body_start: usize,
-    total_len: usize,
-    index: &SparseInvertedIndex,
-) -> Result<Option<(usize, u64)>> {
+/// Applies a whole entry body — its opcode, then what the opcode carries —
+/// to `index`, or says why it is no entry.
+fn apply_entry(body: &[u8], index: &SparseInvertedIndex) -> std::result::Result<(), String> {
+    let Some((&op, rest)) = body.split_first() else {
+        return Err("an empty body".to_owned());
+    };
     match op {
         WAL_OP_UPSERT => {
-            let Some(new_pos) = replay_upsert_entry(data, pos, body_start, total_len, index)?
-            else {
-                return Ok(None);
-            };
-            Ok(Some((new_pos, 1)))
+            let (point_id, vector) = decode_upsert(rest)?;
+            index.insert(point_id, &vector);
         }
         WAL_OP_DELETE => {
-            if total_len < 1 + 8 {
-                tracing::warn!("Sparse WAL delete entry too short at offset {body_start}");
-                return Ok(None);
-            }
-            let point_id = read_le_u64(data, pos, "WAL entry corrupted: bad point_id bytes")?;
-            index.delete(point_id);
-            Ok(Some((pos + 8, 1)))
+            index.delete(wal_framing::id_entry(rest)?);
         }
-        unknown => {
-            tracing::warn!("Sparse WAL unknown op 0x{unknown:02x} at offset {body_start}");
-            Ok(Some((body_start + total_len, 0)))
-        }
+        unknown => return Err(format!("unknown opcode 0x{unknown:02x}")),
     }
+    Ok(())
 }
 
-/// Replays a single upsert WAL entry.
-fn replay_upsert_entry(
-    data: &[u8],
-    mut pos: usize,
-    body_start: usize,
-    total_len: usize,
-    index: &SparseInvertedIndex,
-) -> Result<Option<usize>> {
-    if total_len < 1 + 8 + 4 {
-        tracing::warn!("Sparse WAL upsert entry too short at offset {body_start}");
-        return Ok(None);
-    }
-    let point_id = read_le_u64(data, pos, "WAL entry corrupted: bad point_id bytes")?;
-    pos += 8;
-    let nnz = read_le_u32(data, pos, "WAL entry corrupted: bad nnz bytes")? as usize;
-    pos += 4;
-
-    // Untrusted `nnz`: each pair is 8 bytes (u32 term_id + f32 weight). Compute
-    // in u64 with checked/saturating arithmetic so a crafted `nnz` cannot wrap on
-    // a 32-bit target and defeat the truncation guard below. `read_term_weight_pairs`
-    // then bounds its own `Vec::with_capacity` against the validated `nnz`.
-    let Some(payload_bytes) = (nnz as u64).checked_mul(8) else {
-        tracing::warn!("Sparse WAL upsert entry nnz overflow at offset {body_start}");
-        return Ok(None);
+/// The `(point_id, vector)` an upsert entry carries after its opcode: the
+/// id, the count of pairs, then exactly that many (`u32` term, `f32`
+/// weight) pairs.
+fn decode_upsert(rest: &[u8]) -> std::result::Result<(u64, SparseVector), String> {
+    let short = || {
+        format!(
+            "an upsert entry of {} bytes, short of its header",
+            rest.len() + 1
+        )
     };
-    let entry_end = (body_start as u64).saturating_add(total_len as u64);
-    if entry_end < (pos as u64).saturating_add(payload_bytes) {
-        tracing::warn!("Sparse WAL upsert entry truncated at offset {body_start}");
-        return Ok(None);
+    let (id, rest) = rest.split_first_chunk::<8>().ok_or_else(short)?;
+    let (nnz, pairs) = rest.split_first_chunk::<4>().ok_or_else(short)?;
+    let nnz = u32::from_le_bytes(*nnz);
+    // Compared in u64, so an untrusted count cannot wrap.
+    if u64::from(nnz) * 8 != pairs.len() as u64 {
+        return Err(format!(
+            "an upsert entry declaring {nnz} pairs and holding {} bytes of them",
+            pairs.len()
+        ));
     }
-
-    let pairs = read_term_weight_pairs(data, &mut pos, nnz)?;
-    let vector = SparseVector::new(pairs);
-    index.insert(point_id, &vector);
-    Ok(Some(pos))
-}
-
-/// Reads `nnz` (`term_id`, weight) pairs from the data buffer.
-fn read_term_weight_pairs(data: &[u8], pos: &mut usize, nnz: usize) -> Result<Vec<(u32, f32)>> {
-    // Defensive cap: a pair is 8 bytes, so the data buffer can hold at most
-    // `data.len() / 8` pairs. Clamp the pre-allocation so an untrusted `nnz`
-    // cannot pre-reserve far beyond what the buffer could ever supply.
-    let mut pairs = Vec::with_capacity(nnz.min(data.len() / 8));
-    for _ in 0..nnz {
-        let idx = read_le_u32(data, *pos, "WAL entry corrupted: bad term-index bytes")?;
-        *pos += 4;
-        let val = read_le_f32(data, *pos, "WAL entry corrupted: bad weight bytes")?;
-        *pos += 4;
-        pairs.push((idx, val));
-    }
-    Ok(pairs)
+    let (pairs, _) = pairs.as_chunks::<8>();
+    let pairs = pairs
+        .iter()
+        .map(|&[t0, t1, t2, t3, w0, w1, w2, w3]| {
+            (
+                u32::from_le_bytes([t0, t1, t2, t3]),
+                f32::from_le_bytes([w0, w1, w2, w3]),
+            )
+        })
+        .collect();
+    Ok((u64::from_le_bytes(*id), SparseVector::new(pairs)))
 }
