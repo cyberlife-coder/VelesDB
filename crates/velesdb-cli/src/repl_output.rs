@@ -283,19 +283,8 @@ fn print_dimmed(notes: &[&str]) {
 fn print_session_settings_help() {
     println!("{}", "Session Settings:".bold().underline());
     println!();
-    println!(
-        "  {} fast, balanced, accurate, perfect (unset: [search] of the --config file)",
-        "mode".cyan()
-    );
-    println!("  {} 16-4096 (or auto from mode)", "ef_search".cyan());
-    println!(
-        "  {} Time budget in ms for every SELECT that returns rows (unset: the collection's limit)",
-        "timeout_ms".cyan()
-    );
-    println!(
-        "  {} Force reranking of a NEAR / similarity() search (true/false; unset: the engine decides)",
-        "rerank".cyan()
-    );
-    println!("  {} Max results per query", "max_results".cyan());
+    for (name, help) in crate::session::settable_help() {
+        println!("  {} {help}", name.cyan());
+    }
     println!();
 }

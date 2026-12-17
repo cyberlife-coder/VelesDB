@@ -262,8 +262,9 @@ impl SessionSettings {
 type Setter = fn(&mut SessionSettings, &str) -> Result<(), String>;
 
 /// One setting of the session: every command that names settings — `\set`,
-/// `\reset`, `\show`, the refusal of an unknown key and the `\set` usage
-/// line — reads this table, so a setting is one row and no list elsewhere.
+/// `\reset`, `\show`, `\help`, the refusal of an unknown key and the `\set`
+/// usage line — reads this table, so a setting is one row and no list
+/// elsewhere.
 pub(crate) struct Setting {
     /// The name `\show` prints and every command takes, in any letter case.
     pub(crate) name: &'static str,
@@ -276,6 +277,8 @@ pub(crate) struct Setting {
     reset: fn(&mut SessionSettings),
     /// The value as `\show` prints it, given the configured search quality.
     shown: fn(&SessionSettings, SearchQuality) -> String,
+    /// What `\help` says the setting takes.
+    pub(crate) help: &'static str,
 }
 
 /// Every setting. Each one is read: `mode`, `ef_search`, `timeout_ms` and
@@ -288,6 +291,7 @@ pub(crate) const SETTINGS: [Setting; 6] = [
         set: Some(SessionSettings::set_mode),
         reset: |s| s.mode = None,
         shown: SessionSettings::shown_mode,
+        help: "fast, balanced, accurate, perfect (unset: [search] of the --config file)",
     },
     Setting {
         name: "ef_search",
@@ -295,6 +299,7 @@ pub(crate) const SETTINGS: [Setting; 6] = [
         set: Some(SessionSettings::set_ef_search),
         reset: |s| s.ef_search = None,
         shown: SessionSettings::shown_ef_search,
+        help: "16-4096, which wins over mode (unset: the mode's)",
     },
     Setting {
         name: "timeout_ms",
@@ -302,6 +307,7 @@ pub(crate) const SETTINGS: [Setting; 6] = [
         set: Some(SessionSettings::set_timeout),
         reset: |s| s.timeout_ms = None,
         shown: |s, _| s.shown_timeout(),
+        help: "Time budget in ms for every SELECT that returns rows (unset: the collection's limit)",
     },
     Setting {
         name: "rerank",
@@ -309,6 +315,7 @@ pub(crate) const SETTINGS: [Setting; 6] = [
         set: Some(SessionSettings::set_rerank),
         reset: |s| s.rerank = None,
         shown: |s, _| s.shown_rerank(),
+        help: "Force reranking of a NEAR / similarity() search (true/false; unset: the engine decides)",
     },
     Setting {
         name: "max_results",
@@ -316,6 +323,7 @@ pub(crate) const SETTINGS: [Setting; 6] = [
         set: Some(SessionSettings::set_max_results),
         reset: |s| s.max_results = DEFAULT_MAX_RESULTS,
         shown: |s, _| s.shown_max_results(),
+        help: "Max results per query",
     },
     Setting {
         name: "collection",
@@ -323,6 +331,7 @@ pub(crate) const SETTINGS: [Setting; 6] = [
         set: None,
         reset: |s| s.active_collection = None,
         shown: |s, _| s.shown_collection(),
+        help: "The collection \\use chose",
     },
 ];
 
@@ -339,6 +348,23 @@ impl Setting {
     pub(crate) const fn settable(&self) -> bool {
         self.set.is_some()
     }
+
+    /// Its name as the commands list it: `timeout_ms (or timeout)`.
+    fn shown_name(&self) -> String {
+        match self.alias {
+            Some(alias) => format!("{} (or {alias})", self.name),
+            None => self.name.to_string(),
+        }
+    }
+}
+
+/// The settings `\set` takes, each with what it takes, as `\help` prints
+/// them: `("timeout_ms (or timeout)", "Time budget ...")`.
+pub(crate) fn settable_help() -> impl Iterator<Item = (String, &'static str)> {
+    SETTINGS
+        .iter()
+        .filter(|setting| setting.settable())
+        .map(|setting| (setting.shown_name(), setting.help))
 }
 
 /// The settings `\set` takes, as a list to print: `mode, ef_search,
@@ -347,10 +373,7 @@ pub(crate) fn settable_names() -> String {
     SETTINGS
         .iter()
         .filter(|setting| setting.settable())
-        .map(|setting| match setting.alias {
-            Some(alias) => format!("{} (or {alias})", setting.name),
-            None => setting.name.to_string(),
-        })
+        .map(Setting::shown_name)
         .collect::<Vec<_>>()
         .join(", ")
 }

@@ -1493,6 +1493,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default or a clap flag default. `StreamingConfig(max_depth=None)` is
   accepted and means core's default; every call of 8.2.0 behaves as before.
 
+- **CLI: `.help` lists the session settings from the settings table**
+  (cli, 2026-12-17). The `\set` settings `.help` printed were written out
+  beside the table every other command reads (`session.rs`'s `SETTINGS`),
+  so the two could drift; `.help` now prints each settable row with its
+  own description, and `ef_search`'s says it wins over `mode`.
+
 ### Added
 
 - **`velesql::{parse_projection_item, ProjectionItem, parse_property_path}`** (#2797):

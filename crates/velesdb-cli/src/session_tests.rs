@@ -285,3 +285,28 @@ fn test_every_setting_reaches_set_show_reset_and_the_messages() {
         "mode, ef_search, timeout_ms (or timeout), rerank, max_results"
     );
 }
+
+/// `\help` lists the settings `\set` takes from `SETTINGS`, each with what
+/// it takes, so a setting added to the table reaches the help — the list
+/// used to be written out in `repl_output.rs` beside the table.
+#[test]
+fn test_the_help_lists_every_settable_setting_from_the_table() {
+    let help: Vec<(String, &str)> = settable_help().collect();
+    let names: Vec<&str> = help.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "mode",
+            "ef_search",
+            "timeout_ms (or timeout)",
+            "rerank",
+            "max_results"
+        ]
+    );
+    assert!(help.iter().all(|(_, text)| !text.is_empty()), "{help:?}");
+    let ef_search = help.iter().find(|(name, _)| name == "ef_search");
+    assert!(
+        ef_search.is_some_and(|(_, text)| text.contains("wins over mode")),
+        "{ef_search:?}"
+    );
+}
