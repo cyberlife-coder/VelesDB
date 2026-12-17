@@ -26,7 +26,9 @@ pub(crate) enum IndexRowScores {
     /// it.
     Bitmap,
     /// The stored vector's score, as a rescoring of the walk's candidates
-    /// computes it — on the device when the candidates are many enough.
+    /// computes it — on the device when the pool the search rescores is
+    /// large enough ([`HnswIndex::rescores_on_device`]). The search passes
+    /// `device` down to the rescoring, which decides nothing of its own.
     Rerank { device: bool },
 }
 
@@ -72,8 +74,9 @@ impl NativeSearch {
 }
 
 impl HnswIndex {
-    /// The scorer of the rows `search` returns at `quality`, of a candidate
-    /// pool of `pool` rows (which only chooses the device of a rescoring).
+    /// The scorer of the `k` rows `search` returns at `quality`, and for a
+    /// rescoring the device it runs on, decided for the pool the search
+    /// rescores to return them ([`Self::rescored_pool`]).
     ///
     /// | search | scorer |
     /// |---|---|
@@ -92,17 +95,17 @@ impl HnswIndex {
         &self,
         search: NativeSearch,
         quality: SearchQuality,
-        pool: usize,
+        k: usize,
     ) -> IndexRowScores {
         match search {
             #[cfg(feature = "persistence")]
             NativeSearch::GraphOnly => IndexRowScores::Graph,
             #[cfg(feature = "persistence")]
-            NativeSearch::Reranked => self.rerank_row_scores(pool),
+            NativeSearch::Reranked => self.rerank_row_scores(quality, k),
             #[cfg(feature = "persistence")]
             NativeSearch::BitmapScan => IndexRowScores::Bitmap,
             NativeSearch::Bitmap => self.bitmap_walk_scores(quality),
-            NativeSearch::Automatic => self.automatic_scores(quality, pool),
+            NativeSearch::Automatic => self.automatic_scores(quality, k),
         }
     }
 
@@ -114,14 +117,14 @@ impl HnswIndex {
         }
     }
 
-    fn automatic_scores(&self, quality: SearchQuality, pool: usize) -> IndexRowScores {
+    fn automatic_scores(&self, quality: SearchQuality, k: usize) -> IndexRowScores {
         if self.scans_every_row(quality) {
             return IndexRowScores::Arena;
         }
         if !self.enable_vector_storage {
             return IndexRowScores::Graph;
         }
-        self.rerank_row_scores(pool)
+        self.rerank_row_scores(quality, k)
     }
 
     /// Whether a default search at `quality` scans every stored vector
@@ -137,15 +140,32 @@ impl HnswIndex {
         quality == SearchQuality::Perfect || self.exact_small_index()
     }
 
-    fn rerank_row_scores(&self, candidates: usize) -> IndexRowScores {
+    fn rerank_row_scores(&self, quality: SearchQuality, k: usize) -> IndexRowScores {
+        let device = self.rescores_on_device(self.rescored_pool(quality, k));
+        IndexRowScores::Rerank { device }
+    }
+
+    /// The rows a rescoring search for `k` rows at `quality` rescores: its
+    /// oversampled pool ([`Self::oversampled_pool`]), or the `k` rows its
+    /// walk read.
+    fn rescored_pool(&self, quality: SearchQuality, k: usize) -> usize {
+        let ef_search = quality.ef_search_for_scale(k, self.len());
+        self.oversampled_pool(quality, k, ef_search).unwrap_or(k)
+    }
+
+    /// Whether a rescoring of `pool` rows runs on the device: the one
+    /// decision of the device, made once for the pool a search rescores
+    /// ([`Self::row_scores`], or the caller of an explicit rerank, which
+    /// names its own pool) and passed down to the rescoring.
+    pub(super) fn rescores_on_device(&self, pool: usize) -> bool {
         #[cfg(feature = "gpu")]
-        let device = crate::gpu::GpuAccelerator::should_rerank_gpu(candidates, self.dimension);
+        let device = crate::gpu::GpuAccelerator::should_rerank_gpu(pool, self.dimension);
         #[cfg(not(feature = "gpu"))]
         let device = {
-            let _ = (self, candidates);
+            let _ = (self, pool);
             false
         };
-        IndexRowScores::Rerank { device }
+        device
     }
 
     /// `rows`, each with the score the graph gives the vector it stores for
@@ -242,7 +262,7 @@ impl HnswIndex {
         source: IndexRowScores,
     ) {
         if let IndexRowScores::Rerank { device } = source {
-            let rescored = self.rerank_admitted_rows(query, candidates, device);
+            let rescored = self.rerank_candidates(query, candidates, device);
             apply_reranked_scores(candidates, &rescored);
             return;
         }
@@ -268,25 +288,6 @@ impl HnswIndex {
             score_rows(query);
         }
         drop(inner);
-    }
-
-    /// The source is selected by the depth of the native candidate pool.
-    /// Filtering down to one row in this batch cannot change that choice.
-    fn rerank_admitted_rows(
-        &self,
-        query: &[f32],
-        rows: &[ScoredResult],
-        device: bool,
-    ) -> Vec<ScoredResult> {
-        #[cfg(feature = "gpu")]
-        if device {
-            if let Some(scores) = self.rerank_candidates_gpu(query, rows) {
-                return scores;
-            }
-        }
-        #[cfg(not(feature = "gpu"))]
-        let _ = device;
-        self.rerank_candidates_simd(query, rows)
     }
 }
 

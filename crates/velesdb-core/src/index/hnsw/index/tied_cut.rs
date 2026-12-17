@@ -115,6 +115,7 @@ impl HnswIndex {
         fetch: usize,
         needed: usize,
         quality: SearchQuality,
+        device: bool,
     ) -> Vec<ScoredResult> {
         let ahead = usize::from(self.stored_score_splits_graph_ties());
         let spare = fetch.saturating_sub(needed);
@@ -125,7 +126,8 @@ impl HnswIndex {
             Walked::of_every_row(rows, asked)
         };
         let rows = self.read_past_tied_cut(fetch, walk);
-        self.rerank_sort_and_truncate_timed(query, &rows, fetch).0
+        self.rerank_sort_and_truncate_timed(query, &rows, fetch, device)
+            .0
     }
 }
 

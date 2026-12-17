@@ -68,8 +68,8 @@ impl HnswIndex {
     ) -> crate::error::Result<Vec<ScoredResult>> {
         self.validate_dimension(query)?;
         let candidates = self.search_hnsw_only_needing(query, rerank_k, needed, ef_search);
-
-        Ok(self.rerank_sort_and_truncate(query, &candidates, k))
+        let device = self.rescores_on_device(candidates.len());
+        Ok(self.rerank_sort_and_truncate(query, &candidates, k, device))
     }
 
     /// Searches with SIMD-based re-ranking using a custom quality for initial search.
@@ -120,11 +120,13 @@ impl HnswIndex {
             candidates.truncate(k);
             return Ok((candidates, 0));
         }
-        let rows = self.rerank_sort_and_truncate(query, &candidates, k);
+        let device = self.rescores_on_device(candidates.len());
+        let rows = self.rerank_sort_and_truncate(query, &candidates, k, device);
         Ok((rows, candidates.len()))
     }
 
-    /// Reranks candidates with SIMD, sorts, truncates, and updates latency EMA.
+    /// Rescores `candidates` on `device` or the host, sorts, truncates, and
+    /// updates the latency EMA.
     ///
     /// The batch path in `batch.rs` uses `rerank_sort_and_truncate_timed`
     /// directly for aggregated EMA updates.
@@ -133,8 +135,9 @@ impl HnswIndex {
         query: &[f32],
         candidates: &[ScoredResult],
         k: usize,
+        device: bool,
     ) -> Vec<ScoredResult> {
-        let (results, elapsed) = self.rerank_sort_and_truncate_timed(query, candidates, k);
+        let (results, elapsed) = self.rerank_sort_and_truncate_timed(query, candidates, k, device);
         if elapsed > 0 {
             self.update_rerank_latency_ema(elapsed);
         }
@@ -150,6 +153,7 @@ impl HnswIndex {
         query: &[f32],
         candidates: &[ScoredResult],
         k: usize,
+        device: bool,
     ) -> (Vec<ScoredResult>, u64) {
         if candidates.is_empty() {
             return (Vec::new(), 0);
@@ -157,7 +161,7 @@ impl HnswIndex {
 
         let rerank_start = Instant::now();
 
-        let mut reranked = self.rerank_candidates(query, candidates);
+        let mut reranked = self.rerank_candidates(query, candidates, device);
 
         self.metric.sort_scored_results(&mut reranked);
         reranked.truncate(k);
@@ -167,21 +171,27 @@ impl HnswIndex {
         (reranked, elapsed)
     }
 
-    /// Re-ranks candidates using the best available compute path.
-    ///
-    /// Tries GPU dispatch first when the workload exceeds the GPU threshold
-    /// (rerank_k * dimension > 262,144 floats, ~1 MB) and a GPU is available.
-    /// Falls back to SIMD for small workloads, unsupported metrics, or GPU errors.
-    fn rerank_candidates(&self, query: &[f32], candidates: &[ScoredResult]) -> Vec<ScoredResult> {
+    /// Rescores `candidates` on their stored vectors, on the device when
+    /// `device` says so — the decision [`Self::rescores_on_device`] made for
+    /// the pool, passed down; none is made here. Falls back to SIMD when
+    /// there is no device, the metric has no device scorer, or the device
+    /// fails. Both return the mapped rows in input order.
+    pub(super) fn rerank_candidates(
+        &self,
+        query: &[f32],
+        candidates: &[ScoredResult],
+        device: bool,
+    ) -> Vec<ScoredResult> {
+        #[cfg(test)]
+        record_rescoring(device, candidates.len());
         #[cfg(feature = "gpu")]
-        {
-            use crate::gpu::GpuAccelerator;
-            if GpuAccelerator::should_rerank_gpu(candidates.len(), self.dimension) {
-                if let Some(results) = self.rerank_candidates_gpu(query, candidates) {
-                    return results;
-                }
+        if device {
+            if let Some(results) = self.rerank_candidates_gpu(query, candidates) {
+                return results;
             }
         }
+        #[cfg(not(feature = "gpu"))]
+        let _ = device;
         self.rerank_candidates_simd(query, candidates)
     }
 
@@ -312,3 +322,25 @@ impl HnswIndex {
         })
     }
 }
+
+#[cfg(test)]
+thread_local! {
+    static RESCORINGS: std::cell::RefCell<Vec<(bool, usize)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn record_rescoring(device: bool, rows: usize) {
+    RESCORINGS.with(|calls| calls.borrow_mut().push((device, rows)));
+}
+
+/// The rescorings of a candidate list run on this thread since the last
+/// call, oldest first: the device each ran on and the rows it scored.
+#[cfg(all(test, feature = "gpu"))]
+pub(super) fn take_rescorings() -> Vec<(bool, usize)> {
+    RESCORINGS.with(std::cell::RefCell::take)
+}
+
+#[cfg(all(test, feature = "gpu"))]
+#[path = "rerank_tests.rs"]
+mod tests;

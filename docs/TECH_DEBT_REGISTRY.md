@@ -197,18 +197,22 @@ build with the `gpu` feature has a second one: rows rescored together are
 scored by the device once their number times the dimension passes the
 device rerank threshold (`GpuAccelerator::should_rerank_gpu`). The reads of
 one statement family do not rescore the same number of rows: a bounded read
-(`ORDER BY similarity() DESC LIMIT n`) picks its scorer from its candidate
-pool, a read of the whole ranking (a compound sort key) from the whole
-index (`HnswIndex::row_scores`, its `pool` input). On an index large enough
+(`ORDER BY similarity() DESC LIMIT n`) picks its device from the pool it
+rescores (its oversampled pool, or the rows its walk read), a read of the
+whole ranking (a compound sort key) from the whole index. On an index large enough
 for the second to pass the threshold and the first not to, the same row can
 carry a host score on a short page and a device score in the ordered scan;
 a device reduction can differ from the host's in its last bits. Hamming and
 Jaccard have no device scorer and are not concerned.
 
-**Mitigation in place**: the choice is made in one function
-(`HnswIndex::row_scores`), which every search and every reader of a
-search's rows asks, so a reader never assumes a scorer the search did not
-run. `docs/VELESQL_SPEC.md` ("Order by Similarity") states the guarantee as
+**Mitigation in place**: the choice is made once, in one function
+(`HnswIndex::row_scores`, through `HnswIndex::rescores_on_device`), for the
+pool the search rescores; the search passes the device down to the
+rescoring, which makes no decision of its own, and every reader of a
+search's rows asks the same function, so a reader never assumes a scorer or
+a device the search did not run. An explicit rerank (`search_with_rerank`)
+names its own pool and decides its device once for it, by the same
+function. `docs/VELESQL_SPEC.md` ("Order by Similarity") states the guarantee as
 it is: the same bits in a default build, and in a `gpu` build while both
 reads pick the same scorer. No test covers the device path of this rule:
 the test suite runs without a device.

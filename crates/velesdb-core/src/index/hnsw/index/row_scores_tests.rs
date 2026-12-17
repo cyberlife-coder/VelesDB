@@ -398,7 +398,7 @@ fn a_row_unmapped_before_the_rescoring_is_dropped() {
         assert_eq!(ids(&stored), kept, "{metric:?}: stored scores");
         let graph = exact.graph_scored(&query, &walked);
         assert_eq!(ids(&graph), kept, "{metric:?}: graph scores");
-        let (page, _) = exact.rerank_sort_and_truncate_timed(&query, &walked, 20);
+        let (page, _) = exact.rerank_sort_and_truncate_timed(&query, &walked, 20, false);
         assert_eq!(page.len(), 19, "{metric:?}");
         assert!(!ids(&page).contains(&gone), "{metric:?}: the page");
     }

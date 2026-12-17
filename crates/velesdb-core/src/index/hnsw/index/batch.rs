@@ -19,6 +19,17 @@ pub(crate) struct UnlessIndexed {
     pub(crate) error: Option<crate::error::Error>,
 }
 
+/// The plan of a batch whose candidates are rescored from an oversampled
+/// pool: the page, the pool, the walk's `ef`, and the device
+/// [`HnswIndex::row_scores`] gave the search.
+#[derive(Clone, Copy)]
+struct RescoredBatch {
+    k: usize,
+    pool: usize,
+    ef_search: usize,
+    device: bool,
+}
+
 impl HnswIndex {
     /// Inserts multiple vectors in parallel using rayon.
     ///
@@ -351,20 +362,23 @@ impl HnswIndex {
         // single-query produce the same ef value for the same quality profile
         // when dataset_size > 10K. See issue #694.
         let ef_search = quality.ef_search_for_scale(k, self.len());
-        let rescored = matches!(
-            self.row_scores(NativeSearch::Automatic, quality, k),
-            IndexRowScores::Rerank { .. }
-        );
-        match self.oversampled_pool(quality, k, ef_search) {
+        let scorer = self.row_scores(NativeSearch::Automatic, quality, k);
+        match (scorer, self.oversampled_pool(quality, k, ef_search)) {
             // The walks of every query, then their candidates rescored on
-            // GPU or SIMD.
-            Some(pool) if rescored => {
-                Ok(self.search_batch_with_rerank(queries, k, pool, ef_search))
+            // the device `row_scores` gave the search, or SIMD.
+            (IndexRowScores::Rerank { device }, Some(pool)) => {
+                let plan = RescoredBatch {
+                    k,
+                    pool,
+                    ef_search,
+                    device,
+                };
+                Ok(self.search_batch_with_rerank(queries, plan))
             }
             // Past oversampling, and under Adaptive or AutoTune, whose walk
             // is per query: each query's rows rescored as a single search's.
-            _ if rescored => Ok(pools::map(queries, |query| {
-                self.search_rescored(query, k, k, quality)
+            (IndexRowScores::Rerank { device }, None) => Ok(pools::map(queries, |query| {
+                self.search_rescored(query, k, k, quality, device)
             })),
             // The exhaustive scan (Perfect, a small index) or the graph's
             // own score (exact distances off): the single-query search.
@@ -389,23 +403,27 @@ impl HnswIndex {
 
     /// Batch search with two-stage reranking for all queries.
     ///
-    /// Phase 1: HNSW search with oversampled `rerank_k` candidates (rayon).
-    /// Phase 2: Rerank each query's candidates via GPU or SIMD.
+    /// Phase 1: HNSW search with oversampled `plan.pool` candidates (rayon).
+    /// Phase 2: Rescore each query's candidates on `plan.device` or SIMD.
     fn search_batch_with_rerank(
         &self,
         queries: &[&[f32]],
-        k: usize,
-        rerank_k: usize,
-        ef_search: usize,
+        plan: RescoredBatch,
     ) -> Vec<Vec<ScoredResult>> {
+        let RescoredBatch {
+            k,
+            pool,
+            ef_search,
+            device,
+        } = plan;
         let all_candidates: Vec<Vec<ScoredResult>> = pools::map(queries, |query| {
-            self.search_hnsw_only_needing(query, rerank_k, k, ef_search)
+            self.search_hnsw_only_needing(query, pool, k, ef_search)
         });
 
         // Rerank in parallel, collecting per-query latencies for aggregated EMA update.
         let timed_results: Vec<(Vec<ScoredResult>, u64)> =
             pools::map_enumerated(queries, |i, query| {
-                self.rerank_sort_and_truncate_timed(query, &all_candidates[i], k)
+                self.rerank_sort_and_truncate_timed(query, &all_candidates[i], k, device)
             });
 
         let total_us: u64 = timed_results.iter().map(|(_, e)| e).sum();

@@ -381,8 +381,8 @@ impl HnswIndex {
     ) -> crate::error::Result<Vec<ScoredResult>> {
         self.validate_dimension(query)?;
         match self.row_scores(NativeSearch::Automatic, quality, fetch) {
-            IndexRowScores::Rerank { .. } => {
-                Ok(self.search_rescored(query, fetch, needed, quality))
+            IndexRowScores::Rerank { device } => {
+                Ok(self.search_rescored(query, fetch, needed, quality, device))
             }
             IndexRowScores::Graph => {
                 Ok(self.graph_candidates(query, quality, fetch, fetch, needed))
@@ -445,21 +445,23 @@ impl HnswIndex {
     /// `fetch` rows the walk read past that — read past a cut that splits a
     /// tie of the graph ([`Self::rows_read_past_tied_cut`]).
     ///
-    /// Only an oversampled rescoring feeds the rerank latency average: it is
-    /// the one whose pool the average adapts.
+    /// The rescoring runs on `device`, the one [`Self::row_scores`] gave
+    /// the search for that pool. Only an oversampled rescoring feeds the
+    /// rerank latency average: it is the one whose pool the average adapts.
     pub(super) fn search_rescored(
         &self,
         query: &[f32],
         fetch: usize,
         needed: usize,
         quality: SearchQuality,
+        device: bool,
     ) -> Vec<ScoredResult> {
         let ef_search = quality.ef_search_for_scale(fetch, self.len());
         if let Some(pool) = self.oversampled_pool(quality, fetch, ef_search) {
             let walked = self.graph_candidates(query, quality, fetch, pool, needed);
-            return self.rerank_sort_and_truncate(query, &walked, fetch);
+            return self.rerank_sort_and_truncate(query, &walked, fetch, device);
         }
-        self.rows_read_past_tied_cut(query, fetch, needed, quality)
+        self.rows_read_past_tied_cut(query, fetch, needed, quality, device)
     }
 
     /// The `pool` nearest rows the graph walk of `quality` for `k` results
