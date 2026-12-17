@@ -210,6 +210,51 @@ class StageLeavesDirAsItFoundIt(unittest.TestCase):
                     result = self.stage(target)
                 self.assert_as_found(target, before, *result, "Invalid cross-device link")
 
+    def test_an_interrupt_part_way_leaves_dir_as_found_and_still_interrupts(self) -> None:
+        # Review r6 L2: only OSError and SystemExit were undone; a Ctrl-C
+        # during a move left the trees moved so far in DIR.
+        real_replace, real_stage = os.replace, self.installer.stage_source
+        calls = []
+
+        def second_move_interrupted(source, destination):
+            calls.append(destination)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            return real_replace(source, destination)
+
+        def third_host_interrupted(client: str, staging: Path) -> None:
+            if client == "windsurf":
+                raise KeyboardInterrupt
+            real_stage(client, staging)
+
+        faults = (
+            (mock.patch.object(self.installer.os, "replace", second_move_interrupted), "move"),
+            (mock.patch.object(self.installer, "stage_source", third_host_interrupted), "build"),
+        )
+        for target in self.targets():
+            for fault, where in faults:
+                with self.subTest(target=target.name, where=where):
+                    calls.clear()
+                    before = (_snapshot(target), sorted(os.listdir(self.tmp)))
+                    with fault, self.assertRaises(KeyboardInterrupt):
+                        self.stage(target)
+                    self.assertEqual((_snapshot(target), sorted(os.listdir(self.tmp))), before)
+
+    def test_a_failure_that_names_no_file_names_the_path_being_written(self) -> None:
+        real = self.installer.stage_source
+
+        def third_fails(client: str, staging: Path) -> None:
+            if client == "windsurf":
+                raise OSError(errno.ENOSPC, "No space left on device")
+            real(client, staging)
+
+        target = self.tmp / "absent"
+        with mock.patch.object(self.installer, "stage_source", third_fails):
+            code, out, err = self.stage(target)
+        self.assertEqual(code, 1, out + err)
+        self.assertNotIn("(None)", err)
+        self.assertRegex(err, r"No space left on device \(" + str(target) + r"/\.staging-[^/]+/windsurf\)")
+
     def test_a_dangling_link_where_a_host_goes_is_refused_by_both_modes(self) -> None:
         target = self.tmp / "existing"
         target.mkdir()

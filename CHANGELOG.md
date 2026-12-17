@@ -2751,7 +2751,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directory inside `DIR` (a new `DIR` is created first) and moved into
   place only once every host is staged, a failure undoes the moves and the
   directories it created, and the `OSError` is a named refusal that says
-  `DIR` is as it was (or, if it could not be put back, says so). Staging
+  `DIR` is as it was (or, if it could not be put back, says so), naming
+  the path being written when the error names none (review r6: it said
+  `(None)`). An interrupt (Ctrl-C) part way is undone the same way and then
+  ends the run as before; it used to leave the trees moved so far. Staging
   inside `DIR` (review r6) means the moves never cross filesystems — a
   `DIR` that is a mount point, such as a tmpfs, failed every move with
   `EXDEV` when the staging directory sat beside it — and that only `DIR`,

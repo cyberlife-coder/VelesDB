@@ -81,20 +81,27 @@ def stage_all(
     is a mount point stages like any other, and nothing is written outside
     it. A failure part way (a copy, a full disk, a move) undoes what was
     done, the directories it created included, so `target` is left as it
-    was found by construction. Returns the refusal, `None` once staged.
+    was found by construction. Returns the refusal, `None` once staged; an
+    interrupt (Ctrl-C) is undone the same way, then raised again.
     """
     found = _listing(target)
     created = [path for path in (target, *target.parents) if not os.path.lexists(path)]
     staging = None
+    # The path being written, named by a failure that names none itself.
+    writing = [target]
     try:
         target.mkdir(parents=True, exist_ok=True)
         staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=target))
         for client in clients:
-            build(client, staging / HOST_DIRS[client])
-        _move_into_place(staging, target, [HOST_DIRS[client] for client in clients])
+            writing[0] = staging / HOST_DIRS[client]
+            build(client, writing[0])
+        _move_into_place(staging, target, [HOST_DIRS[client] for client in clients], writing)
         return None
-    except (OSError, SystemExit) as exc:
-        return _stage_failure(target, exc, found, staging, created)
+    except BaseException as exc:
+        failure = _stage_failure(target, failure_reason(exc, writing[0]), found, staging, created)
+        if isinstance(exc, (OSError, SystemExit)):
+            return failure
+        raise
     finally:
         if staging is not None:
             shutil.rmtree(staging, ignore_errors=True)
@@ -105,21 +112,32 @@ def _listing(target: Path) -> "list[str] | None":
     return sorted(os.listdir(target)) if target.is_dir() else None
 
 
-def _move_into_place(staging: Path, target: Path, host_dirs: "list[str]") -> None:
-    """Move each staged tree into `target`, undoing the moves if one fails."""
+def _move_into_place(staging: Path, target: Path, host_dirs: "list[str]", writing: "list[Path]") -> None:
+    """Move each staged tree into `target`, undoing the moves if one fails
+    or is interrupted. `writing[0]` is kept on the tree being moved."""
     moved = []
     try:
         for host_dir in host_dirs:
-            os.replace(staging / host_dir, target / host_dir)
-            moved.append(target / host_dir)
-    except OSError:
+            writing[0] = target / host_dir
+            os.replace(staging / host_dir, writing[0])
+            moved.append(writing[0])
+    except BaseException:
         for path in moved:
             shutil.rmtree(path, ignore_errors=True)
         raise
 
 
+def failure_reason(exc: BaseException, writing: Path) -> str:
+    """What failed while `writing` was written: an `OSError`'s own words and
+    the file it names, or `writing` when it names none."""
+    if not isinstance(exc, OSError):
+        return str(exc) or type(exc).__name__
+    where = exc.filename if exc.filename is not None else writing
+    return f"{exc.strerror or exc} ({where})"
+
+
 def _stage_failure(
-    target: Path, exc: BaseException, found: "list[str] | None", staging: "Path | None", created: "list[Path]"
+    target: Path, reason: str, found: "list[str] | None", staging: "Path | None", created: "list[Path]"
 ) -> str:
     """Undo a failed `stage_all` and name the failure, and whether it was undone."""
     if staging is not None:
@@ -127,7 +145,6 @@ def _stage_failure(
     for path in created:
         with contextlib.suppress(OSError):
             path.rmdir()
-    reason = f"{exc.strerror} ({exc.filename})" if isinstance(exc, OSError) and exc.strerror else str(exc)
     if _listing(target) == found and (found is not None or not os.path.lexists(target)):
         return f"--stage {target}: {reason}: nothing was staged: {target} is as it was"
     return f"--stage {target}: {reason}, and {target} could not be put back as it was: look under it before staging again"
