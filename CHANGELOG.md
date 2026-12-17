@@ -1348,6 +1348,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The install wizard reads Claude Code's entry from HOME, without running
+  `claude`** (install wizard, 2026-12-17). Detection asked
+  `claude mcp list --scope user` whenever a `claude` was on `PATH`, even under
+  `--no-cli-scan` and whatever `--home` named: the answer described the
+  account running the wizard, not the HOME being planned, and the command
+  health-checks every configured server, so it starts each stdio one. The
+  entry is now read from `<home>/.claude.json`'s top-level `mcpServers`, the
+  user scope `claude mcp add --scope user` writes and the same file the stdio
+  rewire already merges from; a project's own servers (under `projects`) are
+  not the user scope. Detection runs no program. A server table that is not
+  an object (a list in a hand-edited Zed or OpenCode config) now reads as no
+  entry, where it crashed detection. The wizard's test module fails any test
+  that reaches a harness CLI it did not patch.
+
 - **A vector write behind an unreplayable WAL survives the next open** (core,
   2026-12-13). A `vectors.wal` in which the scan from its first byte
   reaches no CRC-valid record — a pre-CRC legacy

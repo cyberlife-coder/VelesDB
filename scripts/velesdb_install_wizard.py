@@ -199,34 +199,52 @@ def detect_harnesses(home: Path, os_name: str, scan_cli: bool = True) -> list[di
     """One entry per harness: installed (cli or config dir), config path if
     any, and whether velesdb-memory is already present in its MCP config.
     `os_name` is advisory only: candidate paths are OS-agnostic, so detection
-    works identically on macOS, Linux and Windows."""
-    found: list[dict] = []
-    for h in HARNESSES:
-        installed = False
-        if scan_cli and h["cli"] and shutil.which(h["cli"]):
-            installed = True
-        config_path = None
-        for candidate in h["configs"]:
-            p = _expand(candidate, home)
-            if p.exists():
-                config_path = p
-                installed = True
-                break
-        if not installed and h["cli"] is None:
-            continue  # no cli and no config file: nothing to wire
-        entry = {
-            "name": h["name"],
-            "kind": h["kind"],
-            "skills": h["skills"],
-            "installed": installed,
-            "config": str(config_path) if config_path else None,
-            "velesdb_memory_entry": read_mcp_entry(h["kind"], config_path),
-        }
-        if h["kind"] == "claude-cli":
-            # where `claude mcp add --scope user` keeps the entry it wrote
-            entry["claude_json"] = str(_expand("~/.claude.json", home))
-        found.append(entry)
-    return found
+    works identically on macOS, Linux and Windows. Detection runs no program:
+    `scan_cli` only looks the harness CLIs up on PATH."""
+    found = (_detected_harness(h, home, scan_cli) for h in HARNESSES)
+    return [entry for entry in found if entry is not None]
+
+
+def _harness_config(harness: dict, home: Path) -> "Path | None":
+    """The first of the harness's candidate config files that exists."""
+    for candidate in harness["configs"]:
+        path = _expand(candidate, home)
+        if path.exists():
+            return path
+    return None
+
+
+def _detected_harness(harness: dict, home: Path, scan_cli: bool) -> "dict | None":
+    """HARNESS as detected under HOME, or None when it has no CLI and no config
+    file: nothing to wire."""
+    config_path = _harness_config(harness, home)
+    installed = config_path is not None or (scan_cli and _cli_on_path(harness))
+    if not installed and harness["cli"] is None:
+        return None
+    claude_json = _claude_json(harness, home)
+    entry = {
+        "name": harness["name"],
+        "kind": harness["kind"],
+        "skills": harness["skills"],
+        "installed": installed,
+        "config": str(config_path) if config_path else None,
+        "velesdb_memory_entry": read_mcp_entry(harness["kind"], claude_json or config_path),
+    }
+    if claude_json is not None:
+        entry["claude_json"] = str(claude_json)
+    return entry
+
+
+def _cli_on_path(harness: dict) -> bool:
+    return harness["cli"] is not None and shutil.which(harness["cli"]) is not None
+
+
+def _claude_json(harness: dict, home: Path) -> "Path | None":
+    """Where Claude Code keeps the entry `claude mcp add --scope user` wrote.
+    Claude Code is wired through its CLI, but that entry is read from HOME's
+    file: asking the CLI would answer for the account running it, whatever HOME
+    was given, and run a program."""
+    return _expand("~/.claude.json", home) if harness["kind"] == "claude-cli" else None
 
 
 def _read_text(path: Path) -> str:
@@ -270,75 +288,88 @@ def _toml_entry_mode(body: "list[str]") -> "str | None":
 
 
 def read_mcp_entry(kind: str, config_path: Path | None) -> str | None:
-    """Return 'stdio' | 'http' | None for an existing velesdb-memory entry."""
-    try:
-        if kind == "claude-cli":
-            if shutil.which("claude") is None:
-                return None
-            out = subprocess.run(
-                ["claude", "mcp", "list", "--scope", "user"],
-                capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL,
-            )
-            if out.returncode == 0 and "velesdb-memory" in out.stdout:
-                return "http" if "https://" in out.stdout or "http://" in out.stdout else "stdio"
-            return None
-        if config_path is None or not config_path.exists():
-            return None
-        if kind in ("mcp-json", "devin-envelope"):
-            data = json.loads(_read_text(config_path))
-            if not isinstance(data, dict):
-                return None
-            servers = data.get("mcpServers", {})
-            if not isinstance(servers, dict):
-                return None
-            entry = servers.get("velesdb-memory")
-            if not isinstance(entry, dict):
-                return None
-            if "url" in entry:
-                return "http"
-            if "command" in entry:
-                return "stdio"
-        elif kind == "codex-toml":
-            body = _toml_section(_read_text(config_path), "[mcp_servers.velesdb-memory]")
-            return _toml_entry_mode(body) if body is not None else None
-        elif kind == "vibe-toml":
-            text = _read_text(config_path)
-            marker = text.find('name = "velesdb-memory"')
-            if marker == -1:
-                return None
-            start = text.rfind("{", 0, marker)
-            end = text.find("}", marker)
-            if start == -1 or end == -1:
-                return None
-            obj = text[start:end]
-            if "url" in obj:
-                return "http"
-            if "command" in obj:
-                return "stdio"
-            return None
-        elif kind == "zed-context-servers":
-            data = json.loads(_read_text(config_path))
-            if not isinstance(data, dict):
-                return None
-            entry = (data.get("context_servers") or {}).get("velesdb-memory")
-            if not isinstance(entry, dict):
-                return None
-            if "url" in entry:
-                return "http"
-            return "stdio" if "command" in entry or "path" in entry else None
-        elif kind == "opencode-mcp":
-            data = json.loads(_read_text(config_path))
-            if not isinstance(data, dict):
-                return None
-            entry = (data.get("mcp") or {}).get("velesdb-memory")
-            if not isinstance(entry, dict):
-                return None
-            if entry.get("type") == "remote" or "url" in entry:
-                return "http"
-            return "stdio" if entry.get("type") == "local" or "command" in entry else None
-    except (OSError, json.JSONDecodeError, subprocess.SubprocessError):
+    """Return 'stdio' | 'http' | None for an existing velesdb-memory entry in
+    CONFIG_PATH, read the way a harness of KIND lays its config out."""
+    reader = _ENTRY_READERS.get(kind)
+    if reader is None or config_path is None or not config_path.exists():
         return None
-    return None
+    try:
+        return reader(config_path)
+    except (OSError, ValueError):  # unreadable, undecodable or malformed: no entry
+        return None
+
+
+def _json_entry(config_path: Path, section: str) -> "dict | None":
+    """The velesdb-memory object under the top-level SECTION of a JSON config,
+    or None when the file, the section or the entry is missing or not an
+    object."""
+    try:
+        data = json.loads(_read_text(config_path))
+    except (OSError, ValueError):
+        return None
+    servers = data.get(section) if isinstance(data, dict) else None
+    entry = servers.get("velesdb-memory") if isinstance(servers, dict) else None
+    return entry if isinstance(entry, dict) else None
+
+
+def _url_or_command(entry: "dict | None") -> "str | None":
+    if entry is None:
+        return None
+    return "http" if "url" in entry else "stdio" if "command" in entry else None
+
+
+def _mcp_servers_mode(config_path: Path) -> "str | None":
+    """`mcpServers` layout: Cursor, Windsurf, Devin, and the user scope of
+    Claude Code's ~/.claude.json (a project's own servers sit under
+    `projects`, not here)."""
+    return _url_or_command(_json_entry(config_path, "mcpServers"))
+
+
+def _zed_mode(config_path: Path) -> "str | None":
+    entry = _json_entry(config_path, "context_servers")
+    if entry is None:
+        return None
+    if "url" in entry:
+        return "http"
+    return "stdio" if "command" in entry or "path" in entry else None
+
+
+def _opencode_mode(config_path: Path) -> "str | None":
+    entry = _json_entry(config_path, "mcp")
+    if entry is None:
+        return None
+    if entry.get("type") == "remote" or "url" in entry:
+        return "http"
+    return "stdio" if entry.get("type") == "local" or "command" in entry else None
+
+
+def _codex_mode(config_path: Path) -> "str | None":
+    body = _toml_section(_read_text(config_path), "[mcp_servers.velesdb-memory]")
+    return _toml_entry_mode(body) if body is not None else None
+
+
+def _vibe_mode(config_path: Path) -> "str | None":
+    """The inline table that names velesdb-memory in Vibe's TOML."""
+    text = _read_text(config_path)
+    marker = text.find('name = "velesdb-memory"')
+    start = text.rfind("{", 0, marker) if marker != -1 else -1
+    end = text.find("}", marker) if marker != -1 else -1
+    if start == -1 or end == -1:
+        return None
+    obj = text[start:end]
+    return "http" if "url" in obj else "stdio" if "command" in obj else None
+
+
+#: How each harness kind's config is read for an existing entry.
+_ENTRY_READERS = {
+    "claude-cli": _mcp_servers_mode,
+    "mcp-json": _mcp_servers_mode,
+    "devin-envelope": _mcp_servers_mode,
+    "codex-toml": _codex_mode,
+    "vibe-toml": _vibe_mode,
+    "zed-context-servers": _zed_mode,
+    "opencode-mcp": _opencode_mode,
+}
 
 
 def detect_lock(store: Path) -> dict:
@@ -840,13 +871,9 @@ def _opencode_stdio_entry(bin_path: str, env: "dict[str, str]", old: object = No
 
 
 def _claude_stdio_entry(harness: dict) -> dict:
-    """The user-scope entry `claude mcp add` wrote, from ~/.claude.json."""
-    try:
-        data = json.loads(_read_text(Path(harness.get("claude_json") or Path.home() / ".claude.json")))
-    except (OSError, ValueError):
-        return {}
-    servers = data.get("mcpServers") if isinstance(data, dict) else None
-    return _stdio_part(servers.get("velesdb-memory")) if isinstance(servers, dict) else {}
+    """The user-scope stdio entry `claude mcp add` wrote, from ~/.claude.json."""
+    claude_json = Path(harness.get("claude_json") or Path.home() / ".claude.json")
+    return _stdio_part(_json_entry(claude_json, "mcpServers"))
 
 
 def _toml_table(text: str) -> dict:

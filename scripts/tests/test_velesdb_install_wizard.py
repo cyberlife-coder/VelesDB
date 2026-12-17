@@ -30,6 +30,27 @@ def _load_script() -> types.ModuleType:
 
 mod = _load_script()
 
+#: Every harness CLI the wizard knows (`claude`, `codex`, ...): the programs a
+#: test must never reach on the developer's machine, where they read and write
+#: the developer's own configuration.
+HARNESS_CLIS = frozenset(h["cli"] for h in mod.HARNESSES if h["cli"])
+_REAL_RUN = mod.subprocess.run
+
+
+def _refuse_harness_cli(args, *rest, **kwargs):
+    """`subprocess.run` for the whole module: a harness CLI a test did not
+    patch is a failure, any other program runs as usual."""
+    program = args[0] if isinstance(args, (list, tuple)) and args else args
+    if Path(str(program)).stem in HARNESS_CLIS:
+        raise AssertionError(f"a test reached the real `{program}` CLI: patch subprocess.run")
+    return _REAL_RUN(args, *rest, **kwargs)
+
+
+def setUpModule():
+    patcher = unittest.mock.patch.object(mod.subprocess, "run", _refuse_harness_cli)
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
 
 class PlatformTests(unittest.TestCase):
     def test_detect_platform_shape(self):
@@ -90,6 +111,51 @@ class HarnessDetectionTests(unittest.TestCase):
         (cfg / "mcp.json").write_text("{not json", encoding="utf-8")
         found = {h["name"]: h for h in mod.detect_harnesses(home, "linux", scan_cli=False)}
         self.assertIsNone(found["cursor"]["velesdb_memory_entry"])
+
+    def _claude_json(self, home: Path, data: object) -> None:
+        (home / ".claude.json").write_text(json.dumps(data), encoding="utf-8")
+
+    def _claude_entry(self, home: Path) -> "str | None":
+        found = {h["name"]: h for h in mod.detect_harnesses(home, "linux", scan_cli=False)}
+        return found["claude-code"]["velesdb_memory_entry"]
+
+    def test_claude_code_entry_is_the_user_scope_of_home_claude_json(self):
+        home = self._home()
+        self._claude_json(home, {"mcpServers": {"velesdb-memory": {"type": "stdio", "command": "/bin/vm"}}})
+        self.assertEqual(self._claude_entry(home), "stdio")
+        self._claude_json(home, {"mcpServers": {"velesdb-memory": {
+            "type": "http", "url": "https://127.0.0.1:18090/mcp"}}})
+        self.assertEqual(self._claude_entry(home), "http")
+
+    def test_claude_code_entry_ignores_a_project_scope_and_an_unreadable_file(self):
+        home = self._home()
+        self.assertIsNone(self._claude_entry(home))
+        self._claude_json(home, {"projects": {"/p": {"mcpServers": {"velesdb-memory": {"command": "/bin/vm"}}}}})
+        self.assertIsNone(self._claude_entry(home))
+        (home / ".claude.json").write_text("{not json", encoding="utf-8")
+        self.assertIsNone(self._claude_entry(home))
+
+    def test_a_server_section_that_is_not_an_object_is_no_entry(self):
+        """A hand-edited config whose server table is a list reads as no entry
+        for every JSON layout, not as a crash of the whole detection."""
+        home = self._home()
+        for kind, section in (("mcp-json", "mcpServers"), ("zed-context-servers", "context_servers"),
+                              ("opencode-mcp", "mcp"), ("claude-cli", "mcpServers")):
+            cfg = home / f"{kind}.json"
+            cfg.write_text(json.dumps({section: ["velesdb-memory"]}), encoding="utf-8")
+            self.assertIsNone(mod.read_mcp_entry(kind, cfg), kind)
+
+    def test_detection_reads_the_given_home_and_runs_no_harness_cli(self):
+        """A `claude` on PATH answers for the account running it, not for HOME:
+        detection reads HOME's files and never asks the CLI."""
+        home = self._home()
+        self._claude_json(home, {"mcpServers": {"velesdb-memory": {"command": "/bin/vm"}}})
+        with unittest.mock.patch.object(mod.shutil, "which", return_value="/usr/bin/claude"), \
+             unittest.mock.patch.object(mod.subprocess, "run") as run:
+            found = {h["name"]: h for h in mod.detect_harnesses(home, "linux")}
+        run.assert_not_called()
+        self.assertTrue(found["claude-code"]["installed"])
+        self.assertEqual(found["claude-code"]["velesdb_memory_entry"], "stdio")
 
 
 class LockTests(unittest.TestCase):
