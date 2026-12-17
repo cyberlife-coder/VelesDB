@@ -58,7 +58,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the same scores as `ORDER BY similarity() DESC`). The Jaccard page above
   starts with its two non-zero rows. Two cases still return the graph's
   score, as before: `WITH (rerank=false)`, and an index built without exact
-  distances (`HnswIndex::new_fast_insert`, `with_params_full(.., false)`).
+  distances (`HnswIndex::new_fast_insert`, `with_params_full(.., false)`)
+  outside `mode='perfect'`. Under `perfect` such an index scans every
+  stored vector, on every path, as an index with exact distances does: in
+  8.2.0 its search and its batch walked the graph and returned the graph's
+  score while the scan of a filter's bitmap returned the stored vector's.
   In Rust, `HnswIndex::search_with_quality`, `search_batch_parallel` and
   `search_with_quality_and_bitmap` return those scores too. Under
   Euclidean, DotProduct and Hamming the graph's score already was the stored

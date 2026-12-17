@@ -1735,7 +1735,8 @@ same form. The graph's own score — under Cosine and Jaccard a rounded
 and ties rows the stored vectors tell apart — is returned in two cases:
 under `WITH (rerank = false)`, filtered or not (a row not yet indexed keeps
 its stored vector's score), and by an index built without exact distances
-(Rust: `HnswIndex::new_fast_insert`). Under Euclidean, DotProduct and
+(Rust: `HnswIndex::new_fast_insert`) outside `mode = 'perfect'`, which scans
+every stored vector on every path. Under Euclidean, DotProduct and
 Hamming the two scores are the same bits. On a product-quantized collection
 the codes choose the candidates and their scores are not returned: a row
 carries the score of the vector the collection keeps at full precision for

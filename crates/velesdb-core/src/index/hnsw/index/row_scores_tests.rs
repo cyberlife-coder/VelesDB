@@ -170,13 +170,18 @@ fn the_scorer_of_a_default_search_does_not_depend_on_its_depth() {
 #[test]
 fn an_index_without_exact_distances_scores_by_the_graph() {
     let index = fast_insert_index(DistanceMetric::Cosine);
-    for quality in QUALITIES.into_iter().chain([SearchQuality::Perfect]) {
+    for quality in QUALITIES {
         assert_eq!(
             index.row_scores(NativeSearch::Automatic, quality, 10),
             IndexRowScores::Graph,
             "{quality:?}"
         );
     }
+    // `Perfect` scans every stored vector whatever the index.
+    assert_eq!(
+        index.row_scores(NativeSearch::Automatic, SearchQuality::Perfect, 10),
+        IndexRowScores::Arena
+    );
     assert_eq!(
         index.row_scores(NativeSearch::Bitmap, SearchQuality::Balanced, 10),
         IndexRowScores::Graph

@@ -80,8 +80,11 @@ impl HnswIndex {
     /// | `GraphOnly` | the graph |
     /// | `Reranked` | the stored vectors, rescored |
     /// | `BitmapScan` | the stored vectors, clamped |
-    /// | `Bitmap` | the stored vectors, clamped; the graph with exact distances off, `Perfect` aside |
-    /// | `Automatic` | the graph with exact distances off; the exhaustive scan under `Perfect` or on an index small enough to scan; the stored vectors, rescored, otherwise |
+    /// | `Bitmap` | the stored vectors, clamped: the scan of the bitmap under `Perfect` or on an index small enough to scan, else the walk; the graph with exact distances off |
+    /// | `Automatic` | the stored vectors: the exhaustive scan under `Perfect` or on an index small enough to scan, else rescored; the graph with exact distances off |
+    ///
+    /// `Perfect` scans every stored vector, so its rows carry their stored
+    /// vector's score on every index, exact distances on or off.
     ///
     /// Neither `k` nor the index's size against it is an input: a default
     /// search returns the stored vector's score at any depth.
@@ -112,20 +115,20 @@ impl HnswIndex {
     }
 
     fn automatic_scores(&self, quality: SearchQuality, pool: usize) -> IndexRowScores {
-        if !self.enable_vector_storage {
-            return IndexRowScores::Graph;
-        }
         if self.scans_every_row(quality) {
             return IndexRowScores::Arena;
+        }
+        if !self.enable_vector_storage {
+            return IndexRowScores::Graph;
         }
         self.rerank_row_scores(pool)
     }
 
     /// Whether a default search at `quality` scans every stored vector
-    /// rather than walk the graph.
+    /// rather than walk the graph: `Perfect` on every index, any quality on
+    /// one small enough to scan.
     pub(super) fn scans_every_row(&self, quality: SearchQuality) -> bool {
-        self.exact_small_index()
-            || (quality == SearchQuality::Perfect && self.enable_vector_storage)
+        self.exact_small_index() || quality == SearchQuality::Perfect
     }
 
     /// Whether a bitmap search at `quality` scans every row of its bitmap

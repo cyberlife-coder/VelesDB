@@ -173,6 +173,18 @@ impl HnswIndex {
         }
     }
 
+    /// The exhaustive scan of `Perfect` and of an index small enough to
+    /// scan: every stored vector scored, on every index — the graph keeps
+    /// its vectors whatever the exact-distance features. An index whose
+    /// graph holds no vector is walked.
+    pub(super) fn scan_every_row(&self, query: &[f32], k: usize) -> Vec<ScoredResult> {
+        if self.graph_vector_count() == 0 {
+            let ef_search = SearchQuality::Accurate.ef_search_for_scale(k, self.len());
+            return self.search_hnsw_only(query, k, ef_search);
+        }
+        self.scan_stored_rows(query, k)
+    }
+
     /// Performs brute-force search: the exact top-k under the index's own
     /// distance, ties aside.
     ///

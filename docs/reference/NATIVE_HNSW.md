@@ -79,7 +79,7 @@ let loaded = NativeHnswIndex::load("./my_index", 768, DistanceMetric::Cosine)?;
 | `new(dim, metric)` | `auto(dim)`: M=24, ef_construction=300 up to 256 dims; M=32, 400 above | ≥95% target¹ | Baseline | Production workloads |
 | `with_params(dim, metric, params)` | Custom | Custom | Custom | Full control |
 | `new_turbo(dim, metric)` | M=12, ef=100 | Lower (not measured) | 4.9x faster ² | Bulk import, dev, benchmarks |
-| `new_fast_insert(dim, metric)` | as `new` | as `new` | as `new` | `new` with exact-distance features off: `brute_force_search_parallel` returns nothing |
+| `new_fast_insert(dim, metric)` | as `new` | as `new` | as `new` | `new` with exact-distance features off: `brute_force_search_parallel` returns nothing; `Perfect` still scans every stored vector |
 
 ¹ The collection default path (`auto()` parameters) measured 97.6% recall@10 end to end (10K × 384D clustered set, Balanced then at ef 128; 2026-03-27 on 1.7.2).
 
@@ -503,7 +503,7 @@ POST /collections/documents/search
 | Fixed workload, known recall target | `Balanced` or `Accurate` with explicit `ef_search` |
 | Variable collection sizes, no tuning budget | **`AutoTune`** |
 | Latency-critical, a small recall loss acceptable | `Fast` |
-| Needs the exact top-k | `Perfect` on a collection, or on an `HnswIndex` whose exact-distance features are on (an exhaustive scan); `brute_force_search_parallel` on a `NativeHnswIndex` not built with `new_fast_insert` (nor loaded from one) |
+| Needs the exact top-k | `Perfect` on a collection or an `HnswIndex` (an exhaustive scan, exact-distance features on or off); `brute_force_search_parallel` on a `NativeHnswIndex` not built with `new_fast_insert` (nor loaded from one) |
 
 ## Benchmarks
 

@@ -342,7 +342,8 @@ impl HnswIndex {
     /// carries the score of the vector the index stores for it, at any `k`:
     /// the walk finds the candidates, their stored vectors score them. An
     /// index built without exact distances ([`Self::new_fast_insert`])
-    /// returns the graph's score.
+    /// returns the graph's score, except under `Perfect`, which scans every
+    /// stored vector on every index.
     ///
     /// # Errors
     ///
@@ -383,14 +384,11 @@ impl HnswIndex {
             IndexRowScores::Rerank { .. } => {
                 Ok(self.search_rescored(query, fetch, needed, quality))
             }
-            IndexRowScores::Graph if quality != SearchQuality::Perfect => {
+            IndexRowScores::Graph => {
                 Ok(self.graph_candidates(query, quality, fetch, fetch, needed))
             }
-            // `Perfect` and an index small enough to scan; with exact
-            // distances off, `search_brute_force` walks the graph instead.
-            IndexRowScores::Graph | IndexRowScores::Arena | IndexRowScores::Bitmap => {
-                self.search_brute_force(query, fetch)
-            }
+            // `Perfect` and an index small enough to scan.
+            IndexRowScores::Arena | IndexRowScores::Bitmap => Ok(self.scan_every_row(query, fetch)),
         }
     }
 

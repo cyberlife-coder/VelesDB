@@ -501,7 +501,13 @@ impl HnswIndex {
         if !self.enable_vector_storage {
             return Vec::new();
         }
+        self.scan_stored_rows(query, k)
+    }
 
+    /// The `k` best rows of every vector the graph stores, each scored on
+    /// it, whatever the exact-distance features: the scan behind
+    /// [`Self::brute_force_search_rayon`] and `Perfect`.
+    pub(super) fn scan_stored_rows(&self, query: &[f32], k: usize) -> Vec<ScoredResult> {
         let (flat, dimension, slot_ids) = {
             let inner = self.inner.read();
             inner.with_contiguous_vectors(|vectors| {

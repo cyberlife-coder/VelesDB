@@ -223,3 +223,51 @@ fn a_jaccard_row_scores_in_range_and_alike_on_every_path() {
         }
     }
 }
+
+/// An index built without exact distances answers `Perfect` from every
+/// stored vector on every path: the search, the batch and the scan of an
+/// all-admitting bitmap return the same rows with the same score, the one
+/// the exact scan of the stored vectors gives them.
+#[test]
+fn perfect_scores_a_fast_insert_index_on_its_stored_vectors_on_every_path() {
+    use crate::index::hnsw::index::HnswIndex;
+    use crate::index::VectorIndex;
+    use crate::SearchQuality;
+    let spread = |id: u64| -> Vec<f32> {
+        (0..8_u64)
+            .map(|axis| {
+                let mixed = (id * 31 + axis * 17).wrapping_mul(2_654_435_761) % 1_000;
+                f32::from(u16::try_from(mixed).expect("test: below 1000")) / 1_000.0 + 0.001
+            })
+            .collect()
+    };
+    for metric in [DistanceMetric::Cosine, DistanceMetric::Jaccard] {
+        let index = HnswIndex::new_fast_insert(8, metric).expect("test: index");
+        for id in 0..300 {
+            index.insert(id, &spread(id));
+        }
+        let query = spread(1_000);
+        let every: roaring::RoaringBitmap = (0..300).collect();
+        let bits = |rows: Vec<crate::scored_result::ScoredResult>| -> Vec<(u64, u32)> {
+            rows.iter().map(|r| (r.id, r.score.to_bits())).collect()
+        };
+        let exact = bits(
+            index
+                .full_scan_with_bitmap(&query, 20, &every)
+                .expect("test: scan"),
+        );
+        let perfect = SearchQuality::Perfect;
+        let searched = index
+            .search_with_quality(&query, 20, perfect)
+            .expect("test: search");
+        assert_eq!(bits(searched), exact, "{metric:?} search");
+        let batch = index
+            .search_batch_parallel(&[&query], 20, perfect)
+            .expect("test: batch");
+        assert_eq!(bits(batch[0].clone()), exact, "{metric:?} batch");
+        let filtered = index
+            .search_with_quality_and_bitmap(&query, 20, perfect, &every)
+            .expect("test: bitmap");
+        assert_eq!(bits(filtered), exact, "{metric:?} bitmap");
+    }
+}
