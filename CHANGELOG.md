@@ -1642,6 +1642,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request; `scripts/tests/test_docs_only_reach.py` fails if a condition
   comes back on the way to one of them. The compile and test steps of the
   job keep the filter.
+- **The stamp guard names a moved stamp line as moved** (tooling,
+  2026-12-17). A stamp line moved within a page was refused with a reason
+  that was not the cause: "its rule writes no date" or "no owning version
+  changes in this diff". The refusal now says the line moved, and from
+  which line to which.
 - **A floor is read as a page writes it** (tooling, 2026-12-17). The floor
   test of the docs freshness guard, which the bumpers and the stamp guard
   also apply, missed a floor in code or bold (`` `velesdb-wasm 8.1.0` or

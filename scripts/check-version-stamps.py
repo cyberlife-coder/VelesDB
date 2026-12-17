@@ -79,7 +79,8 @@ PACKAGES = {
 _NAME = r"\b(?:" + "|".join(PACKAGES) + r")(?![\w-])"
 
 _MEMORY_NAME = r"\b(?:" + "|".join(name for name, owner in PACKAGES.items() if owner == MEMORY) + r")(?![\w-])"
-#: A stamp of the memory train, which no script writes: a version one of its
+#: A line naming a version of the memory train, held by name whether its
+#: bumper writes it or it names the version as history: a version one of its
 #: names introduces, with nothing between them but what a page puts there (a
 #: closing back-tick, a table border, blanks, an opening parenthesis) or the
 #: `@` of a package spec; or the `` `<name> vX.Y.Z` · Last updated: `` footer
@@ -458,10 +459,28 @@ def page_refusals(sides: Sides, verdict: Verdict) -> "list[tuple[str, str]]":
 
 def _block_refusals(sides: Sides, verdict: Verdict, olds: range, news: range) -> "list[tuple[str, str]]":
     lost, extra = _stamp_lines(sides, *_unmatched(sides, olds, news))
-    if not lost:
-        return [(sides.now.lines[j], why) for j in extra if (why := _added_why(sides, verdict, j))]
-    refused = [(sides.now.lines[j], _edit_why(sides, verdict, lost[0], j)) for j in extra]
-    return refused or [(sides.base.lines[lost[0]], "the line the release writes is gone" if verdict.released else NOTHING_MOVED)]
+    refused = [(sides.now.lines[j], _moved_why(sides, j) or (_edit_why(sides, verdict, lost[0], j) if lost else _added_why(sides, verdict, j))) for j in extra]
+    if refused or not lost:
+        return [(line, why) for line, why in refused if why]
+    return [(sides.base.lines[lost[0]], _gone_why(sides, verdict, lost[0]))]
+
+
+MOVED = "a stamp line moved: the bumpers write it at line {} of the page, where it stood, not at line {}"
+
+
+def _moved_why(sides: Sides, new: int) -> str:
+    """The move, when line `new` is what the bumpers write in place of a stamp line of the base elsewhere; or ""."""
+    line = sides.now.lines[new]
+    old = next((i for i in sorted(sides.base.stamps) if _accounted(sides, i, line)), None)
+    return "" if old is None else MOVED.format(old + 1, new + 1)
+
+
+def _gone_why(sides: Sides, verdict: Verdict, old: int) -> str:
+    """Why a stamp line of the base that the diff takes out is refused."""
+    new = next((j for j, line in enumerate(sides.now.lines) if _accounted(sides, old, line)), None)
+    if new is not None:
+        return MOVED.format(old + 1, new + 1)
+    return "the line the release writes is gone" if verdict.released else NOTHING_MOVED
 
 
 def _stamp_lines(sides: Sides, lost: "list[int]", extra: "list[int]") -> "tuple[list[int], list[int]]":

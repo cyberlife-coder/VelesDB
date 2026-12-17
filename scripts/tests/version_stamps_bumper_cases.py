@@ -130,7 +130,11 @@ class BumperLineTests(unittest.TestCase):
             ("a\n" + self.CADENCE.format("0.17.1") + "b\nc\n", "a\nB\n" + self.CADENCE.format("0.18.0") + "c\n"),
         ):
             with self.subTest(after=after):
-                self.refused({"ROADMAP.md": before}, {"ROADMAP.md": after})
+                out = self.refused({"ROADMAP.md": before}, {"ROADMAP.md": after})
+                # r5 L4: the refusal names the move, not a date or a release.
+                self.assertIn("a stamp line moved", out)
+                self.assertNotIn("no owning version changes", out)
+                self.assertNotIn("writes no date", out)
 
     def test_prose_moved_past_a_current_stamp_line_is_not_a_stamp_edit(self):
         # The stamp line's text is the one the bumper writes, before and after;
