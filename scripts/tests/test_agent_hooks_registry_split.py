@@ -1,12 +1,14 @@
 """The agent-hook installer and its registry half load together, wherever it runs.
 
 `sync-agent-hooks.py` grew past the file budget (review r3), so each client's
-root, hook table and JSON registry moved to `scripts/agent_hooks_registry.py`.
+root, hook table and JSON registry moved to `scripts/agent_hooks_registry.py`,
+and later (review r6) the path checks and the `--stage` build moved to
+`scripts/agent_hooks_staging.py`.
 The installer is loaded by path everywhere it runs — `python3
 scripts/sync-agent-hooks.py`, the install wizard's `_load_resource_script`
 in a checkout and in the extracted source bundle, and the PyInstaller build —
-so each of those must find the sibling, and the packaged builds must carry
-it.
+so each of those must find the siblings, and the packaged builds must carry
+them.
 """
 
 from __future__ import annotations
@@ -21,6 +23,8 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent
 REGISTRY = "agent_hooks_registry"
+#: Every module the installer imports from beside itself.
+SIBLINGS = (REGISTRY, "agent_hooks_staging")
 
 #: Loads the wizard from SCRIPTS_DIR, loads the installer through it (as
 #: `install_hooks` does), and dry-runs a stage: every name the installer
@@ -32,7 +36,8 @@ scripts, target = sys.argv[1], sys.argv[2]
 sys.path.insert(0, scripts)
 import velesdb_install_wizard as wizard
 sync = wizard._load_resource_script("sync-agent-hooks.py")
-print(sys.modules["agent_hooks_registry"].__file__)
+for name in ("agent_hooks_registry", "agent_hooks_staging"):
+    print(sys.modules[name].__file__)
 sys.exit(sync.main(["--stage", target, "--dry-run"]))
 """
 
@@ -69,7 +74,7 @@ class TheInstallerFindsItsRegistry(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             result = self.load_through_the_wizard(SCRIPTS, Path(tmp))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(Path(result.stdout.splitlines()[0]), SCRIPTS / f"{REGISTRY}.py")
+        self.assertEqual(result.stdout.splitlines()[:2], [str(SCRIPTS / f"{name}.py") for name in SIBLINGS])
 
     def test_the_source_bundle_loads_both_through_the_wizard(self) -> None:
         if str(SCRIPTS) not in sys.path:
@@ -84,7 +89,7 @@ class TheInstallerFindsItsRegistry(unittest.TestCase):
             result = self.load_through_the_wizard(scripts, Path(tmp))
 
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(Path(result.stdout.splitlines()[0]), scripts / f"{REGISTRY}.py")
+            self.assertEqual(result.stdout.splitlines()[:2], [str(scripts / f"{name}.py") for name in SIBLINGS])
 
 
 class ThePackagedBuildCarriesTheRegistry(unittest.TestCase):
@@ -97,15 +102,18 @@ class ThePackagedBuildCarriesTheRegistry(unittest.TestCase):
 
     def test_it_is_a_bundled_resource_at_its_repo_path(self) -> None:
         wizard = _load("velesdb_install_wizard_for_split", "velesdb_install_wizard.py")
-        self.assertIn(f"scripts/{REGISTRY}.py", wizard.BUNDLED_RESOURCES)
         bundled = {(src.relative_to(self.pkg.REPO_ROOT).as_posix(), dest) for src, dest in self.pkg.bundled_data()}
-        self.assertIn((f"scripts/{REGISTRY}.py", "scripts"), bundled)
+        for name in SIBLINGS:
+            with self.subTest(name=name):
+                self.assertIn(f"scripts/{name}.py", wizard.BUNDLED_RESOURCES)
+                self.assertIn((f"scripts/{name}.py", "scripts"), bundled)
 
     def test_it_and_its_imports_are_hidden_imports(self) -> None:
         # The installer imports it, so the build's analysis must be told;
         # `--paths scripts` lets PyInstaller find it.
         imports = self.pkg.resource_imports()
-        self.assertIn(REGISTRY, imports)
+        for name in SIBLINGS:
+            self.assertIn(name, imports)
         self.assertIn("shlex", imports)
 
 

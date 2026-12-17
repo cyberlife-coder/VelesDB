@@ -2722,8 +2722,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it (`BUNDLED_RESOURCES`), so the source bundle carries it and a PyInstaller
   build takes it, and its imports, as hidden imports. Behaviour is unchanged:
   every mode, run under a scratch HOME before and after the move, prints the
-  same output and leaves the same files. A copy of the installer made by
-  hand needs the module beside it.
+  same output and leaves the same files. The checks read off a path before
+  anything is written there and the `--stage` build later moved, the same
+  way, to `scripts/agent_hooks_staging.py` (bundled alike). A copy of the
+  installer made by hand needs both modules beside it.
 
 - **Agent hooks: `--stage` honours `--dry-run` and `--client`** (tooling,
   2026-12-14). `python3 scripts/sync-agent-hooks.py --stage DIR --dry-run`

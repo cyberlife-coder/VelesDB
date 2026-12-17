@@ -49,11 +49,13 @@ REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "sync-agent-hooks.py"
 #: The client half the installer imports: each client's hook table and registry.
 REGISTRY = REPO / "scripts" / "agent_hooks_registry.py"
+#: The path half: the checks before a write and the `--stage` build.
+STAGING = REPO / "scripts" / "agent_hooks_staging.py"
 
 
 def installer_source() -> str:
-    """The installer's text, both halves: what it declares is in one of them."""
-    return SCRIPT.read_text(encoding="utf-8") + REGISTRY.read_text(encoding="utf-8")
+    """The installer's text, all three parts: what it declares is in one of them."""
+    return "".join(path.read_text(encoding="utf-8") for path in (SCRIPT, REGISTRY, STAGING))
 SOURCE = REPO / "integrations" / "agent-hooks" / "claude-code" / "hooks"
 CODEX_SOURCE = REPO / "integrations" / "agent-hooks" / "codex" / "hooks"
 SHARED_LIB = (
@@ -1225,8 +1227,9 @@ class HarnessIsWired(unittest.TestCase):
             scripts = Path(tmp) / "repo" / "scripts"
             scripts.mkdir(parents=True)
             shutil.copy2(SCRIPT, scripts / SCRIPT.name)
-            # The installer imports its registry half from beside itself.
-            shutil.copy2(REGISTRY, scripts / REGISTRY.name)
+            # The installer imports its registry and path halves from beside itself.
+            for sibling in (REGISTRY, STAGING):
+                shutil.copy2(sibling, scripts / sibling.name)
             broken = copy / "claude-code" / "hooks" / "session-start.sh"
             broken.write_text("#!/usr/bin/env bash\necho '{}'\n", encoding="utf-8")
 
