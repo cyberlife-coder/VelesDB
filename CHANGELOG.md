@@ -536,7 +536,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   aggregation's result; the answer's `meta` was dropped; and
   `stats.scannedNodes` was a fixed `0`, though the server counts no scanned
   node for an aggregation. `result` must now be an object (one row) or a
-  list (groups), `meta` is read like a SELECT's and returned, and an
+  list (groups) — an answer of `/aggregate` is read by that spec whichever
+  field it lacks, so one without `result` is refused naming `result`, not a
+  SELECT's `results` — `meta` is read like a SELECT's and returned, and an
   aggregation's `stats` is the new `AggregationStats` type, which has no
   `scannedNodes`. What to change: `db.query()` answers `QueryApiResponse`,
   and `stats.scannedNodes` is now on its rows member only, so

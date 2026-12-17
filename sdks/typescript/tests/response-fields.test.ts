@@ -180,18 +180,22 @@ describe('an aggregation answer of query()', () => {
     expect(await run(grouped)).toMatchObject({ result: [{ cat: 'a', count: 2 }] });
   });
 
+  // Review r5 L2: the row without `result` passed vacuously: the answer was
+  // read as a SELECT's, whose refusal names `results`, which holds "result".
+  // Each refusal is now asserted whole, the field and its wire kind.
   it.each([
-    ['result', { ...answer, result: null }],
-    ['result', { ...answer, result: 'oops' }],
-    ['result', { ...answer, result: 3 }],
-    ['result', { timing_ms: 0.7, meta: answer.meta }],
-    ['meta.', { result: { count: 3 }, timing_ms: 0.7 }],
-    ['meta.count', { ...answer, meta: { ...answer.meta, count: '1' } }],
-    ['meta.velesql_contract_version', { ...answer, meta: { ...answer.meta, velesql_contract_version: 3 } }],
-  ])('refuses an answer whose %s is not of its wire kind', async (field, data) => {
+    ['result object or list', { ...answer, result: null }],
+    ['result object or list', { ...answer, result: 'oops' }],
+    ['result object or list', { ...answer, result: 3 }],
+    ['result object or list', { timing_ms: 0.7, meta: answer.meta }],
+    ['result object or list', {}],
+    ['meta.velesql_contract_version text', { result: { count: 3 }, timing_ms: 0.7 }],
+    ['meta.count count', { ...answer, meta: { ...answer.meta, count: '1' } }],
+    ['meta.velesql_contract_version text', { ...answer, meta: { ...answer.meta, velesql_contract_version: 3 } }],
+  ])('refuses an answer that carries no %s', async (field, data) => {
     await expect(run(data)).rejects.toMatchObject({
       code: 'INVALID_RESPONSE',
-      message: expect.stringContaining(field),
+      message: `The server's answer for the aggregation carries no ${field}`,
     });
   });
 

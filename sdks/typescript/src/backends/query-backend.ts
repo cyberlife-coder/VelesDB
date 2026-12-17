@@ -136,7 +136,7 @@ const AGGREGATION_FIELDS: Readonly<Record<string, WireKind>> = {
  * groups), its duration and its `meta`. The server counts no scanned node
  * for an aggregation, so its stats carry none.
  */
-function aggregationResponse(rawData: Record<string, unknown>): QueryApiResponse {
+function aggregationResponse(rawData: Record<string, unknown> | undefined): QueryApiResponse {
   const data = answerOf<AggregationWire>(rawData, 'the aggregation', AGGREGATION_FIELDS);
   return {
     result: data.result,
@@ -192,7 +192,7 @@ async function postQuery(
   queryString: string,
   params: Record<string, unknown> | undefined,
   useAggregate: boolean
-): Promise<TransportResponse<Record<string, unknown>>> {
+): Promise<{ response: TransportResponse<Record<string, unknown>>; aggregated: boolean }> {
   const body = {
     query: queryString,
     params: params ?? {},
@@ -209,8 +209,9 @@ async function postQuery(
       '/query',
       body
     );
+    return { response, aggregated: false };
   }
-  return response;
+  return { response, aggregated: useAggregate };
 }
 
 export async function query(
@@ -227,12 +228,15 @@ export async function query(
   // refusal as the query's error.
   const useAggregate =
     !isLikelyDdlOrMutationQuery(queryString) && isLikelyAggregationQuery(queryString);
-  const response = await postQuery(transport, collection, queryString, params, useAggregate);
+  const { response, aggregated } = await postQuery(transport, collection, queryString, params, useAggregate);
 
   throwOnError(response, `Collection '${collection}'`);
 
+  // An aggregation's answer is read by its own spec, whichever field is
+  // missing: `/aggregate` only answers aggregations, and `/query` answers
+  // one with its `result`.
   const rawData = response.data; // Record<string, unknown> | undefined
-  if (rawData != null && Object.prototype.hasOwnProperty.call(rawData, 'result')) {
+  if (aggregated || (rawData != null && Object.prototype.hasOwnProperty.call(rawData, 'result'))) {
     return aggregationResponse(rawData);
   }
   // v3.0.0: Results are projected rows. `took_ms` (whole-ms compat helper)
