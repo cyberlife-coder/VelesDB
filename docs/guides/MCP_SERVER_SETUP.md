@@ -658,17 +658,21 @@ claude mcp add --transport http velesdb-memory https://127.0.0.1:18090/mcp
 ```
 
 Every other client gets the entry it reads, in the config file of its stdio
-section above, under `velesdb-memory` in the section named. This table is the
-wizard's (`wizard_entries.SHAPES`); a test checks every row against it.
+section above, under `velesdb-memory` in the section named (Vibe: the
+`[[mcp_servers]]` table with that `name`; the TOML entries are shown as
+JSON). This table is the wizard's (`wizard_entries.SHAPES`), each client
+named as the wizard names it; a test checks every row against it.
 
 | Client | Section | Daemon entry |
 |---|---|---|
-| Cursor | `mcpServers` | `{"url": "https://127.0.0.1:18090/mcp"}` |
-| Cline | `mcpServers` | `{"type": "streamableHttp", "url": "https://127.0.0.1:18090/mcp"}` |
-| Windsurf | `mcpServers` | `{"serverUrl": "https://127.0.0.1:18090/mcp"}` |
-| Devin CLI | `mcpServers` | `{"url": "https://127.0.0.1:18090/mcp", "transport": "http"}` |
-| Zed | `context_servers` | `{"url": "https://127.0.0.1:18090/mcp"}` |
-| opencode | `mcp` | `{"type": "remote", "url": "https://127.0.0.1:18090/mcp", "oauth": false}` |
+| Codex CLI (`codex`) | `mcp_servers` | `{"url": "https://127.0.0.1:18090/mcp"}` |
+| Cursor (`cursor`) | `mcpServers` | `{"url": "https://127.0.0.1:18090/mcp"}` |
+| Cline (`cline`) | `mcpServers` | `{"type": "streamableHttp", "url": "https://127.0.0.1:18090/mcp"}` |
+| Windsurf (`windsurf`) | `mcpServers` | `{"serverUrl": "https://127.0.0.1:18090/mcp"}` |
+| Devin CLI (`devin`) | `mcpServers` | `{"url": "https://127.0.0.1:18090/mcp", "transport": "http"}` |
+| Zed (`zed`) | `context_servers` | `{"url": "https://127.0.0.1:18090/mcp"}` |
+| opencode (`opencode`) | `mcp` | `{"type": "remote", "url": "https://127.0.0.1:18090/mcp", "oauth": false}` |
+| Vibe (`vibe`) | `mcp_servers` | `{"name": "velesdb-memory", "transport": "streamable-http", "url": "https://127.0.0.1:18090/mcp"}` |
 
 Cline needs `type: "streamableHttp"`: a URL entry without a type is Cline's
 legacy SSE transport, which the daemon does not speak. Windsurf reads

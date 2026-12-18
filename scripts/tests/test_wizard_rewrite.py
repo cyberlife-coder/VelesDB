@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import re
 import tempfile
 import unittest
 import unittest.mock
@@ -410,19 +411,22 @@ class ClientShapesTests(_Rewrites):
         self.assertIn("command", stdio)
 
     def test_the_setup_guide_s_table_is_the_wizard_s_entries(self):
-        """MCP_SERVER_SETUP.md's per-client table of daemon entries."""
+        """MCP_SERVER_SETUP.md's per-client table of daemon entries: a row
+        per client of SHAPES, named as the wizard names it, but Claude
+        Desktop, whose bridge has its own section."""
         guide = Path(__file__).resolve().parents[2] / "docs" / "guides" / "MCP_SERVER_SETUP.md"
-        clients = {"Cursor": "cursor-json", "Cline": "cline-json", "Windsurf": "windsurf-json",
-                   "Devin CLI": "devin-json", "Zed": "zed-context-servers", "opencode": "opencode-mcp"}
+        kinds = {h["name"]: h["kind"] for h in mod.HARNESSES if h["kind"] in mod.wizard_entries.SHAPES}
         rows = {}
         for line in guide.read_text(encoding="utf-8").splitlines():
             cells = [cell.strip().strip("`") for cell in line.strip().strip("|").split("|")]
-            if line.startswith("| ") and len(cells) == 3 and cells[0] in clients:
-                rows[cells[0]] = (cells[1], json.loads(cells[2]))
-        self.assertEqual(set(rows), set(clients))
-        for client, kind in clients.items():
+            named = re.fullmatch(r".+ \(`([a-z-]+)`\)", cells[0]) if line.startswith("| ") and len(cells) == 3 else None
+            if named:
+                rows[kinds[named[1]]] = (cells[1], json.loads(cells[2]))
+        self.assertEqual(set(rows), set(mod.wizard_entries.SHAPES) - {"claude-desktop-json"})
+        for kind, row in rows.items():
             entry = mod.wizard_entries.entry_for(kind, mod.wizard_entries.Target("http", NEW), {})
-            self.assertEqual(rows[client], (dict(JSON_SECTIONS)[kind], entry), client)
+            # both TOML clients keep their servers under `mcp_servers`
+            self.assertEqual(row, (dict(JSON_SECTIONS).get(kind, "mcp_servers"), entry), kind)
 
     def test_windsurf_gets_server_url_and_loses_the_url_it_never_read(self):
         self.assertEqual(self.entry("windsurf-json", {"type": "http", "url": NEW, "disabled": True}),

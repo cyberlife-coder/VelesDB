@@ -1487,7 +1487,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`unread-url`), its stale fields dropped. A contract test pins the wizard's
   entries to the shell installer's, and another to the one table of daemon
   entries in `MCP_SERVER_SETUP.md`, which showed Cline a `type: "http"` entry it
-  reads as legacy SSE.
+  reads as legacy SSE; the table has a row for every client the wizard writes
+  (Codex and Vibe included), each checked against the wizard's entries.
 - **Each config is found where its client reads it** (install wizard,
   2026-12-18). The config paths were one list for every OS, and the variables
   that move a config were not read: Codex's `CODEX_HOME`, Zed's and OpenCode's
