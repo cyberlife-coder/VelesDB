@@ -72,10 +72,14 @@ def unread_spans() -> "list[str]":
     found = []
     for rel in sorted(swept | {rel for rel, _fmt in targets if (ROOT / rel).is_file()}):
         formats = [fmt for page, fmt in targets if page == rel]
-        named = [shape for shape in claims.STAMP_SHAPES.values() if shape.swept or claims.page_kind(rel) != claims.SCRIPT]
-        unread = [shape for shape in named if not _read(shape, rel in swept, formats)]
-        found += _spans(rel, unread)
+        found += _spans(rel, [shape for shape in _named(rel) if not _read(shape, rel in swept, formats)])
     return found
+
+
+def _named(rel: str) -> "list[claims.StampShape]":
+    """The shapes that name a span on a page: every one on a page a person reads, the swept ones elsewhere."""
+    person = claims.page_kind(rel) != claims.SCRIPT
+    return [shape for shape in claims.STAMP_SHAPES.values() if shape.swept or person]
 
 
 def _spans(rel: str, shapes: "list[claims.StampShape]") -> "list[str]":
