@@ -35,10 +35,13 @@
     "not_a_gate": "scripts a workflow runs that CANNOT refuse — no non-zero exit path. Surfaced by the reverse sweep (workflows -> registry) and kept out of `guards` so the registry never overstates what it covers. The `reason` is mandatory and the no-failure-path claim is verified against the source."
   },
   "_json_not_yaml": [
-    "gate-contracts.yml runs these suites with a bare actions/setup-python and",
-    "installs nothing, so importing PyYAML here would be an ImportError in CI — a",
-    "guard that cannot run. json is stdlib everywhere. Same reasoning that keeps",
-    "the workflow parsers of test_ci_gate_reachability.py (ci_gate_workflow.py) regex-based."
+    "gate-contracts.yml installs scripts/requirements-guards.txt (PyYAML among its",
+    "pins) before it runs these suites, but suites that read this registry also run",
+    "on a bare interpreter with nothing installed: test_check_deferred_removals in",
+    "ci.yml and test_check_curl_openapi in doc-contract.yml. A YAML registry would be",
+    "an ImportError there — a guard that cannot run. json is stdlib everywhere. Same",
+    "reasoning that keeps the workflow parsers of test_ci_gate_reachability.py",
+    "(ci_gate_workflow.py), which ci.yml runs on a bare setup-python, regex-based."
   ],
   "guards": [
     {
