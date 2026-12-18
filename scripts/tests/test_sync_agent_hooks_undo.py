@@ -301,7 +301,6 @@ class AStagingDirectoryThatCannotBeRemovedIsNamed(unittest.TestCase):
         self.assertIn(f"  undoing it failed too: Input/output error ({staging[0]})\n", err)
         self.assertIn(f"  left behind: {self.target}, {staging[0]}\n", err, "DIR was made for the run: both are named")
 
-
     def test_a_move_whose_undo_fails_names_the_tree_it_left(self) -> None:
         real_replace = os.replace
         moved = []
