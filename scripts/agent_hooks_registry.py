@@ -26,7 +26,7 @@ import sys
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 
 class WriteFailed(Exception):
@@ -42,14 +42,8 @@ class WriteFailed(Exception):
     WriteFailed(...) from error`).
     """
 
-    def __init__(
-        self,
-        path: Path,
-        undone: bool,
-        leftovers: "Iterable[Path]" = (),
-        restores: "Iterable[tuple[BaseException, Path]]" = (),
-        unchanged: bool = False,
-    ) -> None:
+    def __init__(self, path: Path, undone: bool, leftovers: "Iterable[Path]" = (),
+                 restores: "Iterable[tuple[BaseException, Path]]" = (), unchanged: bool = False) -> None:
         super().__init__(str(path))
         self.path = path
         self.leftovers = tuple(dict.fromkeys(leftovers))
@@ -493,6 +487,11 @@ _INTERPRETERS = _SHELLS | {"python", "python3", "node"}
 #: which no script file follows (`python -m`, `node -e`).
 _VALUED = frozenset({"-o", "+o", "-O", "+O", "-W", "-X", "-r", "--require"})
 _NO_SCRIPT = frozenset({"-c", "-m", "-e", "-p", "--eval", "--print"})
+#: A shell's one-letter options, alone or run together (`-c`, `-lc`, `-eo`),
+#: and what an option that ends the options says follows: a command
+#: string, or no script file (a shell's stdin, `python -m`, `node -e`).
+_CLUSTER = re.compile(r"[-+][A-Za-z]+")
+_STRING, _NO_FILE = "a command string", "no script file"
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 
 
@@ -539,15 +538,30 @@ def _program(words: "list[str]") -> "list[str]":
 
 def _script(shell: bool, arguments: "list[str]") -> "list[str]":
     """The script an interpreter's ARGUMENTS name, past its options; a
-    shell's `-c` string read as a command of its own."""
+    shell's `-c` string read as a command of its own, and none after a
+    shell's `-s` (it reads standard input; the next words are arguments)."""
     while arguments and arguments[0].startswith(("-", "+")):
-        option = arguments[0]
-        if option == "-c" and shell:
-            return _executed(arguments[1]) if len(arguments) > 1 else []
-        if option in _NO_SCRIPT:
-            return []
+        option = _option(shell, arguments[0])
+        if option in (_STRING, _NO_FILE):
+            return _executed(arguments[1]) if option == _STRING and len(arguments) > 1 else []
         arguments = arguments[2:] if option in _VALUED else arguments[1:]
     return arguments[:1]
+
+
+def _option(shell: bool, option: str) -> str:
+    """What an interpreter's OPTION says follows it: `_NO_FILE` after one
+    of `_NO_SCRIPT` (not a shell's: `bash -e` is errexit) or a shell's `s`
+    (it reads standard input; the next words are its arguments),
+    `_STRING` after a shell's `c`, alone or run together (`-lc`, `-ec`),
+    else the option, a shell's cluster as its last letter (`-eo` takes a
+    value as `-o` does)."""
+    if not shell:
+        return _NO_FILE if option in _NO_SCRIPT else option
+    if not _CLUSTER.fullmatch(option):
+        return option
+    if "c" in option[1:]:
+        return _STRING
+    return _NO_FILE if "s" in option[1:] else option[0] + option[-1]
 
 
 def registered_scripts(document: dict, client: str = "claude") -> "set[str]":
@@ -648,7 +662,7 @@ def foreign_entries(entries: list, client: str = "claude") -> list:
     return groups
 
 
-def write_settings(document: dict, client: str = "claude") -> "list[tuple[Path, OSError]]":
+def write_settings(document: dict, client: str = "claude", cleanup: "Callable | None" = None) -> "list[tuple[Path, OSError]]":
     """Back up, then replace atomically; a failure changes nothing.
 
     The document is serialized consistently with two-space indentation and a
@@ -664,7 +678,9 @@ def write_settings(document: dict, client: str = "claude") -> "list[tuple[Path, 
     Returns:
         What could not be removed once the new registry was in place (the
         backup that was there, set aside): each path, with its error. The
-        write itself stands; a leftover never rolls it back.
+        write itself stands; a leftover never rolls it back. CLEANUP removes
+        it (`removed` by default); a caller that reports a Ctrl-C passes one
+        that says the write stands (the installer's `removed_after_commit`).
     """
     registry = settings_path(client)
     path = settings_write_target(client)
@@ -677,7 +693,7 @@ def write_settings(document: dict, client: str = "claude") -> "list[tuple[Path, 
         # mkstemp creates mode 0600 before the first byte is written, avoiding
         # a transient world-readable registry under a permissive umask.
         staging = _staged(path, "staging", mode, text.encode("utf-8"), staged)
-        left = _rename_into_place(registry, path, staging, backup_staging)
+        left = _rename_into_place(registry, path, staging, backup_staging, cleanup)
     except BaseException as error:
         stuck = removed(staged)
         if isinstance(error, Exception):
@@ -734,12 +750,13 @@ def _staged(path: Path, kind: str, mode: int, content: bytes, made: "list[Path]"
 
 
 def _rename_into_place(
-    registry: Path, path: Path, staging: Path, backup_staging: "Path | None" = None
+    registry: Path, path: Path, staging: Path, backup_staging: "Path | None" = None, cleanup: "Callable | None" = None
 ) -> "list[tuple[Path, OSError]]":
     """Rename BACKUP_STAGING onto PATH's backup and STAGING onto PATH, both
     or neither: when one fails, the backup that was there is put back (or
     the new one removed) before the error is raised again. Returns what
-    could not be removed once both are in place (`write_settings`)."""
+    could not be removed once both are in place, by CLEANUP
+    (`write_settings`)."""
     if backup_staging is None:
         os.replace(staging, path)
         return []
@@ -751,7 +768,7 @@ def _rename_into_place(
     except BaseException as error:
         _put_backup_back(registry, error, backup, kept)
         raise
-    return removed([kept] if kept is not None else [])
+    return (cleanup or removed)([kept] if kept is not None else [])
 
 
 def _put_backup_back(registry: Path, error: BaseException, backup: Path, kept: "Path | None") -> None:

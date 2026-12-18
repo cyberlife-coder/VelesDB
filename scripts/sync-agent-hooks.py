@@ -66,21 +66,36 @@ Usage:
 A run that writes locks HOME (and a client root outside it) against every
 other run; a check takes a shared lock. On Windows, which has no flock, runs
 are not locked against each other: do not run two at once there. Ctrl-C
-releases what the run locked, puts back a write it interrupted (an
-uninstall's removals are not put back), and exits 130 with one line:
-"interrupted; nothing changed", or where each client stands.
+releases what the run locked and exits 130 with one line: before a client's
+write stands, the write is put back (an uninstall's removals are not) and
+the line says "interrupted; nothing changed", or where each client stands;
+once it stands, the client is done and every path left behind is named.
 """
 
 from __future__ import annotations
 
-import argparse
-import contextlib
-import os
-import re
-import shutil
+import signal
 import sys
-from pathlib import Path
-from typing import Callable, Iterable
+
+
+def _stopped_while_loading(_signal: int, _frame: object) -> None:
+    """The SIGINT handler while this script loads its modules: a Ctrl-C
+    then changed nothing, and ends the run as one (exit 130, one line, no
+    traceback). `as_command` puts the default handler back."""
+    print("interrupted; nothing changed", file=sys.stderr)
+    raise SystemExit(130)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGINT, _stopped_while_loading)
+
+import argparse  # noqa: E402
+import contextlib  # noqa: E402
+import os  # noqa: E402
+import re  # noqa: E402
+import shutil  # noqa: E402
+from pathlib import Path  # noqa: E402
+from typing import Callable, Iterable  # noqa: E402
 
 # The client half — each client's root, hook table and JSON registry — sits
 # beside this file in a checkout, the source bundle and the packaged wizard
@@ -117,6 +132,7 @@ from agent_hooks_staging import (  # noqa: E402
     Interrupted,
     WriteFailed,
     as_command,
+    committed_as,
     held,
     interrupted_as,
     interrupted_line,
@@ -125,11 +141,14 @@ from agent_hooks_staging import (  # noqa: E402
     leftover_report,
     gone,
     remove_installed,
+    removed_after_commit,
     replace_tree,
     say_removal,
     say_unexpected,
     stage_all,
     stage_refusal,
+    say_staged,
+    staged_when_interrupted,
     read_failure,
     say_stopped,
     unusable_path,
@@ -554,7 +573,7 @@ def run_install(dry_run: bool, client: str = "claude") -> int:
         _print_install_plan(client, drifted + absent, extras, extra_entries)
         return 0
     left = install_scripts(client, then=lambda: _register(client))
-    with interrupted_as("done"):
+    with interrupted_as("done", left):
         for _event, script in hooks_for(client):
             print(f"  installed {script}")
         print(f"  reconciled {len(hooks_for(client))} entr(y/ies) in {settings_path(client).name}")
@@ -565,9 +584,10 @@ def run_install(dry_run: bool, client: str = "claude") -> int:
 def _register(client: str) -> Leftovers:
     """Write CLIENT's entries into its registry: the second half of an install.
     An `OSError` from `write_settings` left the registry as it was; one
-    whose undoing failed is a `WriteFailed` naming what it left."""
+    whose undoing failed is a `WriteFailed` naming what it left. Its commit
+    point is the install's: a Ctrl-C in its cleanup says the install is done."""
     with _writing(settings_path(client), undone=True):
-        return write_settings(merge_entries(read_settings(client), client), client)
+        return write_settings(merge_entries(read_settings(client), client), client, removed_after_commit)
 
 
 def _say_leftovers(left: Leftovers) -> None:
@@ -592,22 +612,26 @@ def run_uninstall(dry_run: bool, client: str = "claude") -> int:
                 print(f"  would preserve machine-local {name}")
         return 0
     # A registry holding none of ours is not rewritten, nor backed up.
+    # Its registry written, an uninstall stands part way until its files go.
     left: Leftovers = []
     if entries:
-        with _writing(registry, undone=True):
-            left = write_settings(strip_entries(document, client), client)
-    with interrupted_as("left"):
-        _uninstall_files(client, (files, ours, foreign), entries, left)
+        with _writing(registry, undone=True), committed_as("left"):
+            left = write_settings(strip_entries(document, client), client, removed_after_commit)
+    with interrupted_as("left", left):
+        stuck = _removed_files(client, files + ours)
+    with interrupted_as("left" if stuck else "done", left):
+        _say_uninstalled(client, (files, ours, foreign), entries, (stuck, left))
         _say_leftovers(left)
     return 0
 
 
-def _uninstall_files(client: str, found: "tuple[list[str], list[str], list[str]]", entries: int, left: Leftovers) -> None:
-    """Remove the shipped files of CLIENT's tree, and the unexpected ones a
-    handler of ours ran, then say what went; when one could not be removed,
-    raise how the uninstall stands (`_raise_left_part_way`)."""
+def _say_uninstalled(client: str, found: "tuple[list[str], list[str], list[str]]", entries: int,
+                     stopped: "tuple[dict[str, BaseException], Leftovers]") -> None:
+    """Say what an uninstall removed from CLIENT's tree; when a file could
+    not be removed (STOPPED's first), raise how it stands
+    (`_raise_left_part_way`, STOPPED's second named with it)."""
     files, ours, foreign = found
-    stuck = _removed_files(client, files + ours)
+    stuck, left = stopped
     gone_files, gone_ours = gone(files, stuck), gone(ours, stuck)
     changed = bool(gone_files or gone_ours or entries)
     if changed or not stuck:
@@ -671,14 +695,12 @@ def run_stage(raw: str, clients: "tuple[str, ...]" = tuple(HOST_DIRS), dry_run: 
     if refusals:
         return 1
     target = Path(raw)
-    failure, left = stage_all(target, clients, stage_source) if not dry_run else (None, [])
-    if failure is not None:
-        print(failure, file=sys.stderr)
-        return 1
-    for client in clients:
-        verb = "would stage" if dry_run else "staged"
-        print(f"  {verb} {HOST_DIRS[client]}" + (f" under {target}" if dry_run else ""))
-    _say_leftovers(left)
+    with staged_when_interrupted(clients):
+        failure, left = stage_all(target, clients, stage_source) if not dry_run else (None, [])
+        if failure is not None:
+            print(failure, file=sys.stderr)
+            return 1
+        say_staged(target, clients, dry_run, left)
     return 0
 
 

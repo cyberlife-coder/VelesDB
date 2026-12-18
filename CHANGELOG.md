@@ -2853,7 +2853,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as it was; when `DIR` cannot be put back, the refusal says so and asks
   you to look under it before staging again. An interrupt (Ctrl-C) part
   way is undone the same way and ends the run, exit 130, with one line:
-  `interrupted; nothing changed`, or what could not be put back. The `--stage` help says `--client` chooses the hosts.
+  `interrupted; nothing changed`, or what could not be put back and every
+  path it left (a second Ctrl-C during the undo stops it there and says
+  so). Once every tree is in place, a Ctrl-C while the emptied staging
+  directory is removed or the trees are named says they are staged and
+  names what is left (`interrupted; staged: codex; left behind:
+  <DIR>/.staging-<suffix>`). The `--stage` help says `--client` chooses the hosts.
 
 - **Agent hooks: `--stage` with an empty path no longer installs** (tooling,
   2026-12-14). `python3 scripts/sync-agent-hooks.py --stage ""` — what the
@@ -2936,7 +2941,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     when one of its commands executes a file of the installed tree: the
     program, past `VAR=value` and `env`, or the script that `sh`, `bash`,
     `zsh`, `python`, `python3` or `node` runs (a shell's `-c` string read
-    as a command of its own), found as the shell finds it (`~`, `$HOME`,
+    as a command of its own, `-lc` or `-ec` alike; after a shell's `-s` the
+    words are arguments to a script read from standard input, and no file
+    is executed), found as the shell finds it (`~`, `$HOME`,
     `${HOME}`, quotes, `..`, a symbolic link). A path a command only passes
     to another program or redirects to is never ours: a handler of yours
     that reads a file you keep in the tree stays in the registry, and the
@@ -2961,11 +2968,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     are one directory), so a run never waits on itself. A run that finds
     the lock held says `waiting for another run of sync-agent-hooks` on
     stderr and waits for the other to finish. Ctrl-C at any point releases
-    every lock the run took, puts back a write it interrupted (an
-    uninstall's removals are not put back), and exits 130 with one line,
-    never a traceback: `interrupted; nothing changed`, or where each client
-    stands (`interrupted; installed: claude; rolled back: codex; not
-    attempted: windsurf, devin`; `left part way: codex` for an uninstall).
+    every lock the run took and exits 130 with one line, never a
+    traceback, while the script loads its modules included. The commit
+    point owns what the line says. Before a client's write stands, the
+    write is put back (an uninstall's removals are not) and the line says
+    `interrupted; nothing changed`, or where each client stands
+    (`interrupted; installed: claude; rolled back: codex; not attempted:
+    windsurf, devin`; `left part way: codex` for an uninstall). Once it
+    stands (the new tree and the registry renamed into place), a Ctrl-C
+    while the replaced tree (`.previous-<pid>`) or the registry backup set
+    aside (`.kept-`) is removed, or while the run reports, says the client
+    is done and names every path left (`interrupted; installed: codex (left
+    behind: <path>)`); an uninstall whose registry is written is `left part
+    way` until its files are removed. A second Ctrl-C while a write is put
+    back stops the put-back there and names what it left and what is
+    missing (`left part way: codex (left behind:
+    <hooks>/.velesdb-memory.previous-<pid>; missing:
+    <hooks>/velesdb-memory)`).
     On Windows, which
     has no `flock`, runs are not locked against each other: `--help` and
     the agent-hooks README say so, and a run says nothing about it. A run
@@ -2981,9 +3000,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `ok`. A run that waits for another says so on the wizard's own stderr
     each time it waits. Ctrl-C while the wizard installs hooks stops it
     there: no other client is written, and it says where that client
-    stands and which clients were done and not started (`hooks: stopped at
-    Ctrl-C; done: claude (ok); not started: codex, windsurf`), then exits
-    130.
+    stands and which clients were done and not started (`hooks codex:
+    interrupted; rolled back: codex`, then `hooks: stopped at Ctrl-C; done:
+    claude (ok); not started: windsurf`), then exits 130.
 
 - **Integrations: the tables and test commands say what the packages do**
   (integrations, 2026-12-14). `integrations/README.md` described payloads

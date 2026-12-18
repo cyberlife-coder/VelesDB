@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import os
 import shutil
+import signal
 import sys
 import tempfile
 from pathlib import Path
@@ -180,13 +181,32 @@ def stage_all(
             build(client, state["staging"] / HOST_DIRS[client])
         _move_into_place(target, [HOST_DIRS[client] for client in clients], state)
     except BaseException as exc:
-        failure = _stage_failure(target, describe_failure(exc, state["writing"]), found, created, state)
+        failure = _undo_stage(target, describe_failure(exc, state["writing"]), found, created, state)
         if isinstance(exc, (OSError, SystemExit)):
             return failure, []
         if isinstance(exc, KeyboardInterrupt) and "could not be put back" in failure:
-            raise Interrupted("left", line=f"interrupted; {failure.splitlines()[0]}") from None
+            raise Interrupted("left", line=_stage_interrupted_line(failure)) from None
         raise
-    return None, removed([state["staging"]])
+    return None, removed_after_commit([state["staging"]])
+
+
+def _undo_stage(target: Path, reason: str, found: "list[str] | None", created: "list[Path]", state: dict) -> str:
+    """Undo a failed `stage_all` (`_stage_failure`). A second Ctrl-C stops
+    the undo where it is: `Interrupted("left")`, every path left named."""
+    try:
+        return _stage_failure(target, reason, found, created, state)
+    except KeyboardInterrupt:
+        left = ", ".join(str(path) for path in _left_in(target, found, created))
+        line = f"interrupted; --stage {target} could not be put back as it was: look under it before staging again"
+        raise Interrupted("left", line=line + (f" (left behind: {left})" if left else "")) from None
+
+
+def _stage_interrupted_line(failure: str) -> str:
+    """The line an interrupted stage that could not be put back ends with:
+    what it says first, and every path it left."""
+    lines = failure.splitlines()
+    left = [line.strip() for line in lines[1:] if line.startswith("  left behind: ")]
+    return f"interrupted; {lines[0]}" + (f" ({left[0]})" if left else "")
 
 
 def replace_tree(
@@ -209,40 +229,85 @@ def replace_tree(
         What could not be removed once the new tree was in place (the tree
         it replaced, and what `then` returns): the write itself stands.
     """
-    existed = os.path.lexists(target)
-    created = missing_directories(target.parent)
-    staging = target.parent / f".{target.name}.staging-{os.getpid()}"
-    previous = target.parent / f".{target.name}.previous-{os.getpid()}"
-    swapped = False
-    left: Leftovers = []
+    swap = _Swap(target, os.path.lexists(target), missing_directories(target.parent))
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        for leftover in (staging, previous):
-            shutil.rmtree(leftover, ignore_errors=True)
-        build(staging)
-        if existed:
-            os.replace(target, previous)
-        os.replace(staging, target)
-        swapped = True
-        if then is not None:
-            left = list(then() or [])
+        left = _swap_in(swap, build, then)
     except BaseException as exc:
-        stuck = removed([staging])
-        put_back = _put_back(target, previous, swapped, existed, created)
+        if isinstance(exc, Interrupted) and exc.standing == "done":
+            raise Interrupted("done", [*exc.leftovers, *_present([swap.previous])]) from None
+        stuck, put_back = _undo_swap(swap)
         failed = _as_write_failure(exc, target, put_back, stuck)
         if failed is None:
-            _raise_interrupted(exc, put_back, stuck)
+            _raise_interrupted(exc, put_back, stuck, swap)
         raise failed from (exc.__cause__ if isinstance(exc, WriteFailed) else exc)
-    return removed([previous]) + left
+    return removed_after_commit([swap.previous], left)
 
 
-def _raise_interrupted(exc: BaseException, put_back: "PutBack", stuck: Leftovers) -> None:
+class _Swap:
+    """Where `replace_tree` is: its target, whether one was there, the
+    directories made for it, the trees beside it, and whether the new one
+    was swapped in."""
+
+    def __init__(self, target: Path, existed: bool, created: "list[Path]") -> None:
+        self.target, self.existed, self.created, self.swapped = target, existed, created, False
+        self.staging = target.parent / f".{target.name}.staging-{os.getpid()}"
+        self.previous = target.parent / f".{target.name}.previous-{os.getpid()}"
+
+
+def _swap_in(swap: _Swap, build: "Callable[[Path], None]", then: "Callable[[], Leftovers | None] | None") -> Leftovers:
+    """Build the new tree beside the target, swap it in, then run THEN: the
+    write's commit point is THEN's own (the registry it writes)."""
+    swap.target.parent.mkdir(parents=True, exist_ok=True)
+    for leftover in (swap.staging, swap.previous):
+        shutil.rmtree(leftover, ignore_errors=True)
+    build(swap.staging)
+    if swap.existed:
+        os.replace(swap.target, swap.previous)
+    os.replace(swap.staging, swap.target)
+    swap.swapped = True
+    return list(then() or []) if then is not None else []
+
+
+def _undo_swap(swap: _Swap) -> "tuple[Leftovers, PutBack]":
+    """Remove the staging tree and put back what was found (`_put_back`).
+    A second Ctrl-C stops the undo where it is: `Interrupted("left")`
+    naming every path left and what is missing."""
+    try:
+        return removed([swap.staging]), _put_back(swap.target, swap.previous, swap.swapped, swap.existed, swap.created)
+    except KeyboardInterrupt:
+        left = _present([swap.staging]) + _left_by_put_back(swap.target, swap.previous, swap.swapped, swap.existed, swap.created)
+        raise Interrupted("left", left, missing=_missing(swap)) from None
+
+
+def _present(paths: "list[Path]") -> "list[Path]":
+    """Those of PATHS still there."""
+    return [path for path in paths if os.path.lexists(path)]
+
+
+def _missing(swap: _Swap) -> "list[Path]":
+    """The target, when a tree was there and none is now."""
+    return [swap.target] if swap.existed and not os.path.lexists(swap.target) else []
+
+
+def _raise_interrupted(exc: BaseException, put_back: "PutBack", stuck: Leftovers, swap: _Swap) -> None:
     """Raise EXC again; a Ctrl-C as `Interrupted`, rolled back or left part
-    way with the paths the put-back left (`_put_back`, STUCK)."""
+    way with the paths the put-back left (`_put_back`, STUCK) and what is
+    missing."""
     if not isinstance(exc, KeyboardInterrupt):
         raise exc
-    left = [path for path, _error in stuck] + put_back[0]
-    raise Interrupted("left" if left else "undone", left) from None
+    left, missing = [path for path, _error in stuck] + put_back[0], _missing(swap)
+    raise Interrupted("left" if left or missing else "undone", left, missing=missing) from None
+
+
+def removed_after_commit(paths: "list[Path]", left: Leftovers = ()) -> Leftovers:
+    """The cleanup once a write stands: remove PATHS (`removed`), returned
+    with LEFT (what the write already left). A Ctrl-C here is past the
+    commit point: `Interrupted("done")`, naming every path still there and
+    LEFT's."""
+    try:
+        return removed(paths) + list(left)
+    except KeyboardInterrupt:
+        raise Interrupted("done", _present(paths) + [path for path, _error in left]) from None
 
 
 #: What `_put_back` leaves: the paths, and the error that stopped it.
@@ -272,10 +337,16 @@ def _put_back(target: Path, previous: Path, swapped: bool, existed: bool, create
     """
     restore = _swapped_back(target, previous, swapped)
     _remove_directories(created)
+    return _left_by_put_back(target, previous, swapped, existed, created), restore
+
+
+def _left_by_put_back(target: Path, previous: Path, swapped: bool, existed: bool, created: "list[Path]") -> "list[Path]":
+    """What a put-back left, as far as it went: the replaced tree, the new
+    one (or one that is not ours), and the directories made for it."""
     left = [previous] if previous.exists() else []
     if swapped and os.path.lexists(target) and (left or not existed):
         left.append(target)
-    return left + [path for path in created if os.path.lexists(path)], restore
+    return left + _present(created)
 
 
 def _swapped_back(target: Path, previous: Path, swapped: bool) -> "tuple[BaseException, Path] | None":
@@ -386,6 +457,19 @@ def say_unexpected(verbs: "tuple[str, str]", ours: "list[str]", foreign: "list[s
         print(f"  {leaving} {name} in {target}: not shipped by this repository, not registered as ours")
 
 
+def say_staged(target: Path, clients: "tuple[str, ...]", dry_run: bool, left: Leftovers) -> None:
+    """Name each host tree `--stage` built under TARGET (would build, on a
+    dry run), then what it could not remove: a Ctrl-C while it says so is
+    past the commit point, every path LEFT named (a dry run changed
+    nothing)."""
+    with interrupted_as("unchanged" if dry_run else "done", left):
+        for client in clients:
+            verb = "would stage" if dry_run else "staged"
+            print(f"  {verb} {HOST_DIRS[client]}" + (f" under {target}" if dry_run else ""))
+        for line in leftover_report(left):
+            print(line)
+
+
 def gone(names: "list[str]", stuck: "dict[str, BaseException]") -> "list[str]":
     """NAMES without those still there (STUCK)."""
     return [name for name in names if name not in stuck]
@@ -457,18 +541,25 @@ WAITING = "waiting for another run of sync-agent-hooks"
 
 class Interrupted(KeyboardInterrupt):
     """Ctrl-C, and where it left the client it landed on (`standing`: one of
-    `STOPPED`'s outcomes, "unchanged" until a write began), with the paths
-    a write it interrupted could not put back. It is a `KeyboardInterrupt`,
-    so an in-process caller (the install wizard) stops on it; only the
-    command line turns it into exit 130 and one line: `line` once the run
-    has said where its clients stand (`interrupted_line`), else "interrupted;
-    nothing changed"."""
+    `STOPPED`'s outcomes, "unchanged" until a write began, "done" once the
+    write stands, whatever is interrupted after its commit point), with
+    every path it left (`leftovers`: what a write could not put back, or
+    what its cleanup had not removed yet) and what it could not put back at
+    all (`missing`: a target a put-back stopped before renaming back). It
+    is a `KeyboardInterrupt`, so an in-process caller (the install wizard)
+    stops on it; only the command line turns it into exit 130 and one line:
+    `line` once the run has said where its clients stand
+    (`interrupted_line`), else "interrupted; nothing changed"."""
 
-    def __init__(self, standing: str = "unchanged", leftovers: "Iterable[Path]" = (), line: "str | None" = None) -> None:
+    def __init__(
+        self, standing: str = "unchanged", leftovers: "Iterable[Path]" = (), line: "str | None" = None,
+        missing: "Iterable[Path]" = (),
+    ) -> None:
         super().__init__()
         self.standing = standing
         self.leftovers = tuple(leftovers)
         self.line = line
+        self.missing = tuple(missing)
 
 
 class LockWaitInterrupted(Interrupted):
@@ -478,9 +569,12 @@ class LockWaitInterrupted(Interrupted):
 
 def as_command(main: "Callable[[], int]") -> int:
     """MAIN() as a command: a Ctrl-C ends it with exit 130 and one line on
-    stderr (`Interrupted.line`), never a traceback. In process, the
-    installer's `main()` lets the interrupt reach its caller."""
+    stderr (`Interrupted.line`), never a traceback. The handler the script
+    set while it loaded its modules gives way to the default one inside
+    this guard, so no Ctrl-C falls between the two. In process, the installer's `main()` lets the
+    interrupt reach its caller."""
     try:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
         return main()
     except KeyboardInterrupt as interrupt:
         print(getattr(interrupt, "line", None) or "interrupted; nothing changed", file=sys.stderr)
@@ -488,15 +582,44 @@ def as_command(main: "Callable[[], int]") -> int:
 
 
 @contextlib.contextmanager
-def interrupted_as(standing: str) -> Iterator[None]:
-    """Raise a Ctrl-C in the block as `Interrupted(standing)`, unless it
-    already says where it left things."""
+def interrupted_as(standing: str, left: Leftovers = ()) -> Iterator[None]:
+    """Raise a Ctrl-C in the block as `Interrupted(standing)`, naming what
+    the run already left (LEFT), unless it already says where it left
+    things."""
     try:
         yield
     except Interrupted:
         raise
     except KeyboardInterrupt:
-        raise Interrupted(standing) from None
+        raise Interrupted(standing, [path for path, _error in left]) from None
+
+
+@contextlib.contextmanager
+def committed_as(standing: str) -> Iterator[None]:
+    """Raise an `Interrupted("done")` from the block (a write that stands,
+    its cleanup interrupted) as STANDING: where the run stands when that
+    write is one step of it (an uninstall's registry, before its files)."""
+    try:
+        yield
+    except Interrupted as interrupt:
+        if interrupt.standing != "done":
+            raise
+        raise Interrupted(standing, interrupt.leftovers) from None
+
+
+@contextlib.contextmanager
+def staged_when_interrupted(clients: "tuple[str, ...]") -> Iterator[None]:
+    """`--stage`'s commit point: a Ctrl-C once every tree is in place
+    (`Interrupted("done")`) ends it naming them staged, and every path it
+    left."""
+    try:
+        yield
+    except Interrupted as interrupt:
+        if interrupt.standing != "done":
+            raise
+        left = ", ".join(str(path) for path in interrupt.leftovers)
+        line = f"interrupted; staged: {', '.join(clients)}" + (f"; left behind: {left}" if left else "")
+        raise Interrupted("done", interrupt.leftovers, line=line) from None
 
 
 def interrupted_line(mode: str, clients: "tuple[str, ...]", done: int, interrupt: BaseException) -> str:
@@ -518,8 +641,9 @@ def _interrupted(clients: "tuple[str, ...]", done: int, interrupt: BaseException
     """The client the interrupt landed on, with what it left; none past the last."""
     if done >= len(clients):
         return []
-    left = getattr(interrupt, "leftovers", ())
-    return [f"{clients[done]} (left behind: {', '.join(str(path) for path in left)})" if left else clients[done]]
+    named = (("left behind", getattr(interrupt, "leftovers", ())), ("missing", getattr(interrupt, "missing", ())))
+    parts = [f"{label}: {', '.join(str(path) for path in paths)}" for label, paths in named if paths]
+    return [f"{clients[done]} ({'; '.join(parts)})" if parts else clients[done]]
 
 
 def say_waiting(line: str) -> None:

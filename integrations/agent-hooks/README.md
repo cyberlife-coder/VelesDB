@@ -159,7 +159,9 @@ python3 scripts/sync-agent-hooks.py --uninstall         # remove ours, and only 
 
 A handler is *ours* when one of its commands executes a file of the installed
 hook tree: the program (past `VAR=value` and `env`), or the script `sh`,
-`bash`, `zsh`, `python`, `python3` or `node` runs, found as the shell finds it
+`bash`, `zsh`, `python`, `python3` or `node` runs (a shell's `-c` string, `-lc`
+or `-ec` alike, read as a command of its own; nothing after a shell's `-s`,
+whose script comes from standard input), found as the shell finds it
 (`~`, `$HOME`, `${HOME}`, quotes, `..`, a symbolic link). A path a command only
 hands to another program (`cat ~/.codex/hooks/velesdb-memory/notes.json`) or
 redirects to is never ours: `--uninstall` leaves that handler and that file
@@ -168,9 +170,13 @@ where they are, and names the file.
 Two runs never interleave: a run that writes takes an exclusive `flock` on
 HOME (and on a client root outside it), a check a shared one, and a run that
 finds the lock held says `waiting for another run of sync-agent-hooks` and
-waits. Ctrl-C at any point releases what the run locked, puts back a write it
-interrupted (an uninstall's removals are not put back), and exits 130 with
-one line: `interrupted; nothing changed`, or where each client stands. **On Windows,
+waits. Ctrl-C at any point releases what the run locked and exits 130 with one
+line, never a traceback. Before a client's write stands it is put back (an
+uninstall's removals are not) and the line says `interrupted; nothing
+changed`, or where each client stands; once it stands, a Ctrl-C in its
+cleanup or its report says the client is done and names every path left
+behind, and a second Ctrl-C while a write is put back names what it left and
+what is missing. **On Windows,
 which has no `flock`, runs are not locked against each other**: do not run
 two at once there. Nothing is said about it on each run; `not locked:
 <reason> (<path>)` is said only when a lock that should have worked cannot be

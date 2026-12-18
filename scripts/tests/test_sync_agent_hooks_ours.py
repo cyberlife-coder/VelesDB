@@ -2,7 +2,10 @@
 
 The program a command runs — past `VAR=value` (and `env`) prefixes, and for
 a known interpreter (sh, bash, zsh, python, python3, node) the script it is
-handed, a shell's `-c` string read the same way — is normalised as the
+handed, a shell's `-c` string read the same way (an option cluster that
+holds `c`, such as `-lc` or `-ec`, is `-c`; after `-s` the shell reads
+standard input and the next words are its arguments, so no file is
+executed) — is normalised as the
 shell would find it (quotes, `~`, `$HOME`, `${HOME}`, `..`, a symlink) and
 must resolve into the tree. A path that is only passed as an argument is
 never ours: the user's handler that reads `<tree>/my-notes.json` stays
@@ -35,6 +38,10 @@ EXECUTED = {
     "symlink": ("bash {home}/link/old.sh", "old.sh"),
     "bash -c": ("bash -c '{tree}/old.sh'", "old.sh"),
     "bash -c bash": ("bash -c 'bash {tree}/old.sh'", "old.sh"),
+    "bash -lc": ("bash -lc 'bash {tree}/old.sh'", "old.sh"),
+    "sh -ec": ("sh -ec 'bash {tree}/old.sh'", "old.sh"),
+    "bash -eo pipefail": ("bash -eo pipefail {tree}/old.sh", "old.sh"),
+    "bash -e": ("bash -e {tree}/old.sh", "old.sh"),
     "and list": ("bash {tree}/old.sh && echo done", "old.sh"),
     "second command": ("echo start; bash {tree}/old.sh", "old.sh"),
     "direct": ("{tree}/old.sh", "old.sh"),
@@ -48,7 +55,11 @@ NAMED_ONLY = {
     "a redirection": "bash {home}/bin/log.sh > {tree}/old.sh",
     "python -m": "python3 -m tool {tree}/old.sh",
     "python -c": "python3 -c 'print(1)' {tree}/old.sh",
+    "python -c, the tree's path as its code": "python3 -c {tree}/old.sh",
     "relative": "bash velesdb-memory/old.sh",
+    "bash -s": "bash -s {tree}/old.sh",
+    "bash -es": "bash -es {tree}/old.sh < {home}/bin/run.sh",
+    "bash -lc's $0": "bash -lc 'echo hi' {tree}/old.sh",
 }
 
 
