@@ -24,12 +24,16 @@
 //! LOOM_MAX_PREEMPTIONS=3 RUSTFLAGS="--cfg loom" cargo test -p velesdb-core --features loom,persistence --test loom_tests -- --test-threads=1
 //! # Storage models (src/storage/loom_tests.rs, a unit-test target):
 //! LOOM_MAX_PREEMPTIONS=3 RUSTFLAGS="--cfg loom" cargo test -p velesdb-core --features loom,persistence storage::loom -- --test-threads=1
+//! # The edge store's snapshot validity, on the real type (a unit-test target):
+//! LOOM_MAX_PREEMPTIONS=3 RUSTFLAGS="--cfg loom" cargo test -p velesdb-core --features loom,persistence validity_loom -- --test-threads=1
 //! ```
 //!
 //! These are the commands CI runs on a schedule (`quality-deep.yml`); their
 //! `RUSTFLAGS="--cfg loom"` is redundant with the build.rs bridge, and
-//! harmless. Note: these validate hand-written loom *models* of the lock ordering,
-//! not the production `parking_lot`/`dashmap` types directly.
+//! harmless. Note: most of these validate hand-written loom *models* of the lock
+//! ordering, not the production `parking_lot`/`dashmap` types directly. The
+//! edge store's snapshot validity (`SnapshotValidity`) is built on this module,
+//! and its models run the production type.
 //!
 //! # EPIC-023: Loom Concurrency Testing
 
@@ -68,10 +72,10 @@ pub use parking_lot::RwLock;
 // ============================================================================
 
 #[cfg(loom)]
-pub use loom::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+pub use loom::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 #[cfg(not(loom))]
-pub use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+pub use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 // ============================================================================
 // Thread spawning (for loom tests)

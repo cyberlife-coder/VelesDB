@@ -16,6 +16,7 @@ pub(crate) mod csr_hooks;
 mod persistence;
 mod query;
 mod snapshot;
+mod validity;
 
 use super::clustered_index::ClusteredIndex;
 use super::csr_snapshot::{CsrSnapshot, SnapshotBuilder};
@@ -26,7 +27,7 @@ use crate::error::{Error, Result};
 use arc_swap::ArcSwap;
 use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::AtomicU64;
 use std::time::Instant;
 
 /// Number of pending edge mutations that may accumulate before the lazy CSR
@@ -78,39 +79,24 @@ pub struct ConcurrentEdgeStore {
     /// CSR-like read snapshot for zero-copy neighbor lookups during BFS/DFS.
     ///
     /// Built on demand via [`build_read_snapshot()`](Self::build_read_snapshot).
-    /// Invalidated to `None` on every write (`add_edge`, `remove_edge`,
-    /// `remove_node_edges`). Read methods fall back to shard lookup when
-    /// the snapshot is absent.
+    /// Marked stale and invalidated to `None` on every write (`add_edge`,
+    /// `remove_edge`, `remove_node_edges`). Read methods fall back to shard
+    /// lookup when the snapshot is absent or not current (`clustered`).
     clustered_snapshot: RwLock<Option<ClusteredIndex>>,
+    /// Whether `clustered_snapshot` holds every write that completed
+    /// ([`validity::SnapshotValidity`]).
+    clustered: validity::SnapshotValidity,
     /// Lock-free CSR snapshot for zero-copy reads via `ArcSwap`.
     ///
-    /// Rebuilt lazily on the next read after a mutation sets `csr_dirty`.
+    /// Rebuilt lazily on the next read after a mutation marks it stale.
     /// Readers load the current `Arc<CsrSnapshot>` without contention.
     csr_snapshot: ArcSwap<CsrSnapshot>,
-    /// Dirty flag for lazy CSR snapshot rebuild.
-    ///
-    /// Set to `true` by every mutation (`add_edge`, `remove_edge`,
-    /// `remove_node_edges`). The next read via `get_csr_snapshot()` or
-    /// `traverse_bfs_csr()` rebuilds the snapshot. This eliminates O(N+E)
-    /// rebuilds on every mutation, deferring the cost to the next read.
-    ///
-    /// A rebuild clears the flag *before* it reads the shards, so that a
-    /// mutation that arrives while it reads sets the flag again and is
-    /// not lost. The flag alone therefore does not say the snapshot is
-    /// current: while a rebuild runs the flag is clear and the snapshot is
-    /// still the one being replaced (`csr_rebuilds`).
-    csr_dirty: AtomicBool,
-    /// The CSR rebuilds that started — before they clear `csr_dirty` — and
-    /// that ended. The snapshot is authoritative only when none runs, the
-    /// flag is clear, and none started meanwhile
-    /// ([`Self::csr_is_authoritative`]).
-    csr_rebuilds: snapshot::Rebuilds,
-    /// Held by a rebuild from before it reads the shards until its
-    /// snapshot is installed: rebuilds install in the order they read, so
-    /// one that read earlier never replaces the snapshot of one that read
-    /// later. Taken with no shard lock held; shard read locks are taken
-    /// under it, one at a time.
-    csr_build: parking_lot::Mutex<()>,
+    /// Whether `csr_snapshot` holds every write that completed: marked
+    /// stale by every mutation, rebuilt by the next read via
+    /// `get_csr_snapshot()` or `traverse_bfs_csr()`, or once enough writes
+    /// accumulated ([`Self::authoritative_csr`]) — and the lock its
+    /// rebuilds install under ([`validity::SnapshotValidity`]).
+    csr: validity::SnapshotValidity,
     /// Number of edge mutations accumulated since the last CSR rebuild.
     ///
     /// Used to debounce the lazy rebuild (issue #905): the next reader only
@@ -159,10 +145,9 @@ impl ConcurrentEdgeStore {
             num_shards,
             edge_ids: RwLock::new(FxHashMap::default()),
             clustered_snapshot: RwLock::new(None),
+            clustered: validity::SnapshotValidity::new(),
             csr_snapshot: ArcSwap::from_pointee(SnapshotBuilder::empty()),
-            csr_dirty: AtomicBool::new(false),
-            csr_rebuilds: snapshot::Rebuilds::new(),
-            csr_build: parking_lot::Mutex::new(()),
+            csr: validity::SnapshotValidity::new(),
             pending_writes: AtomicU64::new(0),
             metrics: GraphMetrics::new(),
         })

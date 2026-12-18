@@ -213,12 +213,15 @@ impl Collection {
         if self.graph.edge_store.is_empty() {
             return remove_rows();
         }
+        // Which nodes have edges is read under the edge lock, from the
+        // shards: no edge change lands between the read and the append.
+        let mut wal = self.graph.edge_wal_lock.lock();
         let linked = self.linked_nodes(ids);
         if linked.is_empty() {
+            drop(wal);
             return remove_rows();
         }
         let wal_path = edge_wal::wal_path_for_edges(&self.storage.path);
-        let mut wal = self.graph.edge_wal_lock.lock();
         let start = edge_wal::wal_append_remove_nodes(&mut wal, &wal_path, &linked)?;
         let removed = remove_rows().inspect_err(|_| {
             edge_wal::wal_take_back(&mut wal, &wal_path, start);
@@ -238,16 +241,16 @@ impl Collection {
     }
 
     /// The ids of `ids` with an edge, in either direction — each once, in
-    /// the order given. Read under the delete's storage write guards, so no
-    /// edge is added to one of them until the delete ends.
+    /// the order given. Read from the edge store's shards, never from a
+    /// read snapshot, which can lag a write; under the delete's storage
+    /// write guards, so no edge is added to one of them until the delete
+    /// ends, and under `edge_wal_lock`, so no edge change lands before the
+    /// cascade's append (`remove_rows_with_edges`).
     fn linked_nodes(&self, ids: &[u64]) -> Vec<u64> {
         let mut seen = rustc_hash::FxHashSet::default();
         ids.iter()
             .copied()
-            .filter(|&id| {
-                let store = &self.graph.edge_store;
-                seen.insert(id) && store.outgoing_degree(id) + store.incoming_degree(id) > 0
-            })
+            .filter(|&id| seen.insert(id) && self.graph.edge_store.has_stored_edges(id))
             .collect()
     }
 

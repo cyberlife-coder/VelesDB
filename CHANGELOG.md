@@ -1765,6 +1765,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reads the store otherwise — and a rebuild that ends without installing a
   snapshot marks it stale again before it counts itself ended, so a
   traversal never takes the mark a failed rebuild cleared for a current
+  snapshot. The clustered neighbour snapshot that `get_neighbors`,
+  `outgoing_degree` and a BFS on a `ConcurrentEdgeStore` read had none of
+  this: an edge added while a full rebuild read the store was in no
+  snapshot, and the snapshot was read as current — `outgoing_degree`
+  answered 0 for a node with an edge, and a delete of that node, which
+  read its degree there, left the edge behind it, without its node, in
+  memory and after a reopen. It follows the same rule now, and a delete
+  reads which nodes have edges from the store itself, never from a
   snapshot.
 
 - **A flush rewrites a sparse index's snapshot only when the index

@@ -8,7 +8,6 @@
 use super::super::csr_snapshot::{CsrSnapshot, EdgePredicate};
 use super::super::traversal::{TraversalConfig, TraversalResult};
 use super::super::traversal_csr::{bfs_traverse_csr, bfs_traverse_csr_filtered};
-use super::snapshot::Rebuilding;
 use super::{ConcurrentEdgeStore, GraphEdge};
 use arc_swap::Guard;
 use rustc_hash::FxHashSet;
@@ -80,8 +79,8 @@ impl ConcurrentEdgeStore {
     /// Falls back to per-shard edge lookup otherwise.
     #[must_use]
     pub fn get_neighbors(&self, node_id: u64) -> Vec<u64> {
-        let snapshot = self.clustered_snapshot.read();
-        if let Some(idx) = snapshot.as_ref() {
+        let snapshot = self.current_clustered();
+        if let Some(idx) = snapshot.as_deref() {
             return idx.get_neighbors(node_id).to_vec();
         }
         drop(snapshot);
@@ -104,8 +103,8 @@ impl ConcurrentEdgeStore {
     where
         F: FnOnce(&[u64]) -> R,
     {
-        let snapshot = self.clustered_snapshot.read();
-        if let Some(idx) = snapshot.as_ref() {
+        let snapshot = self.current_clustered();
+        if let Some(idx) = snapshot.as_deref() {
             return f(idx.get_neighbors(node_id));
         }
         drop(snapshot);
@@ -305,17 +304,27 @@ impl ConcurrentEdgeStore {
 
     /// Returns the out-degree of a node without materializing edge vectors.
     ///
-    /// Uses CSR snapshot when available for O(1) lookup without shard locking.
+    /// Uses the clustered snapshot when it is current for O(1) lookup
+    /// without shard locking.
     #[must_use]
     #[inline]
     pub fn outgoing_degree(&self, node_id: u64) -> usize {
-        let snapshot = self.clustered_snapshot.read();
-        if let Some(idx) = snapshot.as_ref() {
+        let snapshot = self.current_clustered();
+        if let Some(idx) = snapshot.as_deref() {
             return idx.neighbor_count(node_id);
         }
         drop(snapshot);
         let shard_idx = self.shard_index(node_id);
         self.shards[shard_idx].read().outgoing_degree(node_id)
+    }
+
+    /// Whether `node_id` has an edge, in either direction, read from its
+    /// shard — which holds both directions of the node's edges — never
+    /// from a snapshot: a delete's cascade decides on it.
+    #[must_use]
+    pub(crate) fn has_stored_edges(&self, node_id: u64) -> bool {
+        let guard = self.shards[self.shard_index(node_id)].read();
+        guard.outgoing_degree(node_id) + guard.incoming_degree(node_id) > 0
     }
 
     /// Returns the in-degree of a node without materializing edge vectors.
@@ -326,7 +335,7 @@ impl ConcurrentEdgeStore {
         self.shards[shard_idx].read().incoming_degree(node_id)
     }
 
-    /// Rebuilds the CSR snapshot if the dirty flag is set.
+    /// Rebuilds the CSR snapshot if it is marked stale.
     ///
     /// One thread clears the flag and rebuilds. A caller that finds the
     /// flag clear returns at once — also while that rebuild is still
@@ -340,10 +349,10 @@ impl ConcurrentEdgeStore {
     /// accumulated.
     #[inline]
     pub(super) fn ensure_csr_fresh(&self) {
-        if !self.csr_dirty.load(std::sync::atomic::Ordering::Acquire) {
+        if !self.csr.is_marked_stale() {
             return;
         }
-        let mut rebuilding = Rebuilding::enter(&self.csr_rebuilds, &self.csr_dirty);
+        let mut rebuilding = self.csr.begin();
         if rebuilding.clear_stale_flag() {
             self.rebuild_csr_for(&mut rebuilding);
         }
@@ -351,18 +360,9 @@ impl ConcurrentEdgeStore {
 
     /// Returns `true` when the CSR snapshot reflects every committed write,
     /// i.e. it is safe to traverse without first rebuilding: no write is
-    /// pending **and** no rebuild is replacing the snapshot.
-    ///
-    /// A rebuild clears the dirty flag before it reads the shards, so the
-    /// flag alone is clear for as long as the rebuild runs while the
-    /// snapshot is still the old one; and one that fails sets it again
-    /// only as it ends. So the rebuilds are read around the flag: as many
-    /// ended as started, then the flag clear, then none started since. A
-    /// rebuild counts itself started before it clears the flag and ended
-    /// after it set it again: a clear flag read here belongs to a snapshot
-    /// that is installed, or to a rebuild that started after the first
-    /// read, which the last one sees (`loom_tests`,
-    /// `loom_csr_authoritative_snapshot_holds_every_completed_write`).
+    /// pending **and** no rebuild is replacing the snapshot — the one
+    /// validity protocol of the edge store's snapshots
+    /// ([`SnapshotValidity::is_current`](super::validity::SnapshotValidity::is_current)).
     ///
     /// When the snapshot is not authoritative this returns `false`
     /// **without** triggering a rebuild, so callers with an authoritative
@@ -371,10 +371,7 @@ impl ConcurrentEdgeStore {
     #[inline]
     #[must_use]
     pub(crate) fn csr_is_authoritative(&self) -> bool {
-        use std::sync::atomic::Ordering;
-        self.csr_rebuilds.none_running().is_some_and(|started| {
-            !self.csr_dirty.load(Ordering::Acquire) && self.csr_rebuilds.none_since(started)
-        })
+        self.csr.is_current()
     }
 
     /// The CSR snapshot, if it reflects every committed write; `None` when

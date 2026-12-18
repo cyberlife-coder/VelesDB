@@ -88,6 +88,8 @@ mod scroll_tests;
 mod size;
 #[cfg(all(test, feature = "persistence"))]
 mod size_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod snapshot_race_tests;
 mod sparse_lifecycle;
 #[cfg(all(test, feature = "persistence"))]
 mod sparse_open_tests;

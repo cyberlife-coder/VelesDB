@@ -1,5 +1,6 @@
-//! Test hooks in the rebuild of the CSR snapshot: points where a test runs
-//! code while a rebuild is in progress, and a fault that fails one.
+//! Test hooks in the rebuild of the edge store's read snapshots, and in the
+//! check of their validity: points where a test runs code while a rebuild
+//! or a check is in progress, and a fault that fails a CSR rebuild.
 //!
 //! Compiled for tests only. A hook is armed for the calling thread and
 //! runs once, on that thread; the guard its arming returns disarms it, and
@@ -17,6 +18,12 @@ pub(crate) enum At {
     /// The rebuild read the shards and built its snapshot, which is not
     /// installed yet.
     ShardsRead,
+    /// A full rebuild read the edges and built its clustered snapshot,
+    /// which is not installed yet.
+    ClusteredRead,
+    /// A reader asking whether a snapshot is current found no rebuild
+    /// running, and is about to read the stale flag.
+    NoneRunning,
 }
 
 thread_local! {
