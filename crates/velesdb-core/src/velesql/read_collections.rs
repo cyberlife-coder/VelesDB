@@ -30,8 +30,9 @@ use super::graph_pattern::{GraphPattern, MatchClause};
 /// One read a statement makes.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ReadSite<'a> {
-    /// The statement's own `FROM` (a `MATCH`'s when it names one).
-    Target(&'a str),
+    /// The statement's own `FROM` (a `MATCH`'s when it names one), carried
+    /// with the statement it is the target of.
+    Target(&'a Query),
     /// The `FROM` of a `UNION` / `INTERSECT` / `EXCEPT` operand.
     Operand(&'a SelectStatement),
     /// A `JOIN`'s secondary collection.
@@ -65,12 +66,12 @@ pub(crate) enum Outer<'a> {
     Graph,
 }
 
-impl ReadSite<'_> {
-    /// The collection this site reads.
-    pub(crate) fn collection(&self) -> &str {
-        match self {
-            Self::Target(name)
-            | Self::Join(name)
+impl<'a> ReadSite<'a> {
+    /// The collection this site reads, borrowed from the statement.
+    pub(crate) fn collection(&self) -> &'a str {
+        match *self {
+            Self::Target(statement) => &statement.select.from,
+            Self::Join(name)
             | Self::MatchNode(name)
             | Self::SelectEdges(name)
             | Self::Describe(name) => name,
@@ -177,10 +178,10 @@ impl<'a> Walk<'a> {
         if let Some(dml) = &query.dml {
             self.dml(dml);
         } else if let Some(clause) = &query.match_clause {
-            self.sites.push(ReadSite::Target(&query.select.from));
+            self.sites.push(ReadSite::Target(query));
             self.match_clause(clause);
         } else if query.is_select_query() {
-            self.sites.push(ReadSite::Target(&query.select.from));
+            self.sites.push(ReadSite::Target(query));
             self.select(&query.select);
         }
         for (_, operand) in query.compound.iter().flat_map(|c| &c.operations) {

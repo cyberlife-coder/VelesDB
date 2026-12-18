@@ -116,6 +116,8 @@ mod join_row;
 mod pattern_match;
 mod quality_route;
 mod query_vectors;
+mod read_access;
+pub use read_access::{GateRead, ReadAccess};
 mod read_collections;
 pub(crate) use read_collections::ReadSite;
 mod score_context;

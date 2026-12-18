@@ -36,15 +36,14 @@ pub(crate) fn carry_own_vectors(
 ///
 /// # Errors
 ///
-/// The read gate's refusal of any operand, asked before the first store is
-/// resolved; then the first error an operand returns, or an `ORDER BY` the
-/// window cannot evaluate.
+/// The first error an operand returns, or an `ORDER BY` the window cannot
+/// evaluate. The caller has asked the read gate about every operand
+/// (`velesql_exec::execute`) before this resolves the first store.
 pub(crate) fn execute(
     db: &mut DatabaseInner,
     query: &Query,
     params: &Params,
 ) -> Result<Vec<QueryResultRow>, ExecError> {
-    check_read_access(db, query)?;
     let higher_is_better = crate::velesql_select::metric_direction(db, &query.select)?;
     // The window ranks by the first operand's metric, as core's; each row
     // carries its own vector (`execute_operand`).
@@ -80,14 +79,6 @@ pub(crate) fn execute(
 pub(crate) fn selects(query: &Query) -> impl Iterator<Item = &SelectStatement> {
     let operands = query.compound.iter().flat_map(|c| &c.operations);
     std::iter::once(&query.select).chain(operands.map(|(_, select)| select))
-}
-
-/// Consults the read gate for every collection the read `query` states
-/// names — its SELECT and each set-operation operand
-/// ([`crate::velesql_select::check_select_access`]) — before any store is
-/// resolved, so a refused caller is not told which of them exist.
-pub(crate) fn check_read_access(db: &DatabaseInner, query: &Query) -> Result<(), ExecError> {
-    selects(query).try_for_each(|select| crate::velesql_select::check_select_access(db, select))
 }
 
 /// `stmt` ordered by `order_by`: the statement the window's ORDER BY is

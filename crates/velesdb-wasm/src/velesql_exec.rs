@@ -71,6 +71,10 @@ pub(crate) fn execute(
 
     QueryValidator::validate(&parsed).map_err(velesdb_core::Error::from)?;
     reject_unsupported_top_level(&parsed)?;
+    // The read gate, asked about every read the statement makes before any
+    // collection is looked up (audit F-5.4, #1392): the executors below
+    // read past it.
+    db.check_statement_access(&parsed, &params)?;
 
     let kind = classify_query(&parsed);
     match dispatch(db, &parsed, &params)? {

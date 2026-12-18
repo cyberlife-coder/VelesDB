@@ -10,10 +10,10 @@
 //! `ExplainStep` wire keys (`step`, `operation`, `description`,
 //! `estimated_rows`, `estimation_method`).
 //!
-//! `EXPLAIN` answers as the read it explains would: the statement passes
-//! that read's gate, and a collection the read names that does not exist is
-//! core's `CollectionNotFound`, as in core's `Database::explain_query`
-//! ([`check_read`]).
+//! `EXPLAIN` answers as the read it explains would: the statement has passed
+//! that read's gate (`velesql_exec::execute`, core's walk), and a collection
+//! the read names that does not exist is core's `CollectionNotFound`, as in
+//! core's `Database::explain_query` ([`check_read`]).
 //!
 //! Only concerns with no core plan node stay local:
 //! - **DML/DDL** rows — core plans cover reads only;
@@ -123,12 +123,12 @@ fn step_rows(db: &DatabaseInner, query: &Query) -> Result<Vec<StepRow>, ExecErro
     Ok(rows)
 }
 
-/// What the read `query` states answers before it reads a row: its gate,
-/// asked about every collection it names, then core's `CollectionNotFound`
-/// (`VELES-002`) for one that does not exist — after the gate, so a refused
-/// caller learns nothing about which collections exist.
+/// What the read `query` states answers before it reads a row: core's
+/// `CollectionNotFound` (`VELES-002`) for a collection it names that does
+/// not exist. The read gate has been asked about every one of them first
+/// (`velesql_exec::execute`), so a refused caller learns nothing about which
+/// collections exist.
 fn check_read(db: &DatabaseInner, query: &Query) -> Result<(), ExecError> {
-    crate::velesql_setops::check_read_access(db, query)?;
     for select in crate::velesql_setops::selects(query) {
         db.get_shared_store(&select.from)?;
         for join in &select.joins {

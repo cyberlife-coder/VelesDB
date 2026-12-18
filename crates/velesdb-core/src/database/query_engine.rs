@@ -2,8 +2,8 @@
 
 use crate::observer::{AccessDecision, AccessScope, QueryAccessContext, QueryOperationKind};
 use crate::velesql::{
-    ActualStats, AdminStatement, Condition, DdlStatement, DmlStatement, ExplainOutput,
-    IntrospectionStatement, Query, SelectStatement, TrainStatement,
+    ActualStats, AdminStatement, DdlStatement, DmlStatement, ExplainOutput, IntrospectionStatement,
+    Query, ReadAccess, SelectStatement, TrainStatement,
 };
 use crate::{Error, Result, SearchResult};
 
@@ -61,47 +61,37 @@ fn classify_statement(query: &Query) -> StatementType<'_> {
     StatementType::Select
 }
 
-/// Returns `true` if `cond` (or any nested sub-condition) contains a full-text
-/// `MATCH` search.
-///
-/// Mirrors [`Condition::has_vector_search`] but for the BM25/full-text path.
-/// `CONTAINS_TEXT` is intentionally excluded: it is a strict substring metadata
-/// filter, not a scored full-text search.
-fn condition_has_text_search(cond: &Condition) -> bool {
-    match cond {
-        Condition::Match(_) => true,
-        Condition::And(left, right) | Condition::Or(left, right) => {
-            condition_has_text_search(left) || condition_has_text_search(right)
-        }
-        Condition::Group(inner) | Condition::Not(inner) => condition_has_text_search(inner),
-        _ => false,
+/// The [`QueryOperationKind`] a read gate is asked about for each
+/// [`ReadAccess`]: one classification of a read, shared with every engine
+/// that decides from [`Query::gate_reads`].
+fn operation_kind(access: ReadAccess) -> QueryOperationKind {
+    match access {
+        ReadAccess::VectorSearch => QueryOperationKind::VectorSearch,
+        ReadAccess::TextSearch => QueryOperationKind::TextSearch,
+        ReadAccess::HybridSearch => QueryOperationKind::HybridSearch,
+        ReadAccess::GraphTraversal => QueryOperationKind::GraphTraversal,
+        // `ReadAccess` is `#[non_exhaustive]`: a read it adds is a select
+        // until it is given a kind of its own.
+        _ => QueryOperationKind::Select,
     }
 }
 
-/// Derives the [`QueryOperationKind`] for a resolved query.
-///
-/// MATCH queries are graph traversals; any other statement is classified by
-/// its SELECT ([`derive_select_operation_kind`]).
+/// Derives the [`QueryOperationKind`] for a resolved query
+/// ([`ReadAccess::of_statement`]): MATCH queries are graph traversals; any
+/// other statement is classified by its SELECT.
 pub(super) fn derive_operation_kind(query: &Query) -> QueryOperationKind {
-    if query.is_match_query() {
-        return QueryOperationKind::GraphTraversal;
-    }
-    derive_select_operation_kind(&query.select)
+    operation_kind(ReadAccess::of_statement(query))
 }
 
-/// Derives the [`QueryOperationKind`] of one SELECT from its WHERE clause:
-/// vector + text ⇒ hybrid, vector only ⇒ vector, text only ⇒ text, neither ⇒
-/// a plain relational SELECT.
+/// Derives the [`QueryOperationKind`] of one SELECT from its WHERE clause
+/// ([`ReadAccess::of_select`]).
 pub(super) fn derive_select_operation_kind(select: &SelectStatement) -> QueryOperationKind {
-    let where_clause = select.where_clause.as_ref();
-    let has_vector = where_clause.is_some_and(Condition::has_vector_search);
-    let has_text = where_clause.is_some_and(condition_has_text_search);
-    match (has_vector, has_text) {
-        (true, true) => QueryOperationKind::HybridSearch,
-        (true, false) => QueryOperationKind::VectorSearch,
-        (false, true) => QueryOperationKind::TextSearch,
-        (false, false) => QueryOperationKind::Select,
-    }
+    operation_kind(ReadAccess::of_select(select))
+}
+
+/// The [`QueryOperationKind`] of one read site ([`crate::velesql::ReadSite`]).
+pub(super) fn site_operation_kind(site: &crate::velesql::ReadSite<'_>) -> QueryOperationKind {
+    operation_kind(site.access())
 }
 
 impl<'a> QueryAccessContext<'a> {
@@ -128,7 +118,7 @@ impl Database {
     /// WHERE clause, returning a narrowed clone (Requirement 1.5).
     ///
     /// The scope filter is combined with any existing WHERE predicate via
-    /// [`Condition::And`], with the pre-existing predicate as the left operand
+    /// [`crate::velesql::Condition::And`], with the pre-existing predicate as the left operand
     /// so it is never rewritten or removed — the composition can only *narrow*
     /// the result set, never widen it. When the query has no WHERE clause, the
     /// scope filter becomes the WHERE clause. A scope with no filter returns an

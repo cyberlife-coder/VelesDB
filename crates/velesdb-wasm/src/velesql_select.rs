@@ -26,7 +26,6 @@ use velesdb_core::velesql::{Condition, DistinctMode, Query, SelectStatement, Vec
 
 use crate::database::DatabaseInner;
 use crate::exec_error::ExecError;
-use crate::observer::WasmQueryOperationKind;
 use crate::vector_ops;
 use crate::velesql_aggregate;
 use crate::velesql_orderby;
@@ -42,12 +41,9 @@ pub(crate) fn execute(
     query: &Query,
     params: &Params,
 ) -> Result<Vec<QueryResultRow>, ExecError> {
-    // Read-path gate (audit F-5.4, #1392): consulted before any store access.
-    // Placed ahead of the JOIN early-return below so joined SELECTs are gated
-    // too. A set operation gates all its operands itself
-    // (`velesql_setops::check_read_access`) and runs each through
-    // [`execute_operand`].
-    check_select(db, &query.select, params)?;
+    // The read gate has been asked about every collection the statement
+    // reads (`velesql_exec::execute`).
+    check_query_vectors(db, &query.select, params)?;
 
     if !query.let_bindings.is_empty() {
         return Err(ExecError::refused("LET bindings are not supported in WASM"));
@@ -83,8 +79,7 @@ fn with_base_columns(select: &SelectStatement) -> std::borrow::Cow<'_, SelectSta
 /// keys and combines them (`velesdb_core::velesql::execute_compound`).
 ///
 /// The caller has asked the read gate about every operand
-/// ([`crate::velesql_setops::check_read_access`]) before running the first
-/// one.
+/// (`velesql_exec::execute`) before running the first one.
 ///
 /// # Errors
 ///
@@ -166,44 +161,6 @@ fn scan(
     } else {
         execute_plain(db, stmt, params)
     }
-}
-
-/// Consults the read gate for every collection a SELECT reads: its source,
-/// and each JOIN's secondary collection, whose rows the join merges into the
-/// result. Zero-overhead when no observer is registered.
-///
-/// A `NEAR`, `NEAR_FUSED` or `SPARSE_NEAR` in the WHERE makes the source's
-/// read a vector search — the kind `WasmCollectionHandle.search` asks with
-/// — so a policy refusing vector search is not bypassed through VelesQL.
-pub(crate) fn check_select_access(
-    db: &DatabaseInner,
-    select: &SelectStatement,
-) -> Result<(), ExecError> {
-    let kind = if select
-        .where_clause
-        .as_ref()
-        .is_some_and(velesdb_core::velesql::Condition::has_vector_search)
-    {
-        WasmQueryOperationKind::VectorSearch
-    } else {
-        WasmQueryOperationKind::Select
-    };
-    db.check_query_access(&select.from, kind)?;
-    for join in &select.joins {
-        db.check_query_access(&join.table, WasmQueryOperationKind::Select)?;
-    }
-    Ok(())
-}
-
-/// The checks a SELECT passes before any store is read: the read gate
-/// ([`check_select_access`]), then its query vectors ([`check_query_vectors`]).
-fn check_select(
-    db: &DatabaseInner,
-    select: &SelectStatement,
-    params: &Params,
-) -> Result<(), ExecError> {
-    check_select_access(db, select)?;
-    check_query_vectors(db, select, params)
 }
 
 /// Refuses a SELECT whose query vectors its collection cannot score, before

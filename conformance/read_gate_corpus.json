@@ -1,0 +1,38 @@
+{
+  "description": "Every statement shape the engines run, for the read gate's differential test. Each engine opens collections docs, other and third (dimension 4, points 1..6 with payload {cat, x}, an edge 1 -> 2 labelled REL in each), registers an observer that records every collection it is asked about and allows it, and runs each statement with `params`. Core's gate (crates/velesdb-core/tests/collection_read_boundary.rs) and the WASM executor's (crates/velesdb-wasm/src/read_gate_conformance_tests.rs) must be asked about the same collections: the ones Query::read_collections lists, plus a MATCH's _collection target.",
+  "params": {
+    "v": [
+      1.0,
+      0.1,
+      0.0,
+      0.0
+    ],
+    "_collection": "docs"
+  },
+  "statements": [
+    "SELECT * FROM docs LIMIT 5",
+    "SELECT * FROM docs JOIN other ON docs.id = other.id LIMIT 5",
+    "SELECT * FROM docs LEFT JOIN other ON docs.id = other.id LIMIT 5",
+    "SELECT * FROM docs AS d JOIN docs AS e ON d.id = e.id LIMIT 5",
+    "SELECT * FROM docs WHERE x = (SELECT MAX(x) FROM other)",
+    "SELECT * FROM docs WHERE x IN ((SELECT MAX(x) FROM other))",
+    "SELECT * FROM docs WHERE x > (SELECT MIN(x) FROM other WHERE x > (SELECT MIN(x) FROM third))",
+    "SELECT * FROM docs WHERE x BETWEEN (SELECT MIN(x) FROM other) AND (SELECT MAX(x) FROM third)",
+    "SELECT cat, COUNT(*) FROM docs GROUP BY cat HAVING COUNT(*) > (SELECT COUNT(*) FROM other)",
+    "SELECT * FROM docs UNION SELECT * FROM other",
+    "SELECT * FROM docs INTERSECT SELECT * FROM other",
+    "SELECT * FROM docs EXCEPT SELECT * FROM third",
+    "SELECT * FROM docs UNION SELECT * FROM docs WHERE x = (SELECT MAX(x) FROM other)",
+    "SELECT * FROM docs WHERE x = 99 UNION SELECT * FROM other WHERE x = (SELECT MIN(x) FROM third)",
+    "MATCH (a)-[:REL]->(b) RETURN a, b LIMIT 5",
+    "MATCH (a@other) RETURN a LIMIT 5",
+    "MATCH (a)-[:REL]->(b@other) RETURN a, b LIMIT 5",
+    "SELECT EDGES FROM other",
+    "EXPLAIN SELECT * FROM docs JOIN other ON docs.id = other.id",
+    "EXPLAIN SELECT * FROM docs UNION SELECT * FROM other",
+    "EXPLAIN SELECT * FROM docs WHERE x < (SELECT MIN(x) FROM third)",
+    "DESCRIBE COLLECTION other",
+    "SHOW COLLECTIONS",
+    "SELECT * FROM docs WHERE vector NEAR $v LIMIT 3 UNION SELECT * FROM other WHERE vector NEAR $v LIMIT 3"
+  ]
+}

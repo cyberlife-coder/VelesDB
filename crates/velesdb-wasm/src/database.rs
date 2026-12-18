@@ -97,6 +97,27 @@ impl DatabaseInner {
         gate(self.observer.as_ref(), collection, operation)
     }
 
+    /// Read-path gate for a whole VelesQL statement
+    /// ([`crate::observer::gate_statement`]): every read core's walk lists,
+    /// asked before any collection is looked up.
+    ///
+    /// # Errors
+    ///
+    /// Core's `Error::AccessDenied` (`VELES-037`) carrying the observer's
+    /// denial message.
+    pub(crate) fn check_statement_access(
+        &self,
+        query: &velesdb_core::velesql::Query,
+        params: &crate::velesql_value::Params,
+    ) -> Result<(), velesdb_core::Error> {
+        crate::observer::gate_statement(
+            self.observer.as_ref(),
+            query,
+            params,
+            crate::velesql_match::DEFAULT_GRAPH,
+        )
+    }
+
     /// Returns a shared handle to the named graph store, creating it lazily
     /// when absent.
     pub(crate) fn graph_store(&mut self, name: &str) -> SharedGraph {

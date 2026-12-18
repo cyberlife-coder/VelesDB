@@ -74,50 +74,50 @@ fn params() -> HashMap<String, serde_json::Value> {
     ])
 }
 
-/// The reviewer's corpus: every shape the engine runs.
-const CORPUS: [&str; 24] = [
-    "SELECT * FROM docs LIMIT 5",
-    "SELECT * FROM docs JOIN other ON docs.id = other.id LIMIT 5",
-    "SELECT * FROM docs LEFT JOIN other ON docs.id = other.id LIMIT 5",
-    "SELECT * FROM docs AS d JOIN docs AS e ON d.id = e.id LIMIT 5",
-    "SELECT * FROM docs WHERE x = (SELECT MAX(x) FROM other)",
-    "SELECT * FROM docs WHERE x IN ((SELECT MAX(x) FROM other))",
-    "SELECT * FROM docs WHERE x > (SELECT MIN(x) FROM other WHERE x > (SELECT MIN(x) FROM third))",
-    "SELECT * FROM docs WHERE x BETWEEN (SELECT MIN(x) FROM other) AND (SELECT MAX(x) FROM third)",
-    "SELECT cat, COUNT(*) FROM docs GROUP BY cat HAVING COUNT(*) > (SELECT COUNT(*) FROM other)",
-    "SELECT * FROM docs UNION SELECT * FROM other",
-    "SELECT * FROM docs INTERSECT SELECT * FROM other",
-    "SELECT * FROM docs EXCEPT SELECT * FROM third",
-    "SELECT * FROM docs UNION SELECT * FROM docs WHERE x = (SELECT MAX(x) FROM other)",
-    "SELECT * FROM docs WHERE x = 99 UNION SELECT * FROM other WHERE x = (SELECT MIN(x) FROM third)",
-    "MATCH (a)-[:REL]->(b) RETURN a, b LIMIT 5",
-    "MATCH (a@other) RETURN a LIMIT 5",
-    "MATCH (a)-[:REL]->(b@other) RETURN a, b LIMIT 5",
-    "SELECT EDGES FROM other",
-    "EXPLAIN SELECT * FROM docs JOIN other ON docs.id = other.id",
-    "EXPLAIN SELECT * FROM docs UNION SELECT * FROM other",
-    "EXPLAIN SELECT * FROM docs WHERE x < (SELECT MIN(x) FROM third)",
-    "DESCRIBE COLLECTION other",
-    "SHOW COLLECTIONS",
-    "SELECT * FROM docs WHERE vector NEAR $v LIMIT 3 UNION SELECT * FROM other WHERE vector NEAR $v LIMIT 3",
-];
+/// The reviewer's corpus, every shape the engines run, shared with the WASM
+/// executor's differential test: `conformance/read_gate_corpus.json`.
+fn corpus() -> Vec<String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance/read_gate_corpus.json");
+    let text = std::fs::read_to_string(path).expect("test: read the corpus");
+    let corpus: serde_json::Value = serde_json::from_str(&text).expect("test: corpus JSON");
+    serde_json::from_value(corpus["statements"].clone()).expect("test: statements")
+}
 
 /// The read gate decides exactly the collections `read_collections()`
 /// lists — a MATCH's own target aside, which its `_collection` parameter
-/// names, not the statement.
+/// names, not the statement — and `gate_reads()`, the list an engine
+/// without core's `Database` (WASM) decides from, lists them too.
 #[test]
 fn the_gate_decides_exactly_what_read_collections_lists() {
     let (_dir, db, recorder) = fixture();
     let params = params();
-    for sql in CORPUS {
+    for sql in &corpus() {
         let query = Parser::parse(sql).expect("test: parse");
         let mut listed: BTreeSet<String> = query.read_collections().into_iter().collect();
+        let gate_reads: BTreeSet<String> = query
+            .gate_reads(&params)
+            .expect("test: gate reads")
+            .iter()
+            .map(|read| read.collection.to_string())
+            .collect();
         let outcome = db.execute_statement(&query, &params);
         assert!(outcome.is_ok(), "{sql}: {:?}", outcome.err());
-        if query.is_match_query() {
+        if reads_a_match(&query) {
             listed.insert("docs".to_string());
         }
+        assert_eq!(gate_reads, listed, "{sql}: gate_reads");
         assert_eq!(recorder.take(), listed, "{sql}");
+    }
+}
+
+/// Whether `query` is a MATCH, or an EXPLAIN of one.
+fn reads_a_match(query: &velesdb_core::velesql::Query) -> bool {
+    match &query.introspection {
+        Some(velesdb_core::velesql::IntrospectionStatement::Explain(inner)) => {
+            inner.is_match_query()
+        }
+        _ => query.is_match_query(),
     }
 }
 

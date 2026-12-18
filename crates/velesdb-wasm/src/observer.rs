@@ -40,8 +40,9 @@ pub enum WasmQueryOperationKind {
     /// set-operation operand (incl. JOIN / aggregation / a `similarity()`
     /// threshold), a JOIN's secondary collection whatever the source's
     /// kind, `DESCRIBE COLLECTION`, `ANALYZE`, and
-    /// `WasmCollectionHandle::len` / `is_empty`. The `EXPLAIN` of a `SELECT`
-    /// asks what the `SELECT` would (`velesql_select::check_select_access`).
+    /// `WasmCollectionHandle::len` / `is_empty`. Every VelesQL statement,
+    /// its `EXPLAIN` included, asks what core's walk lists
+    /// ([`gate_statement`]).
     Select,
     /// Graph traversal: VelesQL `MATCH` and `SELECT EDGES`, and the graph
     /// API's edge listing and edge count.
@@ -132,6 +133,50 @@ pub(crate) fn gate(
         WasmAccessDecision::Allow => Ok(()),
         WasmAccessDecision::Deny(msg) => Err(velesdb_core::Error::AccessDenied(msg)),
     }
+}
+
+/// The kind a WASM observer is asked about for a read core's walk lists:
+/// a vector or hybrid read is a vector search, a graph read a traversal,
+/// any other read a select (no full-text search runs here).
+pub(crate) fn operation_kind(access: velesdb_core::velesql::ReadAccess) -> WasmQueryOperationKind {
+    use velesdb_core::velesql::ReadAccess;
+    match access {
+        ReadAccess::VectorSearch | ReadAccess::HybridSearch => WasmQueryOperationKind::VectorSearch,
+        ReadAccess::GraphTraversal => WasmQueryOperationKind::GraphTraversal,
+        _ => WasmQueryOperationKind::Select,
+    }
+}
+
+/// The read gate of a whole VelesQL statement: `observer` is asked about
+/// every read core's walk lists ([`velesdb_core::velesql::Query::gate_reads`])
+/// — the collections core's own gate decides, in the same order — before
+/// the executor looks any collection up, so a refused caller learns nothing
+/// about which collections exist. A `MATCH` naming no `_collection` reads
+/// the default graph store `default_graph`, and is asked about it.
+///
+/// # Errors
+///
+/// The observer's `Error::AccessDenied` (`VELES-037`), or core's
+/// `QueryParameter` (`VELES-038`) for a `_collection` that is not a
+/// non-empty string.
+pub(crate) fn gate_statement(
+    observer: Option<&Rc<dyn WasmObserver>>,
+    query: &velesdb_core::velesql::Query,
+    params: &std::collections::HashMap<String, serde_json::Value>,
+    default_graph: &str,
+) -> Result<(), velesdb_core::Error> {
+    if observer.is_none() {
+        return Ok(());
+    }
+    let planned = match &query.introspection {
+        Some(velesdb_core::velesql::IntrospectionStatement::Explain(inner)) => inner,
+        _ => query,
+    };
+    let params = velesdb_core::velesql::with_collection_param(planned, params, Some(default_graph));
+    for read in query.gate_reads(&params)? {
+        gate(observer, read.collection, operation_kind(read.access))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

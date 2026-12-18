@@ -258,6 +258,12 @@ mod coverage_v3_tests;
 #[path = "point_id_wire_tests.rs"]
 mod point_id_wire_tests;
 
+// Host-only: compares the read gate with a real core `Database`, which needs
+// core's `persistence` feature (see `quantization_parity_tests` below).
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "read_gate_conformance_tests.rs"]
+mod read_gate_conformance_tests;
+
 // Host-only: compares against a `velesdb-core` collection, which needs core's
 // `persistence` feature — enabled by a dev-dependency that does not exist on
 // `wasm32` (see `Cargo.toml`).

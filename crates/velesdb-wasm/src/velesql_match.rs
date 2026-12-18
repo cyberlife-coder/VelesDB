@@ -26,9 +26,10 @@ use velesdb_core::distance::rank_scores;
 
 /// Runs a MATCH and returns its rows as ordered, limited candidates — the
 /// alias-keyed row together with what it binds
-/// ([`crate::velesql_match_orderby::MatchBinding`]). Callers
-/// go through [`crate::velesql_graph::match_candidates_gated`], which puts
-/// the read gate in front.
+/// ([`crate::velesql_match_orderby::MatchBinding`]). The read gate is in
+/// front of every caller: `executeQuery` asks it about each statement
+/// (`velesql_exec::execute`), `executeMatch` through
+/// [`crate::velesql_graph::match_candidates_gated`].
 ///
 /// Only single-pattern MATCH is supported in the WASM executor
 /// ([`single_pattern_clause`]).
@@ -553,9 +554,9 @@ fn edge_matches(edge: &WasmEdge, rel: &RelationshipPattern) -> bool {
 /// how core and the server name a MATCH target, since MATCH has no `FROM`),
 /// else the default `graph` store. A node's `@collection`
 /// annotation never selects it: it adds that collection's properties to the
-/// node ([`Annotations`]), as in core. The read gate and the executor both
-/// resolve the target here, so a policy is always asked about the graph
-/// actually read.
+/// node ([`Annotations`]), as in core. The read gate fills the same default
+/// ([`DEFAULT_GRAPH`], `observer::gate_statement`), so a policy is always
+/// asked about the graph actually read.
 ///
 /// # Errors
 ///
@@ -599,7 +600,7 @@ fn no_graph_to_read(name: String, params: &Params) -> ExecError {
 }
 
 /// Graph store a MATCH reads when nothing names one.
-const DEFAULT_GRAPH: &str = "graph";
+pub(crate) const DEFAULT_GRAPH: &str = "graph";
 
 #[cfg(test)]
 #[path = "velesql_match_path_tests.rs"]

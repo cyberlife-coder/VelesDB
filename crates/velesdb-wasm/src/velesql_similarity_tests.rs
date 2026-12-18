@@ -68,7 +68,7 @@ fn a_clause_without_similarity_needs_no_evaluator() {
 }
 
 /// A query vector the collection cannot score is the SELECT's refusal, raised
-/// once before any row is read (`velesql_select::check_select`); the
+/// once before any row is read (`velesql_select::check_query_vectors`); the
 /// evaluator built after it does not refuse it again, and leaves a row it
 /// cannot score UNKNOWN rather than reaching the kernel's length assertion.
 #[test]

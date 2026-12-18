@@ -49,7 +49,9 @@ use crate::velesql::{
 };
 use crate::{Error, Result};
 
-use super::query_engine::{derive_operation_kind, derive_select_operation_kind, RawGateOutcome};
+use super::query_engine::{
+    derive_operation_kind, derive_select_operation_kind, site_operation_kind, RawGateOutcome,
+};
 use super::Database;
 
 /// The parameters a statement executes with.
@@ -549,24 +551,15 @@ fn unscoped_read(
     site: &ReadSite<'_>,
     plan_only: bool,
 ) -> Option<(QueryOperationKind, &'static str)> {
-    let read = match site {
-        ReadSite::Join(_) => (QueryOperationKind::Select, "a JOIN's secondary collection"),
-        ReadSite::MatchNode(_) => (
-            QueryOperationKind::GraphTraversal,
-            "MATCH @collection enrichment",
-        ),
-        ReadSite::SelectEdges(_) => (QueryOperationKind::GraphTraversal, "SELECT EDGES"),
-        ReadSite::Describe(_) => (QueryOperationKind::Select, "DESCRIBE COLLECTION"),
-        ReadSite::Operand(operand) => (
-            derive_select_operation_kind(operand),
-            "a set-operation operand",
-        ),
-        ReadSite::Subquery { subquery, .. } => (
-            derive_select_operation_kind(&subquery.select),
-            "a plan-only EXPLAIN's subquery",
-        ),
+    let what = match site {
+        ReadSite::Join(_) => "a JOIN's secondary collection",
+        ReadSite::MatchNode(_) => "MATCH @collection enrichment",
+        ReadSite::SelectEdges(_) => "SELECT EDGES",
+        ReadSite::Describe(_) => "DESCRIBE COLLECTION",
+        ReadSite::Operand(_) => "a set-operation operand",
+        ReadSite::Subquery { .. } => "a plan-only EXPLAIN's subquery",
         ReadSite::Target(_) => return None,
     };
     let scoped = matches!(site, ReadSite::Operand(_) | ReadSite::Subquery { .. });
-    (plan_only || !scoped).then_some(read)
+    (plan_only || !scoped).then(|| (site_operation_kind(site), what))
 }

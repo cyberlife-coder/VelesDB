@@ -48,9 +48,8 @@ fn describe_collection(
     db: &DatabaseInner,
     stmt: &DescribeCollectionStatement,
 ) -> Result<Vec<QueryResultRow>, ExecError> {
-    // DESCRIBE exposes the collection's metadata (count, metric) — a read the
-    // gate decides like any other.
-    db.check_query_access(&stmt.name, crate::observer::WasmQueryOperationKind::Select)?;
+    // DESCRIBE exposes the collection's metadata (count, metric): a read the
+    // gate has decided like any other (`velesql_exec::execute`).
     let store = db.get_shared_store(&stmt.name)?;
     let borrowed = store.borrow();
     let kind = if borrowed.dimension() == 0 {

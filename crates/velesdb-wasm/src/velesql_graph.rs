@@ -17,62 +17,35 @@ use velesdb_core::velesql::{
 use crate::database::DatabaseInner;
 use crate::exec_error::ExecError;
 use crate::graph_store::WasmEdge;
-use crate::observer::WasmQueryOperationKind;
 use crate::velesql_result::QueryResultRow;
 use crate::velesql_value::Params;
 
-/// Delegates MATCH execution to the dedicated module.
+/// Delegates MATCH execution to the dedicated module. The read gate has
+/// been asked about the statement (`velesql_exec::execute`).
 pub(crate) fn execute_match(
     db: &mut DatabaseInner,
     query: &Query,
     params: &Params,
 ) -> Result<Vec<QueryResultRow>, ExecError> {
-    Ok(match_candidates_gated(db, query, params, None)?
-        .into_iter()
-        .map(|c| c.row)
-        .collect())
+    Ok(
+        crate::velesql_match::match_candidates(db, query, params, None)?
+            .into_iter()
+            .map(|c| c.row)
+            .collect(),
+    )
 }
 
 /// Runs a MATCH behind its read gate and returns the ordered, limited
-/// candidates. Both `executeQuery` and `executeMatch` read through here, so
-/// one gate covers every MATCH surface.
+/// candidates: `executeMatch`'s read, gated as `executeQuery` gates every
+/// statement ([`DatabaseInner::check_statement_access`]).
 pub(crate) fn match_candidates_gated(
     db: &mut DatabaseInner,
     query: &Query,
     params: &Params,
     scoring: Option<&crate::velesql_match_score::MatchScoring>,
 ) -> Result<Vec<crate::velesql_match_orderby::MatchCandidate>, ExecError> {
-    // Read-path gate (audit F-5.4, #1392), asked about every collection the
-    // MATCH reads. Zero-overhead without an observer.
-    for collection in match_gate_collections(query, params)? {
-        db.check_query_access(&collection, WasmQueryOperationKind::GraphTraversal)?;
-    }
+    db.check_statement_access(query, params)?;
     crate::velesql_match::match_candidates(db, query, params, scoring)
-}
-
-/// Every collection a MATCH reads, for its read gate, in first-read order:
-/// the graph it walks ([`crate::velesql_match::match_target`], the rule the
-/// executor uses), then each `@collection` a node reads properties from.
-/// A MATCH without patterns reads nothing and is asked about `""`.
-fn match_gate_collections(query: &Query, params: &Params) -> Result<Vec<String>, ExecError> {
-    let Some(clause) = query.match_clause.as_ref() else {
-        return Ok(vec![String::new()]);
-    };
-    if clause.patterns.is_empty() {
-        return Ok(vec![String::new()]);
-    }
-    let mut collections = vec![crate::velesql_match::match_target(params)?];
-    for name in clause
-        .patterns
-        .iter()
-        .flat_map(|p| p.nodes.iter())
-        .filter_map(|n| n.collection.as_deref())
-    {
-        if !collections.iter().any(|c| c == name) {
-            collections.push(name.to_string());
-        }
-    }
-    Ok(collections)
 }
 
 // ---------------------------------------------------------------------------
@@ -185,8 +158,7 @@ pub(crate) fn select_edges(
     stmt: &SelectEdgesStatement,
     _params: &Params,
 ) -> Result<Vec<QueryResultRow>, ExecError> {
-    // Read-path gate (audit F-5.4, #1392) — zero-overhead without an observer.
-    db.check_query_access(&stmt.collection, WasmQueryOperationKind::GraphTraversal)?;
+    // The read gate has decided the statement (`velesql_exec::execute`).
     let Some(store) = db.existing_graph_store(&stmt.collection)? else {
         // A collection with no edge yet: the WHERE is still core's to read.
         EdgeQuery::from_where(stmt.where_clause.as_ref())?;

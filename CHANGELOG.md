@@ -1666,6 +1666,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **WASM: every read asks the gate first, through core's one walk of the
+  statement** (WASM, 2026-12-18). The gate was asked in each executor
+  branch, so the branches drifted: a scalar subquery's collection was
+  never asked (`SELECT * FROM docs WHERE x = (SELECT MAX(x) FROM other)`
+  read `other` for a caller the observer refuses on it), the `EXPLAIN` of a
+  subquery asked about the outer collection only, and an `EXPLAIN` of a
+  MATCH asked nothing. After: `executeQuery` asks the gate once, before
+  any collection is looked up, about every collection the statement reads
+  — a `SELECT`, every compound operand, a `JOIN`, a scalar subquery, a
+  MATCH's target and every `@collection`, `SELECT EDGES`, the read an
+  `EXPLAIN` / `EXPLAIN ANALYZE` carries, `ANALYZE`, `DESCRIBE` — each
+  with the operation kind core asks with. The list comes from core's
+  `Query::gate_reads` (additive), the walk core's own gate, resolver and
+  `read_collections()` use; the operation kind from core's `ReadAccess`
+  (additive), the classification core's `derive_operation_kind` now reads.
+  A differential test runs the read-gate corpus
+  (`conformance/read_gate_corpus.json`) through core and WASM with a
+  recording observer and requires the same authorized set per statement,
+  and a denying observer must see every statement refused with
+  `VELES-037` before any collection is looked up, an empty database
+  included. `SHOW COLLECTIONS` and `listCollections` stay ungated, as in
+  core.
+
 - **The WASM read gate is asked before a collection's rows, counts or edges
   are read, and before it is looked up** (WASM, 2026-12-13). The `EXPLAIN`
   of a `SELECT` or of a set operation, and `ANALYZE`, ran no gate at all:
