@@ -769,22 +769,32 @@ def probe_health(port: int, attempts: int = 10) -> "tuple[bool, str]":
 
 def config_write_refusal(path: Path) -> "str | None":
     """Why the writers would refuse to replace PATH, or None: a symlink or a
-    hard-linked file (the replace would cut the link), a file they cannot write, or a directory in
-    which they cannot create the temporary file the replace swaps in.
-    The plan asks the same question of each config it rewrites, so apply
-    refuses such a config before any step instead of when it gets to write
-    it."""
+    hard-linked file (the replace would cut the link), a file they cannot
+    write, or a directory in which they cannot create the temporary file the
+    replace swaps in. The plan asks the same question of each config it
+    rewrites, so apply refuses such a config before any step instead of when
+    it gets to write it."""
+    return _file_refusal(path) or _folder_refusal(path)
+
+
+def _file_refusal(path: Path) -> "str | None":
+    """Why the file at PATH itself cannot be replaced, or None."""
     if path.is_symlink():
         return f"{path} is a symlink — refusing to touch it"
-    links = path.stat().st_nlink if path.exists() else 1
+    if not path.exists():
+        return None
+    links = path.stat().st_nlink
     if links > 1:
         return f"{path} has {links} hard links — the replace would cut them; refusing to touch it"
-    if path.exists() and not os.access(path, os.W_OK):
-        return f"{path} is not writable"
+    return None if os.access(path, os.W_OK) else f"{path} is not writable"
+
+
+def _folder_refusal(path: Path) -> "str | None":
+    """Why the temporary file cannot be created beside PATH, or None."""
     folder = next(parent for parent in path.parents if parent.exists())
-    if not os.access(folder, os.W_OK):
-        return f"{folder} is not writable (the config is written through a file created beside it)"
-    return None
+    if os.access(folder, os.W_OK):
+        return None
+    return f"{folder} is not writable (the config is written through a file created beside it)"
 
 
 def _atomic_write(path: Path, data: bytes, dry: bool, kind: str) -> "str | None":
