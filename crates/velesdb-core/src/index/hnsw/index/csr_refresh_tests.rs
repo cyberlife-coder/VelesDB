@@ -6,6 +6,9 @@ use super::HnswIndex;
 use crate::distance::DistanceMetric;
 use crate::index::hnsw::native::CSR_REBUILD_DIRTY_DIVISOR;
 use crate::index::{SearchQuality, VectorIndex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
 
 const DIM: usize = 16;
 
@@ -65,6 +68,41 @@ fn every_batch_into_a_default_index_refreshes_the_snapshot() {
         assert_eq!(inserted, 1_000);
         assert_mostly_served(&index, &format!("after batch {batch}"));
     }
+}
+
+/// Inserts ids `range` as one parallel batch.
+fn insert_batch(index: &HnswIndex, range: std::ops::Range<u64>) {
+    let vectors: Vec<(u64, Vec<f32>)> = range.map(|id| (id, vector(id))).collect();
+    let inserted = index.insert_batch_parallel(vectors.iter().map(|(id, v)| (*id, v.as_slice())));
+    assert_eq!(inserted, vectors.len());
+}
+
+#[test]
+fn read_only_searches_after_a_contended_ingest_serve_from_the_snapshot() {
+    let index = Arc::new(HnswIndex::new(DIM, DistanceMetric::Euclidean).expect("index"));
+    let done = Arc::new(AtomicBool::new(false));
+    // A searcher refreshing the snapshot while the batches hold list locks:
+    // some of its builds are abandoned on a contended list.
+    let searcher = {
+        let (index, done) = (Arc::clone(&index), Arc::clone(&done));
+        thread::spawn(move || {
+            let mut q = 0_u64;
+            while !done.load(Ordering::Acquire) {
+                let _ = VectorIndex::search(&*index, &vector(500_000 + q % 64), 5);
+                q += 1;
+            }
+        })
+    };
+    for batch in 0..10_u64 {
+        insert_batch(&index, batch * 1_000..(batch + 1) * 1_000);
+    }
+    done.store(true, Ordering::Release);
+    searcher.join().expect("the searcher did not panic");
+
+    for q in 0..200 {
+        let _ = VectorIndex::search(&*index, &vector(700_000 + q), 5);
+    }
+    assert_mostly_served(&index, "after the ingest");
 }
 
 /// A named search entry point, called for its side effect.

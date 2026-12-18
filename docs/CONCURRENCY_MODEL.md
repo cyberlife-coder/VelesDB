@@ -970,8 +970,8 @@ store, it has no dirty flag: freshness is judged per node.
 - **Write**: every mutation of a node's list stamps the node with the current
   epoch (`AtomicU32` per live node, allocated by chunk on first write)
   *while holding that list's write lock*.
-- **Build**: takes the non-blocking build lock, opens the next epoch — or
-  reuses the one a failed build left open — **before** reading any list,
+- **Build**: takes the non-blocking build lock, opens a fresh epoch — every
+  attempt, published or abandoned, opens its own — **before** reading any list,
   copies the live nodes' lists with `try_read` (any contention abandons the
   build, so it never waits on a neighbour lock while the caller holds
   `Layers`), and publishes the snapshot tagged with that epoch. Nothing is

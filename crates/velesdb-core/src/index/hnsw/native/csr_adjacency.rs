@@ -28,9 +28,10 @@
 //! epoch and stamps the node with it. A write the build did see may carry an
 //! older stamp, and its content is in the snapshot. No dirty flag is cleared
 //! at publish time, so a write landing between a build's read and its
-//! publish cannot be forgotten — the race a global "clean" flag had. A build
-//! that fails keeps its epoch open for the next attempt: no other epoch is
-//! opened in between, so the argument holds for the retry unchanged.
+//! publish cannot be forgotten — the race a global "clean" flag had. Every
+//! attempt opens its own epoch, published or not: a node written after an
+//! abandoned attempt carries that attempt's epoch, older than the next
+//! attempt's, so the next build that publishes serves it.
 //!
 //! # Rebuild cost: never per write, amortized over live nodes
 //!
@@ -319,13 +320,6 @@ impl Stamps {
     }
 }
 
-/// The build in progress, held under [`CsrState::build`].
-#[derive(Debug, Default)]
-struct BuildSlot {
-    /// The epoch a failed build opened, which the next attempt reuses.
-    open: Option<u32>,
-}
-
 /// Snapshot, epoch and per-node stamps of one layer. Upper layers hold no
 /// stamps and never build, so every call on them is a no-op.
 #[derive(Debug)]
@@ -349,7 +343,7 @@ pub(crate) struct CsrState {
     /// next [`Self::reset`]: the lock path serves every node written since.
     stopped: AtomicBool,
     /// Serializes builds so one reader does the O(live + E) work for all.
-    build: Mutex<BuildSlot>,
+    build: Mutex<()>,
     #[cfg(test)]
     stats: StatCounters,
 }
@@ -367,7 +361,7 @@ impl CsrState {
             retry_dirty: AtomicU64::new(0),
             retry_skip: AtomicU32::new(0),
             stopped: AtomicBool::new(false),
-            build: Mutex::new(BuildSlot::default()),
+            build: Mutex::new(()),
             #[cfg(test)]
             stats: StatCounters::default(),
         }
@@ -462,7 +456,7 @@ impl CsrState {
 
     /// [`Self::rebuild`], with `observe` called after each list is copied.
     fn rebuild_observed(&self, lists: &[RwLock<Vec<NodeId>>], observe: impl FnMut(NodeId)) -> bool {
-        let Some(mut slot) = self.build.try_lock() else {
+        let Some(guard) = self.build.try_lock() else {
             return false;
         };
         if self.stopped.load(Ordering::Acquire) {
@@ -474,13 +468,12 @@ impl CsrState {
         // stamps the old epoch, so it is counted toward the next build
         // rather than lost with this one.
         let dirty = self.dirty_nodes.swap(0, Ordering::AcqRel);
-        let built = self.epoch_for(&mut slot).and_then(|epoch| {
+        let built = self.open_epoch().and_then(|epoch| {
             let live = self.live.load(Ordering::Acquire).min(lists.len());
             CsrAdjacency::build(&lists[..live], epoch, observe)
         });
         let published = match built {
             Ok(snapshot) => {
-                slot.open = None;
                 self.publish(snapshot);
                 true
             }
@@ -489,24 +482,19 @@ impl CsrState {
                 false
             }
         };
-        drop(slot);
+        drop(guard);
         published
     }
 
-    /// The epoch a build reads under: the one a failed build left open, or
-    /// the next one. A reused epoch is sound because no other epoch opened
-    /// since: a write the retry misses still stamps it.
-    fn epoch_for(&self, slot: &mut BuildSlot) -> Result<u32, BuildError> {
-        if let Some(epoch) = slot.open {
-            return Ok(epoch);
-        }
-        let epoch = self
-            .epoch
+    /// Opens a fresh epoch for an attempt about to read the lists — every
+    /// attempt, published or not, so a node written after an abandoned one
+    /// is older than the next. [`BuildError::Exhausted`] once `u32` epochs
+    /// run out.
+    fn open_epoch(&self) -> Result<u32, BuildError> {
+        self.epoch
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |e| e.checked_add(1))
-            .map_err(|_| BuildError::Exhausted)?
-            + 1;
-        slot.open = Some(epoch);
-        Ok(epoch)
+            .map(|previous| previous + 1)
+            .map_err(|_| BuildError::Exhausted)
     }
 
     /// A build failed: its dirty count goes back once, and the next attempt
@@ -524,7 +512,7 @@ impl CsrState {
         }
     }
 
-    /// Publishes a snapshot built under the epoch [`Self::epoch_for`] gave.
+    /// Publishes a snapshot built under the epoch [`Self::open_epoch`] gave.
     fn publish(&self, snapshot: CsrAdjacency) {
         #[cfg(test)]
         {
@@ -555,7 +543,6 @@ impl CsrState {
         *self.retry_dirty.get_mut() = 0;
         *self.retry_skip.get_mut() = 0;
         *self.stopped.get_mut() = false;
-        self.build.get_mut().open = None;
     }
 
     /// Drops the snapshot alone, so every read takes the lock path.

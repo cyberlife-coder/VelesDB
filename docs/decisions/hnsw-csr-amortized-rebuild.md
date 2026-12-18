@@ -51,20 +51,26 @@ list lock after the build had opened that epoch and released the list.
   build of a presized layer costs O(live + E), not O(capacity). Measuring the
   presized slot count instead would set the threshold at an eighth of the
   capacity and freeze the snapshot of any graph below it.
-- A build abandoned on a contended list keeps its epoch for the next attempt
-  and puts its dirty count back once; the next attempt waits for another
-  threshold's worth of dirtied nodes or a bounded number of refreshes, so a
-  busy writer does not turn every search into a failed O(live) copy. A build
-  that cannot succeed (an id past `u32`, no epoch left) stops the attempts;
-  `remap_ids` resets the epochs and stamps under exclusive access, so a
-  reordered graph builds again.
+- A build abandoned on a contended list puts its dirty count back once; the
+  next attempt waits for another threshold's worth of dirtied nodes or a
+  bounded number of refreshes, so a busy writer does not turn every search
+  into a failed O(live) copy. Every attempt opens its own epoch, published or
+  abandoned: a node written after an abandoned attempt carries that
+  attempt's epoch, older than the next one's, so the next published build
+  serves it. (Reusing the abandoned epoch instead would publish the snapshot
+  under the very epoch those writes were stamped with, and serve none of
+  them until the following build.) A build that cannot succeed (an id past
+  `u32`, no epoch left) stops the attempts and leaves every read to the lock
+  path; `remap_ids` resets the epochs and stamps under exclusive access, so
+  a reordered graph builds again.
 
 **What it costs.** Four bytes per live base-layer node for the stamp,
 allocated by chunk on a chunk's first write, and one atomic load per expanded
-node on the read path. A read-mostly graph reads at
-most an eighth of its nodes through their locks between rebuilds; an
-insert-only run reads its new nodes through their locks, as every read did
-before #2674.
+node on the read path. A read-mostly graph reads at most an eighth of its
+nodes through their locks once a refresh has rebuilt; after a contended
+attempt, the backoff can let that reach a quarter for a bounded number of
+refreshes. An insert-only run reads its new nodes through their locks, as
+every read did before #2674.
 
 **Evidence.** `index/hnsw/native/graph/csr_freshness_tests.rs`: sequential
 inserts perform no rebuild; with a search after every insert the rebuild work
@@ -72,9 +78,11 @@ stays under the bound above; snapshot reads equal the locked lists under
 interleaved and concurrent inserts and searches, and after a reorder; a
 graph presized for 100 000 or 2 000 000 nodes keeps at least seven eighths of
 its live nodes on the snapshot. `index/hnsw/index/csr_refresh_tests.rs` pins
-the refresh at the end of every batch, at each search entry and on load.
-`index/hnsw/native/csr_adjacency_tests.rs` replays the publish race step by
-step, and pins the retry, overflow and reset paths.
+the refresh at the end of every batch, at each search entry and on load, and
+that read-only searches after an ingest raced by a searcher serve seven
+eighths of the nodes. `index/hnsw/native/csr_adjacency_tests.rs` replays the
+publish race step by step, pins that nodes written after an abandoned attempt
+are served by the next one, and pins the retry, overflow and reset paths.
 
 **Sources.**
 

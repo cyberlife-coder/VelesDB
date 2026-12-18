@@ -164,34 +164,48 @@ fn a_presized_capacity_neither_raises_the_threshold_nor_the_build_cost() {
 }
 
 #[test]
-fn a_failed_build_reuses_its_epoch_and_restores_the_dirty_count_once() {
+fn every_attempt_opens_its_own_epoch_and_restores_the_dirty_count_once() {
     let (lists, state) = ring(CSR_REBUILD_MIN_DIRTY as usize);
     let before = state.epoch.load(Ordering::Relaxed);
-    let held = lists[5].write();
-    assert!(!state.rebuild(&lists));
-    drop(held);
-    let opened = state.epoch.load(Ordering::Relaxed);
-    assert_eq!(opened, before + 1);
-    assert_eq!(
-        dirty(&state),
-        CSR_REBUILD_MIN_DIRTY,
-        "restored once, exactly"
-    );
-
-    let held = lists[5].write();
-    assert!(!state.rebuild(&lists));
-    drop(held);
-    assert_eq!(
-        state.epoch.load(Ordering::Relaxed),
-        opened,
-        "a retry burnt an epoch"
-    );
-    assert_eq!(dirty(&state), CSR_REBUILD_MIN_DIRTY);
+    for attempt in 1..=2 {
+        let held = lists[5].write();
+        assert!(!state.rebuild(&lists));
+        drop(held);
+        assert_eq!(state.epoch.load(Ordering::Relaxed), before + attempt);
+        assert_eq!(
+            dirty(&state),
+            CSR_REBUILD_MIN_DIRTY,
+            "restored once, exactly"
+        );
+    }
 
     assert!(state.rebuild(&lists));
-    assert_eq!(state.epoch.load(Ordering::Relaxed), opened);
-    assert_eq!(state.snapshot().map(|s| s.epoch), Some(opened));
+    assert_eq!(state.snapshot().map(|s| s.epoch), Some(before + 3));
     assert_eq!(served(&state, 7), Some(vec![8]));
+}
+
+#[test]
+fn nodes_written_after_a_contended_build_are_served_by_the_next_due_one() {
+    let nodes = 1_024;
+    let (lists, state) = ring(nodes);
+    let held = lists[5].write();
+    state.refresh(&lists);
+    drop(held);
+    assert_eq!((state.stats().attempts, state.stats().builds), (1, 0));
+
+    // Every node is written again between the abandoned attempt and the
+    // next one: a retry that reused the abandoned epoch stamped them all
+    // with the epoch it then published, and served none of them.
+    for node in 0..nodes {
+        write(&lists, &state, node, node);
+    }
+    state.refresh(&lists);
+    assert_eq!(
+        state.stats().builds,
+        1,
+        "the next due refresh did not build"
+    );
+    assert_eq!(state.served_nodes(), (nodes, nodes));
 }
 
 #[test]
