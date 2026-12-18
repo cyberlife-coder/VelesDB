@@ -22,6 +22,7 @@ the plan runs it dry, so the plan shows what apply will meet.
 
 from __future__ import annotations
 
+import urllib.parse
 from pathlib import Path
 from typing import Callable, NamedTuple
 
@@ -29,8 +30,8 @@ import wizard_bridge
 import wizard_embedder
 import wizard_json
 import wizard_toml
-from wizard_mcp_config import (JSON_LAYOUTS, SERVER, Unreadable, Unrewritable, entry_section, json_document,
-                               json_entry, read_config, toml_document, vibe_server)
+from wizard_mcp_config import (JSON_LAYOUTS, SERVER, Unreadable, Unrewritable, entry_section, entry_url,
+                               json_document, json_entry, read_config, toml_document, vibe_server)
 
 
 class Target(NamedTuple):
@@ -112,10 +113,11 @@ class Shape(NamedTuple):
     those of the transport it leaves — and the entry each transport gets,
     stdio from (old entry, binary, environment), http from the Target.
     `stale` are fields every rewire drops: a form the client does not read
-    (Windsurf's `url`: it reads `serverUrl`), one the entry replaces
-    (Cline's nested `transport`), or a credential the local daemon must
-    never be sent (OpenCode's `identity`, whose token goes as a bearer).
-    `flat` reads an entry in the client's flat form (Cline's nested one)."""
+    (Windsurf's `url`: it reads `serverUrl`), or one the entry replaces
+    (Cline's nested `transport`). `flat` reads an entry in the client's
+    flat form (Cline's nested one). `credentials` are the fields bound to
+    the entry's URL — headers, tokens, OAuth, OpenCode's `identity` — which
+    a rewire to another origin drops (keep_user_fields)."""
 
     stdio: frozenset
     http: frozenset
@@ -123,11 +125,15 @@ class Shape(NamedTuple):
     to_http: "Callable[[Target], dict]"
     stale: frozenset = frozenset()
     flat: "Callable[[dict], dict]" = dict
+    credentials: frozenset = frozenset()
 
 
 def _owned(names: str) -> frozenset:
     return frozenset(names.split())
 
+
+_CODEX_CREDENTIALS = "bearer_token_env_var http_headers env_http_headers http_headers_helper"
+_VIBE_CREDENTIALS = "headers api_key_env api_key_header api_key_format auth"
 
 #: One row per client, from its documentation (Cursor, Cline, Zed, OpenCode,
 #: Codex, Vibe, Devin) or, where it has none, from install-memory-daemon
@@ -135,37 +141,56 @@ def _owned(names: str) -> frozenset:
 #: is the installer's, pinned by a contract test.
 SHAPES = {
     "cursor-json": Shape(_owned("type command args env cwd"), _owned("type url headers auth"),
-                         _stdio, lambda t: {"url": t.url}),
-    "cline-json": Shape(_owned("type transportType command args env cwd"), _owned("type transportType url headers"),
+                         _stdio, lambda t: {"url": t.url}, credentials=_owned("headers auth")),
+    "cline-json": Shape(_owned("type transportType command args env cwd"),
+                        _owned("type transportType url headers oauth"),
                         _cline_stdio, lambda t: {"type": "streamableHttp", "url": t.url}, _owned("transport"),
-                        _cline_flat),
+                        _cline_flat, _owned("headers oauth")),
     "claude-desktop-json": Shape(_owned("command args env type url headers"),
                                  _owned("command args env type url headers"), _desktop_stdio, _desktop_http),
     "windsurf-json": Shape(_owned("type command args env"), _owned("type serverUrl url headers"),
-                           _stdio, lambda t: {"serverUrl": t.url}, _owned("url")),
+                           _stdio, lambda t: {"serverUrl": t.url}, _owned("url"), credentials=_owned("headers")),
     "devin-json": Shape(_owned("type transport command args env"), _owned("type transport url headers"),
-                            _stdio, lambda t: {"url": t.url, "transport": "http"}),
+                        _stdio, lambda t: {"url": t.url, "transport": "http"}, credentials=_owned("headers")),
     "zed-context-servers": Shape(_owned("command args env"), _owned("url headers"),
-                                 _zed_stdio, lambda t: {"url": t.url}),
-    "opencode-mcp": Shape(_owned("type command environment cwd"), _owned("type url headers oauth"),
+                                 _zed_stdio, lambda t: {"url": t.url}, credentials=_owned("headers")),
+    "opencode-mcp": Shape(_owned("type command environment cwd"), _owned("type url headers oauth identity"),
                           _opencode_stdio, lambda t: {"type": "remote", "url": t.url, "oauth": False},
-                          _owned("identity")),
-    "codex-toml": Shape(_owned("command args env env_vars cwd"),
-                        _owned("url bearer_token_env_var http_headers env_http_headers http_headers_helper"),
-                        _stdio, lambda t: {"url": t.url}),
-    "vibe-toml": Shape(_owned("transport command args env"),
-                       _owned("transport url headers api_key_env api_key_header api_key_format auth"),
-                       _vibe_stdio, lambda t: {"name": SERVER, "transport": "streamable-http", "url": t.url}),
+                          credentials=_owned("headers oauth identity")),
+    "codex-toml": Shape(_owned("command args env env_vars cwd"), _owned(f"url {_CODEX_CREDENTIALS}"),
+                        _stdio, lambda t: {"url": t.url}, credentials=_owned(_CODEX_CREDENTIALS)),
+    "vibe-toml": Shape(_owned("transport command args env"), _owned(f"transport url {_VIBE_CREDENTIALS}"),
+                       _vibe_stdio, lambda t: {"name": SERVER, "transport": "streamable-http", "url": t.url},
+                       credentials=_owned(_VIBE_CREDENTIALS)),
 }
 
 
 def keep_user_fields(kind: str, target: str, old: object, new: dict) -> dict:
     """NEW over OLD, the existing entry: OLD's fields of the transport other
-    than TARGET dropped, every field the user set otherwise kept."""
+    than TARGET dropped, and its credentials unless NEW points at the same
+    origin; every field the user set otherwise kept."""
     shape = SHAPES[kind]
     leaving = (shape.stdio if target == "http" else shape.http) | shape.stale
+    if isinstance(old, dict) and not same_origin(entry_url(kind, old), entry_url(kind, new)):
+        leaving |= shape.credentials
     kept = {key: value for key, value in old.items() if key not in leaving} if isinstance(old, dict) else {}
     return {**kept, **new}
+
+
+def same_origin(url: "str | None", other: "str | None") -> bool:
+    """Whether URL and OTHER have one origin: scheme, host and port, a
+    default port named or not. No URL has none."""
+    first, second = _origin(url), _origin(other)
+    return first is not None and first == second
+
+
+def _origin(url: "str | None") -> "tuple | None":
+    try:
+        parts = urllib.parse.urlsplit((url or "").strip())
+        port = parts.port or {"http": 80, "https": 443}.get(parts.scheme.lower())
+    except ValueError:  # a port that is no number
+        return None
+    return (parts.scheme.lower(), parts.hostname, port) if parts.hostname else None
 
 
 def entry_for(kind: str, target: Target, old: object) -> dict:

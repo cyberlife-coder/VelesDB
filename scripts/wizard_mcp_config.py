@@ -152,6 +152,12 @@ JSON_LAYOUTS = {
 }
 
 
+def entry_url(kind: str, entry: dict) -> "str | None":
+    """The URL ENTRY, a velesdb-memory entry of a harness of KIND, points at."""
+    layout = JSON_LAYOUTS.get(kind)
+    return layout.url(entry) if layout else _field("url")(entry)
+
+
 class ConfigText(NamedTuple):
     """A config's text, and how its file spells it: a UTF-8 BOM (Windows
     editors add one) and CRLF line endings, which `text` reads as "\n"."""

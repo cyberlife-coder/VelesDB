@@ -1451,9 +1451,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is removed in the same write), else in the V1 `mcp.<name>` form every OpenCode
   version reads, where a new entry goes too. OpenCode's remote entry says
   `oauth: false`: OpenCode turns OAuth on for remote servers by default and the
-  daemon has none, so an entry with OAuth on is rewired (`http+oauth->http`),
-  and an `identity` (whose token OpenCode sends as a bearer token) is dropped:
-  the local daemon is never sent it.
+  daemon has none, so an entry with OAuth on is rewired (`http+oauth->http`).
+  One rule holds for every client, both Cline forms included: a rewire to
+  another origin (scheme, host, port) drops every credential bound to the old
+  URL — `headers`, Codex's `bearer_token_env_var` and `http_headers`, Vibe's
+  `api_key_*`, Cline's and Cursor's OAuth settings, OpenCode's `identity`
+  (whose token it sends as a bearer token) — so the local daemon is never sent
+  a foreign credential; a rewire within the same origin keeps them.
 - **Each client gets the entry it reads** (install wizard, 2026-12-18). Every
   JSON client used to get `{"url", "type": "http"}` in daemon mode. Claude
   Desktop never reads a URL entry, so the wizard replaced the working
