@@ -429,7 +429,7 @@ class NoOpEditCannotProduceAGreenCheckTests(unittest.TestCase):
                 )
 
     def test_exactly_one_step_produces_the_verdict(self) -> None:
-        """The chain stands down exactly when the MIRROR ran — bound by its id.
+        r"""The chain stands down exactly when the MIRROR ran — bound by its id.
 
         The first version matched `steps\.\w+\.conclusion`, any identifier.
         Renaming the mirror's `id:` without its reference then made the
