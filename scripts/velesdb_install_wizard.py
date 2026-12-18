@@ -509,7 +509,8 @@ def _harness_action(h: dict, target: str, url: "str | None") -> "dict | None":
         return None
     if h.get("cli_missing"):
         return {"step": "skip", "harness": h["name"], "detail": NO_CLAUDE_CLI}
-    return {"step": "wire", "harness": h["name"], "from": h["velesdb_memory_entry"] or "absent", "to": target}
+    return {"step": "wire", "harness": h["name"], "from": h["velesdb_memory_entry"] or "absent", "to": target,
+            "from_url": h.get("velesdb_memory_url"), "to_url": url}
 
 
 def daemon_url(port: int) -> str:
@@ -567,10 +568,15 @@ def _entry_label(harness: dict) -> str:
 def _action_line(action: dict) -> str:
     line = f"{action['step']}: {action.get('harness', action.get('detail', ''))}"
     if action.get("from"):
-        line += f" {action['from']}->{action['to']}"
+        line += f" {_endpoint(action['from'], action.get('from_url'))}->{_endpoint(action['to'], action.get('to_url'))}"
     elif action.get("harness") and action.get("detail"):
         line += f" — {action['detail']}"
     return line.strip()
+
+
+def _endpoint(mode: str, url: "str | None") -> str:
+    """A wire action's side, with its URL: a port change then reads as one."""
+    return f"{mode} ({url})" if url else mode
 
 
 def _print_harnesses(plan: dict) -> None:

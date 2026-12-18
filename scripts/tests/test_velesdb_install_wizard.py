@@ -694,6 +694,19 @@ class WiredToThisDaemonTests(unittest.TestCase):
         self.assertEqual(len(wires), 8, wires)
         self.assertEqual([a for a in self._plan(18090)["actions"] if a["step"] == "wire"], [])
 
+    def test_a_rewire_shows_the_url_it_leaves_and_the_one_it_wires(self):
+        self._every_harness_on(self.OLD)
+        self._write(".cursor/mcp.json", json.dumps({"mcpServers": {"velesdb-memory": {"command": "/bin/vm"}}}))
+        plan = self._plan(18091)
+        wires = {a["harness"]: a for a in plan["actions"] if a["step"] == "wire"}
+        self.assertEqual((wires["zed"]["from_url"], wires["zed"]["to_url"]), (self.OLD, self.NEW))
+        self.assertEqual(mod._action_line(wires["zed"]), f"wire: zed http ({self.OLD})->http ({self.NEW})")
+        self.assertEqual(mod._action_line(wires["cursor"]), f"wire: cursor stdio->http ({self.NEW})")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            mod.print_plan(plan)
+        self.assertIn(f"codex http ({self.OLD})->http ({self.NEW})", out.getvalue())
+
     def test_an_sse_entry_is_judged_by_its_url(self):
         cfg = self._write(".cursor/mcp.json", "{}")
         for url, rewired in ((self.NEW.replace("/mcp", "/sse"), True), (self.NEW, False)):

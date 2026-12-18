@@ -1373,7 +1373,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "Already wired" now means wired to this daemon's
   `https://127.0.0.1:<port>/mcp`, for every harness: an `http` or `sse` entry
   pointing anywhere else, such as the previous port after `--port` changed, is
-  rewired, where any `http` entry used to count as wired whatever its URL. A
+  rewired, where any `http` entry used to count as wired whatever its URL;
+  the plan shows why, naming both URLs, `http (<old>)->http (<new>)`, where
+  it printed `http->http`. A
   harness config the wizard cannot read — not UTF-8, not valid JSON or TOML,
   or whose root or server table has the wrong type (a list in a hand-edited
   Zed or OpenCode config) — is shown in the plan as refused, with the reason,
