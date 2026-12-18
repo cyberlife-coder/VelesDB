@@ -108,22 +108,23 @@ class BumperLineTests(unittest.TestCase):
         self.assertIn("a stamp removed", out)
 
     def test_a_line_that_names_a_memory_version_as_history_is_not_caught_up(self):
-        # r4 M1: no bumper writes these lines, so no edit of them is one.
+        # r4 M1: no bumper writes these lines. Round 15 (L4): a version named
+        # in prose is prose on both trains, so the page states its history.
         for rel, line in self.HISTORY.items():
-            old, new = line.format("0.12.0", "3.12.0"), line.format("0.18.0", "0.18.0")
+            old, new = line.format("0.12.0", "3.12.0"), line.format("0.13.0", "3.12.0")
             with self.subTest(page=rel):
                 self.assertEqual(bump.release_rewrite(old, ROOT / rel, bump.memory_page_formats((rel,), {rel}), "0.18.0", SOME_DAY), old)
-                out = self.refused({rel: "# Page\n\n" + old}, {rel: "# Page\n\n" + new})
-                self.assertIn(rel, out)
+                self.assertEqual(self.verdict({rel: "# Page\n\n" + old}, {rel: "# Page\n\n" + new}), self.PASSED)
 
-    def test_a_line_that_names_a_memory_tag_as_history_is_held(self):
-        # r6 L2: `velesdb-memory-v0.14.1`, a tag named as history, was not
-        # read by name (the name stops before `-v`), so its edit passed.
+    def test_a_line_that_names_a_memory_tag_as_history_is_prose(self):
+        # r6 L2 held a tag named as history by name; round 15 (L4): history
+        # is prose on both trains, and no bumper writes it.
         rel = "docs/guides/MCP_SERVER_SETUP.md"
         page = {rel: "# Setup\n\nFixed in the `velesdb-memory-v0.14.1` release.\n"}
+        self.assertEqual(bump.release_rewrite(page[rel], ROOT / rel, bump.memory_page_formats((rel,), {rel}), "0.19.0", SOME_DAY), page[rel])
         for edit in ("0.14.2", "0.19.0"):
             with self.subTest(edit=edit):
-                self.refused(page, {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', rel: page[rel].replace("0.14.1", edit)})
+                self.assertEqual(self.verdict(page, {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', rel: page[rel].replace("0.14.1", edit)}), self.PASSED)
 
     def test_a_minimum_is_a_floor_the_release_leaves_alone(self):
         # Round 10: `Requires velesdb-wasm X.Y.Z or later` names the oldest
@@ -155,9 +156,9 @@ class BumperLineTests(unittest.TestCase):
 
     def test_a_stamp_moved_past_another_stamp_is_refused(self):
         # The page holds its stamps in the order of the base.
-        rel = "docs/GUIDE.md"
-        core, memory = "Applies to: velesdb-core 8.2.0\n", "velesdb-memory 0.18.0 ships it.\n"
-        out = self.refused({rel: "# Guide\n\n" + core + memory}, {rel: "# Guide\n\n" + memory + core})
+        rel = "ROADMAP.md"
+        core, memory = "Applies to: velesdb-core 8.2.0\n", self.CADENCE.format("0.18.0")
+        out = self.refused({rel: "# Roadmap\n\n" + core + memory}, {rel: "# Roadmap\n\n" + memory + core})
         self.assertIn("a stamp moved past another", out)
 
     def test_a_second_copy_of_a_current_stamp_is_accepted(self):
@@ -180,15 +181,16 @@ class BumperLineTests(unittest.TestCase):
         # output; a stale or foreign value, or a day not yet come, is not.
         rel, base = "docs/NEW.md", {"docs/GUIDE.md": "# Guide\n"}
         footer = "# New\n\nText.\n\nLast updated: {} · Applies to: velesdb-core {}\n"
-        for page in (footer.format("2026-11-11", "8.2.0"), "# New\n\nvelesdb-memory 0.18.0 ships it.\n"):
+        memory = "# New\n\nApplies to: velesdb-memory {}\n"
+        for page in (footer.format("2026-11-11", "8.2.0"), memory.format("0.18.0")):
             with self.subTest(page=page):
                 self.assertEqual(self.staged(base, {rel: page}), self.PASSED)
         refused = (
             footer.format("2026-11-11", "8.1.0"),
             footer.format("2026-11-11", "8.2.1"),
             footer.format("2099-01-01", "8.2.0"),
-            "# New\n\nvelesdb-memory 0.17.0 ships it.\n",
-            "# New\n\nvelesdb-memory 0.19.0 ships it.\n",
+            memory.format("0.17.0"),
+            memory.format("0.19.0"),
         )
         for page in refused:
             with self.subTest(page=page):
@@ -254,7 +256,7 @@ class BumperLineTests(unittest.TestCase):
 
     def test_a_stamp_current_at_the_base_is_not_moved_when_its_owner_goes_back(self):
         out = self.refused(
-            {"docs/WASM.md": "The velesdb-wasm 8.2.0 package loads it.\n"},
-            {"Cargo.toml": 'version = "8.1.0"\n', "docs/WASM.md": "The velesdb-wasm 8.1.0 package loads it.\n"},
+            {"docs/PIN.md": 'velesdb-core = "8.2.0"\n'},
+            {"Cargo.toml": 'version = "8.1.0"\n', "docs/PIN.md": 'velesdb-core = "8.1.0"\n'},
         )
         self.assertIn("no owning version changes", out)

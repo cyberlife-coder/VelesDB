@@ -127,11 +127,6 @@ class BumperPolicyTests(unittest.TestCase):
                 repo.write({"docs/X.md": "# X\n\n" + after})
                 self.assertEqual(repo.verdict(), self.PASSED)
 
-    def test_a_memory_version_named_as_history_is_still_held(self):
-        repo = self.repo({"docs/X.md": "# X\n\nIt was introduced in velesdb-memory 0.14.0.\n"})
-        repo.write({"docs/X.md": "# X\n\nIt was introduced in velesdb-memory 0.15.0.\n"})
-        self.assertEqual(repo.verdict()[0], 1)
-
     def test_a_release_run_on_a_day_after_the_last_commit_passes(self):
         # r6 M2: the bound was HEAD's committer date, so a release bumped and
         # checked before it is committed, on a later day, was refused.

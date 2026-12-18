@@ -16,30 +16,31 @@ Two modes:
     excluded — they are governed by check-changelog-zones.py) are written by
     a bumper, and only a bumper: `scripts/bump_version.py` for the workspace
     train, `scripts/bump_version.py --memory` for the memory train. A stamp
-    is an occurrence the bumpers' own locators find on the page: a line a
-    rule of a train writes (the page's targets, and the sweep when the docs
-    freshness guard reads the page), known by its train and rule, and each
-    memory version the page names by name, history included, which no bumper
-    writes and no edit may move. The train is the locator's, never a name
-    read on the line. The head holds the occurrences of the base in the
-    same order: a stamp removed, or moved past another, is refused, and
-    prose is not read. A stamp the head adds (a new line, a new page) is
-    accepted when it is what the bumpers write at the head's versions: its
-    line is one they leave as it is, a memory version it names is the one
-    the train declares, and a date it carries is not after the UTC day the
-    guard runs; any other added stamp is refused. Each other head occurrence is
-    the line the bumpers write from its base occurrence at the version each
-    owner declares at the head, both trains composed on a line they share;
-    where a rule dates the line, which it does only when the line's version
-    moves, the day is one that exists, not before the page's, not after the
-    UTC day the guard runs (the bumpers' clock), and any other date is kept.
-    A release is therefore accepted, and so is a stale line brought up by
-    running the bumper at the current version. Last, both bumpers run at the
-    head's own versions over every Markdown page of the head tree
-    (CHANGELOGs aside) change nothing: a stale stamp is refused wherever it
-    stands, on a page the diff does not touch too. A page that is renamed adds
-    no stamp; one rewritten past the similarity git pairs names by reads as
-    a new page.
+    is a line in a stamp's shape, found by the bumpers' own locators: a line
+    a rule of a train writes (the page's targets, and the sweep when the docs
+    freshness guard reads the page), known by its train and rule. A version
+    named in prose is prose, on both trains: the prose claims of the sweep
+    are not stamps, and a version a sentence names as history (a migration
+    note, an ADR) is the page's to state. The train is the locator's, never
+    a name read on the line. The head holds the stamps of the base in the
+    same order: a stamp removed, or moved past another, is refused. A stamp
+    the head adds (a new line, a new page) is accepted when it is what the
+    bumpers write at the head's versions (its line is one they leave as it
+    is) and a date it carries is not after the UTC day the guard runs; any
+    other added stamp is refused. Each other head stamp is the line the
+    bumpers write from its base stamp at the version each owner declares at
+    the head, both trains composed on a line they share; where a rule dates
+    the line, which it does only when the line's version moves, the day is
+    one that exists, not before the page's, not after the UTC day the guard
+    runs (the bumpers' clock), and any other date is kept. A release is
+    therefore accepted, and so is a stale line brought up by running the
+    bumper at the current version. Last, both bumpers run at the head's own
+    versions over every Markdown page of the head tree (CHANGELOGs aside)
+    change nothing: a stale
+    stamp, or a stale current claim in prose, is refused wherever it stands,
+    on a page the diff does not touch too. A page that is renamed adds no
+    stamp; one rewritten past the similarity git pairs names by reads as a
+    new page.
 
 Also refuses a hardcoded `X.Y.Z` literal inside a `contains(...)` assertion
 in Rust test files — the serve_tests.rs "8.1.0" that failed the back-merge
@@ -63,44 +64,8 @@ from typing import NamedTuple
 #: crate name is no stamp.
 _TRIPLE = r"\d+\.\d+\.\d+\b(?!\.\d)"
 
-#: The two trains that own a version, and the packages of each by the name a
-#: page gives them: a crate that takes the workspace version, the word
-#: `workspace` itself, and the `velesdb-memory` crate with its Node addon,
-#: which declare their own (`StampPatternTests` reads the manifests).
+#: The two trains that own a version.
 WORKSPACE, MEMORY = "workspace", "memory"
-PACKAGES = {
-    "velesdb-core": WORKSPACE,
-    "velesdb-server": WORKSPACE,
-    "velesdb-cli": WORKSPACE,
-    "velesdb-wasm": WORKSPACE,
-    "velesdb-python": WORKSPACE,
-    "velesdb-migrate": WORKSPACE,
-    "velesdb-mobile": WORKSPACE,
-    "velesdb-rustdoc-guard": WORKSPACE,
-    "tauri-plugin-velesdb": WORKSPACE,
-    "workspace": WORKSPACE,
-    "velesdb-memory": MEMORY,
-    "velesdb-memory-node": MEMORY,
-    "velesdb-node": MEMORY,
-}
-
-_MEMORY_NAME = r"\b(?:" + "|".join(name for name, owner in PACKAGES.items() if owner == MEMORY) + r")(?![\w-])"
-#: A line naming a version of the memory train, held by name whether its
-#: bumper writes it or it names the version as history: a version one of its
-#: names introduces, with nothing between them but what a page puts there (a
-#: closing back-tick, a table border, blanks, an opening parenthesis) or the
-#: `@` of a package spec; the `` `<name> vX.Y.Z` · Last updated: `` footer
-#: of its README; or its release tag, `velesdb-memory-vX.Y.Z`. A version glued to a letter is not one (`v0.18.0` in prose
-#: names a release by its tag), and a version further on the line is not
-#: introduced by the name. Every part matches within one line (blanks are
-#: `[ \t]`, never `\s`), so a match starts on the line it stamps.
-MEMORY_STAMP_RE = re.compile(
-    r"(?im)(?:"
-    + _MEMORY_NAME + r"(?:`?(?:[ \t]*\|)?[ \t]*\(?|@)(" + _TRIPLE + r")|"
-    r"^[ \t]*`" + _MEMORY_NAME + r" v(" + _TRIPLE + r")` · Last updated:|"
-    r"\bvelesdb-memory-v(" + _TRIPLE + r")"
-    r")"
-)
 #: Any dotted triple of a line, `v` prefix or not: how a line is asked whether
 #: it carries the version a release moved to.
 ANY_TRIPLE_RE = re.compile(r"(?<![\d.])" + _TRIPLE)
@@ -121,6 +86,9 @@ def _load_bumper():
 
 
 BUMPER = _load_bumper()
+#: The rules that rewrite a version a sentence names: prose on both trains,
+#: which the bumpers keep current and no diff is held to.
+PROSE_FORMATS = frozenset({BUMPER.RULE_FOR_CLAIM["prose-core-version"], BUMPER.MEMORY_RULE_FOR_CLAIM["prose-memory-version"]})
 #: Two releases no line carries both of. A line one of them rewrites is a line
 #: the release writes, whatever version and date it holds today.
 PROBES = (("0.0.0", datetime.date(1970, 1, 1)), ("1.1.1", datetime.date(2000, 2, 2)))
@@ -301,24 +269,6 @@ def owning_versions(root: Path, base: str) -> Verdict:
     return Verdict(current, expected, released)
 
 
-def memory_names(text: str) -> "list[int]":
-    """The 0-based line of each memory version `text` names by name, one per name.
-
-    Read by name, and only to refuse: such a version is one a bumper writes,
-    or one a page names as history (`since velesdb-memory 0.14.1`, the
-    `velesdb-memory-v0.14.1` tag), which no bumper writes and no edit may
-    move. A floor (`velesdb-memory 0.14.0 or later`) is prose, on this train
-    as on the workspace's: the docs freshness guard's test, which the
-    bumpers apply.
-    """
-    return [text.count("\n", 0, m.start()) for m in _memory_matches(text)]
-
-
-def _memory_matches(text: str) -> "list[re.Match[str]]":
-    floor = BUMPER.load_guard().is_minimum_version_reference
-    return [m for m in MEMORY_STAMP_RE.finditer(text) if not floor(text, m)]
-
-
 def _undated(line: str) -> str:
     """The line with its date set aside: the day a release runs is no diff's to know."""
     return BUMPER._stamp_date(line, SOME_DAY)
@@ -358,9 +308,9 @@ class Page(NamedTuple):
         return sorted({n for version, date in PROBES for n, (old, new) in enumerate(zip(lines, BUMPER.release_rewrite(text, self.path, [fmt], version, date).split("\n"))) if old != new})
 
     def occurrences(self, text: str) -> "list[Occurrence]":
-        """The stamps of `text` in page order: each line a rule of a train writes, by rule, and each memory version named by name."""
-        found = [Occurrence(n, f"{owner}:{fmt}") for owner, formats in self.formats.items() for fmt in dict.fromkeys(formats) for n in self.rule_lines(text, fmt)]
-        return sorted(found + [Occurrence(n, f"{MEMORY}:named") for n in memory_names(text)])
+        """The stamps of `text` in page order: each line a rule of a train writes, by rule; prose claims aside."""
+        owned = [(owner, fmt) for owner, formats in self.formats.items() for fmt in dict.fromkeys(formats) if fmt not in PROSE_FORMATS]
+        return sorted(Occurrence(n, f"{owner}:{fmt}") for owner, fmt in owned for n in self.rule_lines(text, fmt))
 
     def expected(self, text: str, versions: "dict[str, str]") -> "tuple[list[str], set[int]]":
         """What the bumpers write from `text` at `versions`, and the lines they date.
@@ -414,15 +364,15 @@ def page_refusals(page: Page, base_text: str, now_text: str, verdict: Verdict) -
     """(line, why) for each stamp of the page the head does not hold as the bumpers write it.
 
     A stamp is an occurrence a bumper's own locator finds (a rule of a
-    train), or a memory version named by name. The head holds the
-    occurrences of the page the bumpers write from the base at the head's
-    versions, in the same order (a rule a release applies may drop one, as
-    the roadmap header's clause), and each head occurrence is the line the
-    bumpers write there. Prose is not read.
+    train), prose claims aside. The head holds the occurrences of the page
+    the bumpers write from the base at the head's versions, in the same
+    order (a rule a release applies may drop one, as the roadmap header's
+    clause), and each head occurrence is the line the bumpers write there.
+    Prose is not read.
     """
     written, free = page.expected(base_text, verdict.expected)
     sides = Sides(base_text.split("\n"), written, now_text.split("\n"), page.occurrences("\n".join(written)), page.occurrences(now_text))
-    sides, added = _additions(sides, page.written(now_text, verdict.current, BUMPER.release_day()), verdict)
+    sides, added = _additions(sides, page.written(now_text, verdict.current, BUMPER.release_day()))
     if [o.kind for o in sides.was] != [o.kind for o in sides.held]:
         return added + _set_refusals(sides)
     trains = _trains_by_line(sides.was)
@@ -430,19 +380,19 @@ def page_refusals(page: Page, base_text: str, now_text: str, verdict: Verdict) -
     return added + [(line, why) for line, why in judged if why]
 
 
-def _additions(sides: Sides, head: "list[str]", verdict: Verdict) -> "tuple[Sides, list[tuple[str, str]]]":
+def _additions(sides: Sides, head: "list[str]") -> "tuple[Sides, list[tuple[str, str]]]":
     """The sides without the stamps the head adds, and each added stamp that is not the bumpers' output.
 
     A head holding more stamps of a rule than the bumpers write from the
     base adds the surplus: those on lines the diff inserts first, then the
     last. An added stamp is accepted when its line is what the bumpers write
-    at the head's versions (`head`: the line they leave as it is), naming
-    the version its train declares, on a day that has come.
+    at the head's versions (`head`: the line they leave as it is), on a day
+    that has come.
     """
     added = _surplus(sides, _inserted_lines(sides.written, sides.now))
     refused = {}
     for occurrence in (sides.held[n] for n in added):
-        why = _added_why(occurrence, sides.now[occurrence.line], head[occurrence.line], verdict)
+        why = _added_why(sides.now[occurrence.line], head[occurrence.line])
         if why:
             refused[sides.now[occurrence.line]] = ADDED.format(occurrence.kind, why)
     return sides._replace(held=[o for n, o in enumerate(sides.held) if n not in added]), list(refused.items())
@@ -464,19 +414,14 @@ def _inserted_lines(written: "list[str]", now: "list[str]") -> "set[int]":
     return {n for tag, _, _, start, end in matcher.get_opcodes() if tag == "insert" for n in range(start, end)}
 
 
-def _added_why(occurrence: Occurrence, line: str, head: str, verdict: Verdict) -> str:
+def _added_why(line: str, head: str) -> str:
     """Why an added stamp is not the bumpers' output at the head's versions, or "".
 
-    The bumpers leave the line as it is, every memory version it names by
-    name is the one the memory train declares (no bumper writes an older
-    one), and a date it carries is not after the UTC day the guard runs.
+    The bumpers leave the line as it is, and a date it carries is not after
+    the UTC day the guard runs.
     """
     if line != head:
         return f"they write {head.strip()!r}"
-    named = {next(filter(None, m.groups())) for m in _memory_matches(line)} if occurrence.kind == f"{MEMORY}:named" else set()
-    stray = sorted(named - {verdict.current.get(MEMORY)})
-    if stray:
-        return f"it names velesdb-memory {stray[0]} where {TRAIN[MEMORY]} declares {verdict.current.get(MEMORY)}"
     return _off_day(line, "", BUMPER.release_day()) if BUMPER.stamp_date_of(line) else ""
 
 

@@ -5,15 +5,15 @@ from __future__ import annotations
 import contextlib
 import datetime
 import io
-import re
 import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.tests.version_stamps_fixture import ROOT, SCRIPT_PATH, StampRepo, bump, mod
+from scripts.tests.version_stamps_fixture import ROOT, StampRepo, bump, mod
 from scripts.tests.version_stamps_bumper_cases import BumperLineTests  # noqa: F401  (collected by discovery)
 from scripts.tests.version_stamps_policy_cases import BumperPolicyTests  # noqa: F401  (collected by discovery)
 from scripts.tests.version_stamps_edge_cases import GuardEdgeTests  # noqa: F401  (collected by discovery)
+from scripts.tests.version_stamps_prose_cases import ProseRuleTests  # noqa: F401  (collected by discovery)
 
 
 class FooterTests(unittest.TestCase):
@@ -99,36 +99,13 @@ class HardcodedAssertTests(unittest.TestCase):
 
 
 class StampPatternTests(unittest.TestCase):
-    """What the memory train calls a stamp: no script writes it, so the guard reads it by name."""
-
-    def test_a_memory_name_beside_a_version_is_a_stamp(self):
-        for line in ("velesdb-memory 0.18.0.", "currently velesdb-node 0.18.0", "npm `@wiscale/velesdb-memory-node@0.18.0`",
-                     "`velesdb-memory v0.18.0` · Last updated: 2026-11-02 · [Report a docs error](https://example.test)"):
-            self.assertIsNotNone(mod.MEMORY_STAMP_RE.search(line), line)
+    """What a line's versions are: a dotted triple, not part of a longer run."""
 
     def test_an_ipv4_address_is_not_a_version(self):
         # README.md names `velesdb-memory` and https://127.0.0.1:18090 on one line;
         # the dotted quad held `127.0.0` and `0.0.1` as two fake versions.
         line = "A missing `velesdb-memory` is installed, then `https://127.0.0.1:18090/health` answers."
-        self.assertIsNone(mod.MEMORY_STAMP_RE.search(line))
-
-    def test_a_version_glued_to_a_v_in_prose_is_not_a_memory_stamp(self):
-        line = "`velesdb-node v0.18.0` is the first release with the batch API."
-        self.assertIsNone(mod.MEMORY_STAMP_RE.search(line), line)
-
-    def test_a_memory_release_tag_is_read_by_name(self):
-        # r6 L2: a tag named as history is held like any memory history line.
-        self.assertEqual(mod.MEMORY_STAMP_RE.search("velesdb-memory-v0.18.0 is the tag").group(3), "0.18.0")
-
-    def test_every_crate_of_the_workspace_is_a_name_a_stamp_may_carry(self):
-        # A crate that takes the workspace version belongs to the workspace
-        # train, one that declares its own to the memory train.
-        root = SCRIPT_PATH.parent.parent
-        for manifest in sorted(root.glob("crates/*/Cargo.toml")):
-            package = manifest.read_text(encoding="utf-8").split("[package]", 1)[1].split("\n[", 1)[0]
-            inherited = re.search(r"(?m)^version(\.workspace\s*=\s*true|\s*=\s*\{\s*workspace\s*=\s*true)", package)
-            owner = mod.WORKSPACE if inherited else mod.MEMORY
-            self.assertEqual(mod.PACKAGES.get(manifest.parent.name), owner, manifest.parent.name)
+        self.assertEqual(mod.ANY_TRIPLE_RE.findall(line), [])
 
 
 #: Two releases no line carries both of, as the oracle of "a line the release writes".
@@ -205,12 +182,18 @@ class ReleaseLineTests(unittest.TestCase):
                     self.assert_hand_edit_refused(rel, text, number)
 
     def test_a_hand_edit_of_a_line_each_swept_rule_rewrites_is_refused(self):
+        # A prose claim is rewritten by the sweep and owned by no diff (round 15, L4).
         self.assertEqual(set(bump.SWEPT_FORMATS), set(SWEPT_SAMPLES))
         for fmt, line in SWEPT_SAMPLES.items():
             text = f"# Guide\n\n{line}\n"
             with self.subTest(fmt=fmt):
                 self.assertEqual({3}, rewritten(text, ROOT / "docs/GUIDE.md", [fmt]))
-                self.assert_hand_edit_refused("docs/GUIDE.md", text, 3)
+                if fmt in mod.PROSE_FORMATS:
+                    repo = self.repo({"docs/GUIDE.md": text})
+                    repo.write({"docs/GUIDE.md": text.replace(line, hand_edit(line))})
+                    self.assertEqual(repo.verdict(), (0, "PASSED: version stamps are single-sourced.\n"))
+                else:
+                    self.assert_hand_edit_refused("docs/GUIDE.md", text, 3)
 
     def test_the_date_of_a_guide_header_is_a_stamp(self):
         # The review's probe: only the date of `*Version X -- Last updated: D*` edited.
@@ -298,6 +281,8 @@ class DiffModeTests(unittest.TestCase):
     FOOTER = "Last updated: 2026-11-11 · Applies to: velesdb-core {}\n"
     MEMORY_FOOTER = "`velesdb-memory v{}` · Last updated: 2026-11-02 · [Report](https://example.test)\n"
     NODE_FOOTER = "`velesdb-node v{0}` (npm `@wiscale/velesdb-memory-node@{0}`) · Applies to: velesdb-core {1}\n"
+    #: A named memory stamp: the roadmap's cadence line, which the memory bumper writes.
+    CADENCE = "`velesdb-memory` ({}) versions and releases on its own 0.x cadence.\n"
 
     def repo(self, files: "dict[str, str]") -> StampRepo:
         directory = tempfile.TemporaryDirectory()
@@ -322,30 +307,30 @@ class DiffModeTests(unittest.TestCase):
         self.assertEqual(repo.verdict(), (0, "PASSED: version stamps are single-sourced.\n"))
 
     def test_a_release_does_not_cover_a_stamp_left_on_another_value(self):
-        repo = self.repo({"docs/GUIDE.md": self.FOOTER.format("8.2.0"), "docs/WASM.md": "velesdb-wasm 8.2.0 loads it.\n"})
+        repo = self.repo({"docs/GUIDE.md": self.FOOTER.format("8.2.0"), "docs/PIN.md": 'velesdb-core = "8.2.0"\n'})
         repo.write({
             "Cargo.toml": 'version = "8.3.0"\n',
             "docs/GUIDE.md": self.FOOTER.format("8.3.0"),
-            "docs/WASM.md": "velesdb-wasm 8.2.1 loads it.\n",
+            "docs/PIN.md": 'velesdb-core = "8.2.1"\n',
         })
         code, out = repo.verdict()
         self.assertEqual(code, 1, out)
-        self.assertIn("docs/WASM.md", out)
+        self.assertIn("docs/PIN.md", out)
         self.assertIn("8.2.1", out)
         self.assertNotIn("docs/GUIDE.md", out)
 
     def test_a_release_does_not_cover_a_line_that_does_not_carry_its_version(self):
         # The memory stamp is right, and nothing on the line moved with the
         # release: the edit is a hand edit that happens to sit in its diff.
-        repo = self.repo({"docs/GUIDE.md": self.FOOTER.format("8.2.0"), "docs/MEM.md": "velesdb-memory 0.18.0 ships it.\n"})
+        repo = self.repo({"docs/GUIDE.md": self.FOOTER.format("8.2.0"), "ROADMAP.md": self.CADENCE.format("0.18.0")})
         repo.write({
             "Cargo.toml": 'version = "8.3.0"\n',
             "docs/GUIDE.md": self.FOOTER.format("8.3.0"),
-            "docs/MEM.md": "velesdb-memory 0.18.0 ships it, reworded.\n",
+            "ROADMAP.md": self.CADENCE.format("0.18.0").replace(" cadence.", " cadence, reworded."),
         })
         code, out = repo.verdict()
         self.assertEqual(code, 1, out)
-        self.assertIn("docs/MEM.md", out)
+        self.assertIn("ROADMAP.md", out)
         self.assertNotIn("docs/GUIDE.md", out)
 
     def test_a_memory_release_moves_its_own_stamps_and_no_other(self):
@@ -382,32 +367,32 @@ class DiffModeTests(unittest.TestCase):
 
     def test_a_workspace_stamp_does_not_take_the_version_of_the_memory_train(self):
         out = self.refused(
-            {"docs/WASM.md": "The velesdb-wasm 8.2.0 package loads it.\n"},
-            {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', "docs/WASM.md": "The velesdb-wasm 0.19.0 package loads it.\n"},
+            {"docs/PIN.md": 'velesdb-core = "8.2.0"\n'},
+            {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', "docs/PIN.md": 'velesdb-core = "0.19.0"\n'},
         )
         self.assertIn("0.19.0 where the workspace declares 8.2.0", out)
 
     def test_a_memory_stamp_does_not_take_the_version_of_the_workspace(self):
         out = self.refused(
-            {"docs/MEM.md": "velesdb-memory 0.18.0 ships it.\n"},
-            {"Cargo.toml": 'version = "8.3.0"\n', "docs/MEM.md": "velesdb-memory 8.3.0 ships it.\n"},
+            {"ROADMAP.md": self.CADENCE.format("0.18.0")},
+            {"Cargo.toml": 'version = "8.3.0"\n', "ROADMAP.md": self.CADENCE.format("8.3.0")},
         )
         self.assertIn("8.3.0 where the memory train declares 0.18.0", out)
 
     def test_every_version_a_name_introduces_on_the_line_is_read(self):
         out = self.refused(
-            {"docs/WASM.md": "velesdb-wasm 8.2.0 loads it.\n"},
-            {"Cargo.toml": 'version = "8.3.0"\n', "docs/WASM.md": "velesdb-wasm 8.3.0 loads it, 7.0.0 did not.\n"},
+            {"docs/PIN.md": 'velesdb-core = "8.2.0"\n'},
+            {"Cargo.toml": 'version = "8.3.0"\n', "docs/PIN.md": 'velesdb-core = "8.3.0"  # 7.0.0 did not\n'},
         )
         # The line the release writes holds one version; the edit added one.
-        self.assertIn("'velesdb-wasm 8.3.0 loads it.'", out)
+        self.assertIn("""'velesdb-core = "8.3.0"'""", out)
 
     def test_the_new_version_under_another_owner_s_name_does_not_cover_the_line(self):
         out = self.refused(
-            {"docs/MEM.md": "velesdb-memory 0.18.0 ships it.\n"},
-            {"Cargo.toml": 'version = "8.3.0"\n', "docs/MEM.md": "velesdb-memory 0.18.0 ships it (see 8.3.0 notes), reworded.\n"},
+            {"ROADMAP.md": self.CADENCE.format("0.18.0")},
+            {"Cargo.toml": 'version = "8.3.0"\n', "ROADMAP.md": self.CADENCE.format("0.18.0").replace(" cadence.", " cadence (see 8.3.0 notes).")},
         )
-        self.assertIn("'velesdb-memory 0.18.0 ships it.'", out)
+        self.assertIn(repr(self.CADENCE.format("0.18.0").strip()), out)
 
     def test_a_version_no_rule_writes_is_no_stamp_on_either_train(self):
         # `currently X.Y.Z` names no package, and no rule of the release writes
@@ -522,17 +507,13 @@ class DiffModeTests(unittest.TestCase):
 
     def test_a_manifest_that_appears_is_not_a_release(self):
         # Nothing was released before it: there is no earlier version to move from.
-        # A line naming a memory version as history, which no bumper writes,
-        # edited to the new manifest's version: no release covers it.
-        history = "velesdb-memory {} as shipped on that date — a different machine.\n"
-        repo = self.repo({"docs/BENCHMARKS.md": self.PAGE + history.format("0.18.0")})
+        repo = self.repo({"docs/GUIDE.md": self.FOOTER.format("8.2.0")})
         repo.git("rm", "-q", "crates/velesdb-memory/Cargo.toml")
         repo.commit("no memory crate")
-        repo.write({"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', "docs/BENCHMARKS.md": self.PAGE + history.format("0.19.0")})
-        repo.git("add", "-A")
-        code, out = repo.verdict()
-        self.assertEqual(code, 1, out)
-        self.assertIn("no owning version changes", out)
+        repo.write({"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n'})
+        verdict = mod.owning_versions(repo.root, "HEAD")
+        self.assertEqual(verdict.released, {})
+        self.assertEqual(verdict.current["memory"], "0.19.0")
 
     def test_a_version_that_goes_back_is_not_a_release(self):
         # A branch cut before a release, diffed against the released base:

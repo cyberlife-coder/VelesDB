@@ -115,14 +115,24 @@ guard reads the page), and runs each rule alone, so a stamp is known by its
 train and its rule. The train is the rule's, never a name read on the line:
 a `velesdb-memory-vX.Y.Z` tag after a `velesdb-core` name is the memory
 train's. A rule added to the script is a stamp the guard holds, with nothing
-else to edit. A memory version a page names by name is a stamp as well,
-history no bumper writes included (`since velesdb-memory X.Y.Z`, its release
-tag `velesdb-memory-vX.Y.Z`): no edit may move it. A floor (`Requires
-velesdb-memory X.Y.Z or later`, `at least velesdb-wasm X.Y.Z`) is prose on
-either train: true at every release, written by no bumper, and read by the
-test the docs freshness guard and the bumpers apply. Every other line is
-prose, and the guard does not read it: a sentence written next to a stamp,
-or a paragraph moved past one, is no stamp edit.
+else to edit.
+
+**One rule for both trains: a version named in prose is prose.** Only a
+stamp's shape is owned: a footer, a label, a header, a pin, an install
+command, a named memory stamp such as the roadmap's cadence line. A version a
+sentence names is not a stamp on either train, whether the sweep keeps it
+current (`The velesdb-wasm X.Y.Z package`, `velesdb-memory X.Y.Z ships it`)
+or the page names it as history (`since velesdb-memory X.Y.Z`, the
+`velesdb-memory-vX.Y.Z` tag a fix shipped in, a migration note, an ADR) or
+as a floor (`Requires velesdb-memory X.Y.Z or later`). So an older version
+in a migration note is accepted, bullets that name history may be
+reordered, and a sentence naming the current version may be deleted, as a
+whole page may. A stale current claim in prose is still refused wherever it
+stands: the docs freshness guard reads it, and the bumpers' idempotence run
+below rewrites it. A `Last updated` footer is a stamp, and only the bumpers
+write it: a docs pull request does not refresh it by hand. Every other line
+is prose, and the guard does not read it: a sentence written next to a
+stamp, or a paragraph moved past one, is no stamp edit.
 
 The head page holds the stamps of the page the bumpers write from the base,
 in the same order (a release may drop one: the workspace release drops the
@@ -130,13 +140,10 @@ roadmap header's clause on the packages published before, and the memory
 version it names): a stamp removed (an edit that rewords a stamp until no
 rule matches it is one), or moved past another stamp, is refused. A stamp
 the head adds (a second copy of a footer, a new sample pinning
-`velesdb-core = "X.Y.Z"`, a new sentence naming the current `VelesDB X.Y.Z`
-on a page the sweep reads, a new page that carries one) is accepted when it
+`velesdb-core = "X.Y.Z"`, a new page that carries one) is accepted when it
 is exactly what the bumpers write at the head's versions: a line both
-bumpers leave as it is, a memory version named by name that is the one the
-memory train declares, and a date not after the UTC day the guard runs. Any
-other added stamp is refused: a stale or foreign value, an older memory
-version named as history, a day not yet come. The rule that a stamp is never
+bumpers leave as it is, and a date not after the UTC day the guard runs. Any
+other added stamp is refused: a stale or foreign value, a day not yet come. The rule that a stamp is never
 set by hand exists to stop wrong values; a current stamp is the bumpers' own
 output, and refusing it would block every new page with an `Applies to:`
 footer. Where the head holds more stamps of a rule than the bumpers write
