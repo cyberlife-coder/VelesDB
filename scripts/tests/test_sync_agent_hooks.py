@@ -389,8 +389,11 @@ class InstallerBehaviour(unittest.TestCase):
         with mock.patch.dict(os.environ, {"HOME": str(self.home)}), mock.patch.object(
             installer.os, "replace", side_effect=fail_final_swap
         ):
-            with self.assertRaisesRegex(OSError, "injected final-swap failure"):
+            with self.assertRaises(installer.WriteFailed) as raised:
                 installer.install_scripts("claude")
+
+        self.assertIn("injected final-swap failure", str(raised.exception.__cause__))
+        self.assertTrue(raised.exception.undone, "the replaced tree is back")
 
         self.assertEqual((self.hooks / "stop.sh").read_text(encoding="utf-8"), old_stop)
         self.assertEqual(local.read_text(encoding="utf-8"), "# machine-only hook guidance\n")
@@ -416,8 +419,11 @@ class InstallerBehaviour(unittest.TestCase):
         with mock.patch.dict(os.environ, {"HOME": str(self.home)}), mock.patch.object(
             installer.os, "replace", side_effect=race_final_swap
         ):
-            with self.assertRaisesRegex(OSError, "injected target race"):
+            with self.assertRaises(installer.WriteFailed) as raised:
                 installer.install_scripts("claude")
+
+        self.assertIn("injected target race", str(raised.exception.__cause__))
+        self.assertFalse(raised.exception.undone, "a tree it did not put there is left alone")
 
         recovery = list(self.hooks.parent.glob(".velesdb-memory.previous-*"))
         self.assertEqual(len(recovery), 1, recovery)

@@ -2802,8 +2802,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   place only once every host is staged, a failure undoes the moves and the
   directories it created, and the `OSError` is a named refusal that says
   `DIR` is as it was (or, if it could not be put back, says so), naming
-  the path being written when the error names none (review r6: it said
-  `(None)`). An interrupt (Ctrl-C) part way is undone the same way and then
+  the host tree being written under `DIR` (review r6: it said `(None)`;
+  review r7: it named the `.staging-*` path, gone by then). An interrupt (Ctrl-C) part way is undone the same way and then
   ends the run as before; it used to leave the trees moved so far. Staging
   inside `DIR` (review r6) means the moves never cross filesystems — a
   `DIR` that is a mount point, such as a tmpfs, failed every move with
@@ -2823,6 +2823,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by-hand blocks chain their steps with `&&`, so a step that fails ends the
   block instead of being followed by a copy into the hooks directory; a test
   replays both blocks with a failing `mktemp` and finds nothing written.
+
+- **Agent hooks: the installer says what it failed to write, what it
+  removed, and where `--client all` stopped** (tooling, 2026-12-18; review
+  r7). `scripts/sync-agent-hooks.py` described a failed write three ways:
+  it filled the error's file name in place, printed a `shutil.Error` from a
+  failed copy as its whole list of entries, and named the path the error
+  happened on, such as a `.staging-*` directory already removed. One
+  function (`describe_failure` in `scripts/agent_hooks_staging.py`) now
+  says it for `--install`, `--uninstall` and `--stage`: the error's own
+  reason (for a failed copy, the first file's, such as `No space left on
+  device`), then the destination you will look at. The mode a message names
+  is the one given: a `--check` that cannot read a registry says `--check`,
+  not `--install`. An install that fails writing the registry puts the hook
+  tree back as it was, and `--client all` stopped by a failure now lists,
+  after the refusal, the clients installed (or uninstalled), the one rolled
+  back or left part way, and those not attempted. `--check` refuses a
+  shared library that is malformed or not UTF-8 by name, as an install
+  does, instead of ending in a traceback. `--uninstall` leaves a registry
+  holding no entry of ours alone (no rewrite, no `.velesdb-backup`), needs
+  write access only where something of ours is, and reports what it
+  removed — `removed N shipped hook file(s)` and `removed M entr(y/ies)`
+  with the registry's full path, or `nothing to remove` — instead of the
+  counts it would have removed. A missing hook source tree reads the same
+  in every mode: `<path> is not a directory: the repository has no <host>
+  hook tree`.
 
 - **Integrations: the tables and test commands say what the packages do**
   (integrations, 2026-12-14). `integrations/README.md` described payloads

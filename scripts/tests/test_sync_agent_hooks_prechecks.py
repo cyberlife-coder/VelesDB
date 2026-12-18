@@ -216,17 +216,18 @@ class EveryDirectoryWrittenInIsCheckedFirst(unittest.TestCase):
         self.assertEqual(err, f"--install --client codex: Permission denied ({self.home / '.codex' / 'hooks.json'})\n")
 
     def test_a_failed_write_ends_the_run_before_the_next_client(self) -> None:
-        real = self.installer.module.install_scripts
+        real = self.installer.module._stage_with_local_layer
 
-        def codex_cannot(client: str = "claude") -> None:
+        def codex_cannot(client: str, target: Path, staging: Path) -> None:
             if client == "codex":
                 raise OSError(errno.EROFS, "Read-only file system", "/somewhere/codex")
-            real(client)
+            real(client, target, staging)
 
-        self.installer.patch(self, "install_scripts", codex_cannot)
+        self.installer.patch(self, "_stage_with_local_layer", codex_cannot)
         code, out, err = self.installer.main("--install", "--client", "all")
         self.assertEqual(code, 1, out + err)
-        self.assertEqual(err, "--install --client codex: Read-only file system (/somewhere/codex)\n")
+        tree = self.home / ".codex" / "hooks" / "velesdb-memory"
+        self.assertTrue(err.startswith(f"--install --client codex: Read-only file system ({tree})\n"), err)
         self.assertFalse((self.home / ".codeium").exists(), "no client after the failure is written")
 
 

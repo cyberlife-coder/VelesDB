@@ -168,7 +168,7 @@ class ClientAllChecksEveryDestinationFirst(unittest.TestCase):
             code = installer.main(["--install", "--client", "all"])
 
         self.assertEqual(code, 1)
-        self.assertIn(f"{missing} is missing from the repository", stderr.getvalue())
+        self.assertIn(f"{missing} is not a directory: the repository has no devin hook tree", stderr.getvalue())
         self.assertEqual(_snapshot(home), before, "no client is installed")
 
 

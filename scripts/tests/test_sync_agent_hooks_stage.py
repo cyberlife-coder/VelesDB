@@ -99,7 +99,7 @@ class StageValidatesEveryHostFirst(unittest.TestCase):
         self.point_source_at("windsurf", self.tmp / "gone")
         for dry_run in (True, False):
             with self.subTest(dry_run=dry_run):
-                self.assert_refused_untouched(dry_run, "has no source tree to stage")
+                self.assert_refused_untouched(dry_run, "the repository has no windsurf hook tree")
 
     def test_a_shared_library_that_cannot_be_read_is_refused_by_both_modes(self) -> None:
         # Review r4 F1: FileNotFoundError and IsADirectoryError escaped the
@@ -240,7 +240,7 @@ class StageLeavesDirAsItFoundIt(unittest.TestCase):
                         self.stage(target)
                     self.assertEqual((_snapshot(target), sorted(os.listdir(self.tmp))), before)
 
-    def test_a_failure_that_names_no_file_names_the_path_being_written(self) -> None:
+    def test_a_failure_that_names_no_file_names_the_host_tree_being_written(self) -> None:
         real = self.installer.stage_source
 
         def third_fails(client: str, staging: Path) -> None:
@@ -253,7 +253,10 @@ class StageLeavesDirAsItFoundIt(unittest.TestCase):
             code, out, err = self.stage(target)
         self.assertEqual(code, 1, out + err)
         self.assertNotIn("(None)", err)
-        self.assertRegex(err, r"No space left on device \(" + str(target) + r"/\.staging-[^/]+/windsurf\)")
+        # Review r7 M1: the staging directory it named is gone by then; the
+        # tree is named where the user would find it.
+        self.assertIn(f"No space left on device ({target / 'windsurf'})", err)
+        self.assertNotIn(".staging-", err)
 
     def test_a_dangling_link_where_a_host_goes_is_refused_by_both_modes(self) -> None:
         target = self.tmp / "existing"
