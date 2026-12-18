@@ -1740,12 +1740,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release parts: `8.2.0.post1` is not after 8.2.0; one comparison,
   `doc_version_claims.release_parts`, serves every tool, and a value with
   no release parts is refused by name, never a traceback); `cargo install`, `cargo binstall` and
-  `cargo add` with `crate@X.Y.Z`, or `--version` anywhere when every crate
-  it names is of one train; `npm install @wiscale/<package>@X.Y.Z`;
-  `docker` or `podman` `pull`/`run` (`container run` too) of a declared
-  image, matched by its exact name, at `X.Y.Z` or at its `X.Y` release
-  line (read as a prefix, written at its precision), a suffix such as
-  `-alpine` kept. A command continues across a `\` before LF or CRLF, and
+  `cargo add` with `crate@X.Y.Z` (or `crate@X.Y`, a release line read as a
+  prefix), or `--version` anywhere (`--version =X.Y.Z` too) when every
+  crate it names is of one train; `npm install`, `pnpm add`, `yarn add`
+  and `npx` of `@wiscale/<package>@X.Y.Z`; `docker` or `podman`
+  `pull`/`run` (`container run` too), and a compose file's `image:` key in
+  code, of a declared image, matched by its exact name, at `X.Y.Z` or at
+  its `X.Y` release line (read as a prefix, written at its precision), a
+  suffix such as `-alpine` kept. An image by `@sha256:` digest, a
+  major-only tag (`:8`) or crate requirement (`@8`) and a range
+  (`--version ^X`) name no release and are not pins. A command continues across a `\` before LF or CRLF, and
   a fence may open in a blockquote or a list item. A `~=` or `>=`
   specifier is a floor, not a pin, and the floor grammar of a stamp or a
   pin stops at the closing backtick of its code: `` `pip install

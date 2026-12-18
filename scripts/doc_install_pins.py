@@ -18,15 +18,20 @@ pattern over its text. What it reads, exactly:
   or a range, not a pin, and is not read;
 * a crate install, `cargo install`, `cargo binstall` or `cargo add`:
   `<crate>@X` for each crate of a train it names, and `--version X` (or
-  `--version=X`, `--vers`) only when every crate it names is a crate of one
-  train. The crates are its words less its options and their values
-  (`--features velesdb-core` names no crate);
-* an npm install, `npm install` (`npm i`, `npm add`): `@wiscale/<package>@X`;
+  `--version=X`, `--vers`, and `--version =X` with the requirement's `=`
+  operator) only when every crate it names is a crate of one train. The
+  crates are its words less its options and their values (`--features
+  velesdb-core` names no crate). `<crate>@X.Y` is a release line, read as
+  a prefix like a `:X.Y` tag;
+* a JavaScript install, `npm install` (`npm i`, `npm add`), `pnpm add`
+  (`pnpm install`, `pnpm i`), `yarn add`, or a run of a package by `npx`:
+  `@wiscale/<package>@X`;
 * a container pull or run (`docker` or `podman`, `pull` or `run`, with
-  `container` or `image` before it): the tag of each image of `IMAGES` it
-  names, matched by its exact name: `X.Y.Z`, or the `X.Y` release line,
-  which agrees with every release it is a prefix of (`Pin.exact` is False);
-  a suffix after it (`-alpine`) is kept by the release.
+  `container` or `image` before it), and a compose file's `image:` key in
+  code: the tag of each image of `IMAGES` it names, matched by its exact
+  name: `X.Y.Z`, or the `X.Y` release line, which agrees with every release
+  it is a prefix of (`Pin.exact` is False); a suffix after it (`-alpine`)
+  is kept by the release.
 
 The train of a pin is its package's: `velesdb-memory`, its Node addon
 `velesdb-node` and the npm `@wiscale/velesdb-memory-node` version with the
@@ -36,9 +41,12 @@ its line, across a trailing `\\` (before LF or CRLF), and stops at `;`, `&`,
 `|`, a backtick or a `#` comment. A fence may open in a blockquote or a list
 item. Text after the closing backtick of a command is not read: `` `pip
 install velesdb==X` or later `` pins X. Not read: a requirement split
-around its `==` (`velesdb == X`), a command built from variables, a
-requirements file, an install command outside code, and an image under
-another name (a local build tagged `velesdb:X`, a mirror).
+around its `==` (`velesdb == X`), a range or a floor (`--version ^X`,
+`velesdb>=X`), a major alone (a `:8` tag, `<crate>@8`: it agrees with every
+release of that major, so it names none), an image by `@sha256:` digest (no
+version to compare), a command built from variables, a requirements file,
+an install command outside code, and an image under another name (a local
+build tagged `velesdb:X`, a mirror).
 """
 
 from __future__ import annotations
@@ -55,9 +63,12 @@ COMMAND_RE = re.compile(
     r"(?P<tool>uv\s+tool\s+install)"
     r"|(?P<pip>(?:python(?:3(?:\.\d+)?)?\s+-m\s+|uv\s+)?pip3?\s+install|pipx\s+install|uv\s+add)"
     r"|(?P<crate>cargo\s+(?:install|add|binstall))"
-    r"|(?P<npm>npm\s+(?:install|i|add))"
+    r"|(?P<npm>npm\s+(?:install|i|add)|pnpm\s+(?:add|install|i)|yarn\s+add|npx)"
     r"|(?P<image>(?:docker|podman)\s+(?:(?:container|image)\s+)?(?:pull|run))"
     r")(?![\w-])"
+    # A compose file's `image:` key: a key of its own, after a space, a list
+    # item's `-` or the backtick of an inline span.
+    r"|(?<![^\s\-`])(?P<compose>image:)(?=[ \t])"
 )
 #: The rest of a command: up to the end of its line (a `\` continues it), a
 #: separator, a backtick, or a `#` that opens a comment.
@@ -72,11 +83,14 @@ PYTHON_VERSION = r"(\d+\.\d+\.\d+(?:\.?(?:post|dev|a|b|rc)\d+)*(?:\+[\w.]+)?)"
 REQUIREMENT_RE = re.compile(r"(?i)" + PACKAGE + r"(?:\[[^\]]*\])?===?" + PYTHON_VERSION)
 #: `uv tool install` also takes `<package>@X`.
 TOOL_REQUIREMENT_RE = re.compile(r"(?i)" + PACKAGE + r"(?:\[[^\]]*\])?(?:===?|@)" + PYTHON_VERSION)
-CRATE_RE = re.compile(r"(?P<name>velesdb-[\w-]+|tauri-plugin-velesdb)(?:@" + VERSION + r")?")
+#: A crate's `@X.Y.Z`, or its `@X.Y` release line (a prefix).
+CRATE_RE = re.compile(r"(?P<name>velesdb-[\w-]+|tauri-plugin-velesdb)(?:@(\d+\.\d+(?:\.\d+)?))?")
 #: The crates and the npm packages that version with the memory crate.
 MEMORY_PACKAGES = frozenset({"velesdb-memory", "velesdb-node", "velesdb-memory-node"})
 NPM_RE = re.compile(r"@wiscale/(?P<name>[\w.-]*velesdb[\w.-]*)@" + VERSION)
-VERSION_OPTION_RE = re.compile(r"--vers(?:ion)?(?:=" + VERSION + r")?")
+#: `--version X`, `--version=X`, and the requirement's `=` operator (`--version =X`).
+VERSION_OPTION_RE = re.compile(r"--vers(?:ion)?(?:==?" + VERSION + r")?")
+OPTION_VALUE_RE = re.compile(r"=?" + VERSION)
 #: The images the workspace publishes or is pulled as, by their exact name.
 IMAGES = ("ghcr.io/cyberlife-coder/velesdb", "velesdb/velesdb", "docker.io/velesdb/velesdb")
 #: An image tag: the release (`X.Y.Z`) or its `X.Y` line, and a suffix
@@ -196,8 +210,9 @@ def _crate_option(text: str, words: "list[Word]", train: str) -> "Iterator[Pin]"
         m = VERSION_OPTION_RE.fullmatch(word.value)
         if m and m.group(1):
             yield _pin(text, word, m.group(1), train)
-        elif m and index + 1 < len(words) and re.fullmatch(VERSION, words[index + 1].value):
-            yield _pin(text, words[index + 1], words[index + 1].value, train)
+        elif m and index + 1 < len(words) and OPTION_VALUE_RE.fullmatch(words[index + 1].value):
+            value = OPTION_VALUE_RE.fullmatch(words[index + 1].value).group(1)
+            yield _pin(text, words[index + 1], value, train)
 
 
 def _positional(words: "list[Word]") -> "list[Word]":
@@ -242,7 +257,9 @@ def _images(text: str, words: "list[Word]") -> "Iterator[Pin]":
             yield _pin(text, word, m.group(1))
 
 
-READERS = {"pip": _requirements, "tool": _tool, "crate": _crates, "npm": _npm, "image": _images}
+READERS = {"pip": _requirements, "tool": _tool, "crate": _crates, "npm": _npm, "image": _images, "compose": _images}
+#: The kind of a pin: a compose `image:` key pins an image as a pull does.
+KINDS = {"compose": "image"}
 
 
 def install_pins(text: str, script: bool = False) -> "list[Pin]":
@@ -256,6 +273,6 @@ def install_pins(text: str, script: bool = False) -> "list[Pin]":
         rest = REST_RE.match(text, command.end())
         words = _words(text, command.end(), rest.end())
         for pin in READERS[command.lastgroup](text, words):
-            pin.kind = command.lastgroup
+            pin.kind = KINDS.get(command.lastgroup, command.lastgroup)
             pins.append(pin)
     return sorted(pins, key=lambda pin: pin.start(1))

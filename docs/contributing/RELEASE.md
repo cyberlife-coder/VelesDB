@@ -63,10 +63,14 @@ the number of places it changed:
   requirement it pins (`velesdb[all]==X`, a second package, `X.post1` and
   `X+local` current only when whole, ordered on their release parts by the
   one comparison of `doc_version_claims.release_parts`), each `crate@X` of `cargo install`, `binstall`
-  or `add`, the crate version `--version` gives the crates of one train,
-  each `@wiscale/<package>@X` of `npm install`, the tag of each declared
-  image a container pull or run names (`X.Y.Z`, or the `X.Y` release line
-  read as a prefix and written at its precision; a `-suffix` is kept).
+  or `add` (`crate@X.Y` a release line, read as a prefix), the crate
+  version `--version` (or `--version =X`) gives the crates of one train,
+  each `@wiscale/<package>@X` of `npm install`, `pnpm add`, `yarn add` or
+  `npx`, the tag of each declared image a container pull or run, or a
+  compose file's `image:` key in code, names (`X.Y.Z`, or the `X.Y` release
+  line read as a prefix and written at its precision; a `-suffix` is
+  kept). A `@sha256:` digest, a major alone (`:8`, `crate@8`) and a range
+  are not pins.
   `check-version-sync.py` reads the `X.Y.Z` tags only. A command continues
   across a `\` before LF or CRLF, a fence may open in a blockquote or a
   list item, and the floor grammar of a stamp or a pin stops at the closing
