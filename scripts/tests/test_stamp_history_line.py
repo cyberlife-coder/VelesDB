@@ -134,7 +134,7 @@ class StaleCopyBesideAQualifierTests(unittest.TestCase):
             root = Path(directory)
             (root / "crates/velesdb-memory").mkdir(parents=True)
             (root / "Cargo.toml").write_text('[workspace.package]\nversion = "8.2.0"\n', encoding="utf-8")
-            (root / "crates/velesdb-memory/Cargo.toml").write_text('version = "0.18.0"\n', encoding="utf-8")
+            (root / "crates/velesdb-memory/Cargo.toml").write_text('[package]\nversion = "0.18.0"\n', encoding="utf-8")
             (root / "docs").mkdir()
             (root / "docs/page.md").write_text(edit(base_of(rel)), encoding="utf-8")
             failures, _info = guard.guard_versions(root)

@@ -13,7 +13,6 @@
 from __future__ import annotations
 
 import datetime
-import re
 import unittest
 
 from scripts.tests.test_bump_version import SCRIPTS, bump
@@ -22,9 +21,9 @@ ROOT = SCRIPTS.parent
 DAY = datetime.date(2027, 2, 3)
 
 
-def _declared(manifest: str) -> str:
-    text = (ROOT / manifest).read_text(encoding="utf-8")
-    return re.search(r'(?m)^version\s*=\s*"([^"]+)"', text[text.find("[workspace.package]") :] if manifest == "Cargo.toml" else text).group(1)
+def _declared(train: str) -> str:
+    """The version the train's manifest declares, read by the one manifest reader."""
+    return bump.load_sources().owned_version(ROOT, train)
 
 
 def _rewritten(rel: str, fmt: str, ver: str, text: "str | None" = None) -> str:
@@ -46,10 +45,10 @@ class IdempotenceTests(unittest.TestCase):
     def test_the_workspace_bumper_at_the_current_version_changes_nothing(self) -> None:
         # r5 M1: it re-dated ECOSYSTEM_PARITY and VELESQL_CONFORMANCE_MATRIX
         # and dropped the ROADMAP header's clause.
-        self.assert_no_op(bump.TARGETS + bump.swept_stamp_targets(), _declared("Cargo.toml"))
+        self.assert_no_op(bump.TARGETS + bump.swept_stamp_targets(), _declared("velesdb-core"))
 
     def test_the_memory_bumper_at_the_current_version_changes_nothing(self) -> None:
-        self.assert_no_op(bump.memory_targets() + bump.memory_swept_targets(), _declared(bump.MEMORY_MANIFEST))
+        self.assert_no_op(bump.memory_targets() + bump.memory_swept_targets(), _declared("velesdb-memory"))
 
     def test_a_run_at_the_current_version_writes_the_stale_line_and_only_it(self) -> None:
         page = (
