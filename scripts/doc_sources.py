@@ -36,6 +36,13 @@ from doc_version_claims import MEMORY, WORKSPACE, UnreadableVersion, release_par
 MANIFESTS = {WORKSPACE: "Cargo.toml", MEMORY: "crates/velesdb-memory/Cargo.toml"}
 #: The table of each train's manifest its version is the `version` key of.
 TABLES = {WORKSPACE: ("workspace", "package"), MEMORY: ("package",)}
+#: Why a train's table cannot inherit its version: the memory crate versions
+#: on its own, and the workspace's table is the one every member inherits from.
+INHERITED = {
+    WORKSPACE: "declares `version.workspace = true` in {table}, the table every member inherits from: "
+    "the workspace's own version is written there, as `version = \"X.Y.Z\"`",
+    MEMORY: "inherits the workspace version (`version.workspace = true` in {table}); the {train} train needs its own",
+}
 #: A `version = "..."` line: where a bumper may write a version, once
 #: `tomllib` reads a probe written there as the version of the table.
 VERSION_LINE_RE = re.compile(r'^[ \t]*version[ \t]*=[ \t]*"([^"\\]*)"', re.MULTILINE)
@@ -195,7 +202,7 @@ def declared_version(text: str, where: "Path | str", train: str) -> "str | None"
     table = _table(_manifest(text, where), train)
     version = None if table is None else table.get("version")
     if isinstance(version, dict) and "workspace" in version:
-        raise UnreadableSource(where, f"inherits the workspace version (`version.workspace = true` in {_table_name(train)}); the {train} train needs its own")
+        raise UnreadableSource(where, INHERITED[train].format(table=_table_name(train), train=train))
     if version is not None and (not isinstance(version, str) or release_parts(version) is None):
         raise UnreadableSource(where, f"version {version!r} is no version: X.Y.Z, with an optional label")
     return version

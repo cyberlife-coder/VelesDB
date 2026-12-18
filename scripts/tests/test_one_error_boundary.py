@@ -287,6 +287,15 @@ TABLES = {
         "declares no version",
         set(TOOLS) - {"bumper"} | {"memory release check"},
     ),
+    # The workspace's table is what members inherit from: its refusal says
+    # so, not that a train needs its own (review r16 N5).
+    "a workspace manifest whose version inherits": (
+        "Cargo.toml",
+        TREE["Cargo.toml"].replace('version = "8.2.0"\n\n', "version.workspace = true\n\n", 1),
+        "declares `version.workspace = true` in [workspace.package], the table every member "
+        "inherits from: the workspace's own version is written there, as `version = \"X.Y.Z\"`",
+        set(TOOLS) - {"memory bumper"} | {"release check"},
+    ),
     "a workspace manifest without its version line": (
         "Cargo.toml",
         TREE["Cargo.toml"].replace('version = "8.2.0"\n\n', "\n", 1),
