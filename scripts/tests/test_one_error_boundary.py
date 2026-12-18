@@ -32,6 +32,8 @@ TREE = {
     MEMORY_MANIFEST: '[package]\nname = "velesdb-memory"\nversion = "0.18.0"\n',
     "server.json": json.dumps({"name": "velesdb-memory", "version": "0.18.0", "packages": [{"version": "0.18.0"}]}, indent=2) + "\n",
     "docs/GUIDE.md": "# Guide\n\nLast updated: 2026-12-01 · Applies to: velesdb-core 8.2.0\n",
+    "sdks/typescript/package.json": json.dumps({"name": "@wiscale/velesdb-sdk", "version": "8.2.0"}, indent=2) + "\n",
+    "docs/openapi.json": json.dumps({"openapi": "3.1.0", "info": {"title": "VelesDB", "version": "8.2.0"}}, indent=2) + "\n",
 }
 
 #: tool -> its command line, run from the root of the tree.
@@ -68,6 +70,21 @@ CASES = {
         TREE[MEMORY_MANIFEST].replace("0.18.0", "banana").encode(),
         set(TOOLS) - {"bumper"},
     ),
+}
+
+
+#: case -> (the document, its text, the key the refusal names, the tools that
+#: parse it). A JSON document in another shape than its reader expects (a
+#: list or a string where an object is, a string where a list is) is one
+#: named refusal too, never a traceback, and no bumper iterates a string
+#: (review r14 L1; docs round 21 item 42).
+SHAPES = {
+    "a server.json that is a list": ("server.json", "[1, 2]\n", "the document", {"sync", "memory bumper"}),
+    "a server.json whose packages is a string": (
+        "server.json", json.dumps({"name": "velesdb-memory", "version": "0.18.0", "packages": "x"}, indent=2) + "\n", "packages", {"sync", "memory bumper"},
+    ),
+    "a package.json that is a string": ("sdks/typescript/package.json", '"x"\n', "the document", {"sync"}),
+    "an OpenAPI document whose info is a list": ("docs/openapi.json", json.dumps({"openapi": "3.1.0", "info": [1]}) + "\n", "info", {"sync"}),
 }
 
 
@@ -120,6 +137,27 @@ class OneBoundaryTests(unittest.TestCase):
                             self.assertEqual(written, "", "a refused release writes nothing")
                         else:
                             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+
+class ShapeTests(unittest.TestCase):
+    """A JSON document in another shape: refused by its path and key where it is parsed, never a traceback."""
+
+    def test_each_shape_through_each_tool(self):
+        for case, (rel, text, key, readers) in SHAPES.items():
+            with tempfile.TemporaryDirectory() as directory:
+                root = tree(directory)
+                for tool in TOOLS:
+                    subprocess.run(["git", "-C", str(root), "checkout", "-q", "--", "."], check=True)
+                    (root / rel).write_text(text, encoding="utf-8")
+                    done = run(root, tool)
+                    with self.subTest(case=case, tool=tool):
+                        self.assertNotIn("Traceback", done.stderr + done.stdout)
+                        if tool in readers:
+                            self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                            self.assertIn(f"cannot read {rel}", done.stderr.replace(str(root) + os.sep, "").replace("\\", "/"))
+                            self.assertIn(key, done.stderr)
+                            written = subprocess.run(["git", "-C", str(root), "diff", "--name-only"], capture_output=True, text=True, check=True).stdout
+                            self.assertEqual(written.split(), [rel], "a refused release writes nothing")
 
 
 if __name__ == "__main__":

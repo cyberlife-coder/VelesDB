@@ -88,8 +88,9 @@ the number of places it changed:
 An existing file whose pattern matches nothing is printed as `MISS` and the
 script exits 1. A release reads its train's manifest and every file it
 writes before its first write: a file it cannot read (a page that is not
-UTF-8, a `server.json` that is not JSON, a manifest whose version is no
-version) is one refusal naming the path, `bump_version: cannot read …`,
+UTF-8, a `server.json` that is not JSON or holds a list where an object
+is expected, a manifest whose version is no version) is one refusal naming
+the path (and the key, for a JSON document in another shape), `bump_version: cannot read …`,
 exit 1, and nothing is written. The stamp guard, the sync check and the
 docs freshness guard refuse such a file the same way, through the one
 reader `scripts/doc_sources.py`. The script does not write `docs/openapi.{json,yaml}`, which the next

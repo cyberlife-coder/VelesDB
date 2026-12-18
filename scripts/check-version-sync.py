@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 import doc_version_claims
-from doc_sources import owned_version, read_json, read_page, run as boundary
+from doc_sources import NPM_LOCK_JSON, OPENAPI_JSON, PACKAGE_JSON, SERVER_JSON, owned_version, read_json, read_page, run as boundary
 from utf8_console import utf8_streams
 from version_registry import memory_registry_mismatches
 
@@ -285,7 +285,7 @@ def _read_mcp_server_json_versions(path: Path) -> str:
     `.version` and each `packages[*].version` (the pin the cargo registry
     installs from). They must all agree — return them joined if they don't
     so the caller reports the mismatch verbatim."""
-    data = read_json(path)
+    data = read_json(path, SERVER_JSON)
     versions = [str(data.get("version"))]
     versions += [str(pkg.get("version")) for pkg in data.get("packages", [])]
     if any(v == "None" for v in versions):
@@ -307,7 +307,7 @@ def _read_toml_version(path: Path) -> str:
 
 
 def _read_json_version(path: Path) -> str:
-    data = read_json(path)
+    data = read_json(path, PACKAGE_JSON)
     version = data.get("version")
     if version is None:
         raise RuntimeError(f"No 'version' key in {path}")
@@ -316,7 +316,7 @@ def _read_json_version(path: Path) -> str:
 
 def _read_openapi_version(path: Path) -> str:
     """OpenAPI specs put the version under .info.version, not at the root."""
-    data = read_json(path)
+    data = read_json(path, OPENAPI_JSON)
     info = data.get("info") or {}
     version = info.get("version")
     if version is None:
@@ -490,7 +490,7 @@ def _read_dockerfile_label(path: Path) -> str:
 def _read_npm_lock_pkg_version(path: Path) -> str:
     """Read `packages[""].version` from an npm lockfile (the copy `npm ci`
     validates against `package.json`)."""
-    data = read_json(path)
+    data = read_json(path, NPM_LOCK_JSON)
     root_pkg = (data.get("packages") or {}).get("")
     if not root_pkg or "version" not in root_pkg:
         raise RuntimeError(f'No `packages[""].version` in {path}')

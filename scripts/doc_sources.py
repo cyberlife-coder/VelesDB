@@ -4,8 +4,10 @@ The stamp guard, the sync check, the docs freshness guard and both release
 bumpers read pages, JSON documents and the two manifests that own a
 version. Each read goes through this module, so a file they cannot read is
 one named refusal with its path (`UnreadableSource`): a page that is not
-UTF-8, a document that is not JSON, a manifest whose version has no release
-parts (`version = "banana"`), or a file the system will not open. `run` is
+UTF-8, a document that is not JSON or holds another type than its reader
+expects at a key it reads (`check_shape`: a list where an object is, a
+string where a list is), a manifest whose version has no release parts
+(`version = "banana"`), or a file the system will not open. `run` is
 the boundary each tool's entry point goes through: a refusal is printed on
 one line, named by the tool and the path, and the tool exits 1, never with
 a traceback. A rule that cannot apply to a file it reads (a `RuntimeError`
@@ -53,17 +55,63 @@ def read_page(path: Path) -> str:
     return decode(data, path).replace("\r\n", "\n").replace("\r", "\n")
 
 
-def parse_json(text: str, where: "Path | str") -> object:
-    """The JSON document `text`, the file it came from named when it is not one."""
+#: The type each key a version tool reads must hold, by kind of document:
+#: a key path (`*` for each item of a list) -> its type, a parent before its
+#: children. A key a document does not hold is left to its reader.
+SERVER_JSON = {(): dict, ("version",): str, ("packages",): list, ("packages", "*"): dict, ("packages", "*", "version"): str}
+PACKAGE_JSON = {(): dict, ("version",): str}
+OPENAPI_JSON = {(): dict, ("info",): dict, ("info", "version"): str}
+NPM_LOCK_JSON = {(): dict, ("packages",): dict, ("packages", ""): dict, ("packages", "", "version"): str}
+#: How a refusal names a JSON type.
+JSON_TYPES = ((bool, "a boolean"), (dict, "an object"), (list, "a list"), (str, "a string"), ((int, float), "a number"))
+
+
+def _json_type(value: object) -> str:
+    return next((name for kind, name in JSON_TYPES if isinstance(value, kind)), "null")
+
+
+def _key(label: str, key: str) -> str:
+    """The name of `key` under `label`, as a refusal prints it."""
+    if not key.isidentifier():
+        return f"{label}[{json.dumps(key)}]"
+    return key if label == "the document" else f"{label}.{key}"
+
+
+def _values(data: object, path: "tuple[str, ...]", label: str = "the document") -> "list[tuple[str, object]]":
+    """Each value at `path` in `data`, with its name: `*` stands for each item of a list."""
+    if not path:
+        return [(label, data)]
+    key, rest = path[0], path[1:]
+    if key == "*":
+        items = list(enumerate(data)) if isinstance(data, list) else []
+        return [found for index, item in items for found in _values(item, rest, f"{label}[{index}]")]
+    if not isinstance(data, dict) or key not in data:
+        return []
+    return _values(data[key], rest, _key(label, key))
+
+
+def check_shape(data: object, shape: "dict[tuple[str, ...], type]", where: "Path | str") -> object:
+    """`data`, refused by its path and key when a key holds another type than `shape` expects."""
+    for path, expected in shape.items():
+        for label, value in _values(data, path):
+            if not isinstance(value, expected):
+                raise UnreadableSource(where, f"{label} is {_json_type(value)}, not {_json_type(expected())}")
+    return data
+
+
+def parse_json(text: str, where: "Path | str", shape: "dict[tuple[str, ...], type] | None" = None) -> object:
+    """The JSON document `text`, the file it came from named when it is not
+    one, or when a key holds another type than `shape` expects."""
     try:
-        return json.loads(text)
+        data = json.loads(text)
     except json.JSONDecodeError as error:
         raise UnreadableSource(where, f"is not JSON ({error.msg}, line {error.lineno} column {error.colno})") from None
+    return check_shape(data, shape or {}, where)
 
 
-def read_json(path: Path) -> object:
-    """The JSON document at `path`."""
-    return parse_json(read_page(path), path)
+def read_json(path: Path, shape: "dict[tuple[str, ...], type] | None" = None) -> object:
+    """The JSON document at `path`, in the shape `shape` expects."""
+    return parse_json(read_page(path), path, shape)
 
 
 def declared_version(text: str, where: "Path | str", train: str) -> "str | None":

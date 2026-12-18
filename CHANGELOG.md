@@ -1832,7 +1832,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the docs freshness guard and both bumpers with a traceback, some of them
   for many releases; a bumper had written part of the tree by then. One
   reader, `scripts/doc_sources.py`, now reads every page, JSON document and
-  owning manifest these tools read, and one boundary wraps each entry point:
+  owning manifest these tools read (a JSON document checked once against
+  the type each key it reads must hold, so a `server.json` that is a list
+  or whose `packages` is a string is refused by its path and that key, and
+  no bumper iterates a string), and one boundary wraps each entry point:
   `<tool>: cannot read <path>: <reason>`, exit 1. A rule that cannot apply
   to a file it reads (a `server.json` in another form, a supported-versions
   table without its row) is refused the same way, where the sync check and

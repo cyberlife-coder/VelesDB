@@ -466,7 +466,7 @@ def _bump_mcp_server_json(text: str, bump: "_Bump") -> "tuple[str, int]":
     (two-space indent, ASCII escapes); one in another form is refused rather
     than reformatted.
     """
-    data = load_sources().parse_json(text, bump.path)
+    data = load_sources().parse_json(text, bump.path, load_sources().SERVER_JSON)
     if json.dumps(data, indent=2) + "\n" != text:
         raise RuntimeError(f"{bump.path}: not in the form json.dumps(indent=2) writes; the bumper would reformat it")
     owners = [owner for owner in (data, *data.get("packages", [])) if "version" in owner]
