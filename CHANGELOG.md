@@ -1349,33 +1349,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **The install wizard reads Claude Code's entry from HOME, without running
-  `claude`** (install wizard, 2026-12-18). Detection ran `claude mcp list
-  --scope user`, an option `claude mcp list` does not have: the command always
-  failed, so the wizard never saw a velesdb-memory entry in Claude Code and
-  planned every Claude Code wiring as `absent`. It ran whenever a `claude` was
-  on `PATH`, even under `--no-cli-scan` and whatever `--home` named. The entry
-  is now read from `<home>/.claude.json`'s top-level `mcpServers`, the user
-  scope `claude mcp add --scope user` writes; a project's own servers (under
-  `projects`) are not the user scope. When `--home` is the home of the account
-  running the wizard and `CLAUDE_CONFIG_DIR` is set, `.claude.json` is read
-  from inside that directory, where Claude Code keeps it. Claude Code counts as
-  installed when that file exists, also under `--no-cli-scan`. A local-scope
-  entry (`projects.<path>.mcpServers`) takes precedence in its project and is
-  left as it is: the plan warns about it, naming the projects. When the
-  `claude` CLI is not on `PATH`, the plan says so and skips Claude Code. Apply
-  runs the CLI by the path `PATH` resolves it to (`claude.cmd` on Windows); a
-  failed `claude mcp add` after the `remove` puts the previous entry back with
-  `claude mcp add-json`, and a CLI that times out or vanished fails Claude Code
-  only, where it used to crash the apply. When the CLI is a `.cmd` or `.bat`
-  shim, which runs through cmd.exe, a variable, path or argument holding one of
-  `% & ^ | < > " !` refuses Claude Code by name, with the remedy (remove it, or
-  put the native `claude.exe` first on `PATH`): no cmd.exe quoting keeps them
-  literal, and they used to be passed mangled. A previous entry holding one is
-  shown to re-add by hand instead of being restored through the shim. The plan
-  shows the exact `claude mcp add` command apply runs, variables and
-  arguments included, where it used to show a generic one. Likewise an error writing a config file (its
-  folder, the backup, the temporary file, the replace) fails that harness only,
-  with the error, and the others are still wired.
+  `claude`** (install wizard, 2026-12-18). Detection ran
+  `claude mcp list --scope user`, an option `claude mcp list` does not have: the
+  command always failed, so the wizard never saw a velesdb-memory entry in
+  Claude Code and planned every Claude Code wiring as `absent`. It ran whenever
+  a `claude` was on `PATH`, even under `--no-cli-scan` and whatever `--home`
+  named. The entry is now read from `<home>/.claude.json`'s top-level
+  `mcpServers`, the user scope `claude mcp add --scope user` writes; a project's
+  own servers (under `projects`) are not the user scope. When `--home` is the
+  home of the account running the wizard and `CLAUDE_CONFIG_DIR` is set,
+  `.claude.json` is read from inside that directory, where Claude Code keeps it.
+  Claude Code counts as installed when that file exists, also under
+  `--no-cli-scan`. A local-scope entry (`projects.<path>.mcpServers`) takes
+  precedence in its project and is left as it is: the plan warns about it,
+  naming the projects. When the `claude` CLI is not on `PATH`, the plan says so
+  and skips Claude Code. Apply runs the CLI by the path `PATH` resolves it to
+  (`claude.cmd` on Windows); a failed `claude mcp add` after the `remove` puts
+  the previous entry back with `claude mcp add-json`, and a CLI that times out
+  or vanished fails Claude Code only, where it used to crash the apply. Likewise
+  an error writing a config file (its folder, the backup, the temporary file,
+  the replace) fails that harness only, with the error, and the others are still
+  wired. When the CLI is a `.cmd` or `.bat` shim, which runs through cmd.exe, a
+  variable, path or argument holding one of `% & ^ | < > " !` refuses Claude
+  Code by name, with the remedy (remove it, or put the native `claude.exe` first
+  on `PATH`): no cmd.exe quoting keeps them literal, and they used to be passed
+  mangled. A previous entry holding one is shown to re-add by hand instead of
+  being restored through the shim. The plan shows the exact `claude mcp add`
+  command apply runs, variables and arguments included, where it used to show a
+  generic one.
 - **"Already wired" means wired to this daemon** (install wizard, 2026-12-18).
   An `http` entry counts as wired only when it points at this daemon's
   `https://127.0.0.1:<port>/mcp`; one pointing anywhere else, such as the
@@ -1413,42 +1414,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refuses `--uninstall` and `--wire-only` (`-Uninstall`, `-WireOnly`), which
   contradict it, before any step.
 - **A wizard rewrite changes the velesdb-memory entry and nothing else**
-  (install wizard, 2026-12-18). JSON configs are read with comments and
-  trailing commas (Zed's `settings.json` and OpenCode's config are JSONC: Zed's,
-  with its default comments, used to be refused) and the entry is spliced in
-  place, in the file's own indentation, where the whole file used to be
-  re-rendered without its comments. A comment belongs to the member whose line
-  it ends: removing a stale entry keeps every other comment (the comments
-  between it and its neighbours used to go with it), and a new entry goes
-  after the previous member's own comment instead of taking it over. An empty
-  JSON config, or one of comments only, is an empty document: read as holding
-  no entry (it used to be refused) and written with its comments kept. An entry
-  that cannot be written as UTF-8 (a variable or path of undecodable bytes)
-  refuses its harness by name, where it used to stop the wizard with a
-  traceback. TOML tables are found by their parsed header, however it is spelled
-  and never inside a string: Codex's entry is its `[mcp_servers.velesdb-memory]`
-  table with its sub-tables (the `.env` one `codex mcp add --env` writes used
-  to be refused), and Vibe's is the server whose parsed name is
-  `velesdb-memory`, in `[[mcp_servers]]` tables or an inline array. A UTF-8
-  BOM, CRLF line endings and the comments and blank lines around the entry are
-  kept, a TOML comment holding U+2028 or U+0085 included (only `\n` ends a TOML
-  line; such a comment used to be dropped). The wizard owns the entry's transport fields only: a rewire drops the
-  fields of the transport it leaves and keeps the user's own (`enabled`,
-  timeouts, `cwd` while the entry stays stdio, `autoApprove`, ...), and a stdio
-  rewire keeps the user's arguments and environment variables. Every rewrite
-  is parsed back and written only when it is the intended entry with the rest
-  unchanged; one backup, the newest, is kept beside the config, as
-  `<name>.velesdb-wizard.bak.<ns>`: the wizard prunes its own backups only, never
-  the installer's `<name>.bak.<epoch>` or the user's. TOML values
-  come from one renderer, which quotes a key that is not bare and escapes
-  control characters. Zed gets its documented flat `command`/`args`/`env`
-  entry. OpenCode's entry is read and rewritten where it lives: in its native
-  V2 `mcp.servers` when that holds it (V2 wins over V1, and a stale V1 copy of
-  it is removed in the same write), else in the V1 `mcp.<name>` form every
-  OpenCode version reads, where a new entry goes too. OpenCode's remote entry
-  says `oauth: false`: OpenCode turns OAuth on for remote servers by default
-  and the daemon has none, so an entry with OAuth on is rewired
-  (`http+oauth->http`).
+  (install wizard, 2026-12-18). JSON configs are read with comments and trailing
+  commas (Zed's `settings.json` and OpenCode's config are JSONC: Zed's, with its
+  default comments, used to be refused) and the entry is spliced in place, in
+  the file's own indentation, where the whole file used to be re-rendered
+  without its comments. A comment belongs to the member whose line it ends:
+  removing a stale entry keeps every other comment (the comments between it and
+  its neighbours used to go with it), and a new entry goes after the previous
+  member's own comment instead of taking it over. An empty JSON config, or one
+  of comments only, is an empty document: read as holding no entry (it used to
+  be refused) and written with its comments kept. An entry that cannot be
+  written as UTF-8 (a variable or path of undecodable bytes) refuses its harness
+  by name, where it used to stop the wizard with a traceback. TOML tables are
+  found by their parsed header, however it is spelled and never inside a string:
+  Codex's entry is its `[mcp_servers.velesdb-memory]` table with its sub-tables
+  (the `.env` one `codex mcp add --env` writes used to be refused), and Vibe's
+  is the server whose parsed name is `velesdb-memory`, in `[[mcp_servers]]`
+  tables or an inline array. A UTF-8 BOM, CRLF line endings and the comments and
+  blank lines around the entry are kept, a TOML comment holding U+2028 or U+0085
+  included (only `\n` ends a TOML line; such a comment used to be dropped). The
+  wizard owns the entry's transport fields only: a rewire drops the fields of
+  the transport it leaves and keeps the user's own (`enabled`, timeouts, `cwd`
+  while the entry stays stdio, `autoApprove`, ...), and a stdio rewire keeps the
+  user's arguments and environment variables. Every rewrite is parsed back and
+  written only when it is the intended entry with the rest unchanged (a TOML
+  `nan` elsewhere in the config counts as unchanged: it used to skip the
+  harness); one backup, the newest, is kept beside the config, as
+  `<name>.velesdb-wizard.bak.<ns>`: the wizard prunes its own backups only,
+  never the installer's `<name>.bak.<epoch>` or the user's. TOML values come
+  from one renderer, which quotes a key that is not bare and escapes control
+  characters. Zed gets its documented flat `command`/`args`/`env` entry.
+  OpenCode's entry is read and rewritten where it lives: in its native V2
+  `mcp.servers` when that holds it (V2 wins over V1, and a stale V1 copy of it
+  is removed in the same write), else in the V1 `mcp.<name>` form every OpenCode
+  version reads, where a new entry goes too. OpenCode's remote entry says
+  `oauth: false`: OpenCode turns OAuth on for remote servers by default and the
+  daemon has none, so an entry with OAuth on is rewired (`http+oauth->http`).
 - **Each client gets the entry it reads** (install wizard, 2026-12-18). Every
   JSON client used to get `{"url", "type": "http"}` in daemon mode. Claude
   Desktop never reads a URL entry, so the wizard replaced the working
@@ -1475,10 +1476,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A home directory whose path contains `%` or `$` is scanned as it is**
   (install wizard, 2026-12-18): every config under it used to be skipped as an
   unresolved variable, or had the `$NAME` in its path replaced by that
-  variable's value. Every test module under `scripts/tests` runs with a shim
-  for each harness CLI first on `PATH`, and a discover run ends with a check
-  that fails when a test reached one; the installer's uninstall test unwires
-  through fake `claude` and `codex` instead of the developer's own.
+  variable's value.
+- **The wizard's tests never run a real harness CLI** (install wizard tests,
+  2026-12-18). Every test module under `scripts/tests` runs with a shim for each
+  harness CLI first on `PATH`, and a discover run ends with a check that fails
+  when a test reached one; the installer's uninstall test unwires through fake
+  `claude` and `codex` instead of the developer's own.
 
 - **A vector write behind an unreplayable WAL survives the next open** (core,
   2026-12-13). A `vectors.wal` in which the scan from its first byte
