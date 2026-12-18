@@ -101,12 +101,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   starts with its two non-zero rows. Two cases still return the graph's
   score, as before: `WITH (rerank=false)` — on every path: a filtered
   `NEAR` the planner runs metadata first ignored the option and scored the
-  stored vector — and an index built without exact
+  stored vector — and, with `rerank` unset, an index built without exact
   distances (`HnswIndex::new_fast_insert`, `with_params_full(.., false)`)
-  outside `mode='perfect'`. Under `perfect` such an index scans every
-  stored vector, on every path, as an index with exact distances does: in
-  8.2.0 its search and its batch walked the graph and returned the graph's
-  score while the scan of a filter's bitmap returned the stored vector's.
+  wherever the search walks the graph, through a filter's bitmap or not.
+  Such an index returns its stored vectors' scores when the search reads
+  the rows instead (under `perfect`, on an index small enough to scan, on a
+  bitmap scanned row by row) and under `rerank=true`, which rescores the
+  rows it walked. Under `perfect` it scans every stored vector, on every
+  path, as an index with exact distances does: in 8.2.0 its search and its
+  batch walked the graph and returned the graph's score while the scan of a
+  filter's bitmap returned the stored vector's.
   In Rust, `HnswIndex::search_with_quality`, `search_batch_parallel` and
   `search_with_quality_and_bitmap` return those scores too. Under
   Euclidean, DotProduct and Hamming the graph's score already was the stored
@@ -212,13 +216,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and query vector gave two scores, and a page could rank a row by its
   code above rows whose vectors are nearer; the codes also cut the page,
   so `LIMIT 1` could miss the nearest row `LIMIT 4` returned first, and
-  `OFFSET` pages could repeat a row. After: the walk gathers a candidate
-  pool of `oversampling` times `OFFSET + LIMIT` rows (at least
-  `OFFSET + LIMIT + 32`), and the pool is ranked, cut and paged by one
-  score — the score of the vector the collection keeps at full precision —
-  which each row returned carries, on every path: with or without a
-  filter, under one sort key or several, under every `mode` and `rerank`.
-  A page is a window of that one ranking. Only an index that keeps no
+  `OFFSET` pages could repeat a row. After: a `NEAR` that names none of
+  `mode`, `ef_search` and `rerank` and is not restricted by a filter's
+  index bitmap (unfiltered, or filtered after the search), and a typed
+  `search`, gather a candidate pool of `oversampling` times
+  `OFFSET + LIMIT` rows (at least `OFFSET + LIMIT + 32`), and the pool is
+  ranked, cut and paged by one score — the score of the vector the
+  collection keeps at full precision — which each row returned carries. A
+  page is a window of that one ranking. Every other read (a `WITH` search
+  option, a bitmap-restricted filter, a page sorted after the search, an
+  ordered scan) runs the index's own search over the full-precision
+  vectors with no code pool: its rows carry the stored vector's score, or
+  the graph's under `rerank=false`. Only an index that keeps no
   full-precision vectors ranks and scores rows by their codes. Cost: every
   candidate of the pool is scored on its stored vector. Migration: a
   caller that kept a product-quantized collection's scores or pages and

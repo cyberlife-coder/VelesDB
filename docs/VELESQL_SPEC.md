@@ -1736,19 +1736,31 @@ sort key reads, a filtered `NEAR` run metadata first — is scored in that
 same form. The graph's own score — under Cosine and Jaccard a rounded
 `1 - distance` that differs from the stored vector's score in its last bits
 and ties rows the stored vectors tell apart — is returned in two cases:
-under `WITH (rerank = false)`, filtered or not (a row not yet indexed keeps
-its stored vector's score), and by an index built without exact distances
-(Rust: `HnswIndex::new_fast_insert`) outside `mode = 'perfect'`, which scans
-every stored vector on every path. Under Euclidean, DotProduct and
-Hamming the two scores are the same bits. On a product-quantized collection
-the walk gathers a candidate pool of `oversampling` times `OFFSET + LIMIT`
-rows (at least `OFFSET + LIMIT + 32`), and the pool is ranked, cut and
-paged by one score: the score of the vector the collection keeps at full
-precision for each row, which the row carries, on every path — with or
-without a filter, under one sort key or several, under every `mode` and
-`rerank`. A page is a window of that ranking; the codes' own scores are
-never returned. Only an index that keeps no full-precision vectors ranks
-and scores rows by their codes.
+under `WITH (rerank = false)`, filtered or not, whatever strategy the
+planner picks (a row not yet indexed keeps its stored vector's score), and,
+with `rerank` unset, by an index built without exact distances (Rust:
+`HnswIndex::new_fast_insert`) when the search walks the graph, through an
+index bitmap or not. Such an index returns its stored vectors' scores when
+the search reads the rows instead — under `mode = 'perfect'`, on an index
+small enough to scan, or on a bitmap scanned row by row — and under
+`WITH (rerank = true)`, which rescores the rows it walked on their stored
+vectors. Under Euclidean, DotProduct and Hamming the two scores are the
+same bits.
+
+On a product-quantized collection a `NEAR` that names none of `mode`,
+`ef_search` and `rerank` and is not restricted by an index bitmap —
+unfiltered, or filtered after the search — gathers a candidate pool of
+`oversampling` times `OFFSET + LIMIT` rows (at least
+`OFFSET + LIMIT + 32`), and the pool is ranked, cut and paged by one score:
+the score of the vector the collection keeps at full precision for each
+row, which the row carries. A page is a window of that ranking; the codes'
+own scores are never returned. Every other read of such a collection — a
+`NEAR` with a `WITH` search option or restricted by an index bitmap, a page
+whose `ORDER BY` is sorted after the search, an ordered scan — reads the
+index's own search over the full-precision vectors, with no code pool, and
+its rows carry the scores this section gives for any index: the stored
+vector's, the graph's under `rerank = false`. Only an index that keeps no
+full-precision vectors ranks and scores rows by their codes.
 
 Under Cosine and Jaccard the cut of a page can fall inside a tie of the
 graph. The walk then runs again twice as deep, at most twice, and the page
@@ -1757,8 +1769,8 @@ tie when the walk reached the end of the index, or of the rows a filter
 admits — the page is then exact — and an approximation otherwise, as the
 walk itself is. A search that scores an oversampled candidate pool (the
 `fast`, `balanced`, `accurate` and `custom` modes on a page shorter than
-half the index) and a product-quantized search keep their pool as their
-approximation and are not read deeper. A tie between *stored* scores at the
+half the index) and the code pool of a product-quantized `NEAR` keep their
+pool as their approximation and are not read deeper. A tie between *stored* scores at the
 cut is read through and broken by ascending row id, as above.
 
 In a default build those scores are the same bits on every read of the same
@@ -2089,7 +2101,7 @@ WITH (mode = 'accurate', ef_search = 512, timeout_ms = 5000)
 | `quality` | string | same as `mode` | Alias for `mode` (v3.5+). If both are set, `mode` takes precedence, and a repeated key's first value applies; every value given is checked as `mode`'s are. |
 | `ef_search` | integer | 16--4096 | HNSW ef_search parameter (overrides `mode`). Enforced, for every value a repeated key gives: a value that is not an integer, or one outside this range — a negative literal included, which the grammar accepts and a plain cast would wrap to near `usize::MAX` — fails the query with `V014`, in every build with `persistence`; the WASM executor reads no `WITH` option (#2274) |
 | `timeout_ms` | integer | `0` or any positive integer (no minimum is enforced) | Per-query timeout in milliseconds. It can shorten the server's limit (`QueryLimits::timeout_ms`), never lengthen it; `0` keeps the server's limit. The REST search's `timeout_ms` resolves the same way. A timeout under a budget tighter than the limit is the client's: it never counts toward the circuit breaker, and `/query` answers it `422` |
-| `rerank` | boolean | `true`/`false` | Which score a `NEAR` row carries (see [Order by Similarity](#order-by-similarity)). Unset: the score of the vector the index stores for the row. `true`: that same score. On an unfiltered `NEAR`, and on one filtered after the search, it reads a deeper candidate list: the search of the `mode` is asked for `max(4 × LIMIT, LIMIT + 32)` rows — a search that itself scores an oversampled pool of them on their stored vectors (three times under `balanced`, four under `accurate` and `custom`, half the walk's `ef_search` under `fast`, each at least half the walk's `ef_search`, while the index holds more than twice the rows asked; the rows its walk read under `adaptive` and `auto`) — and keeps the best `LIMIT` by stored score. On a `NEAR` filtered by an index bitmap it changes nothing: the bitmap walk, and the scan of the bitmap under `perfect` or on a small index, already return the stored vectors' scores. `false`: the graph's own score, with no rescoring — under Cosine and Jaccard a rounded `1 - distance`; filtered or not. Under `mode = 'perfect'`, and on an index small enough to scan, every row is read whatever `rerank`: it chooses the score the rows carry, never how deep the search reads. A row written and not yet indexed is scored on its stored vector whatever the option. A `NEAR` restricted to graph anchors runs at the collection's configured quality and reads none of `mode`, `ef_search` and `rerank` |
+| `rerank` | boolean | `true`/`false` | Which score a `NEAR` row carries (see [Order by Similarity](#order-by-similarity)). Unset: the score of the vector the index stores for the row — on an index built without exact distances (Rust: `HnswIndex::new_fast_insert`), the graph's own score wherever the search walks the graph, through an index bitmap or not. `true`: the stored vector's score, on every index. On an unfiltered `NEAR`, and on one filtered after the search, it reads a deeper candidate list: the search of the `mode` is asked for `max(4 × LIMIT, LIMIT + 32)` rows — a search that itself scores an oversampled pool of them on their stored vectors (three times under `balanced`, four under `accurate` and `custom`, half the walk's `ef_search` under `fast`, each at least half the walk's `ef_search`, while the index holds more than twice the rows asked; the rows its walk read under `adaptive` and `auto`) — and keeps the best `LIMIT` by stored score. On a `NEAR` filtered by an index bitmap it reads the rows the unset option reads, and changes their score only on an index built without exact distances, whose walked rows it rescores on their stored vectors: the bitmap walk of any other index, and the scan of a bitmap row by row, already return the stored vectors' scores. `false`: the graph's own score, with no rescoring — under Cosine and Jaccard a rounded `1 - distance`; filtered or not, whatever strategy the planner picks. On a product-quantized collection any `rerank` value replaces the code pool by the index's own search ([Order by Similarity](#order-by-similarity)). Under `mode = 'perfect'`, and on an index small enough to scan, every row is read whatever `rerank`: it chooses the score the rows carry, never how deep the search reads. A row written and not yet indexed is scored on its stored vector whatever the option. A `NEAR` restricted to graph anchors runs at the collection's configured quality and reads none of `mode`, `ef_search` and `rerank` |
 | `quantization` | string | `f32`, `int8`, `dual`, `auto` | Quantization mode for search |
 | `oversampling` | float | >= 1.0 | Oversampling ratio for dual-precision mode |
 | `max_groups` (alias `group_limit`) | integer | 1 .. 1,000,000 | GROUP BY group budget. Lowers the default (10,000); **clamped down** to the server ceiling of 1,000,000 — cannot raise it. See [GROUP BY](#group-by-clause-v20). |
