@@ -464,14 +464,12 @@ impl NativeHnswInner {
         }
     }
 
-    /// Base-layer CSR accounting and `(served, live)` nodes of the Standard
-    /// backend (tests); `None` on the quantized backends.
+    /// The Standard backend's base-layer CSR state (tests); `None` on the
+    /// quantized backends.
     #[cfg(test)]
-    pub(crate) fn base_csr_probe(
-        &self,
-    ) -> Option<(crate::index::hnsw::native::CsrStats, (usize, usize))> {
+    pub(crate) fn base_csr_probe(&self) -> Option<crate::index::hnsw::native::CsrProbe> {
         match &self.backend {
-            HnswBackend::Standard(hnsw) => Some((hnsw.base_csr_stats(), hnsw.base_csr_served())),
+            HnswBackend::Standard(hnsw) => Some(hnsw.base_csr_probe()),
             _ => None,
         }
     }

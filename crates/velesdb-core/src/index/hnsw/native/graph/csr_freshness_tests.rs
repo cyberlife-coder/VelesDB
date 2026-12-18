@@ -11,6 +11,7 @@
 //!   from the snapshot equals the live, locked list once the writers are
 //!   quiescent, and a search returns the same answer with or without it.
 
+use super::super::csr_adjacency::{CsrProbe, CSR_REBUILD_DIRTY_DIVISOR};
 use super::super::distance::CpuDistance;
 use super::super::layer::NodeId;
 use super::NativeHnsw;
@@ -61,14 +62,15 @@ fn unrefreshed_graph(nodes: u64) -> NativeHnsw<CpuDistance> {
     hnsw
 }
 
-/// At most `1 / CSR_REBUILD_DIRTY_DIVISOR` of the live nodes go to the lock
-/// path right after a refresh.
-fn assert_mostly_served(served: usize, live: usize, context: &str) {
-    let divisor = super::super::csr_adjacency::CSR_REBUILD_DIRTY_DIVISOR as usize;
-    assert!(live > 0, "{context}: no live node");
+/// At most `1 / CSR_REBUILD_DIRTY_DIVISOR` of the populated nodes go to the
+/// lock path right after a refresh.
+fn assert_mostly_served(probe: &CsrProbe, context: &str) {
+    let divisor = CSR_REBUILD_DIRTY_DIVISOR as usize;
+    let (served, populated) = (probe.served, probe.populated);
+    assert!(populated > 0, "{context}: no populated node");
     assert!(
-        served * divisor >= live * (divisor - 1),
-        "{context}: only {served} of {live} live nodes served from the snapshot"
+        served * divisor >= populated * (divisor - 1),
+        "{context}: only {served} of {populated} nodes served from the snapshot"
     );
 }
 
@@ -120,8 +122,7 @@ fn interleaved_insert_and_search_rebuild_work_is_amortized() {
     // Each rebuild copies at most `(1 + max degree)` slots per node, and is
     // preceded by at least `nodes / divisor` newly dirtied nodes, each one a
     // recorded write: total work is linear in the writes.
-    let per_write = (1 + hnsw.max_connections_0 as u64)
-        * (super::super::csr_adjacency::CSR_REBUILD_DIRTY_DIVISOR + 1);
+    let per_write = (1 + hnsw.max_connections_0 as u64) * (CSR_REBUILD_DIRTY_DIVISOR + 1);
     assert!(
         stats.work <= per_write * stats.writes + stats.builds,
         "rebuild work is not amortized over the writes: {stats:?}, bound {per_write} per write"
@@ -202,8 +203,8 @@ fn a_presized_graph_keeps_its_snapshot_fresh_under_interleaving() {
             hnsw.insert(&vector(i)).expect("insert");
             let _ = hnsw.search(&vector(i + 3_000_000), 5, 32);
             if i % 250 == 249 {
-                let (served, live) = hnsw.base_csr_served();
-                assert_mostly_served(served, live, &format!("{max_elements} after {i}"));
+                let probe = hnsw.base_csr_probe();
+                assert_mostly_served(&probe, &format!("{max_elements} after {i}"));
             }
         }
         assert!(stale_nodes(&hnsw).is_empty());
@@ -217,14 +218,16 @@ fn a_first_build_costs_the_live_nodes_not_the_capacity() {
         hnsw.insert(&vector(i)).expect("insert");
     }
     let _ = hnsw.search(&vector(4_000_000), 5, 32);
-    let stats = hnsw.base_csr_stats();
-    let (_, live) = hnsw.base_csr_served();
-    assert_eq!(stats.builds, 1);
-    let bound = (1 + hnsw.max_connections_0 as u64) * live as u64 + 1;
+    let probe = hnsw.base_csr_probe();
+    assert_eq!(probe.stats.builds, 1);
+    assert_eq!(probe.live, probe.populated, "live counted empty slots");
+    // One offset per live node, its neighbor ids, and the leading offset.
+    let bound = (probe.live + probe.edges + 1) as u64;
     assert!(
-        stats.work <= bound,
-        "the first build copied {} slots for {live} live nodes",
-        stats.work
+        probe.stats.work <= bound,
+        "the first build copied {} slots for {} live nodes",
+        probe.stats.work,
+        probe.live
     );
 }
 
@@ -248,7 +251,6 @@ fn every_search_entry_point_refreshes_the_snapshot() {
     for (name, search) in entry_points {
         let hnsw = unrefreshed_graph(300);
         search(&hnsw, &query);
-        let (served, live) = hnsw.base_csr_served();
-        assert_mostly_served(served, live, name);
+        assert_mostly_served(&hnsw.base_csr_probe(), name);
     }
 }

@@ -18,7 +18,7 @@ fn empty(nodes: usize) -> Lists {
 fn write(lists: &[RwLock<Vec<NodeId>>], state: &CsrState, node: NodeId, push: NodeId) {
     let mut list = lists[node].write();
     list.push(push);
-    state.mark_written(node);
+    state.mark_written(node, true);
     drop(list);
 }
 
@@ -158,9 +158,24 @@ fn a_presized_capacity_neither_raises_the_threshold_nor_the_build_cost() {
         2,
         "the threshold followed the capacity, not the live nodes"
     );
-    assert_eq!(state.served_nodes(), (2 * floor, 2 * floor));
-    let chunks = state.stamps.chunks.iter().filter(|c| c.get().is_some());
-    assert_eq!(chunks.count(), 1, "stamps were allocated for dead slots");
+    let probe = state.probe(&lists);
+    assert_eq!((probe.served, probe.populated), (2 * floor, 2 * floor));
+    assert_eq!(
+        probe.stamp_chunks, 1,
+        "stamps were allocated for dead slots"
+    );
+}
+
+#[test]
+fn a_write_that_leaves_a_list_empty_does_not_make_its_node_live() {
+    let capacity = 100_000;
+    let lists = empty(capacity);
+    let state = CsrState::with_nodes(capacity);
+    state.mark_written(capacity - 1, false);
+    assert_eq!(state.probe(&lists).live, 0, "an empty slot became live");
+
+    write(&lists, &state, 9, 0);
+    assert_eq!(state.probe(&lists).live, 10);
 }
 
 #[test]
@@ -205,7 +220,8 @@ fn nodes_written_after_a_contended_build_are_served_by_the_next_due_one() {
         1,
         "the next due refresh did not build"
     );
-    assert_eq!(state.served_nodes(), (nodes, nodes));
+    let probe = state.probe(&lists);
+    assert_eq!((probe.served, probe.populated), (nodes, nodes));
 }
 
 #[test]
@@ -268,6 +284,7 @@ fn a_reset_restarts_epochs_and_stamps() {
     state.reset(lists.len());
     assert!(state.snapshot().is_none(), "the reset kept a snapshot");
     assert!(state.rebuild(&lists));
-    assert_eq!(state.served_nodes(), (8, 8));
+    let probe = state.probe(&lists);
+    assert_eq!((probe.served, probe.populated), (8, 8));
     assert_eq!(served(&state, 2), Some(vec![3, 0]));
 }

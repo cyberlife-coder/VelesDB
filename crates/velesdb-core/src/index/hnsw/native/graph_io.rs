@@ -925,8 +925,12 @@ impl<D: DistanceEngine + Send + Sync> NativeHnsw<D> {
         }
         // Load populated layer 0 through the write path — publish its CSR
         // snapshot once, up front, instead of letting the first threshold
-        // reader pay the O(N+E) rebuild (plan #2075 PR-A).
-        if let Some(base) = layers.first() {
+        // reader pay the O(N+E) rebuild (plan #2075 PR-A). The file holds
+        // every presized slot, empty ones included, so the CSR state first
+        // restarts over the nodes the lists actually hold: the threshold,
+        // the stamps and the build then follow those, not the capacity.
+        if let Some(base) = layers.first_mut() {
+            base.reset_csr();
             base.rebuild_csr();
         }
 

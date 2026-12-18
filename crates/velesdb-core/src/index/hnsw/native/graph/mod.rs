@@ -615,11 +615,10 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         self.layers.read()[0].csr_stats()
     }
 
-    /// Of the base layer's live nodes, how many a read takes from the CSR
-    /// snapshot now: `(served, live)` (tests).
+    /// The base layer's CSR state as a test reads it (tests).
     #[cfg(test)]
-    pub(in crate::index::hnsw) fn base_csr_served(&self) -> (usize, usize) {
-        self.layers.read()[0].csr_served()
+    pub(in crate::index::hnsw) fn base_csr_probe(&self) -> super::CsrProbe {
+        self.layers.read()[0].csr_probe()
     }
 
     /// Executes a closure with a layers read snapshot and tracked lock rank.

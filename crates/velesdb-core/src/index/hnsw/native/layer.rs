@@ -148,9 +148,22 @@ impl Layer {
     pub(crate) fn set_neighbors(&self, node_id: NodeId, neighbors: Vec<NodeId>) {
         if node_id < self.neighbors.len() {
             let mut guard = self.neighbors[node_id].write();
+            let was_empty = guard.is_empty();
             *guard = neighbors;
-            self.csr.mark_written(node_id);
+            self.stamp_write(node_id, was_empty, &guard);
             drop(guard);
+        }
+    }
+
+    /// Stamps a write to `node_id`'s list, now `list`, under its write
+    /// lock. Liveness follows content: a list that was empty and stays
+    /// empty — a presized slot a load or an insert touched without linking
+    /// — is not a write any snapshot could miss, so it neither stamps nor
+    /// makes the node live.
+    #[inline]
+    fn stamp_write(&self, node_id: NodeId, was_empty: bool, list: &[NodeId]) {
+        if !(was_empty && list.is_empty()) {
+            self.csr.mark_written(node_id, !list.is_empty());
         }
     }
 
@@ -213,8 +226,9 @@ impl Layer {
     ) -> Option<R> {
         if node_id < self.neighbors.len() {
             let mut guard = self.neighbors[node_id].write();
+            let was_empty = guard.is_empty();
             let result = f(&mut guard);
-            self.csr.mark_written(node_id);
+            self.stamp_write(node_id, was_empty, &guard);
             drop(guard);
             Some(result)
         } else {
@@ -236,11 +250,19 @@ impl Layer {
         // numbering goes whether or not the rebuild succeeds, and the
         // epochs restart under this exclusive access, so a graph whose
         // epochs ran out builds again.
+        self.reset_csr();
+        self.rebuild_csr();
+    }
+
+    /// Restarts the CSR state (base layer only) over the nodes the lists
+    /// hold, once they were written wholesale — `remap_ids`, graph load —
+    /// and before the forced rebuild: `live` is derived from the lists'
+    /// content, not from the writes that put it there.
+    pub(crate) fn reset_csr(&mut self) {
         if self.base {
             let live = self.populated_nodes();
             self.csr.reset(live);
         }
-        self.rebuild_csr();
     }
 
     /// One past the highest slot holding a non-empty list.
@@ -340,10 +362,10 @@ impl Layer {
         self.csr.stats()
     }
 
-    /// Of this layer's live nodes, how many a read takes from the snapshot
-    /// now: `(served, live)`.
-    pub(crate) fn csr_served(&self) -> (usize, usize) {
-        self.csr.served_nodes()
+    /// This layer's CSR state as a test reads it: populated nodes served
+    /// now, `live`, stamp chunks, edges and accounting.
+    pub(crate) fn csr_probe(&self) -> super::csr_adjacency::CsrProbe {
+        self.csr.probe(&self.neighbors)
     }
 
     /// Opens the last CSR epoch, so no build can open another.

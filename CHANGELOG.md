@@ -1355,10 +1355,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   time rebuilt it every few inserts; the same held for any batch insert,
   which forced a full rebuild at its end whatever its size. After: a write
   never rebuilds the snapshot. A search rebuilds it once the nodes written
-  since the last build reach an eighth of the live nodes (those written so
-  far, not the capacity the index is presized to), and so does the end of a
-  batch insert, so the total rebuild work stays linear in the writes and a
-  build copies only the live nodes. Whether a read may use the snapshot is
+  since the last build reach an eighth of the live nodes (those holding a
+  neighbour list, not the capacity the index is presized to — a reloaded
+  index included, whose file holds every presized slot), and so does the end
+  of a batch insert, so the total rebuild work stays linear in the writes and
+  a build copies only the live nodes. Whether a read may use the snapshot is
   now decided node by node, by an epoch stamp each write leaves under its
   list lock, and every build attempt opens its own epoch, so the nodes
   written around one abandoned on a contended list are served by the next;

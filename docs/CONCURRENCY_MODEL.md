@@ -969,7 +969,8 @@ store, it has no dirty flag: freshness is judged per node.
 
 - **Write**: every mutation of a node's list stamps the node with the current
   epoch (`AtomicU32` per live node, allocated by chunk on first write)
-  *while holding that list's write lock*.
+  *while holding that list's write lock*. A write that leaves an empty list
+  empty stamps nothing, and only a non-empty list makes its node live.
 - **Build**: takes the non-blocking build lock, opens a fresh epoch — every
   attempt, published or abandoned, opens its own — **before** reading any list,
   copies the live nodes' lists with `try_read` (any contention abandons the
@@ -986,7 +987,8 @@ store, it has no dirty flag: freshness is judged per node.
   insert, rebuild once the nodes written since the last build reach an
   eighth of the live nodes; a contended build backs off, a build that cannot
   succeed stops. `remap_ids` resets the snapshot, epochs and stamps under
-  the `Layers` write guard and rebuilds, and graph load builds once. A
+  the `Layers` write guard and rebuilds; graph load resets the same state
+  over the nodes its lists hold, then builds once. A
   snapshot is only read under the `Layers` guard it was loaded under, which
   is what makes that reset sound. The decision and its sources:
   [`hnsw-csr-amortized-rebuild.md`](decisions/hnsw-csr-amortized-rebuild.md).

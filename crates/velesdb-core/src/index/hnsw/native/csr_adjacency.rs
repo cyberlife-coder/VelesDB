@@ -41,8 +41,10 @@
 //! reader ([`CsrState::refresh`], called at query entry) rebuilds once the
 //! nodes dirtied since the last build reach a fixed fraction of the *live*
 //! nodes ([`CSR_REBUILD_DIRTY_DIVISOR`], floored by [`CSR_REBUILD_MIN_DIRTY`]):
-//! the slots up to the highest one ever written, never the capacity the
-//! base layer is presized to. A build copies exactly those slots, so each
+//! the slots up to the highest one ever given a non-empty list, never the
+//! capacity the base layer is presized to. Liveness follows content, not
+//! calls: a write that leaves an empty list empty changes nothing and
+//! stamps nothing. A build copies exactly the live slots, so each
 //! O(live + E) rebuild is preceded by Ω(live) distinct node writes and total
 //! rebuild work stays linear in the writes — Overmars's global rebuilding
 //! (see `docs/decisions/hnsw-csr-amortized-rebuild.md`). The end of
@@ -53,8 +55,8 @@
 //! refreshes, whichever comes first, never to the very next search. A build
 //! that can never succeed — an id past `u32`, or no epoch left — stops the
 //! attempts until the next reset. A forced rebuild runs only where the
-//! caller already pays O(N + E) itself: `remap_ids`, which first resets the
-//! epochs and stamps under exclusive access, and graph load.
+//! caller already pays O(N + E) itself: `remap_ids` and graph load, which
+//! both first reset the epochs and stamps under exclusive access.
 //!
 //! Stamps are allocated in chunks of [`STAMP_CHUNK`] nodes on a chunk's first
 //! write, so their memory follows the live nodes too. Anchors stay out of the
@@ -74,7 +76,7 @@ pub(crate) const CSR_REBUILD_MIN_DIRTY: u64 = 64;
 
 /// A reader rebuilds once the nodes dirtied since the last build reach
 /// `live / CSR_REBUILD_DIRTY_DIVISOR`, `live` being the slots up to the
-/// highest one ever written: at most that fraction of a read-mostly graph is
+/// highest one ever given a non-empty list: at most that fraction of a read-mostly graph is
 /// read through its locks, and each rebuild is paid for by that many writes.
 pub(crate) const CSR_REBUILD_DIRTY_DIVISOR: u64 = 8;
 
@@ -254,6 +256,24 @@ pub(crate) struct CsrStats {
     pub(crate) attempts: u64,
 }
 
+/// What a test reads of a layer's CSR state in one call.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CsrProbe {
+    /// Rebuild accounting so far.
+    pub(crate) stats: CsrStats,
+    /// Populated nodes (non-empty list) a read takes from the snapshot now.
+    pub(crate) served: usize,
+    /// Nodes whose list is not empty: the real nodes.
+    pub(crate) populated: usize,
+    /// The live count the threshold and the build use.
+    pub(crate) live: usize,
+    /// Stamp chunks allocated.
+    pub(crate) stamp_chunks: usize,
+    /// Neighbor ids over every list.
+    pub(crate) edges: usize,
+}
+
 /// The counters behind [`CsrStats`]: atomics, so a write under its list
 /// lock never takes a second lock to count itself.
 #[cfg(test)]
@@ -329,8 +349,8 @@ pub(crate) struct CsrState {
     epoch: AtomicU32,
     /// The epoch of each node's last write, stored under its list lock.
     stamps: Stamps,
-    /// One past the highest node ever written: the nodes a build copies and
-    /// the size the rebuild threshold is a fraction of.
+    /// One past the highest node ever given a non-empty list: the nodes a
+    /// build copies and the size the rebuild threshold is a fraction of.
     live: AtomicUsize,
     /// Nodes first written in the current epoch — a rebuild heuristic only;
     /// no read relies on it.
@@ -372,15 +392,16 @@ impl CsrState {
         self.stamps.grow(nodes);
     }
 
-    /// Stamps `node` as written in the current epoch. The caller holds
-    /// `node`'s list write lock: that is what orders the stamp against a
-    /// concurrent build (see the module doc).
+    /// Stamps `node` as written in the current epoch; `populated` says its
+    /// list is not empty after the write, which is what makes a node live.
+    /// The caller holds `node`'s list write lock: that is what orders the
+    /// stamp against a concurrent build (see the module doc).
     #[inline]
-    pub(crate) fn mark_written(&self, node: NodeId) {
+    pub(crate) fn mark_written(&self, node: NodeId, populated: bool) {
         let Some(stamp) = self.stamps.cell(node) else {
             return;
         };
-        if self.live.load(Ordering::Relaxed) <= node {
+        if populated && self.live.load(Ordering::Relaxed) <= node {
             self.live.fetch_max(node + 1, Ordering::AcqRel);
         }
         let epoch = self.epoch.load(Ordering::Acquire);
@@ -526,11 +547,12 @@ impl CsrState {
         self.snapshot.store(Some(Arc::new(snapshot)));
     }
 
-    /// Back to a fresh state over `live` nodes, before the lists are
-    /// rebuilt wholesale (`remap_ids`): the snapshot is dropped, so a
-    /// rebuild that then fails cannot leave the old node numbering
-    /// published, and the epochs and stamps restart, so a reordered graph
-    /// can build again even after its epochs ran out. Exclusive access is
+    /// Back to a fresh state over `live` nodes, once the lists were written
+    /// wholesale (`remap_ids`, graph load) and before they are rebuilt: the
+    /// snapshot is dropped, so a rebuild that then fails cannot leave an old
+    /// node numbering published; the epochs and stamps restart, so a
+    /// reordered graph can build again even after its epochs ran out; and
+    /// `live` is what the lists hold, not what wrote them. Exclusive access is
     /// what makes the reset sound: no reader holds a snapshot of this layer
     /// (a snapshot is only read under the `Layers` guard it was loaded
     /// under).
@@ -562,18 +584,31 @@ impl CsrState {
         }
     }
 
-    /// Of the live nodes, how many a read would take from the snapshot now:
-    /// `(served, live)`.
+    /// The state as a test reads it, against the `lists` it covers. Only
+    /// populated nodes count as served: an empty slot proves nothing.
     #[cfg(test)]
-    pub(crate) fn served_nodes(&self) -> (usize, usize) {
-        let live = self.live.load(Ordering::Acquire);
+    pub(crate) fn probe(&self, lists: &[RwLock<Vec<NodeId>>]) -> CsrProbe {
+        let lengths: Vec<usize> = lists.iter().map(|list| list.read().len()).collect();
         let snapshot = self.snapshot();
+        let populated = || (0..lengths.len()).filter(|&node| lengths[node] > 0);
         let served = snapshot.as_deref().map_or(0, |csr| {
-            (0..live)
+            populated()
                 .filter(|&node| self.serve(csr, node).is_some())
                 .count()
         });
-        (served, live)
+        CsrProbe {
+            stats: self.stats(),
+            served,
+            populated: populated().count(),
+            live: self.live.load(Ordering::Acquire),
+            stamp_chunks: self
+                .stamps
+                .chunks
+                .iter()
+                .filter(|c| c.get().is_some())
+                .count(),
+            edges: lengths.iter().sum(),
+        }
     }
 
     /// Opens the last epoch, so no build can open another.

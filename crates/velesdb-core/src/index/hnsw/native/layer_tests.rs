@@ -122,8 +122,14 @@ fn base_ring(nodes: usize) -> Layer {
         layer.set_neighbors(node, vec![(node + 1) % nodes]);
     }
     layer.rebuild_csr();
-    assert_eq!(layer.csr_served(), (nodes, nodes));
+    assert_served(&layer, nodes);
     layer
+}
+
+/// The snapshot serves all `nodes` populated nodes.
+fn assert_served(layer: &Layer, nodes: usize) {
+    let probe = layer.csr_probe();
+    assert_eq!((probe.served, probe.populated), (nodes, nodes));
 }
 
 /// Every node reads, through whatever the layer serves, its live list.
@@ -152,7 +158,7 @@ fn a_reorder_rebuilds_the_snapshot_after_the_epochs_ran_out() {
         layer.csr_snapshot().is_some(),
         "no snapshot after the reorder"
     );
-    assert_eq!(layer.csr_served(), (nodes, nodes));
+    assert_served(&layer, nodes);
     assert_reads_live(&layer, nodes);
 }
 
@@ -169,4 +175,26 @@ fn a_reorder_whose_rebuild_fails_leaves_no_old_numbering_published() {
 
     assert!(layer.csr_snapshot().is_none(), "the old snapshot survived");
     assert_reads_live(&layer, nodes);
+}
+
+#[test]
+fn a_presized_load_stamps_only_the_nodes_it_fills() {
+    // A load writes every presized slot back, the empty ones included.
+    let capacity = 100_000;
+    let real = 3_000;
+    let layer = Layer::new_base(capacity);
+    for node in 0..capacity {
+        let list = if node < real {
+            vec![(node + 1) % real]
+        } else {
+            vec![]
+        };
+        layer.set_neighbors(node, list);
+    }
+    layer.with_neighbors_mut(capacity - 1, |_| ());
+
+    let probe = layer.csr_probe();
+    assert_eq!(probe.live, real, "empty slots became live");
+    assert_eq!(probe.stats.writes, real as u64, "empty slots were stamped");
+    assert_eq!(probe.stamp_chunks, real.div_ceil(1_024));
 }
