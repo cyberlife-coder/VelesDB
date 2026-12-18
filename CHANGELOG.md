@@ -2202,8 +2202,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   owning manifest these tools read (a JSON document checked once against
   the type each key it reads must hold, so a `server.json` that is a list
   or whose `packages` is a string is refused by its path and that key, and
-  no bumper iterates a string; one nested deeper than the parser recurses
-  is `cannot read server.json: is nested too deep`), and one boundary
+  no bumper iterates a string; one nested deeper than the parser recurses,
+  a manifest as much as a JSON document, is `cannot read server.json: is
+  nested too deep`), and one boundary
   wraps each entry point:
   `<tool>: cannot read <path>: <reason>`, exit 1 (a root manifest without
   its `[workspace.package]` section is one: `cannot read Cargo.toml: has no
@@ -2232,7 +2233,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `velesdb-memory` and for its napi binding (`crates/velesdb-node`), for
   every version tool, the release check, the deferred-removal gate and the
   promise-contract gate alike, and both bumpers write that key where it
-  stands (`version_span`) and no dependency's `version` line, but one: in
+  stands, the line where a probe written in its place reads back as that
+  key (`version_span`; a line of a multi-line string that only looks like
+  it is passed over), and no dependency's `version` line, but one: in
   the root manifest a workspace release also moves the pin of the
   workspace's own path dependency, `velesdb-core = { path =
   "crates/velesdb-core", version = "X.Y.Z" }`, which the sync check holds
@@ -2244,13 +2247,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `velesdb-memory` one included. A manifest without its table or its
   version, or whose memory version inherits the workspace's, is refused by
   its path (`cannot read crates/velesdb-memory/Cargo.toml: inherits the
-  workspace version …`); the two gates answer it with 2, where the
+  workspace version …`; a root manifest declaring `version.workspace =
+  true` is told its table is the one every member inherits from); the two
+  gates answer it with 2, where the
   promise-contract gate read "unknown" and passed its major check.
 - **The tracked-documents guard refuses a tree without an entry document
   by name** (tooling, 2026-12-18). `check-doc-freshness.py --guard tracked`
   on a work tree that holds none of the entry documents ended with an
   `IndexError` traceback (exit 1) instead of printing its refusal; it now
-  prints `no entry document found at the root …` and exits 1.
+  prints `no entry document found at the root …` and exits 1, its
+  annotation a plain `::error::` that names no file.
 - **History has one owner, the marker; no version above the current one
   ships on any page** (tooling, 2026-12-18). History was still decided by
   file-name lists: the docs freshness guard skipped `MIGRATION_v*` pages,
