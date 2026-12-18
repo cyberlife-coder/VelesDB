@@ -63,36 +63,52 @@ def set_member(text: str, path: "tuple[str, ...]", key: str, value: object) -> s
 
 
 def remove_member(text: str, path: "tuple[str, ...]", key: str) -> str:
-    """TEXT without the member KEY of the object at PATH, its separating comma
-    and the comment that ends its line included (_own_span); every other
-    comment kept. Raises ValueError when no such splice is safe."""
+    """TEXT without the member KEY of the object at PATH (_without), every
+    other comment and byte kept. Raises ValueError when no such splice is safe."""
     code, expected = plain(text), copy.deepcopy(loads(text))
     holder, obj = expected, _object(code, _space(code, 0))
     for name in path:
         holder, obj = holder[name], _object(code, _found(obj, name).start)
     del holder[key]
-    k = obj.members.index(_found(obj, key))
-    start, end = _own_span(text, obj.members[k])
-    if k + 1 < len(obj.members) or k == 0:  # not the last of several: no comma before it is its
-        return _checked(text[:start] + text[end:], expected, path, key)
-    separator = _comma_after(_uncommented(text), obj.members[k - 1].end)  # the last one goes with the comma before it
-    return _checked(text[:separator] + text[separator + 1:start] + text[end:], expected, path, key)
+    return _checked(_without(text, obj.members, obj.members.index(_found(obj, key))), expected, path, key)
 
 
-def _own_span(text: str, member: "_Member") -> "tuple[int, int]":
-    """MEMBER's text: its key (from its line's start when nothing precedes it
-    there) to its value, its comma, and the comment that ends its line,
-    with that line's end; on a line it shares, the spaces after it."""
-    code = _uncommented(text)
-    start = _line_start_if_alone(text, member.key)
+def _without(text: str, members: "list[_Member]", k: int) -> str:
+    """TEXT without MEMBERS[K]: its comma when one follows it, else (the last
+    of several) the comma before it. Alone on its lines, the member goes
+    with them and the comment that ends them; on a line it shares, with the
+    spaces before it (after it, when it is the first), the rest of the
+    line as it was."""
+    member, code = members[k], _uncommented(text)
     comma = _comma_after(code, member.end)
+    previous = None if comma is not None or k == 0 else _comma_after(code, members[k - 1].end)
     end = member.end if comma is None else comma + 1
+    lines = _own_lines(text, code, member.key, end)
+    if lines is not None:
+        start, end = lines
+        if previous is None:
+            return text[:start] + text[end:]
+        return text[:previous] + text[previous + 1:start] + text[end:]
+    if previous is not None:
+        return text[:previous] + text[member.end:]
+    if k == 0:
+        return text[:member.key] + text[_spaces_end(text, end):]
+    return text[:len(text[:member.key].rstrip(" \t"))] + text[end:]
+
+
+def _own_lines(text: str, code: str, key: int, end: int) -> "tuple[int, int] | None":
+    """The lines from KEY's to END's, their end included, when a member holds
+    them alone: only indentation before KEY, a comment or blanks after END."""
     line_end = _trivia_to_line_end(code, end)
-    if line_end is not None and start == _line_start(text, start):
-        return start, min(line_end + 1, len(text))
-    while end < len(text) and text[end] in " \t":
-        end += 1
-    return start, end
+    if line_end is None or not _starts_line(text, key):
+        return None
+    return _line_start(text, key), min(line_end + 1, len(text))
+
+
+def _spaces_end(text: str, i: int) -> int:
+    while i < len(text) and text[i] in " \t":
+        i += 1
+    return i
 
 
 def _uncommented(text: str) -> str:
@@ -132,11 +148,6 @@ def _found(obj: "_Object", name: str) -> "_Member":
     if member is None:
         raise ValueError(f"no `{name}` to change")
     return member
-
-
-def _line_start_if_alone(text: str, i: int) -> int:
-    """The start of I's line when only indentation precedes I, else I."""
-    return _line_start(text, i) if _starts_line(text, i) else i
 
 
 def _spliced(text: str, code: str, path: "tuple[str, ...]", key: str, value: object) -> str:

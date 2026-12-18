@@ -153,6 +153,18 @@ class CommentOwnershipTests(unittest.TestCase):
                                         '    "velesdb-memory": {\n      "url": "' + NEW + '"\n    }\n  }\n}\n')
 
 
+    def test_a_removal_leaves_every_byte_outside_the_entry_as_it_was(self):
+        """The user's trailing comma stays, and on a shared line the entry
+        goes with the separator before it, the user's spacing kept."""
+        cases = (('{"a": 1, "velesdb-memory": {"x": 1},}', '{"a": 1,}'),
+                 ('{"a": 1, "velesdb-memory": {"x": 1}}', '{"a": 1}'),
+                 ('{ "a": 1, "velesdb-memory": {} }', '{ "a": 1 }'),
+                 ('{"a": 1,  "velesdb-memory": {}, "b": 2}', '{"a": 1, "b": 2}'),
+                 ('{\n  "a": 1,\n  "velesdb-memory": {},\n}\n', '{\n  "a": 1,\n}\n'))
+        for before, after in cases:
+            with self.subTest(before=before):
+                self.assertEqual(self.json.remove_member(before, (), "velesdb-memory"), after)
+
     def test_the_only_member_is_removed_and_its_object_kept(self):
         for before, after in (('{"mcpServers": {"velesdb-memory": {"command": "x"}}, "v": 1}\n',
                                '{"mcpServers": {}, "v": 1}\n'),
