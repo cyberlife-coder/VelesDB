@@ -21,6 +21,11 @@ on:
       - 'crates/velesdb-memory/**'
       - 'crates/velesdb-core/**'
       - 'scripts/memory_upgrade_guard.py'
+      # The modules of scripts/ it reads the tree's version through
+      # (test_doc_version_claims derives them from its imports).
+      - 'scripts/doc_sources.py'
+      - 'scripts/doc_version_claims.py'
+      - 'scripts/doc_install_pins.py'
       - 'scripts/memory-upgrade-guard/**'
       - '.github/workflows/memory-upgrade-guard.yml'
 

@@ -29,20 +29,24 @@ def _imported(node: ast.stmt) -> "list[str]":
     return []
 
 
-def sibling_imports(path: Path) -> "set[str]":
-    """The modules of scripts/ a script imports at its top level."""
-    names = {name for node in ast.parse(path.read_text(encoding="utf-8")).body for name in _imported(node)}
+def sibling_imports(path: Path, nested: bool = False) -> "set[str]":
+    """The modules of scripts/ a script imports at its top level, and with
+    `nested` inside its functions too (`memory_upgrade_guard.tree_version`
+    imports `doc_sources` where it reads the version)."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    names = {name for node in (ast.walk(tree) if nested else tree.body) for name in _imported(node)}
     return {name for name in names if (SCRIPTS / f"{name}.py").is_file()}
 
 
 def modules_read_by(path: Path) -> "set[str]":
-    """The modules of scripts/ a script reads, directly or through another."""
+    """The modules of scripts/ a script reads, directly or through another,
+    wherever it imports them."""
     seen: "set[str]" = set()
-    todo = sibling_imports(path)
+    todo = sibling_imports(path, nested=True)
     while todo:
         name = todo.pop()
         seen.add(name)
-        todo |= sibling_imports(SCRIPTS / f"{name}.py") - seen
+        todo |= sibling_imports(SCRIPTS / f"{name}.py", nested=True) - seen
     return seen
 
 
@@ -52,6 +56,7 @@ def modules_read_by(path: Path) -> "set[str]":
 GUARDED_BY_FILTER = {
     "doc-contract.yml": "check-doc-freshness.py",
     "promise-contract.yml": "check-promise-contract.py",
+    "memory-upgrade-guard.yml": "memory_upgrade_guard.py",
 }
 
 
@@ -60,7 +65,11 @@ class WorkflowCoverageTests(unittest.TestCase):
         for workflow, script in GUARDED_BY_FILTER.items():
             text = (ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
             listed = set(re.findall(r"^\s*-\s*'([^']+)'", text, re.M))
-            for name in sorted(modules_read_by(SCRIPTS / script)):
+            read = modules_read_by(SCRIPTS / script)
+            # Every guard here reads the version tools: none read is a walk
+            # that missed an import, and a filter test that checks nothing.
+            self.assertIn("doc_sources", read, workflow)
+            for name in sorted(read):
                 with self.subTest(workflow=workflow, module=name):
                     self.assertIn(f"scripts/{name}.py", listed)
 
