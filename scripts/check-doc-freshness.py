@@ -257,9 +257,9 @@ VERSION_CLAIMS: "tuple[VersionClaim, ...]" = (
         "install-command-core",
         "velesdb-core",
         # An install command that pins a workspace package is a stamp in its
-        # own shape: `pip install velesdb==X`, `docker pull …/velesdb:X`,
-        # `cargo install velesdb-cli --version X`. None read as prose, so a
-        # stale one survived every guard (review r8 N5).
+        # own shape: a pip requirement `velesdb==X`, a docker image
+        # `…/velesdb:X`, a Rust crate install with `--version X`. None read as
+        # prose, so a stale one survived every guard (review r8 N5).
         re.compile(
             r"(?:\bpip3?\s+install\s+(?:-U\s+|--upgrade\s+)?[\"']?[\w-]*velesdb(?![\w-]*memory)[\w-]*\s*==\s*"
             r"|\bdocker\s+pull\s+[\w./-]*velesdb(?!-memory)[\w-]*:"
