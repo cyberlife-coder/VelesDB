@@ -84,6 +84,29 @@ with unittest.mock.patch.dict(os.environ, {"HOME": str(SCRATCH.home), "USERPROFI
     mod = _load_script()  # its DEFAULT_STORE is under the scratch home
 
 
+class WireCase(unittest.TestCase):
+    """A test that wires one harness's config, in its own temporary directory."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.bin = self.root / "velesdb-memory"
+        self.bin.write_bytes(b"")
+
+    def wire(self, kind: str, data: "bytes | str", mode: str = "daemon", name: str = "cfg") -> bytes:
+        cfg = self.root / name
+        cfg.write_bytes(data.encode("utf-8") if isinstance(data, str) else data)
+        harness = {"name": kind, "kind": kind, "config": str(cfg), "installed": True}
+        status = mod.wire_harness(harness, mode, str(self.bin), 18090, {"VELESDB_MEMORY_PATH": "/s"}, dry=False)
+        self.assertIn(f"{kind}: wired", status)
+        return cfg.read_bytes()
+
+
+#: Claude Desktop's bridge, as the tests resolve it.
+BRIDGE = mod.wizard_bridge.Bridge("/opt/node/bin/npx", {"NODE_EXTRA_CA_CERTS": "/h/ca.pem", "PATH": "/opt/node/bin:/usr/bin:/bin"})
+
+
 #: Each JSON layout and the top-level object that holds its servers.
 JSON_SECTIONS = (("cursor-json", "mcpServers"), ("cline-json", "mcpServers"), ("claude-desktop-json", "mcpServers"),
                  ("windsurf-json", "mcpServers"), ("devin-json", "mcpServers"), ("claude-cli", "mcpServers"),
