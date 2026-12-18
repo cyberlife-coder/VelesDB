@@ -131,12 +131,13 @@ impl SearchMode {
 /// `default_mode` when both are set.
 ///
 /// `max_results` is the deployment-wide ceiling on the rows a single
-/// caller-visible search or query hands back (#2591): every k-based search
-/// entry point clamps `k` to it, and every `VelesQL` query — `SELECT`, `MATCH`
-/// `RETURN`, compounds — truncates its final row set to it. The clamp sits at
-/// the outermost boundary (typed collection wrappers, `Database`), so engine
-/// internals — compound operands, MATCH candidate pools, union legs — keep
-/// their own fetch windows. A caller `k`/`LIMIT` below the ceiling still wins.
+/// caller-visible read hands back (#2591): a search whose `k` or `top_k`,
+/// or a read whose `LIMIT` — `SELECT`, `MATCH` `RETURN`, a compound, an
+/// aggregation, `SELECT EDGES` — asks for more is refused, as is a read
+/// that would return more rows; nothing is cut. The check sits at the
+/// outermost boundary (typed collection wrappers, `Database`), so engine
+/// internals — subqueries, compound operands, JOIN stages, MATCH candidate
+/// pools — keep their own fetch windows, and a write is never measured.
 ///
 /// `query_timeout_ms` seeds the guard-rail timeout at `Database` open
 /// (#2087) — `0` disables it, any positive value caps query execution.
@@ -150,8 +151,9 @@ pub struct SearchConfig {
     pub default_mode: SearchMode,
     /// Override `ef_search` (if set, overrides mode).
     pub ef_search: Option<usize>,
-    /// Maximum rows a single caller-visible search or query may return;
-    /// applied as a ceiling over `k`/`LIMIT` (#2591).
+    /// Most rows a single caller-visible read may return: a `k`, `top_k`
+    /// or `LIMIT` above it, or a read returning more rows, is refused
+    /// (#2591).
     pub max_results: usize,
     /// Query timeout in milliseconds.
     pub query_timeout_ms: u64,
