@@ -1394,11 +1394,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `[[mcp_servers]]` form the new entry was spliced into another server's
   `args`. A rewrite is refused unless it changes that entry and nothing else.
   Two velesdb-memory entries are refused, and a stdio entry now names
-  `transport = "stdio"`, as Vibe documents. Reading an existing Vibe config
-  needs Python 3.11+ (the packaged wizard has it); an older `python3` refuses
-  it with that reason. Codex's TOML is written by the same renderer, which
-  quotes a variable name that is not a bare key and escapes control
-  characters. A home directory whose path contains `%` or
+  `transport = "stdio"`, as Vibe documents. Codex's TOML is written by the
+  same renderer, which quotes a variable name that is not a bare key and
+  escapes control characters, and is read from the parsed file too. One
+  rule for both TOML configs where Python has no TOML parser (before 3.11;
+  the packaged wizard has one): an existing config makes that harness a
+  planned `skip`, with the reason and the remedy, and the other harnesses
+  are wired; a missing one is still created. Codex's used to be read as
+  `absent` and rewritten unchecked. No TOML rewrite is written before it
+  parses back to the intended entry with the rest of the file unchanged.
+  A home directory whose path contains `%` or
   `$` is scanned as it is: every config under it used to be skipped as an
   unresolved variable, or had the `$NAME` in its path replaced by that
   variable's value. The wizard's and the daemon installer's test modules put a

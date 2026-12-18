@@ -1,5 +1,9 @@
-"""TOML the install wizard writes: values rendered, and Vibe's velesdb-memory
-server rewritten in place, found by its parsed identity.
+"""TOML the install wizard writes: values rendered, Codex's and Vibe's
+velesdb-memory server rewritten, and every rewrite parsed back before it is
+written.
+
+Codex's server is the `[mcp_servers.velesdb-memory]` table, whose body is
+replaced.
 
 Vibe keeps `mcp_servers` as an array of tables: `[[mcp_servers]]` blocks, as
 its documentation writes them (each with its own sub-tables, such as
@@ -9,6 +13,10 @@ spells it (spacing, quotes, escapes, comments): only that element's own text
 is replaced. Where there is none, one is added in the file's own form. The
 result is refused (Unreadable) unless it parses to exactly the intended entry,
 with every other server and every other table unchanged.
+
+Nothing is written that was not parsed back (wizard_mcp_config.load_toml),
+except a config created from nothing: that is the renderer's output alone,
+and is created even where Python has no TOML parser.
 """
 
 from __future__ import annotations
@@ -16,7 +24,7 @@ from __future__ import annotations
 import re
 from typing import Callable
 
-from wizard_mcp_config import SERVER, Unreadable, is_server
+from wizard_mcp_config import CODEX_HEADER, SERVER, NoTomlParser, Unreadable, is_server, load_toml
 
 _BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 _ESCAPES = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\t": "\\t", "\n": "\\n", "\f": "\\f", "\r": "\\r"}
@@ -69,14 +77,31 @@ def _escaped(ch: str) -> str:
     return f"\\u{ord(ch):04X}" if ord(ch) < 0x20 or ch == "\x7f" else ch
 
 
-def rewrite_vibe(text: str, table: dict, entry: dict) -> str:
-    """TEXT, whose parsed form is TABLE, with Vibe's velesdb-memory server set
-    to ENTRY. Raises Unreadable when the result would be anything else."""
-    if not text.strip():
-        return _table(entry)
-    new = _with_entry(text, table, entry)
-    _verify(table, new, entry)
-    return new
+def rewrite_codex(text: str, table: dict, entry: dict, created: bool) -> str:
+    """TEXT, whose parsed form is TABLE, with Codex's velesdb-memory server set
+    to ENTRY; CREATED when there was no config. Raises Unreadable when the
+    result would be anything else, NoTomlParser when it cannot be checked."""
+    body = [f"{toml_key(key)} = {toml_value(value)}" for key, value in entry.items()]
+    expected = {**table, "mcp_servers": {**table.get("mcp_servers", {}), SERVER: entry}}
+    return _parsed_back(_replace_section(text, CODEX_HEADER, body), expected.__eq__, created)
+
+
+def rewrite_vibe(text: str, table: dict, entry: dict, created: bool) -> str:
+    """rewrite_codex, for Vibe's array of servers."""
+    new = _with_entry(text, table, entry) if text.strip() else _table(entry)
+    return _parsed_back(new, lambda after: _parts(after) == ([entry], *_parts(table)[1:]), created)
+
+
+def _parsed_back(text: str, accepts: "Callable[[dict], bool]", created: bool) -> str:
+    try:
+        after = load_toml(text, "the rewritten config")
+    except NoTomlParser:
+        if created:
+            return text
+        raise
+    if not accepts(after):
+        raise Unreadable(f"the rewrite would change more than {SERVER}'s entry — not written")
+    return text
 
 
 def _with_entry(text: str, table: dict, entry: dict) -> str:
@@ -93,14 +118,14 @@ def _with_entry(text: str, table: dict, entry: dict) -> str:
 
 def _set_inline(text: str, opening: int, entry: dict) -> str:
     spans, closing = _inline_tables(text, opening)
-    found = _named(text, spans, lambda span: _loads(f"x = {span}")["x"])
+    found = _named(text, spans, lambda span: load_toml(f"x = {span}", "an inline table")["x"])
     if found:
         return text[:found[0]] + toml_value(entry) + text[found[1]:]
     return text[:closing] + _separator(text, opening, closing) + toml_value(entry) + " " + text[closing:]
 
 
 def _set_block(text: str, blocks: "list[tuple[int, int]]", entry: dict) -> str:
-    found = _named(text, blocks, lambda block: _loads(block)["mcp_servers"][0])
+    found = _named(text, blocks, lambda block: load_toml(block, "a table")["mcp_servers"][0])
     if not found:
         return _appended(text, entry)
     start, end = found
@@ -136,26 +161,11 @@ def _separator(text: str, opening: int, closing: int) -> str:
     return "" if last == "[" else " " if last == "," else ", "
 
 
-def _verify(before: dict, text: str, entry: dict) -> None:
-    try:
-        after = _loads(text)
-    except ValueError as e:
-        raise Unreadable(f"the rewrite would not be valid TOML ({e}) — {SERVER} not written") from None
-    if _parts(after) != ([entry], *_parts(before)[1:]):
-        raise Unreadable(f"the rewrite would change more than {SERVER}'s entry — not written")
-
-
 def _parts(table: dict) -> "tuple[list, list, dict]":
     """(velesdb-memory servers, the other servers, every other key)."""
     servers = table.get("mcp_servers", [])
     ours = [s for s in servers if is_server(s)]
     return ours, [s for s in servers if not is_server(s)], {key: value for key, value in table.items() if key != "mcp_servers"}
-
-
-def _loads(text: str) -> dict:
-    import tomllib  # present: wizard_mcp_config.vibe_config refuses an existing config without it
-
-    return tomllib.loads(text)
 
 
 def _code(text: str, start: int = 0, end: "int | None" = None):
@@ -223,3 +233,30 @@ def _blocks(text: str) -> "list[tuple[int, int]]":
 
 def _sub_table(header: str) -> bool:
     return header.startswith(("[mcp_servers.", "[[mcp_servers."))
+
+
+def _replace_section(text: str, header: str, new_body_lines: "list[str]") -> str:
+    """Replace the body of a TOML table section with new lines, anchored on
+    lines starting with '[' — safe even if the old body contains '[' in a
+    value (e.g. args = ["--http"])."""
+    lines = text.splitlines()
+    out: list[str] = []
+    i = 0
+    replaced = False
+    while i < len(lines):
+        if lines[i].strip() == header:
+            out.append(header)
+            out.extend(new_body_lines)
+            i += 1
+            while i < len(lines) and not lines[i].startswith("["):
+                i += 1  # skip old body
+            replaced = True
+            continue
+        out.append(lines[i])
+        i += 1
+    if not replaced:
+        if out and out[-1].strip():
+            out.append("")
+        out.append(header)
+        out.extend(new_body_lines)
+    return "\n".join(out) + "\n"

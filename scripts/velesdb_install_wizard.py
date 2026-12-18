@@ -221,7 +221,7 @@ def _config_fields(kind: str, read_path: "Path | None", config_path: "Path | Non
     CONFIG_PATH when the reader found nothing wrong: a config the wire step
     would refuse to replace is refused in the plan, before any step runs."""
     fields = _entry_fields(kind, read_path)
-    if config_path is not None and not fields["config_error"]:
+    if config_path is not None and not (fields["config_error"] or fields["config_skipped"]):
         fields["config_error"] = config_write_refusal(config_path)
     return fields
 
@@ -277,12 +277,19 @@ def _local_scope_projects(claude_json: Path) -> "list[str]":
 def _entry_fields(kind: str, config_path: "Path | None") -> dict:
     """The existing velesdb-memory entry ('stdio' | 'http' | None), or the
     reason the config is unreadable: such a harness is refused, never planned
-    as absent. _detected_harness adds the writers' own refusals."""
+    as absent; or the reason it is skipped, a TOML config this Python cannot
+    parse. _config_fields adds the writers' own refusals."""
     try:
         entry = wizard_mcp_config.read_entry(kind, config_path)
     except wizard_mcp_config.Unreadable as e:
-        return {"velesdb_memory_entry": None, "velesdb_memory_url": None, "config_error": str(e)}
-    return {"velesdb_memory_entry": entry.mode, "velesdb_memory_url": entry.url, "config_error": None}
+        return {**_UNREAD, "config_error": str(e)}
+    except wizard_mcp_config.NoTomlParser as e:
+        return {**_UNREAD, "config_skipped": str(e)}
+    return {**_UNREAD, "velesdb_memory_entry": entry.mode, "velesdb_memory_url": entry.url}
+
+
+#: A harness's entry fields before its config is read.
+_UNREAD = {"velesdb_memory_entry": None, "velesdb_memory_url": None, "config_error": None, "config_skipped": None}
 
 
 def _cli_on_path(harness: dict) -> bool:
@@ -291,6 +298,17 @@ def _cli_on_path(harness: dict) -> bool:
 
 #: Why Claude Code is not wired: the plan's words and apply's.
 NO_CLAUDE_CLI = "the claude CLI is not on PATH, and Claude Code is wired through it — install it, then re-run"
+
+
+def skip_reason(harness: dict) -> "str | None":
+    """Why apply leaves an installed HARNESS as it is, or None: a TOML config
+    this Python cannot parse, or a missing claude CLI."""
+    return harness.get("config_skipped") or (NO_CLAUDE_CLI if harness.get("cli_missing") else None)
+
+
+def skipped(name: str, reason: str) -> str:
+    """The status of a harness apply leaves as it is."""
+    return f"{name}: skipped — {reason}"
 
 
 def claude_cli_missing() -> bool:
@@ -507,8 +525,9 @@ def _harness_action(h: dict, target: str, url: "str | None") -> "dict | None":
                 "detail": f"{h['config_error']} — nothing is applied until it is fixed"}
     if is_wired_to(h, url):
         return None
-    if h.get("cli_missing"):
-        return {"step": "skip", "harness": h["name"], "detail": NO_CLAUDE_CLI}
+    reason = skip_reason(h)
+    if reason:
+        return {"step": "skip", "harness": h["name"], "detail": reason}
     return {"step": "wire", "harness": h["name"], "from": h["velesdb_memory_entry"] or "absent", "to": target,
             "from_url": h.get("velesdb_memory_url"), "to_url": url}
 
@@ -562,6 +581,8 @@ def _lock_holder_label(lock: dict, unknown: str) -> str:
 def _entry_label(harness: dict) -> str:
     if harness.get("config_error"):
         return "refused"
+    if harness.get("config_skipped"):
+        return "not read"
     return harness["velesdb_memory_entry"] or "absent"
 
 
@@ -836,10 +857,9 @@ def _validate_written(path: Path, kind: str) -> "str | None":
         if kind == "json":
             json.loads(text)
         elif kind == "toml":
-            import tomllib
-            tomllib.loads(text)
-    except ImportError:
-        return None  # no stdlib parser available: pre-write validation already ran
+            wizard_mcp_config.load_toml(text, path)
+    except wizard_mcp_config.NoTomlParser:
+        return None  # only a config created from the renderer is written without a parser
     except Exception as e:  # noqa: BLE001
         return f"post-write validation failed ({e})"
     return None
@@ -921,18 +941,6 @@ def _claude_stdio_entry(harness: dict) -> dict:
     return _stdio_part(servers.get(wizard_mcp_config.SERVER))
 
 
-def _toml_table(text: str) -> dict:
-    """Parsed TOML, or {} where tomllib is missing (Python < 3.11) or the text
-    does not parse: the merge then keeps nothing, as before."""
-    try:
-        import tomllib
-        return tomllib.loads(text)
-    except ImportError:
-        return {}
-    except ValueError:
-        return {}
-
-
 def _http_entry(port: int) -> dict:
     return {"url": daemon_url(port), "type": "http"}
 
@@ -952,6 +960,8 @@ def wire_harness(harness: dict, mode: str, bin_path: "str | None", port: int, en
         return _wire_harness(harness, mode, bin_path, port, env, dry)
     except wizard_mcp_config.Unreadable as e:
         return f"{harness['name']}: REFUSED — {e} — config untouched"
+    except wizard_mcp_config.NoTomlParser as e:
+        return skipped(harness["name"], str(e))
 
 
 def _wire_harness(harness: dict, mode: str, bin_path: "str | None", port: int, env: "dict[str, str]",
@@ -982,7 +992,7 @@ def _wire_claude(harness: dict, target: str, bin_path: str, port: int, env: "dic
     """Claude Code is wired through its CLI, in the user scope."""
     name = harness["name"]
     if claude_cli_missing():
-        return f"{name}: {NO_CLAUDE_CLI} — skipped"
+        return skipped(name, NO_CLAUDE_CLI)
     if dry:
         return f"{name}: would run `claude mcp add --transport {target} --scope user velesdb-memory`"
     old = _claude_stdio_entry(harness)
@@ -1040,75 +1050,34 @@ def _wire_json(harness: dict, path: Path, target: str, new_entry: "Callable[[obj
     return f"{harness['name']}: wired {target} ({path})"
 
 
-def _replace_toml_section(text: str, header: str, new_body_lines: "list[str]") -> str:
-    """Replace the body of a TOML table section with new lines, anchored on
-    lines starting with '[' — safe even if the old body contains '[' in a
-    value (e.g. args = ["--http"])."""
-    lines = text.splitlines()
-    out: list[str] = []
-    i = 0
-    replaced = False
-    while i < len(lines):
-        if lines[i].strip() == header:
-            out.append(header)
-            out.extend(new_body_lines)
-            i += 1
-            while i < len(lines) and not lines[i].startswith("["):
-                i += 1  # skip old body
-            replaced = True
-            continue
-        out.append(lines[i])
-        i += 1
-    if not replaced:
-        if out and out[-1].strip():
-            out.append("")
-        out.append(header)
-        out.extend(new_body_lines)
-    return "\n".join(out) + "\n"
-
-
 def wire_codex_toml(path: Path, target: str, bin_path: str, port: int, env: "dict[str, str]", dry: bool) -> str:
-    """Raises wizard_mcp_config.Unreadable (wire_harness reports it)."""
-    text = wizard_mcp_config.toml_text(path, "codex-toml")
-    if target == "http":
-        body = [f"url = {wizard_toml.toml_value(daemon_url(port))}"]
-    else:
-        section = wizard_mcp_config.toml_section(text, wizard_mcp_config.CODEX_HEADER) or []
-        old = _stdio_part(_toml_table("\n".join(section)))
-        body = [f"{key} = {wizard_toml.toml_value(value)}" for key, value in _stdio_fields(old, bin_path, env).items()]
-    new = _replace_toml_section(text, wizard_mcp_config.CODEX_HEADER, body)
-    try:
-        import tomllib
-        tomllib.loads(new)  # validate before writing when the stdlib parser exists
-    except ImportError:
-        pass
-    except Exception as e:  # noqa: BLE001 — refuse invalid TOML, never write it
-        return f"codex: REFUSED — resulting TOML invalid ({e})"
-    if dry:
-        return f"codex: would update {path} ({target})"
-    err = _atomic_write_text(path, new, dry=False, kind="toml")
-    if err:
-        return f"codex: REFUSED — {err}"
-    return f"codex: wired {target} ({path})"
+    """Codex reads ~/.codex/config.toml; wizard_toml.rewrite_codex replaces its
+    [mcp_servers.velesdb-memory] table. Raises wizard_mcp_config.Unreadable or
+    NoTomlParser (wire_harness reports them)."""
+    text, table = wizard_mcp_config.toml_config(path, "codex-toml")
+    old = _stdio_part(table.get("mcp_servers", {}).get(wizard_mcp_config.SERVER))
+    entry = {"url": daemon_url(port)} if target == "http" else _stdio_fields(old, bin_path, env)
+    return _write_toml("codex", path, wizard_toml.rewrite_codex(text, table, entry, not path.exists()), target, dry)
 
 
 def wire_vibe_toml(path: Path, target: str, bin_path: str, port: int, env: "dict[str, str]", dry: bool) -> str:
     """Vibe reads ~/.vibe/config.toml; wizard_toml.rewrite_vibe finds its
-    velesdb-memory server by parsed name and replaces it in place. Raises
-    wizard_mcp_config.Unreadable (wire_harness reports it)."""
-    text, table = wizard_mcp_config.vibe_config(path)
+    velesdb-memory server by parsed name and replaces it in place. Raises as
+    wire_codex_toml does."""
+    text, table = wizard_mcp_config.toml_config(path, "vibe-toml")
     if target == "http":
         entry = {"name": wizard_mcp_config.SERVER, "transport": "streamable-http", "url": daemon_url(port)}
     else:
         old = _stdio_part(wizard_mcp_config.vibe_server(table, path))
         entry = {"name": wizard_mcp_config.SERVER, "transport": "stdio", **_stdio_fields(old, bin_path, env)}
-    new = wizard_toml.rewrite_vibe(text, table, entry)
+    return _write_toml("vibe", path, wizard_toml.rewrite_vibe(text, table, entry, not path.exists()), target, dry)
+
+
+def _write_toml(name: str, path: Path, rendered: str, target: str, dry: bool) -> str:
     if dry:
-        return f"vibe: would update {path} ({target})"
-    err = _atomic_write_text(path, new, dry=False, kind="toml")
-    if err:
-        return f"vibe: REFUSED — {err}"
-    return f"vibe: wired {target} ({path})"
+        return f"{name}: would update {path} ({target})"
+    err = _atomic_write_text(path, rendered, dry=False, kind="toml")
+    return f"{name}: REFUSED — {err}" if err else f"{name}: wired {target} ({path})"
 
 
 def _load_resource_script(filename: str) -> types.ModuleType:
@@ -1270,6 +1239,8 @@ def _wire_planned(plan: dict, bin_path: "str | None", env: "dict[str, str]", dry
     for h in (h for h in plan["harnesses"] if h["installed"]):
         if is_wired_to(h, url):
             statuses.append(f"{h['name']}: already wired to {url} — untouched")
+        elif skip_reason(h):
+            statuses.append(skipped(h["name"], skip_reason(h)))
         else:
             statuses.append(wire_harness(h, mode, bin_path, port, env, dry=dry))
     return statuses

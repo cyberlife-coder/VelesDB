@@ -442,14 +442,107 @@ class VibeTomlTests(unittest.TestCase):
         self.assertIn("vibe: REFUSED", self._wire("http"))
         self.assertEqual(self.cfg.read_text(encoding="utf-8"), text)
 
-    def test_without_the_stdlib_parser_an_existing_config_is_refused(self):
-        self.cfg.write_text(VIBE_SPELLINGS["array of tables"].replace("{u}", self.OLD_URL), encoding="utf-8")
-        with unittest.mock.patch.dict(sys.modules, {"tomllib": None}):
-            with self.assertRaisesRegex(mod.wizard_mcp_config.Unreadable, "Python 3.11"):
-                mod.wizard_mcp_config.read_entry("vibe-toml", self.cfg)
-            self.cfg.unlink()
-            self.assertIn("vibe: wired", self._wire("http"))
-        self.assertEqual(len(self._split(self._parsed())[0]), 1)
+
+class NoTomlParserTests(unittest.TestCase):
+    """Without the stdlib TOML parser (Python < 3.11), one rule for every TOML
+    harness: an existing config makes that harness a planned skip, with the
+    reason and the remedy, and the others proceed; a missing one is created
+    from the renderer; nothing that was not parsed back is written over a
+    config."""
+
+    OLD, NEW = "https://127.0.0.1:18090/mcp", "https://127.0.0.1:18091/mcp"
+    TOML = {"codex": ("codex-toml", ".codex/config.toml", f'[mcp_servers.velesdb-memory]\nurl = "{OLD}"\n'),
+            "vibe": ("vibe-toml", ".vibe/config.toml", f'[[mcp_servers]]\nname = "velesdb-memory"\nurl = "{OLD}"\n')}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.no_parser = unittest.mock.patch.dict(sys.modules, {"tomllib": None})
+
+    def _configs(self) -> "dict[str, Path]":
+        paths = {}
+        for name, (_, rel, text) in self.TOML.items():
+            paths[name] = self.home / rel
+            paths[name].parent.mkdir(parents=True, exist_ok=True)
+            paths[name].write_text(text, encoding="utf-8")
+        paths["cursor"] = self.home / ".cursor" / "mcp.json"
+        paths["cursor"].parent.mkdir(parents=True)
+        paths["cursor"].write_text(json.dumps({"mcpServers": {"velesdb-memory": {"url": self.OLD}}}), encoding="utf-8")
+        return paths
+
+    def _plan(self) -> dict:
+        with self.no_parser:
+            return mod.build_plan(self.home, self.home / "store", "daemon", 18091, scan_cli=False)
+
+    def _harness(self, name: str) -> dict:
+        kind, rel, _ = self.TOML[name]
+        return {"name": name, "kind": kind, "config": str(self.home / rel), "installed": True}
+
+    def test_an_existing_toml_config_is_a_planned_skip_not_a_refusal(self):
+        self._configs()
+        plan = self._plan()
+        steps = {a["harness"]: a for a in plan["actions"] if "harness" in a}
+        self.assertEqual({name: a["step"] for name, a in steps.items()},
+                         {"codex": "skip", "vibe": "skip", "cursor": "wire"})
+        for name in ("codex", "vibe"):
+            self.assertIn("needs Python 3.11+", steps[name]["detail"])
+            self.assertIn("run the packaged wizard, or this one with python3 >= 3.11", steps[name]["detail"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            mod.print_plan(plan)
+        self.assertIn("codex: velesdb-memory = not read", out.getvalue())
+        self.assertIn("skip: vibe — ", out.getvalue())
+
+    def test_apply_skips_them_and_wires_the_others(self):
+        paths = self._configs()
+        before = {name: paths[name].read_bytes() for name in self.TOML}
+        plan = self._plan()
+        with self.no_parser, \
+             unittest.mock.patch.object(mod, "run_daemon_installer", return_value=(True, "/health: HTTP 200")), \
+             unittest.mock.patch.object(mod, "install_skills", return_value=[]), \
+             unittest.mock.patch.object(mod, "install_hooks", return_value=[]):
+            statuses = mod.apply_plan(plan, dry=False)
+        self.assertFalse(mod._statuses_failed(statuses), statuses)
+        self.assertEqual({name: paths[name].read_bytes() for name in self.TOML}, before)
+        self.assertIn(self.NEW, paths["cursor"].read_text(encoding="utf-8"))
+        for name in self.TOML:
+            self.assertTrue(any(s.startswith(f"{name}: skipped — ") and "Python 3.11" in s for s in statuses),
+                            statuses)
+
+    def test_a_missing_toml_config_is_created_from_the_renderer(self):
+        bin_path = self.home / "velesdb-memory"
+        bin_path.write_bytes(b"bin")
+        env = mod.server_env(self.home / "store", mod.wizard_embedder.HASH)
+        for name in self.TOML:
+            for mode in ("daemon", "stdio"):
+                with self.subTest(name, mode=mode):
+                    cfg = Path(self._harness(name)["config"])
+                    cfg.parent.mkdir(parents=True, exist_ok=True)
+                    cfg.unlink(missing_ok=True)
+                    with self.no_parser:
+                        status = mod.wire_harness(self._harness(name), mode, str(bin_path), 18091, env, dry=False)
+                    self.assertIn(f"{name}: wired", status)
+                    if sys.version_info >= (3, 11):
+                        import tomllib
+                        servers = tomllib.loads(cfg.read_text(encoding="utf-8"))["mcp_servers"]
+                        entry = servers["velesdb-memory"] if name == "codex" else servers[0]
+                        self.assertEqual(entry.get("url", entry.get("command")),
+                                         self.NEW if mode == "daemon" else str(bin_path))
+
+    def test_an_existing_toml_config_is_never_written_unparsed(self):
+        paths = self._configs()
+        with self.no_parser, unittest.mock.patch.object(mod, "_atomic_write_text") as write:
+            for name in self.TOML:
+                status = mod.wire_harness(self._harness(name), "daemon", None, 18091, {}, dry=False)
+                self.assertTrue(status.startswith(f"{name}: skipped — "), status)
+        write.assert_not_called()
+        self.assertEqual(paths["codex"].read_text(encoding="utf-8"), self.TOML["codex"][2])
+
+    def test_one_function_parses_toml(self):
+        sources = [(SCRIPT_PATH.parent / f).read_text(encoding="utf-8")
+                   for f in ("velesdb_install_wizard.py", "wizard_mcp_config.py", "wizard_toml.py")]
+        self.assertEqual(sum(source.count("import tomllib") for source in sources), 1)
 
 
 class UnwritableConfigTests(unittest.TestCase):
@@ -645,7 +738,7 @@ class ClaudeInstalledTests(unittest.TestCase):
                    "claude_json": str(self.home / ".claude.json")}
         with unittest.mock.patch.object(mod.shutil, "which", return_value=None):
             status = mod.wire_harness(harness, "daemon", None, 18090, {}, dry=False)
-        self.assertEqual(status, f"claude-code: {mod.NO_CLAUDE_CLI} — skipped")
+        self.assertEqual(status, f"claude-code: skipped — {mod.NO_CLAUDE_CLI}")
 
 
 class WiredToThisDaemonTests(unittest.TestCase):

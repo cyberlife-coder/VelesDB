@@ -9,28 +9,30 @@ wrong type. An unreadable config is refused, never read as absent: absent
 plans `absent -> stdio`, and the writer then crashed on the file after the
 other install steps had run.
 
-Codex's TOML is read line by line, as its writer rewrites it. Where the
-stdlib parser exists (Python 3.11+) a TOML config must also parse and give
-`mcp_servers` the type its layout needs; without it only Codex's text is
-checked, as its writer's own validation does. Vibe's entry is found by its
-parsed name, however the file spells it, so reading an existing Vibe config
-needs the parser.
+A TOML config (Codex's, Vibe's) is parsed by load_toml, the wizard's one TOML
+parser, and its entry read from the parsed table. Where Python has no TOML
+parser (tomllib, Python 3.11+) an existing TOML config is neither readable
+nor unreadable: NoTomlParser, and its harness is skipped with the reason
+while the others are wired. A missing one is created from the renderer.
 """
 
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Callable, NamedTuple
 
 SERVER = "velesdb-memory"
 CODEX_HEADER = f"[mcp_servers.{SERVER}]"
-_TOML_URL_RE = re.compile(r'\burl\s*=\s*"([^"]*)"')
 
 
 class Unreadable(ValueError):
     """A config the wizard refuses to read or rewrite; str() is the reason."""
+
+
+class NoTomlParser(Exception):
+    """An existing TOML config this Python cannot parse; str() is the reason
+    and the remedy. Its harness is skipped: never refused, never written."""
 
 
 class Entry(NamedTuple):
@@ -100,27 +102,30 @@ def json_config(path: Path, section: str) -> dict:
     return data
 
 
-def toml_text(path: Path, kind: str) -> str:
-    """The text of a TOML config (empty when there is no file), checked as
-    the module docstring says."""
-    if not path.exists():
-        return ""
-    text = read_text(path)
-    table = _parsed_toml(path, text)
-    if table is not None:
-        _check_toml_layout(path, kind, text, table)
-    return text
-
-
-def _parsed_toml(path: Path, text: str) -> "dict | None":
+def load_toml(text: str, origin: object) -> dict:
+    """TEXT parsed: the wizard's one TOML parser, for detection, the readers
+    and the writers' parse-back. Raises NoTomlParser, or Unreadable when TEXT
+    does not parse; ORIGIN names it in the reason."""
     try:
         import tomllib
     except ImportError:
-        return None
+        raise NoTomlParser(f"{origin}: reading TOML needs Python 3.11+ (tomllib) — "
+                           "run the packaged wizard, or this one with python3 >= 3.11") from None
     try:
         return tomllib.loads(text)
     except tomllib.TOMLDecodeError as e:
-        raise Unreadable(f"{path} is not valid TOML ({e})") from None
+        raise Unreadable(f"{origin} is not valid TOML ({e})") from None
+
+
+def toml_config(path: Path, kind: str) -> "tuple[str, dict]":
+    """The text of a TOML config and its parsed table, both empty when there
+    is no file. Raises NoTomlParser or Unreadable."""
+    if not path.exists():
+        return "", {}
+    text = read_text(path)
+    table = load_toml(text, path)
+    _check_toml_layout(path, kind, text, table)
+    return text, table
 
 
 #: The type each TOML layout gives `mcp_servers`, and its name for a reason.
@@ -158,10 +163,8 @@ def read_entry(kind: str, path: "Path | None") -> Entry:
         return Entry()
     if kind in JSON_LAYOUTS:
         return _json_entry(JSON_LAYOUTS[kind], path)
-    if kind == "codex-toml":
-        return _codex_entry(toml_text(path, kind))
-    if kind == "vibe-toml":
-        return _vibe_entry(vibe_server(vibe_config(path)[1], path))
+    if kind in _TOML_SERVERS:
+        return _toml_entry(_toml_server(kind, toml_config(path, kind)[1], path))
     return Entry()
 
 
@@ -189,31 +192,6 @@ def _json_entry(layout: JsonLayout, path: Path) -> Entry:
     return Entry(layout.mode(entry), entry["url"] if isinstance(entry.get("url"), str) else None)
 
 
-def _codex_entry(text: str) -> Entry:
-    body = toml_section(text, CODEX_HEADER)
-    if body is None:
-        return Entry()
-    keys = [line.strip() for line in body]
-    mode = "http" if any(k.startswith("url") for k in keys) else \
-        "stdio" if any(k.startswith("command") for k in keys) else None
-    return Entry(mode, _toml_url("\n".join(body)))
-
-
-def vibe_config(path: Path) -> "tuple[str, dict]":
-    """The text of Vibe's TOML config and its parsed table, both empty when
-    there is no file. Raises Unreadable, also where the stdlib parser is
-    missing: without it the entry cannot be found by its parsed name."""
-    if not path.exists():
-        return "", {}
-    text = read_text(path)
-    table = _parsed_toml(path, text)
-    if table is None:
-        raise Unreadable(f"{path}: finding {SERVER} in Vibe's TOML needs Python 3.11+ (tomllib) — "
-                         "run the packaged wizard or a newer python3")
-    _check_toml_layout(path, "vibe-toml", text, table)
-    return text, table
-
-
 def vibe_server(table: dict, path: "Path | None" = None) -> "dict | None":
     """The element of Vibe's `mcp_servers` whose parsed name is velesdb-memory,
     or None. Two of them are refused: which one Vibe runs is not ours to pick."""
@@ -228,13 +206,15 @@ def is_server(element: object) -> bool:
     return isinstance(element, dict) and element.get("name") == SERVER
 
 
-def _vibe_entry(server: "dict | None") -> Entry:
-    if server is None:
+def _toml_server(kind: str, table: dict, path: Path) -> object:
+    """The velesdb-memory server of a parsed TOML config of KIND."""
+    if kind == "codex-toml":
+        return table.get("mcp_servers", {}).get(SERVER)
+    return vibe_server(table, path)
+
+
+def _toml_entry(server: object) -> Entry:
+    if not isinstance(server, dict):
         return Entry()
     url = server.get("url")
     return Entry(_url_or_command(server), url if isinstance(url, str) else None)
-
-
-def _toml_url(text: str) -> "str | None":
-    match = _TOML_URL_RE.search(text)
-    return match.group(1) if match else None
