@@ -154,7 +154,9 @@ pub fn compound_window(query: &Query) -> CompoundWindow<'_> {
 
 /// The operands of `query`'s compound, each a standalone query an engine runs
 /// as it runs any SELECT: the last without its window (it belongs to the
-/// compound), and every operand without a `LIMIT` capped at `ceiling`.
+/// compound), and every operand without a `LIMIT` read down to row `ceiling`
+/// — its `OFFSET` plus the rows it returns — and no deeper, a page any
+/// engine runs.
 #[must_use]
 pub fn operand_queries(query: &Query, ceiling: u64) -> Vec<Query> {
     let mut first = query.clone();
@@ -171,7 +173,8 @@ pub fn operand_queries(query: &Query, ceiling: u64) -> Vec<Query> {
         last.select.limit = None;
     }
     for operand in &mut operands {
-        operand.select.limit = Some(operand.select.limit.unwrap_or(ceiling).min(ceiling));
+        let depth = ceiling.saturating_sub(operand.select.offset.unwrap_or(0));
+        operand.select.limit = Some(operand.select.limit.unwrap_or(depth).min(ceiling));
     }
     operands
 }

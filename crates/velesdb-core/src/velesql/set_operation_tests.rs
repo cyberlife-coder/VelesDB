@@ -3,7 +3,7 @@ use super::*;
 use serde_json::json;
 
 use crate::point::Point;
-use crate::velesql::{OrderByExpr, Parser};
+use crate::velesql::{OrderByExpr, Parser, MAX_SELECT_LIMIT};
 
 fn row(id: u64, score: f32, payload: serde_json::Value) -> SearchResult {
     SearchResult::new(Point::metadata_only(id, payload), score)
@@ -55,6 +55,20 @@ fn the_last_operands_clauses_window_the_combined_rows() {
         (true, None, Some(1000)),
         "the last operand runs unwindowed, up to the ceiling"
     );
+}
+
+/// An operand with an `OFFSET` and no `LIMIT` reads down to the deepest row
+/// and no further: its page is one every engine runs, not one the page-depth
+/// rule refuses.
+#[test]
+fn an_operand_offset_without_a_limit_reads_down_to_the_ceiling() {
+    let query = parse("SELECT * FROM a ORDER BY id ASC OFFSET 2 UNION SELECT * FROM b");
+    let first = &operand_queries(&query, MAX_SELECT_LIMIT)[0];
+    assert_eq!(
+        (first.select.offset, first.select.limit),
+        (Some(2), Some(MAX_SELECT_LIMIT - 2))
+    );
+    crate::velesql::QueryValidator::validate(first).expect("test: a page any engine runs");
 }
 
 /// A compound has no implicit LIMIT: every combined row, up to the ceiling.
