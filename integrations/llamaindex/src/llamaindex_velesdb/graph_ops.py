@@ -13,6 +13,8 @@ from llama_index.core.vector_stores.types import VectorStoreQueryResult
 
 from velesdb_common.statements import (
     AGGREGATE,
+    MATCH_ONLY,
+    SELECT_AND_MATCH,
     admit_read_statement,
 )
 from velesdb_common.arguments import refuse_unknown_kwargs
@@ -60,13 +62,14 @@ class GraphOpsMixin(GraphOpsBase):
         """
         refuse_unknown_kwargs("velesql", kwargs)
         validate_query(query_str)
-        if admit_read_statement("velesql", query_str, self.collection_name, params).kind == AGGREGATE:
+        statement = admit_read_statement("velesql", query_str, self.collection_name, params, runs=SELECT_AND_MATCH)
+        if statement.kind == AGGREGATE:
             raise ValueError(
                 "velesql() returns nodes, and an aggregate (COUNT, SUM, AVG, MIN, "
                 "MAX or GROUP BY) returns rows of values: read them with "
                 "store.aggregate(query_str, params)"
             )
-        _kind, results = self._run_statement("velesql", query_str, params)
+        _kind, results = self._run_statement("velesql", query_str, params, SELECT_AND_MATCH)
         return self._build_query_result(
             results, higher_is_better=self._metric_higher_is_better()
         )
@@ -103,7 +106,7 @@ class GraphOpsMixin(GraphOpsBase):
         """
         refuse_unknown_kwargs("match_query", kwargs, MATCH_OPTIONS)
         validate_query(query_str)
-        admit_read_statement("match_query", query_str, self.collection_name, params)
+        admit_read_statement("match_query", query_str, self.collection_name, params, runs=MATCH_ONLY)
         collection = self._statement_collection()
         results = collection.match_query(query_str, params=params, **kwargs)
         nodes: List[TextNode] = []

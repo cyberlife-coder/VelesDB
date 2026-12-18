@@ -21,7 +21,7 @@ import pytest
 import velesdb
 
 from velesdb_common import statements
-from velesdb_common.statements import AGGREGATE, READ, admit_read_statement, classify, lex
+from velesdb_common.statements import AGGREGATE, READ, SELECT_AND_MATCH, SELECT_ONLY, admit_read_statement, classify, lex
 
 OWN = "docs"
 #: Neither lexer reading tells what this is: `<--` is an arrow here, and a
@@ -67,7 +67,7 @@ def test_the_engine_verdict_classifies_a_pattern_without_lexing(engine_says, mon
     engine_says(lambda: True)
 
     assert classify(PATTERN).kind == AGGREGATE
-    assert admit_read_statement("aggregate", PATTERN, OWN).kind == AGGREGATE
+    assert admit_read_statement("aggregate", PATTERN, OWN, runs=SELECT_ONLY).kind == AGGREGATE
 
 
 @pytest.mark.parametrize(
@@ -85,7 +85,7 @@ def test_the_engine_verdict_is_the_one_classification(engine_says, monkeypatch, 
     engine_says(lambda: verdict)
 
     assert classify(statement).kind == kind
-    assert admit_read_statement("query", statement, OWN).kind == kind
+    assert admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH).kind == kind
 
 
 def _boom() -> Any:
@@ -105,7 +105,7 @@ def _boom() -> Any:
 def test_an_engine_verdict_that_is_not_a_bool_is_refused_by_name(engine_says, answer, problem):
     engine_says(answer)
 
-    for check in (lambda: classify("SELECT * FROM docs"), lambda: admit_read_statement("query", "SELECT * FROM docs", OWN)):
+    for check in (lambda: classify("SELECT * FROM docs"), lambda: admit_read_statement("query", "SELECT * FROM docs", OWN, runs=SELECT_AND_MATCH)):
         with pytest.raises(ValueError) as refusal:
             check()
         message = str(refusal.value)

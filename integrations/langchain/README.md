@@ -469,9 +469,13 @@ by "a collection the parse names that is not the store's"):
   `velesdb` whose parse has `read_collections()`;
 - a `_collection` parameter.
 
-`match_query()` and `explain()` refuse the same statements: every read
-method takes one admission. An `EXPLAIN` is refused by name as well —
-`explain()` adds its own, so it takes the statement without one.
+Every read method takes one admission, given the statement kinds it runs:
+`query()` and `explain()` run `SELECT` and `MATCH`, `match_query()` a
+`MATCH`, `aggregate()` a `SELECT`. A read of another kind is refused by
+name before the engine (`match_query()` sends a `SELECT` to `query()`), and
+every refusal names the method's own kinds. An `EXPLAIN` is refused by
+name as well — `explain()` adds its own, so it takes the statement without
+one.
 
 > **Cross-collection `@collection` MATCH is not available through the LangChain
 > integration.** `vectorstore.query()` delegates to a single `velesdb.Collection`,

@@ -21,6 +21,7 @@ from velesdb_common import statements  # noqa: E402
 from velesdb_common.statements import (  # noqa: E402
     AGGREGATE,
     READ,
+    SELECT_AND_MATCH,
     admit_collections,
     admit_read_statement,
     classify,
@@ -67,7 +68,7 @@ def engine_reads(monkeypatch):
 def test_what_the_engine_reads_as_the_own_collection_only_is_admitted(engine_reads, statement):
     engine_reads(OWN)
 
-    assert admit_read_statement("query", statement, OWN).kind == READ
+    assert admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH).kind == READ
     admit_collections("explain", statement, OWN)
 
 
@@ -79,7 +80,7 @@ def test_another_collection_the_engine_reads_is_refused_by_name(engine_reads, st
     engine_reads(OWN, "other")
 
     for check in (
-        lambda: admit_read_statement("query", statement, OWN),
+        lambda: admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH),
         lambda: admit_collections("match_query", statement, OWN),
     ):
         with pytest.raises(ValueError) as refusal:
@@ -97,11 +98,11 @@ def test_the_engine_verdict_leaves_the_kind_rules_and_the_parameter_rule(engine_
     engine_reads(OWN)
 
     with pytest.raises(ValueError, match="SELECT EDGES"):
-        admit_read_statement("query", "SELECT EDGES FROM docs LIMIT 5", OWN)
+        admit_read_statement("query", "SELECT EDGES FROM docs LIMIT 5", OWN, runs=SELECT_AND_MATCH)
     with pytest.raises(ValueError, match="writes"):
-        admit_read_statement("query", "DELETE FROM docs WHERE id = 1", OWN)
+        admit_read_statement("query", "DELETE FROM docs WHERE id = 1", OWN, runs=SELECT_AND_MATCH)
     with pytest.raises(ValueError, match="_collection"):
-        admit_read_statement("query", "SELECT * FROM docs LIMIT 5", OWN, {"_collection": "other"})
+        admit_read_statement("query", "SELECT * FROM docs LIMIT 5", OWN, {"_collection": "other"}, runs=SELECT_AND_MATCH)
 
 
 def test_a_binding_without_the_engine_list_keeps_the_fallback():
@@ -110,7 +111,7 @@ def test_a_binding_without_the_engine_list_keeps_the_fallback():
         pytest.skip("this binding names the collections a statement reads")
 
     with pytest.raises(ValueError, match="the word 'selected' holds SELECT"):
-        admit_read_statement("query", "SELECT * FROM docs WHERE selected = 1 LIMIT 5", OWN)
+        admit_read_statement("query", "SELECT * FROM docs WHERE selected = 1 LIMIT 5", OWN, runs=SELECT_AND_MATCH)
 
 
 # Review r5 M2 (probe p5): the seam took whatever read_collections() gave.
@@ -154,7 +155,7 @@ def test_an_engine_answer_that_is_not_a_list_of_names_is_refused_by_name(monkeyp
     monkeypatch.setattr(statements, "_parse", lambda query_str: _Answering(real(query_str), answer))
 
     for check in (
-        lambda: admit_read_statement("query", statement, OWN),
+        lambda: admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH),
         lambda: admit_collections("match_query", statement, OWN),
         lambda: statements.engine_read_collections(statements._parse(statement)),
     ):
@@ -171,15 +172,15 @@ def test_the_from_name_is_a_floor_under_the_engine_list(monkeypatch, answer):
     monkeypatch.setattr(statements, "_parse", lambda query_str: _Answering(real(query_str), answer))
 
     with pytest.raises(ValueError, match="the statement names 'other'"):
-        admit_read_statement("query", "SELECT * FROM other LIMIT 5", OWN)
-    assert admit_read_statement("query", "SELECT * FROM docs LIMIT 5", OWN).kind == READ
+        admit_read_statement("query", "SELECT * FROM other LIMIT 5", OWN, runs=SELECT_AND_MATCH)
+    assert admit_read_statement("query", "SELECT * FROM docs LIMIT 5", OWN, runs=SELECT_AND_MATCH).kind == READ
 
 
 def test_an_engine_name_is_compared_as_written(engine_reads):
     engine_reads("DOCS")
 
     with pytest.raises(ValueError, match="as the engine reads it, names 'DOCS'"):
-        admit_read_statement("query", "SELECT * FROM docs LIMIT 5", OWN)
+        admit_read_statement("query", "SELECT * FROM docs LIMIT 5", OWN, runs=SELECT_AND_MATCH)
 
 
 class _AsProperty(_EngineParse):
@@ -214,7 +215,7 @@ def test_a_read_collections_that_is_not_a_method_is_refused_by_name(monkeypatch,
     monkeypatch.setattr(statements, "_parse", lambda query_str: double(real(query_str), ["docs"]))
 
     with pytest.raises(ValueError) as refusal:
-        admit_read_statement("query", "SELECT * FROM docs LIMIT 5", OWN)
+        admit_read_statement("query", "SELECT * FROM docs LIMIT 5", OWN, runs=SELECT_AND_MATCH)
 
     assert problem in str(refusal.value)
 
@@ -243,7 +244,7 @@ def test_no_lexer_rule_refuses_what_the_engine_admits(engine_reads, statement, k
         pytest.skip("this grammar does not parse the shape")
     engine_reads(OWN)
 
-    assert admit_read_statement("query", statement, OWN).kind == kind
+    assert admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH).kind == kind
     admit_collections("match_query", statement, OWN)
 
 
@@ -258,7 +259,7 @@ def test_without_tokens_a_column_named_like_an_aggregate_is_refused(engine_reads
     monkeypatch.setattr(statements, "lex", _unlexable)
     engine_reads(OWN)
 
-    for check in (lambda: classify("SELECT Count FROM docs"), lambda: admit_read_statement("query", "SELECT Count FROM docs", OWN)):
+    for check in (lambda: classify("SELECT Count FROM docs"), lambda: admit_read_statement("query", "SELECT Count FROM docs", OWN, runs=SELECT_AND_MATCH)):
         with pytest.raises(ValueError) as refused:
             check()
         message = str(refused.value)

@@ -11,7 +11,7 @@ from typing import Any, List, Optional
 from langchain_core.documents import Document
 
 from velesdb_common.arguments import refuse_unknown_kwargs
-from velesdb_common.statements import admit_read_statement
+from velesdb_common.statements import MATCH_ONLY, SELECT_AND_MATCH, admit_read_statement
 from velesdb_common.graph_ops_base import MATCH_OPTIONS, GraphOpsBase
 from langchain_velesdb._common import query_row_to_doc
 from langchain_velesdb.security import validate_query
@@ -61,7 +61,7 @@ class GraphOpsMixin(GraphOpsBase):
                 published 8.2.0 wheel does).
         """
         refuse_unknown_kwargs("query", kwargs)
-        _kind, results = self._run_statement("query", query_str, params)
+        _kind, results = self._run_statement("query", query_str, params, SELECT_AND_MATCH)
         return [query_row_to_doc(result) for result in results]
 
     def match_query(
@@ -93,7 +93,7 @@ class GraphOpsMixin(GraphOpsBase):
         """
         refuse_unknown_kwargs("match_query", kwargs, MATCH_OPTIONS)
         validate_query(query_str)
-        admit_read_statement("match_query", query_str, self.collection_name, params)
+        admit_read_statement("match_query", query_str, self.collection_name, params, runs=MATCH_ONLY)
         collection = self._statement_collection()
         results = collection.match_query(query_str, params=params, **kwargs)
         documents: List[Document] = []

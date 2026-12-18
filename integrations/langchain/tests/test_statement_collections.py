@@ -150,7 +150,7 @@ def test_a_line_after_a_comment_does_not_reach_another_collection(store, stateme
 EXPLAIN_REFUSES = [
     ("DELETE FROM docs WHERE cat = 'a'", "this one writes"),
     ("DROP COLLECTION docs", "this one changes the schema"),
-    ("SHOW COLLECTIONS", "this one is not a SELECT or a MATCH"),
+    ("SHOW COLLECTIONS", "this one is not a {not_a}"),
     ("SELECT EDGES FROM docs", "SELECT EDGES is not supported here"),
     ("EXPLAIN SELECT * FROM docs", "is an EXPLAIN"),
     ("EXPLAIN SELECT * FROM other", "is an EXPLAIN"),
@@ -162,7 +162,34 @@ EXPLAIN_REFUSES = [
 )
 @pytest.mark.parametrize("method", ["explain", "match_query"])
 def test_explain_and_match_query_refuse_what_every_read_method_refuses(store, method, statement, says):
-    with pytest.raises(ValueError, match=says) as refused:
+    spelled, not_a = KINDS[method]
+    with pytest.raises(ValueError, match=says.format(not_a=not_a)) as refused:
         getattr(store, method)(statement)
 
-    assert str(refused.value).startswith(f"{method}()")
+    assert str(refused.value).startswith(f"{method}() runs {spelled} statements")
+
+
+# Review r7 L2: each method names the kinds it runs. match_query() took a
+# SELECT and the engine refused it in its own words ("Query is not a MATCH
+# query"); every refusal said "SELECT and MATCH", match_query()'s too.
+KINDS = {"explain": ("SELECT and MATCH", "SELECT or a MATCH"), "match_query": ("MATCH", "MATCH")}
+
+
+def test_match_query_refuses_a_select_by_name_before_the_engine(store):
+    with pytest.raises(ValueError) as refused:
+        store.match_query("SELECT * FROM docs LIMIT 5")
+
+    assert str(refused.value) == (
+        "match_query() runs MATCH statements only, and this one is a SELECT: "
+        "run it through query() or velesql(), whichever this store has"
+    )
+    assert store.query("SELECT * FROM docs LIMIT 5") is not None
+
+
+def test_aggregate_refuses_a_match_by_name_before_the_engine(store):
+    with pytest.raises(ValueError) as refused:
+        store.aggregate("MATCH (a) RETURN a LIMIT 5")
+
+    assert str(refused.value) == (
+        "aggregate() runs SELECT statements only, and this one is a MATCH: run it through match_query()"
+    )

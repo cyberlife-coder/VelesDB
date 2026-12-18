@@ -17,6 +17,7 @@ velesdb = pytest.importorskip("velesdb")
 
 from velesdb_common.statements import (  # noqa: E402
     READ,
+    SELECT_AND_MATCH,
     admit_read_statement,
     refuse_collection_param,
 )
@@ -40,7 +41,7 @@ def test_a_statement_reading_a_collection_the_parse_does_not_name_is_refused(sta
         pytest.skip("this grammar does not parse the shape")
 
     with pytest.raises(ValueError) as refusal:
-        admit_read_statement("query", statement, "docs")
+        admit_read_statement("query", statement, "docs", runs=SELECT_AND_MATCH)
 
     message = str(refusal.value)
     assert message.startswith(f"query() runs on this store's collection 'docs', and a {word}")
@@ -57,7 +58,7 @@ def test_a_statement_reading_a_collection_the_parse_does_not_name_is_refused(sta
     ],
 )
 def test_a_word_in_a_literal_or_a_quoted_name_is_not_a_clause(statement):
-    assert admit_read_statement("query", statement, "docs").kind == READ
+    assert admit_read_statement("query", statement, "docs", runs=SELECT_AND_MATCH).kind == READ
 
 
 @pytest.mark.parametrize("params", [{"_collection": "other"}, {"_collection": "docs", "v": 1}])
@@ -73,4 +74,4 @@ def test_other_parameters_pass(params):
 
 def test_admission_reads_the_parameters_too():
     with pytest.raises(ValueError, match="'_collection'"):
-        admit_read_statement("query", "MATCH (a) RETURN a", "docs", {"_collection": "other"})
+        admit_read_statement("query", "MATCH (a) RETURN a", "docs", {"_collection": "other"}, runs=SELECT_AND_MATCH)

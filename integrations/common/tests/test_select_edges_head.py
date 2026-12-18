@@ -12,7 +12,7 @@ import pytest
 
 velesdb = pytest.importorskip("velesdb")
 
-from velesdb_common.statements import READ, admit_read_statement  # noqa: E402
+from velesdb_common.statements import READ, SELECT_AND_MATCH, admit_read_statement  # noqa: E402
 
 OWN = "docs"
 
@@ -43,7 +43,7 @@ def test_select_edges_is_refused_as_not_supported_whatever_its_spelling(statemen
     _parses(statement)
 
     with pytest.raises(ValueError) as refusal:
-        admit_read_statement("query", statement, OWN)
+        admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH)
 
     message = str(refusal.value)
     assert "SELECT EDGES is not supported here" in message
@@ -62,7 +62,7 @@ def test_a_statement_that_only_mentions_edges_is_not_select_edges(statement, ref
     _parses(statement)
 
     if refused is None:
-        assert admit_read_statement("query", statement, OWN).kind == READ
+        assert admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH).kind == READ
         return
     with pytest.raises(ValueError, match=refused):
-        admit_read_statement("query", statement, OWN)
+        admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH)

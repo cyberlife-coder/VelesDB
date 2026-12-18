@@ -19,6 +19,7 @@ velesdb = pytest.importorskip("velesdb")
 from velesdb_common.statements import (  # noqa: E402
     AGGREGATE,
     READ,
+    SELECT_AND_MATCH,
     admit_collections,
     admit_read_statement,
     lex,
@@ -58,7 +59,7 @@ def test_a_construct_that_reads_another_collection_is_refused_by_name(statement,
     _parses(statement)
 
     with pytest.raises(ValueError) as refusal:
-        admit_read_statement("query", statement, OWN)
+        admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH)
 
     message = str(refusal.value)
     assert message.startswith(f"query() runs on this store's collection 'docs', and {construct}")
@@ -73,7 +74,7 @@ def test_a_match_annotation_naming_another_collection_is_refused(statement):
     _parses(statement)
 
     for check in (
-        lambda: admit_read_statement("query", statement, OWN),
+        lambda: admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH),
         lambda: admit_collections("match_query", statement, OWN),
     ):
         with pytest.raises(ValueError, match=r"a MATCH node annotation names 'other'"):
@@ -97,13 +98,13 @@ def test_a_match_annotation_naming_another_collection_is_refused(statement):
 def test_a_word_in_a_name_or_a_literal_is_not_a_construct(statement):
     _parses(statement)
 
-    assert admit_read_statement("query", statement, OWN).kind == READ
+    assert admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH).kind == READ
     admit_collections("explain", statement, OWN)
 
 
 def test_select_edges_is_refused_as_not_supported_here_not_as_a_write():
     with pytest.raises(ValueError) as refusal:
-        admit_read_statement("query", "SELECT EDGES FROM docs LIMIT 5", OWN)
+        admit_read_statement("query", "SELECT EDGES FROM docs LIMIT 5", OWN, runs=SELECT_AND_MATCH)
 
     message = str(refusal.value)
     assert "SELECT EDGES" in message and "not supported" in message
@@ -121,7 +122,7 @@ def test_select_edges_is_refused_as_not_supported_here_not_as_a_write():
 def test_an_aggregate_is_read_from_the_tokens(statement, kind):
     _parses(statement)
 
-    assert admit_read_statement("query", statement, OWN).kind == kind
+    assert admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH).kind == kind
 
 
 def test_the_lexer_reads_every_quoting_form():

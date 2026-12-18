@@ -18,6 +18,7 @@ from velesdb_common.statements import (  # noqa: E402
     DDL,
     OTHER,
     READ,
+    SELECT_AND_MATCH,
     WRITE,
     classify,
     run_read_statement,
@@ -90,7 +91,7 @@ POINT = {"node_id": 1, "bindings": {}, "payload": {"text": "a"}, "score": 1.0}
 
 def _run(collection, statement, params=None):
     return run_read_statement(
-        collection, "docs", statement, params, method="query"
+        collection, "docs", statement, params, method="query", runs=SELECT_AND_MATCH
     )
 
 

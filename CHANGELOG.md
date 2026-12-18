@@ -351,7 +351,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `explain()` take one admission (review r6: `explain()` and
   `match_query()` checked collections only, so `explain()` planned a
   `DELETE` or a `DROP COLLECTION`), and an `EXPLAIN` is refused by name
-  (`explain()` adds its own). Where the installed `velesdb`'s
+  (`explain()` adds its own). The admission takes the kinds each method
+  runs (`query()` / `velesql()` and `explain()`: `SELECT` and `MATCH`;
+  `match_query()`: `MATCH`; `aggregate()`: `SELECT`), and every refusal
+  names that method's own kinds; a read of another kind is refused by name
+  before the engine (review r7: every refusal said "SELECT and MATCH", and
+  `match_query("SELECT ...")` reached the engine, which answered "Query is
+  not a MATCH query"). `velesdb_common.statements.admit_read_statement` and
+  `run_read_statement` take that as a required `runs=` keyword. Where the installed `velesdb`'s
   parse names the collections a statement reads
   (`ParsedStatement.read_collections()`), that list is the one verdict and
   every collection in it must be the store's own, as must the `FROM`; an

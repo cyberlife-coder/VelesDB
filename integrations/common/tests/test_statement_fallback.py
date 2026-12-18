@@ -26,6 +26,7 @@ velesdb = pytest.importorskip("velesdb")
 from velesdb_common import statements  # noqa: E402
 from velesdb_common.statements import (  # noqa: E402
     READ,
+    SELECT_AND_MATCH,
     admit_collections,
     admit_read_statement,
 )
@@ -94,7 +95,7 @@ def test_a_keyword_glued_into_a_word_is_refused_and_both_remedies_named(statemen
     _parses(statement)
 
     for check in (
-        lambda: admit_read_statement("query", statement, OWN),
+        lambda: admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH),
         lambda: admit_collections("explain", statement, OWN),
     ):
         with pytest.raises(ValueError) as refusal:
@@ -118,7 +119,7 @@ def test_a_keyword_glued_into_a_word_is_refused_and_both_remedies_named(statemen
 def test_a_quoted_name_or_a_literal_holding_a_keyword_is_admitted(statement):
     _parses(statement)
 
-    assert admit_read_statement("query", statement, OWN).kind == READ
+    assert admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH).kind == READ
 
 
 def test_a_bare_name_holding_a_keyword_is_refused_with_its_escape():
@@ -126,7 +127,7 @@ def test_a_bare_name_holding_a_keyword_is_refused_with_its_escape():
     _parses(statement)
 
     with pytest.raises(ValueError, match=r"quote it with backticks \(`selected`\)"):
-        admit_read_statement("query", statement, OWN)
+        admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH)
 
 
 # Review r5 M1 (probe p6): the message promised a backtick escape for every
@@ -211,7 +212,7 @@ def test_a_dash_dash_or_a_slash_star_anywhere_is_refused_before_lexing(statement
     _parses(statement)
 
     for check in (
-        lambda: admit_read_statement("query", statement, OWN),
+        lambda: admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH),
         lambda: admit_collections("match_query", statement, OWN),
     ):
         message = _refusal(check)
@@ -226,7 +227,7 @@ def test_a_dash_dash_or_a_slash_star_anywhere_is_refused_before_lexing(statement
 def test_a_join_the_parse_reports_is_refused_whatever_the_tokens_say(fallback):
     fallback(join_count=1, has_joins=lambda: True)
 
-    message = _refusal(lambda: admit_read_statement("query", "SELECT * FROM docs LIMIT 5", OWN))
+    message = _refusal(lambda: admit_read_statement("query", "SELECT * FROM docs LIMIT 5", OWN, runs=SELECT_AND_MATCH))
 
     assert "and a JOIN may read a collection" in message
 

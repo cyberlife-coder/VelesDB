@@ -19,6 +19,8 @@ from velesdb_common.arguments import refuse_unknown_kwargs
 from velesdb_common.security import validate_query
 from velesdb_common.statements import (
     AGGREGATE,
+    SELECT_AND_MATCH,
+    SELECT_ONLY,
     admit_read_statement,
     run_read_statement,
 )
@@ -57,7 +59,7 @@ class GraphOpsBase:
         return collection
 
     def _run_statement(
-        self, method: str, query_str: str, params: Optional[dict]
+        self, method: str, query_str: str, params: Optional[dict], runs: Tuple[str, ...]
     ) -> Tuple[str, List[dict]]:
         """Run a read statement for ``method`` and return its kind and rows.
 
@@ -65,12 +67,13 @@ class GraphOpsBase:
         goes through here: the statement is validated, the store's
         collection must exist, and
         :func:`velesdb_common.statements.run_read_statement` refuses a
-        write, a schema change and another collection's name.
+        write, a schema change, a statement of a kind ``method`` does not
+        run (``runs``) and another collection's name.
         """
         validate_query(query_str)
         collection = self._statement_collection()
         name = self.collection_name  # type: ignore[attr-defined]
-        return run_read_statement(collection, name, query_str, params, method=method)
+        return run_read_statement(collection, name, query_str, params, method=method, runs=runs)
 
     def aggregate(
         self, query_str: str, params: Optional[dict] = None, **kwargs: Any
@@ -97,12 +100,12 @@ class GraphOpsBase:
         refuse_unknown_kwargs("aggregate", kwargs)
         validate_query(query_str)
         name = self.collection_name  # type: ignore[attr-defined]
-        if admit_read_statement("aggregate", query_str, name, params).kind != AGGREGATE:
+        if admit_read_statement("aggregate", query_str, name, params, runs=SELECT_ONLY).kind != AGGREGATE:
             raise ValueError(
                 "aggregate() runs COUNT, SUM, AVG, MIN, MAX and GROUP BY "
                 "statements, and this one returns points"
             )
-        return self._run_statement("aggregate", query_str, params)[1]
+        return self._run_statement("aggregate", query_str, params, SELECT_ONLY)[1]
 
     def explain(
         self,
@@ -129,7 +132,8 @@ class GraphOpsBase:
         """
         refuse_unknown_kwargs("explain", kwargs)
         validate_query(query_str)
-        admit_read_statement("explain", query_str, self.collection_name)  # type: ignore[attr-defined]
+        name = self.collection_name  # type: ignore[attr-defined]
+        admit_read_statement("explain", query_str, name, runs=SELECT_AND_MATCH)
         return self._statement_collection().explain(query_str)
 
     def explain_query(self, query_str: str, **kwargs: Any) -> dict:

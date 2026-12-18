@@ -35,14 +35,19 @@ ENGINE_REMEDY = (
     "run the statement through Database.execute_query, or use a velesdb whose "
     "ParsedStatement has read_collections()"
 )
+#: The statement kinds a read method runs, as its refusals name them.
+SELECT_AND_MATCH = ("SELECT", "MATCH")
+MATCH_ONLY = ("MATCH",)
+SELECT_ONLY = ("SELECT",)
 #: The query parameter that points a statement at another collection.
 COLLECTION_PARAM = "_collection"
 
 _NOT_A_READ = {
     WRITE: "writes",
     DDL: "changes the schema",
-    OTHER: "is not a SELECT or a MATCH",
 }
+#: Where a read of a kind the method does not run goes instead.
+_ELSEWHERE = {"SELECT": "query() or velesql(), whichever this store has", "MATCH": "match_query()"}
 
 # VelesQL's quoting forms (the engine's ``grammar.pest``): a ``'...'``
 # literal with ``''`` for a quote, a ``"..."`` name with ``""`` for one, a
@@ -409,7 +414,14 @@ def _explains(tokens: Optional[List[Token]]) -> bool:
     return head < len(tokens) and tokens[head].kind == "word" and tokens[head].text.upper().startswith("EXPLAIN")
 
 
-def _refuse_by_head(method: str, query_str: str, tokens: Optional[List[Token]], parsed: Any) -> None:
+def _runs(method: str, runs: Tuple[str, ...]) -> str:
+    """How a refusal opens: ``query() runs SELECT and MATCH statements``."""
+    return f"{method}() runs {' and '.join(runs)} statements"
+
+
+def _refuse_by_head(
+    method: str, runs: Tuple[str, ...], query_str: str, tokens: Optional[List[Token]], parsed: Any
+) -> None:
     """Refuse, by name, a ``SELECT EDGES`` and an ``EXPLAIN``.
 
     Only a statement the parse calls neither a ``SELECT`` nor a ``MATCH``
@@ -422,7 +434,7 @@ def _refuse_by_head(method: str, query_str: str, tokens: Optional[List[Token]], 
         tokens = _tokens_if_any(query_str)
     if _selects_edges(tokens, parsed):
         raise ValueError(
-            f"{method}() runs SELECT and MATCH statements on the store's points, and "
+            f"{_runs(method, runs)} on the store's points, and "
             "SELECT EDGES is not supported here: it reads edges, which this method "
             "does not return"
         )
@@ -432,30 +444,55 @@ def _refuse_by_head(method: str, query_str: str, tokens: Optional[List[Token]], 
             if method == "explain"
             else "pass the statement it explains to explain()"
         )
-        raise ValueError(f"{method}() runs SELECT and MATCH statements only, and this one is an EXPLAIN: {remedy}")
+        raise ValueError(f"{_runs(method, runs)} only, and this one is an EXPLAIN: {remedy}")
+
+
+def _refuse_by_kind(method: str, runs: Tuple[str, ...], statement: Statement, parsed: Any) -> None:
+    """Refuse a statement that is not one of the kinds ``method`` runs, by name."""
+    reason = _NOT_A_READ.get(statement.kind)
+    if reason is not None:
+        raise ValueError(f"{_runs(method, runs)} only, and this one {reason}: run it through Database.execute_query")
+    if statement.kind == OTHER:
+        raise ValueError(
+            f"{_runs(method, runs)} only, and this one is not a {' or a '.join(runs)}: "
+            "run it through Database.execute_query"
+        )
+    kind = "MATCH" if parsed.is_match() else "SELECT"
+    if kind not in runs:
+        raise ValueError(f"{_runs(method, runs)} only, and this one is a {kind}: run it through {_ELSEWHERE[kind]}")
 
 
 def admit_read_statement(
-    method: str, query_str: str, collection_name: str, params: Optional[dict] = None
+    method: str,
+    query_str: str,
+    collection_name: str,
+    params: Optional[dict] = None,
+    *,
+    runs: Tuple[str, ...],
 ) -> Statement:
     """Classify ``query_str`` and refuse what ``method`` must not run.
 
+    Args:
+        method: The public method's name, for the message.
+        query_str: The caller's statement.
+        collection_name: The store's collection.
+        params: The statement's parameters, if any.
+        runs: The kinds ``method`` runs, which every refusal names:
+            :data:`SELECT_AND_MATCH`, :data:`MATCH_ONLY` or
+            :data:`SELECT_ONLY`.
+
     Raises:
-        ValueError: the statement writes, changes the schema, is neither a
-            ``SELECT`` nor a ``MATCH``, is a ``SELECT EDGES`` (it reads
-            edges, which no such method returns) or an ``EXPLAIN`` (named:
-            ``explain()`` adds its own), or may read another
-            collection than ``collection_name`` (:func:`admit_collections`).
+        ValueError: the statement writes, changes the schema, is not one
+            of ``runs`` (a read of the other kind is named, with the method
+            that runs it), is a ``SELECT EDGES`` (it reads edges, which no
+            such method returns) or an ``EXPLAIN`` (named: ``explain()``
+            adds its own), or may read another collection than
+            ``collection_name`` (:func:`admit_collections`).
     """
     parsed, reads, tokens = _admission(method, query_str, collection_name)
-    _refuse_by_head(method, query_str, tokens, parsed)
+    _refuse_by_head(method, runs, query_str, tokens, parsed)
     statement = _statement(query_str, tokens, parsed)
-    reason = _NOT_A_READ.get(statement.kind)
-    if reason is not None:
-        raise ValueError(
-            f"{method}() runs SELECT and MATCH statements only, and this one "
-            f"{reason}: run it through Database.execute_query"
-        )
+    _refuse_by_kind(method, runs, statement, parsed)
     _admit_tokens(method, tokens, parsed, reads, collection_name)
     refuse_collection_param(method, params, collection_name)
     return statement
@@ -714,11 +751,13 @@ def run_read_statement(
     params: Optional[dict],
     *,
     method: str,
+    runs: Tuple[str, ...],
 ) -> Tuple[str, List[dict]]:
     """Run a read statement on ``collection`` and return its kind and rows.
 
     The one path of the adapters' ``query()`` / ``velesql()`` /
-    ``aggregate()``.
+    ``aggregate()``; ``runs`` is the kinds the method runs
+    (:func:`admit_read_statement`).
 
     Returns:
         ``(kind, rows)``: :data:`READ` with point rows, or
@@ -733,7 +772,7 @@ def run_read_statement(
             of ``Collection.query``, such as 8.2.0. Neither is the answer,
             so nothing is returned.
     """
-    statement = admit_read_statement(method, query_str, collection_name, params)
+    statement = admit_read_statement(method, query_str, collection_name, params, runs=runs)
     rows = collection.query(query_str, params)
     if statement.kind == AGGREGATE:
         _refuse_unanswered_aggregate(method, statement, rows)
@@ -779,6 +818,9 @@ __all__ = [
     "WRITE",
     "COLLECTION_PARAM",
     "ENGINE_REMEDY",
+    "MATCH_ONLY",
+    "SELECT_AND_MATCH",
+    "SELECT_ONLY",
     "Statement",
     "Token",
     "admit_collections",
