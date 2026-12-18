@@ -4073,7 +4073,8 @@ fn a_save_racing_a_vacuum_reloads_consistent() {
                 match saved.and_then(|()| check_reload(&path, 0..IDS, own)) {
                     Ok((ids, (count, dead))) if ids.is_empty() && count == dead => {}
                     outcome => {
-                        inconsistent.push((round, outcome.map(|(ids, counts)| (ids.len(), counts))))
+                        inconsistent
+                            .push((round, outcome.map(|(ids, counts)| (ids.len(), counts))));
                     }
                 }
                 std::fs::remove_dir_all(&path).expect("test: remove a checked save");

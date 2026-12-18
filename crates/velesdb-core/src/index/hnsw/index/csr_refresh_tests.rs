@@ -16,7 +16,7 @@ fn vector(seed: u64) -> Vec<f32> {
             s ^= s << 13;
             s ^= s >> 7;
             s ^= s << 17;
-            (s >> 40) as f32 / (1u64 << 24) as f32 - 0.5
+            f32::from(u16::try_from(s >> 48).expect("16 bits")) / 65_536.0 - 0.5
         })
         .collect()
 }
@@ -35,7 +35,7 @@ fn probe(index: &HnswIndex) -> (u64, usize, usize) {
 /// lock path.
 fn assert_mostly_served(index: &HnswIndex, context: &str) {
     let (_, served, live) = probe(index);
-    let divisor = CSR_REBUILD_DIRTY_DIVISOR as usize;
+    let divisor = usize::try_from(CSR_REBUILD_DIRTY_DIVISOR).expect("a small divisor");
     assert!(live > 0, "{context}: no live node");
     assert!(
         served * divisor >= live * (divisor - 1),
@@ -67,10 +67,13 @@ fn every_batch_into_a_default_index_refreshes_the_snapshot() {
     }
 }
 
+/// A named search entry point, called for its side effect.
+type EntryPoint = (&'static str, fn(&HnswIndex, &[f32]));
+
 #[test]
 fn every_index_search_entry_refreshes_the_snapshot() {
     let query = vector(99_999);
-    let entries: [(&str, fn(&HnswIndex, &[f32])); 2] = [
+    let entries: [EntryPoint; 2] = [
         ("VectorIndex::search", |index, q| {
             let _ = VectorIndex::search(index, q, 5);
         }),

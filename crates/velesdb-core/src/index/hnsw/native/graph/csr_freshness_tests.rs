@@ -228,10 +228,13 @@ fn a_first_build_costs_the_live_nodes_not_the_capacity() {
     );
 }
 
+/// A named search entry point, called for its side effect.
+type EntryPoint = (&'static str, fn(&NativeHnsw<CpuDistance>, &[f32]));
+
 #[test]
 fn every_search_entry_point_refreshes_the_snapshot() {
     let query = vector(6_000_000);
-    let entry_points: [(&str, fn(&NativeHnsw<CpuDistance>, &[f32])); 3] = [
+    let entry_points: [EntryPoint; 3] = [
         ("search", |h, q| {
             let _ = h.search(q, 5, 32);
         }),
