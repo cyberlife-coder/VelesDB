@@ -242,6 +242,18 @@ class OpenCodeFormsTests(_Rewrites):
         self.assertEqual(entry, {"type": "local", "command": [str(self.bin)],
                                  "environment": {"VELESDB_MEMORY_PATH": "/s"}})
 
+    def test_an_identity_is_dropped_when_rewired_to_the_local_daemon(self):
+        """`identity` sends an OpenCode identity's token as a bearer token:
+        the local daemon has no use for it, and is never sent it."""
+        for mode in ("daemon", "stdio"):
+            with self.subTest(mode=mode):
+                v2 = {"type": "remote", "url": "https://mcp.example/x", "identity": "acme", "disabled": False}
+                after = json.loads(self.wire("opencode-mcp", json.dumps({"mcp": {"servers": {"velesdb-memory": v2}}}),
+                                             mode=mode))
+                entry = after["mcp"]["servers"]["velesdb-memory"]
+                self.assertNotIn("identity", entry)
+                self.assertFalse(entry["disabled"])
+
     def test_a_remote_entry_with_oauth_on_is_not_wired_and_is_rewired(self):
         self.assertEqual(self.read({"mcp": {"velesdb-memory": {"type": "remote", "url": NEW}}}),
                          ("http+oauth", NEW))

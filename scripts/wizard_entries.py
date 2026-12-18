@@ -98,8 +98,9 @@ class Shape(NamedTuple):
     those of the transport it leaves — and the entry each transport gets,
     stdio from (old entry, binary, environment), http from the Target.
     `stale` are fields every rewire drops: a form the client does not read
-    (Windsurf's `url`: it reads `serverUrl`), or one the entry replaces
-    (Cline's nested `transport`)."""
+    (Windsurf's `url`: it reads `serverUrl`), one the entry replaces
+    (Cline's nested `transport`), or a credential the local daemon must
+    never be sent (OpenCode's `identity`, whose token goes as a bearer)."""
 
     stdio: frozenset
     http: frozenset
@@ -130,7 +131,8 @@ SHAPES = {
     "zed-context-servers": Shape(_owned("command args env"), _owned("url headers"),
                                  _zed_stdio, lambda t: {"url": t.url}),
     "opencode-mcp": Shape(_owned("type command environment cwd"), _owned("type url headers oauth"),
-                          _opencode_stdio, lambda t: {"type": "remote", "url": t.url, "oauth": False}),
+                          _opencode_stdio, lambda t: {"type": "remote", "url": t.url, "oauth": False},
+                          _owned("identity")),
     "codex-toml": Shape(_owned("command args env env_vars cwd"),
                         _owned("url bearer_token_env_var http_headers env_http_headers http_headers_helper"),
                         _stdio, lambda t: {"url": t.url}),
