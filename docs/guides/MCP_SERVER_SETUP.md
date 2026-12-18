@@ -182,10 +182,14 @@ claude mcp add velesdb-memory \
 } } }
 ```
 
-**Cline** — `cline_mcp_settings.json` — the same `mcpServers` block as Cursor.
-The Cline CLI reads `~/.cline/data/settings/cline_mcp_settings.json` (moved by
-`CLINE_DIR`, or replaced by the file `CLINE_MCP_SETTINGS_PATH` names); the wizard
-reads it when the extension has no settings file.
+**Cline** (v4.0.0 or later) — `~/.cline/data/settings/cline_mcp_settings.json`
+— the same `mcpServers` block as Cursor. Cline reads its servers only from this
+shared file, the CLI and the VS Code extension alike: the file
+`CLINE_MCP_SETTINGS_PATH` names, else `$CLINE_DATA_DIR/settings/`, else
+`${CLINE_DIR:-~/.cline}/data/settings/`. The extension moves its old
+globalStorage `cline_mcp_settings.json` there once; the wizard writes the shared
+file and removes a velesdb-memory entry left in the old one. Upgrade a Cline
+older than v4.0.0 first: it reads only the old file.
 
 **Zed** — `settings.json`
 

@@ -283,25 +283,6 @@ class DefaultConfigTests(unittest.TestCase):
             self.assertEqual(self.default("zed"), self.home / ".config" / "zed" / "settings.json")
             self.assertEqual(self.default("codex"), self.home / ".codex" / "config.toml")
 
-    def test_cline_s_cli_settings_are_a_candidate_after_the_extension_s(self):
-        """The Cline CLI's settings (~/.cline/data/settings, CLINE_DIR, or the
-        file CLINE_MCP_SETTINGS_PATH names) are read when the extension has
-        none; a missing config is still created where the extension reads it."""
-        cli = self.home / ".cline" / "data" / "settings" / "cline_mcp_settings.json"
-        self.assertEqual(self.default("cline"), self.home / ".config" / "Code" / "User" / "globalStorage" /
-                         "saoudrizwan.claude-dev" / "settings" / "cline_mcp_settings.json")
-        for path, env in ((cli, {}), (self.home / "cd" / "data" / "settings" / "cline_mcp_settings.json",
-                                      {"CLINE_DIR": str(self.home / "cd")}),
-                          (self.home / "mine.json", {"CLINE_MCP_SETTINGS_PATH": str(self.home / "mine.json")})):
-            with self.subTest(env=env):
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text('{"mcpServers": {"velesdb-memory": {"command": "/x"}}}', encoding="utf-8")
-                with self.account(**env):
-                    found = {h["name"]: h for h in mod.detect_harnesses(self.home, "linux", scan_cli=False)}
-                self.assertEqual(found["cline"]["config"], str(path))
-                self.assertEqual(found["cline"]["velesdb_memory_entry"], "stdio")
-                path.unlink()
-
     def test_an_existing_jsonc_config_is_the_one_detected_and_written(self):
         jsonc = self.home / ".config" / "opencode" / "opencode.jsonc"
         jsonc.parent.mkdir(parents=True)
@@ -515,6 +496,77 @@ class DevinMcpConfigTests(unittest.TestCase):
         self.current.write_text("{}", encoding="utf-8")
         self.legacy.write_text("{not json", encoding="utf-8")
         self.assertIn(str(self.legacy), self.devin()["config_error"])
+
+
+class ClineSharedSettingsTests(unittest.TestCase):
+    """Cline >= v4.0.0 reads its servers only from its shared settings file,
+    found in Cline's own order (getSharedMcpSettingsPath):
+    CLINE_MCP_SETTINGS_PATH, else CLINE_DATA_DIR/settings, else
+    ${CLINE_DIR:-~/.cline}/data/settings, each value trimmed. The VS Code
+    extension's globalStorage file is migrated once and never read again:
+    it is Cline's legacy file, as config.json is Devin's."""
+
+    URL = "https://127.0.0.1:18090/mcp"
+    NAME = "cline_mcp_settings.json"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.shared = self.home / ".cline" / "data" / "settings" / self.NAME
+        self.extension = (self.home / ".config" / "Code" / "User" / "globalStorage" / "saoudrizwan.claude-dev" /
+                          "settings" / self.NAME)
+
+    def default(self, os_name: str = "linux", **env: str) -> "Path | None":
+        cline = next(h for h in mod.HARNESSES if h["name"] == "cline")
+        with unittest.mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home), **env}):
+            return mod.default_config(cline, self.home, os_name)
+
+    def cline(self) -> dict:
+        return next(h for h in mod.detect_harnesses(self.home, "linux", scan_cli=False) if h["name"] == "cline")
+
+    def test_the_shared_file_is_found_in_cline_s_own_order(self):
+        mine, data, root = str(self.home / "mine.json"), str(self.home / "dd"), str(self.home / "cd")
+        cases = (({}, self.shared),
+                 ({"CLINE_DIR": root}, self.home / "cd" / "data" / "settings" / self.NAME),
+                 ({"CLINE_DIR": root, "CLINE_DATA_DIR": data}, self.home / "dd" / "settings" / self.NAME),
+                 ({"CLINE_DIR": root, "CLINE_DATA_DIR": data, "CLINE_MCP_SETTINGS_PATH": mine}, Path(mine)),
+                 ({"CLINE_MCP_SETTINGS_PATH": f"  {mine}\n", "CLINE_DATA_DIR": f" {data} "}, Path(mine)),
+                 ({"CLINE_MCP_SETTINGS_PATH": "   ", "CLINE_DATA_DIR": "\t", "CLINE_DIR": " "}, self.shared))
+        for os_name in ("linux", "macos", "windows"):
+            for env, expected in cases:
+                with self.subTest(os=os_name, env=env):
+                    self.assertEqual(self.default(os_name, **env), expected)
+
+    def test_an_explicit_other_home_reads_no_cline_variable(self):
+        with unittest.mock.patch.dict(os.environ, {"CLINE_MCP_SETTINGS_PATH": "/elsewhere/x.json",
+                                                   "CLINE_DATA_DIR": "/elsewhere/d", "CLINE_DIR": "/elsewhere"}):
+            self.assertEqual(mod.default_config(next(h for h in mod.HARNESSES if h["name"] == "cline"),
+                                                self.home, "linux"), self.shared)
+
+    def test_the_shared_file_is_the_config_even_beside_the_extension_s(self):
+        for path in (self.shared, self.extension):
+            path.parent.mkdir(parents=True)
+        self.extension.write_text(json.dumps({"mcpServers": {"other": {"command": "o"}}}), encoding="utf-8")
+        self.assertEqual(self.cline()["config"], str(self.shared))
+        self.shared.write_text(json.dumps({"mcpServers": {"velesdb-memory": {"command": "/x"}}}), encoding="utf-8")
+        self.assertEqual((self.cline()["config"], self.cline()["velesdb_memory_entry"]), (str(self.shared), "stdio"))
+
+    def test_an_entry_left_in_the_extension_s_file_is_moved_to_the_shared_file(self):
+        self.extension.parent.mkdir(parents=True)
+        legacy = {"mcpServers": {"velesdb-memory": {"type": "streamableHttp", "url": self.URL, "disabled": False},
+                                 "other": {"command": "o"}}}
+        self.extension.write_text(json.dumps(legacy, indent=2), encoding="utf-8")
+        cline = self.cline()
+        self.assertEqual((cline["installed"], cline["config"], cline["velesdb_memory_entry"]),
+                         (True, str(self.shared), "http"))
+        status = mod.wire_harness(cline, "daemon", None, 18090, {}, dry=False)
+        self.assertEqual(status, f"cline: wired http ({self.shared}); its stale entry removed from {self.extension}")
+        self.assertEqual(json.loads(self.shared.read_text(encoding="utf-8"))["mcpServers"]["velesdb-memory"]["url"],
+                         self.URL)
+        del legacy["mcpServers"]["velesdb-memory"]
+        self.assertEqual(json.loads(self.extension.read_text(encoding="utf-8")), legacy)
+        self.assertEqual(mod._harness_actions([self.cline()], "daemon", 18090), [])
 
 
 if __name__ == "__main__":

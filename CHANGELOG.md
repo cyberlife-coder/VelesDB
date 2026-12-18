@@ -1473,10 +1473,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nothing. Each client now has its paths per OS, from its documentation,
   variables included; an empty variable is unset. The variables describe the
   account running the wizard: with an explicit other `--home`, every path,
-  `%APPDATA%` included, derives from that home. The Cline CLI's
-  `~/.cline/data/settings/cline_mcp_settings.json` (`CLINE_DIR`,
-  `CLINE_MCP_SETTINGS_PATH`) is read when the VS Code extension has no settings
-  file; a missing one is still created where the extension reads it.
+  `%APPDATA%` included, derives from that home.
 - **Devin's entry is written to `mcp_config.json`** (install wizard and
   `install-memory-daemon.sh|.ps1`, 2026-12-18). Since v3000.3 Devin reads its
   MCP servers from `~/.config/devin/mcp_config.json`
@@ -1490,6 +1487,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the plan names the stale entry it removes, and an unreadable `config.json`
   refuses Devin. A JSON entry that is the only member of its object is now
   removed in place, where it used to be skipped.
+- **Cline's entry is written to its shared settings file** (install wizard,
+  2026-12-18). Cline v4.0.0 reads its MCP servers only from its shared
+  `cline_mcp_settings.json`, found in Cline's own order: the file
+  `CLINE_MCP_SETTINGS_PATH` names, else `$CLINE_DATA_DIR/settings/`, else
+  `${CLINE_DIR:-~/.cline}/data/settings/`, each value trimmed. The VS Code
+  extension moves its globalStorage `cline_mcp_settings.json` there once and
+  no longer reads it. The wizard writes the shared file, created if missing,
+  and removes a velesdb-memory entry left in the extension's file, the rest of
+  that file kept; an entry left only there is the one it rewires. Cline before
+  v4.0.0 is not supported: upgrade it before running the wizard.
 - **A home directory whose path contains `%` or `$` is scanned as it is**
   (install wizard, 2026-12-18): every config under it used to be skipped as an
   unresolved variable, or had the `$NAME` in its path replaced by that

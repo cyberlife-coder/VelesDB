@@ -2,13 +2,14 @@
 
 A template is a path in which a leading `~` is the home, and %VAR%, ${VAR},
 $VAR and ${VAR:-default} are variables, read on every platform
-(os.path.expandvars only knows %VAR% on Windows). The variables that move a
+(os.path.expandvars only knows %VAR% on Windows); a default is itself a
+template, so it may hold further ${...:-...} to any depth. The variables that move a
 config (XDG_CONFIG_HOME, CODEX_HOME, OPENCODE_CONFIG_DIR, %APPDATA%, ...)
 describe the account running the wizard: they are read only when the home
 is that account's (account_env). For an explicit other home every variable
 takes its default, so its paths derive from that home, and a variable with
-no default makes the template name no path. An empty variable is unset, as
-the clients read it. Only the template's own variables are substituted:
+no default makes the template name no path. A value is trimmed, and an
+empty or whitespace-only variable is unset. Only the template's own variables are substituted:
 the home and the values are paths, whatever `%` or `$` they contain.
 """
 
@@ -17,10 +18,11 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
-from typing import Mapping
+from typing import Iterator, Mapping
 
-#: %VAR%, ${VAR}, ${VAR:-default} (the default may hold one ${...}), $VAR.
-_VAR = re.compile(r"%([A-Za-z_]\w*)%|\$\{([A-Za-z_]\w*)(?::-((?:[^{}]|\$\{[^{}]*\})*))?\}|\$([A-Za-z_]\w*)")
+#: The start of a variable: %VAR%, ${VAR}, ${VAR:- (its default runs to the
+#: matching brace), $VAR.
+_VAR = re.compile(r"%([A-Za-z_]\w*)%|\$\{([A-Za-z_]\w*)(\}|:-)|\$([A-Za-z_]\w*)")
 #: Windows' roaming application data, %APPDATA%.
 APPDATA = "${APPDATA:-~/AppData/Roaming}"
 #: The XDG configuration directory.
@@ -61,14 +63,41 @@ def expand(template: str, home: Path) -> Path:
 
 def _substituted(template: str, home: Path, env: "Mapping[str, str]") -> "str | None":
     base, rest = (str(home), template[1:]) if template.startswith("~") else ("", template)
-    values = [_value(match, home, env) for match in _VAR.finditer(rest)]
-    if None in values:
-        return None
-    found = iter(values)
-    return base + _VAR.sub(lambda _match: str(next(found)), rest)
+    parts, done = [base], 0
+    for start, end, name, default in _variables(rest):
+        value = _value(name, default, home, env)
+        if value is None:
+            return None
+        parts += [rest[done:start], value]
+        done = end
+    return "".join(parts) + rest[done:]
 
 
-def _value(match: "re.Match[str]", home: Path, env: "Mapping[str, str]") -> "str | None":
-    name = next(group for group in (match.group(1), match.group(2), match.group(4)) if group)
-    default = match.group(3)
-    return env.get(name) or (None if default is None else _substituted(default, home, env))
+def _variables(text: str) -> "Iterator[tuple[int, int, str, str | None]]":
+    """Each outermost variable of TEXT: its span, name and default (None for
+    none). An unterminated ${VAR:- is text."""
+    match = _VAR.search(text)
+    while match is not None:
+        name = next(group for group in (match.group(1), match.group(2), match.group(4)) if group)
+        end, default = match.end(), None
+        if match.group(3) == ":-":
+            close = _closing_brace(text, end)
+            end, default = (close + 1, text[end:close]) if close is not None else (end, None)
+        if match.group(3) != ":-" or default is not None:
+            yield match.start(), end, name, default
+        match = _VAR.search(text, end)
+
+
+def _closing_brace(text: str, start: int) -> "int | None":
+    """The index of the brace that closes a ${ opened just before START."""
+    depth = 0
+    for index in range(start, len(text)):
+        depth += {"{": 1, "}": -1}.get(text[index], 0)
+        if depth < 0:
+            return index
+    return None
+
+
+def _value(name: str, default: "str | None", home: Path, env: "Mapping[str, str]") -> "str | None":
+    value = env.get(name, "").strip()
+    return value or (None if default is None else _substituted(default, home, env))
