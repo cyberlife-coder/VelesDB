@@ -1719,19 +1719,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **VelesQL: a filtered `NEAR` returns every match its `LIMIT` allows**
-  (core, 2026-12-17). A filter passing few rows lost matches: with 6 of
+  (core, 2026-12-18). A filter passing few rows lost matches: with 6 of
   3 000 points matching, `NEAR $v AND rare = 'x' LIMIT 5` returned 2, and
   with any `WITH` option (`mode = 'accurate'`, `rerank`, `ef_search = 512`)
   none — asking for a higher quality returned fewer rows. The read settled
   once it had judged as many live candidates as the selectivity estimate
   asked for — and without statistics that estimate takes a filter to pass
   half the rows — or once a walk restricted to the filter's bitmap answered
-  short (3 of the 6 members it was restricted to). After: the estimate sizes the first ask only; a read short
-  of `LIMIT` asks again at the rate the filter measured on the last answer
-  (`Judged::needed`), or scans the live rows exactly once that would pass
-  the ask bound, so it returns `min(LIMIT, matches)` rows at every
-  selectivity and under every option. Design and prior art (ACORN, the
-  filtered-ANN surveys): `docs/decisions/filtered-near-returns-every-match.md`.
+  short (3 of the 6 members it was restricted to). After: the estimate
+  sizes the first ask only. A read short of `LIMIT` asks again at the depth
+  the pass rate measured on the last answer predicts, and switches to an
+  exact filter-first scan as soon as that ask would cost more than the scan
+  (or after a bounded number of asks), so it returns `min(LIMIT, matches)`
+  rows at every selectivity and under every option. **Cost:** the scan
+  reads only what the read can match — a bitmap's members when an index
+  answers the filter; otherwise every live row's payload, scoring only the
+  rows the filter passes — so a rare filter on an unindexed field, or one
+  passing nothing, pays a payload read of the collection. **Remedy:** a
+  secondary index on the filtered field (`CREATE INDEX`). `EXPLAIN ANALYZE`
+  reports the scan as the executed filter strategy (new
+  `FilterStrategy::FilterFirstExact`, additive on the non-exhaustive enum).
+  Design and prior art (arXiv:2508.16263, ACORN arXiv:2403.04871):
+  `docs/decisions/filtered-near-returns-every-match.md`; trigger, cost and
+  remedy in `VELESQL_SPEC.md`, `SEARCH_MODES.md` and `TUNING_GUIDE.md`.
   `tests/filtered_near_recall.rs` checks the probe shapes against brute
   force.
 

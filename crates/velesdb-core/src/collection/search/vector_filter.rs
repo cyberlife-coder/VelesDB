@@ -51,14 +51,17 @@ enum FilteredIndexSearch<'b> {
     BitmapHnsw(&'b roaring::RoaringBitmap),
 }
 
-impl FilteredIndexSearch<'_> {
+impl<'b> FilteredIndexSearch<'b> {
     /// `want`, its index search restricted as this one is: a bitmap path
     /// reaches the bitmap's members alone, the post-filter path every stored
     /// vector.
-    fn restrict(self, want: Nearest<'_>) -> Nearest<'_> {
+    fn restrict<'q>(self, want: Nearest<'q>) -> Nearest<'q>
+    where
+        'b: 'q,
+    {
         match self {
             Self::PostFilter => want,
-            Self::BitmapScan(bitmap) | Self::BitmapHnsw(bitmap) => want.within(bitmap.len()),
+            Self::BitmapScan(bitmap) | Self::BitmapHnsw(bitmap) => want.within(bitmap),
         }
     }
 }
@@ -105,36 +108,54 @@ impl Collection {
         drop(config);
 
         // Parity item E: `index_read` gates Perfect-mode over-cap before any
-        // index dispatch so a filtered `WITH (mode='perfect')` query cannot
-        // trigger an unbounded brute-force scan, as on the unfiltered path.
+        // index dispatch, so a filtered `WITH (mode='perfect')` query cannot
+        // request a brute-force vector scan over the cap, as on the
+        // unfiltered path. The exact fallback a filtered read takes when its
+        // index answers leave it short (`live_exact.rs`) is no requested
+        // brute force but the filter's own evaluation: it scores only the
+        // rows the filter passes, so the cap does not refuse it.
         let read = self.index_read(opts)?;
 
         let bitmap = prepared.resolve(self, filter);
-        let search = match bitmap.as_deref() {
-            Some(bitmap) if bitmap.is_empty() => {
-                // The bitmap answers the query exactly: nothing matches.
-                opts.record_executed_strategy(FilterStrategy::PreFilterExact);
-                return Ok(Vec::new());
-            }
-            Some(bitmap) => {
-                let (strategy, search) = self.bitmap_search(bitmap);
-                opts.record_executed_strategy(strategy);
-                search
-            }
-            None => {
-                opts.record_executed_strategy(FilterStrategy::PostFilter);
-                FilteredIndexSearch::PostFilter
-            }
+        let Some(search) = self.recorded_filtered_search(bitmap.as_deref(), opts) else {
+            return Ok(Vec::new());
         };
         let budget = match search {
             FilteredIndexSearch::BitmapScan(_) => k,
             _ => compute_oversampled_k(k, filter, Some(&self.get_stats())),
         };
         self.nearest_live_where(
-            &search.restrict(Nearest::judging(query, metric, k, budget)),
+            &search.restrict(
+                Nearest::judging(query, metric, k, budget)
+                    .recording(opts.executed_strategy_probe.as_deref()),
+            ),
             |id, payload| filter.matches_point(id, payload),
             |n| self.run_filtered_index_search(search, query, n, read, metric),
         )
+    }
+
+    /// The index search a filtered read runs over `bitmap` (none: the
+    /// post-filter), its strategy recorded into `opts` for `EXPLAIN
+    /// ANALYZE`; `None` when an empty bitmap answers the read exactly —
+    /// nothing matches.
+    fn recorded_filtered_search<'b>(
+        &self,
+        bitmap: Option<&'b roaring::RoaringBitmap>,
+        opts: &crate::collection::search::query::QuerySearchOptions,
+    ) -> Option<FilteredIndexSearch<'b>> {
+        let (strategy, search) = match bitmap {
+            Some(bitmap) if bitmap.is_empty() => (FilterStrategy::PreFilterExact, None),
+            Some(bitmap) => {
+                let (strategy, search) = self.bitmap_search(bitmap);
+                (strategy, Some(search))
+            }
+            None => (
+                FilterStrategy::PostFilter,
+                Some(FilteredIndexSearch::PostFilter),
+            ),
+        };
+        opts.record_executed_strategy(strategy);
+        search
     }
 
     /// [`Self::search_with_filter_and_opts`] for callers that carry a bare
@@ -196,7 +217,9 @@ impl Collection {
         let strategy = decide_filter_strategy(selectivity, FilterDecisionMode::Exact, None);
         let search = match strategy {
             FilterStrategy::PostFilter => FilteredIndexSearch::PostFilter,
-            FilterStrategy::PreFilterExact => FilteredIndexSearch::BitmapScan(bitmap),
+            FilterStrategy::PreFilterExact | FilterStrategy::FilterFirstExact => {
+                FilteredIndexSearch::BitmapScan(bitmap)
+            }
             // Exact mode never emits `None`; if it ever did, the bitmap
             // path below is the shape that ran. Spelled out (no wildcard)
             // so a future `FilterStrategy` variant fails compilation here
@@ -253,8 +276,9 @@ const OVERSAMPLE_CAP: usize = 10_000;
 
 /// Computes the oversampled candidate count for filtered search: the first
 /// ask only. A read this leaves short of `k` while matches remain asks again
-/// at the rate the filter measured (`live::Nearest::next_ask`), or scans
-/// exactly — the estimate sizes the first ask, never the answer.
+/// at the rate the filter measured (`live::Nearest::next_ask`), or — once
+/// that ask would cost more — scans the rows its filter passes exactly: the
+/// estimate sizes the first ask, never the answer.
 ///
 /// `k / selectivity` candidates, so the filter leaves `k` of them, bounded to
 /// `[k + 10, max(k + 10, 10_000)]`: the ceiling bounds the oversampling, never

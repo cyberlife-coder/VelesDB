@@ -271,6 +271,7 @@ impl FilterStrategy {
             Self::PreFilter => "pre-filtering (high selectivity)",
             Self::PreFilterExact => "pre-filtering (exact, brute-force scan)",
             Self::PostFilter => "post-filtering (low selectivity)",
+            Self::FilterFirstExact => "filter-first (exact scan of the rows the filter passes)",
         }
     }
 }

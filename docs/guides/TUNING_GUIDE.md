@@ -602,8 +602,17 @@ built-in search handles alignment internally.
 
 7. **Filter-then-hydrate**: When using `search_with_filter`, VelesDB tests metadata
    filters before retrieving vectors. For selective filters (<25% pass rate), this
-   avoids loading hundreds of KB of unnecessary vector data. The over-fetch factor
-   adapts automatically based on estimated filter selectivity.
+   avoids loading hundreds of KB of unnecessary vector data. A filtered search
+   returns `min(k, matches)` rows: the selectivity estimate sizes its first ask of
+   the index only; while it is short of `k`, each further ask is sized by the pass
+   rate the last answer measured, and once that ask would cost more than scanning,
+   the search switches to an exact filter-first scan. **Cost:** without an index on
+   the filtered field, that scan reads the payload of every live row and scores the
+   rows the filter passes — a rare filter on a large collection, or one passing
+   nothing, pays it. **Remedy:** a secondary index on the filtered field
+   (`CREATE INDEX`); the filter is then a bitmap, and the scan reads its members
+   alone. `EXPLAIN ANALYZE` reports the scan as the executed filter strategy
+   `filter-first (exact scan of the rows the filter passes)`.
 
 8. **Software pipelining (v1.7.2)**: Search automatically uses speculative prefetch
    for vectors whose dimension spans at least 2 cache lines (>= 32 dimensions) and

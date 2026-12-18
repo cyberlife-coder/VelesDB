@@ -503,10 +503,9 @@ impl Collection {
         // its matches, and a post-filtered search merges pending points
         // unfiltered.
         let bitmap = prepared.resolve(self, filter);
-        let want = Nearest::judging(query, metric, k, candidates_k);
-        let want = bitmap
-            .as_ref()
-            .map_or(want, |bitmap| want.within(bitmap.len()));
+        let probe = opts.and_then(|opts| opts.executed_strategy_probe.as_deref());
+        let want = Nearest::judging(query, metric, k, candidates_k).recording(probe);
+        let want = bitmap.as_deref().map_or(want, |bitmap| want.within(bitmap));
         self.nearest_live_where(
             &want,
             |id, payload| filter.matches_point(id, payload),

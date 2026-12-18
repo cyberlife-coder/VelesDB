@@ -85,6 +85,7 @@ impl ExecutedStrategyCell {
             F::PreFilter => 1,
             F::PreFilterExact => 2,
             F::PostFilter => 3,
+            F::FilterFirstExact => 4,
         };
         self.0.store(raw, Ordering::Relaxed);
     }
@@ -96,6 +97,7 @@ impl ExecutedStrategyCell {
             1 => Some(F::PreFilter),
             2 => Some(F::PreFilterExact),
             3 => Some(F::PostFilter),
+            4 => Some(F::FilterFirstExact),
             _ => None,
         }
     }

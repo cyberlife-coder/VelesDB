@@ -1392,6 +1392,27 @@ WHERE vector NEAR $v
 LIMIT 10
 ```
 
+A filtered `NEAR` returns `min(LIMIT, matches)` rows, whatever the filter's
+selectivity and whatever `WITH` option it carries. The selectivity estimate
+sizes the first ask of the index only. While the answer is short of `LIMIT`,
+each further ask is sized by the pass rate the last answer measured, and the
+read switches to an exact **filter-first scan** as soon as that ask would cost
+more than the scan (or after a bounded number of asks):
+
+- **Trigger**: a filter passing fewer rows than the index answers find — a
+  rare value, or one passing nothing.
+- **Cost**: the scan reads only what the read can match. With an index on the
+  filtered field the filter is a bitmap, and the scan scores its members alone.
+  Without one, it reads the payload of every live row and scores the rows the
+  filter passes. A filter passing nothing pays that read before it answers
+  with no rows.
+- **Remedy**: a secondary index on the filtered field (`CREATE INDEX`).
+- `EXPLAIN ANALYZE` reports the scan as the executed filter strategy
+  `filter-first (exact scan of the rows the filter passes)`.
+
+The design and its prior art:
+[`docs/decisions/filtered-near-returns-every-match.md`](decisions/filtered-near-returns-every-match.md).
+
 ---
 
 ## GROUP BY Clause (v2.0+)

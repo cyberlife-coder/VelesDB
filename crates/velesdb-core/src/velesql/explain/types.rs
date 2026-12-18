@@ -444,6 +444,14 @@ pub enum FilterStrategy {
     PreFilterExact,
     /// Post-filtering: filter after vector search (low selectivity).
     PostFilter,
+    /// The filtered search's index answers left it short of its `LIMIT`
+    /// while rows still matched, and it answered by the exact filter-first
+    /// scan: the filter evaluated on every row the search can reach (the
+    /// members of its prefilter bitmap, else every stored row), only the
+    /// rows it passes scored. Recorded by the executor when that fallback
+    /// runs; the plan-time estimate never emits it. A secondary index on
+    /// the filtered field bounds the scan by the bitmap's members.
+    FilterFirstExact,
 }
 
 /// Logical operation of a flattened EXPLAIN [`PlanStep`].

@@ -253,6 +253,25 @@ use velesdb_core::SearchQuality;
 let results = index.search_with_quality(&query, 10, SearchQuality::AutoTune);
 ```
 
+### A filtered search under every mode
+
+A filtered search (`search_with_filter`, a VelesQL `NEAR … AND <filter>`)
+returns `min(k, matches)` rows under every mode: a higher mode never returns
+fewer rows. The mode sets how each ask walks the index. While the answer is
+short of `k`, each further ask is sized by the pass rate the last answer
+measured, and once that ask would cost more than a scan, the search switches to
+an exact **filter-first scan** of what it can match.
+
+- **Trigger**: a filter passing fewer rows than the index answers find.
+- **Cost**: with an index on the filtered field the scan scores the filter's
+  bitmap members alone; without one it reads the payload of every live row
+  and scores the rows the filter passes. A filter passing nothing pays that
+  read. The `perfect` cap (`limits.max_perfect_mode_vectors`) does not refuse
+  this scan: it is the filter's own evaluation, not a requested brute force.
+- **Remedy**: a secondary index on the filtered field (`CREATE INDEX`).
+- `EXPLAIN ANALYZE` reports it as the executed filter strategy
+  `filter-first (exact scan of the rows the filter passes)`.
+
 ---
 
 ## Detailed HNSW Parameters

@@ -11,6 +11,8 @@
 //! - `> 80%` WITHOUT overrides → still `PreFilter`: the no-override path
 //!   always runs the bitmap when one exists — precisely the plan/execution
 //!   divergence this field exists to surface;
+//! - a filter no index answers that leaves every index answer short of the
+//!   `LIMIT` → the filter-first exact scan (`FilterFirstExact`);
 //! - MATCH and compound queries report nothing.
 
 #![allow(clippy::cast_precision_loss)]
@@ -43,6 +45,7 @@ fn setup() -> (Database, TempDir) {
                 "b_rare": if id < N / 100 { "y" } else { "n" },  // 1%
                 "b_mid": if id < N / 10 { "y" } else { "n" },    // 10%
                 "b_wide": if id < N * 9 / 10 { "y" } else { "n" }, // 90%
+                "u_two": if id < 2 { "y" } else { "n" },          // 2 rows, unindexed
             });
             let mut vector: Vec<f32> = (0..DIM)
                 .map(|d| ((id as f32) * 0.13 + (d as f32) * 0.07).cos())
@@ -84,6 +87,29 @@ fn reports_exact_scan_for_rare_band_with_overrides() {
         "SELECT * FROM docs WHERE vector NEAR $v AND b_rare = 'y' LIMIT 5 WITH (mode='balanced')",
     );
     assert_eq!(strategy, Some(FilterStrategy::PreFilterExact));
+}
+
+/// A filter no index answers, passing 2 of 1 000 rows, leaves every index
+/// answer short of `LIMIT 5`: the read falls back to the filter-first scan
+/// of the rows the filter passes, returns both, and EXPLAIN ANALYZE says
+/// which path ran, with and without quality overrides.
+#[test]
+fn reports_the_filter_first_scan_a_short_filtered_read_falls_back_to() {
+    let (db, _dir) = setup();
+    for with in ["", " WITH (mode='balanced')"] {
+        let sql = format!("SELECT * FROM docs WHERE vector NEAR $v AND u_two = 'y' LIMIT 5{with}");
+        let query = Parser::parse(&sql).expect("parse");
+        let output = db
+            .explain_analyze_query(&query, &query_params())
+            .expect("explain analyze");
+        let stats = output.actual_stats.expect("ANALYZE carries actual stats");
+        assert_eq!(stats.actual_rows, 2, "{sql}");
+        assert_eq!(
+            stats.executed_filter_strategy,
+            Some(FilterStrategy::FilterFirstExact),
+            "{sql}"
+        );
+    }
 }
 
 #[test]

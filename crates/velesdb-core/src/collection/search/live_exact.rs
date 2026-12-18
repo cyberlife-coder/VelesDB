@@ -1,0 +1,106 @@
+//! The exact answer a vector read falls back to (`super`'s module docs):
+//! the rows it can match, scanned and scored exactly.
+//!
+//! The scan never reads past what the read can match. A read restricted to
+//! a set — a prefilter bitmap, an anchor set — scans the set's members alone
+//! (`O(|set|)`). A filtered read evaluates its filter first, one chunk of
+//! rows per hold of the storage guards, and scores only the rows it passes:
+//! the scoring cost is bounded by the matches, and the payload pass is the
+//! inherent cost of a filter no secondary index answers (a secondary index
+//! on the filtered field turns it into a bitmap, the restricted read).
+
+use super::{Nearest, Reach};
+use crate::collection::search::query::row_universe::RowUniverse;
+use crate::collection::search::ranked::{Admission, Ranked};
+use crate::collection::types::Collection;
+use crate::storage::{LogPayloadStorage, MmapStorage, PayloadStorage, VectorStorage};
+use crate::velesql::FilterStrategy;
+
+/// How many rows the filter-first pass judges per hold of the storage
+/// guards: a writer waits at most one chunk.
+const MATCH_CHUNK: usize = 256;
+
+impl Collection {
+    /// The exact `k` nearest live rows `accept` takes, among the rows the
+    /// read can reach ([`Reach`]): those `accept` passes scored on what
+    /// storage holds for them now, one chunk per hold of the vector guard
+    /// ([`Self::score_current`]), then walked best first — a tie by
+    /// ascending id — with the ranked admission, a batch of candidates per
+    /// hold (`Collection::walk_admitted`), which judges each again as it
+    /// admits it. What a vector read falls back to once its index answers
+    /// left it short ([`Nearest::next_ask`]). A filtered read records the
+    /// fallback as [`FilterStrategy::FilterFirstExact`].
+    ///
+    /// LOCK ORDER: vector_storage(2) → payload_storage(3), both read, per
+    /// chunk judged, released; vector_storage(2), read, per chunk scored,
+    /// released; then as `Collection::walk_admitted`.
+    // Keep the exhaustive fallback out of each specialized ANN search path.
+    #[inline(never)]
+    pub(super) fn exact_nearest_live<T>(
+        &self,
+        want: &Nearest<'_>,
+        accept: &dyn Fn(u64, Option<&serde_json::Value>) -> bool,
+        finish: impl Fn(Vec<(u64, f32)>, &MmapStorage, &LogPayloadStorage) -> T,
+    ) -> T {
+        #[cfg(test)]
+        super::EXACT_SCANS.with(|count| count.set(count.get() + 1));
+        let reachable = match want.reach {
+            Reach::Stored => self.storage.vector_storage.read().ids(),
+            Reach::Within(members) => members.iter().map(u64::from).collect(),
+        };
+        let candidates = if want.filtered {
+            if let Some(probe) = want.probe {
+                probe.record(FilterStrategy::FilterFirstExact);
+            }
+            self.live_matches(&reachable, accept)
+        } else {
+            reachable
+        };
+        #[cfg(test)]
+        super::EXACT_SCORED.with(|count| count.set(count.get() + candidates.len()));
+        let scored = self
+            .score_current(want.query, &candidates)
+            .into_iter()
+            .map(|result| (result.id, result.score))
+            .collect();
+        let ranked = Ranked::by_metric(scored, want.metric.higher_is_better());
+        let admission = Admission {
+            rows: RowUniverse::Vectors,
+            within: |_| true,
+            accept,
+        };
+        self.walk_admitted(ranked, want.k, &admission, |kept, vectors, payloads, _| {
+            finish(kept, vectors, payloads)
+        })
+    }
+
+    /// The ids of `ids` that store a vector, hold a live payload and that
+    /// `accept` passes, judged a chunk per hold of the storage read guards.
+    fn live_matches(
+        &self,
+        ids: &[u64],
+        accept: &dyn Fn(u64, Option<&serde_json::Value>) -> bool,
+    ) -> Vec<u64> {
+        let now = crate::collection::expiry::now_unix_secs();
+        let mut matches = Vec::new();
+        for chunk in ids.chunks(MATCH_CHUNK) {
+            let vectors = self.storage.vector_storage.read();
+            let payloads = self.storage.payload_storage.read();
+            let passed: Vec<u64> = chunk
+                .iter()
+                .copied()
+                .filter(|&id| {
+                    vectors.contains(id) && {
+                        let payload = payloads.retrieve(id).ok().flatten();
+                        !crate::collection::expiry::is_payload_expired(payload.as_ref(), now)
+                            && accept(id, payload.as_ref())
+                    }
+                })
+                .collect();
+            drop(payloads);
+            drop(vectors);
+            matches.extend(passed);
+        }
+        matches
+    }
+}
