@@ -15,10 +15,9 @@ publish (past its train's gate); this suite pins *what* it publishes:
   commit;
 * the check is the last step of its job, which nothing skips or tolerates:
   REL-06 and the packaging dry-run hold before a version is declared;
-* every version a publisher names is the check's: an expression, or a shell
-  variable, that names a version, a tag or a ref reads
-  `needs.<check>.outputs.*` and nothing else, and the check's command line is
-  read as the shell reads it, so a flag in a comment is no flag;
+* the check's command line is read as the shell reads it, so a flag in a
+  comment is no flag (`test_release_version_sources` pins that every version
+  a publisher names is the check's);
 * docker-publish tags the image with the version `validate` checked, never
   with the ref, and `latest` follows that check's decision;
 * a called workflow shares its caller's run: its artifact downloads name what
@@ -45,6 +44,7 @@ from scripts.tests.test_release_publish_gates import (
     step_text,
     tolerance,
     triggers,
+    walk,
 )
 from scripts.tests.workflow_conditions import ConditionError, conjuncts
 
@@ -76,7 +76,11 @@ TRAIN_FILES = ("release.yml", "release-memory.yml")
 GITHUB_RELEASE = r"softprops/action-gh-release|gh release (?:create|upload|edit)\b"
 PRERELEASE_CAPABLE = {
     ("release.yml", "publish-docker"): (
-        frozenset({"packages: write", "id-token: write", "attestations: write"}),
+        # BuildKit's provenance and SBOM attestations travel in the image index
+        # pushed to GHCR: `packages: write` is all they need. `id-token` and
+        # `attestations` serve OIDC signing and GitHub artifact attestations,
+        # which docker-publish.yml does not do.
+        frozenset({"packages: write"}),
         r"docker/build-push-action|imagetools create",
         "an rc image is tagged with its own version only; `latest` follows the check, false for a pre-release",
     ),
@@ -93,19 +97,6 @@ PRERELEASE_CAPABLE = {
         "creates the GitHub release with `--prerelease` from the check, so the release notes exist for an rc",
     ),
 }
-# A context reference in an expression: `github.ref_name`, `inputs['version']`,
-# `toJSON(inputs)` (a whole context, no member).
-CONTEXT = re.compile(
-    r"(?<![\w.-])(?P<context>github|inputs|env|vars|needs|steps|jobs|matrix|strategy|runner)\b"
-    r"(?P<members>(?:\s*\.\s*[\w-]+|\s*\[[^\]]*\])*)",
-    re.I,
-)
-NAMES_A_VERSION = re.compile(r"version|ref|tag|sha", re.I)
-# A shell variable whose name has one of these words: `$VERSION`, `$TAG`,
-# `$GITHUB_REF_NAME`, `${PKG_VERSION}`.
-VERSION_WORDS = {"version", "tag", "tags", "ref", "refs"}
-EXPRESSION_BODY = re.compile(r"\$\{\{(.*)\}\}", re.S)
-SHELL_READ = re.compile(r"\$\{?!?(?P<name>[A-Za-z_]\w*)")
 
 
 def check_steps(workflow: str) -> "list[tuple[str, dict]]":
@@ -268,11 +259,12 @@ def top_terms(job: dict) -> "list[str]":
 
 
 def declared_jobs(workflow: str, name: str) -> "list[tuple[str, dict]]":
-    """The declared job and, when it calls a workflow, each job of that workflow."""
-    job = jobs_of(load(workflow))[name]
-    called = LOCAL_CALL.match(str(job.get("uses", "")))
-    inner = jobs_of(load(called.group("name"))).items() if called else []
-    return [(name, job), *((f"{name} -> {inner_name}", inner_job) for inner_name, inner_job in inner)]
+    """The declared job and every job it calls, at any depth."""
+    return declared_jobs_of(name, jobs_of(load(workflow))[name])
+
+
+def declared_jobs_of(name: str, job: dict) -> "list[tuple[str, dict]]":
+    return list(walk(name, job))
 
 
 def publish_markers(job: dict) -> "list[str]":
@@ -368,147 +360,6 @@ class TheCheckIsTheLastWordOfItsJob(unittest.TestCase):
                 self.assertLess(names.index(before), last)
 
 
-def version_references(expression: str) -> "list[str]":
-    """Each context reference in `expression` that names a version, a tag or a
-    ref -- or that cannot say what it names: a whole context, a computed index."""
-    found = []
-    for match in CONTEXT.finditer(expression):
-        members = re.sub(r"\s+", "", match.group("members"))
-        computed = re.search(r"\[(?!'[^']*'\])", members) is not None
-        if not members or computed or NAMES_A_VERSION.search(members):
-            found.append(match.group(0).strip())
-    return found
-
-
-def checked_reference(reference: str, check: str, steps: "list[dict] | tuple" = (), seen: frozenset = frozenset()) -> bool:
-    """`needs.<check>.outputs.<checked>`, or the output of a step of `steps`
-    that only passes checked values on (`fed_by_the_check`)."""
-    flat = re.sub(r"\s+", "", reference).lower()
-    if re.fullmatch(rf"needs\.{re.escape(check)}\.outputs\.(?:{'|'.join(CHECKED)})", flat):
-        return True
-    output = re.fullmatch(r"steps\.([\w-]+)\.outputs\.[\w-]+", flat)
-    if output is None or output.group(1) in seen:
-        return False
-    producer = [step for step in steps if str(step.get("id", "")).lower() == output.group(1)]
-    return len(producer) == 1 and fed_by_the_check(producer[0], check, steps, seen | {output.group(1)})
-
-
-def fed_by_the_check(step: dict, check: str, steps: "list[dict] | tuple", seen: frozenset) -> bool:
-    """Whether a step's outputs are the check's: an action, not a script, whose
-    version-bearing inputs are all checked, recursively -- and that has one
-    (metadata-action given none reads the ref)."""
-    if "run" in step or "uses" not in step:
-        return False
-    refs = [ref for text in expressions({"with": step.get("with"), "env": step.get("env")}) for ref in version_references(text)]
-    return bool(refs) and all(checked_reference(ref, check, steps, seen) for ref in refs)
-
-
-def version_variables(run: str) -> "set[str]":
-    """The shell variables a `run:` reads whose name has a version word."""
-    names = {m.group("name") for m in SHELL_READ.finditer(run)}
-    return {name for name in names if VERSION_WORDS & set(name.lower().split("_"))}
-
-
-def environment_of(job: dict, step: dict) -> dict:
-    return {**(job.get("workflow-env") or {}), **(job.get("env") or {}), **(step.get("env") or {})}
-
-
-def variable_problems(job: dict, check: str) -> "list[str]":
-    """Each version variable a step reads that is not the check's output."""
-    steps = job.get("steps") or ()
-    return [
-        f"{step.get('name') or step.get('uses')}: ${name}"
-        for step in steps
-        for name in sorted(version_variables(str(step.get("run", ""))))
-        if not variable_checked(name, step, environment_of(job, step), check, steps)
-    ]
-
-
-def variable_checked(name: str, step: dict, env: dict, check: str, steps: "list[dict] | tuple") -> bool:
-    """Set from the environment to a checked output, and never in the script."""
-    if re.search(rf"(?<![\w$]){re.escape(name)}\+?=", str(step.get("run", ""))):
-        return False
-    body = EXPRESSION_BODY.fullmatch(str(env.get(name, "")).strip())
-    return body is not None and checked_reference(body.group(1).strip(), check, steps)
-
-
-def publisher_problems(workflow: str) -> "dict[str, list[str]]":
-    check, _ = CHECK_JOBS[workflow]
-    problems = {}
-    for name, job in jobs_of(load(workflow)).items():
-        if name == check or not publishes(job):
-            continue
-        problems[name] = job_problems(job, check)
-    return problems
-
-
-def job_problems(job: dict, check: str) -> "list[str]":
-    """Each version, tag or ref the job names that is not the check's."""
-    refs = [ref for text in expressions(job) for ref in version_references(text)]
-    steps = job.get("steps") or ()
-    return [r for r in refs if not checked_reference(r, check, steps)] + variable_problems(job, check)
-
-
-class EveryVersionAPublisherNamesIsTheChecks(unittest.TestCase):
-    """A positive rule, not a blacklist: an expression or a shell variable of a
-    publisher that names a version, a tag or a ref is `needs.<check>.outputs.*`
-    (or the output of an action fed only by those); `inputs`, `github.event.inputs`, `github.ref*`,
-    `GITHUB_REF*`, `env`/`vars` indirection and a variable set in the script
-    all fail, whatever their spelling."""
-
-    def test_every_publisher_names_only_the_checked_version(self) -> None:
-        for workflow in CHECK_JOBS:
-            for name, problems in publisher_problems(workflow).items():
-                with self.subTest(workflow=workflow, job=name):
-                    self.assertEqual(problems, [])
-
-    def test_the_reader_sees_each_spelling(self) -> None:
-        for expression in (
-            "inputs.version", "inputs['version']", "github.event.inputs.version", "github.ref_name",
-            "GitHub.Ref", "env.VERSION", "vars.RELEASE_TAG", "toJSON(inputs)", "inputs[format('v{0}', 1)]",
-            "needs.build.outputs.version", "github.sha", "format('v{0}', inputs.version)",
-        ):
-            with self.subTest(expression=expression):
-                refs = version_references(expression)
-                self.assertTrue(refs)
-                self.assertFalse(all(checked_reference(ref, "validate") for ref in refs))
-        for expression in ("needs.validate.outputs.version", "needs.validate.outputs.tag",
-                           "inputs.publish_npm", "github.event_name"):
-            with self.subTest(expression=expression):
-                self.assertTrue(all(checked_reference(ref, "validate") for ref in version_references(expression)))
-
-    def test_a_step_output_is_the_checks_only_through_its_own_inputs(self) -> None:
-        # An action fed by checked outputs passes its outputs on; a script, or
-        # an action fed by anything else (or by nothing: metadata-action then
-        # reads the ref), makes its own version.
-        meta = {"id": "meta", "uses": "docker/metadata-action@0", "with": {"tags": "type=semver,value=v${{ needs.validate.outputs.version }}"}}
-        uses = {"env": {"TAGS": "${{ steps.meta.outputs.tags }}"}, "run": 'echo "$TAGS"'}
-        self.assertEqual(job_problems({"steps": [meta, uses]}, "validate"), [])
-        for producer in (
-            {"id": "meta", "run": 'echo "version=$(node -p "require(\'./package.json\').version")" >> "$GITHUB_OUTPUT"'},
-            {"id": "meta", "run": 'echo "tags=$(git describe --tags)" >> "$GITHUB_OUTPUT"'},
-            {**meta, "with": {"tags": "type=ref,event=tag"}},
-            {**meta, "with": {"tags": "type=semver,value=${{ github.ref_name }}"}},
-            {"id": "meta", "uses": "x/y@0", "with": {"v": "${{ steps.meta.outputs.tags }}"}},
-        ):
-            with self.subTest(producer=producer):
-                self.assertNotEqual(job_problems({"steps": [producer, uses]}, "validate"), [])
-        self.assertNotEqual(job_problems({"steps": [uses]}, "validate"), [], "an output of no step")
-
-    def test_a_variable_is_the_checks_only_through_the_step_environment(self) -> None:
-        checked = {"env": {"VERSION": "${{ needs.validate.outputs.version }}"}}
-        self.assertEqual(variable_problems({"steps": [{**checked, "run": 'echo "$VERSION"'}]}, "validate"), [])
-        for step in (
-            {**checked, "run": 'echo "${VERSION:-$GITHUB_REF_NAME}"'},
-            {**checked, "run": 'VERSION=$(git describe)\necho "$VERSION"'},
-            {"env": {"VERSION": "${{ inputs.version }}"}, "run": 'echo "$VERSION"'},
-            {"env": {"TAG": "v${{ needs.validate.outputs.version }}"}, "run": 'echo "$TAG"'},
-            {"run": 'PKG_VERSION=$(node -p 1)\nnpm view "x@$PKG_VERSION"'},
-        ):
-            with self.subTest(run=step["run"]):
-                self.assertNotEqual(variable_problems({"steps": [step]}, "validate"), [])
-
-
 class ASidePublisherDispatchedAloneFollowsItsTrain(unittest.TestCase):
     """docker-publish and release-mcpb ask their train's run on the commit (scripts/check-release-version.py)."""
 
@@ -555,7 +406,15 @@ PACKAGE_PROOF = re.compile(
 class TheNpmPackagesPublishTheCheckedVersion(unittest.TestCase):
     """The SDK and the Tauri plugin publish their own package.json, so each
     step proves, before `npm publish`, that it says the version the check
-    wrote; REL-07 keeps them in sync, this proves it at the push."""
+    wrote.
+
+    A shape pin, behind REL-07: it pins that the proof is there, once, stops
+    the step, and comes before the publish -- not what the shell makes of it.
+    A proof inside a function never called, under `if false`, a version
+    rewritten between the proof and the publish, or a publish of another
+    directory keep its shape. What holds the version is REL-07
+    (`scripts/check-version-sync.py`), which `validate` runs before the check
+    declares one: every policed package.json says the workspace version."""
 
     def test_each_step_proves_package_json_before_publishing(self) -> None:
         steps = load("release.yml")["jobs"]["publish-npm"]["steps"]

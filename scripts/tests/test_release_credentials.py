@@ -28,6 +28,10 @@ from __future__ import annotations
 import re
 import shlex
 import unittest
+from unittest import mock
+
+from scripts.tests import test_release_publish_gates as gates
+from scripts.tests import test_release_versions as versions
 
 from scripts.tests.test_release_publish_gates import (
     LOCAL_CALL,
@@ -232,6 +236,44 @@ class CalledWorkflowsAskNoMoreThanTheCallerGrants(unittest.TestCase):
         self.assertEqual(excess(caller, granted({"permissions": {"contents": "read", "actions": "read"}})), ["actions: 1"])
         self.assertEqual(excess(caller, granted({"permissions": {"contents": "write"}})), [])
         self.assertEqual(excess(granted({"permissions": "read-all"}), granted({"permissions": {"packages": "write"}})), ["packages: 2"])
+
+
+NESTED = {
+    "outer.yml": {"permissions": {"contents": "read"}, "jobs": {
+        "call": {"permissions": {"contents": "read", "id-token": "write"}, "uses": "./.github/workflows/inner.yml"},
+    }},
+    "inner.yml": {"permissions": {"contents": "read"}, "jobs": {
+        "call": {"permissions": {"contents": "read", "id-token": "write"}, "uses": "./.github/workflows/innermost.yml"},
+    }},
+    "innermost.yml": {"permissions": {"contents": "read", "id-token": "write"}, "jobs": {
+        "pub": {"steps": [{"run": "npm publish --provenance --access public"}]},
+    }},
+}
+
+
+class OneWalkerReachesEveryDepth(unittest.TestCase):
+    """A local call is followed to every depth, by the one walker that both the
+    publisher reading and the pre-release declarations use."""
+
+    def walk_with(self, documents: dict):
+        return mock.patch.object(gates, "load", side_effect=lambda name: documents[name])
+
+    def test_every_job_of_a_nested_call_is_reached(self) -> None:
+        with self.walk_with(NESTED):
+            labels = [label for label, _ in gates.walk("top", {"uses": "./.github/workflows/outer.yml"})]
+        self.assertEqual(labels, ["top", "top -> call", "top -> call -> call", "top -> call -> call -> pub"])
+
+    def test_a_cycle_ends(self) -> None:
+        loop = {"a.yml": {"jobs": {"j": {"uses": "./.github/workflows/a.yml"}}}}
+        with self.walk_with(loop):
+            self.assertEqual(len(list(gates.walk("top", {"uses": "./.github/workflows/a.yml"}))), 2)
+
+    def test_the_innermost_publisher_is_seen_from_the_top(self) -> None:
+        with self.walk_with(NESTED):
+            self.assertTrue(gates.marked({"uses": "./.github/workflows/outer.yml"}))
+            jobs = dict(versions.declared_jobs_of("top", {"uses": "./.github/workflows/outer.yml"}))
+        self.assertIn("npm publish", versions.publish_markers(jobs["top -> call -> call -> pub"]))
+        self.assertIn("id-token: write", credentials(jobs["top -> call -> call -> pub"]))
 
 
 class AReleaseWorkflowPublishesOnARelease(unittest.TestCase):

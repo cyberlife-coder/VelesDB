@@ -10,12 +10,14 @@ name: Docker Publish
 # version its `validate` job checked -- never from the ref: a dispatch of the
 # release from a branch would otherwise tag the image after the branch, or
 # not at all. The `check` job refuses, before any push, a version whose own
-# v-tag does not name the checked-out commit (scripts/check-release-version.py). A pre-release
-# gets only its own pre-release tag (X.Y.Z-beta.1): metadata-action extends
-# nothing but `{{version}}` for a pre-release, and `latest` is off. The
-# dispatch stays for a manual re-push: run it from the release tag, with that
-# tag's version, once the train's successful run for this tag on this commit
-# exists: a release.yml run of that very tag (the check's --train-run). Every push reads the version the check wrote.
+# v-tag does not name the checked-out commit
+# (scripts/check-release-version.py). A pre-release gets only its own
+# pre-release tag (X.Y.Z-beta.1): metadata-action extends nothing but
+# `{{version}}` for a pre-release, and `latest` is off. The dispatch stays for
+# a manual re-push: run it from the release tag, with that tag's version, once
+# the train's successful run for this tag on this commit exists -- a
+# release.yml run of that very tag (the check's --train-run). Every push
+# reads the version the check wrote.
 on:
   workflow_call:
     inputs:
@@ -82,11 +84,12 @@ jobs:
     needs: check
     if: needs.check.outputs.version != ''
     runs-on: ${{ matrix.runner }}
+    # `packages: write` pushes the image and its BuildKit provenance and SBOM
+    # attestations, which travel in the image index: no OIDC token and no
+    # GitHub artifact attestation is used, so neither is granted.
     permissions:
       contents: read
       packages: write
-      id-token: write
-      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -159,8 +162,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-      id-token: write
-      attestations: write
 
     steps:
       - name: Download digests

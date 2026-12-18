@@ -200,14 +200,28 @@ def publishes(job: dict) -> bool:
 
 
 def marked(job: dict) -> bool:
-    """Whether the job, or a workflow it calls, carries a publish marker."""
+    """Whether the job, or a job it calls at any depth, carries a publish
+    marker -- or, called, holds a credential."""
+    reached = [inner for _, inner in walk("", job)]
+    return any(own_marker(inner) for inner in reached) or any(credentials(inner) for inner in reached[1:])
+
+
+def own_marker(job: dict) -> bool:
     uses = str(job.get("uses", ""))
-    called = LOCAL_CALL.match(uses)
-    if called:
-        return any(publishes(inner) for inner in jobs_of(load(called.group("name"))).values())
     if REMOTE_CALL.match(uses):
         return uses.split("@")[0] not in DECLARED_REMOTE_CALLS
     return bool(PUBLISH_MARKERS.search(step_text(job.get("steps") or [])))
+
+
+def walk(label: str, job: dict, seen: "tuple[str, ...]" = ()):
+    """The job and, through each local call, every job it runs, at any depth:
+    the one walker every reading of a call uses. A cycle ends at its repeat."""
+    yield label, job
+    called = LOCAL_CALL.match(str(job.get("uses", "")))
+    if called is None or called.group("name") in seen:
+        return
+    for name, inner in jobs_of(load(called.group("name"))).items():
+        yield from walk(f"{label} -> {name}", inner, (*seen, called.group("name")))
 
 
 def step_text(steps: "list[dict]") -> str:
