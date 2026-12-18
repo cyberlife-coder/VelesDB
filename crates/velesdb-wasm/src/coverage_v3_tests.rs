@@ -195,7 +195,7 @@ fn test_collection_handle_insert_batch_raw_happy_path() {
         2,
         "second handle sees the same store"
     );
-    assert_eq!(handle2.dimension(), 2);
+    assert_eq!(handle2.dimension().unwrap(), 2);
     assert!(!handle2.is_empty().unwrap());
 }
 

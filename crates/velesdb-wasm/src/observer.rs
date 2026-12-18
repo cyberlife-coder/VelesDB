@@ -40,7 +40,7 @@ pub enum WasmQueryOperationKind {
     /// set-operation operand (incl. JOIN / aggregation / a `similarity()`
     /// threshold), a JOIN's secondary collection whatever the source's
     /// kind, `DESCRIBE COLLECTION`, `ANALYZE`, and
-    /// `WasmCollectionHandle::len` / `is_empty`. Every VelesQL statement,
+    /// `WasmCollectionHandle::len` / `is_empty` / `dimension`. Every VelesQL statement,
     /// its `EXPLAIN` included, asks what core's walk lists
     /// ([`gate_statement`]).
     Select,

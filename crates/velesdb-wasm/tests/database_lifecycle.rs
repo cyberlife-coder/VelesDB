@@ -34,7 +34,7 @@ fn wasm_database_get_collection_dimension() {
     let handle = db
         .get_collection("embeddings")
         .expect("test: get should succeed");
-    assert_eq!(handle.dimension(), 768);
+    assert_eq!(handle.dimension().unwrap(), 768);
     assert!(handle.is_empty().unwrap());
 }
 

@@ -138,7 +138,10 @@ Before any collection is looked up, `executeQuery`, `executeMatch` and
 `executeCollectionMatch` ask a registered observer about every collection the
 statement reads — compound operands, `JOIN`s, scalar subqueries, a MATCH's
 target and `@collection`s, the read an `EXPLAIN` carries — through core's
-`Query::gate_reads`, the walk core's own gate uses.
+`Query::gate_reads`, the walk core's own gate uses. A collection handle from
+`getCollection` asks the observer registered when it was handed out, about
+its collection, before every read it answers: `search`, and the `len`,
+`is_empty` and `dimension` properties.
 
 Each `bindings` node id is its exact decimal string, as REST `/match` sends it
 (a JSON number rounds a `u64` past 2^53). `projected` keeps core's VelesQL row

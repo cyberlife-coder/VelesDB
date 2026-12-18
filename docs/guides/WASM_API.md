@@ -411,7 +411,7 @@ that runs VelesQL (`executeQuery`). See
 |---|---|
 | `create_collection(name, dimension, metric)` | Adds a vector collection. |
 | `createMetadataCollection(name)` | Adds a payload-only collection (no `vector` column required). |
-| `get_collection(name)` | Returns a `WasmCollectionHandle` (`insert`, `insertBatchRaw`, `search`, `remove`, and the `len` / `is_empty` / `dimension` properties). |
+| `get_collection(name)` | Returns a `WasmCollectionHandle` (`insert`, `insertBatchRaw`, `search`, `remove`, and the `len` / `is_empty` / `dimension` properties). Each read — `search` and the three properties — asks a registered read-path observer first, and throws `VELES-037` when it denies. |
 | `list_collections()` / `collection_count` | Introspection — `collection_count` is a property, not a call. |
 | `delete_collection(name)` | Removes a collection. |
 | `executeQuery(sql, paramsJson?)` | Runs VelesQL against a single collection. `paramsJson` is a **JSON string**, not an object; the result is a `QueryResult` with `kind`, `rowCount` and `rowsJson`. |
