@@ -34,10 +34,8 @@ def json_path(home: Path) -> Path:
     CLAUDE_CONFIG_DIR when that is set (its own documentation), which only
     describes the account running the wizard: an explicit other HOME keeps
     `<home>/.claude.json`."""
-    config_dir = wizard_paths.account_env(home).get("CLAUDE_CONFIG_DIR")
-    if config_dir:
-        return Path(config_dir).expanduser() / ".claude.json"
-    return home / ".claude.json"
+    configured = wizard_paths.resolve("${CLAUDE_CONFIG_DIR}/.claude.json", home)
+    return configured.expanduser() if configured else home / ".claude.json"
 
 
 def user_entry(harness: dict) -> "dict | None":

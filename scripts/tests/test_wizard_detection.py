@@ -336,6 +336,12 @@ class ClaudeConfigDirTests(unittest.TestCase):
         self.assertEqual(claude["claude_json"], str(other / ".claude.json"))
         self.assertIsNone(claude["velesdb_memory_entry"])
 
+    def test_a_whitespace_only_claude_config_dir_is_unset(self):
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": " \t"}):
+            self.assertEqual(self._claude(self.home)["claude_json"], str(self.home / ".claude.json"))
+        self.assertEqual(mod.wizard_release.install_path({"os": "windows"}, self.home, {"LOCALAPPDATA": "  "}),
+                         self.home / "AppData" / "Local" / "Programs" / "velesdb-memory" / "velesdb-memory.exe")
+
     def test_the_stdio_merge_reads_the_same_file_as_detection(self):
         self.assertEqual(mod.wizard_claude.stdio_entry({})["env"], {"KEEP": "1"})
         self.assertEqual(mod.wizard_claude.stdio_entry(self._claude(self.home))["command"], "/from/config-dir")
