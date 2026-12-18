@@ -224,6 +224,24 @@ class ShapeTests(unittest.TestCase):
                             self.assertEqual(written.split(), [rel], "a refused release writes nothing")
 
 
+class NestingTests(unittest.TestCase):
+    """A JSON document nested deeper than the parser recurses is refused by
+    its path at the JSON boundary, never a traceback (review r15 nit;
+    docs round 23 item 49)."""
+
+    def test_a_document_nested_too_deep_is_one_named_refusal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = tree(directory)
+            for tool in ("stamps --base", "sync", "memory bumper"):
+                subprocess.run(["git", "-C", str(root), "checkout", "-q", "--", "."], check=True)
+                (root / "server.json").write_text("[" * 100_000 + "]" * 100_000 + "\n", encoding="utf-8")
+                done = run(root, tool)
+                with self.subTest(tool=tool):
+                    self.assertNotIn("Traceback", done.stdout + done.stderr)
+                    self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                    self.assertIn("cannot read server.json: is nested too deep", done.stderr.replace(str(root) + os.sep, ""))
+
+
 #: release check -> its command line: the train's own version, its tag on HEAD.
 RELEASE = {
     "release check": ["scripts/check-release-version.py", "--train", "workspace", "--version", "8.2.0", "--tags-file", "tags.txt", "--root", "."],

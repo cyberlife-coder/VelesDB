@@ -2202,7 +2202,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   owning manifest these tools read (a JSON document checked once against
   the type each key it reads must hold, so a `server.json` that is a list
   or whose `packages` is a string is refused by its path and that key, and
-  no bumper iterates a string), and one boundary wraps each entry point:
+  no bumper iterates a string; one nested deeper than the parser recurses
+  is `cannot read server.json: is nested too deep`), and one boundary
+  wraps each entry point:
   `<tool>: cannot read <path>: <reason>`, exit 1 (a root manifest without
   its `[workspace.package]` section is one: `cannot read Cargo.toml: has no
   [workspace.package] section`). A rule that cannot apply to a file it

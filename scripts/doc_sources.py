@@ -2,17 +2,19 @@
 
 The stamp guard, the sync check, the docs freshness guard and both release
 bumpers read pages, JSON documents and the two manifests that own a
-version. Each read goes through this module, so a file they cannot read is
+version; the release check, the wizard packager and the memory upgrade
+guard read a train's version from its manifest. Each read goes through this module, so a file they cannot read is
 one named refusal with its path (`UnreadableSource`): a page that is not
-UTF-8, a file that is missing or a directory, a document that is not JSON or holds another type than its reader
-expects at a key it reads (`check_shape`: a list where an object is, a
-string where a list is), a manifest that is not TOML, has no table for its
-train, inherits the workspace's version or declares none, or whose version
-has no release parts (`version = "banana"`), or a file the system will not
-open. A train's version is its manifest's table's own `version` key --
-`[workspace.package]` for the workspace, `[package]` for the memory crate
--- read by `tomllib`, never the first `version = "..."` line of the file,
-and `version_span` is where a bumper writes it. `run` is
+UTF-8, a file that is missing or a directory, a document that is not JSON,
+holds another type than its reader expects at a key it reads
+(`check_shape`: a list where an object is, a string where a list is) or is
+nested deeper than the parser recurses, a manifest that is not TOML, has no
+table for its train, inherits the workspace's version or declares none, or
+whose version has no release parts (`version = "banana"`), or a file the
+system will not open. A train's version is its manifest's table's own
+`version` key -- `[workspace.package]` for the workspace, `[package]` for
+the memory crate -- read by `tomllib`, never the first `version = "..."`
+line of the file, and `version_span` is where a bumper writes it. `run` is
 the boundary each tool's entry point goes through: a refusal is printed on
 one line, named by the tool and the path, and the tool exits 1, never with
 a traceback. A rule that cannot apply to a file it reads (a `RuntimeError`
@@ -150,6 +152,8 @@ def parse_json(text: str, where: "Path | str", shape: "dict[tuple[str, ...], typ
         data = json.loads(text)
     except json.JSONDecodeError as error:
         raise UnreadableSource(where, f"is not JSON ({error.msg}, line {error.lineno} column {error.colno})") from None
+    except RecursionError:
+        raise UnreadableSource(where, "is nested too deep") from None
     return check_shape(data, shape or {}, where)
 
 
