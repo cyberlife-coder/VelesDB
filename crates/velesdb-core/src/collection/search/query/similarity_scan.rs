@@ -340,7 +340,7 @@ fn ranking_score(
         named = crate::velesql::payload_vector(payload?, &leaf.field).ok()??;
         &named
     };
-    metric.checked_calculate(vector, &leaf.query)
+    metric.checked_score_as_stored(&leaf.query, vector)
 }
 
 #[cfg(test)]

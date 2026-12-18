@@ -1709,9 +1709,11 @@ of the requested page. Sparse hits already break ties by id.
 
 A descending `similarity(vector, $q)` on the same query vector can use the
 bounded fetch when retrieval uses the same scoring calculation. An explicit
-similarity key and a similarity threshold read the original vectors. They
-scan the admitted rows when PQ or OPQ codes, cosine or Jaccard rounding,
-or a device reduction could change the order. Bare `similarity()` on a
+similarity key and a similarity threshold score each row's vector in the
+form the index stores it (unit-norm under Cosine): bit for bit the score a
+`NEAR` gives the row, in SELECT and MATCH alike. They scan the admitted
+rows when PQ or OPQ codes, cosine or Jaccard rounding, or a device
+reduction could change the order. Bare `similarity()` on a
 `NEAR` uses the retrieval score. If a native ordered scan admits additional
 rows beyond the hits returned by a GPU graph traversal, it scores those
 rows on the CPU and keeps the GPU traversal's scores for its returned hits.

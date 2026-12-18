@@ -137,7 +137,7 @@ impl CachedSimdDistance {
     /// unit-norm: the rule behind the graph's `stores_unit_norm` and
     /// `HnswIndex::stores_unit_norm`.
     pub(crate) const fn prenormalizes(metric: DistanceMetric) -> bool {
-        matches!(metric, DistanceMetric::Cosine)
+        metric.prenormalizes()
     }
 }
 

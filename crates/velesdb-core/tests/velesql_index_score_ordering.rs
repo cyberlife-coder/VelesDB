@@ -1,5 +1,6 @@
-//! A `NEAR` row carries the score of its stored vector at every depth; under
-//! Cosine the original-vector key is a different ordering.
+//! A `NEAR` row carries the score of its stored vector at every depth, and
+//! `similarity()` scores that same stored form; under Cosine it orders rows
+//! differently from their original vectors.
 #![cfg(feature = "persistence")]
 
 use std::collections::HashMap;
@@ -72,8 +73,12 @@ fn a_secondary_key_keeps_the_full_cosine_scores_on_short_pages() {
     }
 }
 
+/// `similarity(vector, $q)` scores a row's stored form, the score a `NEAR`
+/// gives it: in the `NEAR` window and in the threshold window it ranks the
+/// rows with the `NEAR` bits, not by their original-vector cosines, which
+/// order these near-ties differently.
 #[test]
-fn original_cosines_rank_before_the_near_window_and_the_threshold_window() {
+fn similarity_ranks_the_stored_form_in_the_near_window_and_the_threshold_window() {
     let q = [0.1, 0.2, 0.3];
     let points = cosine_points();
     let mut original: Vec<_> = points
@@ -87,15 +92,17 @@ fn original_cosines_rank_before_the_near_window_and_the_threshold_window() {
         .collect();
     original.sort_by(|(a, x), (b, y)| y.cmp(x).then(a.cmp(b)));
     let (_dir, db) = collection(DistanceMetric::Cosine, StorageMode::Full, points);
+    let native = run(&db, &q, "vector NEAR $q ORDER BY similarity() DESC LIMIT 3");
+    assert_ne!(native, original, "the fixture separates the two forms");
     for pred in ["vector NEAR $q", "similarity(vector, $q) > 0.5"] {
         let key = "similarity(vector, $q) DESC";
         assert_eq!(
             run(&db, &q, &format!("{pred} ORDER BY {key} LIMIT 3")),
-            original
+            native
         );
         assert_eq!(
             run(&db, &q, &format!("{pred} ORDER BY {key} LIMIT 1")),
-            original[..1]
+            native[..1]
         );
     }
     assert_eq!(
@@ -104,9 +111,8 @@ fn original_cosines_rank_before_the_near_window_and_the_threshold_window() {
             &q,
             "similarity(vector, $q) > 0.5 ORDER BY similarity() DESC LIMIT 1"
         ),
-        original[..1]
+        native[..1]
     );
-    let native = run(&db, &q, "vector NEAR $q ORDER BY similarity() DESC LIMIT 3");
     assert_eq!(
         run(
             &db,

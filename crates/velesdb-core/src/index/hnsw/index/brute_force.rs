@@ -10,14 +10,6 @@ use super::HnswIndex;
 use crate::index::hnsw::params::SearchQuality;
 use crate::scored_result::ScoredResult;
 
-#[cfg(feature = "persistence")]
-thread_local! {
-    /// A vector in the form the graph stores it, for
-    /// [`HnswIndex::score_as_stored`].
-    static STORED_FORM: std::cell::RefCell<Vec<f32>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
 impl HnswIndex {
     /// Brute-force scan restricted to vectors in the bitmap.
     ///
@@ -81,29 +73,19 @@ impl HnswIndex {
     }
 
     /// The score the index gives `vector` once it stores it, for a vector
-    /// read from the collection's storage. The graph keeps a Cosine vector
-    /// normalized, so the vector is put in that form first — the kernel of
-    /// the insert, on the same bits — and scored as every exhaustive scan
-    /// scores ([`Self::compute_distance`]). A row not indexed yet, and a row a scan
-    /// scores outside the index, then carry bit for bit the score the
-    /// index's own search gives them.
+    /// read from the collection's storage: the vector in the graph's stored
+    /// form ([`DistanceMetric::with_stored_form`](crate::DistanceMetric)),
+    /// scored as every exhaustive scan scores ([`Self::compute_distance`]).
+    /// A row not indexed yet, and a row a scan scores outside the index,
+    /// then carry bit for bit the score the index's own search gives them.
     ///
-    /// Takes no lock of the index: the stored form is the graph's
-    /// ([`Self::stores_unit_norm`]), fixed at construction, and it is built
-    /// in a thread-local buffer, so a scan calls it under the storage guards
-    /// it already holds.
+    /// Takes no lock of the index: the stored form is the metric's, fixed
+    /// at construction, built in a thread-local buffer, so a scan calls it
+    /// under the storage guards it already holds.
     #[cfg(feature = "persistence")]
     pub(crate) fn score_as_stored(&self, query: &[f32], vector: &[f32]) -> f32 {
-        if !self.stores_unit_norm() {
-            return self.compute_distance(query, vector);
-        }
-        STORED_FORM.with(|scratch| {
-            let mut stored = scratch.borrow_mut();
-            stored.clear();
-            stored.extend_from_slice(vector);
-            crate::simd_native::normalize_inplace_native(&mut stored);
-            self.compute_distance(query, &stored)
-        })
+        self.metric
+            .with_stored_form(vector, |stored| self.compute_distance(query, stored))
     }
 
     /// [`Self::score_as_stored`] for a row a `NEAR` reads from storage:

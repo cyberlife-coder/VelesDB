@@ -388,7 +388,7 @@ impl Collection {
         // used to read as a perfect match for distance metrics like
         // Euclidean, and answering `false` would let an enclosing `NOT` admit
         // a row nothing was ever computed for.
-        let Some(score) = metric.checked_calculate(&record_vector, query_vec) else {
+        let Some(score) = metric.checked_score_as_stored(query_vec, &record_vector) else {
             return Ok(None);
         };
         Ok(Some(crate::velesql::similarity_holds(

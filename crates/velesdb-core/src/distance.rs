@@ -16,6 +16,14 @@ use crate::simd_native;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
+#[cfg(feature = "persistence")]
+thread_local! {
+    /// A vector in the form an index stores it, for
+    /// [`DistanceMetric::with_stored_form`].
+    static STORED_FORM: std::cell::RefCell<Vec<f32>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Canonical names of every [`DistanceMetric`] variant, in declaration order.
 ///
 /// Single source of truth for the metric name set exported to downstream
@@ -165,18 +173,69 @@ impl DistanceMetric {
     #[must_use]
     #[inline]
     pub fn calculate(&self, a: &[f32], b: &[f32]) -> f32 {
-        match self {
+        // The one metric-to-kernel table: every score of a row — an index's
+        // exhaustive scan and rescoring (`HnswIndex::compute_distance`), a
+        // `similarity()` — comes from here. The kernels stay raw (a Jaccard
+        // ratio escapes `[0, 1]` on negative-weight input, a cosine drifts
+        // past 1; `simd_property_tests` pins them against an f64 reference);
+        // `calculate` is the metric-score layer, so the declared range is
+        // enforced here (#2095).
+        let raw = match self {
             Self::Cosine => simd_native::cosine_similarity_native(a, b),
             Self::Euclidean => simd_native::euclidean_native(a, b),
             Self::DotProduct => simd_native::dot_product_native(a, b),
             Self::Hamming => simd_native::hamming_distance_native(a, b),
-            // The kernels return the raw `intersection / union` ratio, which
-            // escapes the declared `[0, 1]` on out-of-contract (negative-weight)
-            // input; `calculate` is the metric-score layer, so the declared
-            // range is enforced here (#2095). The kernel itself stays raw —
-            // `simd_property_tests` pins it against an f64 reference.
-            Self::Jaccard => simd_native::jaccard_similarity_native(a, b).clamp(0.0, 1.0),
+            Self::Jaccard => simd_native::jaccard_similarity_native(a, b),
+        };
+        self.clamp_score(raw)
+    }
+
+    /// Whether an index keeps this metric's vectors unit-norm: Cosine, whose
+    /// graph scores a normalized vector with one dot-product chain.
+    #[cfg(feature = "persistence")]
+    #[must_use]
+    pub(crate) const fn prenormalizes(self) -> bool {
+        matches!(self, Self::Cosine)
+    }
+
+    /// Runs `score` on `vector` in the form an index stores it: normalized
+    /// under a metric that [`prenormalizes`](Self::prenormalizes) — the
+    /// insert's kernel, on the same bits — as it is otherwise. Built in a
+    /// thread-local buffer: no allocation per row, no lock.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn with_stored_form<R>(self, vector: &[f32], score: impl FnOnce(&[f32]) -> R) -> R {
+        if !self.prenormalizes() {
+            return score(vector);
         }
+        STORED_FORM.with(|scratch| {
+            let mut stored = scratch.borrow_mut();
+            stored.clear();
+            stored.extend_from_slice(vector);
+            simd_native::normalize_inplace_native(&mut stored);
+            score(&stored)
+        })
+    }
+
+    /// The score `query` gives `vector` in the form an index stores it
+    /// ([`Self::with_stored_form`]): bit for bit the score a `NEAR` gives
+    /// the row, which every `similarity()` gives it too.
+    ///
+    /// # Panics
+    ///
+    /// When the two lengths differ, as [`calculate`](Self::calculate) does.
+    #[cfg(feature = "persistence")]
+    #[must_use]
+    pub(crate) fn score_as_stored(self, query: &[f32], vector: &[f32]) -> f32 {
+        self.with_stored_form(vector, |stored| self.calculate(query, stored))
+    }
+
+    /// [`Self::score_as_stored`] when the two can be compared; `None` where
+    /// [`checked_calculate`](Self::checked_calculate) gives none.
+    #[cfg(feature = "persistence")]
+    #[must_use]
+    pub(crate) fn checked_score_as_stored(self, query: &[f32], vector: &[f32]) -> Option<f32> {
+        (query.len() == vector.len() && !query.is_empty())
+            .then(|| self.score_as_stored(query, vector))
     }
 
     /// [`calculate`](Self::calculate) when `a` and `b` can be compared: the

@@ -446,7 +446,7 @@ impl Collection {
         let metric = guards.metric;
         let higher_is_better = metric.higher_is_better();
 
-        let Some(score) = metric.checked_calculate(&node_vector, &query_vector) else {
+        let Some(score) = metric.checked_score_as_stored(&query_vector, &node_vector) else {
             return Ok(None);
         };
 

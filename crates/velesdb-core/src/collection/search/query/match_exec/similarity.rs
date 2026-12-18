@@ -423,7 +423,7 @@ impl Collection {
             if let Ok(Some(node_vector)) = vector_storage.retrieve(result.node_id) {
                 validate_dimension_match(expected_dimension, node_vector.len())?;
 
-                let score = metric.calculate(&node_vector, query_vector);
+                let score = metric.score_as_stored(query_vector, &node_vector);
 
                 if crate::velesql::match_threshold_keeps(
                     similarity_threshold,

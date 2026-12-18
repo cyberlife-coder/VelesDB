@@ -211,7 +211,7 @@ impl<D: DistanceEngine + Send + Sync> NativeHnsw<D> {
     /// (`push_stored_form`), the direct writer's included, for that
     /// declaration to stay true.
     pub(in crate::index::hnsw) fn stores_unit_norm(&self) -> bool {
-        self.distance.is_pre_normalized() && self.distance.metric() == crate::DistanceMetric::Cosine
+        self.distance.is_pre_normalized() && self.distance.metric().prenormalizes()
     }
 
     /// Writes `vectors`, this graph's arena, to `{basename}.vectors`.

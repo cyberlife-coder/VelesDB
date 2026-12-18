@@ -45,15 +45,16 @@ impl HnswIndex {
     }
 
     /// The exact score of a stored `vector` against `query`, in the metric's
-    /// declared range: the metric's SIMD kernel, clamped as the graph clamps
-    /// its own score. The one scorer of a stored vector on the host — every
-    /// rescoring, every exhaustive scan and [`Self::score_as_stored`] call it,
-    /// so a row carries the same bits whichever of them read it (a Jaccard
-    /// kernel can leave `[0, 1]` on vectors with negative components).
+    /// declared range: [`DistanceMetric::calculate`], the one metric-to-kernel
+    /// table, which a `similarity()` scores with too. The one scorer of a
+    /// stored vector on the host — every rescoring, every exhaustive scan and
+    /// [`Self::score_as_stored`] call it, so a row carries the same bits
+    /// whichever of them read it (a Jaccard kernel can leave `[0, 1]` on
+    /// vectors with negative components).
     ///
     /// # Invariant
     ///
-    /// This method intentionally uses metric-specific `simd_native` functions
+    /// This method intentionally uses the metric's exact kernels
     /// (e.g. `euclidean_native` which includes sqrt) rather than the HNSW inner
     /// engine's `compute_distance()` (which returns squared L2 for Euclidean
     /// via `CachedSimdDistance`). This ensures reranking scores in
@@ -66,14 +67,7 @@ impl HnswIndex {
     pub(crate) fn compute_distance(&self, query: &[f32], vector: &[f32]) -> f32 {
         #[cfg(feature = "internal-bench")]
         crate::index::hnsw::eval_count::record_eval();
-        let raw = match self.metric {
-            DistanceMetric::Cosine => crate::simd_native::cosine_similarity_native(query, vector),
-            DistanceMetric::Euclidean => crate::simd_native::euclidean_native(query, vector),
-            DistanceMetric::DotProduct => crate::simd_native::dot_product_native(query, vector),
-            DistanceMetric::Hamming => crate::simd_native::hamming_distance_native(query, vector),
-            DistanceMetric::Jaccard => crate::simd_native::jaccard_similarity_native(query, vector),
-        };
-        self.metric.clamp_score(raw)
+        self.metric.calculate(query, vector)
     }
 
     /// Performs HNSW-only search (no reranking).

@@ -50,7 +50,10 @@ impl Collection {
             let Some(node_vector) = guards.vector_guard.retrieve(target)? else {
                 continue;
             };
-            let Some(score) = guards.metric.checked_calculate(&node_vector, &query_vector) else {
+            let Some(score) = guards
+                .metric
+                .checked_score_as_stored(&query_vector, &node_vector)
+            else {
                 continue;
             };
             row.score = Some(score);

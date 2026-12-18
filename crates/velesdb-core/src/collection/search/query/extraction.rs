@@ -203,7 +203,10 @@ impl Collection {
         }
     }
 
-    /// Compute the metric score between two vectors using the collection's configured metric.
+    /// The metric score `query` gives `vector`, using the collection's
+    /// configured metric, on `vector` in the form the index stores it
+    /// ([`DistanceMetric::checked_score_as_stored`](crate::DistanceMetric)):
+    /// bit for bit the score a `NEAR` gives the row.
     ///
     /// **Note:** This returns the raw metric score, not a normalized similarity.
     /// The interpretation depends on the metric:
@@ -221,9 +224,9 @@ impl Collection {
     /// metric like Euclidean, letting a malformed vector pass a
     /// `similarity() < threshold` filter as the best candidate. Callers must
     /// skip the candidate on `None`, not substitute a score.
-    pub(crate) fn compute_metric_score(&self, a: &[f32], b: &[f32]) -> Option<f32> {
+    pub(crate) fn compute_metric_score(&self, vector: &[f32], query: &[f32]) -> Option<f32> {
         let metric = self.storage.config.read().metric;
-        metric.checked_calculate(a, b)
+        metric.checked_score_as_stored(query, vector)
     }
 }
 

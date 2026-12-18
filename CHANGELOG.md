@@ -128,11 +128,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the collection's copy — a row written but not yet indexed, a row of a
   `NEAR` restricted to ten thousand graph anchors or fewer, a row read under
   a compound sort key (`ORDER BY similarity() DESC, id ASC`), a row of a
-  filtered `NEAR` the planner runs metadata first — was scored on the vector
-  as written, the others on the normalized one: the same row and the same
-  query gave two scores that differ in their last bits, depending on the
-  path the statement took. After: every one of those paths scores the row
-  in the form the index stores, so the score does not depend on the path. A
+  filtered `NEAR` the planner runs metadata first, a row an explicit
+  `similarity(vector, $v)` scored (an `ORDER BY` key, a `WHERE` threshold,
+  a MATCH predicate or `ORDER BY`, `execute_match_with_similarity`) — was
+  scored on the vector as written, the others on the normalized one: the
+  same row and the same query gave two scores that differ in their last
+  bits, depending on the path the statement took. After: every one of
+  those paths scores the row in the form the index stores, through the one
+  metric-to-kernel table (`DistanceMetric::calculate`, which the index's
+  exact scorer now calls), so the score does not depend on the path.
+  `DistanceMetric::calculate` keeps a Cosine score inside `[-1, 1]`, as the
+  index's scorer did: a cosine kernel can drift past 1 in its last bits. A
   row whose vector has another dimension than the query is skipped, and a
   score that is not a number ranks last, as before. Nothing changes under
   the other metrics, nor for vectors written already normalized. Scoring a
