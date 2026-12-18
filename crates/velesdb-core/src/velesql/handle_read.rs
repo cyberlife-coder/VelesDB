@@ -70,24 +70,56 @@ pub fn ensure_read_only(query: &Query) -> Result<()> {
     ))
 }
 
-/// Refuses a statement no plan describes: `DESCRIBE COLLECTION` and `SHOW
-/// COLLECTIONS` read metadata, so an `explain` of one would answer an empty
-/// plan for a statement that reads.
+/// The statement an `EXPLAIN` plans (`VELESQL_SPEC`, EXPLAIN): `query`
+/// itself, or the read an `EXPLAIN` statement carries — so
+/// `explain("EXPLAIN SELECT …")` plans the `SELECT`, as running the
+/// statement does. One level only: the grammar admits no `EXPLAIN EXPLAIN`.
 ///
 /// # Errors
 ///
-/// [`Error::Query`] (`VELES-010`) saying there is nothing to plan.
+/// [`ensure_plannable`]'s refusal of what has no read plan.
+pub fn planned_statement(query: &Query) -> Result<&Query> {
+    let planned = match &query.introspection {
+        Some(IntrospectionStatement::Explain(inner)) => inner.as_ref(),
+        _ => query,
+    };
+    ensure_plannable(planned)?;
+    Ok(planned)
+}
+
+/// Refuses a statement no plan describes. `EXPLAIN` plans a read — a
+/// SELECT (compound, JOIN, subquery, aggregation included), a MATCH, a
+/// SELECT EDGES:
+///
+/// - a write (DML, DDL, `TRAIN`, `FLUSH`, `ANALYZE`, `TRUNCATE`, `ALTER`)
+///   has no read plan, and `EXPLAIN ANALYZE` would run it;
+/// - `DESCRIBE COLLECTION` and `SHOW COLLECTIONS` read metadata, so a plan
+///   of one would be an empty plan for a statement that reads.
+///
+/// # Errors
+///
+/// [`Error::Query`] (`VELES-010`) saying `EXPLAIN plans a read`, or that
+/// there is nothing to plan.
 pub fn ensure_plannable(query: &Query) -> Result<()> {
-    match &query.introspection {
-        Some(
-            IntrospectionStatement::DescribeCollection(_) | IntrospectionStatement::ShowCollections,
-        ) => Err(Error::Query(
+    if let Some(
+        IntrospectionStatement::DescribeCollection(_) | IntrospectionStatement::ShowCollections,
+    ) = &query.introspection
+    {
+        return Err(Error::Query(
             "nothing to plan: DESCRIBE COLLECTION and SHOW COLLECTIONS read metadata, not \
                  rows; run the statement itself"
                 .to_string(),
-        )),
-        _ => Ok(()),
+        ));
     }
+    if query.is_read_only() {
+        return Ok(());
+    }
+    Err(Error::Query(
+        "EXPLAIN plans a read (SELECT, MATCH, SELECT EDGES), and this statement writes: it \
+         has no read plan, and EXPLAIN ANALYZE would run it; run it through the query entry \
+         point"
+            .to_string(),
+    ))
 }
 
 /// `query` as the handle of `collection` reads it (module docs): borrowed

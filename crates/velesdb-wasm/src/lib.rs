@@ -258,6 +258,10 @@ mod coverage_v3_tests;
 #[path = "point_id_wire_tests.rs"]
 mod point_id_wire_tests;
 
+#[cfg(test)]
+#[path = "explain_contract_tests.rs"]
+mod explain_contract_tests;
+
 // Host-only: compares the read gate with a real core `Database`, which needs
 // core's `persistence` feature (see `quantization_parity_tests` below).
 #[cfg(all(test, not(target_arch = "wasm32")))]

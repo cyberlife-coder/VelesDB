@@ -16,6 +16,7 @@ mod filter_strategy;
 mod formatter;
 mod node_stats;
 mod plan_builder;
+mod plan_compound;
 mod step;
 mod types;
 

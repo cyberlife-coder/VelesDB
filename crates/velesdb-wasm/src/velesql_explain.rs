@@ -15,9 +15,12 @@
 //! the read names that does not exist is core's `CollectionNotFound`, as in
 //! core's `Database::explain_query` ([`check_read`]).
 //!
+//! What `EXPLAIN` plans is core's contract
+//! ([`velesdb_core::velesql::ensure_plannable`]): a read — a SELECT, each
+//! compound operand planned by core, a MATCH, a SELECT EDGES; the grammar
+//! admits nothing else after `EXPLAIN`.
+//!
 //! Only concerns with no core plan node stay local:
-//! - **DML/DDL** rows — core plans cover reads only;
-//! - **compound** (`UNION`/…) combine rows, folded into `Filter`-class steps;
 //! - the leading scan step's **`estimated_rows`** — the WASM store knows its
 //!   real row count, where the core plan without collection stats carries none;
 //! - the **NEAR description** — WASM searches brute-force, not via an HNSW
@@ -71,16 +74,6 @@ impl StepRow {
         serde_json::Value::Object(map)
     }
 
-    /// Builds a step with no row estimate (most non-scan operations).
-    fn plain(operation: impl Into<String>, description: impl Into<String>) -> Self {
-        Self {
-            operation: operation.into(),
-            description: description.into(),
-            estimated_rows: None,
-            estimation_method: None,
-        }
-    }
-
     /// Maps a core plan step onto the wire row, rewording the NEAR description
     /// (WASM has no HNSW index — the scan is brute-force).
     fn from_core(step: &PlanStep) -> Self {
@@ -100,26 +93,20 @@ impl StepRow {
 }
 
 fn step_rows(db: &DatabaseInner, query: &Query) -> Result<Vec<StepRow>, ExecError> {
-    if let Some(dml) = &query.dml {
-        return Ok(explain_dml(dml));
-    }
-    if query.ddl.is_some() {
-        return Ok(vec![StepRow::plain(
-            "FullScan",
-            "Schema change (DDL) — no scan involved.",
-        )]);
-    }
+    // Core's contract: a read is planned, nothing else (`ensure_plannable`).
+    velesdb_core::velesql::ensure_plannable(query)?;
     let plan = QueryPlan::from_query(query);
     let mut rows: Vec<StepRow> = plan
         .to_plan_steps()
         .iter()
         .map(StepRow::from_core)
         .collect();
-    if query.match_clause.is_none() {
+    // A MATCH and SELECT EDGES read a graph, not a collection's rows: no
+    // collection scan to count.
+    if query.match_clause.is_none() && !query.is_select_edges_query() {
         check_read(db, query)?;
         enrich_leading_scan(&mut rows, db, &query.select.from)?;
     }
-    append_compound_rows(&mut rows, query);
     Ok(rows)
 }
 
@@ -156,37 +143,6 @@ fn enrich_leading_scan(
         }
     }
     Ok(())
-}
-
-fn append_compound_rows(rows: &mut Vec<StepRow>, query: &Query) {
-    if let Some(compound) = &query.compound {
-        for (op, _) in &compound.operations {
-            // Set operations have no dedicated core plan node; surface them as a
-            // Filter-class combine to stay within the taxonomy.
-            rows.push(StepRow::plain(
-                "Filter",
-                format!("Combine with right-hand SELECT ({op:?})"),
-            ));
-        }
-    }
-}
-
-fn explain_dml(dml: &velesdb_core::velesql::DmlStatement) -> Vec<StepRow> {
-    use velesdb_core::velesql::DmlStatement;
-    // DML has no read-plan vocabulary in core; surface a single FullScan-class
-    // row whose description names the mutation.
-    let description = match dml {
-        DmlStatement::Insert(s) => format!("INSERT INTO {} {} row(s)", s.table, s.rows.len()),
-        DmlStatement::Upsert(s) => format!("UPSERT INTO {} {} row(s)", s.table, s.rows.len()),
-        DmlStatement::Update(s) => format!("UPDATE {}", s.table),
-        DmlStatement::Delete(s) => format!("DELETE FROM {}", s.table),
-        DmlStatement::InsertEdge(s) => format!("INSERT EDGE INTO {}", s.collection),
-        DmlStatement::DeleteEdge(s) => format!("DELETE EDGE FROM {}", s.collection),
-        DmlStatement::SelectEdges(s) => format!("SELECT EDGES FROM {}", s.collection),
-        DmlStatement::InsertNode(s) => format!("INSERT NODE INTO {}", s.collection),
-        _ => "Unsupported DML variant".to_string(),
-    };
-    vec![StepRow::plain("FullScan", description)]
 }
 
 #[cfg(test)]

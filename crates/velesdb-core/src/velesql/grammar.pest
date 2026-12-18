@@ -30,8 +30,12 @@ show_collections_stmt = { ^"SHOW" ~ ^"COLLECTIONS" }
 // being parsed as COLLECTION + "_data" (same pattern as flush_full_kw).
 describe_stmt = { ^"DESCRIBE" ~ collection_kw? ~ identifier }
 
-// EXPLAIN <query> — returns the query execution plan without executing
-explain_stmt = { ^"EXPLAIN" ~ compound_query }
+// EXPLAIN <read> — returns the plan of a read without executing it: a
+// MATCH, a SELECT EDGES or a SELECT (compound included). A write, DESCRIBE,
+// SHOW and EXPLAIN itself have no read plan and do not parse here
+// (VELESQL_SPEC, EXPLAIN). select_edges_stmt before compound_query, as in
+// `query`: both start with SELECT.
+explain_stmt = { ^"EXPLAIN" ~ (match_query | select_edges_stmt | compound_query) }
 
 // ANALYZE [COLLECTION] name — computes CBO statistics for query optimizer
 analyze_stmt = { ^"ANALYZE" ~ collection_kw? ~ identifier }

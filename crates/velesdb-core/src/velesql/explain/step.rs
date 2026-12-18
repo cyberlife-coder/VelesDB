@@ -68,19 +68,40 @@ impl PlanStep {
     /// `Join` → `"{Type}Join"`) so the `/query/explain` contract is additive.
     #[must_use]
     pub fn rest_operation(&self) -> String {
+        let name = kind_name(self.operation);
         match self.operation {
-            Kind::VectorSearch => "VectorSearch".to_string(),
-            Kind::TableScan => "FullScan".to_string(),
-            Kind::IndexLookup => "IndexLookup".to_string(),
-            Kind::Filter => "Filter".to_string(),
-            Kind::Join => format!("{}Join", self.join_type.as_deref().unwrap_or_default()),
-            Kind::GroupBy => "GroupBy".to_string(),
-            Kind::Aggregate => "Aggregate".to_string(),
-            Kind::Sort => "Sort".to_string(),
-            Kind::Limit => "Limit".to_string(),
-            Kind::Offset => "Offset".to_string(),
-            Kind::MatchTraversal => "MatchTraversal".to_string(),
+            Kind::Join => format!("{}{name}", self.join_type.as_deref().unwrap_or_default()),
+            _ => name.to_string(),
         }
+    }
+}
+
+/// The wire name of a step kind (a `Join` is prefixed with its type).
+fn kind_name(kind: PlanStepKind) -> &'static str {
+    match kind {
+        Kind::TableScan => "FullScan",
+        Kind::VectorSearch
+        | Kind::IndexLookup
+        | Kind::MatchTraversal
+        | Kind::SetOperation
+        | Kind::Join => read_kind_name(kind),
+        Kind::Filter => "Filter",
+        Kind::GroupBy => "GroupBy",
+        Kind::Aggregate => "Aggregate",
+        Kind::Sort => "Sort",
+        Kind::Limit => "Limit",
+        Kind::Offset => "Offset",
+    }
+}
+
+/// The wire name of a kind that reads rows; [`kind_name`] sends only those.
+fn read_kind_name(kind: PlanStepKind) -> &'static str {
+    match kind {
+        Kind::VectorSearch => "VectorSearch",
+        Kind::IndexLookup => "IndexLookup",
+        Kind::MatchTraversal => "MatchTraversal",
+        Kind::SetOperation => "SetOperation",
+        _ => "Join",
     }
 }
 
@@ -100,41 +121,57 @@ fn pagination_offset(flat: &[&PlanNode]) -> u64 {
 /// when the plan also has a `LIMIT` (the offset is folded into the Limit step).
 /// An `Offset` with no `LIMIT` becomes its own `Offset` step.
 fn step_for_node(node: &PlanNode, step: usize, offset: u64, has_limit: bool) -> Option<PlanStep> {
-    let built = match node {
-        PlanNode::Sequence(_) => return None,
-        PlanNode::Offset(_) if has_limit => return None, // folded into the Limit step
-        PlanNode::Offset(o) => plain(
-            step,
-            Kind::Offset,
-            format!("Skip {} rows (OFFSET)", o.count),
-        ),
-        PlanNode::VectorSearch(_) => plain(step, Kind::VectorSearch, VECTOR_DESC.to_string()),
-        PlanNode::TableScan(ts) => plain(
-            step,
+    match node {
+        PlanNode::Sequence(_) => None,
+        PlanNode::Offset(_) if has_limit => None, // folded into the Limit step
+        PlanNode::Filter(f) => Some(filter_step(step, f)),
+        PlanNode::Join(j) => Some(join_step(step, j)),
+        PlanNode::Limit(l) => Some(limit_step(step, l, offset)),
+        other => described(other).map(|(kind, description)| plain(step, kind, description)),
+    }
+}
+
+/// The kind and description of a step that carries no estimate.
+fn described(node: &PlanNode) -> Option<(PlanStepKind, String)> {
+    let described = match node {
+        PlanNode::Offset(o) => (Kind::Offset, format!("Skip {} rows (OFFSET)", o.count)),
+        PlanNode::VectorSearch(_) => (Kind::VectorSearch, VECTOR_DESC.to_string()),
+        PlanNode::TableScan(ts) => (
             Kind::TableScan,
             format!("Scan collection '{}'", ts.collection),
         ),
-        PlanNode::IndexLookup(il) => plain(
-            step,
+        PlanNode::IndexLookup(il) => (
             Kind::IndexLookup,
             format!(
                 "Property index lookup {}.{} = {}",
                 il.label, il.property, il.value
             ),
         ),
-        PlanNode::GroupBy(_) => plain(step, Kind::GroupBy, GROUP_DESC.to_string()),
-        PlanNode::Aggregate(_) => plain(step, Kind::Aggregate, AGGREGATE_DESC.to_string()),
-        PlanNode::Sort(_) => plain(step, Kind::Sort, SORT_DESC.to_string()),
-        PlanNode::MatchTraversal(mt) => plain(
-            step,
+        PlanNode::MatchTraversal(mt) => (
             Kind::MatchTraversal,
             format!("Graph traversal: {}", mt.strategy),
         ),
-        PlanNode::Filter(f) => filter_step(step, f),
-        PlanNode::Join(j) => join_step(step, j),
-        PlanNode::Limit(l) => limit_step(step, l, offset),
+        PlanNode::SetOperation(set) => (
+            Kind::SetOperation,
+            format!(
+                "{} the rows of a SELECT on '{}'",
+                set.operator, set.collection
+            ),
+        ),
+        other => return fixed_description(other),
     };
-    Some(built)
+    Some(described)
+}
+
+/// The kind and fixed description of a GROUP BY, aggregate or sort step.
+fn fixed_description(node: &PlanNode) -> Option<(PlanStepKind, String)> {
+    let (kind, description) = match node {
+        PlanNode::GroupBy(_) => (Kind::GroupBy, GROUP_DESC),
+        PlanNode::Aggregate(_) => (Kind::Aggregate, AGGREGATE_DESC),
+        PlanNode::Sort(_) => (Kind::Sort, SORT_DESC),
+        _ => return None,
+    };
+    Some((kind, description.to_string()))
 }
 
 /// Builds a step with no join type, estimate, or estimation method.

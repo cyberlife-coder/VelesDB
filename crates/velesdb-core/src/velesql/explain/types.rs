@@ -73,6 +73,9 @@ pub enum PlanNode {
     Aggregate(AggregatePlan),
     /// ORDER BY sort operation.
     Sort(SortPlan),
+    /// A `UNION` / `UNION ALL` / `INTERSECT` / `EXCEPT` operand, planned as
+    /// the SELECT it is, combined with the rows before it.
+    SetOperation(SetOperationPlan),
 }
 
 /// Vector search plan details.
@@ -165,6 +168,18 @@ pub struct JoinPlanNode {
     pub join_type: String,
     /// Table/store being joined.
     pub table: String,
+}
+
+/// A set-operation operand's plan: how its rows combine with the rows
+/// before it, the collection it reads, and its own plan.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetOperationPlan {
+    /// The operator as written: `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`.
+    pub operator: String,
+    /// The collection the operand reads.
+    pub collection: String,
+    /// The operand's own plan.
+    pub operand: Box<PlanNode>,
 }
 
 /// GROUP BY plan details.
@@ -484,6 +499,8 @@ pub enum PlanStepKind {
     Offset,
     /// MATCH graph traversal.
     MatchTraversal,
+    /// A set-operation operand combined with the rows before it.
+    SetOperation,
 }
 
 /// A flattened, structured EXPLAIN plan step.

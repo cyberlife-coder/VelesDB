@@ -4,7 +4,7 @@
 //! Builds heuristic per-node stats by distributing total execution time
 //! across leaf nodes using normalized weights.
 
-use super::{NodeStats, PlanNode};
+use super::{MatchTraversalPlan, NodeStats, PlanNode};
 use crate::collection::stats::CollectionStats as CoreCollectionStats;
 use crate::velesql::cost_estimator::CostEstimator;
 
@@ -73,21 +73,33 @@ pub(super) fn estimate_cost_heuristic(root: &PlanNode, has_vector_search: bool) 
 /// Returns the heuristic cost for a single plan node.
 pub(super) fn node_cost(node: &PlanNode) -> f64 {
     match node {
-        PlanNode::VectorSearch(_) => 0.05,
+        PlanNode::VectorSearch(_) | PlanNode::TableScan(_) | PlanNode::IndexLookup(_) => {
+            read_cost(node)
+        }
         PlanNode::Filter(f) => 0.01 * (1.0 - f.selectivity),
         PlanNode::Limit(_) | PlanNode::Offset(_) => 0.001,
-        PlanNode::TableScan(_) => 1.0,
-        PlanNode::IndexLookup(_) => 0.0001, // O(1) lookup is very fast
-        PlanNode::Join(_) => 0.1,           // cross-store probe is the costliest post-scan op
+        PlanNode::Join(_) => 0.1, // cross-store probe is the costliest post-scan op
         PlanNode::GroupBy(_) | PlanNode::Aggregate(_) | PlanNode::Sort(_) => 0.02,
         PlanNode::Sequence(nodes) => nodes.iter().map(node_cost).sum(),
-        PlanNode::MatchTraversal(mt) => {
-            // Cost depends on depth and strategy
-            let base = 0.1;
-            let depth_factor = f64::from(mt.max_depth) * 0.05;
-            let similarity_factor = if mt.has_similarity { 0.05 } else { 0.0 };
-            base + depth_factor + similarity_factor
-        }
+        PlanNode::SetOperation(set) => 0.02 + node_cost(&set.operand),
+        PlanNode::MatchTraversal(mt) => traversal_cost(mt),
+    }
+}
+
+/// The heuristic cost of a MATCH traversal: it depends on depth and strategy.
+fn traversal_cost(traversal: &MatchTraversalPlan) -> f64 {
+    let base = 0.1;
+    let depth_factor = f64::from(traversal.max_depth) * 0.05;
+    let similarity_factor = if traversal.has_similarity { 0.05 } else { 0.0 };
+    base + depth_factor + similarity_factor
+}
+
+/// The heuristic cost of a node that reads rows from a collection.
+fn read_cost(node: &PlanNode) -> f64 {
+    match node {
+        PlanNode::VectorSearch(_) => 0.05,
+        PlanNode::IndexLookup(_) => 0.0001, // O(1) lookup is very fast
+        _ => 1.0,                           // TableScan
     }
 }
 
@@ -99,18 +111,39 @@ pub(super) fn node_cost(node: &PlanNode) -> f64 {
 /// (e.g. `VectorSearch` + `TableScan`) appeared in the same plan.
 fn node_label_and_weight(node: &PlanNode) -> (&'static str, f64) {
     match node {
-        PlanNode::VectorSearch(_) => ("VectorSearch", 0.95),
-        PlanNode::TableScan(_) => ("TableScan", 0.95),
-        PlanNode::MatchTraversal(_) => ("MatchTraversal", 0.95),
-        PlanNode::IndexLookup(_) => ("IndexLookup", 0.90),
+        PlanNode::VectorSearch(_)
+        | PlanNode::TableScan(_)
+        | PlanNode::MatchTraversal(_)
+        | PlanNode::IndexLookup(_)
+        | PlanNode::SetOperation(_) => read_label_and_weight(node),
         PlanNode::Filter(_) => ("Filter", 0.03),
         PlanNode::Limit(_) => ("Limit", 0.01),
         PlanNode::Offset(_) => ("Offset", 0.01),
         PlanNode::Join(_) => ("Join", 0.05),
+        PlanNode::GroupBy(_) | PlanNode::Aggregate(_) | PlanNode::Sort(_) => {
+            shaping_label_and_weight(node)
+        }
+        PlanNode::Sequence(_) => ("Sequence", 0.0),
+    }
+}
+
+/// The label and weight of a node that reads rows: the heavy ones.
+fn read_label_and_weight(node: &PlanNode) -> (&'static str, f64) {
+    match node {
+        PlanNode::VectorSearch(_) => ("VectorSearch", 0.95),
+        PlanNode::TableScan(_) => ("TableScan", 0.95),
+        PlanNode::MatchTraversal(_) => ("MatchTraversal", 0.95),
+        PlanNode::IndexLookup(_) => ("IndexLookup", 0.90),
+        _ => ("SetOperation", 0.95),
+    }
+}
+
+/// The label and weight of a GROUP BY, aggregate or sort node.
+fn shaping_label_and_weight(node: &PlanNode) -> (&'static str, f64) {
+    match node {
         PlanNode::GroupBy(_) => ("GroupBy", 0.02),
         PlanNode::Aggregate(_) => ("Aggregate", 0.02),
-        PlanNode::Sort(_) => ("Sort", 0.02),
-        PlanNode::Sequence(_) => ("Sequence", 0.0),
+        _ => ("Sort", 0.02),
     }
 }
 

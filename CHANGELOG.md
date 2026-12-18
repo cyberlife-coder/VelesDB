@@ -9,6 +9,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **An `EXPLAIN` of a `UNION` / `UNION ALL` / `INTERSECT` / `EXCEPT` plans
+  every operand** (core, REST, Python, WASM, 2026-12-18). The plan showed
+  the first operand only, so `EXPLAIN SELECT * FROM docs UNION SELECT *
+  FROM other` named no read of `other`, and WASM drew each operator as a
+  `Filter` row `Combine with right-hand SELECT (Union)` with no plan
+  behind it. After: each right-hand operand is planned as a SELECT is, on
+  its own collection's statistics, under a new `SetOperation` plan node
+  (`PlanNode::SetOperation`, `SetOperationPlan`, additive) whose cost is
+  the operand's; the tree prints `UNION` (or the operator) above the
+  operand's plan, and the REST step list gains a `SetOperation` step per
+  operand (additive to the `operation` vocabulary). WASM reads the same
+  steps from core and no longer emits its `Combine` rows: a caller
+  matching that text reads the `SetOperation` step instead.
+
+- **BREAKING (core, REST, Python, WASM, TypeScript SDK): one EXPLAIN
+  contract — EXPLAIN plans reads, and EXPLAIN ANALYZE never runs a write**
+  (core, every surface, 2026-12-18). Each surface answered EXPLAIN its own
+  way. Core's `explain_query` planned an `INSERT`, `DELETE`, `DROP` or
+  `FLUSH` as if it were a SELECT on its collection, and
+  `explain_analyze_query` (REST `POST /query/explain` with
+  `"analyze": true`, Python `Database.explain_analyze`) **ran** it: a
+  `DELETE` deleted, a `DROP COLLECTION` dropped. `DESCRIBE` and `SHOW`
+  got a plan of nothing, and an `EXPLAIN …` text given to the API was
+  planned as the wrapper; REST's `query_type` and `collection` came from
+  the wrapper (empty
+  for a MATCH named by `_collection`). It was so in 8.2.0. After, as
+  `docs/VELESQL_SPEC.md` (EXPLAIN, The contract) states and
+  `conformance/explain_contract_cases.json` pins on core, REST, Python and
+  WASM: EXPLAIN plans a read — SELECT (compound, JOIN, scalar subquery,
+  aggregation), MATCH, SELECT EDGES — and the API unwraps one `EXPLAIN`
+  level (`velesql::planned_statement`, additive); a write is refused with
+  `VELES-010` `EXPLAIN plans a read …` by the plan and by EXPLAIN ANALYZE,
+  which runs nothing; `DESCRIBE` and `SHOW` are refused as `nothing to
+  plan`; a plan binds no parameter (a missing one is not an error, an extra
+  one is ignored) while EXPLAIN ANALYZE binds what the statement needs
+  (`VELES-038`); `actual_rows` is the rows the statement returns. REST's
+  `query_type` and `collection` name the planned read. Plain EXPLAIN shows
+  the planned path; EXPLAIN ANALYZE reports what ran beside it
+  (`executed_filter_strategy`). Migration: run a write, `DESCRIBE` or
+  `SHOW` through the query entry point (`execute_query`, REST `/query`,
+  `Database.execute_query`, `executeQuery`) instead of EXPLAIN; a caller
+  that relied on EXPLAIN ANALYZE to perform a write performs it there.
+
 - **BREAKING (core, Python, mobile, WASM, REST): a collection handle reads
   its own collection only, and `read_collections()` says which collections
   a statement reads** (core, Python, mobile, WASM, server, 2026-12-18). A
@@ -1540,6 +1583,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the range read from core's `MIN_EF_SEARCH` / `MAX_EF_SEARCH`.
 
 ### Added
+
+- **`EXPLAIN MATCH …` and `EXPLAIN SELECT EDGES …` parse, through the
+  grammar** (core, every surface, 2026-12-18). The grammar took
+  `EXPLAIN <select or compound>` only, so the statement text
+  `EXPLAIN MATCH (a)-[:REL]->(b) RETURN a, b` was a syntax error while the
+  API planned the same MATCH. `explain_stmt` now admits every read the
+  engine runs — a SELECT or compound query, a MATCH, a SELECT EDGES — and
+  nothing else, so one planner path serves both; `EXPLAIN EXPLAIN …`,
+  `EXPLAIN DESCRIBE …` and `EXPLAIN <write>` stay syntax errors. A
+  `SELECT EDGES` is planned as a scan of the collection's edges (it was
+  planned as an empty SELECT with no collection). The parser conformance
+  case P088 now expects `EXPLAIN MATCH` to parse.
 
 - **Python: `ParsedStatement.is_aggregation()`, core's aggregation verdict**
   (python, 2026-12-18). Core's `Query::is_aggregation` — the test

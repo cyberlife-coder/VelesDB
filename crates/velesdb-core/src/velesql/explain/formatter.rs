@@ -82,39 +82,20 @@ impl QueryPlan {
     pub(crate) fn render_node(node: &PlanNode, output: &mut String, prefix: &str, is_last: bool) {
         let connector = if is_last { "└─ " } else { "├─ " };
         let child_prefix = format!("{}{}", prefix, if is_last { "   " } else { "│  " });
+        let frame = (prefix, child_prefix.as_str(), connector);
 
         match node {
-            PlanNode::VectorSearch(vs) => {
-                let _ = writeln!(output, "{prefix}{connector}VectorSearch");
-                let _ = writeln!(output, "{child_prefix}├─ Collection: {}", vs.collection);
-                let _ = writeln!(output, "{child_prefix}├─ ef_search: {}", vs.ef_search);
-                let _ = writeln!(output, "{child_prefix}└─ Candidates: {}", vs.candidates);
+            PlanNode::VectorSearch(_) | PlanNode::TableScan(_) | PlanNode::IndexLookup(_) => {
+                Self::render_scan_node(node, output, frame);
             }
             PlanNode::Filter(f) => {
                 Self::render_filter_node(f, output, prefix, connector, &child_prefix);
             }
-            PlanNode::Limit(l) => {
-                let suffix = if l.is_default { " (default)" } else { "" };
-                let _ = writeln!(output, "{prefix}{connector}Limit: {}{suffix}", l.count);
+            PlanNode::Limit(_) | PlanNode::Offset(_) => {
+                Self::render_paging_node(node, output, frame);
             }
-            PlanNode::Offset(o) => {
-                let _ = writeln!(output, "{prefix}{connector}Offset: {}", o.count);
-            }
-            PlanNode::TableScan(ts) => {
-                let _ = writeln!(output, "{prefix}{connector}TableScan: {}", ts.collection);
-            }
-            PlanNode::IndexLookup(il) => {
-                let _ = writeln!(
-                    output,
-                    "{prefix}{connector}IndexLookup({}.{})",
-                    il.label, il.property
-                );
-                let _ = writeln!(output, "{child_prefix}└─ Value: {}", il.value);
-            }
-            PlanNode::Sequence(nodes) => {
-                for (i, child) in nodes.iter().enumerate() {
-                    Self::render_node(child, output, prefix, i == nodes.len() - 1);
-                }
+            PlanNode::Sequence(_) | PlanNode::SetOperation(_) => {
+                Self::render_composite_node(node, output, frame);
             }
             PlanNode::MatchTraversal(mt) => {
                 Self::render_match_traversal_node(mt, output, prefix, connector, &child_prefix);
@@ -123,8 +104,66 @@ impl QueryPlan {
             | PlanNode::GroupBy(_)
             | PlanNode::Aggregate(_)
             | PlanNode::Sort(_) => {
-                Self::render_post_filter_node(node, output, (prefix, &child_prefix, connector));
+                Self::render_post_filter_node(node, output, frame);
             }
+        }
+    }
+
+    /// Renders a read node (VectorSearch/TableScan/IndexLookup). Split out of
+    /// [`Self::render_node`] to keep it small.
+    fn render_scan_node(node: &PlanNode, output: &mut String, frame: (&str, &str, &str)) {
+        let (prefix, child_prefix, connector) = frame;
+        match node {
+            PlanNode::VectorSearch(vs) => {
+                let _ = writeln!(output, "{prefix}{connector}VectorSearch");
+                let _ = writeln!(output, "{child_prefix}├─ Collection: {}", vs.collection);
+                let _ = writeln!(output, "{child_prefix}├─ ef_search: {}", vs.ef_search);
+                let _ = writeln!(output, "{child_prefix}└─ Candidates: {}", vs.candidates);
+            }
+            PlanNode::TableScan(ts) => {
+                let _ = writeln!(output, "{prefix}{connector}TableScan: {}", ts.collection);
+            }
+            PlanNode::IndexLookup(il) => Self::render_leaf_with_child(
+                output,
+                frame,
+                &format!("IndexLookup({}.{})", il.label, il.property),
+                ("Value", &il.value),
+            ),
+            _ => {}
+        }
+    }
+
+    /// Renders a `Limit` / `Offset` node.
+    fn render_paging_node(node: &PlanNode, output: &mut String, frame: (&str, &str, &str)) {
+        let (prefix, _, connector) = frame;
+        match node {
+            PlanNode::Limit(l) => {
+                let suffix = if l.is_default { " (default)" } else { "" };
+                let _ = writeln!(output, "{prefix}{connector}Limit: {}{suffix}", l.count);
+            }
+            PlanNode::Offset(o) => {
+                let _ = writeln!(output, "{prefix}{connector}Offset: {}", o.count);
+            }
+            _ => {}
+        }
+    }
+
+    /// Renders a node made of other nodes: a `Sequence` renders its children
+    /// at this level, a `SetOperation` its operator, then its operand's plan
+    /// below it.
+    fn render_composite_node(node: &PlanNode, output: &mut String, frame: (&str, &str, &str)) {
+        let (prefix, child_prefix, connector) = frame;
+        match node {
+            PlanNode::Sequence(nodes) => {
+                for (i, child) in nodes.iter().enumerate() {
+                    Self::render_node(child, output, prefix, i == nodes.len() - 1);
+                }
+            }
+            PlanNode::SetOperation(set) => {
+                let _ = writeln!(output, "{prefix}{connector}{}", set.operator);
+                Self::render_node(&set.operand, output, child_prefix, true);
+            }
+            _ => {}
         }
     }
 

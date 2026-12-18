@@ -4,8 +4,8 @@
 //! `PlanStep::rest_operation()` taxonomy and that the REST `ExplainStep` wire
 //! keys (`step`, `operation`, `description`, `estimated_rows`) are present.
 //! SELECT/MATCH steps now come straight from core's `QueryPlan::to_plan_steps`
-//! (R6); the mirrored taxonomy below still pins the locally-built rows
-//! (DML/DDL, compound combine) to the same vocabulary.
+//! (R6), compound operands included; the mirrored taxonomy below pins the
+//! vocabulary.
 
 use super::*;
 use velesdb_core::velesql::Parser;
@@ -27,6 +27,7 @@ const CORE_OPERATIONS: &[&str] = &[
     "Limit",
     "Offset",
     "MatchTraversal",
+    "SetOperation",
 ];
 
 fn rows_json(db: &DatabaseInner, sql: &str) -> Vec<serde_json::Value> {
@@ -139,24 +140,56 @@ fn match_query_emits_match_traversal() {
     assert_operations_in_taxonomy(&rows);
 }
 
+/// Core's contract: a write has no read plan, and is refused (it never
+/// reaches here through the grammar, which admits a read only after
+/// `EXPLAIN`).
 #[test]
-fn ddl_stays_within_taxonomy() {
+fn a_write_is_refused_by_cores_contract() {
     let db = DatabaseInner::new();
-    let rows = rows_json(
-        &db,
+    for sql in [
         "CREATE COLLECTION v (dimension = 4, metric = 'cosine')",
+        "INSERT NODE INTO kg (id = 1, payload = '{}')",
+        "DELETE FROM docs WHERE id = 1",
+    ] {
+        let q = Parser::parse(sql).expect("test: parse");
+        let err = explain(&db, &q).expect_err(sql);
+        assert!(
+            format!("{err:?}").contains("EXPLAIN plans a read"),
+            "{sql}: {err:?}"
+        );
+    }
+}
+
+/// Each compound operand is planned by core: its own scan, after the
+/// operator that combines it.
+#[test]
+fn compound_operands_are_planned() {
+    let mut db = DatabaseInner::new();
+    db.create_metadata_collection("a").expect("test: a");
+    db.create_metadata_collection("b").expect("test: b");
+    let rows = rows_json(&db, "SELECT * FROM a UNION SELECT * FROM b WHERE x = 1");
+    let set = rows
+        .iter()
+        .find(|r| r["operation"] == "SetOperation")
+        .expect("test: a SetOperation step");
+    assert!(
+        set["description"]
+            .as_str()
+            .unwrap()
+            .contains("UNION the rows of a SELECT on 'b'"),
+        "{set}"
     );
-    assert_eq!(rows.len(), 1);
     assert_operations_in_taxonomy(&rows);
 }
 
+/// `SELECT EDGES` is a read: planned as a scan of the collection's edges.
 #[test]
-fn dml_insert_node_stays_within_taxonomy() {
+fn select_edges_is_planned() {
     let db = DatabaseInner::new();
-    let rows = rows_json(&db, "INSERT NODE INTO kg (id = 1, payload = '{}')");
-    assert_operations_in_taxonomy(&rows);
-    assert!(rows[0]["description"]
-        .as_str()
-        .unwrap()
-        .contains("INSERT NODE"));
+    let rows = rows_json(&db, "SELECT EDGES FROM kg WHERE source = 1 LIMIT 2");
+    let ops: Vec<&str> = rows
+        .iter()
+        .map(|r| r["operation"].as_str().unwrap())
+        .collect();
+    assert_eq!(ops, ["FullScan", "Filter", "Limit"], "{rows:?}");
 }

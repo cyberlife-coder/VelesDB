@@ -2648,7 +2648,7 @@ Returns an error if the collection does not exist.
 
 ### EXPLAIN
 
-Returns the query execution plan for a SELECT query without executing it.
+Returns the execution plan of a read without running it.
 
 ```sql
 -- Explain a simple query
@@ -2656,7 +2656,61 @@ EXPLAIN SELECT * FROM docs LIMIT 10
 
 -- Explain a complex query
 EXPLAIN SELECT * FROM docs WHERE vector NEAR $v LIMIT 10
+
+-- Explain a graph pattern
+EXPLAIN MATCH (a)-[:REL]->(b) RETURN a, b LIMIT 5
+
+-- Explain an edge listing
+EXPLAIN SELECT EDGES FROM docs
+
+-- Explain a set operation: every operand is planned
+EXPLAIN SELECT * FROM docs WHERE x < 3 UNION SELECT * FROM other WHERE x > 4
 ```
+
+#### The contract
+
+Core owns one EXPLAIN contract, and every surface answers it the same way:
+core (`Database::explain_query_with_params`, `explain_analyze_query`, and the
+statement text through `execute_query`), REST (`POST /query/explain`, and
+`/query` for the statement text), Python (`Database.explain`,
+`Database.explain_analyze`, and `Collection.explain` on the statement
+retargeted onto the handle), WASM (`executeQuery("EXPLAIN …")`) and the
+TypeScript SDK over either. The table
+`conformance/explain_contract_cases.json` lists the cases; a conformance test
+on each surface runs it.
+
+| Statement | Plan (`EXPLAIN`) | `EXPLAIN ANALYZE` | Statement text `EXPLAIN <it>` |
+|-----------|------------------|-------------------|-------------------------------|
+| SELECT, aggregation, GROUP BY, JOIN, scalar subquery | planned | runs it, reports what ran | one row holding the plan |
+| Compound (`UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`) | every operand planned, each under a `SetOperation` node | runs it | one row |
+| MATCH | planned (a MATCH that names no collection is planned on the default statistics) | runs it; a MATCH needs a target collection (`@collection` or `_collection`) to run | one row |
+| SELECT EDGES | planned as a scan of the collection's edges | runs it | one row |
+| `EXPLAIN <read>` given to the API | the read it carries is planned (one level is unwrapped) | runs that read | syntax error (`EXPLAIN EXPLAIN`) |
+| INSERT, UPSERT, UPDATE, DELETE, INSERT/DELETE EDGE, CREATE, DROP, TRUNCATE, ALTER, CREATE/DROP INDEX, ANALYZE, FLUSH, TRAIN | refused: `EXPLAIN plans a read` | refused, nothing runs | syntax error |
+| DESCRIBE, SHOW | refused: `nothing to plan` | refused | syntax error |
+
+Why writes are refused rather than planned: a write has no read plan, so a
+plan of it would describe nothing that runs, and EXPLAIN ANALYZE runs the
+statement it explains, so analyzing a write would perform the write. One rule
+covers both: EXPLAIN plans reads. DESCRIBE and SHOW read metadata through no
+planner path, so there is nothing to plan.
+
+Parameters: a plan binds none. A parameter the statement names but the call
+does not give is not an error for `EXPLAIN`, and a parameter the statement
+does not name is ignored. `EXPLAIN ANALYZE` runs the statement, so it binds
+the parameters the statement needs and fails with `VELES-038` when one is
+missing; extra parameters are ignored there too.
+
+Planned and executed path: plain `EXPLAIN` shows the path the planner
+chooses. `EXPLAIN ANALYZE` returns that same plan and, beside it in
+`actual_stats`, what ran: `actual_rows` is the number of rows the statement
+returns (after `LIMIT`), and `executed_filter_strategy` names the filter
+strategy the executor actually used (for example the exact pre-filter scan),
+which can differ from the plan's estimated `filter_strategy`.
+
+Read access: EXPLAIN is a read of every collection the plan names, so it
+passes the same read gate as the statement: a denied read refuses the plan
+before any statistics are looked up.
 
 #### Phase 2A enhancements (v1.13.0)
 
@@ -2723,13 +2777,15 @@ Executes the query with lightweight instrumentation and returns both the
 estimated plan and actual execution statistics side-by-side. Unlike `EXPLAIN`
 (which only plans), `EXPLAIN ANALYZE` runs the query to collect real metrics.
 
-> **Caution:** EXPLAIN ANALYZE executes the query. Use with care on write
-> queries (INSERT, UPDATE, DELETE) as they will modify data.
+EXPLAIN ANALYZE executes the query, so it accepts what `EXPLAIN` plans,
+reads only: a write is refused before anything runs (see **The contract**
+above).
 
 #### Invocation
 
-`EXPLAIN ANALYZE` is **not a parsed VelesQL statement** — the grammar only
-accepts `EXPLAIN <select-query>`. ANALYZE mode is requested at the API level:
+`EXPLAIN ANALYZE` is **not a parsed VelesQL statement** — the grammar
+accepts `EXPLAIN <read>` (a SELECT or compound query, a MATCH, a SELECT
+EDGES). ANALYZE mode is requested at the API level:
 
 - REST: `POST /query/explain` with `"analyze": true` in the request body.
 - Rust API: `Database::explain_analyze_query(...)` /

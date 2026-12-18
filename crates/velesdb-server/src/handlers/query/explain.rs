@@ -19,6 +19,11 @@ use velesdb_core::Error as CoreError;
 ///
 /// When `analyze` is false (default), returns the estimated plan only.
 /// When `analyze` is true, executes the query and returns actual statistics.
+///
+/// Core owns what is planned (`VELESQL_SPEC`, EXPLAIN): a read — a SELECT,
+/// a MATCH, a SELECT EDGES, or the read an `EXPLAIN` statement carries. A
+/// write is refused (`422`), with `analyze` too, so it never runs; so are
+/// `DESCRIBE` and `SHOW`, which have nothing to plan.
 #[utoipa::path(
     post,
     path = "/query/explain",
@@ -64,13 +69,31 @@ fn explain_parsed(
     explain_plan_only(state, req, parsed)
 }
 
-/// The query-type label shared by the plan-only and ANALYZE paths.
-fn query_type(parsed: &velesdb_core::velesql::Query) -> &'static str {
-    if parsed.is_match_query() {
+/// The query-type label and the collection the plan reads first, shared by
+/// the plan-only and ANALYZE paths. Both describe the statement core plans
+/// ([`velesdb_core::velesql::planned_statement`]): the read an `EXPLAIN`
+/// statement carries, a `MATCH` addressed by `_collection`, the collection
+/// `SELECT EDGES` lists. Called once core has planned the statement, which
+/// refuses whatever has no plan.
+fn plan_subject(
+    parsed: &velesdb_core::velesql::Query,
+    params: &std::collections::HashMap<String, serde_json::Value>,
+) -> (&'static str, String) {
+    let planned = velesdb_core::velesql::planned_statement(parsed).unwrap_or(parsed);
+    let query_type = if planned.is_match_query() {
         "MATCH"
     } else {
         "SELECT"
-    }
+    };
+    let collection = match &planned.dml {
+        Some(velesdb_core::velesql::DmlStatement::SelectEdges(edges)) => edges.collection.clone(),
+        _ => velesdb_core::velesql::collection_target(planned, params)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+            .to_string(),
+    };
+    (query_type, collection)
 }
 
 /// Build an EXPLAIN-only response (no execution).
@@ -87,11 +110,12 @@ fn explain_plan_only(
         Ok(plan) => plan,
         Err(resp) => return *resp,
     };
+    let (query_type, collection) = plan_subject(parsed, &req.params);
 
     Json(ExplainResponse {
         query: req.query.clone(),
-        query_type: query_type(parsed).to_string(),
-        collection: parsed.select.from.clone(),
+        query_type: query_type.to_string(),
+        collection,
         plan: core_plan_steps(&plan),
         estimated_cost: ExplainCost::from_plan(&plan),
         features: ExplainFeatures::from_plan(&plan),
@@ -139,13 +163,11 @@ fn explain_with_analyze(
     req: &ExplainRequest,
     parsed: &velesdb_core::velesql::Query,
 ) -> axum::response::Response {
-    let select = &parsed.select;
-    let query_type = query_type(parsed);
-
     let output = match run_analyze_query(state, parsed, &req.params) {
         Ok(o) => o,
         Err(resp) => return *resp,
     };
+    let (query_type, collection) = plan_subject(parsed, &req.params);
 
     // Single-sourced from core: steps, features and cost all derive from
     // the executed plan (#2678).
@@ -158,7 +180,7 @@ fn explain_with_analyze(
     Json(ExplainResponse {
         query: req.query.clone(),
         query_type: query_type.to_string(),
-        collection: select.from.clone(),
+        collection,
         plan,
         estimated_cost,
         features,

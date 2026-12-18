@@ -390,15 +390,15 @@ pub use explain::{
     set_fallback_selectivity_threshold, ActualStats, AggregatePlan, ExplainOutput,
     FeedbackCalibration, FilterDecisionMode, FilterPlan, FilterStrategy, FusionInfo, GroupByPlan,
     IndexLookupPlan, IndexType, JoinPlanNode, LimitPlan, MatchTraversalPlan, NodeStats, OffsetPlan,
-    PlanNode, PlanStep, PlanStepKind, QueryPlan, SortPlan, TableScanPlan, VectorSearchPlan,
-    DEFAULT_FALLBACK_SELECTIVITY_THRESHOLD, EXACT_FULL_SCAN_MAX_SELECTIVITY,
+    PlanNode, PlanStep, PlanStepKind, QueryPlan, SetOperationPlan, SortPlan, TableScanPlan,
+    VectorSearchPlan, DEFAULT_FALLBACK_SELECTIVITY_THRESHOLD, EXACT_FULL_SCAN_MAX_SELECTIVITY,
     EXACT_POST_FILTER_MIN_SELECTIVITY,
 };
 pub use grouping::{row_field, GroupInput, GroupOutput, Grouper};
 #[cfg(feature = "persistence")]
 pub(crate) use handle_read::written_name;
 pub use handle_read::{
-    ensure_plannable, ensure_read_only, read_on_collection, scope_to_collection,
+    ensure_plannable, ensure_read_only, planned_statement, read_on_collection, scope_to_collection,
 };
 #[cfg(feature = "persistence")]
 pub(crate) use json_order::compare_number_literal;

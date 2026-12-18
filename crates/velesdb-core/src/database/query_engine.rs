@@ -230,6 +230,14 @@ impl Database {
 
     /// Returns the query plan for a query, with cache status populated (CACHE-02).
     ///
+    /// The EXPLAIN contract is owned here, for every surface
+    /// ([`crate::velesql::planned_statement`], `VELESQL_SPEC`, EXPLAIN): a read
+    /// is planned — a SELECT (each compound operand included), a MATCH, a
+    /// SELECT EDGES, or the read an `EXPLAIN` statement carries; a write,
+    /// `DESCRIBE` and `SHOW` are refused. The plan shows the PLANNED path and
+    /// binds no parameter: one the statement names and `params` lacks is
+    /// not an error, one it does not name is ignored.
+    ///
     /// If the plan is cached, returns it with `cache_hit: Some(true)` and
     /// `plan_reuse_count` set. Otherwise generates a fresh plan with
     /// `cache_hit: Some(false)`.
@@ -251,7 +259,8 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns an error if the query is invalid or the read gate refuses it,
+    /// Returns an error if the query is invalid, is no read
+    /// ([`crate::velesql::ensure_plannable`]) or the read gate refuses it,
     /// and [`Error::CollectionNotFound`] when a collection the plan reads —
     /// its `FROM`, a JOIN's other side, a set-operation operand, a `MATCH`
     /// target or `@collection`, a `SELECT EDGES` collection — does not
@@ -294,6 +303,10 @@ impl Database {
         params: &std::collections::HashMap<String, serde_json::Value>,
         decisions: &GateDecisions,
     ) -> Result<crate::velesql::QueryPlan> {
+        // The EXPLAIN contract (VELESQL_SPEC, EXPLAIN) — the read an EXPLAIN
+        // statement carries is planned, what has no read plan is refused —
+        // before the gate, so a refusal reads nothing.
+        let query = crate::velesql::planned_statement(query)?;
         crate::velesql::QueryValidator::validate(query)?;
         self.authorize_unscoped_statement(query, params, decisions)?;
         // After the gate, so a refused caller learns nothing about which
@@ -358,14 +371,25 @@ impl Database {
     /// its actual rows are the rows it returns: one for a scalar aggregate,
     /// one per group for a `GROUP BY`.
     ///
+    /// It runs what [`Self::explain_query`] plans, nothing else
+    /// ([`crate::velesql::planned_statement`]): the read an `EXPLAIN`
+    /// statement carries, never a write, `DESCRIBE` or `SHOW`. The plan it
+    /// reports is the planned path; `actual_stats` says what ran
+    /// (`executed_filter_strategy`), which can differ.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the query is invalid or execution fails.
+    /// Returns an error if the query is invalid, is no read
+    /// ([`crate::velesql::ensure_plannable`]), or execution fails.
     pub fn explain_analyze_query(
         &self,
         query: &Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<ExplainOutput> {
+        // The plan's contract, first: a write is refused here, so ANALYZE
+        // never runs one, and the read an EXPLAIN statement carries is the
+        // one that runs.
+        let query = crate::velesql::planned_statement(query)?;
         crate::velesql::QueryValidator::validate(query)?;
 
         // One memo for the plan read and the executed read: EXPLAIN ANALYZE

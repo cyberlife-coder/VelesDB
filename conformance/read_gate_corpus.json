@@ -33,6 +33,8 @@
     "EXPLAIN SELECT * FROM docs WHERE x < (SELECT MIN(x) FROM third)",
     "DESCRIBE COLLECTION other",
     "SHOW COLLECTIONS",
-    "SELECT * FROM docs WHERE vector NEAR $v LIMIT 3 UNION SELECT * FROM other WHERE vector NEAR $v LIMIT 3"
+    "SELECT * FROM docs WHERE vector NEAR $v LIMIT 3 UNION SELECT * FROM other WHERE vector NEAR $v LIMIT 3",
+    "EXPLAIN MATCH (a)-[:REL]->(b@other) RETURN a, b LIMIT 5",
+    "EXPLAIN SELECT EDGES FROM third"
   ]
 }

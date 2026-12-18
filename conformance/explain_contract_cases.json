@@ -1,0 +1,210 @@
+{
+  "description": "The EXPLAIN contract, one table for every surface (docs/VELESQL_SPEC.md, EXPLAIN). Each engine opens docs and other (dimension 4, points 1..6 with payload {cat, x}, cat 'a' for even ids and 'b' for odd ones, x = id, an edge 1 -> 2 labelled REL in each) and runs each case with its `params` (else `default_params`). `plan` is the outcome of the plan-only API (core explain_query_with_params, REST POST /query/explain, Python Database.explain), `analyze` of EXPLAIN ANALYZE (core explain_analyze_query, REST analyze=true, Python explain_analyze), `text` of running the statement text `EXPLAIN <sql>` (core execute_query, REST /query, WASM executeQuery). Outcomes: ok; syntax (a parse error); write (refused: EXPLAIN plans a read, and ANALYZE never runs a write); nothing (refused: DESCRIBE and SHOW read metadata, there is nothing to plan); unbound (VELES-038, a parameter the statement needs is missing). `actual_rows` is what EXPLAIN ANALYZE reports: the rows the statement returns. `tree_mentions` are collections the plan tree names. After every case, docs still holds its 6 points: no case writes.",
+  "default_params": {
+    "v": [
+      1.0,
+      0.1,
+      0.0,
+      0.0
+    ],
+    "_collection": "docs"
+  },
+  "cases": [
+    {
+      "name": "select",
+      "sql": "SELECT * FROM docs WHERE x > 2 LIMIT 3",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 3,
+      "text": "ok"
+    },
+    {
+      "name": "explain-text",
+      "sql": "EXPLAIN SELECT * FROM docs LIMIT 2",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 2,
+      "text": "syntax"
+    },
+    {
+      "name": "explain-explain",
+      "sql": "EXPLAIN EXPLAIN SELECT * FROM docs",
+      "plan": "syntax",
+      "analyze": "syntax",
+      "text": "syntax"
+    },
+    {
+      "name": "insert",
+      "sql": "INSERT INTO docs (id, x) VALUES (99, 99)",
+      "plan": "write",
+      "analyze": "write",
+      "text": "syntax"
+    },
+    {
+      "name": "update",
+      "sql": "UPDATE docs SET x = 0 WHERE x > 0",
+      "plan": "write",
+      "analyze": "write",
+      "text": "syntax"
+    },
+    {
+      "name": "delete",
+      "sql": "DELETE FROM docs WHERE x > 0",
+      "plan": "write",
+      "analyze": "write",
+      "text": "syntax"
+    },
+    {
+      "name": "drop",
+      "sql": "DROP COLLECTION docs",
+      "plan": "write",
+      "analyze": "write",
+      "text": "syntax"
+    },
+    {
+      "name": "create",
+      "sql": "CREATE COLLECTION fresh (dimension = 4, metric = 'cosine')",
+      "plan": "write",
+      "analyze": "write",
+      "text": "syntax"
+    },
+    {
+      "name": "truncate",
+      "sql": "TRUNCATE COLLECTION docs",
+      "plan": "write",
+      "analyze": "write",
+      "text": "syntax"
+    },
+    {
+      "name": "train",
+      "sql": "TRAIN QUANTIZER ON docs WITH (m = 2, k = 4)",
+      "plan": "write",
+      "analyze": "write",
+      "text": "syntax"
+    },
+    {
+      "name": "flush",
+      "sql": "FLUSH docs",
+      "plan": "write",
+      "analyze": "write",
+      "text": "syntax"
+    },
+    {
+      "name": "analyze-collection",
+      "sql": "ANALYZE COLLECTION docs",
+      "plan": "write",
+      "analyze": "write",
+      "text": "syntax"
+    },
+    {
+      "name": "describe",
+      "sql": "DESCRIBE COLLECTION docs",
+      "plan": "nothing",
+      "analyze": "nothing",
+      "text": "syntax"
+    },
+    {
+      "name": "show",
+      "sql": "SHOW COLLECTIONS",
+      "plan": "nothing",
+      "analyze": "nothing",
+      "text": "syntax"
+    },
+    {
+      "name": "compound",
+      "sql": "SELECT * FROM docs WHERE x < 3 UNION SELECT * FROM other WHERE x > 4",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 4,
+      "text": "ok",
+      "tree_mentions": [
+        "docs",
+        "other"
+      ]
+    },
+    {
+      "name": "aggregation",
+      "sql": "SELECT COUNT(*) FROM docs",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 1,
+      "text": "ok"
+    },
+    {
+      "name": "group-by",
+      "sql": "SELECT cat, COUNT(*) FROM docs GROUP BY cat",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 2,
+      "text": "ok"
+    },
+    {
+      "name": "subquery",
+      "sql": "SELECT * FROM docs WHERE x = (SELECT MAX(x) FROM other)",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 1,
+      "text": "ok"
+    },
+    {
+      "name": "join",
+      "sql": "SELECT * FROM docs JOIN other ON docs.id = other.id LIMIT 4",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 4,
+      "text": "ok",
+      "tree_mentions": [
+        "other"
+      ]
+    },
+    {
+      "name": "match",
+      "sql": "MATCH (a)-[:REL]->(b) RETURN a, b LIMIT 5",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 1,
+      "text": "ok"
+    },
+    {
+      "name": "select-edges",
+      "sql": "SELECT EDGES FROM docs",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 1,
+      "text": "ok"
+    },
+    {
+      "name": "param-missing",
+      "sql": "SELECT * FROM docs WHERE vector NEAR $q LIMIT 2",
+      "params": {},
+      "plan": "ok",
+      "analyze": "unbound",
+      "text": "ok"
+    },
+    {
+      "name": "param-extra",
+      "sql": "SELECT * FROM docs WHERE vector NEAR $v LIMIT 2",
+      "params": {
+        "v": [
+          1.0,
+          0.1,
+          0.0,
+          0.0
+        ],
+        "unused": 7
+      },
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 2,
+      "text": "ok"
+    },
+    {
+      "name": "limit-applies",
+      "sql": "SELECT * FROM docs LIMIT 1",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 1,
+      "text": "ok"
+    }
+  ]
+}
