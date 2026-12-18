@@ -52,7 +52,7 @@ class WorkflowCoverageTests(unittest.TestCase):
         self.assertIn("scripts.tests.test_doc_version_claims", WORKFLOW.read_text(encoding="utf-8"))
 
     def test_the_guard_reads_its_claims_from_this_module(self):
-        self.assertEqual(sibling_imports(SCRIPTS / "check-doc-freshness.py"), {"doc_version_claims"})
+        self.assertEqual(sibling_imports(SCRIPTS / "check-doc-freshness.py"), {"doc_version_claims", "utf8_console"})
         self.assertTrue(claims.VERSION_CLAIMS)
 
 

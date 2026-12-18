@@ -61,6 +61,11 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from utf8_console import utf8_streams  # noqa: E402  (a sibling module, not a package)
+
 #: The version is a dotted triple that is not part of a longer dotted run:
 #: `127.0.0.1` holds `127.0.0` and `0.0.1`, and an IPv4 address beside a
 #: crate name is no stamp.
@@ -550,6 +555,23 @@ def page_violations(root: Path, base: str, names: "tuple[str, ...]", verdict: Ve
     ]
 
 
+def bump_command(train: str, version: str) -> str:
+    """The bumper run that writes `train` at `version`."""
+    return f"python3 scripts/bump_version.py {'--memory ' if train == MEMORY else ''}{version}"
+
+
+def _stale_lines(page: Page, text: str, versions: "dict[str, str]") -> "list[tuple[int, str, str, list[str]]]":
+    """Each line the bumpers rewrite at `versions`: (line, old, new, the trains whose bumper rewrites it)."""
+    day = BUMPER.release_day()
+    lines = text.split("\n")
+    by_train = {train: page.written(text, {train: version}, day) for train, version in versions.items()}
+    return [
+        (n, old, new, [train for train, written in by_train.items() if written[n - 1] != old])
+        for n, (old, new) in enumerate(zip(lines, page.written(text, versions, day)), start=1)
+        if old != new
+    ]
+
+
 def stale_violations(root: Path, verdict: Verdict, swept: "set[str]") -> "list[str]":
     """Every line of the head tree's pages that both bumpers, run at the tree's own versions, would rewrite."""
     violations: "list[str]" = []
@@ -557,12 +579,10 @@ def stale_violations(root: Path, verdict: Verdict, swept: "set[str]") -> "list[s
         if VERSIONED_MD_EXCLUDE.search(rel) or not (root / rel).is_file():
             continue
         text = (root / rel).read_text(encoding="utf-8")
-        written = _page(root, (rel,), swept).written(text, verdict.current, BUMPER.release_day())
         violations += [
             f"{rel}:{n}: stale version stamp {old.strip()!r}: the bumpers at the tree's versions write {new.strip()!r}; "
-            "run scripts/bump_version.py at the current version (`--memory` for the memory train)"
-            for n, (old, new) in enumerate(zip(text.split("\n"), written), start=1)
-            if old != new
+            "run " + " and ".join(f"`{bump_command(train, verdict.current[train])}`" for train in trains)
+            for n, old, new, trains in _stale_lines(_page(root, (rel,), swept), text, verdict.current)
         ]
     return violations
 
@@ -571,13 +591,35 @@ def stale_violations(root: Path, verdict: Verdict, swept: "set[str]") -> "list[s
 TARGET_TABLES = ("scripts/bump_version.py", "scripts/check-version-sync.py")
 
 
-def target_tables(source: str) -> "dict[str, set[tuple[str, str]]]":
-    """Each module-level `*TARGETS` list of literal (path, format) pairs in `source`, by name."""
-    tables: "dict[str, set[tuple[str, str]]]" = {}
+def target_tables(source: str) -> "dict[str, set[tuple[str, str]] | None]":
+    """Each module-level `*TARGETS` list of literal (path, format) pairs in `source`, by name.
+
+    A table this guard cannot read as a literal maps to None: the caller
+    names it, since an entry it cannot see is an entry it cannot hold.
+    """
+    tables: "dict[str, set[tuple[str, str]] | None]" = {}
     for node in ast.parse(source).body:
         for name in _assigned_tables(node):
-            tables[name] = {tuple(entry) for entry in ast.literal_eval(node.value)}
+            tables[name] = _literal_pairs(node.value)
     return tables
+
+
+def _literal_pairs(value: "ast.expr | None") -> "set[tuple[str, str]] | None":
+    """The (path, format) pairs a literal table holds, or None when it is not one."""
+    try:
+        return {tuple(entry) for entry in ast.literal_eval(value)}
+    except (ValueError, TypeError, SyntaxError):
+        return None
+
+
+def _unreadable(script: str, side: str, tables: "dict[str, set[tuple[str, str]] | None]") -> "list[str]":
+    """A refusal for each table of `script` at `side` that is not a literal list."""
+    return [
+        f"{script}: {table} is not a literal list of (path, format) pairs at {side}; "
+        "write it as one so this guard can see what a release writes"
+        for table, entries in tables.items()
+        if entries is None
+    ]
 
 
 def _assigned_tables(node: ast.stmt) -> "list[str]":
@@ -607,15 +649,22 @@ def target_violations(root: Path, base: str) -> "list[str]":
     violations: "list[str]" = []
     for script in TARGET_TABLES:
         head = (root / script).read_text(encoding="utf-8") if (root / script).is_file() else ""
-        now = target_tables(head)
-        for table, entries in target_tables(_base_text(root, base, script)).items():
-            violations += [
-                f"{script}: {table} drops {entry!r} while the page still carries that stamp; "
-                "an entry leaves the table with its stamp or its page"
-                for entry in sorted(entries - now.get(table, set()))
-                if _carries(root, *entry)
-            ]
+        now, then = target_tables(head), target_tables(_base_text(root, base, script))
+        violations += _unreadable(script, "the head", now) + _unreadable(script, f"the base {base}", then)
+        violations += _dropped(root, script, now, then)
     return violations
+
+
+def _dropped(root: Path, script: str, now: "dict[str, set | None]", then: "dict[str, set | None]") -> "list[str]":
+    """Each entry a readable head table lost from its base table while its page still carries the stamp."""
+    return [
+        f"{script}: {table} drops {entry!r} while the page still carries that stamp; "
+        "an entry leaves the table with its stamp or its page"
+        for table, entries in then.items()
+        if now.get(table, set()) is not None
+        for entry in sorted((entries or set()) - (now.get(table) or set()))
+        if _carries(root, *entry)
+    ]
 
 
 def diff_violations(root: Path, base: str) -> list[str]:
@@ -629,6 +678,7 @@ def diff_violations(root: Path, base: str) -> list[str]:
 
 
 def main(argv: "list[str] | None" = None) -> int:
+    utf8_streams()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", default=".", help="Repository root (default: cwd)")
     parser.add_argument(

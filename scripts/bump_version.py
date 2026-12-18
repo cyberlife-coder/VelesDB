@@ -37,6 +37,11 @@ import sys
 from pathlib import Path
 from typing import Callable, NamedTuple
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from utf8_console import utf8_streams  # noqa: E402  (a sibling module, not a package)
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 VERSION_RE = r"\d+\.\d+\.\d+"
 
@@ -728,6 +733,7 @@ def _bump_targets(targets: "list[tuple[str, str]]", ver: str, date: "datetime.da
 
 
 def main() -> int:
+    utf8_streams()
     memory = sys.argv[1:2] == ["--memory"]
     try:
         ver, date = _arguments([sys.argv[0], *sys.argv[2:]] if memory else sys.argv)

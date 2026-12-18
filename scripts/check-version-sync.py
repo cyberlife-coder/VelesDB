@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import doc_version_claims
+from utf8_console import utf8_streams
 from version_registry import memory_registry_mismatches
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -858,6 +859,7 @@ def run(root: Path, check_memory_registries: bool = False) -> int:
 
 
 def main(argv: "list[str] | None" = None) -> int:
+    utf8_streams()
     parser = argparse.ArgumentParser(description="Check version stamps stay in sync.")
     parser.add_argument("--root", default=str(REPO_ROOT), help="repository root to scan")
     parser.add_argument(

@@ -66,6 +66,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 # The claim shapes, and the reading of history and floors the bumper and the
 # sync check share, live in a sibling module.
 from doc_version_claims import VERSION_CLAIMS, claim_matches, false_claim  # noqa: E402  (a sibling module, not a package)
+from utf8_console import utf8_streams  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -585,6 +586,7 @@ def run(root: Path, names: "list[str]", mode: str, verbose: bool) -> int:
 
 
 def main(argv: "list[str] | None" = None) -> int:
+    utf8_streams()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--guard",
