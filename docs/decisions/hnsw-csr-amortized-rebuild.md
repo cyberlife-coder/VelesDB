@@ -51,6 +51,11 @@ list lock after the build had opened that epoch and released the list.
   build of a presized layer costs O(live + E), not O(capacity). Measuring the
   presized slot count instead would set the threshold at an eighth of the
   capacity and freeze the snapshot of any graph below it.
+- A build abandoned on a contended list keeps its epoch for the next attempt
+  and puts its dirty count back once; the next attempt waits for another
+  threshold's worth of dirtied nodes or a bounded number of refreshes, so a
+  busy writer does not turn every search into a failed O(live) copy. A build
+  that cannot succeed (an id past `u32`, no epoch left) stops the attempts.
 
 **What it costs.** Four bytes per live base-layer node for the stamp,
 allocated by chunk on a chunk's first write, and one atomic load per expanded
@@ -67,7 +72,7 @@ graph presized for 100 000 or 2 000 000 nodes keeps at least seven eighths of
 its live nodes on the snapshot. `index/hnsw/index/csr_refresh_tests.rs` pins
 the refresh at the end of every batch.
 `index/hnsw/native/csr_adjacency_tests.rs` replays the publish race step by
-step.
+step, and pins the retry and overflow paths.
 
 **Sources.**
 

@@ -1,7 +1,10 @@
-//! Tests for the base-layer CSR state: per-node freshness and the reader-side
-//! rebuild threshold over live nodes.
+//! Tests for the base-layer CSR state: per-node freshness, the reader-side
+//! rebuild threshold over live nodes, and what a failed build leaves behind.
 
-use super::{CsrAdjacency, CsrState, NodeId, CSR_REBUILD_DIRTY_DIVISOR, CSR_REBUILD_MIN_DIRTY};
+use super::{
+    CsrAdjacency, CsrState, NodeId, CSR_REBUILD_DIRTY_DIVISOR, CSR_REBUILD_MIN_DIRTY,
+    CSR_RETRY_AFTER_REFRESHES,
+};
 use parking_lot::RwLock;
 use std::sync::atomic::Ordering;
 
@@ -36,11 +39,17 @@ fn served(state: &CsrState, node: NodeId) -> Option<Vec<u32>> {
     state.serve(&snapshot, node).map(<[u32]>::to_vec)
 }
 
+fn dirty(state: &CsrState) -> u64 {
+    state.dirty_nodes.load(Ordering::Relaxed)
+}
+
 #[test]
 fn a_write_landing_during_a_build_is_never_served_stale() {
     let (lists, state) = ring(4);
     // A build opens its epoch and reads every list...
-    let epoch = state.open_epoch().expect("an epoch is available");
+    let epoch = state
+        .epoch_for(&mut state.build.lock())
+        .expect("an epoch is available");
     let snapshot = CsrAdjacency::build(&lists, epoch).expect("uncontended build");
     // ...a writer lands on a list it already read...
     write(&lists, &state, 0, 3);
@@ -53,21 +62,6 @@ fn a_write_landing_during_a_build_is_never_served_stale() {
         "the missed write must not be served"
     );
     assert_eq!(served(&state, 1), Some(vec![2]));
-}
-
-#[test]
-fn a_contended_list_fails_the_build_and_keeps_the_dirty_count() {
-    let (lists, state) = ring(CSR_REBUILD_MIN_DIRTY as usize);
-    let held = lists[5].write();
-    state.refresh(&lists);
-    assert!(state.snapshot().is_none());
-    drop(held);
-
-    state.refresh(&lists);
-    assert!(
-        state.snapshot().is_some(),
-        "the retry saw the same dirty count"
-    );
 }
 
 #[test]
@@ -169,4 +163,80 @@ fn a_presized_capacity_neither_raises_the_threshold_nor_the_build_cost() {
     assert_eq!(state.served_nodes(), (2 * floor, 2 * floor));
     let chunks = state.stamps.chunks.iter().filter(|c| c.get().is_some());
     assert_eq!(chunks.count(), 1, "stamps were allocated for dead slots");
+}
+
+#[test]
+fn a_failed_build_reuses_its_epoch_and_restores_the_dirty_count_once() {
+    let (lists, state) = ring(CSR_REBUILD_MIN_DIRTY as usize);
+    let before = state.epoch.load(Ordering::Relaxed);
+    let held = lists[5].write();
+    assert!(!state.rebuild(&lists));
+    drop(held);
+    let opened = state.epoch.load(Ordering::Relaxed);
+    assert_eq!(opened, before + 1);
+    assert_eq!(
+        dirty(&state),
+        CSR_REBUILD_MIN_DIRTY,
+        "restored once, exactly"
+    );
+
+    let held = lists[5].write();
+    assert!(!state.rebuild(&lists));
+    drop(held);
+    assert_eq!(
+        state.epoch.load(Ordering::Relaxed),
+        opened,
+        "a retry burnt an epoch"
+    );
+    assert_eq!(dirty(&state), CSR_REBUILD_MIN_DIRTY);
+
+    assert!(state.rebuild(&lists));
+    assert_eq!(state.epoch.load(Ordering::Relaxed), opened);
+    assert_eq!(state.snapshot().map(|s| s.epoch), Some(opened));
+    assert_eq!(served(&state, 7), Some(vec![8]));
+}
+
+#[test]
+fn a_contended_build_backs_off_instead_of_retrying_on_every_refresh() {
+    let lists = empty(1_024);
+    let state = CsrState::with_nodes(1_024);
+    let floor = CSR_REBUILD_MIN_DIRTY as usize;
+    for node in 0..floor {
+        write(&lists, &state, node, 0);
+    }
+    let held = lists[5].write();
+    state.refresh(&lists);
+    assert_eq!(state.stats().attempts, 1);
+    for _ in 0..CSR_RETRY_AFTER_REFRESHES {
+        state.refresh(&lists);
+    }
+    assert_eq!(state.stats().attempts, 1, "a refresh retried at once");
+    state.refresh(&lists);
+    assert_eq!(state.stats().attempts, 2, "the skip count is bounded");
+    drop(held);
+
+    // Another threshold's worth of dirtied nodes retries without waiting.
+    for node in floor..2 * floor {
+        write(&lists, &state, node, 0);
+    }
+    state.refresh(&lists);
+    assert_eq!(state.stats().attempts, 3);
+    assert_eq!(state.stats().builds, 1);
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn an_id_past_u32_stops_the_attempts() {
+    let (lists, state) = ring(CSR_REBUILD_MIN_DIRTY as usize);
+    write(&lists, &state, 3, u32::MAX as usize + 1);
+    state.refresh(&lists);
+    for _ in 0..4 * CSR_RETRY_AFTER_REFRESHES {
+        state.refresh(&lists);
+    }
+    assert_eq!(
+        state.stats().attempts,
+        1,
+        "a build that cannot succeed retried"
+    );
+    assert!(state.snapshot().is_none());
 }

@@ -14,21 +14,23 @@
 //!
 //! A snapshot is never stale *as a whole* or fresh as a whole: each node is
 //! judged on its own, by [`CsrState::serve`], the only place that decides
-//! whether a read may use the snapshot. Every build first opens a new epoch
-//! and records it in the snapshot; every write to a node's list stamps that
-//! node with the current epoch *while holding the list's write lock*. A node
-//! is served from the snapshot only when its stamp is older than the
-//! snapshot's epoch; any other node — written since, or appended after the
-//! build — is read through its lock, which stays authoritative.
+//! whether a read may use the snapshot. Every build first opens an epoch and
+//! records it in the snapshot; every write to a node's list stamps that node
+//! with the current epoch *while holding the list's write lock*. A node is
+//! served from the snapshot only when its stamp is older than the snapshot's
+//! epoch; any other node — written since, or past the nodes the build copied
+//! — is read through its lock, which stays authoritative.
 //!
 //! Why a write that the build missed always carries a new-enough stamp: the
 //! build opens its epoch before it reads any list, and reads each list under
 //! that list's read lock. A write the build did not see acquired the write
-//! lock after the build released its read lock, so it observes the new epoch
-//! and stamps the node with it. A write the build did see may carry the old
-//! stamp, and its content is in the snapshot. No dirty flag is cleared at
-//! publish time, so a write landing between a build's read and its publish
-//! cannot be forgotten — the race a global "clean" flag had.
+//! lock after the build released its read lock, so it observes the open
+//! epoch and stamps the node with it. A write the build did see may carry an
+//! older stamp, and its content is in the snapshot. No dirty flag is cleared
+//! at publish time, so a write landing between a build's read and its
+//! publish cannot be forgotten — the race a global "clean" flag had. A build
+//! that fails keeps its epoch open for the next attempt: no other epoch is
+//! opened in between, so the argument holds for the retry unchanged.
 //!
 //! # Rebuild cost: never per write, amortized over live nodes
 //!
@@ -45,7 +47,11 @@
 //! (see `docs/decisions/hnsw-csr-amortized-rebuild.md`). The end of
 //! `insert_batch_parallel` applies the same threshold, so a bulk load
 //! publishes its snapshot there and a small batch into a large graph pays
-//! nothing; a forced rebuild runs only where the caller already pays
+//! nothing. A build that fails on a contended list leaves the next attempt
+//! to another `due` worth of writes or [`CSR_RETRY_AFTER_REFRESHES`]
+//! refreshes, whichever comes first, never to the very next search. A build
+//! that can never succeed — an id past `u32`, or no epoch left — stops the
+//! attempts. A forced rebuild runs only where the caller already pays
 //! O(N + E) itself: `remap_ids`, graph load.
 //!
 //! Stamps are allocated in chunks of [`STAMP_CHUNK`] nodes on a chunk's first
@@ -55,7 +61,7 @@
 
 use arc_swap::ArcSwapOption;
 use parking_lot::{Mutex, RwLock};
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use super::layer::NodeId;
@@ -70,12 +76,28 @@ pub(crate) const CSR_REBUILD_MIN_DIRTY: u64 = 64;
 /// read through its locks, and each rebuild is paid for by that many writes.
 pub(crate) const CSR_REBUILD_DIRTY_DIVISOR: u64 = 8;
 
+/// Refreshes a failed build lets pass before the next attempt, unless
+/// another threshold's worth of nodes is dirtied first.
+pub(crate) const CSR_RETRY_AFTER_REFRESHES: u32 = 64;
+
 /// Nodes per stamp chunk, allocated on the chunk's first write.
 pub(crate) const STAMP_CHUNK: usize = 1_024;
 
 /// The epoch open before the first build. Stamps start at 0, below it, so a
 /// node never written is clean against every snapshot.
 const FIRST_EPOCH: u32 = 1;
+
+/// Why a build did not produce a snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BuildError {
+    /// A list was write-locked: a later attempt may succeed.
+    Contended,
+    /// A stored id, or the flattened size, exceeds `u32`: no attempt will
+    /// succeed until the lists are rewritten.
+    Overflow,
+    /// Every `u32` epoch has been opened.
+    Exhausted,
+}
 
 /// Contiguous adjacency snapshot: `neighbors(offsets[i]..offsets[i+1])` is
 /// node `i`'s list, as it stood when the build of `epoch` read it. All ids
@@ -89,32 +111,31 @@ pub(crate) struct CsrAdjacency {
 }
 
 impl CsrAdjacency {
-    /// Flattens `lists` into one CSR snapshot of `epoch`, or `None` when any
-    /// stored id exceeds `u32::MAX` — the overflow case stays on the lock
-    /// path instead of publishing a truncated graph.
+    /// Flattens `lists` into one CSR snapshot of `epoch`.
     ///
     /// Every per-node lock is taken with `try_read`, never `read`: a build
     /// that *waits* on a neighbor list while the caller holds the `Layers`
     /// read guard closes the same lock cycle #2293 documented (writer
     /// carrying neighbor writes, blocked on `Layers`; reader holding
-    /// `Layers`, blocked on the neighbor). Any contention returns `None` and
-    /// readers keep the snapshot they have, node stamps deciding the rest.
-    pub(crate) fn build(lists: &[RwLock<Vec<NodeId>>], epoch: u32) -> Option<Self> {
+    /// `Layers`, blocked on the neighbor). Contention returns
+    /// [`BuildError::Contended`] and readers keep the snapshot they have,
+    /// node stamps deciding the rest; an id that does not fit `u32` returns
+    /// [`BuildError::Overflow`] rather than publishing a truncated graph.
+    fn build(lists: &[RwLock<Vec<NodeId>>], epoch: u32) -> Result<Self, BuildError> {
         let mut offsets = Vec::with_capacity(lists.len() + 1);
         let mut neighbors = Vec::new();
         offsets.push(0u32);
         for lock in lists {
             {
-                let list = lock.try_read()?;
+                let list = lock.try_read().ok_or(BuildError::Contended)?;
                 neighbors.reserve(list.len());
                 for &id in list.iter() {
-                    neighbors.push(u32::try_from(id).ok()?);
+                    neighbors.push(u32::try_from(id).map_err(|_| BuildError::Overflow)?);
                 }
             }
-            let end = u32::try_from(neighbors.len()).ok()?;
-            offsets.push(end);
+            offsets.push(u32::try_from(neighbors.len()).map_err(|_| BuildError::Overflow)?);
         }
-        Some(Self {
+        Ok(Self {
             offsets,
             neighbors,
             epoch,
@@ -220,6 +241,8 @@ pub(crate) struct CsrStats {
     pub(crate) work: u64,
     /// Writes stamped on a node.
     pub(crate) writes: u64,
+    /// Builds started, published or not.
+    pub(crate) attempts: u64,
 }
 
 /// The counters behind [`CsrStats`]: atomics, so a write under its list
@@ -230,6 +253,7 @@ struct StatCounters {
     builds: AtomicU64,
     work: AtomicU64,
     writes: AtomicU64,
+    attempts: AtomicU64,
 }
 
 /// Per-node epoch stamps, allocated by chunk on the chunk's first write: a
@@ -280,6 +304,13 @@ impl Stamps {
     }
 }
 
+/// The build in progress, held under [`CsrState::build`].
+#[derive(Debug, Default)]
+struct BuildSlot {
+    /// The epoch a failed build opened, which the next attempt reuses.
+    open: Option<u32>,
+}
+
 /// Snapshot, epoch and per-node stamps of one layer. Upper layers hold no
 /// stamps and never build, so every call on them is a no-op.
 #[derive(Debug)]
@@ -292,11 +323,18 @@ pub(crate) struct CsrState {
     /// One past the highest node ever written: the nodes a build copies and
     /// the size the rebuild threshold is a fraction of.
     live: AtomicUsize,
-    /// Nodes first written since the last build opened its epoch — a
-    /// rebuild heuristic only; no read relies on it.
+    /// Nodes first written in the current epoch — a rebuild heuristic only;
+    /// no read relies on it.
     dirty_nodes: AtomicU64,
-    /// Serializes rebuilds so one reader does the O(N+E) work for all.
-    build_lock: Mutex<()>,
+    /// After a contended build: the dirty count that allows the next attempt.
+    retry_dirty: AtomicU64,
+    /// After a contended build: refreshes left before the next attempt.
+    retry_skip: AtomicU32,
+    /// A build can no longer succeed (overflow, exhausted epochs): the lock
+    /// path serves every node written since.
+    stopped: AtomicBool,
+    /// Serializes builds so one reader does the O(live + E) work for all.
+    build: Mutex<BuildSlot>,
     #[cfg(test)]
     stats: StatCounters,
 }
@@ -311,7 +349,10 @@ impl CsrState {
             stamps: Stamps::with_nodes(nodes),
             live: AtomicUsize::new(0),
             dirty_nodes: AtomicU64::new(0),
-            build_lock: Mutex::new(()),
+            retry_dirty: AtomicU64::new(0),
+            retry_skip: AtomicU32::new(0),
+            stopped: AtomicBool::new(false),
+            build: Mutex::new(BuildSlot::default()),
             #[cfg(test)]
             stats: StatCounters::default(),
         }
@@ -361,13 +402,38 @@ impl CsrState {
     }
 
     /// Reader-side rebuild, when the nodes dirtied since the last build
-    /// reach the amortization threshold; otherwise two atomic loads.
+    /// reach the amortization threshold and no failed build is backing off;
+    /// otherwise a few atomic loads.
     pub(crate) fn refresh(&self, lists: &[RwLock<Vec<NodeId>>]) {
-        let due = (self.live.load(Ordering::Relaxed) as u64 / CSR_REBUILD_DIRTY_DIVISOR)
-            .max(CSR_REBUILD_MIN_DIRTY);
-        if self.dirty_nodes.load(Ordering::Relaxed) >= due {
+        if self.due() {
             self.rebuild(lists);
         }
+    }
+
+    /// The rebuild threshold: `live / CSR_REBUILD_DIRTY_DIVISOR` dirtied
+    /// nodes, floored by [`CSR_REBUILD_MIN_DIRTY`].
+    fn threshold(&self) -> u64 {
+        (self.live.load(Ordering::Relaxed) as u64 / CSR_REBUILD_DIRTY_DIVISOR)
+            .max(CSR_REBUILD_MIN_DIRTY)
+    }
+
+    /// Whether a refresh should attempt a build now.
+    fn due(&self) -> bool {
+        let dirty = self.dirty_nodes.load(Ordering::Relaxed);
+        if dirty < CSR_REBUILD_MIN_DIRTY || self.stopped.load(Ordering::Relaxed) {
+            return false;
+        }
+        dirty >= self.threshold() && self.retry_allows(dirty)
+    }
+
+    /// After a contended build, a refresh attempts again only once another
+    /// threshold's worth of nodes is dirtied or the skip count runs out.
+    fn retry_allows(&self, dirty: u64) -> bool {
+        dirty >= self.retry_dirty.load(Ordering::Relaxed)
+            || self
+                .retry_skip
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |s| s.checked_sub(1))
+                .is_err()
     }
 
     /// Builds and publishes a snapshot of `lists` now. Returns `false`, and
@@ -375,34 +441,69 @@ impl CsrState {
     /// build lock, a list is contended, an id overflows `u32`, or the epoch
     /// is exhausted — every node keeps being judged by its stamp.
     pub(crate) fn rebuild(&self, lists: &[RwLock<Vec<NodeId>>]) -> bool {
-        let Some(_build) = self.build_lock.try_lock() else {
+        let Some(mut slot) = self.build.try_lock() else {
             return false;
         };
-        let Some(epoch) = self.open_epoch() else {
+        if self.stopped.load(Ordering::Acquire) {
             return false;
-        };
+        }
+        #[cfg(test)]
+        self.stats.attempts.fetch_add(1, Ordering::Relaxed);
+        // The count is taken before the epoch opens: a write in between
+        // stamps the old epoch, so it is counted toward the next build
+        // rather than lost with this one.
         let dirty = self.dirty_nodes.swap(0, Ordering::AcqRel);
-        let live = self.live.load(Ordering::Acquire).min(lists.len());
-        if let Some(snapshot) = CsrAdjacency::build(&lists[..live], epoch) {
-            self.publish(snapshot);
-            true
+        let built = self.epoch_for(&mut slot).and_then(|epoch| {
+            let live = self.live.load(Ordering::Acquire).min(lists.len());
+            CsrAdjacency::build(&lists[..live], epoch)
+        });
+        let published = match built {
+            Ok(snapshot) => {
+                slot.open = None;
+                self.publish(snapshot);
+                true
+            }
+            Err(error) => {
+                self.fail(error, dirty);
+                false
+            }
+        };
+        drop(slot);
+        published
+    }
+
+    /// The epoch a build reads under: the one a failed build left open, or
+    /// the next one. A reused epoch is sound because no other epoch opened
+    /// since: a write the retry misses still stamps it.
+    fn epoch_for(&self, slot: &mut BuildSlot) -> Result<u32, BuildError> {
+        if let Some(epoch) = slot.open {
+            return Ok(epoch);
+        }
+        let epoch = self
+            .epoch
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |e| e.checked_add(1))
+            .map_err(|_| BuildError::Exhausted)?
+            + 1;
+        slot.open = Some(epoch);
+        Ok(epoch)
+    }
+
+    /// A build failed: its dirty count goes back once, and the next attempt
+    /// waits — for more writes or refreshes after contention, for good when
+    /// no build can succeed.
+    fn fail(&self, error: BuildError, dirty: u64) {
+        let restored = self.dirty_nodes.fetch_add(dirty, Ordering::AcqRel) + dirty;
+        if error == BuildError::Contended {
+            self.retry_dirty
+                .store(restored + self.threshold(), Ordering::Relaxed);
+            self.retry_skip
+                .store(CSR_RETRY_AFTER_REFRESHES, Ordering::Relaxed);
         } else {
-            self.dirty_nodes.fetch_add(dirty, Ordering::Relaxed);
-            false
+            self.stopped.store(true, Ordering::Release);
         }
     }
 
-    /// Opens the next epoch for a build about to read the lists, or `None`
-    /// once `u32` epochs are exhausted: no build is published after that,
-    /// and the last snapshot keeps serving only the nodes its stamps allow.
-    fn open_epoch(&self) -> Option<u32> {
-        self.epoch
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |e| e.checked_add(1))
-            .ok()
-            .map(|previous| previous + 1)
-    }
-
-    /// Publishes a snapshot built under an epoch [`Self::open_epoch`] opened.
+    /// Publishes a snapshot built under the epoch [`Self::epoch_for`] gave.
     fn publish(&self, snapshot: CsrAdjacency) {
         #[cfg(test)]
         {
@@ -411,6 +512,8 @@ impl CsrState {
                 .work
                 .fetch_add(snapshot.slots(), Ordering::Relaxed);
         }
+        self.retry_dirty.store(0, Ordering::Relaxed);
+        self.retry_skip.store(0, Ordering::Relaxed);
         self.snapshot.store(Some(Arc::new(snapshot)));
     }
 
@@ -428,6 +531,7 @@ impl CsrState {
             builds: self.stats.builds.load(Ordering::Relaxed),
             work: self.stats.work.load(Ordering::Relaxed),
             writes: self.stats.writes.load(Ordering::Relaxed),
+            attempts: self.stats.attempts.load(Ordering::Relaxed),
         }
     }
 
