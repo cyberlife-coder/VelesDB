@@ -11,9 +11,9 @@ The release path runs on these GitHub Actions workflows:
 | `ci.yml` | Push/PR to main | Tests, lint, security audit |
 | `tag-release.yml` | Manual dispatch on develop/main | Guarded tag creation when direct git push is impossible |
 | `release.yml` | Tag `v*` | Full publication |
-| `docker-publish.yml` | Called by `release.yml` (after `validate-all`, with the validated version); manual dispatch re-pushes a version, from that version's tag only, once a `release.yml` run on that commit has succeeded | Multi-arch image to GHCR |
+| `docker-publish.yml` | Called by `release.yml` (after `validate-all`, with the validated version); manual dispatch re-pushes a version, from that version's tag only, once `release.yml`'s run for that tag has succeeded on that commit | Multi-arch image to GHCR |
 | `release-memory.yml` | Tag `velesdb-memory-v*` | Independent `velesdb-memory` publication |
-| `release-mcpb.yml` | Called by `release-memory.yml` (final version, after its upgrade guard); manual dispatch re-packages a final release, from that version's tag only, once a `release-memory.yml` run on that commit has succeeded | MCPB bundles + publication to the MCP registry |
+| `release-mcpb.yml` | Called by `release-memory.yml` (final version, after its upgrade guard); manual dispatch re-packages a final release, from that version's tag only, once `release-memory.yml`'s run for that tag has succeeded on that commit | MCPB bundles + publication to the MCP registry |
 | `bench-regression.yml` | Pull request to `main` or `develop` | Regression benchmarks |
 
 ## Publishing a Release
@@ -167,8 +167,10 @@ holds a credential runs only when `is_prerelease` is `false`, unless it is
 declared able to serve a pre-release -- the GHCR image (its own tag only),
 the GitHub Release (marked as a pre-release) and its notes, and the
 back-merge pull request. A new publisher is therefore final-only until
-declared. `release-mcpb.yml` refuses a pre-release on its own dispatch too
-(`--final`).
+declared, and a declared job holds only the credentials and carries only the
+publish commands declared for it -- the jobs of a workflow it calls
+included, and a call passes no secret. `release-mcpb.yml` refuses a
+pre-release on its own dispatch too (`--final`).
 
 A side publisher dispatched alone publishes only what its train published:
 `docker-publish.yml` and `release-mcpb.yml` pass `--train-run`, which -- when

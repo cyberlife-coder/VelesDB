@@ -1216,7 +1216,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   re-run while GitHub allows it, otherwise dispatched from the tag with only
   the missing `publish_*` inputs on -- never bypassed. A pre-release
   publishes nothing outside GitHub: every credential-holding job of a train
-  is final-only unless declared, with its reason. Every version a publisher
+  is final-only unless declared, with its reason, the credentials it may hold
+  and the publish commands it may carry (its called workflow's jobs too). Every version a publisher
   names is the check's output, which runs last in a job nothing skips; the
   workflow tests read YAML strictly, refusing a duplicate key.
 

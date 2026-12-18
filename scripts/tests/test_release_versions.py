@@ -33,6 +33,7 @@ import unittest
 
 from scripts.tests.test_release_publish_gates import (
     LOCAL_CALL,
+    PUBLISH_MARKERS,
     REPO_WRITERS,
     WORKFLOW_DIR,
     ancestors,
@@ -41,6 +42,7 @@ from scripts.tests.test_release_publish_gates import (
     jobs_of,
     load,
     publishes,
+    step_text,
     tolerance,
     triggers,
 )
@@ -66,19 +68,29 @@ CHECKED = ("version", "tag", "is_prerelease", "latest")
 UNCHECKED = re.compile(r"\b(?:github\.event\.)?inputs\.version\b", re.I)
 FINAL_ONLY = "needs.validate.outputs.is_prerelease == 'false'"
 TRAIN_FILES = ("release.yml", "release-memory.yml")
-# The jobs of a train that hold a credential and still run for a pre-release,
-# and why each may. Every other credential holder of a train carries
-# FINAL_ONLY as a top-level `if:` term: a new one is final-only until declared.
+# The jobs of a train that hold a credential and still run for a pre-release:
+# the credentials each may hold (its called workflow's jobs included), the
+# publish commands it may carry, and why. Every other credential holder of a
+# train carries FINAL_ONLY as a top-level `if:` term: a new one is final-only
+# until declared, and a declared one gains nothing undeclared.
+GITHUB_RELEASE = r"softprops/action-gh-release|gh release (?:create|upload|edit)\b"
 PRERELEASE_CAPABLE = {
     ("release.yml", "publish-docker"): (
-        "an rc image is tagged with its own version only; `latest` follows the check, false for a pre-release"
+        frozenset({"packages: write", "id-token: write", "attestations: write"}),
+        r"docker/build-push-action|imagetools create",
+        "an rc image is tagged with its own version only; `latest` follows the check, false for a pre-release",
     ),
-    ("release.yml", "github-release"): "creates the GitHub release with `prerelease:` from the check",
+    ("release.yml", "github-release"): (
+        frozenset({"contents: write"}), GITHUB_RELEASE,
+        "creates the GitHub release with `prerelease:` from the check",
+    ),
     ("release.yml", "back-merge"): (
-        "opens the main-into-develop pull request, which carries no version; nothing leaves the repository"
+        frozenset({"contents: write"}), r"(?!)",
+        "opens the main-into-develop pull request, which carries no version; nothing leaves the repository",
     ),
     ("release-memory.yml", "publish-release-notes"): (
-        "creates the GitHub release with `--prerelease` from the check, so the release notes exist for an rc"
+        frozenset({"contents: write"}), GITHUB_RELEASE,
+        "creates the GitHub release with `--prerelease` from the check, so the release notes exist for an rc",
     ),
 }
 # A context reference in an expression: `github.ref_name`, `inputs['version']`,
@@ -255,6 +267,19 @@ def top_terms(job: dict) -> "list[str]":
         return []
 
 
+def declared_jobs(workflow: str, name: str) -> "list[tuple[str, dict]]":
+    """The declared job and, when it calls a workflow, each job of that workflow."""
+    job = jobs_of(load(workflow))[name]
+    called = LOCAL_CALL.match(str(job.get("uses", "")))
+    inner = jobs_of(load(called.group("name"))).items() if called else []
+    return [(name, job), *((f"{name} -> {inner_name}", inner_job) for inner_name, inner_job in inner)]
+
+
+def publish_markers(job: dict) -> "list[str]":
+    """Each publish command or action the job's steps carry, as written."""
+    return [match.group(0) for match in PUBLISH_MARKERS.finditer(step_text(job.get("steps") or []))]
+
+
 class NoCredentialServesAPreReleaseUndeclared(unittest.TestCase):
     """The rule is inverted: final-only is the default for every credential."""
 
@@ -268,11 +293,27 @@ class NoCredentialServesAPreReleaseUndeclared(unittest.TestCase):
                     self.assertIn(FINAL_ONLY, top_terms(job), job.get("if"))
 
     def test_every_declared_job_exists_holds_a_credential_and_has_a_reason(self) -> None:
-        for (workflow, name), reason in PRERELEASE_CAPABLE.items():
+        for (workflow, name), (holds, _, reason) in PRERELEASE_CAPABLE.items():
             with self.subTest(workflow=workflow, job=name):
                 self.assertIn(workflow, TRAIN_FILES)
                 self.assertTrue(credentials(jobs_of(load(workflow))[name]), "declared, yet holds no credential")
+                self.assertTrue(holds)
                 self.assertGreater(len(reason.split()), 5)
+
+    def test_a_declared_job_holds_and_publishes_only_what_it_declares(self) -> None:
+        # Declared for a pre-release is no licence for anything else: a secret
+        # or a registry command added to one of these jobs -- or to a job of
+        # the workflow it calls -- runs for an rc too.
+        for (workflow, name), (holds, publishes_to, _) in PRERELEASE_CAPABLE.items():
+            for label, job in declared_jobs(workflow, name):
+                with self.subTest(workflow=workflow, job=label):
+                    self.assertLessEqual(credentials(job), holds)
+                    self.assertEqual([m for m in publish_markers(job) if not re.match(publishes_to, m)], [])
+
+    def test_a_call_passes_no_secret(self) -> None:
+        job = jobs_of(load("release.yml"))["publish-docker"]
+        self.assertNotIn("secrets", job)
+        self.assertGreaterEqual(len(declared_jobs("release.yml", "publish-docker")), 3)
 
     def test_the_registry_publishers_are_among_the_credential_holders(self) -> None:
         expected = {
@@ -339,11 +380,27 @@ def version_references(expression: str) -> "list[str]":
     return found
 
 
-def checked_reference(reference: str, check: str) -> bool:
-    """`needs.<check>.outputs.<checked>`, or a step's own output in the job."""
+def checked_reference(reference: str, check: str, steps: "list[dict] | tuple" = (), seen: frozenset = frozenset()) -> bool:
+    """`needs.<check>.outputs.<checked>`, or the output of a step of `steps`
+    that only passes checked values on (`fed_by_the_check`)."""
     flat = re.sub(r"\s+", "", reference).lower()
-    outputs = "|".join(CHECKED)
-    return re.fullmatch(rf"needs\.{re.escape(check)}\.outputs\.(?:{outputs})|steps\.[\w-]+\.outputs\.[\w-]+", flat) is not None
+    if re.fullmatch(rf"needs\.{re.escape(check)}\.outputs\.(?:{'|'.join(CHECKED)})", flat):
+        return True
+    output = re.fullmatch(r"steps\.([\w-]+)\.outputs\.[\w-]+", flat)
+    if output is None or output.group(1) in seen:
+        return False
+    producer = [step for step in steps if str(step.get("id", "")).lower() == output.group(1)]
+    return len(producer) == 1 and fed_by_the_check(producer[0], check, steps, seen | {output.group(1)})
+
+
+def fed_by_the_check(step: dict, check: str, steps: "list[dict] | tuple", seen: frozenset) -> bool:
+    """Whether a step's outputs are the check's: an action, not a script, whose
+    version-bearing inputs are all checked, recursively -- and that has one
+    (metadata-action given none reads the ref)."""
+    if "run" in step or "uses" not in step:
+        return False
+    refs = [ref for text in expressions({"with": step.get("with"), "env": step.get("env")}) for ref in version_references(text)]
+    return bool(refs) and all(checked_reference(ref, check, steps, seen) for ref in refs)
 
 
 def version_variables(run: str) -> "set[str]":
@@ -358,16 +415,21 @@ def environment_of(job: dict, step: dict) -> dict:
 
 def variable_problems(job: dict, check: str) -> "list[str]":
     """Each version variable a step reads that is not the check's output."""
-    found = []
-    for step in job.get("steps") or []:
-        run, env = str(step.get("run", "")), environment_of(job, step)
-        for name in sorted(version_variables(run)):
-            value = str(env.get(name, ""))
-            assigned = re.search(rf"(?<![\w$]){re.escape(name)}\+?=", run) is not None
-            body = EXPRESSION_BODY.fullmatch(value.strip())
-            if assigned or body is None or not checked_reference(body.group(1).strip(), check):
-                found.append(f"{step.get('name') or step.get('uses')}: ${name}")
-    return found
+    steps = job.get("steps") or ()
+    return [
+        f"{step.get('name') or step.get('uses')}: ${name}"
+        for step in steps
+        for name in sorted(version_variables(str(step.get("run", ""))))
+        if not variable_checked(name, step, environment_of(job, step), check, steps)
+    ]
+
+
+def variable_checked(name: str, step: dict, env: dict, check: str, steps: "list[dict] | tuple") -> bool:
+    """Set from the environment to a checked output, and never in the script."""
+    if re.search(rf"(?<![\w$]){re.escape(name)}\+?=", str(step.get("run", ""))):
+        return False
+    body = EXPRESSION_BODY.fullmatch(str(env.get(name, "")).strip())
+    return body is not None and checked_reference(body.group(1).strip(), check, steps)
 
 
 def publisher_problems(workflow: str) -> "dict[str, list[str]]":
@@ -376,15 +438,21 @@ def publisher_problems(workflow: str) -> "dict[str, list[str]]":
     for name, job in jobs_of(load(workflow)).items():
         if name == check or not publishes(job):
             continue
-        refs = [ref for text in expressions(job) for ref in version_references(text)]
-        problems[name] = [r for r in refs if not checked_reference(r, check)] + variable_problems(job, check)
+        problems[name] = job_problems(job, check)
     return problems
+
+
+def job_problems(job: dict, check: str) -> "list[str]":
+    """Each version, tag or ref the job names that is not the check's."""
+    refs = [ref for text in expressions(job) for ref in version_references(text)]
+    steps = job.get("steps") or ()
+    return [r for r in refs if not checked_reference(r, check, steps)] + variable_problems(job, check)
 
 
 class EveryVersionAPublisherNamesIsTheChecks(unittest.TestCase):
     """A positive rule, not a blacklist: an expression or a shell variable of a
     publisher that names a version, a tag or a ref is `needs.<check>.outputs.*`
-    (or a step's own output); `inputs`, `github.event.inputs`, `github.ref*`,
+    (or the output of an action fed only by those); `inputs`, `github.event.inputs`, `github.ref*`,
     `GITHUB_REF*`, `env`/`vars` indirection and a variable set in the script
     all fail, whatever their spelling."""
 
@@ -405,9 +473,27 @@ class EveryVersionAPublisherNamesIsTheChecks(unittest.TestCase):
                 self.assertTrue(refs)
                 self.assertFalse(all(checked_reference(ref, "validate") for ref in refs))
         for expression in ("needs.validate.outputs.version", "needs.validate.outputs.tag",
-                           "steps.meta.outputs.tags", "inputs.publish_npm", "github.event_name"):
+                           "inputs.publish_npm", "github.event_name"):
             with self.subTest(expression=expression):
                 self.assertTrue(all(checked_reference(ref, "validate") for ref in version_references(expression)))
+
+    def test_a_step_output_is_the_checks_only_through_its_own_inputs(self) -> None:
+        # An action fed by checked outputs passes its outputs on; a script, or
+        # an action fed by anything else (or by nothing: metadata-action then
+        # reads the ref), makes its own version.
+        meta = {"id": "meta", "uses": "docker/metadata-action@0", "with": {"tags": "type=semver,value=v${{ needs.validate.outputs.version }}"}}
+        uses = {"env": {"TAGS": "${{ steps.meta.outputs.tags }}"}, "run": 'echo "$TAGS"'}
+        self.assertEqual(job_problems({"steps": [meta, uses]}, "validate"), [])
+        for producer in (
+            {"id": "meta", "run": 'echo "version=$(node -p "require(\'./package.json\').version")" >> "$GITHUB_OUTPUT"'},
+            {"id": "meta", "run": 'echo "tags=$(git describe --tags)" >> "$GITHUB_OUTPUT"'},
+            {**meta, "with": {"tags": "type=ref,event=tag"}},
+            {**meta, "with": {"tags": "type=semver,value=${{ github.ref_name }}"}},
+            {"id": "meta", "uses": "x/y@0", "with": {"v": "${{ steps.meta.outputs.tags }}"}},
+        ):
+            with self.subTest(producer=producer):
+                self.assertNotEqual(job_problems({"steps": [producer, uses]}, "validate"), [])
+        self.assertNotEqual(job_problems({"steps": [uses]}, "validate"), [], "an output of no step")
 
     def test_a_variable_is_the_checks_only_through_the_step_environment(self) -> None:
         checked = {"env": {"VERSION": "${{ needs.validate.outputs.version }}"}}
@@ -458,6 +544,44 @@ class APreReleasePublishesWhatCratesDo(unittest.TestCase):
         for name in ("build-daemon-archive", "publish-daemon-archive", "build-wizard", "build-wizard-source", "publish-wizard"):
             with self.subTest(job=name):
                 self.assertIn("needs.validate.outputs.is_prerelease == 'false'", " ".join(str(jobs[name].get("if")).split()))
+
+
+# npm publishes what package.json says: the step proves it is the checked version.
+PACKAGE_PROOF = re.compile(
+    r"""^if \[ "\$\(node -p "require\('\./package\.json'\)\.version"\)" != "\$VERSION" \]; then\n[^\n]*; exit 1\nfi$""", re.M
+)
+
+
+class TheNpmPackagesPublishTheCheckedVersion(unittest.TestCase):
+    """The SDK and the Tauri plugin publish their own package.json, so each
+    step proves, before `npm publish`, that it says the version the check
+    wrote; REL-07 keeps them in sync, this proves it at the push."""
+
+    def test_each_step_proves_package_json_before_publishing(self) -> None:
+        steps = load("release.yml")["jobs"]["publish-npm"]["steps"]
+        for name in ("Build & Publish TypeScript SDK", "Build & Publish Tauri Plugin"):
+            (step,) = [s for s in steps if s.get("name") == name]
+            with self.subTest(step=name):
+                self.assertEqual(step["env"].get("VERSION"), "${{ needs.validate.outputs.version }}")
+                self.assertEqual(proof_problem(step["run"]), None)
+
+    def test_a_missing_late_or_lenient_proof_is_found(self) -> None:
+        proof = 'if [ "$(node -p "require(\'./package.json\').version")" != "$VERSION" ]; then\n  echo x; exit 1\nfi\n'
+        publish = "npm publish --access public\n"
+        self.assertIsNone(proof_problem(proof + publish))
+        for run in (publish, publish + proof, proof.replace("; exit 1", "") + publish, "# " + proof + publish):
+            with self.subTest(run=run):
+                self.assertIsNotNone(proof_problem(run))
+
+
+def proof_problem(run: str) -> "str | None":
+    """Why `run` may publish a package.json that does not say $VERSION."""
+    code = "\n".join(line.strip() for line in run.splitlines() if not line.strip().startswith("#"))
+    proofs = list(PACKAGE_PROOF.finditer(code))
+    publish = re.search(r"\bnpm publish\b", code)
+    if len(proofs) != 1 or publish is None or proofs[0].end() > publish.start():
+        return "no single proof that stops the step before `npm publish`"
+    return None
 
 
 class DockerTagsComeFromTheTrainVersion(unittest.TestCase):

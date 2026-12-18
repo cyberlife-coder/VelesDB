@@ -77,8 +77,8 @@ jobs:
           # with a leading v, stops here). Every push waits for this job's
           # success (scripts/tests/test_release_publish_gates.py) and reads
           # the version it wrote. --final: the MCP registry takes no
-          # pre-release. --train-run: dispatched alone, it follows only a
-          # release-memory.yml run that concluded success on this commit.
+          # pre-release. --train-run: dispatched alone, it follows only the
+          # train's successful run for this tag on this commit (release-memory.yml).
           git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" 'refs/tags/velesdb-memory-v*' > "$RUNNER_TEMP/tags.txt"
           python3 scripts/check-release-version.py --train memory --version "$VERSION" --tags-file "$RUNNER_TEMP/tags.txt" --final --train-run
 
