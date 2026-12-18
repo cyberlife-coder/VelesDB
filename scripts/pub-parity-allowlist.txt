@@ -81,3 +81,9 @@ crates/tauri-plugin-velesdb/src/types.rs struct SemanticStoreWithTtlRequest
 # constructor was called only by its own tests; `ParseErrorKind::MissingParameter`
 # (E005) went with it.
 crates/velesdb-core/src/velesql/error.rs fn missing_parameter
+# Moved out of query_engine.rs when it crossed the file budget: inherent
+# methods of `Database` (now database/plan_key.rs) and `QueryAccessContext`
+# (now database/operation_kind.rs), still `pub`: the public path is
+# unchanged, not a removal.
+crates/velesdb-core/src/database/query_engine.rs fn build_plan_key
+crates/velesdb-core/src/database/query_engine.rs fn from_query
