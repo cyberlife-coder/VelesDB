@@ -349,10 +349,9 @@ impl Collection {
         drop(config);
         #[cfg(feature = "gpu")]
         let rounded = rounded
-            || self.storage.index.device_scoring_eligible(
-                opts.resolved_quality(self.runtime_search_quality()),
-                opts.force_rerank,
-            );
+            || self
+                .planned_index_read(opts)
+                .device_scoring_eligible(&self.storage.index);
         let pq = can_use_pq
             && !self.storage.pq_cache.read().is_empty()
             && self.storage.pq_quantizer.read().is_some();
@@ -459,10 +458,9 @@ impl Collection {
         }
         let pq = !opts.has_quality_overrides()
             && self.storage.config.read().pq_search_oversampling() != 0;
-        !pq && self.storage.index.searches_arena_exhaustively(
-            opts.resolved_quality(self.runtime_search_quality()),
-            opts.force_rerank,
-        )
+        !pq && self
+            .planned_index_read(opts)
+            .searches_arena_exhaustively(&self.storage.index)
     }
 
     /// Reports a fetch that read `fetched` rows — the [`MAX_LIMIT`] ceiling

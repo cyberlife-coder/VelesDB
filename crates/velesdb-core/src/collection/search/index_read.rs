@@ -94,6 +94,19 @@ impl IndexRead {
         }
     }
 
+    /// Whether this read walks `index`'s whole arena, scoring every row
+    /// exactly: a native prefix is then the read's own answer.
+    pub(crate) fn searches_arena_exhaustively(self, index: &HnswIndex) -> bool {
+        index.searches_arena_exhaustively(self.quality, self.rerank)
+    }
+
+    /// Whether a device reduction can rank this read's native prefix, as
+    /// the read's own scores would.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn device_scoring_eligible(self, index: &HnswIndex) -> bool {
+        index.device_scoring_eligible(self.quality, self.rerank)
+    }
+
     /// The read `opts` ask for, at `default` quality when they name none.
     fn of(opts: &QuerySearchOptions, default: crate::SearchQuality) -> Self {
         Self {
