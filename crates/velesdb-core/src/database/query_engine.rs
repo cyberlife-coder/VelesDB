@@ -372,8 +372,31 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns an error if the query is invalid or execution fails.
+    /// Returns an error if the query is invalid or execution fails, or a
+    /// [`GuardRailKind::Capacity`](crate::error::GuardRailKind::Capacity)
+    /// refusal for a read above `search.max_results`, checked first.
     pub fn explain_analyze_query(
+        &self,
+        query: &Query,
+        params: &std::collections::HashMap<String, serde_json::Value>,
+    ) -> Result<ExplainOutput> {
+        // `search.max_results` (#2591) is checked first, as at every statement
+        // entry point: a LIMIT above it is the one Capacity refusal, whether
+        // or not the validator would refuse it too (V024). The executed read
+        // is the statement's one report, MATCH or not.
+        self.report_statement(query, params, || {
+            crate::guardrails::within_ceiling(
+                query,
+                self.config.search.max_results,
+                || self.explain_analyze_unbounded(query, params),
+                analyzed_rows,
+            )
+        })
+    }
+
+    /// [`Self::explain_analyze_query`] past its ceiling and its report:
+    /// validation, the plan, then the executed read.
+    fn explain_analyze_unbounded(
         &self,
         query: &Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
@@ -386,16 +409,8 @@ impl Database {
         let decisions = GateDecisions::default();
         let plan = self.explain_query_ctx(query, params, &decisions)?;
         let start = std::time::Instant::now();
-        // The executed read is the statement's one report, MATCH or not.
         let (results, nodes, edges, executed_strategy) =
-            self.report_statement(query, params, || {
-                crate::guardrails::within_ceiling(
-                    query,
-                    self.config.search.max_results,
-                    || self.execute_query_counted(query, params, &decisions),
-                    |(results, ..)| results.len(),
-                )
-            })?;
+            self.execute_query_counted(query, params, &decisions)?;
         let stats = ActualStats::from_counted(results.len() as u64, start.elapsed(), nodes, edges)
             .with_executed_filter_strategy(executed_strategy);
         let node_stats = crate::velesql::build_leaf_node_stats(
@@ -895,4 +910,11 @@ impl Database {
             crate::velesql::DmlStatement::InsertNode(stmt) => self.execute_insert_node(stmt),
         }
     }
+}
+
+/// The rows an EXPLAIN ANALYZE ran its read for.
+fn analyzed_rows(output: &ExplainOutput) -> usize {
+    output.actual_stats.as_ref().map_or(0, |stats| {
+        usize::try_from(stats.actual_rows).unwrap_or(usize::MAX)
+    })
 }

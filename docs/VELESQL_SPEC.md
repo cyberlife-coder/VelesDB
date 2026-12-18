@@ -1929,11 +1929,13 @@ exhaustive retrieval beyond the default 10 rows.
 **Result ceilings.** No engine cuts a result to a ceiling without a word:
 a request above one is refused.
 
-- Every engine — a `Database`, a collection opened on its own, the WASM
-  executor — refuses a `LIMIT` above `MAX_SELECT_LIMIT` (100,000) at
-  validation, with `V024`, and so a SELECT whose `OFFSET` plus `LIMIT` (the
-  default `LIMIT 10` when none is written) reads past row 100,000: no
-  engine reads deeper.
+- An engine without a `Database` — a collection opened on its own, the
+  WASM executor — refuses a `LIMIT` above `MAX_SELECT_LIMIT` (100,000) at
+  validation, with `V024`. On a `Database` the result ceiling below, at
+  most 10,000, is checked first, so a statement's `LIMIT` too large is
+  `VELES-027` there however large it is. Every engine refuses with `V024`
+  a SELECT whose `OFFSET` plus `LIMIT` (the default `LIMIT 10` when none is
+  written) reads past row 100,000: no engine reads deeper.
 - A `Database` hands back at most `search.max_results` rows per request
   (1,000 by default, at most 10,000; see
   [Configuration](guides/CONFIGURATION.md)), through `VelesQL` and through

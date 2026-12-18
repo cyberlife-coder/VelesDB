@@ -28,12 +28,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   DELETE) or a statement that hands back no read rows (SHOW, DESCRIBE,
   EXPLAIN, DDL, TRAIN, FLUSH) is never measured against it, before or
   after it runs; nor is what a statement reads on the way — a scalar
-  subquery, a compound operand, a JOIN stage. Every engine refuses a `LIMIT` above
-  `MAX_SELECT_LIMIT` at validation with `V024`
-  (`ValidationErrorKind::LimitAboveCeiling`), and so a SELECT whose
-  `OFFSET` plus `LIMIT` (the default `LIMIT 10` when none is written)
-  reads past row 100,000, which used to come back short or empty. The
-  surfaces: `VelesQL`
+  subquery, a compound operand, a JOIN stage. On a `Database` that is the
+  one error for a statement's `LIMIT` or a `k` too large, however large:
+  `search.max_results`, at most 10,000, is below `MAX_SELECT_LIMIT` and is
+  checked first. An engine without a `Database` (a collection opened on
+  its own, the WASM executor) refuses a `LIMIT` above `MAX_SELECT_LIMIT`
+  at validation with `V024` (`ValidationErrorKind::LimitAboveCeiling`).
+  Every engine refuses with `V024` a SELECT whose `OFFSET` plus `LIMIT`
+  (the default `LIMIT 10` when none is written) reads past row 100,000,
+  which used to come back short or empty. The surfaces: `VelesQL`
   through `Database::execute_query` and a collection's `execute_query` /
   `execute_query_str` (REST `/query`, the CLI, Tauri, Python, mobile), the
   `k` of every typed-collection search (REST `/search` and its batch, the
