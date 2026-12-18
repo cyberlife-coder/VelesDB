@@ -81,6 +81,10 @@ class _InstallerTest(unittest.TestCase):
     def main(self, *argv: str) -> "tuple[int, str, str]":
         return self.installer.main(*argv)
 
+    def shipped(self) -> str:
+        """Every file the repository ships for codex, in the installed tree."""
+        return ", ".join(str(self.tree / name) for name in self.installer.module.source_files("codex"))
+
 
 class AFailedWriteIsDescribedOnce(_InstallerTest):
     def test_a_copy_that_fails_while_staging_names_the_host_tree(self) -> None:
@@ -143,7 +147,11 @@ class TheModeIsNamedAsParsed(_InstallerTest):
             code, out, err = self.main("--uninstall", "--client", "codex")
 
         self.assertEqual(code, 1, out + err)
-        self.assertEqual(err, f"--uninstall --client codex: Read-only file system ({self.tree})\n")
+        self.assertEqual(
+            err,
+            f"--uninstall --client codex: Read-only file system ({self.tree})\n"
+            f"  left part way: codex (left behind: {self.shipped()})\n",
+        )
 
 
 class ClientAllSaysWhereItStopped(_InstallerTest):
@@ -192,7 +200,8 @@ class ClientAllSaysWhereItStopped(_InstallerTest):
         self.assertEqual(
             err,
             f"--uninstall --client codex: Read-only file system ({self.tree})\n"
-            "  uninstalled: claude\n  left part way: codex\n  not attempted: windsurf, devin\n",
+            f"  uninstalled: claude\n  left part way: codex (left behind: {self.shipped()})\n"
+            "  not attempted: windsurf, devin\n",
         )
 
 

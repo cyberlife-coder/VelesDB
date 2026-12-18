@@ -16,13 +16,16 @@ is never printed.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shlex
 import stat
 import sys
+import shutil
 import tempfile
 from pathlib import Path
+from typing import Iterable
 
 
 class WriteFailed(Exception):
@@ -30,28 +33,29 @@ class WriteFailed(Exception):
 
     `path` is the destination the user knows. `undone` says that what was
     there before is back as it was. When it is not, `leftovers` names every
-    file or directory the failed write left behind, and `restore` is the
-    error that kept the put-back from finishing, with the path it was
-    putting back (`None` when nothing failed but the put-back could not be
-    complete). `unchanged` marks a failure before anything was written (a
-    read). The write's own error is the cause (`raise WriteFailed(...) from
-    error`).
+    file or directory the failed write left behind, and `restores` holds
+    each error that kept an undo step from finishing, with the path it was
+    removing or putting back (empty when nothing failed but the put-back
+    could not be complete). `unchanged` marks a failure before anything was
+    written (a read). The write's own error is the cause (`raise
+    WriteFailed(...) from error`).
     """
 
     def __init__(
         self,
         path: Path,
         undone: bool,
-        leftovers: "tuple[Path, ...]" = (),
-        restore: "tuple[BaseException, Path] | None" = None,
+        leftovers: "Iterable[Path]" = (),
+        restores: "Iterable[tuple[BaseException, Path]]" = (),
         unchanged: bool = False,
     ) -> None:
         super().__init__(str(path))
         self.path = path
-        self.undone = undone and not leftovers
-        self.leftovers = tuple(leftovers)
-        self.restore = restore
+        self.leftovers = tuple(dict.fromkeys(leftovers))
+        self.undone = undone and not self.leftovers
+        self.restores = tuple(restores)
         self.unchanged = unchanged
+
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -461,15 +465,29 @@ def is_ours(hook: dict, client: str = "claude") -> bool:
     # `<client>/hooks/velesdb-memory/` appears inside every installed path —
     # `.claude/hooks/…`, `.codex/hooks/…` and `.codeium/windsurf/hooks/…` alike.
     legacy = f"{client}/hooks/{INSTALL_DIR}/"
+    return _installed_script(hook, client) is not None or marker_for(client) in command or legacy in command
+
+
+def _installed_script(hook: dict, client: str) -> "str | None":
+    """The name of the file in CLIENT's installed tree that HOOK's command
+    runs (`bash <tree>/<name>`), or `None`."""
     try:
-        arguments = shlex.split(command)
+        arguments = shlex.split(hook.get("command", ""))
     except ValueError:
-        arguments = []
-    installed_path = (
-        len(arguments) >= 2
-        and Path(arguments[1]).parent == hooks_target(client)
+        return None
+    if len(arguments) >= 2 and Path(arguments[1]).parent == hooks_target(client):
+        return Path(arguments[1]).name
+    return None
+
+
+def registered_scripts(document: dict, client: str = "claude") -> "set[str]":
+    """The files of CLIENT's installed tree a handler of ours in DOCUMENT runs."""
+    found = (
+        _installed_script(hook, client)
+        for entries in document.get("hooks", {}).values()
+        for _group, hook in owned_hooks(entries, client)
     )
-    return installed_path or marker_for(client) in command or legacy in command
+    return {name for name in found if name is not None}
 
 
 def owned_hooks(entries: list, client: str = "claude") -> "list[tuple[dict | None, dict]]":
@@ -586,14 +604,13 @@ def write_settings(document: dict, client: str = "claude") -> "list[tuple[Path, 
     text = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
     staged: "list[Path]" = []
     try:
-        if path.is_file():
-            staged.append(_staged(path, "backup-staging", mode, path.read_bytes()))
+        backup_staging = _staged(path, "backup-staging", mode, path.read_bytes(), staged) if path.is_file() else None
         # mkstemp creates mode 0600 before the first byte is written, avoiding
         # a transient world-readable registry under a permissive umask.
-        staged.insert(0, _staged(path, "staging", mode, text.encode("utf-8")))
-        left = _rename_into_place(registry, path, *staged)
+        staging = _staged(path, "staging", mode, text.encode("utf-8"), staged)
+        left = _rename_into_place(registry, path, staging, backup_staging)
     except BaseException as error:
-        stuck = _removed(staged)
+        stuck = removed(staged)
         if isinstance(error, Exception):
             _raise_with_leftovers(registry, error, stuck)
         raise
@@ -607,34 +624,43 @@ def _raise_with_leftovers(registry: Path, error: Exception, stuck: "list[tuple[P
     if not stuck and not isinstance(error, WriteFailed):
         return
     paths = tuple(path for path, _error in stuck)
+    undoing = tuple((undo_error, path) for path, undo_error in stuck)
     if isinstance(error, WriteFailed):
-        raise WriteFailed(error.path, False, error.leftovers + paths, error.restore) from error.__cause__
-    raise WriteFailed(registry, False, paths, (stuck[0][1], stuck[0][0])) from error
+        raise WriteFailed(
+            error.path, False, error.leftovers + paths, error.restores + undoing
+        ) from error.__cause__
+    raise WriteFailed(registry, False, paths, undoing) from error
 
 
-def _removed(paths: "list[Path]") -> "list[tuple[Path, OSError]]":
-    """Remove each of PATHS that is there, as far as it goes: those that
-    could not be removed, with their errors."""
+def removed(paths: "Iterable[Path]") -> "list[tuple[Path, OSError]]":
+    """The one undo step: remove each of PATHS that is there (a directory
+    with all it holds), as far as it goes, and check it went. Returns those
+    still there, each with the error that kept it."""
     stuck = []
     for path in paths:
         try:
-            path.unlink(missing_ok=True)
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
         except OSError as exc:
             stuck.append((path, exc))
+            continue
+        if os.path.lexists(path):
+            stuck.append((path, OSError(errno.EEXIST, "still there once removed", str(path))))
     return stuck
 
 
-def _staged(path: Path, kind: str, mode: int, content: bytes) -> Path:
-    """CONTENT written in full to a new hidden file beside PATH, with MODE."""
+def _staged(path: Path, kind: str, mode: int, content: bytes, made: "list[Path]") -> Path:
+    """CONTENT written in full to a new hidden file beside PATH, with MODE.
+    The file is added to MADE before a byte is written, so the caller's
+    undo removes it, and names it when it cannot."""
     descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.{kind}-")
     staging = Path(name)
-    try:
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(content)
-        os.chmod(staging, mode)
-    except BaseException:
-        staging.unlink(missing_ok=True)
-        raise
+    made.append(staging)
+    with os.fdopen(descriptor, "wb") as handle:
+        handle.write(content)
+    os.chmod(staging, mode)
     return staging
 
 
@@ -649,14 +675,14 @@ def _rename_into_place(
         os.replace(staging, path)
         return []
     backup = path.with_name(path.name + ".velesdb-backup")
-    kept = _set_aside(backup)
+    kept = _set_aside(registry, backup)
     try:
         os.replace(backup_staging, backup)
         os.replace(staging, path)
     except BaseException as error:
         _put_backup_back(registry, error, backup, kept)
         raise
-    return _removed([kept] if kept is not None else [])
+    return removed([kept] if kept is not None else [])
 
 
 def _put_backup_back(registry: Path, error: BaseException, backup: Path, kept: "Path | None") -> None:
@@ -672,10 +698,14 @@ def _put_backup_back(registry: Path, error: BaseException, backup: Path, kept: "
         if not isinstance(error, Exception):
             return
         left = tuple(found for found in (backup, kept) if found is not None and os.path.lexists(found))
-        raise WriteFailed(registry, False, left, (restore_error, backup)) from error
-def _set_aside(backup: Path) -> "Path | None":
+        raise WriteFailed(registry, False, left, ((restore_error, backup),)) from error
+
+
+def _set_aside(registry: Path, backup: Path) -> "Path | None":
     """Move an existing BACKUP (a file or a link, as it is) to a new hidden
-    name beside it, and return that name; `None` when there is none."""
+    name beside it, and return that name; `None` when there is none. When
+    the move fails and its placeholder cannot be removed, a `WriteFailed`
+    names it, with the move's error as the cause."""
     if not os.path.lexists(backup):
         return None
     descriptor, name = tempfile.mkstemp(dir=backup.parent, prefix=f".{backup.name}.kept-")
@@ -683,7 +713,9 @@ def _set_aside(backup: Path) -> "Path | None":
     kept = Path(name)
     try:
         os.replace(backup, kept)
-    except BaseException:
-        kept.unlink(missing_ok=True)
+    except BaseException as error:
+        stuck = removed([kept])
+        if stuck and isinstance(error, Exception):
+            _raise_with_leftovers(registry, error, stuck)
         raise
     return kept

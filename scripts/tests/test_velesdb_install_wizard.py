@@ -173,7 +173,6 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(rc, 0)
 
 
-
 class FreshMachineTests(unittest.TestCase):
     """A machine with no checkout, no velesdb-memory and no Rust toolchain —
     what a packaged wizard or a one-line install meets."""
@@ -481,7 +480,9 @@ class PackagedBuildTests(unittest.TestCase):
                  unittest.mock.patch.object(mod.subprocess, "run") as run:
                 statuses = mod.install_hooks(plan)
             run.assert_not_called()
-            self.assertEqual(statuses, ["hooks claude: ok"])
+            self.assertEqual(len(statuses), 1)
+            self.assertEqual(statuses[0].splitlines()[0], "hooks claude: ok")
+            self.assertIn("    installed post-tool-use.sh", statuses[0].splitlines())
             hooks = Path(home) / ".claude" / "hooks" / "velesdb-memory"
             self.assertTrue((hooks / "post-tool-use.sh").is_file())
             settings = json.loads((Path(home) / ".claude" / "settings.json").read_text(encoding="utf-8"))
@@ -515,12 +516,14 @@ class PackagedBuildTests(unittest.TestCase):
                 os.environ.pop("DEVIN_CONFIG_HOME", None)
                 statuses = mod.install_hooks(plan)
                 self.assertNotIn("DEVIN_CONFIG_HOME", os.environ)
-            self.assertEqual(statuses, ["hooks devin: ok"])
+            self.assertEqual(len(statuses), 1)
+            self.assertEqual(statuses[0].splitlines()[0], "hooks devin: ok")
             self.assertIn("hooks", json.loads(config.read_text(encoding="utf-8")))
             self.assertFalse((Path(home) / ".config" / "devin").exists())
 
     def test_version_comes_from_the_build_not_a_constant(self):
         self.assertEqual(mod.__version__, mod.BUILD_VERSION or "source")
+
 
 if __name__ == "__main__":
     unittest.main()

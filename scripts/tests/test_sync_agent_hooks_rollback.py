@@ -209,8 +209,9 @@ class ARollbackThatFailsIsReportedAsIncomplete(_Run):
 
         failed = raised.exception
         self.assertIn("[new-registry]", str(failed.__cause__))
-        self.assertIn("[restore]", str(failed.restore[0]))
-        self.assertEqual(failed.restore[1], self.backup)
+        self.assertEqual(len(failed.restores), 1)
+        self.assertIn("[restore]", str(failed.restores[0][0]))
+        self.assertEqual(failed.restores[0][1], self.backup)
         self.assertFalse(failed.undone)
         self.assertEqual(failed.leftovers, (self.backup, *self.kept()))
 

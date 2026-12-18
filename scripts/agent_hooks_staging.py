@@ -5,12 +5,15 @@ The path half of `sync-agent-hooks.py`: the checks read off a path before
 anything is written there (`unusable_path`, `unwritable_path`), the
 `--stage DIR` build that leaves `DIR` as it found it when it fails part
 way, the one description of a write that failed (`describe_failure`,
-`WriteFailed`, `stopped_report`), for every mode, and the advisory lock a
-run holds (`held`). The installer owns the host trees and the
-composed library, so the build takes the function that stages one host
-(`build`) from it; this module imports only the client table. It ships beside the installer (in a
-checkout, the source bundle and the packaged wizard alike:
-`BUNDLED_RESOURCES`).
+`WriteFailed`, `stopped_report`), for every mode, the removal of an
+installed tree's files (`remove_installed`), and the advisory lock a run
+holds (`held`). Every undo step goes through one checked helper
+(`removed`): what it cannot remove is named, never ignored. The installer
+owns the host trees and the composed library, so the build takes the
+function that stages one host (`build`) from it; this module imports only
+the client table, the failure type and that helper from the registry
+module. It ships beside the installer (in a checkout, the source bundle and
+the packaged wizard alike: `BUNDLED_RESOURCES`).
 """
 
 from __future__ import annotations
@@ -18,11 +21,12 @@ from __future__ import annotations
 import contextlib
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
-from agent_hooks_registry import HOST_DIRS, WriteFailed
+from agent_hooks_registry import HOST_DIRS, WriteFailed, removed
 
 try:
     import fcntl
@@ -148,7 +152,7 @@ def stage_refusal(raw: str) -> "str | None":
 
 def stage_all(
     target: Path, clients: "tuple[str, ...]", build: "Callable[[str, Path], None]"
-) -> "str | None":
+) -> "tuple[str | None, Leftovers]":
     """Stage every host of `clients` under `target` with `build`, or say why not.
 
     The trees are built in a hidden directory inside `target` (created
@@ -157,30 +161,29 @@ def stage_all(
     is a mount point stages like any other, and nothing is written outside
     it. A failure part way (a copy, a full disk, a move) undoes what was
     done, the directories it created included, so `target` is left as it
-    was found by construction. Returns the refusal, `None` once staged; an
-    interrupt (Ctrl-C) is undone the same way, then raised again.
+    was found; an undo step that fails is named with what it left. Returns
+    the refusal (`None` once staged) and what could not be removed once
+    staged (the emptied staging directory); an interrupt (Ctrl-C) is undone
+    the same way, then raised again.
     """
     found = _listing(target)
     created = missing_directories(target)
-    staging = None
-    # The tree being built or moved, as the user will find it in `target`.
-    writing = [target]
+    # The tree being built or moved, as the user will find it in `target`,
+    # the staging directory once made, and what an undo step could not remove.
+    state: dict = {"writing": target, "staging": None, "stuck": []}
     try:
         target.mkdir(parents=True, exist_ok=True)
-        staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=target))
+        state["staging"] = Path(tempfile.mkdtemp(prefix=".staging-", dir=target))
         for client in clients:
-            writing[0] = target / HOST_DIRS[client]
-            build(client, staging / HOST_DIRS[client])
-        _move_into_place(staging, target, [HOST_DIRS[client] for client in clients], writing)
-        return None
+            state["writing"] = target / HOST_DIRS[client]
+            build(client, state["staging"] / HOST_DIRS[client])
+        _move_into_place(target, [HOST_DIRS[client] for client in clients], state)
     except BaseException as exc:
-        failure = _stage_failure(target, describe_failure(exc, writing[0]), found, staging, created)
+        failure = _stage_failure(target, describe_failure(exc, state["writing"]), found, created, state)
         if isinstance(exc, (OSError, SystemExit)):
-            return failure
+            return failure, []
         raise
-    finally:
-        if staging is not None:
-            shutil.rmtree(staging, ignore_errors=True)
+    return None, removed([state["staging"]])
 
 
 def replace_tree(
@@ -220,35 +223,28 @@ def replace_tree(
         if then is not None:
             left = list(then() or [])
     except BaseException as exc:
-        shutil.rmtree(staging, ignore_errors=True)
-        failed = _as_write_failure(exc, target, _put_back(target, previous, swapped, existed, created))
+        stuck = removed([staging])
+        failed = _as_write_failure(exc, target, _put_back(target, previous, swapped, existed, created), stuck)
         if failed is None:
             raise
         raise failed from (exc.__cause__ if isinstance(exc, WriteFailed) else exc)
-    return _removed_tree(previous) + left
-
-
-def _removed_tree(tree: Path) -> Leftovers:
-    """Remove TREE when it is there; `[(TREE, error)]` when it could not be."""
-    try:
-        if os.path.lexists(tree):
-            shutil.rmtree(tree)
-    except OSError as exc:
-        return [(tree, exc)]
-    return []
+    return removed([previous]) + left
 
 
 #: What `_put_back` leaves: the paths, and the error that stopped it.
 PutBack = "tuple[list[Path], tuple[BaseException, Path] | None]"
 
 
-def _as_write_failure(exc: BaseException, target: Path, put_back: PutBack) -> "WriteFailed | None":
-    """EXC as the `WriteFailed` it reports, now that the put-back is known:
-    undone only when both it and what `then` raised were."""
+def _as_write_failure(exc: BaseException, target: Path, put_back: PutBack, stuck: Leftovers) -> "WriteFailed | None":
+    """EXC as the `WriteFailed` it reports, now that the undo is known:
+    undone only when it, the staging tree's removal (STUCK) and what `then`
+    raised all were."""
     leftovers, restore = put_back
+    paths = [path for path, _error in stuck] + leftovers
+    undoing = [(error, path) for path, error in stuck] + ([restore] if restore is not None else [])
     if isinstance(exc, WriteFailed):
-        return WriteFailed(exc.path, exc.undone, exc.leftovers + tuple(leftovers), exc.restore or restore)
-    return WriteFailed(target, True, tuple(leftovers), restore) if isinstance(exc, OSError) else None
+        return WriteFailed(exc.path, exc.undone, exc.leftovers + tuple(paths), exc.restores + tuple(undoing))
+    return WriteFailed(target, True, paths, undoing) if isinstance(exc, OSError) else None
 
 
 def _put_back(target: Path, previous: Path, swapped: bool, existed: bool, created: "list[Path]") -> PutBack:
@@ -281,6 +277,19 @@ def _swapped_back(target: Path, previous: Path, swapped: bool) -> "tuple[BaseExc
     return None
 
 
+def remove_installed(tree: Path, names: "list[str]") -> Leftovers:
+    """Remove each of NAMES from TREE as far as it goes (`removed`), then
+    every directory of TREE left empty, TREE included: a file kept (a
+    machine-local one, one that could not be removed) keeps its directory.
+    Returns what could not be removed, each with its error."""
+    if not tree.is_dir():
+        return []
+    stuck = removed([tree / name for name in names])
+    directories = sorted((path for path in tree.rglob("*") if path.is_dir()), key=lambda path: len(path.parts))
+    _remove_directories([*reversed(directories), tree])
+    return stuck
+
+
 def _remove_directories(created: "list[Path]") -> bool:
     """Remove the (empty) directories CREATED, deepest first; whether all went."""
     for path in created:
@@ -299,31 +308,73 @@ def _listing(target: Path) -> "list[str] | None":
     return sorted(os.listdir(target)) if target.is_dir() else None
 
 
-def _move_into_place(staging: Path, target: Path, host_dirs: "list[str]", writing: "list[Path]") -> None:
+def _move_into_place(target: Path, host_dirs: "list[str]", state: dict) -> None:
     """Move each staged tree into `target`, undoing the moves if one fails
-    or is interrupted. `writing[0]` is kept on the tree being moved."""
+    or is interrupted (what cannot be removed goes to `state["stuck"]`).
+    `state["writing"]` is kept on the tree being moved."""
     moved = []
     try:
         for host_dir in host_dirs:
-            writing[0] = target / host_dir
-            os.replace(staging / host_dir, writing[0])
-            moved.append(writing[0])
+            state["writing"] = target / host_dir
+            os.replace(state["staging"] / host_dir, state["writing"])
+            moved.append(state["writing"])
     except BaseException:
-        for path in moved:
-            shutil.rmtree(path, ignore_errors=True)
+        state["stuck"] += removed(moved)
         raise
 
 
-def _stage_failure(
-    target: Path, reason: str, found: "list[str] | None", staging: "Path | None", created: "list[Path]"
-) -> str:
-    """Undo a failed `stage_all` and name the failure, and whether it was undone."""
-    if staging is not None:
-        shutil.rmtree(staging, ignore_errors=True)
+def _stage_failure(target: Path, reason: str, found: "list[str] | None", created: "list[Path]", state: dict) -> str:
+    """Undo a failed `stage_all` and name the failure, and whether it was
+    undone: when it was not, every undo step that failed, with its error,
+    and every path left in or for `target`."""
+    stuck = state["stuck"] + removed([state["staging"]] if state["staging"] is not None else [])
     _remove_directories(created)
-    if _listing(target) == found and (found is not None or not os.path.lexists(target)):
+    if not stuck and _as_found(target, found):
         return f"--stage {target}: {reason}: nothing was staged: {target} is as it was"
-    return f"--stage {target}: {reason}, and {target} could not be put back as it was: look under it before staging again"
+    lines = [f"--stage {target}: {reason}, and {target} could not be put back as it was: look under it before staging again"]
+    lines += [f"  undoing it failed too: {describe_failure(error, path)}" for path, error in stuck]
+    left = _left_in(target, found, created)
+    if left:
+        lines.append(f"  left behind: {', '.join(str(path) for path in left)}")
+    return "\n".join(lines)
+
+
+def _as_found(target: Path, found: "list[str] | None") -> bool:
+    """Whether `target` holds what it held (FOUND), or is still absent."""
+    return _listing(target) == found and (found is not None or not os.path.lexists(target))
+
+
+def _left_in(target: Path, found: "list[str] | None", created: "list[Path]") -> "list[Path]":
+    """What a failed `--stage` left: each entry of `target` it did not hold,
+    and each directory made for it that is still there."""
+    new = sorted(set(_listing(target) or ()) - set(found or ()))
+    return [path for path in reversed(created) if os.path.lexists(path)] + [target / name for name in new]
+
+
+def say_removal(verb: str, files: int, entries: int, target: Path, registry: Path) -> None:
+    """What an uninstall removes (VERB "removed") or would remove: what it finds."""
+    if not files and not entries:
+        print(f"  nothing to remove: no shipped hook file in {target}, no entry of ours in {registry}")
+        return
+    if files:
+        print(f"  {verb} {files} shipped hook file(s) from {target}")
+    if entries:
+        print(f"  {verb} {entries} entr(y/ies) from {registry}")
+
+
+def say_unexpected(verbs: "tuple[str, str]", ours: "list[str]", foreign: "list[str]", target: Path) -> None:
+    """Each installed file this source does not ship: removed (or would be)
+    when a handler of ours runs it, else left where it is, and named."""
+    removing, leaving = verbs
+    for name in ours:
+        print(f"  {removing} {name} from {target}: not shipped by this repository, registered as ours")
+    for name in foreign:
+        print(f"  {leaving} {name} in {target}: not shipped by this repository, not registered as ours")
+
+
+def gone(names: "list[str]", stuck: "dict[str, BaseException]") -> "list[str]":
+    """NAMES without those still there (STUCK)."""
+    return [name for name in names if name not in stuck]
 
 
 #: Where each client of a run stands once one stopped it, by its outcome:
@@ -338,14 +389,14 @@ STOPPED = {
 def stopped_report(mode: str, clients: "tuple[str, ...]", index: int, failed: WriteFailed, cause) -> "list[str]":
     """The lines that name the failure that stopped CLIENTS at INDEX.
 
-    The error and the destination; when the put-back failed too, its error
-    and every path it left, under "left part way" (for one client as for
-    several); and, for several clients, where each one stands.
+    The error and the destination; when an undo step failed too, each
+    error; and where each client stands — for one client as for several,
+    whenever the run changed something it could not put back ("left part
+    way", every path left named with it).
     """
     lines = [f"--{mode} --client {clients[index]}: {describe_failure(cause, failed.path)}"]
-    if failed.restore is not None:
-        lines.append(f"  undoing it failed too: {describe_failure(*failed.restore)}")
-    if len(clients) > 1 or failed.leftovers:
+    lines += [f"  undoing it failed too: {describe_failure(*restore)}" for restore in failed.restores]
+    if len(clients) > 1 or not (failed.undone or failed.unchanged):
         lines += _standings(STOPPED[mode], clients, index, failed)
     return lines
 
@@ -380,33 +431,69 @@ def held(directories: "Iterable[Path]", exclusive: bool) -> Iterator[None]:
 
     Two runs that write never interleave (an uninstall removing the tree an
     install is renaming into place); a check never reads a half-written
-    install. The locks are taken in one order, so two runs cannot each hold
-    one the other waits for. Where the platform has no `flock` (Windows),
-    or a directory cannot be opened, the run is not locked.
+    install. A directory is locked once however it is spelled (a link to
+    it, its resolved path: one `(st_dev, st_ino)`), and the locks are taken
+    in one order, so a run never waits on itself and two runs cannot each
+    hold one the other waits for. A lock another run holds is waited for,
+    and the run says so. A lock that cannot be taken — the platform has no
+    `flock` (Windows), a directory cannot be read or opened, `flock` is
+    refused (`ENOLCK`, `EOPNOTSUPP`, `EBADF` on some network filesystems) —
+    leaves the whole run unlocked, and it says so once (`_lock_all`).
     """
-    descriptors = []
+    descriptors = _lock_all(directories, exclusive)
     try:
-        for directory in sorted(set(directories), key=str):
-            descriptor = _locked(directory, exclusive)
-            if descriptor is not None:
-                descriptors.append(descriptor)
         yield
     finally:
-        for descriptor in reversed(descriptors):
-            os.close(descriptor)
+        _release(descriptors)
 
 
-def _locked(directory: Path, exclusive: bool) -> "int | None":
-    """A descriptor of DIRECTORY holding its lock, or `None` where none can be held."""
+def _lock_all(directories: "Iterable[Path]", exclusive: bool) -> "list[int]":
+    """The descriptors holding the lock on each distinct directory of
+    DIRECTORIES; none, said once on stderr, when one cannot be taken."""
     if fcntl is None:
-        return None
+        print("not locked: this platform has no flock", file=sys.stderr)
+        return []
+    taken: "list[int]" = []
+    waiting = [False]
+    directory = None
     try:
-        descriptor = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    except OSError:
-        return None
+        for directory in _distinct(directories):
+            taken.append(os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)))
+            _lock(taken[-1], exclusive, waiting)
+    except OSError as exc:
+        _release(taken)
+        print(f"not locked: {describe_failure(exc, directory or _named(exc))}", file=sys.stderr)
+        return []
+    return taken
+
+
+def _named(exc: OSError) -> Path:
+    """The path an `OSError` names, else HOME: every run locks it."""
+    return Path(os.fsdecode(exc.filename)) if exc.filename is not None else Path.home()
+
+
+def _distinct(directories: "Iterable[Path]") -> "list[Path]":
+    """One spelling of each directory of DIRECTORIES, by identity (a link
+    and its target are one), in the order of their identities."""
+    found: "dict[tuple[int, int], Path]" = {}
+    for directory in directories:
+        status = os.stat(directory)
+        found.setdefault((status.st_dev, status.st_ino), directory)
+    return [found[identity] for identity in sorted(found)]
+
+
+def _lock(descriptor: int, exclusive: bool, waiting: "list[bool]") -> None:
+    """Lock DESCRIPTOR; when another run holds it, say so (once) and wait."""
+    operation = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
-    except BaseException:
+        fcntl.flock(descriptor, operation | fcntl.LOCK_NB)
+    except BlockingIOError:
+        if not waiting[0]:
+            print("waiting for another run of sync-agent-hooks", file=sys.stderr)
+            waiting[0] = True
+        fcntl.flock(descriptor, operation)
+
+
+def _release(descriptors: "list[int]") -> None:
+    for descriptor in reversed(descriptors):
         os.close(descriptor)
-        raise
-    return descriptor

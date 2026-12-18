@@ -572,7 +572,6 @@ def print_plan(plan: dict) -> None:
         print("  (aucune — déjà à jour)")
 
 
-
 # ---------------------------------------------------------------------------
 # PR-B: apply
 # ---------------------------------------------------------------------------
@@ -1159,16 +1158,19 @@ def _hook_root_env(client: str, plan: dict):
 
 def _deploy_hooks(sync: types.ModuleType, client: str, plan: dict) -> str:
     """Install CLIENT's hooks in process; a refusal's own words are its status
-    (a malformed registry is named by the installer's one reader)."""
-    said = io.StringIO()
+    (a malformed registry is named by the installer's one reader), and an
+    install that succeeded shows every line the installer said under it (a
+    file it left behind, a run it was not locked against)."""
+    told, said = io.StringIO(), io.StringIO()
     try:
-        with _hook_root_env(client, plan), contextlib.redirect_stdout(io.StringIO()), \
+        with _hook_root_env(client, plan), contextlib.redirect_stdout(told), \
                 contextlib.redirect_stderr(said):
             rc = sync.main(["--install", "--client", client])
     except (OSError, SystemExit, ValueError) as e:
         return f"hooks {client}: FAILED: {e}"
     if rc == 0:
-        return f"hooks {client}: ok"
+        lines = (line.strip() for line in (told.getvalue() + said.getvalue()).splitlines())
+        return "\n".join([f"hooks {client}: ok", *(f"    {line}" for line in lines if line)])
     detail = " ".join(said.getvalue().split())
     return f"hooks {client}: FAILED (exit {rc})" + (f": {detail}" if detail else "")
 

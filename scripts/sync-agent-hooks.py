@@ -96,6 +96,7 @@ from agent_hooks_registry import (  # noqa: E402,F401
     merge_entries,
     owned_hooks,
     read_settings,
+    registered_scripts,
     settings_path,
     settings_refusal,
     settings_write_target,
@@ -109,8 +110,12 @@ from agent_hooks_staging import (  # noqa: E402
     WriteFailed,
     held,
     leftover_report,
+    gone,
     nearest_existing,
+    remove_installed,
     replace_tree,
+    say_removal,
+    say_unexpected,
     stage_all,
     stage_refusal,
     stopped_report,
@@ -289,7 +294,8 @@ def script_state(script: str, client: str = "claude") -> str:
 
 
 def extra_installed_files(client: str = "claude") -> "list[str]":
-    """Installed files the repo does not ship, minus the permitted local layer."""
+    """Installed files the repo does not ship, minus the permitted local layer:
+    the one set `--check` reports as unexpected and `--uninstall` names."""
     target = hooks_target(client)
     if not target.is_dir():
         return []
@@ -331,30 +337,18 @@ def our_entry_count(document: dict, client: str = "claude") -> int:
     return sum(len(owned_hooks(entries, client)) for entries in document.get("hooks", {}).values())
 
 
-def uninstall_scripts(client: str = "claude") -> None:
-    """Remove shipped files while preserving machine-local files."""
-    target = hooks_write_target(client)
-    if not target.is_dir():
-        return
-    for relative in source_files(client):
-        path = target / relative
-        if path.is_file() or path.is_symlink():
-            path.unlink()
-    for directory in sorted(
-        (path for path in target.rglob("*") if path.is_dir()),
-        key=lambda path: len(path.parts),
-        reverse=True,
-    ):
-        _remove_if_empty(directory)
-    _remove_if_empty(target)
+def uninstall_scripts(client: str, names: "list[str]") -> Leftovers:
+    """Remove NAMES from CLIENT's installed tree as far as it goes, keeping
+    machine-local files; what could not be removed (`remove_installed`)."""
+    return remove_installed(hooks_write_target(client), names)
 
 
-def _remove_if_empty(directory: Path) -> None:
-    """Remove DIRECTORY when nothing is left in it (a local file keeps it)."""
-    try:
-        directory.rmdir()
-    except OSError:
-        pass
+def unexpected_files(client: str, document: dict) -> "tuple[list[str], list[str]]":
+    """The installed files this source does not ship (`extra_installed_files`),
+    split: those a handler of ours in DOCUMENT runs, then the others."""
+    ours = registered_scripts(document, client)
+    extras = extra_installed_files(client)
+    return [name for name in extras if name in ours], [name for name in extras if name not in ours]
 
 
 def collect_states(client: str = "claude") -> "tuple[list[str], list[str], list[str]]":
@@ -575,8 +569,10 @@ def run_uninstall(dry_run: bool, client: str = "claude") -> int:
     hooks_write_target(client)
     document = read_settings(client)
     files, entries = installed_shipped_files(client), our_entry_count(document, client)
+    ours, foreign = unexpected_files(client, document)
     if dry_run:
-        _say_removal("would remove", files, entries, target, registry)
+        say_removal("would remove", len(files), entries, target, registry)
+        say_unexpected(("would remove", "would leave"), ours, foreign, target)
         for name in LOCAL_FILES:
             if (target / name).is_file():
                 print(f"  would preserve machine-local {name}")
@@ -586,22 +582,45 @@ def run_uninstall(dry_run: bool, client: str = "claude") -> int:
     if entries:
         with _writing(registry, undone=True):
             left = write_settings(strip_entries(document, client), client)
-    with _writing(target):
-        uninstall_scripts(client)
-    _say_removal("removed", files, entries, target, registry)
+    _uninstall_files(client, (files, ours, foreign), entries, left)
     _say_leftovers(left)
     return 0
 
 
-def _say_removal(verb: str, files: "list[str]", entries: int, target: Path, registry: Path) -> None:
-    """What an uninstall removes (VERB "removed") or would remove: what it finds."""
-    if not files and not entries:
-        print(f"  nothing to remove: no shipped hook file in {target}, no entry of ours in {registry}")
-        return
-    if files:
-        print(f"  {verb} {len(files)} shipped hook file(s) from {target}")
-    if entries:
-        print(f"  {verb} {entries} entr(y/ies) from {registry}")
+def _uninstall_files(client: str, found: "tuple[list[str], list[str], list[str]]", entries: int, left: Leftovers) -> None:
+    """Remove the shipped files of CLIENT's tree, and the unexpected ones a
+    handler of ours ran, then say what went; when one could not be removed,
+    raise how the uninstall stands (`_raise_left_part_way`)."""
+    files, ours, foreign = found
+    stuck = _removed_files(client, files + ours)
+    gone_files, gone_ours = gone(files, stuck), gone(ours, stuck)
+    changed = bool(gone_files or gone_ours or entries)
+    if changed or not stuck:
+        say_removal("removed", len(gone_files), entries, hooks_target(client), settings_path(client))
+    say_unexpected(("removed", "left"), gone_ours, foreign, hooks_target(client))
+    if stuck:
+        _raise_left_part_way(client, stuck, left, changed)
+
+
+def _removed_files(client: str, names: "list[str]") -> "dict[str, BaseException]":
+    """Remove NAMES from CLIENT's tree; each one still there, with the error
+    that kept it (a failure that names none keeps every one still there)."""
+    tree = hooks_write_target(client)
+    try:
+        stuck = {str(path.relative_to(tree)): error for path, error in uninstall_scripts(client, names)}
+    except OSError as exc:
+        stuck = {name: exc for name in names if os.path.lexists(tree / name)}
+        stuck = stuck or {"": exc}
+    return stuck
+
+
+def _raise_left_part_way(client: str, stuck: "dict[str, BaseException]", left: Leftovers, changed: bool) -> None:
+    """Raise what kept an uninstall from removing every file: left part way,
+    every path left named, once it changed something; unchanged otherwise."""
+    tree = hooks_write_target(client)
+    leftovers = [tree / name for name in stuck if name] + [path for path, _error in left]
+    failed = WriteFailed(hooks_target(client), False, leftovers if changed else (), unchanged=not changed)
+    raise failed from next(iter(stuck.values()))
 
 
 def stage_refusals(raw: str, clients: "tuple[str, ...]") -> "list[str]":
@@ -637,14 +656,14 @@ def run_stage(raw: str, clients: "tuple[str, ...]" = tuple(HOST_DIRS), dry_run: 
     if refusals:
         return 1
     target = Path(raw)
-    if not dry_run:
-        failure = stage_all(target, clients, stage_source)
-        if failure is not None:
-            print(failure, file=sys.stderr)
-            return 1
+    failure, left = stage_all(target, clients, stage_source) if not dry_run else (None, [])
+    if failure is not None:
+        print(failure, file=sys.stderr)
+        return 1
     for client in clients:
         verb = "would stage" if dry_run else "staged"
         print(f"  {verb} {HOST_DIRS[client]}" + (f" under {target}" if dry_run else ""))
+    _say_leftovers(left)
     return 0
 
 

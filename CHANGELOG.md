@@ -2836,8 +2836,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   counts it would remove, not what it removed; an uninstall without the
   repository's hook source tree removed the registry entries and the
   composed `lib/common.sh` only, left the other hook files, and exited 0;
-  and two runs at once could interleave, ending in a traceback with one
-  client half written. Now:
+  `--uninstall` left an installed file this repository does not ship
+  without a word; `--stage DIR` could leave its hidden `.staging-*`
+  directory in `DIR` and still say `staged`; two runs at once could
+  interleave, ending in a traceback with one client half written; and the
+  install wizard said `hooks <client>: ok` whatever the installer said.
+  Now:
   - A failed read or write is one message, exit 1, in `--install`,
     `--uninstall` and `--check`: the mode and client given, the error's own reason (for a failed copy, the first
     file's, such as `No space left on device`, without its path or error
@@ -2850,16 +2854,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `.velesdb-backup` written for this run is removed, and one that was
     already there is kept as it was). An uninstall rewrites the registry
     first, undone the same way when it fails; a failure removing the hook
-    files after it is reported as `left part way`. When undoing fails too, the message
-    adds `undoing it failed too: <reason> (<path>)` and names every file
-    left behind — the kept backup, a fresh `.velesdb-backup`, a staged
-    registry, the `.previous-*` hook tree with `LOCAL.md` — and the client
-    is listed as `left part way`, never as rolled back.
-  - `--client all` stopped by a failure lists, after the message, the
-    clients done (`installed`, `uninstalled` or `checked`), the one that
-    failed (`rolled back`, `unchanged` when nothing was written or a read
-    failed, or `left part way` with what it left), and those not reached
-    (`not attempted`, or for `--check`, `not checked`).
+    files after it removes what it can and names every file it could not
+    (`left part way: codex (left behind: <path>, …)`). Every undo step is
+    checked — removing the staged hook tree (`.<tree>.staging-<pid>`), a
+    staged registry, the placeholder a backup is set aside to
+    (`.velesdb-backup.kept-*`), a fresh `.velesdb-backup`, and putting the
+    `.previous-*` hook tree or the backup back. When one fails, the message
+    keeps the write's own error first, adds `undoing it failed too: <reason>
+    (<path>)` for each step that failed, and names every file left behind;
+    the client is listed as `left part way`, and `rolled back` is said only
+    when nothing is left.
+  - A run stopped by a failure lists, after the message, where each client
+    stands: the clients done (`installed`, `uninstalled` or `checked`), the
+    one that failed (`rolled back`, `unchanged` when nothing was written or
+    a read failed, or `left part way` with what it left), and those not
+    reached (`not attempted`, or for `--check`, `not checked`). A run on one
+    client lists it too whenever it changed something it could not put
+    back: an uninstall that removed the registry entries and then could not
+    remove a hook file says `removed …` for what went and `left part way`
+    with the files it left.
   - Cleanup after a write has succeeded is best effort: a backup or a
     previous hook tree that cannot be removed never undoes the write; the
     run exits 0 and prints `left behind, could not be removed: <reason>
@@ -2873,14 +2886,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     repository has no <host> hook tree: the hook files an install put in
     place cannot be named without it, so nothing was removed`. The other
     modes refuse a missing source tree with the same first sentence.
+  - `--uninstall` and its dry run name every file in the installed hook
+    tree that this repository does not ship — the files `--check` reports
+    as `unexpected` — and remove one only when a handler of ours in the
+    registry runs it from that tree (`removed <name> from <tree>: not
+    shipped by this repository, registered as ours`); any other is left
+    where it is and named (`left <name> in <tree>: not shipped by this
+    repository, not registered as ours`). `LOCAL.md` is kept, as before.
+  - `--stage DIR` names a staging directory it could not remove once the
+    trees are in place (`left behind, could not be removed: <reason>
+    (<path>)`, exit 0), and a failed stage whose undo failed names each
+    failed step and every path it left in `DIR` instead of saying `DIR`
+    is as it was.
   - `--check` refuses a shared library that is malformed or not UTF-8 by
     name before comparing anything, as an install does; one that was not
     UTF-8 ended it in a traceback.
   - Two runs never interleave: each holds an advisory lock (`flock`) on
     HOME and on each client root outside it (or the nearest directory of
-    it that exists) — exclusive for `--install`
-    and `--uninstall`, shared for `--check` — and waits for the other to
-    finish. Where `flock` is unavailable (Windows), runs are not locked.
+    it that exists) — exclusive for `--install` and `--uninstall`, shared
+    for `--check`. A directory is locked once however it is spelled (a
+    symbolic-link HOME and a `CODEX_HOME` spelled with the resolved path
+    are one directory), so a run never waits on itself. A run that finds
+    the lock held says `waiting for another run of sync-agent-hooks` on
+    stderr and waits for the other to finish. A run is not locked, and
+    says `not locked: <reason> (<path>)` once on stderr before going on,
+    in exactly these cases: the platform has no `flock` (Windows: `not
+    locked: this platform has no flock`), a lock directory cannot be read
+    or opened, or `flock` refuses it (`EBADF`, `ENOLCK`, `EOPNOTSUPP`, as
+    some network filesystems do); it never ends in a traceback.
+  - The install wizard shows every line the hooks installer printed under
+    `hooks <client>: ok` — what it installed, a file it left behind, a run
+    it was not locked against — instead of a bare `ok`.
 
 - **Integrations: the tables and test commands say what the packages do**
   (integrations, 2026-12-14). `integrations/README.md` described payloads
