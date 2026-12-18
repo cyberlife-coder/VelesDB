@@ -284,7 +284,7 @@ class WindowsLockHolderTests(unittest.TestCase):
     def test_tasklist_answers_when_powershell_does_not(self):
         nameless = json.dumps({"ProcessId": 900, "CommandLine": None})
         for answer in ("", "not json", nameless, json.dumps({"ProcessId": 0, "CommandLine": "vm"}),
-                       mod.subprocess.TimeoutExpired("pwsh", 15)):
+                       json.dumps({"ProcessId": "x", "CommandLine": "vm"}), mod.subprocess.TimeoutExpired("pwsh", 15)):
             with self.subTest(answer=answer):
                 found, ran = self.holder({"pwsh": answer, "tasklist": self.TASKLIST})
                 self.assertEqual(found, (1234, "velesdb-memory.exe"))
