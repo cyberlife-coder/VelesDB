@@ -1572,6 +1572,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **LlamaIndex `delete(ref_doc_id)` removes every node whatever the
+  ceiling** (LlamaIndex, 2026-12-18). It read a document's nodes in pages
+  of `LIMIT 1000`: on a database whose `search.max_results` was below
+  1,000 the read was refused and the delete raised, and on velesdb 8.2.0
+  and older, which cut the page to the ceiling, it stopped after the first
+  short page and left the rest. It now pages at the `search.max_results`
+  of the `config` the store opened its database with (1,000 when none is
+  given) until a page comes back short.
+
 - **A vector write behind an unreplayable WAL survives the next open** (core,
   2026-12-13). A `vectors.wal` in which the scan from its first byte
   reaches no CRC-valid record — a pre-CRC legacy
