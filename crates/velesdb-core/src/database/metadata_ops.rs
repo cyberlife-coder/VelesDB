@@ -12,9 +12,12 @@ impl Database {
     ///
     /// Returns an error if a collection with the same name already exists.
     ///
-    /// Returns [`Error::Storage`](crate::Error::Storage) if the name's directory holds a
-    /// collection that could not be opened; the message says why, and
-    /// [`Database::delete_collection`] is the way out.
+    /// Returns [`Error::CollectionUnopenable`](crate::Error::CollectionUnopenable)
+    /// if the name's directory holds a collection that could not be opened —
+    /// the message says why, and [`Database::delete_collection`] is the way
+    /// out — or is no collection: no `config.json`, no create's marker. The
+    /// message names the directory, which is left as it is; moving it away
+    /// frees the name.
     pub fn create_metadata_collection(&self, name: &str) -> Result<()> {
         let mut reserved = self.reserve_collection_name(name)?;
         let path = reserved.directory()?;

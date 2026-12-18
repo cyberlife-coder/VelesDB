@@ -279,9 +279,12 @@ impl Database {
     /// # Ok::<(), velesdb_core::Error>(())
     /// ```
     ///
-    /// Returns [`Error::Storage`](crate::Error::Storage) if the name's directory holds a
-    /// collection that could not be opened; the message says why, and
-    /// [`Database::delete_collection`] is the way out.
+    /// Returns [`Error::CollectionUnopenable`](crate::Error::CollectionUnopenable)
+    /// if the name's directory holds a collection that could not be opened —
+    /// the message says why, and [`Database::delete_collection`] is the way
+    /// out — or is no collection: no `config.json`, no create's marker. The
+    /// message names the directory, which is left as it is; moving it away
+    /// frees the name.
     pub fn create_collection(
         &self,
         name: &str,
@@ -297,9 +300,12 @@ impl Database {
     ///
     /// Returns an error if a collection with the same name already exists.
     ///
-    /// Returns [`Error::Storage`](crate::Error::Storage) if the name's directory holds a
-    /// collection that could not be opened; the message says why, and
-    /// [`Database::delete_collection`] is the way out.
+    /// Returns [`Error::CollectionUnopenable`](crate::Error::CollectionUnopenable)
+    /// if the name's directory holds a collection that could not be opened —
+    /// the message says why, and [`Database::delete_collection`] is the way
+    /// out — or is no collection: no `config.json`, no create's marker. The
+    /// message names the directory, which is left as it is; moving it away
+    /// frees the name.
     pub fn create_collection_with_options(
         &self,
         name: &str,
@@ -544,9 +550,11 @@ impl Database {
     /// - [`Error::CollectionNotFound`] if no registry holds the name and no
     ///   open of its directory failed. A directory copied in while the
     ///   database runs, which no getter has asked for yet, is not found.
-    /// - [`Error::Storage`] if the collection cannot be opened and its
-    ///   directory is a link: nothing is moved or removed, and the message
-    ///   says why the open failed.
+    /// - [`Error::CollectionUnopenable`] if the collection cannot be opened
+    ///   and its directory is a link: nothing is moved or removed, and the
+    ///   message says why the open failed. The same error if the name's
+    ///   directory is no collection — no `config.json`, no create's marker:
+    ///   it is left as it is, and the message names it.
     /// - [`Error::Io`] if the directory cannot be removed, or moved aside.
     pub fn delete_collection(&self, name: &str) -> Result<()> {
         crate::validation::validate_collection_name(name)?;
@@ -607,9 +615,12 @@ impl Database {
     ///
     /// Returns an error if a collection with the same name already exists.
     ///
-    /// Returns [`Error::Storage`](crate::Error::Storage) if the name's directory holds a
-    /// collection that could not be opened; the message says why, and
-    /// [`Database::delete_collection`] is the way out.
+    /// Returns [`Error::CollectionUnopenable`](crate::Error::CollectionUnopenable)
+    /// if the name's directory holds a collection that could not be opened —
+    /// the message says why, and [`Database::delete_collection`] is the way
+    /// out — or is no collection: no `config.json`, no create's marker. The
+    /// message names the directory, which is left as it is; moving it away
+    /// frees the name.
     pub fn create_collection_typed(
         &self,
         name: &str,

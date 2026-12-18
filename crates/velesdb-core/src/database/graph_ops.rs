@@ -12,9 +12,12 @@ impl Database {
     ///
     /// Returns an error if a collection with the same name already exists.
     ///
-    /// Returns [`Error::Storage`](crate::Error::Storage) if the name's directory holds a
-    /// collection that could not be opened; the message says why, and
-    /// [`Database::delete_collection`] is the way out.
+    /// Returns [`Error::CollectionUnopenable`](crate::Error::CollectionUnopenable)
+    /// if the name's directory holds a collection that could not be opened —
+    /// the message says why, and [`Database::delete_collection`] is the way
+    /// out — or is no collection: no `config.json`, no create's marker. The
+    /// message names the directory, which is left as it is; moving it away
+    /// frees the name.
     pub fn create_graph_collection(
         &self,
         name: &str,
@@ -46,9 +49,12 @@ impl Database {
     ///
     /// Returns an error if a collection with the same name already exists.
     ///
-    /// Returns [`Error::Storage`](crate::Error::Storage) if the name's directory holds a
-    /// collection that could not be opened; the message says why, and
-    /// [`Database::delete_collection`] is the way out.
+    /// Returns [`Error::CollectionUnopenable`](crate::Error::CollectionUnopenable)
+    /// if the name's directory holds a collection that could not be opened —
+    /// the message says why, and [`Database::delete_collection`] is the way
+    /// out — or is no collection: no `config.json`, no create's marker. The
+    /// message names the directory, which is left as it is; moving it away
+    /// frees the name.
     pub fn create_graph_collection_with_embeddings(
         &self,
         name: &str,

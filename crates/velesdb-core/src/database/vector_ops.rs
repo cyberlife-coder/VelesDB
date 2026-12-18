@@ -85,9 +85,12 @@ impl Database {
     ///
     /// Returns an error if a collection with the same name already exists.
     ///
-    /// Returns [`Error::Storage`](crate::Error::Storage) if the name's directory holds a
-    /// collection that could not be opened; the message says why, and
-    /// [`Database::delete_collection`] is the way out.
+    /// Returns [`Error::CollectionUnopenable`](crate::Error::CollectionUnopenable)
+    /// if the name's directory holds a collection that could not be opened —
+    /// the message says why, and [`Database::delete_collection`] is the way
+    /// out — or is no collection: no `config.json`, no create's marker. The
+    /// message names the directory, which is left as it is; moving it away
+    /// frees the name.
     pub fn create_vector_collection(
         &self,
         name: &str,
@@ -104,9 +107,12 @@ impl Database {
     /// Returns an error if a collection with the same name already exists
     /// or if the dimension exceeds the configured `max_dimensions` limit.
     ///
-    /// Returns [`Error::Storage`](crate::Error::Storage) if the name's directory holds a
-    /// collection that could not be opened; the message says why, and
-    /// [`Database::delete_collection`] is the way out.
+    /// Returns [`Error::CollectionUnopenable`](crate::Error::CollectionUnopenable)
+    /// if the name's directory holds a collection that could not be opened —
+    /// the message says why, and [`Database::delete_collection`] is the way
+    /// out — or is no collection: no `config.json`, no create's marker. The
+    /// message names the directory, which is left as it is; moving it away
+    /// frees the name.
     pub fn create_vector_collection_with_options(
         &self,
         name: &str,
@@ -268,9 +274,12 @@ impl Database {
     /// Returns an error if a collection with the same name already exists
     /// or if the underlying directory cannot be created.
     ///
-    /// Returns [`Error::Storage`](crate::Error::Storage) if the name's directory holds a
-    /// collection that could not be opened; the message says why, and
-    /// [`Database::delete_collection`] is the way out.
+    /// Returns [`Error::CollectionUnopenable`](crate::Error::CollectionUnopenable)
+    /// if the name's directory holds a collection that could not be opened —
+    /// the message says why, and [`Database::delete_collection`] is the way
+    /// out — or is no collection: no `config.json`, no create's marker. The
+    /// message names the directory, which is left as it is; moving it away
+    /// frees the name.
     pub fn create_vector_collection_with_params(
         &self,
         name: &str,
