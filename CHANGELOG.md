@@ -1410,7 +1410,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   between it and its neighbours used to go with it), and a new entry goes
   after the previous member's own comment instead of taking it over. An empty
   JSON config, or one of comments only, is an empty document: read as holding
-  no entry (it used to be refused) and written with its comments kept. TOML tables are found by their parsed header, however it is spelled
+  no entry (it used to be refused) and written with its comments kept. An entry
+  that cannot be written as UTF-8 (a variable or path of undecodable bytes)
+  refuses its harness by name, where it used to stop the wizard with a
+  traceback. TOML tables are found by their parsed header, however it is spelled
   and never inside a string: Codex's entry is its `[mcp_servers.velesdb-memory]`
   table with its sub-tables (the `.env` one `codex mcp add --env` writes used
   to be refused), and Vibe's is the server whose parsed name is

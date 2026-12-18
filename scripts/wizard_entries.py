@@ -29,8 +29,8 @@ import wizard_bridge
 import wizard_embedder
 import wizard_json
 import wizard_toml
-from wizard_mcp_config import (JSON_LAYOUTS, SERVER, Unrewritable, entry_section, json_document, json_entry,
-                               read_config, toml_document, vibe_server)
+from wizard_mcp_config import (JSON_LAYOUTS, SERVER, Unreadable, Unrewritable, entry_section, json_document,
+                               json_entry, read_config, toml_document, vibe_server)
 
 
 class Target(NamedTuple):
@@ -163,18 +163,27 @@ def entry_for(kind: str, target: Target, old: object) -> dict:
 def rewrite(kind: str, path: Path, target: Target) -> bytes:
     """The bytes of the config at PATH with its velesdb-memory entry set for
     TARGET: created from the renderer when there is no file. Raises
-    Unreadable or Unrewritable (see the module docstring)."""
+    Unreadable or Unrewritable (see the module docstring); Unreadable, too,
+    for an entry that cannot be written as UTF-8 (a variable or a path of
+    bytes Python read with surrogates)."""
     config = read_config(path)
-    created = not path.exists()
+    try:
+        return config.encode(_rewritten(kind, config.text, path, target))
+    except UnicodeEncodeError as e:
+        raise Unreadable(f"{path}: the {SERVER} entry cannot be written as UTF-8 "
+                         f"({e.object[e.start:e.end]!r} in it)") from None
+
+
+def _rewritten(kind: str, text: str, path: Path, target: Target) -> str:
     if kind in JSON_LAYOUTS:
-        return config.encode(_json_rewrite(kind, config.text, path, target))
+        return _json_rewrite(kind, text, path, target)
+    created = not path.exists()
+    table = toml_document(text, path, kind) if not created else {}
     if kind == "codex-toml":
-        table = toml_document(config.text, path, kind) if not created else {}
         entry = entry_for(kind, target, table.get("mcp_servers", {}).get(SERVER))
-        return config.encode(wizard_toml.rewrite_codex(config.text, table, entry, created))
-    table = toml_document(config.text, path, kind) if not created else {}
+        return wizard_toml.rewrite_codex(text, table, entry, created)
     entry = entry_for(kind, target, vibe_server(table, path))
-    return config.encode(wizard_toml.rewrite_vibe(config.text, table, entry, created))
+    return wizard_toml.rewrite_vibe(text, table, entry, created)
 
 
 def _json_rewrite(kind: str, text: str, path: Path, target: Target) -> str:

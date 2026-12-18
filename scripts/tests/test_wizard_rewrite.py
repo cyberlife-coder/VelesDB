@@ -247,6 +247,19 @@ class ByteRewriteTests(_Rewrites):
         self.assertNotIn("\n", after.replace("\r\n", ""))
 
 
+    def test_an_entry_that_cannot_be_written_as_utf8_refuses_its_harness_by_name(self):
+        """A variable or path that is not UTF-8 (a lone surrogate, as Python
+        reads undecodable bytes) refuses that harness, its config untouched."""
+        for kind in ("cursor-json", "zed-context-servers", "codex-toml", "vibe-toml"):
+            with self.subTest(kind=kind):
+                cfg = self.root / f"{kind}.cfg"
+                harness = {"name": kind, "kind": kind, "config": str(cfg), "installed": True}
+                status = mod.wire_harness(harness, "stdio", str(self.bin), 18090, {"VELESDB_MEMORY_PATH": "/s\udcff"},
+                                          dry=False)
+                self.assertEqual(status, f"{kind}: REFUSED — {cfg}: the velesdb-memory entry cannot be written "
+                                         f"as UTF-8 ('\\udcff' in it) — config untouched")
+                self.assertFalse(cfg.exists())
+
 @NEEDS_TOMLLIB
 class CodexTomlRewriteTests(_Rewrites):
     def parsed(self, data: bytes) -> dict:
