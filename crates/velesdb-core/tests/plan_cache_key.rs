@@ -7,6 +7,10 @@
 //!   whether the target comes from the parameter or from a handle's scope.
 //! - A parameter that picks no collection is no part of a plan (a plan binds
 //!   none), so it never costs a cached plan its hit.
+//! - A collection handle reads a statement scoped onto its collection
+//!   (`Database::scope_handle_read`), keeping the name its `FROM` was written
+//!   with as an alias; the plan never reads that alias, so the handle's read
+//!   and the same read through the database are one plan.
 #![cfg(feature = "persistence")]
 
 use std::collections::HashMap;
@@ -103,4 +107,53 @@ fn a_parameter_that_picks_no_collection_keeps_the_cached_plan() {
         Some(true),
         "the vector is bound, not planned"
     );
+}
+
+#[test]
+fn a_handle_read_compiles_the_plan_the_database_read_reuses() {
+    let (_dir, db) = fixture();
+    db.execute_handle_read(
+        "docs",
+        &parse("SELECT * FROM vectors WHERE x > 2 LIMIT 3"),
+        &Params::new(),
+    )
+    .expect("test: handle read");
+    let plan = db
+        .explain_query(&parse("SELECT * FROM docs WHERE x > 2 LIMIT 3"))
+        .expect("test: plan");
+    assert_eq!(plan.cache_hit, Some(true), "one read, one cached plan");
+}
+
+#[test]
+fn the_database_read_compiles_the_plan_a_handle_read_reuses() {
+    let (_dir, db) = fixture();
+    db.execute_query(
+        &parse("SELECT * FROM docs WHERE x > 2 LIMIT 3"),
+        &Params::new(),
+    )
+    .expect("test: execute");
+    let handle_form = parse("SELECT * FROM vectors WHERE x > 2 LIMIT 3");
+    let scoped = db
+        .scope_handle_read("docs", &handle_form)
+        .expect("test: scope");
+    let plan = db.explain_query(&scoped).expect("test: plan");
+    assert_eq!(plan.cache_hit, Some(true), "one read, one cached plan");
+}
+
+/// The alias is dropped from the key only because the plan never reads it:
+/// a qualified column the handle's statement writes is the statement's own
+/// text, and a different text is a different plan.
+#[test]
+fn a_qualified_column_is_still_part_of_the_plan() {
+    let (_dir, db) = fixture();
+    db.execute_handle_read(
+        "docs",
+        &parse("SELECT * FROM vectors WHERE vectors.x > 2 LIMIT 3"),
+        &Params::new(),
+    )
+    .expect("test: handle read");
+    let plan = db
+        .explain_query(&parse("SELECT * FROM docs WHERE x > 2 LIMIT 3"))
+        .expect("test: plan");
+    assert_eq!(plan.cache_hit, Some(false));
 }

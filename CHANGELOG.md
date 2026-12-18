@@ -1886,6 +1886,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NEAR` binds. No plan was reused across collections before: execution
   does not cache a MATCH plan.
 
+- **A collection handle's read and the database's read of the same
+  statement share one cached plan** (core; Python and mobile collection
+  handles, 2026-12-18). A handle scopes a statement onto its collection and
+  keeps the name its `FROM` was written with as an alias (`SELECT * FROM
+  vectors …` on `docs`), and the plan key serialised that alias, so
+  `Database.explain` reported `cache_hit: false` for the read a handle had
+  just run, and a handle's `explain` missed the plan the database had
+  cached. After: the key leaves out the names the `FROM` and JOIN sides go
+  by (`SelectStatement::from_alias`), which no plan reads, and
+  `Database::build_plan_key` returns one key for two statements that
+  differ in them alone. A column the statement qualifies with such a name
+  stays in its text, and in its key.
+
 - **VelesQL: a subquery in a `UNION` / `INTERSECT` / `EXCEPT` operand is
   resolved and gated** (core, 2026-12-18). The subquery resolver walked the
   first `SELECT` alone, so `SELECT … FROM a UNION SELECT … FROM b WHERE x <

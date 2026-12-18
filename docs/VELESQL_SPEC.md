@@ -2718,7 +2718,11 @@ MATCH or an aggregation). A plan is
 cached under what it depends on: the statement as the planner reads it, the
 schema, and the write and analyze generations of the collections it reads.
 A parameter is no part of a plan, except the `_collection` that names the
-collection a MATCH reads: two `_collection` values are two plans.
+collection a MATCH reads: two `_collection` values are two plans. The name a
+collection handle keeps for the `FROM` it scoped onto its collection is no
+part of a plan either, so a handle's read and the same read through the
+database share one cached plan; a column the statement qualifies with that
+name stays part of its text.
 
 #### Phase 2A enhancements (v1.13.0)
 

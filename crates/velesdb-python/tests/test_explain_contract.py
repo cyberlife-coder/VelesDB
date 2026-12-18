@@ -170,6 +170,13 @@ def test_a_handle_s_explain_reads_the_database_plan_cache(db):
     assert docs.explain(sql)["cache_hit"] is True
 
 
+def test_a_handle_read_compiles_the_plan_the_database_read_reuses(db):
+    """A handle's read, its ``FROM`` written with a placeholder name, is the
+    database's read of the handle's collection: one plan in the cache."""
+    db.get_collection("docs").query("SELECT * FROM vectors WHERE x > 2 LIMIT 3")
+    assert db.explain("SELECT * FROM docs WHERE x > 2 LIMIT 3")["cache_hit"] is True
+
+
 def test_a_handle_s_explain_takes_params_like_the_database(db):
     docs = db.get_collection("docs")
     sql = "SELECT * FROM docs WHERE vector NEAR $v LIMIT 2"

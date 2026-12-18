@@ -21,7 +21,10 @@ Moved out of `crates/velesdb-core/README.md` to keep that file under the
   statement as the planner reads it, the schema version, and the generations
   of the collections it reads. Parameters are not part of it (a plan binds
   none), except the `_collection` that names the collection a `MATCH` reads,
-  which is planned on that collection's statistics.
+  which is planned on that collection's statistics. The name a collection
+  handle keeps for the `FROM` it scoped onto its collection is not part of
+  it either, so a handle's read and the database's read of the same
+  statement share one plan.
 - **LRU eviction.** Capacity is bounded; least-recently-used plans are evicted
   when the cache is full.
 

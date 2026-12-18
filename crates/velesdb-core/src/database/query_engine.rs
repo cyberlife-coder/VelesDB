@@ -27,6 +27,15 @@ pub(crate) enum RawGateOutcome {
     Scope(AccessScope),
 }
 
+/// What a statement says that no plan reads, left out of its key: the names
+/// its `FROM` and JOIN sides go by (`SelectStatement::from_alias`). A
+/// collection handle scopes a statement onto its collection and keeps the
+/// name its `FROM` was written with as such a name
+/// ([`crate::velesql::scope_to_collection`]); the read is the database's
+/// read of that collection all the same, and so is its plan. A column the
+/// statement qualifies with a name stays in its text, and in the key.
+const UNPLANNED_FIELDS: &[&str] = &["from_alias"];
+
 /// Statement type classification for dispatch routing.
 enum StatementType<'a> {
     Admin(&'a AdminStatement),
@@ -145,6 +154,9 @@ impl Database {
     /// This is required because `FusionConfig::params` and
     /// `TrainStatement::params` are `HashMap`-backed; `serde_json` serialises
     /// them in hash-order, which is non-deterministic across invocations.
+    ///
+    /// The fields no plan reads ([`UNPLANNED_FIELDS`]) are left out, so two
+    /// statements that differ in them alone are one key.
     fn canonical_json(value: serde_json::Value) -> serde_json::Value {
         match value {
             serde_json::Value::Object(map) => {
@@ -156,6 +168,7 @@ impl Database {
                 // without any change to this function.
                 let sorted: serde_json::Map<String, serde_json::Value> = map
                     .into_iter()
+                    .filter(|(k, _)| !UNPLANNED_FIELDS.contains(&k.as_str()))
                     .map(|(k, v)| (k, Self::canonical_json(v)))
                     .collect::<std::collections::BTreeMap<_, _>>()
                     .into_iter()
