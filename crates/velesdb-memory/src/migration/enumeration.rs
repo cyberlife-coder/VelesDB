@@ -131,6 +131,11 @@ pub fn enumerate_page(
 /// Returns the batch and the cursor to pass next; `None` means the collection
 /// is exhausted.
 ///
+/// A page holds at most `db`'s `search.max_results` facts, whatever `batch`
+/// asks: core refuses a scroll page above that ceiling, and this walk is
+/// the memory's own, not a caller's request. A shorter page only means
+/// more of them.
+///
 /// # Errors
 /// Returns [`crate::MemoryError`] if the collection is absent, is of a kind
 /// that does not scroll, or if the scroll itself fails.
@@ -140,6 +145,7 @@ pub fn scroll_page(
     cursor: Option<u64>,
     batch: usize,
 ) -> Result<(Vec<RawFact>, Option<u64>), crate::MemoryError> {
+    let batch = batch.min(db.config().search.max_results).max(1);
     let any = db
         .get_any_collection(collection)
         .ok_or_else(|| not_found(format!("collection `{collection}` not found")))?;
