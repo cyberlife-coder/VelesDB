@@ -25,10 +25,13 @@ const DIM: usize = 32;
 const POINTS: u64 = 4_000;
 /// One id in `ANCHOR_STRIDE` is an anchor.
 const ANCHOR_STRIDE: u64 = 10;
+/// A dense anchor set (one id in two): a narrow beam still fills `K` from
+/// it, with other anchors than a wide one finds.
+const DENSE_STRIDE: u64 = 2;
 const K: usize = 10;
 /// The smallest `ef_search` a `[search]` section accepts.
 const LOW_EF: usize = 16;
-const QUERIES: u64 = 8;
+const QUERIES: u64 = 16;
 
 /// Deterministic pseudo-random coordinates: a fixture that changes between runs
 /// would make a recall-sensitive assertion flap.
@@ -46,12 +49,17 @@ fn vector(seed: u64) -> Vec<f32> {
 }
 
 fn fixture() -> (tempfile::TempDir, Collection, HashSet<u64>) {
+    strided_fixture(ANCHOR_STRIDE)
+}
+
+/// The corpus, one id in `stride` an anchor.
+fn strided_fixture(stride: u64) -> (tempfile::TempDir, Collection, HashSet<u64>) {
     let (dir, collection) = setup_collection(DIM);
     let points: Vec<Point> = (0..POINTS)
         .map(|id| Point::new(id, vector(id), None))
         .collect();
     collection.upsert(points).expect("test: upsert");
-    let anchors = (0..POINTS).filter(|id| id % ANCHOR_STRIDE == 0).collect();
+    let anchors = (0..POINTS).filter(|id| id.is_multiple_of(stride)).collect();
     (dir, collection, anchors)
 }
 
@@ -105,40 +113,52 @@ fn index_ids(
 /// narrow beam over a sparse anchor set leaves fewer than `K` anchors, and
 /// that short answer used to be the branch's too — 3 rows for `K = 10` with
 /// 400 anchors to choose from; the read now asks again and scans exactly,
-/// so it returns `K` anchors whatever the beam found.
+/// so it returns `K` anchors whatever the beam found. Over a dense anchor
+/// set the narrow beam fills `K` with other anchors than `Balanced` finds:
+/// the second control keeps the first assertion a pin, so a branch reading
+/// a hard-coded `Balanced` fails it.
 #[test]
 fn test_anchor_bitmap_search_follows_the_configured_search_quality() {
-    let (_dir, collection, anchors) = fixture();
-    let low = SearchQuality::Custom(LOW_EF);
-    collection.set_runtime_search_quality(low);
-    let read = collection
-        .index_read(&crate::collection::search::query::QuerySearchOptions::default())
-        .expect("test: index read");
-    assert_eq!(read.quality(), low, "the configured [search] quality");
-
-    let mut short = 0;
-    for (qi, query) in queries().iter().enumerate() {
-        let index = index_ids(&collection, query, &anchors, low);
-        let branch = anchored_ids(&collection, query, &anchors);
-        if index.len() == K {
+    let (mut short, mut pinned) = (0, 0);
+    for stride in [ANCHOR_STRIDE, DENSE_STRIDE] {
+        let (_dir, collection, anchors) = strided_fixture(stride);
+        let low = SearchQuality::Custom(LOW_EF);
+        collection.set_runtime_search_quality(low);
+        let read = collection
+            .index_read(&crate::collection::search::query::QuerySearchOptions::default())
+            .expect("test: index read");
+        assert_eq!(read.quality(), low, "the configured [search] quality");
+        for (qi, query) in queries().iter().enumerate() {
+            let index = index_ids(&collection, query, &anchors, low);
+            let branch = anchored_ids(&collection, query, &anchors);
+            if index.len() < K {
+                short += 1;
+                assert_eq!(
+                    branch.len(),
+                    K,
+                    "a short answer settled the read (query {qi})"
+                );
+                assert!(branch.iter().all(|id| anchors.contains(id)), "query {qi}");
+                continue;
+            }
+            if index != index_ids(&collection, query, &anchors, SearchQuality::Balanced) {
+                pinned += 1;
+            }
             assert_eq!(
                 branch, index,
                 "a full answer at the configured quality (query {qi})"
             );
-        } else {
-            short += 1;
-            assert_eq!(
-                branch.len(),
-                K,
-                "a short answer settled the read (query {qi})"
-            );
-            assert!(branch.iter().all(|id| anchors.contains(id)), "query {qi}");
         }
     }
     assert!(
         short > 0,
-        "CONTROL: ef_search={LOW_EF} must leave fewer than {K} anchors for at least one of \
-         {QUERIES} queries, or the short-answer assertion is vacuous"
+        "CONTROL: ef_search={LOW_EF} must leave fewer than {K} anchors for at least one query, \
+         or the short-answer assertion is vacuous"
+    );
+    assert!(
+        pinned > 0,
+        "CONTROL: ef_search={LOW_EF} must answer {K} anchors other than Balanced's for at least \
+         one query, or a branch that ignores the configured quality passes"
     );
 }
 
