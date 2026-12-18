@@ -233,21 +233,32 @@ fn an_order_ranks_every_admitted_row_past_the_ceiling() {
     for (sql, want) in cases {
         assert_eq!(ids(&col, &sql), want, "{sql}");
     }
+    // A page that reads past the deepest row any engine reads is refused,
+    // whether or not an index covers the order: the rows past the ceiling
+    // are reached by ordering, never by depth.
     let ceiling = top - PAST_CEILING;
     let crossing = format!("{all} ORDER BY price ASC LIMIT 3 OFFSET {}", ceiling - 1);
     let beyond = format!("{all} ORDER BY price DESC LIMIT 2 OFFSET {ceiling}");
-    let deep_pages = || (ids(&col, &crossing), ids(&col, &beyond));
-    let expected = (
-        vec![ceiling, ceiling + 1, ceiling + 2],
-        vec![PAST_CEILING, PAST_CEILING - 1],
-    );
-    assert_eq!(deep_pages(), expected, "unindexed");
+    let deep_pages_refused =
+        || refused_as_too_deep(&col, &crossing) && refused_as_too_deep(&col, &beyond);
+    assert!(deep_pages_refused(), "unindexed");
     col.create_index("price").expect("test: backfill price");
     assert_eq!(
         col.ordered_ids_if_covered("price", true, 0..1),
         Some(vec![top])
     );
-    assert_eq!(deep_pages(), expected, "covering index");
+    assert!(deep_pages_refused(), "covering index");
+}
+
+fn refused_as_too_deep(col: &Collection, sql: &str) -> bool {
+    let query = Parser::parse(sql).unwrap_or_else(|e| panic!("test: parse {sql}: {e}"));
+    match col.execute_query(&query, &HashMap::new()) {
+        Err(e) => e.to_string().contains("MAX_SELECT_LIMIT"),
+        Ok(rows) => panic!(
+            "{sql}: a page past the deepest row is refused, got {} rows",
+            rows.len()
+        ),
+    }
 }
 
 #[path = "ordered_scan_range_tests.rs"]

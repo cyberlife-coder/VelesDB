@@ -77,7 +77,8 @@ fn test_export_json_matches_pretty_serialized_records() {
     let (_db, col) = docs_collection(&dir);
     let out = dir.path().join("out.json");
 
-    let count = export_collection(&col, &out, ExportFormatArg::Json, true, None).unwrap();
+    let count =
+        export_collection(&col, &out, ExportFormatArg::Json, true, None, PAGE_SIZE).unwrap();
     assert_eq!(count, 3);
 
     // Same bytes as the historical `to_string_pretty(records)` shape.
@@ -94,7 +95,7 @@ fn test_export_jsonl_writes_one_object_per_line() {
     let (_db, col) = docs_collection(&dir);
     let out = dir.path().join("out.jsonl");
 
-    export_collection(&col, &out, ExportFormatArg::Jsonl, true, None).unwrap();
+    export_collection(&col, &out, ExportFormatArg::Jsonl, true, None, PAGE_SIZE).unwrap();
 
     let text = std::fs::read_to_string(&out).unwrap();
     let lines: Vec<&str> = text.lines().collect();
@@ -111,7 +112,7 @@ fn test_export_csv_round_trips_through_import() {
     let (_db, col) = docs_collection(&dir);
     let csv_path = dir.path().join("out.csv");
 
-    export_collection(&col, &csv_path, ExportFormatArg::Csv, true, None).unwrap();
+    export_collection(&col, &csv_path, ExportFormatArg::Csv, true, None, PAGE_SIZE).unwrap();
 
     let text = std::fs::read_to_string(&csv_path).unwrap();
     let mut lines = text.lines();
@@ -141,8 +142,15 @@ fn test_export_where_filters_rows() {
     let out = dir.path().join("filtered.jsonl");
     let filter = parse_where_filter("cat = 'tech'").unwrap();
 
-    let count =
-        export_collection(&col, &out, ExportFormatArg::Jsonl, false, Some(&filter)).unwrap();
+    let count = export_collection(
+        &col,
+        &out,
+        ExportFormatArg::Jsonl,
+        false,
+        Some(&filter),
+        PAGE_SIZE,
+    )
+    .unwrap();
     assert_eq!(count, 2);
 
     let text = std::fs::read_to_string(&out).unwrap();
@@ -158,8 +166,28 @@ fn test_export_empty_collection_writes_empty_json_array() {
     let col = db.get_vector_collection("empty").unwrap();
     let out = dir.path().join("empty.json");
 
-    export_collection(&col, &out, ExportFormatArg::Json, true, None).unwrap();
+    export_collection(&col, &out, ExportFormatArg::Json, true, None, PAGE_SIZE).unwrap();
     let v: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
     assert_eq!(v, serde_json::json!([]));
+}
+
+#[test]
+fn test_export_pages_within_a_ceiling_below_the_collection_size() {
+    let dir = tempdir().unwrap();
+    let mut config = velesdb_core::config::VelesConfig::default();
+    config.search.max_results = 2;
+    let db = Database::open_with_config(dir.path(), config).unwrap();
+    db.create_vector_collection("docs", 3, DistanceMetric::Cosine)
+        .unwrap();
+    let col = db.get_vector_collection("docs").unwrap();
+    col.upsert((1..=3).map(|id| Point::new(id, vec![1.0, 0.0, 0.0], None)))
+        .unwrap();
+    let out = dir.path().join("capped.jsonl");
+
+    let page = page_size(db.config().search.max_results);
+    let count = export_collection(&col, &out, ExportFormatArg::Jsonl, false, None, page).unwrap();
+
+    assert_eq!(page, 2);
+    assert_eq!(count, 3, "every row is exported, two per page");
 }

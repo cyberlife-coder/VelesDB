@@ -74,20 +74,16 @@ impl VectorCollection {
     ///
     /// # Errors
     ///
-    /// Returns an error if `batch_size` is 0.
+    /// Returns an error if `batch_size` is 0, or, on a collection a `Database`
+    /// serves, a [`GuardRailKind::Capacity`](crate::error::GuardRailKind::Capacity)
+    /// refusal when it is above `search.max_results`.
     pub fn scroll_batch(
         &self,
         cursor: Option<u64>,
         batch_size: usize,
         filter: Option<&crate::filter::Filter>,
     ) -> crate::error::Result<crate::collection::ScrollBatch> {
-        // A page is a per-call row set: `search.max_results` bounds it (#2591);
-        // `usize::MAX` when no `Database` pushed a cap at open.
-        self.inner.scroll_batch(
-            cursor,
-            batch_size.min(self.inner.runtime_max_results()),
-            filter,
-        )
+        self.inner.scroll_within_ceiling(cursor, batch_size, filter)
     }
 
     /// Returns the current collection config.

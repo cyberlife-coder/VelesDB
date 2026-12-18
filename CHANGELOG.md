@@ -30,7 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after it runs; nor is what a statement reads on the way — a scalar
   subquery, a compound operand, a JOIN stage. Every engine refuses a `LIMIT` above
   `MAX_SELECT_LIMIT` at validation with `V024`
-  (`ValidationErrorKind::LimitAboveCeiling`). The surfaces: `VelesQL`
+  (`ValidationErrorKind::LimitAboveCeiling`), and so a SELECT whose
+  `OFFSET` plus `LIMIT` (the default `LIMIT 10` when none is written)
+  reads past row 100,000, which used to come back short or empty. The
+  surfaces: `VelesQL`
   through `Database::execute_query` and a collection's `execute_query` /
   `execute_query_str` (REST `/query`, the CLI, Tauri, Python, mobile), the
   `k` of every typed-collection search (REST `/search` and its batch, the
@@ -43,10 +46,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   WASM executor and the TypeScript SDK's WASM-backend `query()` (`V024`
   only, a `QueryError` in the SDK: neither has `search.max_results`). A LIMIT-less
   aggregation in the WASM executor returns every group, past 100,000 too.
+  The `batch_size` of a scroll page (`scroll_batch` on every collection
+  type) above `search.max_results` is refused too; it used to be cut to
+  it. The CLI `data export` scrolls in pages of at most the ceiling.
   Unchanged: a collection opened without a `Database` has no
-  `search.max_results` ceiling; the page size of a scroll is still bounded
-  by it. Migration: ask for at most the ceiling and page with `OFFSET`, or
-  raise `search.max_results` (at most 10,000).
+  `search.max_results` ceiling. Migration: ask for at most the ceiling and
+  page with `OFFSET` down to row 100,000 (`OFFSET` plus `LIMIT` at most
+  `MAX_SELECT_LIMIT`) — past it, page with a filter or an ordered key, or
+  scroll — or raise `search.max_results` (at most 10,000).
 
 - **BREAKING (CLI): the REPL `max_results` is a default `LIMIT`, never a
   cap** (CLI, 2026-12-18). In 8.2.0 the REPL wrote the session

@@ -163,7 +163,8 @@ pub enum ValidationErrorKind {
     /// rows without a base point to score.
     UnscoredOuterGroup,
     /// A `LIMIT` above [`MAX_SELECT_LIMIT`](super::MAX_SELECT_LIMIT), the
-    /// most rows any engine returns: refused rather than cut to it.
+    /// most rows any engine returns, or an `OFFSET` plus `LIMIT` past it:
+    /// refused rather than cut to it.
     LimitAboveCeiling,
 }
 
@@ -229,7 +230,9 @@ impl ValidationErrorKind {
             Self::UnscoredOuterGroup => {
                 "Vector GROUP BY with RIGHT or FULL JOIN cannot rank rows without a base point"
             }
-            Self::LimitAboveCeiling => "LIMIT is above the most rows any engine returns",
+            Self::LimitAboveCeiling => {
+                "LIMIT, or OFFSET plus LIMIT, is above the most rows any engine returns"
+            }
         }
     }
 }

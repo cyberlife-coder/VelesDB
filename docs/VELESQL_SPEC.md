@@ -1719,7 +1719,8 @@ The HNSW candidate search remains approximate.
 With a metadata post-filter, `NEAR` tests the live candidates within its
 search budget. It can return fewer than `LIMIT` even when more rows match.
 The bounded fetch and its extension for ties stop at `MAX_SELECT_LIMIT`
-(100,000). A page whose offset reaches that ceiling can be empty.
+(100,000): a page whose `OFFSET` plus `LIMIT` reaches past it is refused
+with `V024`, never answered short or empty.
 
 **The score of a `NEAR` row.** A row of a `NEAR` carries the score of the
 vector the index stores for it: the graph walk finds the candidates, their
@@ -1930,7 +1931,9 @@ a request above one is refused.
 
 - Every engine — a `Database`, a collection opened on its own, the WASM
   executor — refuses a `LIMIT` above `MAX_SELECT_LIMIT` (100,000) at
-  validation, with `V024`.
+  validation, with `V024`, and so a SELECT whose `OFFSET` plus `LIMIT` (the
+  default `LIMIT 10` when none is written) reads past row 100,000: no
+  engine reads deeper.
 - A `Database` hands back at most `search.max_results` rows per request
   (1,000 by default, at most 10,000; see
   [Configuration](guides/CONFIGURATION.md)), through `VelesQL` and through
@@ -1941,7 +1944,8 @@ a request above one is refused.
   a compound, a SELECT whose default `LIMIT 10` is above a smaller ceiling
   — is refused too. The ceiling counts the rows returned, after `ORDER BY`,
   `OFFSET` and `LIMIT` — the groups of a `GROUP BY`, one row for a scalar
-  aggregate; a deployment that reads deeper pages raises it.
+  aggregate; a deployment that reads deeper pages raises it. The
+  `batch_size` of a scroll page above it is refused too.
 - The ceiling bounds reads only — SELECT, a compound, MATCH, `SELECT
   EDGES`. A write (INSERT, UPSERT, UPDATE, DELETE) or a statement that hands
   back no read rows (SHOW, DESCRIBE, EXPLAIN, DDL, TRAIN, FLUSH) is never

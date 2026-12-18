@@ -37,6 +37,18 @@ impl Collection {
         crate::guardrails::within_ceiling(query, self.runtime_max_results(), read, rows)
     }
 
+    /// The next scroll page of at most `batch_size` rows. A `batch_size`
+    /// above the ceiling is refused, never cut: a page is a per-call row
+    /// set like any other (#2591).
+    pub(crate) fn scroll_within_ceiling(
+        &self,
+        cursor: Option<u64>,
+        batch_size: usize,
+        filter: Option<&crate::filter::Filter>,
+    ) -> Result<super::ScrollBatch> {
+        self.scroll_batch(cursor, self.admit_result_rows(batch_size)?, filter)
+    }
+
     /// `sql` parsed through the collection's query cache.
     pub(crate) fn parse_query(&self, sql: &str) -> Result<std::sync::Arc<Query>> {
         Ok(self.query.query_cache.parse(sql)?)

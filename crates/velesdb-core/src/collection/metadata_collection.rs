@@ -156,18 +156,16 @@ impl MetadataCollection {
     ///
     /// # Errors
     ///
-    /// Returns an error if `batch_size` is 0.
+    /// Returns an error if `batch_size` is 0, or, on a collection a `Database`
+    /// serves, a [`GuardRailKind::Capacity`](crate::error::GuardRailKind::Capacity)
+    /// refusal when it is above `search.max_results`.
     pub fn scroll_batch(
         &self,
         cursor: Option<u64>,
         batch_size: usize,
         filter: Option<&crate::filter::Filter>,
     ) -> Result<crate::collection::ScrollBatch> {
-        self.inner.scroll_batch(
-            cursor,
-            batch_size.min(self.inner.runtime_max_results()),
-            filter,
-        )
+        self.inner.scroll_within_ceiling(cursor, batch_size, filter)
     }
 
     // -------------------------------------------------------------------------
