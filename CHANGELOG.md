@@ -1884,7 +1884,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   environment (`-i`, a cluster holding it such as `-iv` or `-0i`, `-`,
   `--ignore-environment` or a prefix of it such as `--ignore-env`; by
   `Command::new` or duct's `cmd!`, by its path or a bound name, or in a
-  command line), builds `env -u` with a name that is not a plain string,
+  command line; a split string, `env -S`, read as the arguments it makes),
+  builds `env -u` with a name that is not a plain string (`--unset=NAME`
+  built from a placeholder or a concatenation, or `-S "-u ${NAME}"`),
   or clears a child's
   environment (`env_clear`, `full_env`) without setting it again before the
   start, or turns the check on outside the two update-check wiring tests,

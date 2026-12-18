@@ -30,9 +30,15 @@ files and in the unit tests under a crate's `src/` (a `*_tests.rs` or
   takes for it such as `--ignore-env`) without the variable set off in the
   same statement: `env` named by `Command::new` or duct's `cmd!`, as `env`,
   by a path (`/usr/bin/env`) or through a name bound to one, or in a command
-  line (`sh -c "env - velesdb"`);
+  line (`sh -c "env - velesdb"`). A split string (`-S`, `--split-string` or
+  a prefix of it, its string attached or the next argument) is read as the
+  arguments `env` makes of it: one of its words that empties the
+  environment counts as above;
 * starting `env` built as a command with `-u` (`--unset`, a prefix of it)
-  given a name that is not a plain string (a constant of another module);
+  given a name that is not a plain string (a constant of another module),
+  with `--unset=NAME` whose name is not in its string
+  (`format!("--unset={NAME}")`, `"--unset=" + NAME`), or with a split
+  string that unsets a name it expands (`-S "-u ${NAME} velesdb"`);
 * clearing a command's environment (`env_clear()`, duct's `full_env(…)`)
   without setting the variable off after the clear and before the next
   `spawn`, `output`, `status`, `assert`, `run`, `start`, `read` or `reader`;
@@ -56,8 +62,9 @@ binding that is not a string literal, or passed through a function; an
 environment map handed to `full_env` that holds the variable (refused,
 though it keeps it off, unless set again after); a character literal
 holding `"` confuses the comment and string reader; a shell script that
-starts a binary through another variable; `env -u "$NAME"` in a command
-line, its name expanded by the shell; a short option cluster that holds
+starts a binary through another variable; `env -u "$NAME"` (or
+`--unset=$NAME`) in a command line, its name expanded by the shell; a
+split string in a command line other than right after `env`; a short option cluster that holds
 `u` with the name attached (`-uNAME` read as a literal); a build script
 or a non-test helper crate.
 """
@@ -130,11 +137,26 @@ IGNORE_ENVIRONMENT = "|".join(re.escape("--ignore-environment"[:size]) for size 
 EMPTY_FLAG = r"(?:-[A-Za-z0-9]*i[A-Za-z0-9]*|" + IGNORE_ENVIRONMENT + r"|-)"
 EMPTY_FLAG_RE = re.compile(r'"' + EMPTY_FLAG + r'"')
 #: The same in a command line a test runs (`sh -c "env -iv velesdb"`).
-EMPTY_LINE_RE = re.compile(r"\benv\s+" + EMPTY_FLAG + r"(?=[\s\"'])")
+#: `-S` (after `-0`, `-i` or `-v` in a cluster), `--split-string` and each
+#: prefix getopt takes for it (`--split`, `--s`): `env` splits its string
+#: into arguments of its own.
+SPLIT = r"(?:-[0iv]*S|" + "|".join(re.escape("--split-string"[:size]) for size in range(len("--split-string"), 2, -1)) + r")"
+EMPTY_LINE_RE = re.compile(r"\benv\s+(?:" + SPLIT + r"(?:=|\s*)['\"]?)?" + EMPTY_FLAG + r"(?=[\s\"'])")
+#: The string a split option gives `env`, attached or as the next argument.
+SPLIT_VALUE_RE = re.compile(
+    r'"' + SPLIT + r'(?:=?(?P<attached>[^"\\]+))?"(?:\s*(?:,|\]?\s*\)\s*\.args?\(\s*\[?)\s*"(?P<next>[^"\\]*)")?'
+)
+#: An unset in a split string of a name `env` expands (`${NAME}`).
+SPLIT_UNSET_RE = re.compile(r"(?:^|\s)(?:-u|--u(?:n(?:s(?:e(?:t)?)?)?)?)(?:=|\s+)?\$")
 #: `env -u` (`--unset`, a prefix of it) given a name that is not a plain
 #: string: what it removes cannot be read (`.args(["-u", NAME])`,
 #: `.arg("-u").arg(NAME)`, `cmd!("env", "--unset", NAME)`).
-UNSET_RE = re.compile(r'"(?:-u|--u(?:n(?:s(?:e(?:t)?)?)?)?)"\s*(?:,|\]?\s*\)\s*\.args?\(\s*\[?)\s*(?=[^\s"\]])')
+UNSET_RE = re.compile(
+    r'"(?:-u|--u(?:n(?:s(?:e(?:t)?)?)?)?)"\s*(?:,|\]?\s*\)\s*\.args?\(\s*\[?)\s*(?=[^\s"\]])'
+    # `--unset=NAME` whose name is a format placeholder, or not in the string
+    # at all (`"--unset=" + NAME`).
+    r'|"(?:-u|--u(?:n(?:s(?:e(?:t)?)?)?)?=)[^"\\{]*\{[^"\\]*"|"--u(?:n(?:s(?:e(?:t)?)?)?)?="'
+)
 #: A removal whose argument is not a plain string: what it removes cannot be
 #: read. From a child's command always; from the test's own process where the
 #: file starts a process (`LAUNCH_RE`), which then inherits the removal.
@@ -246,15 +268,29 @@ def _env_starts(code: str, bound: "dict[str, str]") -> "list[int]":
     ]
 
 
+def _split_strings(statement: str) -> "list[str]":
+    """The strings a split option (`-S`) of `env` gives it, in a statement that builds it."""
+    return [m.group("attached") or m.group("next") or "" for m in SPLIT_VALUE_RE.finditer(statement)]
+
+
+def _split_empties(statement: str) -> bool:
+    return any(re.fullmatch(EMPTY_FLAG, word) for value in _split_strings(statement) for word in value.split())
+
+
 def _empties(code: str, bound: "dict[str, str]") -> "list[int]":
     """Where `env` is started with its environment emptied: built as a command or in a command line."""
-    built = [at for at in _env_starts(code, bound) if EMPTY_FLAG_RE.search(_statement(code, at))]
+    statements = [(at, _statement(code, at)) for at in _env_starts(code, bound)]
+    built = [at for at, statement in statements if EMPTY_FLAG_RE.search(statement) or _split_empties(statement)]
     return built + [m.start() for m in EMPTY_LINE_RE.finditer(code)]
 
 
 def _unsets(code: str, bound: "dict[str, str]") -> "list[int]":
     """Where `env` is built to remove a variable it does not name in a plain string."""
-    return [at for at in _env_starts(code, bound) if UNSET_RE.search(_statement(code, at))]
+    statements = [(at, _statement(code, at)) for at in _env_starts(code, bound)]
+    return [
+        at for at, statement in statements
+        if UNSET_RE.search(statement) or any(SPLIT_UNSET_RE.search(value) for value in _split_strings(statement))
+    ]
 
 
 def _environment_violations(rel: str, code: str) -> "list[str]":
@@ -393,6 +429,36 @@ class BinaryTestsStayOfflineTests(unittest.TestCase):
         ):
             with self.subTest(body=body):
                 self.assertEqual(len(contract_violations(self.tree({"crates/velesdb-cli/tests/t.rs": f"fn t() {{ {body} }}\n"}))), 1)
+
+    def test_the_forms_review_r12_found_unread_are_refused(self):
+        # (review r12 N3) `env -S` splits a string into its own arguments, so
+        # an emptying flag or an unset of an expanded name can sit inside it;
+        # `--unset=` takes the name in the same word.
+        for body in (
+            'Command::new("env").args(["-S", "-i velesdb repl"]).spawn();',
+            'Command::new("env").args(["--split-string=-iv velesdb repl"]).spawn();',
+            'Command::new("env").arg("--split").arg("--ignore-environment velesdb").spawn();',
+            'Command::new("env").args(["-S", "-u ${NAME} velesdb repl"]).spawn();',
+            'Command::new("sh").args(["-c", "env -S \'-i velesdb repl\'"]).spawn();',
+            'Command::new("env").args([format!("--unset={NAME}"), bin]).spawn();',
+            'Command::new("env").arg(String::from("--unset=") + NAME).arg(bin).spawn();',
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(len(contract_violations(self.tree({"crates/velesdb-cli/tests/t.rs": f"fn t() {{ {body} }}\n"}))), 1)
+
+    def test_the_split_and_unset_forms_that_keep_the_variable_are_accepted(self):
+        for body in (
+            'Command::new("env").args(["--unset=RUST_LOG", bin]).spawn();',
+            'Command::new("env").args(["-S", "velesdb repl"]).spawn();',
+            f'Command::new("env").args(["-S", "-i {VARIABLE}=1 velesdb repl"]).spawn();',
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(contract_violations(self.tree({"crates/velesdb-cli/tests/t.rs": f"fn t() {{ {body} }}\n"})), [])
+
+    def test_the_contract_names_the_split_string_and_the_attached_unset(self):
+        doc = " ".join(__doc__.split())
+        self.assertIn("`-S`", doc)
+        self.assertIn("`--unset=NAME`", doc)
 
     def test_the_env_forms_that_keep_the_variable_are_accepted(self):
         for body in (
