@@ -573,6 +573,21 @@ by "a collection the parse names that is not the store's"):
   `velesdb` whose parse has `read_collections()`;
 - a `_collection` parameter.
 
+What the fallback's refusals tell you to do depends on the method.
+`velesql()` and `match_query()` return the rows `Database.execute_query`
+returns, and name it. `aggregate()`, `explain()` and `explain_query()` never
+do: on 8.2.0 it answers an aggregate with points, and it runs the statement
+`explain()` plans. They say what to change in the statement instead:
+remove the `--` comment (write a `MATCH` arrow `<--` as `<-[]-`), run each
+`SELECT` of a `UNION`, `INTERSECT` or `EXCEPT` through the method on its
+own, drop the `JOIN`, replace the subquery with the value it selects, or
+quote the name.
+
+A statement is admitted before the store's collection is looked up: on a
+store with no collection yet, a statement the method never runs is refused
+as such, and only one it would run raises "Collection '<name>' does not
+exist".
+
 Every read method takes one admission, given the statement kinds it runs.
 A read of another kind is refused by name before the engine, naming the
 method that runs it (`match_query()` sends a `SELECT` to `velesql()`, `aggregate()` a
@@ -589,9 +604,8 @@ through `velesql()`; any other `GROUP BY` aggregates; and a column the parser
 names like an aggregate (`COUNT(*)` and a column `Count` alike) is read
 from the statement's text. On a `velesdb` whose parse has
 `read_collections()` but not `is_aggregation()`, a statement that selects
-such a column and holds a `--` cannot be classified: `velesql()` refuses it
-and names `aggregate()`, which runs it and returns the values the engine
-answers, or raises when the answer is points. An `EXPLAIN` is refused by
+such a column and holds a `--` cannot be classified: `velesql()` and
+`aggregate()` refuse it before it runs and ask for it without the comment. An `EXPLAIN` is refused by
 name as well — `explain()` adds its own, so it takes the statement without
 one.
 
