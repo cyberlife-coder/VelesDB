@@ -70,7 +70,7 @@ class ConfigReaderTests(unittest.TestCase):
                 with self.subTest(kind=kind, data=data):
                     self.assertIsNone(self.reason(kind, b"\xef\xbb\xbf" + json.dumps(data).encode()))
                     self.assertIsNone(mod.wizard_mcp_config.read_entry(kind, self.root / f"{kind}.cfg").mode)
-        self.assertIsNone(mod.wizard_mcp_config.read_entry("mcp-json", self.root / "missing.json").mode)
+        self.assertIsNone(mod.wizard_mcp_config.read_entry("cursor-json", self.root / "missing.json").mode)
 
     @NEEDS_TOMLLIB
     def test_a_toml_config_that_is_not_utf8_is_unreadable(self):
@@ -135,7 +135,7 @@ class ConfigReaderTests(unittest.TestCase):
         env = mod.server_env(self.root / "store", mod.wizard_embedder.HASH)
         cases = [(kind, json.dumps({section: ["x"]}).encode()) for kind, section in JSON_SECTIONS
                  if kind != "claude-cli"]
-        cases += [("mcp-json", b'{"mcpServers": {"a": {"command": "caf\xe9"}}}'),
+        cases += [("cursor-json", b'{"mcpServers": {"a": {"command": "caf\xe9"}}}'),
                   ("codex-toml", b'[mcp_servers.velesdb-memory]\ncommand = "caf\xe9"\n'),
                   ("vibe-toml", b'mcp_servers = [ { name = "velesdb-memory", command = "caf\xe9" } ]\n')]
         for kind, data in cases:
@@ -161,6 +161,22 @@ class ConfigReaderTests(unittest.TestCase):
         self.assertIn("claude-code: REFUSED", status)
         self.assertIn("is not UTF-8", status)
 
+
+    def test_each_client_s_url_entry_is_http_only_in_the_form_that_client_runs(self):
+        url = "https://127.0.0.1:18090/mcp"
+        cases = [("cline-json", {"type": "streamableHttp", "url": url}, "http"), ("cline-json", {"url": url}, "sse"),
+                 ("cline-json", {"type": "http", "url": url}, "unread-url"),
+                 ("windsurf-json", {"serverUrl": url}, "http"), ("windsurf-json", {"url": url}, "unread-url"),
+                 ("devin-envelope", {"url": url, "transport": "http"}, "http"),
+                 ("devin-envelope", {"type": "http", "url": url}, "unread-url"),
+                 ("claude-desktop-json", {"type": "http", "url": url}, "unread-url"),
+                 ("claude-desktop-json", {"command": "/bin/vm"}, "stdio")]
+        for kind, server, mode in cases:
+            with self.subTest(kind=kind, server=server):
+                cfg = self.root / "c.json"
+                cfg.write_text(json.dumps({"mcpServers": {"velesdb-memory": server}}), encoding="utf-8")
+                entry = mod.wizard_mcp_config.read_entry(kind, cfg)
+                self.assertEqual(entry, (mode, None if mode == "stdio" else url))
 
 @NEEDS_TOMLLIB
 class VibeTomlTests(unittest.TestCase):
@@ -419,7 +435,7 @@ class UnwritableConfigTests(unittest.TestCase):
         self.cfg.write_text('{"mcpServers": {}}', encoding="utf-8")
         with unittest.mock.patch.object(mod, "config_write_refusal", return_value="the one reason") as rule:
             self.assertEqual(self.cursor()["config_error"], "the one reason")
-            self.assertEqual(mod._atomic_write(self.cfg, b"{}", dry=True, kind="mcp-json"), "the one reason")
+            self.assertEqual(mod._atomic_write(self.cfg, b"{}", dry=True, kind="cursor-json"), "the one reason")
         self.assertEqual(rule.call_count, 2)
 
     def test_a_writable_config_is_not_refused(self):

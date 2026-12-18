@@ -68,7 +68,11 @@ wired. In daemon mode `--apply` runs `scripts/install-memory-daemon.sh|.ps1`
 (launchd on macOS, a systemd user unit on Linux, a Scheduled Task on
 Windows) with `--no-wire` (`-NoWire`), so the wizard stays the only writer of
 the harness configs, and only rewires the harnesses once
-`https://127.0.0.1:18090/health` answers. It then installs the skills and the [agent hooks](../../integrations/agent-hooks/README.md) —
+`https://127.0.0.1:18090/health` answers. Each harness gets the entry it
+reads, the one the daemon installer writes: Claude Desktop, which runs stdio
+servers only, the pinned `mcp-remote` bridge (it needs Node.js 20.18.1+, and
+is skipped with the reason without it), Windsurf a `serverUrl`, Devin a
+`url` with `transport: "http"`, Cline `type: "streamableHttp"`, Cursor a `url`. It then installs the skills and the [agent hooks](../../integrations/agent-hooks/README.md) —
 working-context load/save, recall-before-edit and the context compiler — for
 every installed harness that has them (Claude Code, Codex, Windsurf, Devin),
 after checking `bash` and `jq`: without them it installs no hook and says

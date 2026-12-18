@@ -33,7 +33,8 @@ mod = _load_script()
 
 
 #: Each JSON layout and the top-level object that holds its servers.
-JSON_SECTIONS = (("mcp-json", "mcpServers"), ("devin-envelope", "mcpServers"), ("claude-cli", "mcpServers"),
+JSON_SECTIONS = (("cursor-json", "mcpServers"), ("cline-json", "mcpServers"), ("claude-desktop-json", "mcpServers"),
+                 ("windsurf-json", "mcpServers"), ("devin-envelope", "mcpServers"), ("claude-cli", "mcpServers"),
                  ("zed-context-servers", "context_servers"), ("opencode-mcp", "mcp"))
 
 

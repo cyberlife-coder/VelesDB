@@ -51,6 +51,7 @@ if sys.platform == "win32":
 else:
     import fcntl
 
+import wizard_bridge
 import wizard_embedder
 import wizard_entries
 import wizard_mcp_config
@@ -110,7 +111,7 @@ HARNESSES: list[dict] = [
         "name": "cursor",
         "cli": "cursor",
         "configs": ["~/.cursor/mcp.json", "%USERPROFILE%/.cursor/mcp.json"],
-        "kind": "mcp-json",
+        "kind": "cursor-json",
         "skills": None,
     },
     {
@@ -122,7 +123,7 @@ HARNESSES: list[dict] = [
             "%APPDATA%/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json",
             "%APPDATA%/Cursor/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json",
         ],
-        "kind": "mcp-json",
+        "kind": "cline-json",
         "skills": None,
     },
     {
@@ -147,14 +148,14 @@ HARNESSES: list[dict] = [
             "%APPDATA%/Claude/claude_desktop_config.json",
             "~/.config/Claude/claude_desktop_config.json",
         ],
-        "kind": "mcp-json",
+        "kind": "claude-desktop-json",
         "skills": None,
     },
     {
         "name": "windsurf",
         "cli": None,
         "configs": ["~/.codeium/windsurf/mcp_config.json", "%USERPROFILE%/.codeium/windsurf/mcp_config.json"],
-        "kind": "mcp-json",
+        "kind": "windsurf-json",
         "skills": None,
     },
     {
@@ -542,8 +543,8 @@ def _harness_actions(harnesses: "list[dict]", mode: str, port: int) -> "list[dic
     """A wire action per installed harness not yet wired to this target, a
     skip for each the writer would not rewrite, and a refusal for each whose
     config is refused: apply then changes nothing at all."""
-    target = wizard_entries.Target("http", daemon_url(port)) if mode == "daemon" else wizard_entries.Target("stdio")
     installed = [h for h in harnesses if h["installed"]]
+    target = wire_target(mode, port, installed)
     for h in installed:
         h.update(_writer_verdict(h, target))
     found = (_harness_action(h, target.transport, target.url) for h in installed)
@@ -586,6 +587,21 @@ def _harness_action(h: dict, target: str, url: "str | None") -> "dict | None":
     if h.get("config") and not Path(h["config"]).exists():
         return {**action, "step": "create", "path": h["config"]}
     return action
+
+
+def wire_target(mode: str, port: int, harnesses: "list[dict]", bin_path: str = wizard_mcp_config.SERVER,
+                env: "dict[str, str] | None" = None) -> "wizard_entries.Target":
+    """What MODE wires HARNESSES to: the daemon on PORT, with Claude Desktop's
+    bridge when one of them is Desktop, or the binary with its environment."""
+    if mode != "daemon":
+        return wizard_entries.Target("stdio", None, bin_path, env)
+    desktop = any(h["kind"] == "claude-desktop-json" for h in harnesses)
+    return wizard_entries.Target("http", daemon_url(port), bridge=desktop_bridge() if desktop else None)
+
+
+def desktop_bridge() -> "wizard_bridge.Bridge | str":
+    """Claude Desktop's bridge on this machine, or why there is none."""
+    return wizard_bridge.resolve(detect_platform()["os"])
 
 
 def daemon_url(port: int) -> str:
@@ -980,8 +996,7 @@ def _wire_harness(harness: dict, mode: str, bin_path: "str | None", port: int, e
         return f"{name}: REFUSED — no velesdb-memory binary on disk (the binary step failed)"
     if kind == "claude-cli":
         return _wire_claude(harness, target, str(bin_path), port, env, dry)
-    url = daemon_url(port) if target == "http" else None
-    return _wire_file(harness, wizard_entries.Target(target, url, str(bin_path), env), dry)
+    return _wire_file(harness, wire_target(mode, port, [harness], str(bin_path), env), dry)
 
 
 def _on_disk(bin_path: "str | None") -> bool:

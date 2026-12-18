@@ -30,7 +30,7 @@ class EmbedderStepTests(unittest.TestCase):
 
     def plan(self, store: Path, embedder=(None, None)) -> dict:
         plan = mod.build_plan(self.home, store, "stdio", 18090, scan_cli=False, embedder=embedder)
-        plan["harnesses"] = [{"name": "cursor", "kind": "mcp-json", "config": str(self.cfg),
+        plan["harnesses"] = [{"name": "cursor", "kind": "cursor-json", "config": str(self.cfg),
                               "velesdb_memory_entry": "stdio", "installed": True}]
         return plan
 
@@ -127,7 +127,7 @@ class StdioRewireKeepsUserSettingsTests(unittest.TestCase):
         cfg = self.home / "mcp.json"
         cfg.write_text(json.dumps({"mcpServers": {"velesdb-memory": {
             "command": "/old/velesdb-memory", "args": ["--quiet"], "env": self.USER_ENV}}}), encoding="utf-8")
-        self.wire("mcp-json", cfg)
+        self.wire("cursor-json", cfg)
         entry = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]["velesdb-memory"]
         self.assertEqual(entry["env"], self.expected_env())
         self.assertEqual(entry["args"], ["--quiet"])
@@ -137,7 +137,7 @@ class StdioRewireKeepsUserSettingsTests(unittest.TestCase):
         cfg = self.home / "mcp.json"
         cfg.write_text(json.dumps({"mcpServers": {"velesdb-memory": {
             "url": "https://127.0.0.1:18090/mcp", "type": "http"}}}), encoding="utf-8")
-        self.wire("mcp-json", cfg)
+        self.wire("cursor-json", cfg)
         entry = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]["velesdb-memory"]
         self.assertEqual(entry, {"command": str(self.bin), "args": [], "env": self.env})
 
@@ -189,7 +189,7 @@ class ApplyTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         return Path(tmp.name)
 
-    def _wire(self, cfg: Path, mode: str = "daemon", dry: bool = False, kind: str = "mcp-json") -> str:
+    def _wire(self, cfg: Path, mode: str = "daemon", dry: bool = False, kind: str = "cursor-json") -> str:
         harness = {"name": kind, "kind": kind, "config": str(cfg), "installed": True}
         return mod.wire_harness(harness, mode, "/bin/velesdb-memory", 18090, {}, dry=dry)
 
@@ -218,7 +218,7 @@ class ApplyTests(unittest.TestCase):
         cfg = home / "mcp.json"
         cfg.write_text('{"mcpServers": {}}', encoding="utf-8")
         for port in (18091, 18092, 18093):
-            harness = {"name": "cursor", "kind": "mcp-json", "config": str(cfg), "installed": True}
+            harness = {"name": "cursor", "kind": "cursor-json", "config": str(cfg), "installed": True}
             mod.wire_harness(harness, "daemon", None, port, {}, dry=False)
         backups = list(home.glob("mcp.json.bak.*"))
         self.assertEqual(len(backups), 1, backups)
@@ -243,7 +243,7 @@ class ApplyTests(unittest.TestCase):
         cfg = home / ".cursor" / "mcp.json"
         cfg.parent.mkdir(parents=True)
         cfg.write_text(json.dumps({"mcpServers": {"velesdb-memory": {"command": "/old/bin"}}}), encoding="utf-8")
-        harness = {"name": "cursor", "kind": "mcp-json", "config": str(cfg), "velesdb_memory_entry": "stdio", "installed": True}
+        harness = {"name": "cursor", "kind": "cursor-json", "config": str(cfg), "velesdb_memory_entry": "stdio", "installed": True}
         status = mod.wire_harness(harness, "daemon", "/bin/velesdb-memory", 18090, mod.server_env(home / "store", mod.wizard_embedder.HASH), dry=False)
         self.assertIn("wired http", status)
         entry = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]["velesdb-memory"]

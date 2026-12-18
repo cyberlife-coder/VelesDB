@@ -5,9 +5,11 @@ The wizard owns the entry's transport fields, and only those: a rewire sets
 the target transport's fields (command, args and environment, or the URL),
 drops the fields of the transport it leaves, and keeps every other field the
 user set (`startup_timeout_sec`, `enabled`, `disabled`, `autoApprove`, a
-`cwd` while the entry stays stdio, ...) — keep_user_fields(), for every
-layout. A stdio rewire keeps the user's arguments and merges the user's
-environment (merge_env).
+`cwd` while the entry stays stdio, ...) — keep_user_fields(). Each client
+has its own entry (SHAPES, one row per client): Claude Desktop reads stdio
+only and gets the mcp-remote bridge, Windsurf a `serverUrl`, Devin a
+`transport`, Cline a `streamableHttp` type. A stdio rewire keeps the user's
+arguments and merges the user's environment (merge_env).
 
 rewrite() is the one writer of a config file: it reads the file
 (wizard_mcp_config.read_config), sets the entry where the file holds it
@@ -23,6 +25,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable, NamedTuple
 
+import wizard_bridge
 import wizard_embedder
 import wizard_json
 import wizard_toml
@@ -30,38 +33,16 @@ from wizard_mcp_config import (JSON_LAYOUTS, SERVER, Unrewritable, entry_section
                                read_config, toml_document, vibe_server)
 
 
-class Transports(NamedTuple):
-    """A layout's fields for each transport: what a rewire drops when it
-    leaves that transport."""
+class Target(NamedTuple):
+    """What a harness is wired to: 'http' and the daemon's URL, or 'stdio'
+    and the binary with its environment. `bridge` is Claude Desktop's way
+    to the daemon (wizard_bridge.resolve): a Bridge, or why there is none."""
 
-    stdio: frozenset
-    http: frozenset
-
-
-_MCP_JSON = Transports(frozenset({"command", "args", "env", "type"}), frozenset({"url", "type", "headers"}))
-#: Per layout, from each harness's documentation.
-TRANSPORT_FIELDS = {
-    "mcp-json": _MCP_JSON,
-    "devin-envelope": _MCP_JSON,
-    "zed-context-servers": Transports(frozenset({"command", "args", "env"}), frozenset({"url", "headers"})),
-    "opencode-mcp": Transports(frozenset({"type", "command", "environment", "cwd"}),
-                               frozenset({"type", "url", "headers", "oauth"})),
-    "codex-toml": Transports(frozenset({"command", "args", "env", "env_vars", "cwd"}),
-                             frozenset({"url", "bearer_token_env_var", "http_headers", "env_http_headers",
-                                        "http_headers_helper"})),
-    "vibe-toml": Transports(frozenset({"transport", "command", "args", "env"}),
-                            frozenset({"transport", "url", "headers", "api_key_env", "api_key_header",
-                                       "api_key_format", "auth"})),
-}
-
-
-def keep_user_fields(kind: str, target: str, old: object, new: dict) -> dict:
-    """NEW over OLD, the existing entry: OLD's fields of the transport other
-    than TARGET dropped, every field the user set otherwise kept."""
-    fields = TRANSPORT_FIELDS[kind]
-    leaving = fields.stdio if target == "http" else fields.http
-    kept = {key: value for key, value in old.items() if key not in leaving} if isinstance(old, dict) else {}
-    return {**kept, **new}
+    transport: str
+    url: "str | None" = None
+    bin_path: str = SERVER
+    env: "dict[str, str] | None" = None
+    bridge: "wizard_bridge.Bridge | str | None" = None
 
 
 def merge_env(existing: object, env: "dict[str, str]") -> "dict[str, str]":
@@ -79,6 +60,18 @@ def _args(old: dict) -> list:
 
 def _stdio(old: dict, bin_path: str, env: "dict[str, str]") -> dict:
     return {"command": bin_path, "args": _args(old), "env": merge_env(old.get("env"), env)}
+
+
+def _desktop_stdio(old: dict, bin_path: str, env: "dict[str, str]") -> dict:
+    """A bridge's arguments and environment are the bridge's, never the server's."""
+    return _stdio({} if wizard_bridge.url_of(old) else old, bin_path, env)
+
+
+def _desktop_http(target: Target) -> dict:
+    """The mcp-remote bridge install-memory-daemon writes: Desktop reads no URL."""
+    if not isinstance(target.bridge, wizard_bridge.Bridge):
+        raise Unrewritable(target.bridge or wizard_bridge.NO_NODE)
+    return wizard_bridge.entry(target.bridge, str(target.url))
 
 
 def _zed_stdio(old: dict, bin_path: str, env: "dict[str, str]") -> dict:
@@ -100,39 +93,70 @@ def _vibe_stdio(old: dict, bin_path: str, env: "dict[str, str]") -> dict:
     return {"name": SERVER, "transport": "stdio", **_stdio(old, bin_path, env)}
 
 
-#: Each layout's stdio fields, from (old entry, binary, environment).
-_STDIO: "dict[str, Callable[[dict, str, dict], dict]]" = {
-    "mcp-json": _stdio, "devin-envelope": _stdio, "codex-toml": _stdio, "zed-context-servers": _zed_stdio,
-    "opencode-mcp": _opencode_stdio, "vibe-toml": _vibe_stdio,
+class Shape(NamedTuple):
+    """One client's entry: the fields each transport owns — a rewire drops
+    those of the transport it leaves — and the entry each transport gets,
+    stdio from (old entry, binary, environment), http from the Target.
+    `stale` are fields of a form the client does not read, which every
+    rewire drops (Windsurf's `url`: it reads `serverUrl`)."""
+
+    stdio: frozenset
+    http: frozenset
+    to_stdio: "Callable[[dict, str, dict], dict]"
+    to_http: "Callable[[Target], dict]"
+    stale: frozenset = frozenset()
+
+
+def _owned(names: str) -> frozenset:
+    return frozenset(names.split())
+
+
+#: One row per client, from its documentation (Cursor, Cline, Zed, OpenCode,
+#: Codex, Vibe, Devin's fields) or, where it has none, from
+#: install-memory-daemon (Claude Desktop's bridge, Windsurf's `serverUrl`,
+#: Devin's envelope): there the wizard's entry is the installer's, pinned by
+#: a contract test.
+SHAPES = {
+    "cursor-json": Shape(_owned("type command args env cwd"), _owned("type url headers auth"),
+                         _stdio, lambda t: {"url": t.url}),
+    "cline-json": Shape(_owned("type command args env cwd"), _owned("type url headers"),
+                        _stdio, lambda t: {"type": "streamableHttp", "url": t.url}),
+    "claude-desktop-json": Shape(_owned("command args env type url headers"),
+                                 _owned("command args env type url headers"), _desktop_stdio, _desktop_http),
+    "windsurf-json": Shape(_owned("type command args env"), _owned("type serverUrl url headers"),
+                           _stdio, lambda t: {"serverUrl": t.url}, _owned("url")),
+    "devin-envelope": Shape(_owned("type transport command args env"), _owned("type transport url headers"),
+                            _stdio, lambda t: {"url": t.url, "transport": "http"}),
+    "zed-context-servers": Shape(_owned("command args env"), _owned("url headers"),
+                                 _zed_stdio, lambda t: {"url": t.url}),
+    "opencode-mcp": Shape(_owned("type command environment cwd"), _owned("type url headers oauth"),
+                          _opencode_stdio, lambda t: {"type": "remote", "url": t.url, "oauth": False}),
+    "codex-toml": Shape(_owned("command args env env_vars cwd"),
+                        _owned("url bearer_token_env_var http_headers env_http_headers http_headers_helper"),
+                        _stdio, lambda t: {"url": t.url}),
+    "vibe-toml": Shape(_owned("transport command args env"),
+                       _owned("transport url headers api_key_env api_key_header api_key_format auth"),
+                       _vibe_stdio, lambda t: {"name": SERVER, "transport": "streamable-http", "url": t.url}),
 }
-#: Each layout's http fields, from the daemon's URL.
-_HTTP: "dict[str, Callable[[str], dict]]" = {
-    "mcp-json": lambda url: {"url": url, "type": "http"},
-    "devin-envelope": lambda url: {"url": url, "type": "http"},
-    "codex-toml": lambda url: {"url": url},
-    "zed-context-servers": lambda url: {"url": url},
-    "opencode-mcp": lambda url: {"type": "remote", "url": url, "oauth": False},
-    "vibe-toml": lambda url: {"name": SERVER, "transport": "streamable-http", "url": url},
-}
 
 
-class Target(NamedTuple):
-    """What a harness is wired to: 'http' and the daemon's URL, or 'stdio'
-    and the binary with its environment."""
-
-    transport: str
-    url: "str | None" = None
-    bin_path: str = SERVER
-    env: "dict[str, str] | None" = None
+def keep_user_fields(kind: str, target: str, old: object, new: dict) -> dict:
+    """NEW over OLD, the existing entry: OLD's fields of the transport other
+    than TARGET dropped, every field the user set otherwise kept."""
+    shape = SHAPES[kind]
+    leaving = (shape.stdio if target == "http" else shape.http) | shape.stale
+    kept = {key: value for key, value in old.items() if key not in leaving} if isinstance(old, dict) else {}
+    return {**kept, **new}
 
 
 def entry_for(kind: str, target: Target, old: object) -> dict:
     """The entry a harness of KIND gets for TARGET, over OLD, its entry."""
     old = old if isinstance(old, dict) else {}
+    shape = SHAPES[kind]
     if target.transport == "http":
-        new = _HTTP[kind](target.url)
+        new = shape.to_http(target)
     else:
-        new = _STDIO[kind](old, target.bin_path, target.env or {})
+        new = shape.to_stdio(old, target.bin_path, target.env or {})
     return keep_user_fields(kind, target.transport, old, new)
 
 
@@ -163,8 +187,16 @@ def _json_rewrite(kind: str, text: str, path: Path, target: Target) -> str:
     where = entry_section(kind, data)
     entry = entry_for(kind, target, json_entry(kind, data))
     try:
+        text = _with_envelope(kind, text, data)
         text = wizard_json.set_member(text, where, SERVER, entry)
         stale = len(where) > 1 and SERVER in data[section]
         return wizard_json.remove_member(text, (section,), SERVER) if stale else text
     except ValueError as e:
         raise Unrewritable(f"{path}: {e} — {SERVER} not written") from None
+
+
+def _with_envelope(kind: str, text: str, data: dict) -> str:
+    """Devin's config wraps its servers in `{"version": 1, ...}`: set, as
+    install-memory-daemon does (`.version //= 1`), only when it is unset."""
+    unset = data.get("version") is None or data.get("version") is False
+    return wizard_json.set_member(text, (), "version", 1) if kind == "devin-envelope" and unset else text

@@ -15,6 +15,12 @@ from pathlib import Path
 from scripts.tests.wizard_test_support import mod, NEEDS_TOMLLIB
 
 
+def BRIDGE(url: str) -> dict:  # noqa: N802  (a fixture, named as the entry it is)
+    """Claude Desktop's mcp-remote bridge to URL, as install-memory-daemon writes it."""
+    return {"command": "/usr/local/bin/npx", "args": ["-y", "mcp-remote@0.1.38", url, "--transport", "http-only"],
+            "env": {"NODE_EXTRA_CA_CERTS": "/h/.velesdb-memory-tls/ca-cert.pem", "PATH": "/usr/local/bin:/usr/bin:/bin"}}
+
+
 class WiredToThisDaemonTests(unittest.TestCase):
     """An http entry counts as wired only when it points at this daemon's
     `https://127.0.0.1:<port>/mcp`: a port change rewires every harness."""
@@ -33,10 +39,15 @@ class WiredToThisDaemonTests(unittest.TestCase):
         return path
 
     def _every_harness_on(self, url: str) -> None:
-        http = {"mcpServers": {"velesdb-memory": {"type": "http", "url": url}}}
-        for rel in (".cursor/mcp.json", ".codeium/windsurf/mcp_config.json", ".config/devin/config.json",
-                    ".claude.json"):
-            self._write(rel, json.dumps(http))
+        """Each client's own http entry, as install-memory-daemon or the wizard writes it."""
+        servers = {".cursor/mcp.json": {"url": url}, ".claude.json": {"type": "http", "url": url},
+                   ".codeium/windsurf/mcp_config.json": {"serverUrl": url},
+                   ".config/devin/config.json": {"url": url, "transport": "http"},
+                   ".config/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json":
+                       {"type": "streamableHttp", "url": url},
+                   ".config/Claude/claude_desktop_config.json": BRIDGE(url)}
+        for rel, server in servers.items():
+            self._write(rel, json.dumps({"mcpServers": {"velesdb-memory": server}}))
         self._write(".config/zed/settings.json", json.dumps({"context_servers": {"velesdb-memory": {"url": url}}}))
         self._write(".config/opencode/opencode.json",
                     json.dumps({"mcp": {"velesdb-memory": {"type": "remote", "url": url, "oauth": False}}}))
@@ -45,7 +56,9 @@ class WiredToThisDaemonTests(unittest.TestCase):
 
     def _plan(self, port: int) -> dict:
         claude_only = lambda cli: "/usr/bin/claude" if cli == "claude" else None  # noqa: E731
-        with unittest.mock.patch.object(mod.shutil, "which", side_effect=claude_only):
+        bridge = mod.wizard_bridge.Bridge("/usr/local/bin/npx", {"NODE_EXTRA_CA_CERTS": "/h/ca-cert.pem"})
+        with unittest.mock.patch.object(mod.shutil, "which", side_effect=claude_only), \
+             unittest.mock.patch.object(mod, "desktop_bridge", return_value=bridge):
             return mod.build_plan(self.home, self.home / "store", "daemon", port)
 
     @NEEDS_TOMLLIB
@@ -54,13 +67,13 @@ class WiredToThisDaemonTests(unittest.TestCase):
         plan = self._plan(18090)
         urls = {h["name"]: h["velesdb_memory_url"] for h in plan["harnesses"] if h["installed"]}
         self.assertEqual(set(urls.values()), {self.OLD}, urls)
-        self.assertEqual(len(urls), 8)
+        self.assertEqual(len(urls), 10)
 
     @NEEDS_TOMLLIB
     def test_a_port_change_rewires_every_harness_and_the_same_port_touches_none(self):
         self._every_harness_on(self.OLD)
         wires = [a["harness"] for a in self._plan(18091)["actions"] if a["step"] == "wire"]
-        self.assertEqual(len(wires), 8, wires)
+        self.assertEqual(len(wires), 10, wires)
         self.assertEqual([a for a in self._plan(18090)["actions"] if a["step"] == "wire"], [])
 
     @NEEDS_TOMLLIB
@@ -92,7 +105,7 @@ class WiredToThisDaemonTests(unittest.TestCase):
     def test_apply_rewires_the_entry_on_another_port_and_leaves_this_one(self):
         old = self._write(".cursor/mcp.json", json.dumps({"mcpServers": {"velesdb-memory": {"url": self.OLD}}}))
         same = self._write(".codeium/windsurf/mcp_config.json",
-                           json.dumps({"mcpServers": {"velesdb-memory": {"url": self.NEW}}}))
+                           json.dumps({"mcpServers": {"velesdb-memory": {"serverUrl": self.NEW}}}))
         before = same.read_bytes()
         plan = mod.build_plan(self.home, self.home / "store", "daemon", 18091, scan_cli=False)
         with unittest.mock.patch.object(mod, "run_daemon_installer", return_value=(True, "/health: HTTP 200")), \
@@ -104,6 +117,29 @@ class WiredToThisDaemonTests(unittest.TestCase):
         self.assertEqual(same.read_bytes(), before)
         self.assertIn(f"windsurf: already wired to {self.NEW} — untouched", statuses)
 
+
+    DESKTOP = ".config/Claude/claude_desktop_config.json"
+
+    def _desktop_plan(self, server: dict, bridge: object) -> "tuple[dict, list[dict]]":
+        self._write(self.DESKTOP, json.dumps({"mcpServers": {"velesdb-memory": server}}))
+        with unittest.mock.patch.object(mod, "desktop_bridge", return_value=bridge):
+            plan = mod.build_plan(self.home, self.home / "store", "daemon", 18091, scan_cli=False)
+        desktop = next(h for h in plan["harnesses"] if h["name"] == "claude-desktop")
+        return desktop, [a for a in plan["actions"] if a.get("harness") == "claude-desktop"]
+
+    def test_a_desktop_bridge_to_this_daemon_is_wired_and_never_replaced(self):
+        desktop, actions = self._desktop_plan(BRIDGE(self.NEW), mod.wizard_bridge.NO_NODE)
+        self.assertEqual((desktop["velesdb_memory_entry"], desktop["velesdb_memory_url"]), ("http", self.NEW))
+        self.assertEqual(actions, [])
+
+    def test_a_url_claude_desktop_never_reads_is_rewired_to_the_bridge(self):
+        bridge = mod.wizard_bridge.Bridge("/usr/local/bin/npx", {"NODE_EXTRA_CA_CERTS": "/h/ca-cert.pem"})
+        _, actions = self._desktop_plan({"type": "http", "url": self.NEW}, bridge)
+        self.assertEqual(mod._action_line(actions[0]), f"wire: claude-desktop unread-url ({self.NEW})->http ({self.NEW})")
+
+    def test_claude_desktop_without_node_is_planned_as_a_skip_with_the_reason(self):
+        _, actions = self._desktop_plan({"type": "http", "url": self.NEW}, mod.wizard_bridge.NO_NODE)
+        self.assertEqual(actions, [{"step": "skip", "harness": "claude-desktop", "detail": mod.wizard_bridge.NO_NODE}])
 
 class LockTests(unittest.TestCase):
     def test_free_lock(self):
@@ -200,7 +236,7 @@ class FreshMachineTests(unittest.TestCase):
         self.plan = {
             "platform": {"os": "linux", "arch": "x86_64"}, "store": str(self.home / "s"), "port": 18090,
             "proposed_mode": "stdio", "actions": [],
-            "harnesses": [{"name": "cursor", "kind": "mcp-json", "config": str(self.cfg),
+            "harnesses": [{"name": "cursor", "kind": "cursor-json", "config": str(self.cfg),
                            "velesdb_memory_entry": None, "installed": True}],
         }
         self.fake_bin = self.home / ".local" / "bin" / "velesdb-memory"
@@ -310,7 +346,7 @@ class LockSwitchTests(unittest.TestCase):
         cfg = home / ".cursor" / "mcp.json"
         cfg.parent.mkdir(parents=True)
         cfg.write_text(json.dumps({"mcpServers": {"velesdb-memory": {"command": "/old"}}}), encoding="utf-8")
-        harness = {"name": "cursor", "kind": "mcp-json", "config": str(cfg), "velesdb_memory_entry": "stdio", "installed": True}
+        harness = {"name": "cursor", "kind": "cursor-json", "config": str(cfg), "velesdb_memory_entry": "stdio", "installed": True}
         mod.wire_harness(harness, "daemon", "/bin/velesdb-memory", 18090, mod.server_env(home / "store", mod.wizard_embedder.HASH), dry=False)
         servers = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]
         self.assertEqual(list(servers).count("velesdb-memory"), 1)

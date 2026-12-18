@@ -44,7 +44,7 @@ class HarnessDetectionTests(unittest.TestCase):
         cfg = home / ".codeium" / "windsurf"
         cfg.mkdir(parents=True)
         (cfg / "mcp_config.json").write_text(
-            json.dumps({"mcpServers": {"velesdb-memory": {"url": "https://127.0.0.1:18090/mcp"}}}), encoding="utf-8"
+            json.dumps({"mcpServers": {"velesdb-memory": {"serverUrl": "https://127.0.0.1:18090/mcp"}}}), encoding="utf-8"
         )
         found = {h["name"]: h for h in mod.detect_harnesses(home, "linux", scan_cli=False)}
         self.assertEqual(found["windsurf"]["velesdb_memory_entry"], "http")

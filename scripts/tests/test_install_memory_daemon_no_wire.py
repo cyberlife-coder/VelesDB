@@ -8,6 +8,9 @@ call."""
 
 from __future__ import annotations
 
+import json
+import os
+import shutil
 import subprocess
 import unittest
 import unittest.mock
@@ -59,6 +62,43 @@ class NoWireInstallerTests(InstallerHarness):
         result = self.run_pwsh(f"& '{quoted}' -WireOnly -SkipCaTrust -NoWire", self.environment())
         self.assertNoClientTouched(result)
 
+
+
+class WizardEntryContractTests(InstallerHarness):
+    """One rule, two languages: for every client the shell installer wires
+    from a config file, the wizard writes the installer's document — Claude
+    Desktop's mcp-remote bridge, Windsurf's `serverUrl`, Devin's transport
+    and envelope — for the same port, with the same npx, node and CA."""
+
+    CONFIGS = {"claude-desktop": "Library/Application Support/Claude/claude_desktop_config.json",
+               "windsurf": ".codeium/windsurf/mcp_config.json", "devin": ".config/devin/config.json"}
+
+    @staticmethod
+    def skipped_clients() -> "list[str]":
+        return ["claude-code", "codex"]
+
+    def test_the_wizard_writes_the_installer_s_entry_client_by_client(self) -> None:
+        if shutil.which("jq") is None or os.name == "nt":
+            self.skipTest("the shell installer needs bash and jq")
+        self._write_executable("npx", "#!/bin/sh\nexit 99\n")
+        self._write_fake_node("node")
+        for rel in self.CONFIGS.values():
+            (self.home / rel).parent.mkdir(parents=True, exist_ok=True)
+        result = self.run_shell(self.environment())
+        self.assertEqual(result.returncode, 0, result.stdout)
+        kinds = {h["name"]: h["kind"] for h in mod.HARNESSES}
+        with unittest.mock.patch.dict(os.environ, self.environment()):
+            target = mod.wire_target("daemon", 18090, [{"kind": kinds[name]} for name in self.CONFIGS])
+            for name, rel in self.CONFIGS.items():
+                with self.subTest(client=name):
+                    wizard = mod.wizard_entries.rewrite(kinds[name], self.root / "absent" / name, target)
+                    installer = (self.home / rel).read_text(encoding="utf-8")
+                    self.assertEqual(json.loads(wizard), json.loads(installer))
+
+    def test_both_installers_pin_the_bridge_the_wizard_writes(self) -> None:
+        pinned = mod.wizard_bridge.MCP_REMOTE
+        self.assertIn(f'"{pinned}"', SHELL_INSTALLER.read_text(encoding="utf-8"))
+        self.assertIn(f"'{pinned}'", POWERSHELL_INSTALLER.read_text(encoding="utf-8"))
 
 class WizardRunsTheInstallerWithoutWiringTests(unittest.TestCase):
     def test_both_installers_are_told_to_wire_nothing(self):

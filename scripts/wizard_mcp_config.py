@@ -28,6 +28,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable, NamedTuple
 
+import wizard_bridge
 import wizard_json
 
 SERVER = "velesdb-memory"
@@ -49,12 +50,22 @@ class NoTomlParser(Unrewritable):
 
 
 class Entry(NamedTuple):
-    """The velesdb-memory entry: `mode` is 'stdio', 'http', 'sse', 'http+oauth'
-    or None (no entry, or one with neither a command nor a URL); `url` is its
-    URL, if any."""
+    """The velesdb-memory entry: `mode` is 'stdio', 'http', 'sse', 'http+oauth',
+    UNREAD_URL or None (no entry, or one with neither a command nor a URL);
+    `url` is its URL, if any."""
 
     mode: "str | None" = None
     url: "str | None" = None
+
+
+#: The mode of a URL entry in a form its client does not run as streamable
+#: HTTP: Claude Desktop's `url`, Windsurf's `url` (it reads `serverUrl`), a
+#: Devin entry without `transport`, a Cline type it does not know. Rewired.
+UNREAD_URL = "unread-url"
+
+
+def _command(entry: dict) -> "str | None":
+    return "stdio" if "command" in entry else None
 
 
 def _url_or_command(entry: dict) -> "str | None":
@@ -62,7 +73,35 @@ def _url_or_command(entry: dict) -> "str | None":
     so such an entry is rewired to http whatever its URL."""
     if "url" in entry:
         return "sse" if entry.get("type") == "sse" else "http"
-    return "stdio" if "command" in entry else None
+    return _command(entry)
+
+
+def _cline_mode(entry: dict) -> "str | None":
+    """Cline runs a URL entry as streamable HTTP only with `type:
+    streamableHttp`: without a type it is legacy SSE."""
+    if "url" not in entry:
+        return _command(entry)
+    kind = entry.get("type")
+    return "http" if kind == "streamableHttp" else "sse" if kind in (None, "sse") else UNREAD_URL
+
+
+def _desktop_mode(entry: dict) -> "str | None":
+    """An mcp-remote bridge is Claude Desktop's http entry; a `url` it never reads."""
+    if wizard_bridge.url_of(entry):
+        return "http"
+    return _command(entry) or (UNREAD_URL if "url" in entry else None)
+
+
+def _windsurf_mode(entry: dict) -> "str | None":
+    if "serverUrl" in entry:
+        return "http"
+    return UNREAD_URL if "url" in entry else _command(entry)
+
+
+def _devin_mode(entry: dict) -> "str | None":
+    if "url" not in entry:
+        return _command(entry)
+    return {"http": "http", "sse": "sse"}.get(entry.get("transport"), UNREAD_URL)
 
 
 def _zed_mode(entry: dict) -> "str | None":
@@ -77,19 +116,29 @@ def _opencode_mode(entry: dict) -> "str | None":
     return "stdio" if entry.get("type") == "local" or "command" in entry else None
 
 
+def _field(name: str) -> "Callable[[dict], str | None]":
+    return lambda entry: entry[name] if isinstance(entry.get(name), str) else None
+
+
 class JsonLayout(NamedTuple):
-    """Where a JSON layout keeps its servers, and how its entry says http (a
-    URL) or stdio (a program)."""
+    """Where a JSON client keeps its servers, how its entry says http or
+    stdio, and where its entry keeps its URL."""
 
     section: str
     mode: "Callable[[dict], str | None]"
+    url: "Callable[[dict], str | None]" = _field("url")
 
 
-#: The JSON layouts, by harness kind.
+#: The JSON layouts, one per client, by harness kind.
 JSON_LAYOUTS = {
     "claude-cli": JsonLayout("mcpServers", _url_or_command),
-    "mcp-json": JsonLayout("mcpServers", _url_or_command),
-    "devin-envelope": JsonLayout("mcpServers", _url_or_command),
+    "cursor-json": JsonLayout("mcpServers", _url_or_command),
+    "cline-json": JsonLayout("mcpServers", _cline_mode),
+    "claude-desktop-json": JsonLayout("mcpServers", _desktop_mode,
+                                      lambda entry: wizard_bridge.url_of(entry) or _field("url")(entry)),
+    "windsurf-json": JsonLayout("mcpServers", _windsurf_mode,
+                                lambda entry: _field("serverUrl")(entry) or _field("url")(entry)),
+    "devin-envelope": JsonLayout("mcpServers", _devin_mode),
     "zed-context-servers": JsonLayout("context_servers", _zed_mode),
     "opencode-mcp": JsonLayout("mcp", _opencode_mode),
 }
@@ -224,7 +273,7 @@ def _json_entry(kind: str, path: Path) -> Entry:
     entry = json_entry(kind, json_config(path, layout.section))
     if not isinstance(entry, dict):
         return Entry()
-    return Entry(layout.mode(entry), entry["url"] if isinstance(entry.get("url"), str) else None)
+    return Entry(layout.mode(entry), layout.url(entry))
 
 
 def entry_section(kind: str, data: dict) -> "tuple[str, ...]":
@@ -276,5 +325,4 @@ def _toml_server(kind: str, table: dict, path: Path) -> object:
 def _toml_entry(server: object) -> Entry:
     if not isinstance(server, dict):
         return Entry()
-    url = server.get("url")
-    return Entry(_url_or_command(server), url if isinstance(url, str) else None)
+    return Entry(_url_or_command(server), _field("url")(server))

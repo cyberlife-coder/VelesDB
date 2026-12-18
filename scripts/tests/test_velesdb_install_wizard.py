@@ -115,7 +115,7 @@ class InteractiveUiTests(unittest.TestCase):
             "port": 18090,
             "proposed_mode": "daemon",
             "lock": {"lock_path": "/tmp/store/velesdb.lock", "locked": False, "holder_pid": None, "holder_cmd": None},
-            "harnesses": [{"name": "cursor", "kind": "mcp-json", "skills": None, "installed": True, "config": "/tmp/c/mcp.json", "velesdb_memory_entry": "stdio"}],
+            "harnesses": [{"name": "cursor", "kind": "cursor-json", "skills": None, "installed": True, "config": "/tmp/c/mcp.json", "velesdb_memory_entry": "stdio"}],
             "actions": [{"step": "wire", "harness": "cursor", "from": "stdio", "to": "http"}],
         }
 
@@ -223,7 +223,7 @@ class AuditFixRegressionTests(unittest.TestCase):
         cfg = home / ".cursor" / "mcp.json"
         cfg.parent.mkdir(parents=True)
         cfg.write_bytes(b'\xef\xbb\xbf{"mcpServers": {"velesdb-memory": {"url": "https://x/mcp"}}}')
-        self.assertEqual(mod.wizard_mcp_config.read_entry("mcp-json", cfg).mode, "http")
+        self.assertEqual(mod.wizard_mcp_config.read_entry("cursor-json", cfg).mode, "http")
 
     # -- url vs command for toml/json kinds (xplat S7 / apply S8 / uxdocs S4)
     @NEEDS_TOMLLIB
@@ -255,7 +255,7 @@ class AuditFixRegressionTests(unittest.TestCase):
         cfg.parent.mkdir(parents=True)
         cfg.write_text("[1,2]", encoding="utf-8")
         with self.assertRaisesRegex(mod.wizard_mcp_config.Unreadable, "not an object"):
-            mod.wizard_mcp_config.read_entry("mcp-json", cfg)
+            mod.wizard_mcp_config.read_entry("cursor-json", cfg)
 
     # -- vibe config.toml detection + wiring (xplat S4)
     @NEEDS_TOMLLIB
@@ -319,7 +319,7 @@ class AuditFixRegressionTests(unittest.TestCase):
         cfg = home / "mcp.json"
         cfg.write_text('{"mcpServers": {}}', encoding="utf-8")
         os.chmod(cfg, 0o600)
-        self.assertIn("wired", self._wire(cfg, kind="mcp-json"))
+        self.assertIn("wired", self._wire(cfg, kind="cursor-json"))
         self.assertEqual(os.stat(cfg).st_mode & 0o777, 0o600)
         self.assertTrue(list(home.glob("mcp.json.bak.*")))
 
@@ -329,11 +329,11 @@ class AuditFixRegressionTests(unittest.TestCase):
         target.write_text("{}", encoding="utf-8")
         link = home / "link.json"
         link.symlink_to(target)
-        self.assertIn("REFUSED", self._wire(link, kind="mcp-json"))
+        self.assertIn("REFUSED", self._wire(link, kind="cursor-json"))
         self.assertEqual(target.read_text(encoding="utf-8"), "{}")
         bad = home / "bad.json"
         bad.write_text("[1]", encoding="utf-8")
-        self.assertIn("REFUSED", self._wire(bad, kind="mcp-json"))
+        self.assertIn("REFUSED", self._wire(bad, kind="cursor-json"))
         self.assertEqual(bad.read_text(encoding="utf-8"), "[1]")
 
     # -- stdio wiring refused without a real binary (sec S1 / apply S3 / xplat S11)
@@ -342,7 +342,7 @@ class AuditFixRegressionTests(unittest.TestCase):
         cfg = home / ".cursor" / "mcp.json"
         cfg.parent.mkdir(parents=True)
         cfg.write_text('{"mcpServers": {}}', encoding="utf-8")
-        h = {"name": "cursor", "kind": "mcp-json", "config": str(cfg), "velesdb_memory_entry": None, "installed": True}
+        h = {"name": "cursor", "kind": "cursor-json", "config": str(cfg), "velesdb_memory_entry": None, "installed": True}
         out = mod.wire_harness(h, "stdio", None, 18090, mod.server_env(home / "s", mod.wizard_embedder.HASH), dry=False)
         self.assertIn("REFUSED", out)
         self.assertEqual(json.loads(cfg.read_text(encoding="utf-8")), {"mcpServers": {}})
@@ -358,7 +358,7 @@ class AuditFixRegressionTests(unittest.TestCase):
         plan = {
             "platform": {"os": "linux", "arch": "x86_64"}, "store": "/tmp/s", "port": 18090,
             "proposed_mode": "daemon",
-            "harnesses": [{"name": "cursor", "kind": "mcp-json", "config": "/tmp/c.json", "velesdb_memory_entry": None, "installed": True}],
+            "harnesses": [{"name": "cursor", "kind": "cursor-json", "config": "/tmp/c.json", "velesdb_memory_entry": None, "installed": True}],
             "actions": [],
         }
         with unittest.mock.patch.object(mod, "run_daemon_installer", return_value=(False, "boom")), \

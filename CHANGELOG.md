@@ -1423,6 +1423,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   says `oauth: false`: OpenCode turns OAuth on for remote servers by default
   and the daemon has none, so an entry with OAuth on is rewired
   (`http+oauth->http`).
+- **Each client gets the entry it reads** (install wizard, 2026-12-18). Every
+  JSON client used to get `{"url", "type": "http"}` in daemon mode. Claude
+  Desktop never reads a URL entry, so the wizard replaced the working
+  `mcp-remote` bridge `install-memory-daemon` writes with one Desktop ignored.
+  Each client now has its own entry (`wizard_entries.SHAPES`): Claude Desktop
+  gets the installer's bridge (npx, the pinned `mcp-remote@0.1.38`, the daemon's
+  CA in `NODE_EXTRA_CA_CERTS`), and is skipped with the reason when Node.js
+  20.18.1+ is missing. Windsurf gets `serverUrl`, Devin `transport: "http"` in
+  its `{"version": 1}` envelope, Cline `type: "streamableHttp"`, Cursor its
+  documented `url`. A bridge to this daemon counts as wired and is left as it
+  is; an entry in a form its client does not run is rewired (`unread-url`), its
+  stale fields dropped. A contract test pins the wizard's entries to the shell
+  installer's.
 - **A home directory whose path contains `%` or `$` is scanned as it is**
   (install wizard, 2026-12-18): every config under it used to be skipped as an
   unresolved variable, or had the `$NAME` in its path replaced by that
