@@ -95,9 +95,10 @@ GLUED = [
 def test_a_keyword_glued_into_a_word_is_refused_and_both_remedies_named(statement, word, keyword):
     _parses(statement)
 
-    for check in (
-        lambda: admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH),
-        lambda: admit_collections("explain", statement, OWN),
+    # explain() plans a statement Database.execute_query would run: never named for it.
+    for check, engine in (
+        (lambda: admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH), True),
+        (lambda: admit_collections("explain", statement, OWN), False),
     ):
         with pytest.raises(ValueError) as refusal:
             check()
@@ -105,7 +106,7 @@ def test_a_keyword_glued_into_a_word_is_refused_and_both_remedies_named(statemen
         assert f"the word {word!r} holds {keyword}" in message
         assert f"if it is a column, property or AS alias name, quote it with backticks (`{word}`)" in message
         assert NO_QUOTED_FORM in message
-        assert "Database.execute_query" in message and "read_collections()" in message
+        assert ("Database.execute_query" in message) is engine and "read_collections()" in message
 
 
 @pytest.mark.parametrize(

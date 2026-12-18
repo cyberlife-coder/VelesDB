@@ -131,12 +131,16 @@ HIDDEN_BY_A_COMMENT = [
 
 @pytest.mark.parametrize("statement", HIDDEN_BY_A_COMMENT, ids=["join", "subquery-eq", "subquery-lt", "union"])
 def test_a_line_after_a_comment_does_not_reach_another_collection(store, statement):
-    for call in (lambda: store.velesql(statement), lambda: store.explain(statement)):
+    # explain() plans what Database.execute_query would run: it names the change instead.
+    for call, remedy in (
+        (lambda: store.velesql(statement), "Database.execute_query"),
+        (lambda: store.explain(statement), "remove the '--' comment"),
+    ):
         with pytest.raises(ValueError) as refusal:
             call()
         message = str(refusal.value)
         assert "this store's collection 'docs', and the statement holds '--'" in message
-        assert "Database.execute_query" in message
+        assert remedy in message, message
 
 
 # Review r6 L2: explain() and match_query() checked collections only, so

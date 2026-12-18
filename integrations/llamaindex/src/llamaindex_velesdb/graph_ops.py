@@ -70,17 +70,14 @@ class GraphOpsMixin(GraphOpsBase):
                 or its ``params`` hold ``_collection``.
         """
         refuse_unknown_kwargs("velesql", kwargs)
-        validate_query(query_str)
-        statement = admit_read_statement(
-            "velesql", query_str, self.collection_name, params, runs=SELECT_AND_MATCH, selects_with=self._SELECTS_WITH
-        )
+        statement = self._admitted("velesql", query_str, params, SELECT_AND_MATCH)
         if statement.kind == AGGREGATE:
             raise ValueError(
                 "velesql() runs SELECT and MATCH statements that return nodes, and this one is "
                 "an aggregate (COUNT, SUM, AVG, MIN, MAX or GROUP BY), whose rows are values: "
                 "run it through aggregate()"
             )
-        _kind, results = self._run_statement("velesql", query_str, params, SELECT_AND_MATCH)
+        results = self._run_admitted("velesql", statement, query_str, params)
         return self._build_query_result(
             results, higher_is_better=self._metric_higher_is_better()
         )

@@ -264,5 +264,6 @@ def test_without_tokens_a_column_named_like_an_aggregate_is_refused(engine_reads
             check()
         message = str(refused.value)
         assert "'Count'" in message and "cannot be classified" in message
-        assert "run it through aggregate()" in message and "Database.execute_query" not in message
+        assert "write it without the '--' comment" in message and "through aggregate()" not in message
+        assert "Database.execute_query" not in message
     assert classify("SELECT name FROM docs").kind == READ

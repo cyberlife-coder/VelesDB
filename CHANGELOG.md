@@ -355,8 +355,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that aggregates — and every refusal opens with the method and those kinds
   (`match_query() runs MATCH statements only, and this one is a SELECT: run
   it through query()`), naming the store's own method for the other kind.
+  A statement is admitted before the store's collection is looked up, so
+  on a store with no collection yet a statement the method never runs is
+  refused as such, and only one it would run is told the collection does
+  not exist. `explain_query()`'s refusals name `explain_query()`.
   `velesdb_common.statements.admit_read_statement` and `run_read_statement`
-  take the kinds as a required `runs=` keyword.
+  take the kinds as a required `runs=` keyword; `run_admitted_statement`
+  runs a statement already admitted.
   Which collections a statement reads: where the installed `velesdb`'s
   parse names them (`ParsedStatement.read_collections()`), that list is the
   one verdict — every collection in it, and the `FROM`, must be the store's
@@ -381,10 +386,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   clause and start a compound query or a join), so a bare word that holds
   `SELECT`, `UNION`, `INTERSECT`, `EXCEPT` or `JOIN` is refused too; the
   message names the backtick escape (`` `selected` ``) for a column,
-  property or `AS` alias name, and `Database.execute_query` for a label, a
-  relationship type, a node alias, an `@collection` or a `similarity()`
-  field, which have no quoted form. A word inside a literal or a quoted
-  name (``WHERE `union` = 1``, `tag = 'union'`) is not a clause.
+  property or `AS` alias name; a label, a relationship type, a node alias,
+  an `@collection` or a `similarity()` field has no quoted form. A word
+  inside a literal or a quoted name (``WHERE `union` = 1``, `tag =
+  'union'`) is not a clause. What a refusal there tells you to do depends
+  on the method: `query()`, `velesql()` and `match_query()` name
+  `Database.execute_query`, which returns the same rows; `aggregate()`,
+  `explain()` and `explain_query()` never do (on 8.2.0 it answers an
+  aggregate with points, and it runs what `explain()` plans) and say what
+  to change in the statement instead — remove the `--` comment (write a
+  `MATCH` arrow `<--` as `<-[]-`), run each `SELECT` of a `UNION`,
+  `INTERSECT` or `EXCEPT` through the method on its own, drop the `JOIN`,
+  replace the subquery with the value it selects, or quote the name.
   An aggregate is told from a search by the engine's verdict where the
   parse gives one (`ParsedStatement.is_aggregation()`, validated the same
   way: a method answering `True` or `False`). Otherwise the engine's rule
@@ -394,9 +407,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `GROUP BY` aggregates; and a column the parser names like an aggregate
   (`COUNT(*)` and a column `Count` are both `Count`) is read from the
   tokens. Where a `--` keeps the tokens from telling (a `velesdb` with
-  `read_collections()` but not `is_aggregation()`), `query()` and
-  `velesql()` refuse the statement ("cannot be classified") and name
-  `aggregate()`, which runs it and returns the values the engine answers.
+  `read_collections()` but not `is_aggregation()`), `query()`,
+  `velesql()` and `aggregate()` refuse the statement before it runs
+  ("cannot be classified: write it without the '--' comment").
   An aggregate returns its rows — as `Document`s from LangChain's
   `query()`, as dicts from `aggregate()` of both stores — and where the
   installed wheel answers it with points (8.2.0 does), or answers an
@@ -404,15 +417,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `COUNT(*)` being 0), a `RuntimeError` says so instead of returning them
   or `[]`. LlamaIndex's `velesql()` refuses an aggregate on every binding
   and names `aggregate()`; `aggregate()` refuses a statement that returns
-  points and names `query()` / `velesql()`.
+  points, a `GROUP BY` on a vector search included (a grouped search), and
+  names `query()` / `velesql()`.
   **What to change:** run DDL and DML, `SELECT EDGES`, a `JOIN`, a
   compound query, a subquery and a `MATCH` annotating another collection
-  through `velesdb.Database.execute_query`; backtick-quote a column,
-  property or `AS` alias name that holds `SELECT`, `UNION`, `INTERSECT`,
-  `EXCEPT` or `JOIN`, and run a statement whose label, relationship type,
-  node alias or `similarity()` field holds one through `execute_query`; on a
-  `velesdb` without `read_collections()` (8.2.0), drop every `--` comment
-  and run a `MATCH` with `<--` through `Database.execute_query`; drop a
+  through `velesdb.Database.execute_query` (an aggregate: one `SELECT` at a
+  time through `aggregate()`); backtick-quote a column, property or `AS`
+  alias name that holds `SELECT`, `UNION`, `INTERSECT`, `EXCEPT` or `JOIN`,
+  and run a statement whose label, relationship type, node alias or
+  `similarity()` field holds one through `execute_query`; on a `velesdb`
+  without `read_collections()` (8.2.0), drop every `--` comment and write
+  a `MATCH` arrow `<--` as `<-[]-`; drop a
   `_collection` parameter; read a plan with `explain()`; put the store's
   own collection name in `FROM` (and in `contains_text_search(collection,
   ...)`); read a LlamaIndex aggregate with `store.aggregate(query, params)`
@@ -720,10 +735,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   After, one rule for both, owned by `velesdb_common.graph_ops_base`: a
   search on a store with no collection finds nothing; a statement has no
   such answer (`SELECT COUNT(*)` on a collection that does not exist is
-  not zero rows), so `query` / `velesql`, `match_query`, `explain` and
-  `explain_query` raise the same `ValueError`, "Collection '<name>' does
-  not exist: a VelesQL statement needs a stored collection to run on.
-  Write to the store first."
+  not zero rows), so `query` / `velesql`, `match_query`, `aggregate`,
+  `explain` and `explain_query` raise the same `ValueError` for a statement
+  they would run, "Collection '<name>' does not exist: a VelesQL statement
+  needs a stored collection to run on. Write to the store first." (one
+  they never run is refused as such first).
   **What to change:** in LlamaIndex, write to the store before
   `velesql()` / `match_query()`, or catch the `ValueError` where an empty
   store is expected; in LangChain, an `except ValueError` around

@@ -33,8 +33,9 @@ WRITE = "write"
 DDL = "ddl"
 OTHER = "other"
 #: A ``SELECT`` this binding cannot classify (no ``is_aggregation()``, and a
-#: comment hides whether a column named like an aggregate is one): only a
-#: method that does not need to tell admits it (``classifies=False``).
+#: comment hides whether a column named like an aggregate is one): only
+#: ``explain()``, which plans a statement and never reads its rows, admits
+#: it (``classifies=False``).
 UNCLASSIFIED = "unclassified"
 
 # How the parser names an aggregate in ``ParsedStatement.columns``. A plain
@@ -42,11 +43,15 @@ UNCLASSIFIED = "unclassified"
 _AGGREGATE_COLUMNS = frozenset({"Count", "Sum", "Avg", "Min", "Max"})
 # A compound query's set operators: the parse names the first FROM only.
 _SET_OPERATORS = ("UNION", "INTERSECT", "EXCEPT")
-#: What runs a statement the own-collection fallback cannot check.
-ENGINE_REMEDY = (
-    "run the statement through Database.execute_query, or use a velesdb whose "
-    "ParsedStatement has read_collections()"
-)
+#: What a velesdb that names the collections a statement reads takes.
+_ENGINE_LIST = "use a velesdb whose ParsedStatement has read_collections()"
+#: What runs a statement the own-collection fallback cannot check, for a
+#: method whose rows ``Database.execute_query`` returns.
+ENGINE_REMEDY = f"run the statement through Database.execute_query, or {_ENGINE_LIST}"
+#: The methods whose answer ``Database.execute_query`` does not give: on
+#: velesdb 8.2.0 it answers an aggregate with points, and it runs the
+#: statement ``explain()`` plans. Their remedy says what to change instead.
+_ANSWERED_OTHERWISE = frozenset({"aggregate", "explain", "explain_query"})
 #: The statement kinds a read method runs, as its refusals name them.
 SELECT_AND_MATCH = ("SELECT", "MATCH")
 MATCH_ONLY = ("MATCH",)
@@ -108,18 +113,32 @@ def _tokens_if_any(query_str: str) -> Optional[List[Token]]:
         return None
 
 
-def _refuse_unread_text(opening: str, query_str: str, collection_name: str) -> None:
+def _remedy(method: str, change: str) -> str:
+    """What to do with a statement the fallback cannot check.
+
+    ``Database.execute_query`` for a method that returns its rows (with the
+    velesdb that can tell); for one whose answer it does not give, the
+    ``change`` to make to the statement, read off what was refused.
+    """
+    if method not in _ANSWERED_OTHERWISE:
+        return ENGINE_REMEDY
+    return f"{change.format(method=method)}, or {_ENGINE_LIST}"
+
+
+def _refuse_unread_text(opening: str, method: str, query_str: str, collection_name: str, parsed: Any) -> None:
     """Refuse a ``--`` or ``/*`` outside a literal or a quoted name."""
     marked = first_mark(query_str)
     if marked is None:
         return
     offset, mark = marked
+    arrow = bool(parsed.is_match()) and mark == "--" and query_str[offset - 1:offset] == "<"
+    change = "write the edge arrow '<--' as '<-[]-'" if arrow else f"remove the {mark!r} comment"
     raise ValueError(
         f"{opening} on this store's collection {collection_name!r}, and the "
         f"statement holds {mark!r} at offset {offset}. This velesdb cannot name the "
         "collections a statement reads, and the check that stands in for it does not "
         "read comments, so it refuses '--' and '/*' outside a literal or a quoted name "
-        f"(a comment, or an edge arrow such as '<--'): {ENGINE_REMEDY}"
+        f"(a comment, or an edge arrow such as '<--'): {_remedy(method, change)}"
     )
 
 
@@ -161,8 +180,7 @@ def _unclassifiable(columns: List[str]) -> NotChecked:
     return NotChecked(
         f"the statement selects {named!r}, which the parser names alike for an "
         "aggregate call and for a column, and its '--' cannot be read to tell which, "
-        "so it cannot be classified: run it through aggregate() if it aggregates "
-        "(it reads what the engine answers), or write it without the comment"
+        "so it cannot be classified: write it without the '--' comment"
     )
 
 
@@ -329,10 +347,10 @@ def admit_read_statement(
         selects_with: The store's method that runs a ``SELECT``
             (``query`` for LangChain, ``velesql`` for LlamaIndex), named
             when ``method`` is handed one it does not run.
-        classifies: ``False`` for a method that does not need to tell an
-            aggregate from a read (``explain()``, and ``aggregate()``, which
-            reads what the engine answers): a ``SELECT`` this binding cannot
-            classify is then :data:`UNCLASSIFIED` instead of refused.
+        classifies: ``False`` for ``explain()``, which plans a statement
+            and never reads its rows: a ``SELECT`` this binding cannot
+            classify is then :data:`UNCLASSIFIED` instead of refused. Every
+            method that runs a statement classifies it first.
 
     Raises:
         ValueError: the statement does not parse, is a ``SELECT EDGES``
@@ -349,7 +367,7 @@ def admit_read_statement(
         parsed = _parse(query_str)
         _refuse_by_head(opening, method, query_str, parsed)
         _refuse_by_kind(opening, runs, selects_with, parsed)
-        tokens = _admit(opening, query_str, collection_name, parsed)
+        tokens = _admit(opening, method, query_str, collection_name, parsed)
         statement = _statement(query_str, tokens, parsed, classifies)
     except NotChecked as exc:
         raise ValueError(f"{opening}, and {exc}") from exc
@@ -393,12 +411,12 @@ def admit_collections(
     """
     opening = _opening(method, runs)
     try:
-        _admit(opening, query_str, collection_name, _parse(query_str))
+        _admit(opening, method, query_str, collection_name, _parse(query_str))
     except NotChecked as exc:
         raise ValueError(f"{opening}, and {exc}") from exc
 
 
-def _admit(opening: str, query_str: str, collection_name: str, parsed: Any) -> Optional[List[Token]]:
+def _admit(opening: str, method: str, query_str: str, collection_name: str, parsed: Any) -> Optional[List[Token]]:
     """One own-collection verdict; the tokens when the fallback lexed them.
 
     With the engine's list (:func:`engine_read_collections`), that list is
@@ -414,23 +432,25 @@ def _admit(opening: str, query_str: str, collection_name: str, parsed: Any) -> O
                 "", named, collection_name, "the statement, as the engine reads it,", opening=opening
             )
         return None
-    _refuse_unread_text(opening, query_str, collection_name)
+    _refuse_unread_text(opening, method, query_str, collection_name, parsed)
     tokens = lex(query_str)
-    _admit_by_fallback(opening, tokens, parsed, collection_name)
+    _admit_by_fallback(opening, method, tokens, parsed, collection_name)
     return tokens
 
 
-def _admit_by_fallback(opening: str, tokens: List[Token], parsed: Any, collection_name: str) -> None:
+def _admit_by_fallback(opening: str, method: str, tokens: List[Token], parsed: Any, collection_name: str) -> None:
     """The fail-closed rule from the statement's tokens, for a binding that cannot say."""
     for named in _annotations(tokens):
         require_own_collection("", named, collection_name, "a MATCH node annotation", opening=opening)
-    _refuse_glued_keyword(opening, tokens, collection_name)
-    construct = _unchecked_construct(tokens, parsed)
-    if construct is not None:
+    _refuse_glued_keyword(opening, method, tokens, collection_name)
+    found = _unchecked_construct(tokens, parsed)
+    if found is not None:
+        construct, change = found
+        remedy = _remedy(method, change) if method in _ANSWERED_OTHERWISE else "run it through Database.execute_query"
         raise ValueError(
             f"{opening} on this store's collection {collection_name!r}, and "
             f"{construct} may read a collection the statement's parse does not name, "
-            "so it cannot be checked: run it through Database.execute_query"
+            f"so it cannot be checked: {remedy}"
         )
 
 
@@ -443,7 +463,7 @@ def _glued_keyword(text: str) -> Optional[str]:
     return min(held)[1]
 
 
-def _refuse_glued_keyword(opening: str, tokens: List[Token], collection_name: str) -> None:
+def _refuse_glued_keyword(opening: str, method: str, tokens: List[Token], collection_name: str) -> None:
     """Refuse a bare word the grammar may read as a keyword and more."""
     for token in tokens:
         keyword = _glued_keyword(token.text) if token.kind == "word" else None
@@ -456,7 +476,7 @@ def _refuse_glued_keyword(opening: str, tokens: List[Token], collection_name: st
                 f"property or AS alias name, quote it with backticks (`{token.text}`); "
                 "VelesQL has no quoted form for a label, a relationship type, a node "
                 "alias, an @collection or a similarity() field, so for those "
-                f"{ENGINE_REMEDY}"
+                f"{ENGINE_REMEDY if method not in _ANSWERED_OTHERWISE else _ENGINE_LIST}"
             )
 
 
@@ -473,17 +493,18 @@ def _engine_joins(parsed: Any) -> bool:
     return bool(getattr(parsed, "join_count", 0)) or (callable(has_joins) and bool(has_joins()))
 
 
-def _unchecked_construct(tokens: List[Token], parsed: Any) -> Optional[str]:
-    """The first construct whose collections the parse does not name."""
+def _unchecked_construct(tokens: List[Token], parsed: Any) -> Optional[Tuple[str, str]]:
+    """The first construct whose collections the parse does not name, and
+    the change to the statement that leaves it out (``{method}`` to fill)."""
     spelled = words(tokens)
     for operator in _SET_OPERATORS:
         if operator in spelled:
-            return f"a {operator}"
+            return f"a {operator}", f"run each SELECT of the {operator} through {{method}}() on its own"
     if "JOIN" in spelled or _engine_joins(parsed):
-        return "a JOIN"
+        return "a JOIN", "drop the JOIN: a store reads its own collection only"
     own_selects = 0 if parsed.is_match() else 1
     if spelled.count("SELECT") > own_selects:
-        return "a subquery (a SELECT inside the statement)"
+        return "a subquery (a SELECT inside the statement)", "replace the subquery with the value it selects"
     return None
 
 
@@ -548,55 +569,49 @@ def run_read_statement(
     method: str,
     runs: Tuple[str, ...],
     selects_with: str = "query",
-    classifies: bool = True,
 ) -> Tuple[str, List[dict]]:
-    """Run a read statement on ``collection`` and return its kind and rows.
+    """Admit a read statement (:func:`admit_read_statement`), run it on
+    ``collection`` (:func:`run_admitted_statement`) and return its kind and rows."""
+    statement = admit_read_statement(method, query_str, collection_name, params, runs=runs, selects_with=selects_with)
+    return statement.kind, run_admitted_statement(collection, statement, query_str, params, method=method)
+
+
+def run_admitted_statement(
+    collection: Any, statement: Statement, query_str: str, params: Optional[dict], *, method: str
+) -> List[dict]:
+    """Run a statement :func:`admit_read_statement` admitted and return its rows.
 
     The one path of the adapters' ``query()`` / ``velesql()`` /
-    ``aggregate()``; ``runs``, ``selects_with`` and ``classifies`` are as
-    :func:`admit_read_statement` reads them.
+    ``aggregate()`` to the engine, taken once the statement is admitted:
+    a statement the store never runs is refused before its collection is
+    looked up.
 
     Returns:
-        ``(kind, rows)``: :data:`READ` with point rows, :data:`AGGREGATE`
-        with the aggregate's rows of values, or :data:`UNCLASSIFIED` with
-        rows of values (``classifies=False`` only).
+        Point rows for a :data:`READ`, the aggregate's rows of values for
+        an :data:`AGGREGATE`.
 
     Raises:
-        ValueError: from :func:`admit_read_statement`; nothing was run.
-        RuntimeError: the statement is an aggregate (or unclassified) and
-            the installed ``velesdb`` answered it with points, or answered
-            an aggregate without ``GROUP BY`` with no row (it always has
-            exactly one: ``COUNT(*)`` over no point is 0) — a wheel older
-            than the aggregate routing of ``Collection.query``, such as
-            8.2.0, or, for an unclassified statement, one that does not
-            aggregate. Neither is an aggregate's answer, so nothing is
-            returned.
+        RuntimeError: the statement is an aggregate and the installed
+            ``velesdb`` answered it with points, or answered an aggregate
+            without ``GROUP BY`` with no row (it always has exactly one:
+            ``COUNT(*)`` over no point is 0) — a wheel older than the
+            aggregate routing of ``Collection.query``, such as 8.2.0. That
+            is not an aggregate's answer, so nothing is returned.
     """
-    statement = admit_read_statement(
-        method, query_str, collection_name, params, runs=runs, selects_with=selects_with, classifies=classifies
-    )
     rows = collection.query(query_str, params)
-    if statement.kind in (AGGREGATE, UNCLASSIFIED):
-        _refuse_unanswered_aggregate(method, statement, rows, selects_with)
-    return statement.kind, rows
+    if statement.kind == AGGREGATE:
+        _refuse_unanswered_aggregate(method, statement, rows)
+    return rows
 
 
-def _refuse_unanswered_aggregate(method: str, statement: Statement, rows: List[dict], selects_with: str) -> None:
+def _refuse_unanswered_aggregate(method: str, statement: Statement, rows: List[dict]) -> None:
     if not all(is_aggregate_row(row) for row in rows):
         answered = "with points instead of the aggregate's rows"
-    elif not rows and statement.kind == AGGREGATE and not statement.grouped:
+    elif not rows and not statement.grouped:
         answered = "with no row, and an aggregate without GROUP BY always has exactly one"
     else:
         return
     version = getattr(load_binding(), "__version__", "unknown")
-    if statement.kind == UNCLASSIFIED:
-        raise RuntimeError(
-            f"velesdb {version} answered the statement with points: either it does not "
-            "aggregate, or this wheel answers an aggregate with points: "
-            f"{method}() returns an aggregate's values only. Run a statement that does "
-            f"not aggregate through {selects_with}(), and an aggregate with a velesdb "
-            "release after 8.2.0."
-        )
     raise RuntimeError(
         f"velesdb {version} answered the aggregate statement {answered}: "
         f"{method}() cannot return the values with this wheel. Upgrade velesdb "
@@ -644,5 +659,6 @@ __all__ = [
     "quote_identifier",
     "refuse_collection_param",
     "require_own_collection",
+    "run_admitted_statement",
     "run_read_statement",
 ]

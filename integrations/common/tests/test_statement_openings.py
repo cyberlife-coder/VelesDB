@@ -5,9 +5,7 @@ which method refused and what it runs, then why. Refusals of another
 collection, a ``--`` comment, a glued keyword, a statement that does not
 parse or cannot be classified opened differently (``query() runs on this
 store's collection``, the engine's bare message). A ``SELECT EDGES`` with
-a trailing comment was refused for the comment, not for what it is. And a
-statement the fallback cannot classify is run by ``aggregate()``, which
-reads its answer, rather than refused by every method alike.
+a trailing comment was refused for the comment, not for what it is.
 """
 
 from __future__ import annotations
@@ -111,13 +109,12 @@ def test_a_statement_that_cannot_be_classified_is_refused_with_the_method_that_r
     message = _refusal("query", "SELECT Count FROM docs -- it's", SELECT_AND_MATCH)
 
     assert message.startswith("query() runs SELECT and MATCH statements, and the statement selects 'Count'")
-    assert "run it through aggregate()" in message and "Database.execute_query" not in message
+    assert "write it without the '--' comment" in message and "Database.execute_query" not in message
 
 
-def test_a_method_that_needs_no_classification_admits_what_cannot_be_classified(lists_only):
-    for method, runs in (("aggregate", SELECT_ONLY), ("explain", SELECT_AND_MATCH)):
-        statement = admit_read_statement(method, "SELECT Count FROM docs -- it's", OWN, runs=runs, classifies=False)
-        assert statement.kind == UNCLASSIFIED
+def test_explain_which_never_reads_rows_admits_what_cannot_be_classified(lists_only):
+    statement = admit_read_statement("explain", "SELECT Count FROM docs -- it's", OWN, runs=SELECT_AND_MATCH, classifies=False)
+    assert statement.kind == UNCLASSIFIED
 
 
 def test_without_the_engine_list_the_comment_is_refused_before_classification():
@@ -141,25 +138,6 @@ class _Store(GraphOpsBase):
         return self.rows
 
 
-def test_aggregate_runs_what_cannot_be_classified_and_returns_an_aggregate_answer(lists_only):
-    store = _Store([{"count": 4}])
-
-    assert store.aggregate("SELECT COUNT(*) FROM docs -- every point") == [{"count": 4}]
-    assert store.asked == ["SELECT COUNT(*) FROM docs -- every point"]
-
-
-def test_aggregate_refuses_points_for_what_cannot_be_classified(lists_only):
-    # The row both bindings return for ``SELECT Count FROM docs``: a point.
-    store = _Store([{"node_id": 1, "id": 1, "score": 1.0, "payload": {"Count": 3}, "bindings": {"Count": 3}}])
-
-    with pytest.raises(RuntimeError) as refused:
-        store.aggregate("SELECT Count FROM docs -- a column")
-
-    message = str(refused.value)
-    assert "answered the statement with points" in message
-    assert "does not aggregate through query()" in message and "release after 8.2.0" in message
-
-
 def test_aggregate_refuses_points_with_the_runs_only_opening():
     store = _Store([])
 
@@ -174,7 +152,7 @@ def test_aggregate_refuses_points_with_the_runs_only_opening():
 
 
 def test_aggregate_refuses_a_grouped_vector_search_as_points():
-    with pytest.raises(ValueError, match="this one returns points"):
+    with pytest.raises(ValueError, match="a GROUP BY on a vector search is a grouped search, which returns points"):
         _Store([]).aggregate("SELECT cat, COUNT(*) FROM docs WHERE vector NEAR $v GROUP BY cat LIMIT 5", {"v": [1.0]})
 
 
