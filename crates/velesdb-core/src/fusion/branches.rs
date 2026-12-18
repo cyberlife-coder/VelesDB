@@ -27,34 +27,52 @@ pub fn validate_fused_vector_count(count: usize) -> crate::error::Result<()> {
     Ok(())
 }
 
+/// The fewest rows a ranked, approximate or fused read takes as candidates,
+/// before its oversampling: every page whose `OFFSET + LIMIT` is within it
+/// ranks the same pool, so it is a window of one ranking (ties broken by
+/// ascending id). A deeper page ranks the pool of its own depth.
+pub(crate) const CANDIDATE_FLOOR: usize = 100;
+
+/// How many candidates per branch a multi-vector fusion (`NEAR_FUSED`,
+/// `multi_query_search`) takes for each row of its depth.
+pub(crate) const FUSED_OVERSAMPLING: usize = 5;
+
+/// How many candidates per branch a hybrid dense + sparse (or dense + text)
+/// fusion takes for each row of its depth.
+pub(crate) const HYBRID_OVERSAMPLING: usize = 2;
+
+/// The candidate depth of every ranked, approximate or fused read — a
+/// product-quantized search's rescoring pool, each branch of a hybrid or of
+/// a multi-vector fusion: the rows the page reads down to (`OFFSET + LIMIT`,
+/// or `k`), at least [`CANDIDATE_FLOOR`], times the path's `oversampling`.
+#[must_use]
+pub(crate) fn candidate_depth(rows: usize, oversampling: usize) -> usize {
+    rows.max(CANDIDATE_FLOOR).saturating_mul(oversampling)
+}
+
 /// How many of a branch's best points enter the fusion when `top_k` fused
 /// results are wanted: a branch is overfetched, so a point ranked just past
 /// `top_k` by one query vector but near the top by another still counts.
+/// [`candidate_depth`] at the fusion's oversampling.
 #[must_use]
 pub fn branch_depth(top_k: usize) -> usize {
-    match top_k {
-        0..=10 => top_k * 20,
-        11..=50 => top_k * 10,
-        51..=100 => top_k * 5,
-        _ => top_k.saturating_mul(2),
-    }
+    candidate_depth(top_k, FUSED_OVERSAMPLING)
 }
 
 /// How many of each branch's best points enter a hybrid dense + sparse
-/// fusion when `limit` fused results are wanted: twice the limit, and at
-/// least ten more than it.
+/// fusion when `limit` fused results are wanted: [`candidate_depth`] at the
+/// hybrid's oversampling.
 ///
 /// Both the dense and the sparse branch can independently miss the globally
 /// optimal result; fetching more candidates from each compensates for the
-/// blind spots of the other. Doubling is the conservative end, and a filter
-/// does not deepen it: each branch admits only the rows the filter matches
-/// (core's sparse branch, `Collection::ranked_rows`), so this depth works at
-/// the fusion level, not as a filter's headroom. Every engine
-/// running the hybrid search reads its depth here — core's query pipeline
-/// and the WASM executor alike.
+/// blind spots of the other. A filter does not deepen it: each branch admits
+/// only the rows the filter matches (core's sparse branch,
+/// `Collection::ranked_rows`), so this depth works at the fusion level, not
+/// as a filter's headroom. Every engine running the hybrid search reads its
+/// depth here — core's query pipeline and the WASM executor alike.
 #[must_use]
 pub fn dense_sparse_candidate_k(limit: usize) -> usize {
-    limit.saturating_mul(2).max(limit.saturating_add(10))
+    candidate_depth(limit, HYBRID_OVERSAMPLING)
 }
 
 #[cfg(test)]

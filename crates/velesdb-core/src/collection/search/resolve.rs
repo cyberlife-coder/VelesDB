@@ -117,12 +117,12 @@ impl Collection {
     }
 }
 
-/// Sorts `ScoredResult` values by score according to metric direction.
-///
-/// Uses unstable sort: equal-score tie-breaking order is irrelevant for ranking.
+/// Sorts `ScoredResult` values best first by the metric's direction, a
+/// score tie by ascending id ([`ScoredResult::rank`]): one total order, so
+/// every page cut from a ranking — at any `OFFSET` — is a window of it, and
+/// a tie never moves a row from one page to the next.
 pub(crate) fn sort_scored_by_metric(results: &mut [ScoredResult], higher_is_better: bool) {
-    results
-        .sort_unstable_by(|a, b| crate::distance::rank_scores(a.score, b.score, higher_is_better));
+    results.sort_unstable_by(|a, b| a.rank(b, higher_is_better));
 }
 
 #[cfg(test)]

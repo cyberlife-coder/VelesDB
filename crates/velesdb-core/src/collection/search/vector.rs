@@ -76,7 +76,7 @@ impl Collection {
         }
 
         self.search_merging_pending(query, k, metric, restriction, |n| {
-            let candidates_k = n.saturating_mul(oversampling).max(n.saturating_add(32));
+            let candidates_k = crate::fusion::candidate_depth(n, oversampling);
             // The rescore keeps `n` of the `candidates_k`: nodes a delete or
             // an upsert left behind make the walk run again only when they
             // leave fewer than `n`.
@@ -89,8 +89,9 @@ impl Collection {
     }
 
     /// The best `k` of a product-quantized search's candidates, ranked, cut
-    /// and scored by one score. The walk gathered the pool (`oversampling`
-    /// times the rows asked for, at least 32 more); with the collection's
+    /// and scored by one score. The walk gathered the pool
+    /// ([`crate::fusion::candidate_depth`]: the rows asked for, at least the
+    /// candidate floor, times `oversampling`); with the collection's
     /// full-precision vectors kept, every candidate is ranked on its
     /// full-precision vector's score — the search's own (`stored_scores_owed`
     /// false), else its stored vector's, computed now for each candidate — so
