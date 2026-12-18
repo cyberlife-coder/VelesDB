@@ -6,13 +6,18 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
 
-from scripts.tests.wizard_test_support import SCRATCH, mod, _make_store, NEEDS_TOMLLIB
+from scripts.tests.wizard_test_support import (
+    SCRATCH, mod, _make_store, NEEDS_TOMLLIB, wizard_apply, wizard_binary, wizard_claude, wizard_embedder,
+    wizard_plan, wizard_skills_hooks, wizard_write,
+)
 
 setUpModule, tearDownModule = SCRATCH.enter, SCRATCH.leave  # the shared scratch HOME
 
@@ -32,7 +37,7 @@ class EmbedderStepTests(unittest.TestCase):
         self.bin.write_bytes(b"bin")
 
     def plan(self, store: Path, embedder=(None, None)) -> dict:
-        plan = mod.build_plan(self.home, store, "stdio", 18090, scan_cli=False, embedder=embedder)
+        plan = wizard_plan.build_plan(self.home, store, "stdio", 18090, scan_cli=False, embedder=embedder)
         plan["harnesses"] = [{"name": "cursor", "kind": "cursor-json", "config": str(self.cfg),
                               "velesdb_memory_entry": "stdio", "installed": True}]
         return plan
@@ -41,7 +46,7 @@ class EmbedderStepTests(unittest.TestCase):
         return json.loads(self.cfg.read_text(encoding="utf-8"))["mcpServers"]["velesdb-memory"]
 
     def ollama(self, dims: dict):
-        ops = mod.wizard_embedder.Ops
+        ops = wizard_embedder.Ops
         return unittest.mock.patch.multiple(
             ops, tags=lambda _self: [f"{m}:latest" for m in dims],
             embed_dimension=lambda _self, model: dims.get(model))
@@ -58,36 +63,36 @@ class EmbedderStepTests(unittest.TestCase):
 
     def test_a_stdio_entry_already_wired_is_rewritten_with_the_store_s_model(self):
         plan = self.plan(_make_store(self.home / "s", 1024, "bge-m3"))
-        with self.ollama({"bge-m3": 1024}), unittest.mock.patch.object(mod, "find_binary", return_value=self.bin):
-            statuses = mod.apply_plan(plan, dry=False)
-        self.assertFalse(mod._statuses_failed(statuses), statuses)
+        with self.ollama({"bge-m3": 1024}), unittest.mock.patch.object(wizard_binary, "find_binary", return_value=self.bin):
+            statuses = wizard_apply.apply_plan(plan, dry=False)
+        self.assertFalse(wizard_apply.statuses_failed(statuses), statuses)
         self.assertEqual(self.entry()["env"], {"VELESDB_MEMORY_PATH": str(self.home / "s"),
                                                "VELESDB_MEMORY_EMBEDDER": "ollama",
                                                "VELESDB_MEMORY_EMBEDDER_MODEL": "bge-m3"})
 
     def test_apply_without_yes_never_migrates_and_touches_no_config(self):
         plan = self.plan(_make_store(self.home / "s", 384, "hash"), embedder=("ollama", "bge-m3"))
-        with self.ollama({"bge-m3": 1024}), unittest.mock.patch.object(mod, "find_binary", return_value=self.bin), \
-             unittest.mock.patch.object(mod.wizard_embedder.Ops, "run") as run:
-            statuses = mod.apply_plan(plan, dry=False)
-        self.assertTrue(mod._statuses_failed(statuses))
+        with self.ollama({"bge-m3": 1024}), unittest.mock.patch.object(wizard_binary, "find_binary", return_value=self.bin), \
+             unittest.mock.patch.object(wizard_embedder.Ops, "run") as run:
+            statuses = wizard_apply.apply_plan(plan, dry=False)
+        self.assertTrue(wizard_apply.statuses_failed(statuses))
         run.assert_not_called()
         self.assertEqual(json.loads(self.cfg.read_text(encoding="utf-8")), {"mcpServers": {}})
 
     def test_yes_migrates_with_the_target_embedder_then_wires(self):
         plan = self.plan(_make_store(self.home / "s", 384, "hash"), embedder=("ollama", "bge-m3"))
-        with self.ollama({"bge-m3": 1024}), unittest.mock.patch.object(mod, "find_binary", return_value=self.bin), \
-             unittest.mock.patch.object(mod.wizard_embedder.Ops, "run", return_value=0) as run:
-            statuses = mod.apply_plan(plan, dry=False, yes=True)
-        self.assertFalse(mod._statuses_failed(statuses), statuses)
+        with self.ollama({"bge-m3": 1024}), unittest.mock.patch.object(wizard_binary, "find_binary", return_value=self.bin), \
+             unittest.mock.patch.object(wizard_embedder.Ops, "run", return_value=0) as run:
+            statuses = wizard_apply.apply_plan(plan, dry=False, yes=True)
+        self.assertFalse(wizard_apply.statuses_failed(statuses), statuses)
         cmd, env = run.call_args.args
         self.assertEqual(cmd[1], "migrate-embeddings")
         self.assertEqual(env["VELESDB_MEMORY_EMBEDDER_MODEL"], "bge-m3")
         self.assertEqual(self.entry()["env"]["VELESDB_MEMORY_EMBEDDER_MODEL"], "bge-m3")
 
     def test_the_daemon_installer_is_told_the_embedder(self):
-        cmd = mod.daemon_installer_cmd({"os": "linux", "arch": "x86_64"}, 18090, self.home / "s", yes=False,
-                                       from_release=True, embedder=mod.wizard_embedder.Embedder("ollama", "bge-m3", 1024))
+        cmd = wizard_binary.daemon_installer_cmd({"os": "linux", "arch": "x86_64"}, 18090, self.home / "s", yes=False,
+                                       from_release=True, embedder=wizard_embedder.Embedder("ollama", "bge-m3", 1024))
         self.assertIn("--embedder=ollama", cmd)
         self.assertIn("--ollama-model=bge-m3", cmd)
 
@@ -116,7 +121,7 @@ class StdioRewireKeepsUserSettingsTests(unittest.TestCase):
         self.bin = self.home / "bin" / "velesdb-memory"
         self.bin.parent.mkdir()
         self.bin.write_bytes(b"bin")
-        self.env = mod.server_env(self.home / "store", mod.wizard_embedder.Embedder("ollama", "bge-m3", 1024))
+        self.env = wizard_plan.server_env(self.home / "store", wizard_embedder.Embedder("ollama", "bge-m3", 1024))
 
     def expected_env(self) -> dict:
         return {"VELESDB_MEMORY_EXTRACTOR": "ollama", "VELESDB_MEMORY_EXTRACTOR_MODEL": "qwen3", **self.env}
@@ -124,7 +129,7 @@ class StdioRewireKeepsUserSettingsTests(unittest.TestCase):
     def wire(self, kind: str, config: Path, **extra) -> str:
         harness = {"name": kind, "kind": kind, "config": str(config), "velesdb_memory_entry": "stdio",
                    "installed": True, **extra}
-        return mod.wire_harness(harness, "stdio", str(self.bin), 18090, self.env, dry=False)
+        return wizard_write.wire_harness(harness, "stdio", str(self.bin), 18090, self.env, dry=False)
 
     def test_json_entry_keeps_the_extractor_and_args_and_drops_the_legacy_model_alias(self):
         cfg = self.home / "mcp.json"
@@ -177,8 +182,8 @@ class StdioRewireKeepsUserSettingsTests(unittest.TestCase):
         claude_json.write_text(json.dumps({"mcpServers": {"velesdb-memory": {
             "type": "stdio", "command": "/old", "args": [], "env": self.USER_ENV}}}), encoding="utf-8")
         ok = unittest.mock.Mock(returncode=0, stderr="")
-        with unittest.mock.patch.object(mod.shutil, "which", return_value="/usr/bin/claude"), \
-             unittest.mock.patch.object(mod.wizard_claude, "_run_cli", return_value=ok) as run:
+        with unittest.mock.patch.object(shutil, "which", return_value="/usr/bin/claude"), \
+             unittest.mock.patch.object(wizard_claude, "_run_cli", return_value=ok) as run:
             self.wire("claude-cli", self.home / "unused", claude_json=str(claude_json))
         add = run.call_args_list[-1].args[0]
         pairs = dict(add[i + 1].split("=", 1) for i, a in enumerate(add) if a == "--env")
@@ -194,7 +199,7 @@ class ApplyTests(unittest.TestCase):
 
     def _wire(self, cfg: Path, mode: str = "daemon", dry: bool = False, kind: str = "cursor-json") -> str:
         harness = {"name": kind, "kind": kind, "config": str(cfg), "installed": True}
-        return mod.wire_harness(harness, mode, "/bin/velesdb-memory", 18090, {}, dry=dry)
+        return wizard_write.wire_harness(harness, mode, "/bin/velesdb-memory", 18090, {}, dry=dry)
 
     def test_wiring_writes_and_backs_up(self):
         home = self._home()
@@ -226,7 +231,7 @@ class ApplyTests(unittest.TestCase):
             path.write_text(text, encoding="utf-8")
         for port in (18091, 18092, 18093):
             harness = {"name": "cursor", "kind": "cursor-json", "config": str(cfg), "installed": True}
-            mod.wire_harness(harness, "daemon", None, port, {}, dry=False)
+            wizard_write.wire_harness(harness, "daemon", None, port, {}, dry=False)
         backups = list(home.glob("mcp.json.velesdb-wizard.bak.*"))
         self.assertEqual(len(backups), 1, backups)
         self.assertIn("18092", backups[0].read_text(encoding="utf-8"))
@@ -238,9 +243,9 @@ class ApplyTests(unittest.TestCase):
         home = self._home()
         cfg = home / "mcp.json"
         boom = PermissionError(13, "Permission denied")
-        failures = {"backup copy": unittest.mock.patch.object(mod.shutil, "copy2", side_effect=boom),
-                    "temporary file": unittest.mock.patch.object(mod.tempfile, "mkstemp", side_effect=boom),
-                    "replace": unittest.mock.patch.object(mod.os, "replace", side_effect=boom)}
+        failures = {"backup copy": unittest.mock.patch.object(shutil, "copy2", side_effect=boom),
+                    "temporary file": unittest.mock.patch.object(tempfile, "mkstemp", side_effect=boom),
+                    "replace": unittest.mock.patch.object(os, "replace", side_effect=boom)}
         for step, failure in failures.items():
             with self.subTest(step=step), failure:
                 cfg.write_text("{}", encoding="utf-8")
@@ -257,20 +262,20 @@ class ApplyTests(unittest.TestCase):
         for rel in (".cursor/mcp.json", ".codeium/windsurf/mcp_config.json"):
             (home / rel).parent.mkdir(parents=True)
             (home / rel).write_text("{}", encoding="utf-8")
-        plan = mod.build_plan(home, home / "store", "daemon", 18090, scan_cli=False)
-        real = mod.tempfile.mkstemp
+        plan = wizard_plan.build_plan(home, home / "store", "daemon", 18090, scan_cli=False)
+        real = tempfile.mkstemp
         def mkstemp(**kwargs):
             if kwargs["dir"] == home / ".cursor":
                 raise OSError(28, "No space left on device")
             return real(**kwargs)
-        with unittest.mock.patch.object(mod, "run_daemon_installer", return_value=(True, "/health: HTTP 200")), \
-             unittest.mock.patch.object(mod, "install_skills", return_value=[]), \
-             unittest.mock.patch.object(mod, "install_hooks", return_value=[]), \
-             unittest.mock.patch.object(mod.tempfile, "mkstemp", side_effect=mkstemp):
-            statuses = mod.apply_plan(plan, dry=False)
+        with unittest.mock.patch.object(wizard_binary, "run_daemon_installer", return_value=(True, "/health: HTTP 200")), \
+             unittest.mock.patch.object(wizard_skills_hooks, "install_skills", return_value=[]), \
+             unittest.mock.patch.object(wizard_skills_hooks, "install_hooks", return_value=[]), \
+             unittest.mock.patch.object(tempfile, "mkstemp", side_effect=mkstemp):
+            statuses = wizard_apply.apply_plan(plan, dry=False)
         self.assertIn(f"cursor: FAILED — writing {home / '.cursor' / 'mcp.json'}: No space left on device", statuses)
         self.assertIn(f"windsurf: wired http ({home / '.codeium' / 'windsurf' / 'mcp_config.json'})", statuses)
-        self.assertTrue(mod._statuses_failed(statuses))
+        self.assertTrue(wizard_apply.statuses_failed(statuses))
 
     @unittest.skipUnless(hasattr(os, "link"), "hard links")
     def test_a_hard_linked_config_is_refused_like_a_symlink(self):
@@ -278,7 +283,7 @@ class ApplyTests(unittest.TestCase):
         real, cfg = home / "dotfiles.json", home / "mcp.json"
         real.write_text("{}", encoding="utf-8")
         os.link(real, cfg)
-        self.assertEqual(mod.config_write_refusal(cfg),
+        self.assertEqual(wizard_write.config_write_refusal(cfg),
                          f"{cfg} has 2 hard links — the replace would cut them; refusing to touch it")
         self.assertIn("REFUSED", self._wire(cfg))
         self.assertEqual(real.read_text(encoding="utf-8"), "{}")
@@ -303,7 +308,7 @@ class ApplyTests(unittest.TestCase):
         cfg.parent.mkdir(parents=True)
         cfg.write_text(json.dumps({"mcpServers": {"velesdb-memory": {"command": "/old/bin"}}}), encoding="utf-8")
         harness = {"name": "cursor", "kind": "cursor-json", "config": str(cfg), "velesdb_memory_entry": "stdio", "installed": True}
-        status = mod.wire_harness(harness, "daemon", "/bin/velesdb-memory", 18090, mod.server_env(home / "store", mod.wizard_embedder.HASH), dry=False)
+        status = wizard_write.wire_harness(harness, "daemon", "/bin/velesdb-memory", 18090, wizard_plan.server_env(home / "store", wizard_embedder.HASH), dry=False)
         self.assertIn("wired http", status)
         entry = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]["velesdb-memory"]
         self.assertEqual(entry["url"], "https://127.0.0.1:18090/mcp")
@@ -326,10 +331,10 @@ class ApplyTests(unittest.TestCase):
         (home / ".cursor").mkdir()
         cfg = home / ".cursor" / "mcp.json"
         cfg.write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
-        plan = mod.build_plan(home, home / "store", "daemon", 18090, scan_cli=False)
+        plan = wizard_plan.build_plan(home, home / "store", "daemon", 18090, scan_cli=False)
         plan["port"] = 18090
         before = cfg.read_text(encoding="utf-8")
-        statuses = mod.apply_plan(plan, dry=True)
+        statuses = wizard_apply.apply_plan(plan, dry=True)
         self.assertEqual(cfg.read_text(encoding="utf-8"), before)
         self.assertTrue(any("cursor" in s for s in statuses))
 
@@ -361,9 +366,9 @@ class ClaudeRewireTests(unittest.TestCase):
                 raise outcome
             return unittest.mock.Mock(returncode=outcome, stdout="", stderr=f"exit {outcome}")
         calls: "list[list[str]]" = []
-        with unittest.mock.patch.object(mod.shutil, "which", return_value=self.CLI), \
-             unittest.mock.patch.object(mod.subprocess, "run", side_effect=run):
-            status = mod.wire_harness(self.harness, "daemon", None, 18090, {}, dry=False)
+        with unittest.mock.patch.object(shutil, "which", return_value=self.CLI), \
+             unittest.mock.patch.object(subprocess, "run", side_effect=run):
+            status = wizard_write.wire_harness(self.harness, "daemon", None, 18090, {}, dry=False)
         return status, calls
 
     def test_the_cli_is_launched_by_its_resolved_path(self):
@@ -380,7 +385,7 @@ class ClaudeRewireTests(unittest.TestCase):
         self.assertIn("previous entry restored", status)
 
     def test_a_cli_that_times_out_or_vanished_is_a_failure_not_a_crash(self):
-        for error in (mod.subprocess.TimeoutExpired(["claude"], 30), FileNotFoundError(2, "No such file")):
+        for error in (subprocess.TimeoutExpired(["claude"], 30), FileNotFoundError(2, "No such file")):
             with self.subTest(error=type(error).__name__):
                 status, calls = self._wire(0, error, 0)
                 self.assertIn("claude-code: FAILED", status)
@@ -391,9 +396,9 @@ class ClaudeRewireTests(unittest.TestCase):
         binary.write_bytes(b"")
         calls: "list[list[str]]" = []
         run = lambda cmd, **_kw: calls.append(cmd) or unittest.mock.Mock(returncode=0, stdout="", stderr="")  # noqa: E731
-        with unittest.mock.patch.object(mod.shutil, "which", return_value=cli), \
-             unittest.mock.patch.object(mod.subprocess, "run", side_effect=run):
-            return mod.wire_harness(self.harness, "stdio", str(binary), 18090, env, dry=dry), calls
+        with unittest.mock.patch.object(shutil, "which", return_value=cli), \
+             unittest.mock.patch.object(subprocess, "run", side_effect=run):
+            return wizard_write.wire_harness(self.harness, "stdio", str(binary), 18090, env, dry=dry), calls
 
     def test_a_cmd_shim_is_never_passed_a_value_cmd_exe_would_mangle(self):
         """cmd.exe reads % & ^ | < > " ! in a .cmd/.bat command line, quoted

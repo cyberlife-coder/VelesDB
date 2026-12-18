@@ -115,14 +115,18 @@ def bundled_data() -> list[tuple[Path, str]]:
     """(source, destination dir) for --add-data: the wizard's runtime
     resources and the skills sync-skills.py installs, at repo-relative paths
     so RESOURCE_ROOT resolves them in the build exactly as in a checkout."""
-    if str(SCRIPT_DIR) not in sys.path:
-        sys.path.insert(0, str(SCRIPT_DIR))  # the wizard imports wizard_release
-    wizard = _load("velesdb_install_wizard_for_packaging", WIZARD)
+    resources = _wizard_resources()
     sync = _load("sync_skills_for_packaging", SCRIPT_DIR / "sync-skills.py")
-    data = [(REPO_ROOT / rel, Path(rel).parent.as_posix()) for rel in wizard.BUNDLED_RESOURCES]
-    data += [(REPO_ROOT / rel, rel) for rel in wizard.BUNDLED_TREES]
+    data = [(REPO_ROOT / rel, Path(rel).parent.as_posix()) for rel in resources.BUNDLED_RESOURCES]
+    data += [(REPO_ROOT / rel, rel) for rel in resources.BUNDLED_TREES]
     data += [(REPO_ROOT / source_rel, source_rel) for source_rel, _ in sync.SKILLS]
     return data
+
+
+def _wizard_resources():
+    """The wizard's wizard_resources module: the resources it reads at run
+    time, which it declares."""
+    return _load("wizard_resources_for_packaging", SCRIPT_DIR / "wizard_resources.py")
 
 
 def resource_imports() -> list[str]:
@@ -130,11 +134,8 @@ def resource_imports() -> list[str]:
     importlib at run time, so PyInstaller's analysis never sees their imports
     and a packaged build failed with `No module named 'shlex'` on the first
     one only a resource used: each is declared as a hidden import instead."""
-    if str(SCRIPT_DIR) not in sys.path:
-        sys.path.insert(0, str(SCRIPT_DIR))
-    wizard = _load("velesdb_install_wizard_for_packaging", WIZARD)
     modules: set[str] = set()
-    for rel in wizard.BUNDLED_RESOURCES:
+    for rel in _wizard_resources().BUNDLED_RESOURCES:
         if rel.endswith(".py"):
             modules |= _top_level_imports(REPO_ROOT / rel)
     return sorted(modules - {"__future__"})

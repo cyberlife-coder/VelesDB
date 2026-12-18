@@ -169,6 +169,13 @@ class SourceBundleTests(unittest.TestCase):
             names = [p.name for p in pkg.wizard_modules(root / "entry.py")]
         self.assertEqual(names, ["entry.py", "helper_a.py", "helper_b.py"])
 
+    def test_every_wizard_module_is_found_through_the_entry_s_imports(self):
+        found = {path.name for path in pkg.wizard_modules()}
+        self.assertLessEqual({path.name for path in pkg.SCRIPT_DIR.glob("wizard_*.py")}, found)
+        self.assertLessEqual({"wizard_harnesses.py", "wizard_store_lock.py", "wizard_plan.py", "wizard_write.py",
+                              "wizard_render.py", "wizard_menu.py", "wizard_apply.py", "wizard_binary.py",
+                              "wizard_skills_hooks.py", "wizard_resources.py"}, found)
+
     def test_bundle_carries_the_wizard_and_everything_it_reads(self):
         names = {arc for _, arc in pkg.source_members()}
         self.assertIn("scripts/velesdb_install_wizard.py", names)

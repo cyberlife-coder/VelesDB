@@ -7,7 +7,9 @@ import json
 import unittest
 import unittest.mock
 
-from scripts.tests.wizard_test_support import BRIDGE, SCRATCH, JSON_SECTIONS, NEEDS_TOMLLIB, WireCase, mod
+from scripts.tests.wizard_test_support import (
+    BRIDGE, SCRATCH, JSON_SECTIONS, NEEDS_TOMLLIB, WireCase, wizard_entries, wizard_mcp_config, wizard_write,
+)
 
 setUpModule, tearDownModule = SCRATCH.enter, SCRATCH.leave  # the shared scratch HOME
 
@@ -42,7 +44,7 @@ class CredentialTests(WireCase):
 
     def setUp(self):
         super().setUp()
-        patcher = unittest.mock.patch.object(mod, "desktop_bridge", return_value=BRIDGE)
+        patcher = unittest.mock.patch.object(wizard_write, "desktop_bridge", return_value=BRIDGE)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -76,11 +78,11 @@ class CredentialTests(WireCase):
                                      "headers": {"X-Key": "k"}}})
 
     def test_a_cline_entry_with_both_forms_drops_every_credential(self):
-        layout = mod.wizard_mcp_config.JSON_LAYOUTS["cline-json"]
+        layout = wizard_mcp_config.JSON_LAYOUTS["cline-json"]
         for old in self.DOUBTFUL_CLINE:
             with self.subTest(old=old):
                 # read as a form Cline does not run, never as wired: the plan rewires it
-                self.assertEqual((layout.mode(old), layout.url(old)), (mod.wizard_mcp_config.UNREAD_URL, None))
+                self.assertEqual((layout.mode(old), layout.url(old)), (wizard_mcp_config.UNREAD_URL, None))
                 entry = self.json_entry("cline-json", old)
                 self.assertEqual({"headers", "oauth", "transport"} & set(entry), set(), entry)
                 self.assertEqual(entry["url"], "https://127.0.0.1:18090/mcp")
@@ -136,12 +138,12 @@ class OriginTests(unittest.TestCase):
     def test_one_origin(self):
         for url, other in self.SAME:
             with self.subTest(url=url):
-                self.assertTrue(mod.wizard_entries.same_origin(url, other))
+                self.assertTrue(wizard_entries.same_origin(url, other))
 
     def test_no_origin(self):
         for url in (*self.NONE, *CredentialTests.DOUBTFUL):
             with self.subTest(url=url):
-                self.assertFalse(mod.wizard_entries.same_origin(url, url))
+                self.assertFalse(wizard_entries.same_origin(url, url))
 
 
 if __name__ == "__main__":

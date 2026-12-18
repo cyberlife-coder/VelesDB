@@ -16,7 +16,7 @@ from scripts.tests.harness_cli_guard import ALLOWED, SCRIPTS, HarnessCliGuard, h
 
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
-from velesdb_install_wizard import HARNESSES  # noqa: E402
+from wizard_harnesses import HARNESSES  # noqa: E402
 
 
 def _flatten(suite: unittest.TestSuite):

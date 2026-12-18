@@ -73,15 +73,35 @@ def account_variables() -> "frozenset[str]":
     """Every variable the wizard reads to find a config of the account: those
     its config templates name, CLAUDE_CONFIG_DIR (Claude Code's .claude.json)
     and LOCALAPPDATA (where it installs the binary on Windows)."""
-    templates = [template for h in mod.HARNESSES for key in ("configs", "legacy")
+    templates = [template for h in wizard_harnesses.HARNESSES for key in ("configs", "legacy")
                  for listed in h.get(key, {}).values() for template in listed]
-    found = set().union(*(mod.wizard_paths.names(t) for t in [*templates, mod.wizard_claude.CLAUDE_JSON]))
+    found = set().union(*(wizard_paths.names(t) for t in [*templates, wizard_claude.CLAUDE_JSON]))
     return frozenset(found | {"LOCALAPPDATA"})
 
 
 SCRATCH = ScratchHome()
 with unittest.mock.patch.dict(os.environ, {"HOME": str(SCRATCH.home), "USERPROFILE": str(SCRATCH.home)}):
     mod = _load_script()  # its DEFAULT_STORE is under the scratch home
+
+# The wizard's modules, as the entry imported them: each test calls and
+# patches a name in the module that owns it, where the wizard looks it up.
+import wizard_apply as wizard_apply  # noqa: E402
+import wizard_binary as wizard_binary  # noqa: E402
+import wizard_bridge as wizard_bridge  # noqa: E402
+import wizard_claude as wizard_claude  # noqa: E402
+import wizard_embedder as wizard_embedder  # noqa: E402
+import wizard_entries as wizard_entries  # noqa: E402
+import wizard_harnesses as wizard_harnesses  # noqa: E402
+import wizard_mcp_config as wizard_mcp_config  # noqa: E402
+import wizard_menu as wizard_menu  # noqa: E402
+import wizard_paths as wizard_paths  # noqa: E402
+import wizard_plan as wizard_plan  # noqa: E402
+import wizard_release as wizard_release  # noqa: E402
+import wizard_render as wizard_render  # noqa: E402
+import wizard_resources as wizard_resources  # noqa: E402
+import wizard_skills_hooks as wizard_skills_hooks  # noqa: E402
+import wizard_store_lock as wizard_store_lock  # noqa: E402
+import wizard_write as wizard_write  # noqa: E402
 
 
 class WireCase(unittest.TestCase):
@@ -98,13 +118,13 @@ class WireCase(unittest.TestCase):
         cfg = self.root / name
         cfg.write_bytes(data.encode("utf-8") if isinstance(data, str) else data)
         harness = {"name": kind, "kind": kind, "config": str(cfg), "installed": True}
-        status = mod.wire_harness(harness, mode, str(self.bin), 18090, {"VELESDB_MEMORY_PATH": "/s"}, dry=False)
+        status = wizard_write.wire_harness(harness, mode, str(self.bin), 18090, {"VELESDB_MEMORY_PATH": "/s"}, dry=False)
         self.assertIn(f"{kind}: wired", status)
         return cfg.read_bytes()
 
 
 #: Claude Desktop's bridge, as the tests resolve it.
-BRIDGE = mod.wizard_bridge.Bridge("/opt/node/bin/npx", {"NODE_EXTRA_CA_CERTS": "/h/ca.pem", "PATH": "/opt/node/bin:/usr/bin:/bin"})
+BRIDGE = wizard_bridge.Bridge("/opt/node/bin/npx", {"NODE_EXTRA_CA_CERTS": "/h/ca.pem", "PATH": "/opt/node/bin:/usr/bin:/bin"})
 
 
 #: Each JSON layout and the top-level object that holds its servers.

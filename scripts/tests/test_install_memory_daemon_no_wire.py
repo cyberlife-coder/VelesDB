@@ -17,7 +17,9 @@ import unittest.mock
 from pathlib import Path
 
 from scripts.tests.test_install_memory_daemon import POWERSHELL_INSTALLER, REPO_ROOT, SHELL_INSTALLER, InstallerHarness
-from scripts.tests.wizard_test_support import SCRATCH, mod
+from scripts.tests.wizard_test_support import (
+    SCRATCH, wizard_binary, wizard_bridge, wizard_entries, wizard_harnesses, wizard_write,
+)
 
 setUpModule, tearDownModule = SCRATCH.enter, SCRATCH.leave  # the shared scratch HOME
 
@@ -119,12 +121,12 @@ class WizardEntryContractTests(InstallerHarness):
             (self.home / rel).parent.mkdir(parents=True, exist_ok=True)
         result = self.run_shell(self.environment())
         self.assertEqual(result.returncode, 0, result.stdout)
-        kinds = {h["name"]: h["kind"] for h in mod.HARNESSES}
+        kinds = {h["name"]: h["kind"] for h in wizard_harnesses.HARNESSES}
         with unittest.mock.patch.dict(os.environ, self.environment()):
-            target = mod.wire_target("daemon", 18090, [{"kind": kinds[name]} for name in self.CONFIGS])
+            target = wizard_write.wire_target("daemon", 18090, [{"kind": kinds[name]} for name in self.CONFIGS])
             for name, rel in self.CONFIGS.items():
                 with self.subTest(client=name):
-                    wizard = mod.wizard_entries.rewrite(kinds[name], self.root / "absent" / name, target)
+                    wizard = wizard_entries.rewrite(kinds[name], self.root / "absent" / name, target)
                     installer = (self.home / rel).read_text(encoding="utf-8")
                     self.assertEqual(json.loads(wizard), json.loads(installer))
 
@@ -143,8 +145,8 @@ class WizardEntryContractTests(InstallerHarness):
             (home / ".config" / "devin" / "config.json").write_text(json.dumps(legacy), encoding="utf-8")
         result = self.run_shell(self.environment())
         self.assertEqual(result.returncode, 0, result.stdout)
-        devin = next(h for h in mod.detect_harnesses(wizard_home, "linux", scan_cli=False) if h["name"] == "devin")
-        self.assertIn("devin: wired http", mod.wire_harness(devin, "daemon", None, 18090, {}, dry=False))
+        devin = next(h for h in wizard_harnesses.detect_harnesses(wizard_home, "linux", scan_cli=False) if h["name"] == "devin")
+        self.assertIn("devin: wired http", wizard_write.wire_harness(devin, "daemon", None, 18090, {}, dry=False))
         for name in ("mcp_config.json", "config.json"):
             with self.subTest(document=name):
                 installer = json.loads((self.home / ".config" / "devin" / name).read_text(encoding="utf-8"))
@@ -153,17 +155,17 @@ class WizardEntryContractTests(InstallerHarness):
         self.assertNotIn("velesdb-memory", installer["mcpServers"])
 
     def test_both_installers_pin_the_bridge_the_wizard_writes(self) -> None:
-        pinned = mod.wizard_bridge.MCP_REMOTE
+        pinned = wizard_bridge.MCP_REMOTE
         self.assertIn(f'"{pinned}"', SHELL_INSTALLER.read_text(encoding="utf-8"))
         self.assertIn(f"'{pinned}'", POWERSHELL_INSTALLER.read_text(encoding="utf-8"))
 
 class WizardRunsTheInstallerWithoutWiringTests(unittest.TestCase):
     def test_both_installers_are_told_to_wire_nothing(self):
         store = Path("/s")
-        cmd = mod.daemon_installer_cmd({"os": "linux", "arch": "x86_64"}, 18090, store, yes=False, from_release=True)
+        cmd = wizard_binary.daemon_installer_cmd({"os": "linux", "arch": "x86_64"}, 18090, store, yes=False, from_release=True)
         self.assertIn("--no-wire", cmd)
-        with unittest.mock.patch.object(mod.shutil, "which", return_value="/usr/bin/pwsh"):
-            cmd = mod.daemon_installer_cmd({"os": "windows", "arch": "x86_64"}, 18090, store, yes=False,
+        with unittest.mock.patch.object(shutil, "which", return_value="/usr/bin/pwsh"):
+            cmd = wizard_binary.daemon_installer_cmd({"os": "windows", "arch": "x86_64"}, 18090, store, yes=False,
                                            from_release=True)
         self.assertIn("-NoWire", cmd)
 

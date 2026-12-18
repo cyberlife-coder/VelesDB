@@ -11,7 +11,9 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from scripts.tests.wizard_test_support import SCRATCH, mod
+from scripts.tests.wizard_test_support import (
+    SCRATCH, wizard_harnesses, wizard_paths, wizard_plan, wizard_render, wizard_write,
+)
 
 setUpModule, tearDownModule = SCRATCH.enter, SCRATCH.leave  # the shared scratch HOME
 
@@ -36,12 +38,12 @@ class ClineSharedSettingsTests(unittest.TestCase):
                           "settings" / self.NAME)
 
     def default(self, os_name: str = "linux", **env: str) -> "Path | None":
-        cline = next(h for h in mod.HARNESSES if h["name"] == "cline")
+        cline = next(h for h in wizard_harnesses.HARNESSES if h["name"] == "cline")
         with unittest.mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home), **env}):
-            return mod.default_config(cline, self.home, os_name)
+            return wizard_harnesses.default_config(cline, self.home, os_name)
 
     def cline(self) -> dict:
-        return next(h for h in mod.detect_harnesses(self.home, "linux", scan_cli=False) if h["name"] == "cline")
+        return next(h for h in wizard_harnesses.detect_harnesses(self.home, "linux", scan_cli=False) if h["name"] == "cline")
 
     def test_the_shared_file_is_found_in_cline_s_own_order(self):
         mine, data, root = str(self.home / "mine.json"), str(self.home / "dd"), str(self.home / "cd")
@@ -59,7 +61,7 @@ class ClineSharedSettingsTests(unittest.TestCase):
     def test_an_explicit_other_home_reads_no_cline_variable(self):
         with unittest.mock.patch.dict(os.environ, {"CLINE_MCP_SETTINGS_PATH": "/elsewhere/x.json",
                                                    "CLINE_DATA_DIR": "/elsewhere/d", "CLINE_DIR": "/elsewhere"}):
-            self.assertEqual(mod.default_config(next(h for h in mod.HARNESSES if h["name"] == "cline"),
+            self.assertEqual(wizard_harnesses.default_config(next(h for h in wizard_harnesses.HARNESSES if h["name"] == "cline"),
                                                 self.home, "linux"), self.shared)
 
     def test_the_shared_file_is_the_config_even_beside_the_extension_s(self):
@@ -78,13 +80,13 @@ class ClineSharedSettingsTests(unittest.TestCase):
         cline = self.cline()
         self.assertEqual((cline["installed"], cline["config"], cline["velesdb_memory_entry"]),
                          (True, str(self.shared), "http"))
-        status = mod.wire_harness(cline, "daemon", None, 18090, {}, dry=False)
+        status = wizard_write.wire_harness(cline, "daemon", None, 18090, {}, dry=False)
         self.assertEqual(status, f"cline: wired http ({self.shared}); its stale entry removed from {self.extension}")
         self.assertEqual(json.loads(self.shared.read_text(encoding="utf-8"))["mcpServers"]["velesdb-memory"]["url"],
                          self.URL)
         del legacy["mcpServers"]["velesdb-memory"]
         self.assertEqual(json.loads(self.extension.read_text(encoding="utf-8")), legacy)
-        self.assertEqual(mod._harness_actions([self.cline()], "daemon", 18090), [])
+        self.assertEqual(wizard_plan._harness_actions([self.cline()], "daemon", 18090), [])
 
     def test_an_entry_left_in_both_the_code_and_the_cursor_files_is_removed_from_each(self):
         storage = self.home / "AppData" / "Roaming"
@@ -95,11 +97,11 @@ class ClineSharedSettingsTests(unittest.TestCase):
         for path, servers in left.items():
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps({"mcpServers": servers}, indent=2), encoding="utf-8")
-        cline = next(h for h in mod.detect_harnesses(self.home, "windows", scan_cli=False) if h["name"] == "cline")
+        cline = next(h for h in wizard_harnesses.detect_harnesses(self.home, "windows", scan_cli=False) if h["name"] == "cline")
         self.assertEqual(cline["velesdb_memory_entry"], "http")  # the first file holding ours decides
-        self.assertTrue(mod._action_line(mod._harness_actions([cline], "daemon", 18090)[0]).endswith(
+        self.assertTrue(wizard_render._action_line(wizard_plan._harness_actions([cline], "daemon", 18090)[0]).endswith(
             f"; its stale entry in {code} removed; its stale entry in {cursor} removed"))
-        status = mod.wire_harness(cline, "daemon", None, 18090, {}, dry=False)
+        status = wizard_write.wire_harness(cline, "daemon", None, 18090, {}, dry=False)
         self.assertEqual(status, f"cline: wired http ({cline['config']}); its stale entry removed from {code}"
                                  f"; its stale entry removed from {cursor}")
         for path, servers in left.items():
@@ -113,11 +115,11 @@ class ClineSharedSettingsTests(unittest.TestCase):
         documents = self.home / "Documents" / "Cline" / "MCP" / self.NAME
         roots = {"macos": self.home / "Library" / "Application Support", "linux": self.home / ".config",
                  "windows": self.home / "AppData" / "Roaming"}
-        legacy = next(h for h in mod.HARNESSES if h["name"] == "cline")["legacy"]
+        legacy = next(h for h in wizard_harnesses.HARNESSES if h["name"] == "cline")["legacy"]
         for os_name, root in roots.items():
             with self.subTest(os=os_name):
-                found = [mod.wizard_paths.expand(template, self.home)
-                         for template in mod.wizard_paths.candidates(legacy, os_name)]
+                found = [wizard_paths.expand(template, self.home)
+                         for template in wizard_paths.candidates(legacy, os_name)]
                 self.assertEqual(found, [root / "Code" / rest, root / "Cursor" / rest, documents])
 
     def test_an_entry_left_in_the_documents_file_is_removed_on_every_os(self):
@@ -127,9 +129,9 @@ class ClineSharedSettingsTests(unittest.TestCase):
             with self.subTest(os=os_name):
                 documents.write_text(json.dumps({"mcpServers": {"velesdb-memory": {"url": self.URL}}}),
                                      encoding="utf-8")
-                cline = next(h for h in mod.detect_harnesses(self.home, os_name, scan_cli=False)
+                cline = next(h for h in wizard_harnesses.detect_harnesses(self.home, os_name, scan_cli=False)
                              if h["name"] == "cline")
-                status = mod.wire_harness(cline, "daemon", None, 18090, {}, dry=False)
+                status = wizard_write.wire_harness(cline, "daemon", None, 18090, {}, dry=False)
                 self.assertTrue(status.endswith(f"; its stale entry removed from {documents}"), status)
                 self.assertEqual(json.loads(documents.read_text(encoding="utf-8")), {"mcpServers": {}})
 
@@ -140,14 +142,14 @@ class ClineSharedSettingsTests(unittest.TestCase):
         self.shared.write_text('{"mcpServers": {}}', encoding="utf-8")
         lock = self.shared.with_name(self.NAME + ".lock")
         lock.mkdir()
-        [action] = mod._harness_actions([self.cline()], "daemon", 18090)
+        [action] = wizard_plan._harness_actions([self.cline()], "daemon", 18090)
         self.assertEqual(action["step"], "refuse")
         self.assertTrue(action["detail"].startswith(f"Cline is writing its settings ({lock} exists)"), action)
-        self.assertIn("Cline is writing its settings", mod.wire_harness(self.cline(), "daemon", None, 18090, {},
+        self.assertIn("Cline is writing its settings", wizard_write.wire_harness(self.cline(), "daemon", None, 18090, {},
                                                                         dry=False))
         self.assertEqual(self.shared.read_text(encoding="utf-8"), '{"mcpServers": {}}')
         lock.rmdir()
-        self.assertEqual(mod._harness_actions([self.cline()], "daemon", 18090)[0]["step"], "wire")
+        self.assertEqual(wizard_plan._harness_actions([self.cline()], "daemon", 18090)[0]["step"], "wire")
 
     def test_a_lock_older_than_cline_s_stale_window_is_a_named_warning_and_cline_is_wired(self):
         """Cline takes over a lock directory older than 10 s, left by a crash
@@ -158,11 +160,11 @@ class ClineSharedSettingsTests(unittest.TestCase):
         lock.mkdir()
         os.utime(lock, (time.time() - 11, time.time() - 11))
         cline = self.cline()
-        self.assertEqual([a["step"] for a in mod._harness_actions([cline], "daemon", 18090)], ["wire"])
-        self.assertEqual(mod._plan_warnings([cline]), [
+        self.assertEqual([a["step"] for a in wizard_plan._harness_actions([cline], "daemon", 18090)], ["wire"])
+        self.assertEqual(wizard_plan._plan_warnings([cline]), [
             f"cline: {lock} is older than 10 s, left by a Cline that stopped mid-write — Cline takes it over "
             f"on its next write"])
-        self.assertEqual(mod.wire_harness(cline, "daemon", None, 18090, {}, dry=False),
+        self.assertEqual(wizard_write.wire_harness(cline, "daemon", None, 18090, {}, dry=False),
                          f"cline: wired http ({self.shared})")
 
     def test_a_stale_lock_beside_a_legacy_file_is_named_and_the_file_cleaned(self):
@@ -174,9 +176,9 @@ class ClineSharedSettingsTests(unittest.TestCase):
         lock.mkdir()
         os.utime(lock, (time.time() - 11, time.time() - 11))
         cline = self.cline()
-        [action] = mod._harness_actions([cline], "daemon", 18090)
+        [action] = wizard_plan._harness_actions([cline], "daemon", 18090)
         self.assertEqual(action["stale"], [str(self.extension)])
-        self.assertEqual(mod._plan_warnings([cline]), [
+        self.assertEqual(wizard_plan._plan_warnings([cline]), [
             f"cline: {lock} is older than 10 s, left by a Cline that stopped mid-write beside a file it no longer "
             f"writes — Cline never takes it over; remove it by hand"])
 
@@ -187,12 +189,12 @@ class ClineSharedSettingsTests(unittest.TestCase):
         lock = self.extension.with_name(self.NAME + ".lock")
         lock.mkdir()
         cline = self.cline()
-        [action] = mod._harness_actions([cline], "daemon", 18090)
+        [action] = wizard_plan._harness_actions([cline], "daemon", 18090)
         self.assertEqual((action["step"], action["stale"]), ("create", []))
-        self.assertEqual(mod._plan_warnings([cline]), [
+        self.assertEqual(wizard_plan._plan_warnings([cline]), [
             f"cline: its stale velesdb-memory entry is left in {self.extension} — Cline is writing its settings "
             f"({lock} exists) — let it finish, then re-run"])
-        self.assertEqual(mod.wire_harness(cline, "daemon", None, 18090, {}, dry=False),
+        self.assertEqual(wizard_write.wire_harness(cline, "daemon", None, 18090, {}, dry=False),
                          f"cline: wired http ({self.shared})")
         self.assertEqual(self.extension.read_text(encoding="utf-8"), legacy)
 
@@ -200,8 +202,8 @@ class ClineSharedSettingsTests(unittest.TestCase):
         self.extension.parent.mkdir(parents=True)
         self.extension.write_text("{not json", encoding="utf-8")
         cline = self.cline()
-        self.assertEqual([a["step"] for a in mod._harness_actions([cline], "daemon", 18090)], ["create"])
-        self.assertEqual([w.split(" — ")[0] for w in mod._plan_warnings([cline])],
+        self.assertEqual([a["step"] for a in wizard_plan._harness_actions([cline], "daemon", 18090)], ["create"])
+        self.assertEqual([w.split(" — ")[0] for w in wizard_plan._plan_warnings([cline])],
                          [f"cline: a stale velesdb-memory entry may remain in {self.extension}"])
 
     def wired_four_times(self, os_name: str, env: dict, config: Path) -> None:
@@ -209,14 +211,14 @@ class ClineSharedSettingsTests(unittest.TestCase):
         CONFIG and names no stale file, the runs after the first plan nothing."""
         with unittest.mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home), **env}):
             for run in range(4):
-                cline = next(h for h in mod.detect_harnesses(self.home, os_name, scan_cli=False)
+                cline = next(h for h in wizard_harnesses.detect_harnesses(self.home, os_name, scan_cli=False)
                              if h["name"] == "cline")
-                actions = mod._harness_actions([cline], "daemon", 18090)
+                actions = wizard_plan._harness_actions([cline], "daemon", 18090)
                 with self.subTest(run=run):
                     self.assertEqual(len(actions), 1 if run == 0 else 0, actions)
                     if actions:
-                        self.assertNotIn("stale", mod._action_line(actions[0]))
-                        self.assertEqual(mod.wire_harness(cline, "daemon", None, 18090, {}, dry=False),
+                        self.assertNotIn("stale", wizard_render._action_line(actions[0]))
+                        self.assertEqual(wizard_write.wire_harness(cline, "daemon", None, 18090, {}, dry=False),
                                          f"cline: wired http ({config})")
                     entry = json.loads(config.read_text(encoding="utf-8"))["mcpServers"]["velesdb-memory"]
                     self.assertEqual(entry["url"], self.URL)
@@ -265,7 +267,7 @@ class ClineEntryTests(unittest.TestCase):
         cfg = self.root / "cline_mcp_settings.json"
         cfg.write_text(json.dumps({"mcpServers": {} if old is None else {"velesdb-memory": old}}), encoding="utf-8")
         harness = {"name": "cline", "kind": "cline-json", "config": str(cfg), "installed": True}
-        status = mod.wire_harness(harness, mode, str(self.bin), 18090, {"VELESDB_MEMORY_PATH": "/s"}, dry=False)
+        status = wizard_write.wire_harness(harness, mode, str(self.bin), 18090, {"VELESDB_MEMORY_PATH": "/s"}, dry=False)
         self.assertTrue(status.startswith("cline: wired"), status)
         entry = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]["velesdb-memory"]
         self.assertClineLoads(entry)

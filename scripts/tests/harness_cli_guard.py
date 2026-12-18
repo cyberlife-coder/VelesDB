@@ -32,11 +32,12 @@ ALLOWED = {"node": "`node --version`, the Node.js check of Claude Desktop's brid
 
 
 def harness_clis() -> frozenset[str]:
-    """Every harness CLI the install wizard knows: its own table is the list."""
+    """Every harness CLI the install wizard knows: its own table
+    (wizard_harnesses.HARNESSES) is the list."""
     if str(SCRIPTS) not in sys.path:
-        sys.path.insert(0, str(SCRIPTS))  # the wizard imports its sibling modules
-    wizard = importlib.import_module("velesdb_install_wizard")
-    return frozenset(h["cli"] for h in wizard.HARNESSES if h["cli"])
+        sys.path.insert(0, str(SCRIPTS))  # the wizard's modules import their siblings
+    harnesses = importlib.import_module("wizard_harnesses")
+    return frozenset(h["cli"] for h in harnesses.HARNESSES if h["cli"])
 
 
 def _write_shim(directory: Path, name: str, log: Path) -> None:

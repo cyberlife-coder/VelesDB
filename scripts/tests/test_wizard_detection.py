@@ -7,19 +7,23 @@ import contextlib
 import io
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
 
-from scripts.tests.wizard_test_support import SCRATCH, mod
+from scripts.tests.wizard_test_support import (
+    SCRATCH, wizard_claude, wizard_harnesses, wizard_paths, wizard_plan, wizard_release, wizard_render, wizard_write,
+)
 
 setUpModule, tearDownModule = SCRATCH.enter, SCRATCH.leave  # the shared scratch HOME
 
 
 class PlatformTests(unittest.TestCase):
     def test_detect_platform_shape(self):
-        p = mod.detect_platform()
+        p = wizard_paths.detect_platform()
         self.assertIn(p["os"], ("macos", "linux", "windows"))
         self.assertIn("arch", p)
 
@@ -37,7 +41,7 @@ class HarnessDetectionTests(unittest.TestCase):
         (cfg / "mcp.json").write_text(
             json.dumps({"mcpServers": {"velesdb-memory": {"command": "/x/velesdb-memory"}}}), encoding="utf-8"
         )
-        found = {h["name"]: h for h in mod.detect_harnesses(home, "linux", scan_cli=False)}
+        found = {h["name"]: h for h in wizard_harnesses.detect_harnesses(home, "linux", scan_cli=False)}
         self.assertTrue(found["cursor"]["installed"])
         self.assertEqual(found["cursor"]["velesdb_memory_entry"], "stdio")
 
@@ -48,7 +52,7 @@ class HarnessDetectionTests(unittest.TestCase):
         (cfg / "mcp_config.json").write_text(
             json.dumps({"mcpServers": {"velesdb-memory": {"serverUrl": "https://127.0.0.1:18090/mcp"}}}), encoding="utf-8"
         )
-        found = {h["name"]: h for h in mod.detect_harnesses(home, "linux", scan_cli=False)}
+        found = {h["name"]: h for h in wizard_harnesses.detect_harnesses(home, "linux", scan_cli=False)}
         self.assertEqual(found["windsurf"]["velesdb_memory_entry"], "http")
 
     def test_devin_mcp_config(self):
@@ -58,7 +62,7 @@ class HarnessDetectionTests(unittest.TestCase):
         (cfg / "mcp_config.json").write_text(
             json.dumps({"mcpServers": {"velesdb-memory": {"command": "/x"}}}), encoding="utf-8"
         )
-        found = {h["name"]: h for h in mod.detect_harnesses(home, "linux", scan_cli=False)}
+        found = {h["name"]: h for h in wizard_harnesses.detect_harnesses(home, "linux", scan_cli=False)}
         self.assertEqual(found["devin"]["velesdb_memory_entry"], "stdio")
 
     def test_absent_entry_is_none(self):
@@ -66,7 +70,7 @@ class HarnessDetectionTests(unittest.TestCase):
         cfg = home / ".cursor"
         cfg.mkdir()
         (cfg / "mcp.json").write_text(json.dumps({"mcpServers": {"other": {}}}), encoding="utf-8")
-        found = {h["name"]: h for h in mod.detect_harnesses(home, "linux", scan_cli=False)}
+        found = {h["name"]: h for h in wizard_harnesses.detect_harnesses(home, "linux", scan_cli=False)}
         self.assertIsNone(found["cursor"]["velesdb_memory_entry"])
 
     def test_a_malformed_config_is_unreadable_not_absent(self):
@@ -74,7 +78,7 @@ class HarnessDetectionTests(unittest.TestCase):
         cfg = home / ".cursor"
         cfg.mkdir()
         (cfg / "mcp.json").write_text("{not json", encoding="utf-8")
-        found = {h["name"]: h for h in mod.detect_harnesses(home, "linux", scan_cli=False)}
+        found = {h["name"]: h for h in wizard_harnesses.detect_harnesses(home, "linux", scan_cli=False)}
         self.assertIsNone(found["cursor"]["velesdb_memory_entry"])
         self.assertIn("not valid JSON", found["cursor"]["config_error"])
 
@@ -82,7 +86,7 @@ class HarnessDetectionTests(unittest.TestCase):
         (home / ".claude.json").write_text(json.dumps(data), encoding="utf-8")
 
     def _claude_entry(self, home: Path) -> "str | None":
-        found = {h["name"]: h for h in mod.detect_harnesses(home, "linux", scan_cli=False)}
+        found = {h["name"]: h for h in wizard_harnesses.detect_harnesses(home, "linux", scan_cli=False)}
         return found["claude-code"]["velesdb_memory_entry"]
 
     def test_claude_code_entry_is_the_user_scope_of_home_claude_json(self):
@@ -99,7 +103,7 @@ class HarnessDetectionTests(unittest.TestCase):
         self._claude_json(home, {"projects": {"/p": {"mcpServers": {"velesdb-memory": {"command": "/bin/vm"}}}}})
         self.assertIsNone(self._claude_entry(home))
         (home / ".claude.json").write_text("{not json", encoding="utf-8")
-        found = {h["name"]: h for h in mod.detect_harnesses(home, "linux", scan_cli=False)}
+        found = {h["name"]: h for h in wizard_harnesses.detect_harnesses(home, "linux", scan_cli=False)}
         self.assertIsNone(found["claude-code"]["velesdb_memory_entry"])
         self.assertIn(".claude.json is not valid JSON", found["claude-code"]["config_error"])
 
@@ -108,9 +112,9 @@ class HarnessDetectionTests(unittest.TestCase):
         detection reads HOME's files and never asks the CLI."""
         home = self._home()
         self._claude_json(home, {"mcpServers": {"velesdb-memory": {"command": "/bin/vm"}}})
-        with unittest.mock.patch.object(mod.shutil, "which", return_value="/usr/bin/claude"), \
-             unittest.mock.patch.object(mod.subprocess, "run") as run:
-            found = {h["name"]: h for h in mod.detect_harnesses(home, "linux")}
+        with unittest.mock.patch.object(shutil, "which", return_value="/usr/bin/claude"), \
+             unittest.mock.patch.object(subprocess, "run") as run:
+            found = {h["name"]: h for h in wizard_harnesses.detect_harnesses(home, "linux")}
         run.assert_not_called()
         self.assertTrue(found["claude-code"]["installed"])
         self.assertEqual(found["claude-code"]["velesdb_memory_entry"], "stdio")
@@ -130,15 +134,15 @@ class CrossPlatformDetectionTests(unittest.TestCase):
         home = self._home()
         account = {"HOME": str(home), "USERPROFILE": str(home), "APPDATA": str(home / "AppData" / "Roaming")}
         with unittest.mock.patch.dict(os.environ, account):
-            p = mod._expand("%APPDATA%/Zed/settings.json", home)
+            p = wizard_harnesses._expand("%APPDATA%/Zed/settings.json", home)
             self.assertEqual(p, home / "AppData" / "Roaming" / "Zed" / "settings.json")
-        self.assertEqual(mod._expand("~/.cursor/mcp.json", home), home / ".cursor" / "mcp.json")
+        self.assertEqual(wizard_harnesses._expand("~/.cursor/mcp.json", home), home / ".cursor" / "mcp.json")
 
     def test_expand_unresolved_windows_var_never_exists(self):
         home = self._home()
         env = {k: v for k, v in os.environ.items() if k not in ("APPDATA", "USERPROFILE", "LOCALAPPDATA")}
         with unittest.mock.patch.dict(os.environ, env, clear=True):
-            p = mod._expand("%APPDATA%/Claude/claude_desktop_config.json", home)
+            p = wizard_harnesses._expand("%APPDATA%/Claude/claude_desktop_config.json", home)
             self.assertFalse(p.exists())
             self.assertNotIn("%", str(p))
 
@@ -151,11 +155,11 @@ class CrossPlatformDetectionTests(unittest.TestCase):
             home = root / name
             account = {**environment, "HOME": str(home), "USERPROFILE": str(home)}  # the account's own home
             with self.subTest(home=name), unittest.mock.patch.dict(os.environ, account):
-                self.assertEqual(mod._expand("~/.cursor/mcp.json", home), home / ".cursor" / "mcp.json")
-                self.assertEqual(mod._expand("%APPDATA%/Zed/settings.json", home),
+                self.assertEqual(wizard_harnesses._expand("~/.cursor/mcp.json", home), home / ".cursor" / "mcp.json")
+                self.assertEqual(wizard_harnesses._expand("%APPDATA%/Zed/settings.json", home),
                                  root / "app%data$HOME" / "Zed" / "settings.json")
-                self.assertEqual(mod._expand("$X/a", home), Path("/injected/a"))
-                self.assertEqual(mod._expand("${X}/a", home), Path("/injected/a"))
+                self.assertEqual(wizard_harnesses._expand("$X/a", home), Path("/injected/a"))
+                self.assertEqual(wizard_harnesses._expand("${X}/a", home), Path("/injected/a"))
 
     def test_a_home_with_percent_and_dollar_is_still_scanned(self):
         root = self._home()
@@ -163,15 +167,15 @@ class CrossPlatformDetectionTests(unittest.TestCase):
         (home / ".cursor").mkdir(parents=True)
         (home / ".cursor" / "mcp.json").write_text('{"mcpServers": {}}', encoding="utf-8")
         with unittest.mock.patch.dict(os.environ, {"X": "/injected"}):
-            found = {h["name"]: h for h in mod.detect_harnesses(home, "linux", scan_cli=False)}
+            found = {h["name"]: h for h in wizard_harnesses.detect_harnesses(home, "linux", scan_cli=False)}
         self.assertEqual(found["cursor"]["config"], str(home / ".cursor" / "mcp.json"))
 
     def test_expand_unset_unix_variable_never_exists(self):
         home = self._home()
         env = {k: v for k, v in os.environ.items() if k != "VELES_UNSET"}
         with unittest.mock.patch.dict(os.environ, env, clear=True):
-            self.assertFalse(mod._expand("$VELES_UNSET/x", home).exists())
-            self.assertFalse(mod._expand("${VELES_UNSET}/x", home).exists())
+            self.assertFalse(wizard_harnesses._expand("$VELES_UNSET/x", home).exists())
+            self.assertFalse(wizard_harnesses._expand("${VELES_UNSET}/x", home).exists())
 
     def test_linux_home_layout(self):
         home = self._home()
@@ -187,7 +191,7 @@ class CrossPlatformDetectionTests(unittest.TestCase):
             path = home / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("{}", encoding="utf-8")
-        found = {h["name"]: h for h in mod.detect_harnesses(home, "linux", scan_cli=False)}
+        found = {h["name"]: h for h in wizard_harnesses.detect_harnesses(home, "linux", scan_cli=False)}
         for name in ("zed", "opencode", "devin", "cursor", "codex", "windsurf", "vibe"):
             self.assertTrue(found[name]["installed"], name)
             self.assertIsNotNone(found[name]["config"], name)
@@ -202,7 +206,7 @@ class CrossPlatformDetectionTests(unittest.TestCase):
             path = home / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("{}", encoding="utf-8")
-        found = {h["name"]: h for h in mod.detect_harnesses(home, "macos", scan_cli=False)}
+        found = {h["name"]: h for h in wizard_harnesses.detect_harnesses(home, "macos", scan_cli=False)}
         self.assertTrue(found["claude-desktop"]["installed"])
         self.assertTrue(found["cline"]["installed"])
         self.assertIn("Library/Application Support", found["claude-desktop"]["config"])
@@ -224,7 +228,7 @@ class CrossPlatformDetectionTests(unittest.TestCase):
             path.write_text("{}", encoding="utf-8")
         env = {"APPDATA": str(appdata), "USERPROFILE": str(userprofile)}
         with unittest.mock.patch.dict(os.environ, env):
-            found = {h["name"]: h for h in mod.detect_harnesses(home, "windows", scan_cli=False)}
+            found = {h["name"]: h for h in wizard_harnesses.detect_harnesses(home, "windows", scan_cli=False)}
         for name in ("claude-desktop", "zed", "cline", "devin", "cursor", "codex"):
             self.assertTrue(found[name]["installed"], name)
             self.assertIsNotNone(found[name]["config"], name)
@@ -237,11 +241,11 @@ class CrossPlatformDetectionTests(unittest.TestCase):
         (home / ".config" / "zed").mkdir(parents=True)
         (home / ".config" / "zed" / "settings.json").write_text("{}", encoding="utf-8")
         with unittest.mock.patch.dict(os.environ, {"APPDATA": str(home / "AppData" / "Roaming")}):
-            found = {h["name"]: h for h in mod.detect_harnesses(home, "linux", scan_cli=False)}
+            found = {h["name"]: h for h in wizard_harnesses.detect_harnesses(home, "linux", scan_cli=False)}
         self.assertEqual(found["zed"]["config"], str(home / ".config" / "zed" / "settings.json"))
 
     def test_every_harness_has_at_least_one_candidate_or_cli(self):
-        for h in mod.HARNESSES:
+        for h in wizard_harnesses.HARNESSES:
             self.assertTrue(h["configs"] or h["cli"], h["name"])
 
 
@@ -258,7 +262,7 @@ class DefaultConfigTests(unittest.TestCase):
         self.home = Path(tmp.name)
 
     def default(self, name: str, os_name: str = "linux") -> "Path | None":
-        return mod.default_config(next(h for h in mod.HARNESSES if h["name"] == name), self.home, os_name)
+        return wizard_harnesses.default_config(next(h for h in wizard_harnesses.HARNESSES if h["name"] == name), self.home, os_name)
 
     def account(self, **env: str) -> "unittest.mock._patch":
         """This home as the account's own, with ENV set."""
@@ -289,9 +293,9 @@ class DefaultConfigTests(unittest.TestCase):
         jsonc = self.home / ".config" / "opencode" / "opencode.jsonc"
         jsonc.parent.mkdir(parents=True)
         jsonc.write_text('{\n  // mine\n  "mcp": {},\n}\n', encoding="utf-8")
-        found = {h["name"]: h for h in mod.detect_harnesses(self.home, "windows", scan_cli=False)}
+        found = {h["name"]: h for h in wizard_harnesses.detect_harnesses(self.home, "windows", scan_cli=False)}
         self.assertEqual(found["opencode"]["config"], str(jsonc))
-        status = mod.wire_harness(found["opencode"], "daemon", None, 18090, {}, dry=False)
+        status = wizard_write.wire_harness(found["opencode"], "daemon", None, 18090, {}, dry=False)
         self.assertEqual(status, f"opencode: wired http ({jsonc})")
         self.assertEqual(sorted(p.name for p in jsonc.parent.iterdir() if ".bak" not in p.name), ["opencode.jsonc"])
 
@@ -300,7 +304,7 @@ class DefaultConfigTests(unittest.TestCase):
         config.parent.mkdir()
         config.write_text("", encoding="utf-8")
         with self.account(CODEX_HOME=str(self.home / "c")):
-            found = {h["name"]: h for h in mod.detect_harnesses(self.home, "linux", scan_cli=False)}
+            found = {h["name"]: h for h in wizard_harnesses.detect_harnesses(self.home, "linux", scan_cli=False)}
         self.assertEqual(found["codex"]["config"], str(config))
 
 class ClaudeConfigDirTests(unittest.TestCase):
@@ -323,7 +327,7 @@ class ClaudeConfigDirTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def _claude(self, home: Path) -> dict:
-        found = {h["name"]: h for h in mod.detect_harnesses(home, "linux", scan_cli=False)}
+        found = {h["name"]: h for h in wizard_harnesses.detect_harnesses(home, "linux", scan_cli=False)}
         return found["claude-code"]
 
     def test_the_real_home_reads_claude_json_inside_claude_config_dir(self):
@@ -341,12 +345,12 @@ class ClaudeConfigDirTests(unittest.TestCase):
     def test_a_whitespace_only_claude_config_dir_is_unset(self):
         with unittest.mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": " \t"}):
             self.assertEqual(self._claude(self.home)["claude_json"], str(self.home / ".claude.json"))
-        self.assertEqual(mod.wizard_release.install_path({"os": "windows"}, self.home, {"LOCALAPPDATA": "  "}),
+        self.assertEqual(wizard_release.install_path({"os": "windows"}, self.home, {"LOCALAPPDATA": "  "}),
                          self.home / "AppData" / "Local" / "Programs" / "velesdb-memory" / "velesdb-memory.exe")
 
     def test_the_stdio_merge_reads_the_same_file_as_detection(self):
-        self.assertEqual(mod.wizard_claude.stdio_entry({})["env"], {"KEEP": "1"})
-        self.assertEqual(mod.wizard_claude.stdio_entry(self._claude(self.home))["command"], "/from/config-dir")
+        self.assertEqual(wizard_claude.stdio_entry({})["env"], {"KEEP": "1"})
+        self.assertEqual(wizard_claude.stdio_entry(self._claude(self.home))["command"], "/from/config-dir")
 
 
 class ClaudeLocalScopeTests(unittest.TestCase):
@@ -365,8 +369,8 @@ class ClaudeLocalScopeTests(unittest.TestCase):
 
     def _plan(self) -> dict:
         claude_only = lambda cli: "/usr/bin/claude" if cli == "claude" else None  # noqa: E731
-        with unittest.mock.patch.object(mod.shutil, "which", side_effect=claude_only):
-            return mod.build_plan(self.home, self.home / "store", "stdio", 18090)
+        with unittest.mock.patch.object(shutil, "which", side_effect=claude_only):
+            return wizard_plan.build_plan(self.home, self.home / "store", "stdio", 18090)
 
     def test_detection_names_the_projects_with_a_local_scope_entry(self):
         claude = next(h for h in self._plan()["harnesses"] if h["name"] == "claude-code")
@@ -380,8 +384,8 @@ class ClaudeLocalScopeTests(unittest.TestCase):
         self.assertIn("local-scope", plan["warnings"][0])
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            mod.print_plan(plan)
-            mod.print_plan_pretty(plan)
+            wizard_render.print_plan(plan)
+            wizard_render.print_plan_pretty(plan)
         for project in ("/work/a", "/work/e"):  # the boxed rendering may wrap between them
             self.assertEqual(out.getvalue().count(project), 2, out.getvalue())
 
@@ -402,8 +406,8 @@ class ClaudeInstalledTests(unittest.TestCase):
 
     def _claude(self, cli: "str | None", scan_cli: bool) -> "tuple[dict, dict]":
         found = lambda name: cli if name == "claude" else None  # noqa: E731
-        with unittest.mock.patch.object(mod.shutil, "which", side_effect=found):
-            plan = mod.build_plan(self.home, self.home / "store", "stdio", 18090, scan_cli=scan_cli)
+        with unittest.mock.patch.object(shutil, "which", side_effect=found):
+            plan = wizard_plan.build_plan(self.home, self.home / "store", "stdio", 18090, scan_cli=scan_cli)
         actions = [a for a in plan["actions"] if a.get("harness") == "claude-code"]
         return next(h for h in plan["harnesses"] if h["name"] == "claude-code"), (actions or [{}])[0]
 
@@ -429,16 +433,16 @@ class ClaudeInstalledTests(unittest.TestCase):
         claude, action = self._claude(None, scan_cli=True)
         self.assertEqual((action["step"], claude["cli_missing"]), ("skip", True))
         self.assertIn("claude CLI is not on PATH", action["detail"])
-        self.assertIn("claude CLI is not on PATH", mod._action_line(action))
+        self.assertIn("claude CLI is not on PATH", wizard_render._action_line(action))
         claude, action = self._claude("/usr/bin/claude", scan_cli=False)
         self.assertEqual((action["step"], claude["cli_missing"]), ("wire", False))
 
     def test_apply_reports_the_missing_cli_in_the_plan_own_words(self):
         harness = {"name": "claude-code", "kind": "claude-cli", "config": None, "installed": True,
                    "claude_json": str(self.home / ".claude.json")}
-        with unittest.mock.patch.object(mod.shutil, "which", return_value=None):
-            status = mod.wire_harness(harness, "daemon", None, 18090, {}, dry=False)
-        self.assertEqual(status, f"claude-code: skipped — {mod.NO_CLAUDE_CLI}")
+        with unittest.mock.patch.object(shutil, "which", return_value=None):
+            status = wizard_write.wire_harness(harness, "daemon", None, 18090, {}, dry=False)
+        self.assertEqual(status, f"claude-code: skipped — {wizard_harnesses.NO_CLAUDE_CLI}")
 
 
 class DevinMcpConfigTests(unittest.TestCase):
@@ -458,14 +462,14 @@ class DevinMcpConfigTests(unittest.TestCase):
         self.current, self.legacy = folder / "mcp_config.json", folder / "config.json"
 
     def devin(self) -> dict:
-        return next(h for h in mod.detect_harnesses(self.home, "linux", scan_cli=False) if h["name"] == "devin")
+        return next(h for h in wizard_harnesses.detect_harnesses(self.home, "linux", scan_cli=False) if h["name"] == "devin")
 
     def test_mcp_config_json_is_devin_s_config_on_every_os(self):
         self.assertEqual(self.devin_default("linux"), self.current)
         self.assertEqual(self.devin_default("windows"), self.home / "AppData" / "Roaming" / "devin" / "mcp_config.json")
 
     def devin_default(self, os_name: str) -> "Path | None":
-        return mod.default_config(next(h for h in mod.HARNESSES if h["name"] == "devin"), self.home, os_name)
+        return wizard_harnesses.default_config(next(h for h in wizard_harnesses.HARNESSES if h["name"] == "devin"), self.home, os_name)
 
     def test_an_entry_left_in_config_json_is_moved_to_mcp_config_json(self):
         legacy = {"version": 1, "theme": "dark", "hooks": {"SessionStart": []},
@@ -475,30 +479,30 @@ class DevinMcpConfigTests(unittest.TestCase):
         devin = self.devin()
         self.assertEqual((devin["installed"], devin["config"], devin["velesdb_memory_entry"]),
                          (True, str(self.current), "http"))
-        actions = mod._harness_actions([devin], "daemon", 18090)
+        actions = wizard_plan._harness_actions([devin], "daemon", 18090)
         self.assertEqual([a["step"] for a in actions], ["create"])
-        self.assertTrue(mod._action_line(actions[0]).endswith(f" — {self.current}; its stale entry in "
-                                                              f"{self.legacy} removed"), mod._action_line(actions[0]))
-        status = mod.wire_harness(devin, "daemon", None, 18090, {}, dry=False)
+        self.assertTrue(wizard_render._action_line(actions[0]).endswith(f" — {self.current}; its stale entry in "
+                                                              f"{self.legacy} removed"), wizard_render._action_line(actions[0]))
+        status = wizard_write.wire_harness(devin, "daemon", None, 18090, {}, dry=False)
         self.assertEqual(status, f"devin: wired http ({self.current}); its stale entry removed from {self.legacy}")
         self.assertEqual(json.loads(self.current.read_text(encoding="utf-8")),
                          {"mcpServers": {"velesdb-memory": {"url": self.URL, "transport": "http",
                                                             "disabledTools": ["t"]}}})
         del legacy["mcpServers"]["velesdb-memory"]
         self.assertEqual(json.loads(self.legacy.read_text(encoding="utf-8")), legacy)
-        self.assertEqual(mod._harness_actions([self.devin()], "daemon", 18090), [])
+        self.assertEqual(wizard_plan._harness_actions([self.devin()], "daemon", 18090), [])
 
     def test_a_wired_mcp_config_json_with_a_stale_copy_left_is_not_already_wired(self):
         self.current.write_text(json.dumps({"mcpServers": {"velesdb-memory": {"url": self.URL, "transport": "http"}}}),
                                 encoding="utf-8")
         self.legacy.write_text(json.dumps({"mcpServers": {"velesdb-memory": {"command": "/old"}}}), encoding="utf-8")
         devin = self.devin()
-        self.assertFalse(mod.is_wired_to(devin, self.URL))
-        self.assertEqual(mod.wire_harness(devin, "daemon", None, 18090, {}, dry=True),
+        self.assertFalse(wizard_plan.is_wired_to(devin, self.URL))
+        self.assertEqual(wizard_write.wire_harness(devin, "daemon", None, 18090, {}, dry=True),
                          f"devin: would update {self.current} (http); would remove its stale entry from {self.legacy}")
-        mod.wire_harness(devin, "daemon", None, 18090, {}, dry=False)
+        wizard_write.wire_harness(devin, "daemon", None, 18090, {}, dry=False)
         self.assertEqual(json.loads(self.legacy.read_text(encoding="utf-8")), {"mcpServers": {}})
-        self.assertTrue(mod.is_wired_to(self.devin(), self.URL))
+        self.assertTrue(wizard_plan.is_wired_to(self.devin(), self.URL))
 
     def test_an_unreadable_config_json_is_a_named_warning_and_devin_is_wired(self):
         """config.json cannot be shown to hold our entry: the plan warns by
@@ -508,11 +512,11 @@ class DevinMcpConfigTests(unittest.TestCase):
         self.legacy.write_text("{not json", encoding="utf-8")
         devin = self.devin()
         self.assertIsNone(devin["config_error"])
-        self.assertEqual([a["step"] for a in mod._harness_actions([devin], "daemon", 18090)], ["wire"])
-        [warning] = mod._plan_warnings([devin])
+        self.assertEqual([a["step"] for a in wizard_plan._harness_actions([devin], "daemon", 18090)], ["wire"])
+        [warning] = wizard_plan._plan_warnings([devin])
         self.assertTrue(warning.startswith(f"devin: a stale velesdb-memory entry may remain in {self.legacy} — "),
                         warning)
-        self.assertEqual(mod.wire_harness(devin, "daemon", None, 18090, {}, dry=False),
+        self.assertEqual(wizard_write.wire_harness(devin, "daemon", None, 18090, {}, dry=False),
                          f"devin: wired http ({self.current})")
         self.assertEqual(self.legacy.read_text(encoding="utf-8"), "{not json")
 

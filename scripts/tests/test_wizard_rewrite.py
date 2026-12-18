@@ -7,13 +7,17 @@ from __future__ import annotations
 
 import difflib
 import json
+import os
 import re
 import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
 
-from scripts.tests.wizard_test_support import BRIDGE, SCRATCH, JSON_SECTIONS, NEEDS_TOMLLIB, WireCase, mod
+from scripts.tests.wizard_test_support import (
+    BRIDGE, SCRATCH, JSON_SECTIONS, NEEDS_TOMLLIB, WireCase, wizard_bridge, wizard_entries, wizard_harnesses,
+    wizard_mcp_config, wizard_plan, wizard_write,
+)
 
 setUpModule, tearDownModule = SCRATCH.enter, SCRATCH.leave  # the shared scratch HOME
 
@@ -60,7 +64,7 @@ class JsoncRewriteTests(_Rewrites):
     def test_zed_s_default_settings_keep_every_comment_and_trailing_comma(self):
         after = self.wire("zed-context-servers", ZED_DEFAULT).decode("utf-8")
         self.assertOnlyInserted(ZED_DEFAULT, after, '"context_servers": {')
-        servers = mod.wizard_entries.wizard_json.loads(after)["context_servers"]
+        servers = wizard_entries.wizard_json.loads(after)["context_servers"]
         self.assertEqual(servers, {"velesdb-memory": {"url": NEW}})
 
     def test_a_comment_inside_context_servers_and_another_server_are_kept(self):
@@ -70,7 +74,7 @@ class JsoncRewriteTests(_Rewrites):
         before = head + '{ "command": "/old", "args": [], "env": {} }' + tail
         after = self.wire("zed-context-servers", before).decode("utf-8")
         self.assertOnlyReplaced(before, after, head, tail)
-        parsed = mod.wizard_entries.wizard_json.loads(after)["context_servers"]
+        parsed = wizard_entries.wizard_json.loads(after)["context_servers"]
         self.assertEqual(parsed["velesdb-memory"], {"url": NEW})
         self.assertEqual(parsed["fetch"]["args"], ["mcp-server-fetch"])
 
@@ -85,7 +89,7 @@ class JsoncRewriteTests(_Rewrites):
         before = head + '{ "type": "local", "command": ["/old"], "enabled": false }' + tail
         after = self.wire("opencode-mcp", before).decode("utf-8")
         self.assertOnlyReplaced(before, after, head, tail)
-        self.assertEqual(mod.wizard_entries.wizard_json.loads(after)["mcp"]["velesdb-memory"],
+        self.assertEqual(wizard_entries.wizard_json.loads(after)["mcp"]["velesdb-memory"],
                          {"enabled": False, "type": "remote", "url": NEW, "oauth": False})
 
     def test_cursor_still_wired_in_its_own_indentation(self):
@@ -99,7 +103,7 @@ class JsoncRewriteTests(_Rewrites):
         cfg = self.root / "twice.json"
         cfg.write_text(before, encoding="utf-8")
         harness = {"name": "cursor", "kind": "cursor-json", "config": str(cfg), "installed": True}
-        status = mod.wire_harness(harness, "daemon", None, 18090, {}, dry=False)
+        status = wizard_write.wire_harness(harness, "daemon", None, 18090, {}, dry=False)
         self.assertIn("cursor: skipped — ", status)
         self.assertIn("written 2 times", status)
         self.assertEqual(cfg.read_text(encoding="utf-8"), before)
@@ -111,7 +115,7 @@ class CommentOwnershipTests(unittest.TestCase):
     member leaves that member's comment on its line, and every other
     comment stays where it was."""
 
-    json = mod.wizard_entries.wizard_json
+    json = wizard_entries.wizard_json
 
     def test_removing_a_member_keeps_the_comments_around_it(self):
         before = ('{\n  "mcp": {\n    // about a\n    "a": 1, // a\'s\n    // about ours\n'
@@ -173,7 +177,7 @@ class EmptyDocumentTests(_Rewrites):
                 with self.subTest(kind=kind, text=text):
                     cfg = self.root / "empty.json"
                     cfg.write_text(text, encoding="utf-8")
-                    self.assertEqual(mod.wizard_mcp_config.read_entry(kind, cfg), mod.wizard_mcp_config.Entry())
+                    self.assertEqual(wizard_mcp_config.read_entry(kind, cfg), wizard_mcp_config.Entry())
 
     def test_it_is_written_with_its_comments_kept(self):
         for text in self.DOCUMENTS:
@@ -196,7 +200,7 @@ class OpenCodeFormsTests(_Rewrites):
     def read(self, data: dict) -> "tuple[str | None, str | None]":
         cfg = self.root / "read.json"
         cfg.write_text(json.dumps(data), encoding="utf-8")
-        entry = mod.wizard_mcp_config.read_entry("opencode-mcp", cfg)
+        entry = wizard_mcp_config.read_entry("opencode-mcp", cfg)
         return entry.mode, entry.url
 
     def test_the_v2_entry_is_read_and_wins_over_a_v1_one(self):
@@ -211,7 +215,7 @@ class OpenCodeFormsTests(_Rewrites):
         before = (head + '    "fetch": { "type": "local", "command": ["uvx"] },\n'
                   '    "velesdb-memory": { "type": "local", "command": ["/stale"] },\n'
                   '    "servers": {\n      "velesdb-memory": ' + json.dumps(self.V2_OURS) + ',\n    },\n  },\n}\n')
-        after = mod.wizard_entries.wizard_json.loads(self.wire("opencode-mcp", before, mode="stdio").decode())
+        after = wizard_entries.wizard_json.loads(self.wire("opencode-mcp", before, mode="stdio").decode())
         self.assertEqual(set(after["mcp"]), {"fetch", "servers"})
         self.assertEqual(after["mcp"]["servers"]["velesdb-memory"],
                          {"type": "local", "command": [str(self.bin), "-q"], "environment": {"K": "1", "VELESDB_MEMORY_PATH": "/s"},
@@ -245,7 +249,7 @@ class OpenCodeFormsTests(_Rewrites):
         self.assertEqual(self.read({"mcp": {"velesdb-memory": {"type": "remote", "url": NEW}}}),
                          ("http+oauth", NEW))
         harness = {"name": "opencode", "velesdb_memory_entry": "http+oauth", "velesdb_memory_url": NEW}
-        self.assertFalse(mod.is_wired_to(harness, NEW))
+        self.assertFalse(wizard_plan.is_wired_to(harness, NEW))
 
 
 class ByteRewriteTests(_Rewrites):
@@ -311,7 +315,7 @@ class ByteRewriteTests(_Rewrites):
             with self.subTest(kind=kind):
                 cfg = self.root / f"{kind}.cfg"
                 harness = {"name": kind, "kind": kind, "config": str(cfg), "installed": True}
-                status = mod.wire_harness(harness, "stdio", str(self.bin), 18090, {"VELESDB_MEMORY_PATH": "/s\udcff"},
+                status = wizard_write.wire_harness(harness, "stdio", str(self.bin), 18090, {"VELESDB_MEMORY_PATH": "/s\udcff"},
                                           dry=False)
                 self.assertEqual(status, f"{kind}: REFUSED — {cfg}: the velesdb-memory entry cannot be written "
                                          f"as UTF-8 ('\\udcff' in it) — config untouched")
@@ -340,7 +344,7 @@ class CodexTomlRewriteTests(_Rewrites):
                        "[mcp_servers.'velesdb-memory']\t"):
             with self.subTest(header=header):
                 before = f'model = "m"\n{header}\ncommand = "/old"\n\n[other]\nk = 1\n'
-                self.assertEqual(mod.wizard_mcp_config.read_entry("codex-toml", self._write(before)).mode, "stdio")
+                self.assertEqual(wizard_mcp_config.read_entry("codex-toml", self._write(before)).mode, "stdio")
                 after = self.wire("codex-toml", before).decode("utf-8")
                 self.assertOnlyReplaced(before, after, f'model = "m"\n{header}\n', '\n[other]\nk = 1\n')
                 self.assertEqual(self.parsed(after.encode())["mcp_servers"]["velesdb-memory"], {"url": NEW})
@@ -363,7 +367,7 @@ class CodexTomlRewriteTests(_Rewrites):
         before = 'mcp_servers = { velesdb-memory = { command = "x" } }\n'
         cfg = self._write(before)
         harness = {"name": "codex", "kind": "codex-toml", "config": str(cfg), "installed": True}
-        status = mod.wire_harness(harness, "daemon", None, 18090, {}, dry=False)
+        status = wizard_write.wire_harness(harness, "daemon", None, 18090, {}, dry=False)
         self.assertIn("codex: skipped — velesdb-memory is not written as a [mcp_servers.velesdb-memory] table", status)
         self.assertEqual(cfg.read_text(encoding="utf-8"), before)
 
@@ -387,7 +391,7 @@ class ClientShapesTests(_Rewrites):
 
     def setUp(self):
         super().setUp()
-        patcher = unittest.mock.patch.object(mod, "desktop_bridge", return_value=BRIDGE)
+        patcher = unittest.mock.patch.object(wizard_write, "desktop_bridge", return_value=BRIDGE)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -422,13 +426,13 @@ class ClientShapesTests(_Rewrites):
         per client of SHAPES, named as the wizard names it, but Claude
         Desktop, whose bridge has its own section."""
         guide = Path(__file__).resolve().parents[2] / "docs" / "guides" / "MCP_SERVER_SETUP.md"
-        kinds = {h["name"]: h["kind"] for h in mod.HARNESSES if h["kind"] in mod.wizard_entries.SHAPES}
+        kinds = {h["name"]: h["kind"] for h in wizard_harnesses.HARNESSES if h["kind"] in wizard_entries.SHAPES}
         found = list(filter(None, map(self.entry_row, guide.read_text(encoding="utf-8").splitlines())))
         rows = {kinds[name]: row for name, row in found}
         self.assertEqual(len(rows), len(found), "a client has two rows")
-        self.assertEqual(set(rows), set(mod.wizard_entries.SHAPES) - {"claude-desktop-json"})
+        self.assertEqual(set(rows), set(wizard_entries.SHAPES) - {"claude-desktop-json"})
         for kind, row in rows.items():
-            entry = mod.wizard_entries.entry_for(kind, mod.wizard_entries.Target("http", NEW), {})
+            entry = wizard_entries.entry_for(kind, wizard_entries.Target("http", NEW), {})
             # both TOML clients keep their servers under `mcp_servers`
             self.assertEqual(row, (dict(JSON_SECTIONS).get(kind, "mcp_servers"), entry), kind)
 
@@ -445,20 +449,20 @@ class ClientShapesTests(_Rewrites):
 
     def test_claude_desktop_gets_the_bridge_in_place_of_a_url_it_never_reads(self):
         entry = self.entry("claude-desktop-json", {"type": "http", "url": NEW, "disabled": False})
-        self.assertEqual(entry, {"disabled": False, **mod.wizard_bridge.entry(BRIDGE, NEW)})
+        self.assertEqual(entry, {"disabled": False, **wizard_bridge.entry(BRIDGE, NEW)})
         self.assertEqual(entry["args"], ["-y", "mcp-remote@0.1.38", NEW, "--transport", "http-only"])
 
     def test_a_bridge_rewired_to_stdio_keeps_none_of_the_bridge_s_arguments_or_variables(self):
-        entry = self.entry("claude-desktop-json", mod.wizard_bridge.entry(BRIDGE, NEW), mode="stdio")
+        entry = self.entry("claude-desktop-json", wizard_bridge.entry(BRIDGE, NEW), mode="stdio")
         self.assertEqual(entry, {"command": str(self.bin), "args": [], "env": {"VELESDB_MEMORY_PATH": "/s"}})
 
     def test_claude_desktop_without_node_is_skipped_with_the_reason_and_left_untouched(self):
         cfg = self.root / "claude_desktop_config.json"
         cfg.write_text('{"mcpServers": {}}', encoding="utf-8")
         harness = {"name": "claude-desktop", "kind": "claude-desktop-json", "config": str(cfg), "installed": True}
-        with unittest.mock.patch.object(mod, "desktop_bridge", return_value=mod.wizard_bridge.NO_NODE):
-            status = mod.wire_harness(harness, "daemon", None, 18090, {}, dry=False)
-        self.assertEqual(status, f"claude-desktop: skipped — {mod.wizard_bridge.NO_NODE}")
+        with unittest.mock.patch.object(wizard_write, "desktop_bridge", return_value=wizard_bridge.NO_NODE):
+            status = wizard_write.wire_harness(harness, "daemon", None, 18090, {}, dry=False)
+        self.assertEqual(status, f"claude-desktop: skipped — {wizard_bridge.NO_NODE}")
         self.assertEqual(cfg.read_text(encoding="utf-8"), '{"mcpServers": {}}')
 
 
@@ -477,10 +481,10 @@ class DesktopBridgeTests(unittest.TestCase):
             exe.write_text(f"#!/bin/sh\necho {version}\n", encoding="utf-8")
             exe.chmod(0o755)
         environment = {"PATH": str(self.bin), "PATHEXT": ".EXE;.CMD", **env}
-        with unittest.mock.patch.dict(mod.os.environ, environment):
-            return mod.wizard_bridge.resolve(os_name)
+        with unittest.mock.patch.dict(os.environ, environment):
+            return wizard_bridge.resolve(os_name)
 
-    @unittest.skipIf(mod.os.name == "nt", "a POSIX fake node")
+    @unittest.skipIf(os.name == "nt", "a POSIX fake node")
     def test_a_node_new_enough_gives_the_bridge_and_an_older_one_the_reason(self):
         bridge = self.resolve("v20.18.1")
         self.assertEqual(bridge.command, str(self.bin / "npx"))
@@ -489,19 +493,19 @@ class DesktopBridgeTests(unittest.TestCase):
         self.assertIn("could not be established", self.resolve("not-a-version"))
         self.assertIn("NODE_TLS_REJECT_UNAUTHORIZED=0", self.resolve("v22.0.0", NODE_TLS_REJECT_UNAUTHORIZED="0"))
 
-    @unittest.skipIf(mod.os.name == "nt", "a POSIX fake node")
+    @unittest.skipIf(os.name == "nt", "a POSIX fake node")
     def test_on_windows_it_runs_npx_cmd_with_the_ca_and_no_path_as_the_powershell_installer(self):
         bridge = self.resolve("v22.1.0", os_name="windows")
         self.assertEqual(bridge.command, str(self.bin / "npx.cmd"))
         self.assertEqual(set(bridge.env), {"NODE_EXTRA_CA_CERTS"})
 
     def test_no_node_on_path_is_the_reason_to_skip(self):
-        with unittest.mock.patch.object(mod.wizard_bridge.shutil, "which", return_value=None):
-            self.assertEqual(mod.wizard_bridge.resolve("macos"), mod.wizard_bridge.NO_NODE)
+        with unittest.mock.patch.object(wizard_bridge.shutil, "which", return_value=None):
+            self.assertEqual(wizard_bridge.resolve("macos"), wizard_bridge.NO_NODE)
 
     def test_a_bridge_is_read_by_its_url_and_any_other_entry_is_not_one(self):
-        url_of = mod.wizard_bridge.url_of
-        self.assertEqual(url_of(mod.wizard_bridge.entry(BRIDGE, NEW)), NEW)
+        url_of = wizard_bridge.url_of
+        self.assertEqual(url_of(wizard_bridge.entry(BRIDGE, NEW)), NEW)
         self.assertEqual(url_of({"command": "npx", "args": ["mcp-remote", "http://h/mcp"]}), "http://h/mcp")
         for other in ({"url": NEW}, {"command": "/bin/vm", "args": [NEW]}, {"command": "npx", "args": "mcp-remote"}):
             self.assertIsNone(url_of(other), other)
@@ -528,9 +532,9 @@ class UserFieldsTests(_Rewrites):
         self.assertEqual(http, {"startup_timeout_sec": 30, "enabled": False, "url": NEW})
 
     def test_one_row_per_client(self):
-        written = {h["kind"] for h in mod.HARNESSES} - {"claude-cli"}
-        self.assertEqual(set(mod.wizard_entries.SHAPES), written)
-        self.assertEqual(len(written), len(mod.HARNESSES) - 1)
+        written = {h["kind"] for h in wizard_harnesses.HARNESSES} - {"claude-cli"}
+        self.assertEqual(set(wizard_entries.SHAPES), written)
+        self.assertEqual(len(written), len(wizard_harnesses.HARNESSES) - 1)
 
 
 class IdempotentRewriteTests(_Rewrites):
@@ -541,8 +545,8 @@ class IdempotentRewriteTests(_Rewrites):
 
     @NEEDS_TOMLLIB
     def test_a_second_rewire_gives_the_same_bytes(self):
-        with unittest.mock.patch.object(mod, "desktop_bridge", return_value=BRIDGE):
-            for kind in mod.wizard_entries.SHAPES:
+        with unittest.mock.patch.object(wizard_write, "desktop_bridge", return_value=BRIDGE):
+            for kind in wizard_entries.SHAPES:
                 for mode in ("daemon", "stdio"):
                     with self.subTest(kind=kind, mode=mode):
                         first = self.wire(kind, self.START.get(kind, "{}"), mode=mode)

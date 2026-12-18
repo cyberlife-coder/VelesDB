@@ -16,6 +16,7 @@ the home and the values are paths, whatever `%` or `$` they contain.
 from __future__ import annotations
 
 import os
+import platform
 import re
 from pathlib import Path
 from typing import Iterator, Mapping
@@ -109,3 +110,15 @@ def _closing_brace(text: str, start: int) -> "int | None":
 def _value(name: str, default: "str | None", home: Path, env: "Mapping[str, str]") -> "str | None":
     value = env.get(name, "").strip()
     return value or (None if default is None else _substituted(default, home, env))
+
+
+def detect_platform() -> dict:
+    """The machine the wizard runs on: its OS, by the names per_os keys
+    templates with, and its architecture."""
+    system = platform.system().lower()
+    os_name = {"darwin": "macos", "linux": "linux", "windows": "windows"}.get(system, system)
+    machine = platform.machine().lower()
+    arch = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}.get(
+        machine, machine
+    )
+    return {"os": os_name, "arch": arch, "system": system}

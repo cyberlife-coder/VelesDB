@@ -13,9 +13,18 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from scripts.tests.wizard_test_support import SCRATCH, SCRIPT_PATH, mod, JSON_SECTIONS, NEEDS_TOMLLIB
+from scripts.tests.wizard_test_support import (
+    SCRATCH, SCRIPT_PATH, JSON_SECTIONS, NEEDS_TOMLLIB, wizard_apply, wizard_binary, wizard_claude,
+    wizard_embedder, wizard_harnesses, wizard_mcp_config, wizard_plan, wizard_render, wizard_skills_hooks,
+    wizard_write,
+)
 
 setUpModule, tearDownModule = SCRATCH.enter, SCRATCH.leave  # the shared scratch HOME
+
+#: Every step apply runs after its refusals, where apply looks each up.
+APPLY_STEPS = ((wizard_binary, "ensure_binary"), (wizard_binary, "run_daemon_installer"),
+               (wizard_write, "wire_harness"), (wizard_skills_hooks, "install_skills"),
+               (wizard_skills_hooks, "install_hooks"))
 
 
 #: Vibe configs naming velesdb-memory in every spelling TOML allows, each with
@@ -47,8 +56,8 @@ class ConfigReaderTests(unittest.TestCase):
         cfg = self.root / f"{kind}.cfg"
         cfg.write_bytes(data)
         try:
-            mod.wizard_mcp_config.read_entry(kind, cfg)
-        except mod.wizard_mcp_config.Unreadable as e:
+            wizard_mcp_config.read_entry(kind, cfg)
+        except wizard_mcp_config.Unreadable as e:
             return str(e)
         return None
 
@@ -71,8 +80,8 @@ class ConfigReaderTests(unittest.TestCase):
                          {section: {"velesdb-memory": ["not", "an", "object"]}}, {"other": {"velesdb-memory": {}}}):
                 with self.subTest(kind=kind, data=data):
                     self.assertIsNone(self.reason(kind, b"\xef\xbb\xbf" + json.dumps(data).encode()))
-                    self.assertIsNone(mod.wizard_mcp_config.read_entry(kind, self.root / f"{kind}.cfg").mode)
-        self.assertIsNone(mod.wizard_mcp_config.read_entry("cursor-json", self.root / "missing.json").mode)
+                    self.assertIsNone(wizard_mcp_config.read_entry(kind, self.root / f"{kind}.cfg").mode)
+        self.assertIsNone(wizard_mcp_config.read_entry("cursor-json", self.root / "missing.json").mode)
 
     @NEEDS_TOMLLIB
     def test_a_toml_config_that_is_not_utf8_is_unreadable(self):
@@ -102,7 +111,7 @@ class ConfigReaderTests(unittest.TestCase):
 
     def test_detection_and_the_plan_refuse_the_harness_with_its_reason(self):
         home = self._home_with_a_good_and_an_unreadable_config()
-        plan = mod.build_plan(home, home / "store", "stdio", 18090, scan_cli=False)
+        plan = wizard_plan.build_plan(home, home / "store", "stdio", 18090, scan_cli=False)
         zed = next(h for h in plan["harnesses"] if h["name"] == "zed")
         self.assertIn("`context_servers` is not an object", zed["config_error"])
         actions = {a.get("harness"): a for a in plan["actions"] if a.get("harness")}
@@ -111,22 +120,21 @@ class ConfigReaderTests(unittest.TestCase):
         self.assertEqual(actions["cursor"]["step"], "wire")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            mod.print_plan(plan)
+            wizard_render.print_plan(plan)
         self.assertIn("zed: velesdb-memory = refused", out.getvalue())
         self.assertIn("refuse: zed —", out.getvalue())
 
     def test_apply_refuses_before_any_step_when_a_planned_config_is_unreadable(self):
         home = self._home_with_a_good_and_an_unreadable_config()
-        plan = mod.build_plan(home, home / "store", "daemon", 18090, scan_cli=False)
+        plan = wizard_plan.build_plan(home, home / "store", "daemon", 18090, scan_cli=False)
         before = {p: p.read_bytes() for p in home.rglob("*.json")}
-        steps = ("ensure_binary", "run_daemon_installer", "wire_harness", "install_skills", "install_hooks")
         with contextlib.ExitStack() as stack:
-            mocks = [stack.enter_context(unittest.mock.patch.object(mod, name)) for name in steps]
-            mocks.append(stack.enter_context(unittest.mock.patch.object(mod.wizard_embedder, "prepare_ollama")))
-            statuses = mod.apply_plan(plan, dry=False, yes=True)
+            mocks = [stack.enter_context(unittest.mock.patch.object(owner, name)) for owner, name in APPLY_STEPS]
+            mocks.append(stack.enter_context(unittest.mock.patch.object(wizard_embedder, "prepare_ollama")))
+            statuses = wizard_apply.apply_plan(plan, dry=False, yes=True)
         for step in mocks:
             step.assert_not_called()
-        self.assertTrue(mod._statuses_failed(statuses))
+        self.assertTrue(wizard_apply.statuses_failed(statuses))
         self.assertIn("zed: REFUSED", statuses[0])
         self.assertIn("`context_servers` is not an object", statuses[0])
         self.assertEqual({p: p.read_bytes() for p in home.rglob("*.json")}, before)
@@ -134,7 +142,7 @@ class ConfigReaderTests(unittest.TestCase):
     def test_the_writers_refuse_what_the_reader_refuses_and_leave_the_file_untouched(self):
         bin_path = self.root / "velesdb-memory"
         bin_path.write_bytes(b"bin")
-        env = mod.server_env(self.root / "store", mod.wizard_embedder.HASH)
+        env = wizard_plan.server_env(self.root / "store", wizard_embedder.HASH)
         cases = [(kind, json.dumps({section: ["x"]}).encode()) for kind, section in JSON_SECTIONS
                  if kind != "claude-cli"]
         cases += [("cursor-json", b'{"mcpServers": {"a": {"command": "caf\xe9"}}}'),
@@ -146,7 +154,7 @@ class ConfigReaderTests(unittest.TestCase):
                     cfg = self.root / f"{kind}.cfg"
                     cfg.write_bytes(data)
                     harness = {"name": kind, "kind": kind, "config": str(cfg), "installed": True}
-                    status = mod.wire_harness(harness, mode, str(bin_path), 18090, env, dry=False)
+                    status = wizard_write.wire_harness(harness, mode, str(bin_path), 18090, env, dry=False)
                     self.assertIn("REFUSED", status)
                     self.assertEqual(cfg.read_bytes(), data)
 
@@ -157,8 +165,8 @@ class ConfigReaderTests(unittest.TestCase):
         bin_path.write_bytes(b"bin")
         harness = {"name": "claude-code", "kind": "claude-cli", "config": None, "installed": True,
                    "claude_json": str(claude_json)}
-        with unittest.mock.patch.object(mod.wizard_claude, "_run_cli") as run:
-            status = mod.wire_harness(harness, "stdio", str(bin_path), 18090, {}, dry=False)
+        with unittest.mock.patch.object(wizard_claude, "_run_cli") as run:
+            status = wizard_write.wire_harness(harness, "stdio", str(bin_path), 18090, {}, dry=False)
         run.assert_not_called()
         self.assertIn("claude-code: REFUSED", status)
         self.assertIn("is not UTF-8", status)
@@ -180,7 +188,7 @@ class ConfigReaderTests(unittest.TestCase):
             with self.subTest(kind=kind, server=server):
                 cfg = self.root / "c.json"
                 cfg.write_text(json.dumps({"mcpServers": {"velesdb-memory": server}}), encoding="utf-8")
-                entry = mod.wizard_mcp_config.read_entry(kind, cfg)
+                entry = wizard_mcp_config.read_entry(kind, cfg)
                 self.assertEqual(entry, (mode, None if mode == "stdio" else url))
 
 @NEEDS_TOMLLIB
@@ -201,9 +209,9 @@ class VibeTomlTests(unittest.TestCase):
         self.bin.write_bytes(b"bin")
 
     def _wire(self, target: str, port: int = 18091) -> str:
-        env = mod.server_env(self.root / "store", mod.wizard_embedder.HASH)
+        env = wizard_plan.server_env(self.root / "store", wizard_embedder.HASH)
         harness = {"name": "vibe", "kind": "vibe-toml", "config": str(self.cfg), "installed": True}
-        return mod.wire_harness(harness, "daemon" if target == "http" else "stdio", str(self.bin), port, env, dry=False)
+        return wizard_write.wire_harness(harness, "daemon" if target == "http" else "stdio", str(self.bin), port, env, dry=False)
 
     def _parsed(self) -> dict:
         import tomllib
@@ -220,8 +228,8 @@ class VibeTomlTests(unittest.TestCase):
         for label, text in VIBE_SPELLINGS.items():
             with self.subTest(label):
                 self.cfg.write_text(text.replace("{u}", self.OLD_URL), encoding="utf-8")
-                entry = mod.wizard_mcp_config.read_entry("vibe-toml", self.cfg)
-                self.assertEqual(entry, mod.wizard_mcp_config.Entry("http", self.OLD_URL))
+                entry = wizard_mcp_config.read_entry("vibe-toml", self.cfg)
+                self.assertEqual(entry, wizard_mcp_config.Entry("http", self.OLD_URL))
 
     def test_a_rewire_replaces_the_entry_in_place_and_keeps_everything_else(self):
         for label, text in VIBE_SPELLINGS.items():
@@ -274,11 +282,11 @@ class VibeTomlTests(unittest.TestCase):
         text = ('[[mcp_servers]]\nname = "velesdb-memory"\nurl = "a"\n\n'
                 "[[mcp_servers]]\nname = 'velesdb-memory'\ncommand = \"b\"\n")
         self.cfg.write_text(text, encoding="utf-8")
-        with self.assertRaisesRegex(mod.wizard_mcp_config.Unrewritable, "2 velesdb-memory entries"):
-            mod.wizard_mcp_config.read_entry("vibe-toml", self.cfg)
+        with self.assertRaisesRegex(wizard_mcp_config.Unrewritable, "2 velesdb-memory entries"):
+            wizard_mcp_config.read_entry("vibe-toml", self.cfg)
         (self.root / ".cursor").mkdir()
         (self.root / ".cursor" / "mcp.json").write_text("{}", encoding="utf-8")
-        plan = mod.build_plan(self.root, self.root / "store", "daemon", 18090, scan_cli=False)
+        plan = wizard_plan.build_plan(self.root, self.root / "store", "daemon", 18090, scan_cli=False)
         steps = {a["harness"]: a["step"] for a in plan["actions"] if a.get("harness")}
         self.assertEqual(steps, {"vibe": "skip", "cursor": "wire"})
         self.assertIn("vibe: skipped — ", self._wire("http"))
@@ -321,7 +329,7 @@ class NoTomlParserTests(unittest.TestCase):
 
     def _plan(self) -> dict:
         with self.no_parser:
-            return mod.build_plan(self.home, self.home / "store", "daemon", 18091, scan_cli=False)
+            return wizard_plan.build_plan(self.home, self.home / "store", "daemon", 18091, scan_cli=False)
 
     def _harness(self, name: str) -> dict:
         kind, rel, _ = self.TOML[name]
@@ -338,7 +346,7 @@ class NoTomlParserTests(unittest.TestCase):
             self.assertIn("run the packaged wizard, or this one with python3 >= 3.11", steps[name]["detail"])
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            mod.print_plan(plan)
+            wizard_render.print_plan(plan)
         self.assertIn("codex: velesdb-memory = not read", out.getvalue())
         self.assertIn("skip: vibe — ", out.getvalue())
 
@@ -347,11 +355,11 @@ class NoTomlParserTests(unittest.TestCase):
         before = {name: paths[name].read_bytes() for name in self.TOML}
         plan = self._plan()
         with self.no_parser, \
-             unittest.mock.patch.object(mod, "run_daemon_installer", return_value=(True, "/health: HTTP 200")), \
-             unittest.mock.patch.object(mod, "install_skills", return_value=[]), \
-             unittest.mock.patch.object(mod, "install_hooks", return_value=[]):
-            statuses = mod.apply_plan(plan, dry=False)
-        self.assertFalse(mod._statuses_failed(statuses), statuses)
+             unittest.mock.patch.object(wizard_binary, "run_daemon_installer", return_value=(True, "/health: HTTP 200")), \
+             unittest.mock.patch.object(wizard_skills_hooks, "install_skills", return_value=[]), \
+             unittest.mock.patch.object(wizard_skills_hooks, "install_hooks", return_value=[]):
+            statuses = wizard_apply.apply_plan(plan, dry=False)
+        self.assertFalse(wizard_apply.statuses_failed(statuses), statuses)
         self.assertEqual({name: paths[name].read_bytes() for name in self.TOML}, before)
         self.assertIn(self.NEW, paths["cursor"].read_text(encoding="utf-8"))
         for name in self.TOML:
@@ -361,7 +369,7 @@ class NoTomlParserTests(unittest.TestCase):
     def test_a_missing_toml_config_is_created_from_the_renderer(self):
         bin_path = self.home / "velesdb-memory"
         bin_path.write_bytes(b"bin")
-        env = mod.server_env(self.home / "store", mod.wizard_embedder.HASH)
+        env = wizard_plan.server_env(self.home / "store", wizard_embedder.HASH)
         for name in self.TOML:
             for mode in ("daemon", "stdio"):
                 with self.subTest(name, mode=mode):
@@ -369,7 +377,7 @@ class NoTomlParserTests(unittest.TestCase):
                     cfg.parent.mkdir(parents=True, exist_ok=True)
                     cfg.unlink(missing_ok=True)
                     with self.no_parser:
-                        status = mod.wire_harness(self._harness(name), mode, str(bin_path), 18091, env, dry=False)
+                        status = wizard_write.wire_harness(self._harness(name), mode, str(bin_path), 18091, env, dry=False)
                     self.assertIn(f"{name}: wired", status)
                     if sys.version_info >= (3, 11):
                         import tomllib
@@ -380,17 +388,16 @@ class NoTomlParserTests(unittest.TestCase):
 
     def test_an_existing_toml_config_is_never_written_unparsed(self):
         paths = self._configs()
-        with self.no_parser, unittest.mock.patch.object(mod, "_atomic_write") as write:
+        with self.no_parser, unittest.mock.patch.object(wizard_write, "_atomic_write") as write:
             for name in self.TOML:
-                status = mod.wire_harness(self._harness(name), "daemon", None, 18091, {}, dry=False)
+                status = wizard_write.wire_harness(self._harness(name), "daemon", None, 18091, {}, dry=False)
                 self.assertTrue(status.startswith(f"{name}: skipped — "), status)
         write.assert_not_called()
         self.assertEqual(paths["codex"].read_text(encoding="utf-8"), self.TOML["codex"][2])
 
     def test_one_function_parses_toml(self):
-        sources = [(SCRIPT_PATH.parent / f).read_text(encoding="utf-8")
-                   for f in ("velesdb_install_wizard.py", "wizard_mcp_config.py", "wizard_toml.py", "wizard_entries.py",
-                             "wizard_json.py")]
+        sources = [path.read_text(encoding="utf-8")
+                   for path in [SCRIPT_PATH, *SCRIPT_PATH.parent.glob("wizard_*.py")]]
         self.assertEqual(sum(source.count("import tomllib") for source in sources), 1)
 
 
@@ -399,8 +406,6 @@ class UnwritableConfigTests(unittest.TestCase):
     cannot write) is refused by the plan when the plan rewrites it, so apply
     refuses it before any step, as it does an unreadable one. A config the
     plan leaves as it is is never refused."""
-
-    STEPS = ("ensure_binary", "run_daemon_installer", "wire_harness", "install_skills", "install_hooks")
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -413,18 +418,18 @@ class UnwritableConfigTests(unittest.TestCase):
         self.real.write_text('{"mcpServers": {}}', encoding="utf-8")
 
     def cursor(self, mode: str = "stdio") -> dict:
-        plan = mod.build_plan(self.home, self.home / "store", mode, 18090, scan_cli=False)
+        plan = wizard_plan.build_plan(self.home, self.home / "store", mode, 18090, scan_cli=False)
         return next(h for h in plan["harnesses"] if h["name"] == "cursor")
 
     def test_a_symlinked_config_is_refused_before_any_step(self):
         self.cfg.symlink_to(self.real)
         self.assertIn("is a symlink", self.cursor()["config_error"])
-        plan = mod.build_plan(self.home, self.home / "store", "stdio", 18090, scan_cli=False)
+        plan = wizard_plan.build_plan(self.home, self.home / "store", "stdio", 18090, scan_cli=False)
         self.assertEqual([a["step"] for a in plan["actions"] if a.get("harness") == "cursor"], ["refuse"])
         with contextlib.ExitStack() as stack:
-            mocks = [stack.enter_context(unittest.mock.patch.object(mod, name)) for name in self.STEPS]
-            mocks.append(stack.enter_context(unittest.mock.patch.object(mod.wizard_embedder, "prepare_ollama")))
-            statuses = mod.apply_plan(plan, dry=False, yes=True)
+            mocks = [stack.enter_context(unittest.mock.patch.object(owner, name)) for owner, name in APPLY_STEPS]
+            mocks.append(stack.enter_context(unittest.mock.patch.object(wizard_embedder, "prepare_ollama")))
+            statuses = wizard_apply.apply_plan(plan, dry=False, yes=True)
         for step in mocks:
             step.assert_not_called()
         self.assertIn("cursor: REFUSED", statuses[0])
@@ -437,7 +442,7 @@ class UnwritableConfigTests(unittest.TestCase):
             real_access = os.access
             probe = lambda path, mode, denied=denied: (  # noqa: E731
                 False if Path(path) == denied and mode == os.W_OK else real_access(path, mode))
-            with self.subTest(denied=denied), unittest.mock.patch.object(mod.os, "access", side_effect=probe):
+            with self.subTest(denied=denied), unittest.mock.patch.object(os, "access", side_effect=probe):
                 self.assertIn(reason, self.cursor()["config_error"])
 
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root writes through any file mode")
@@ -448,20 +453,20 @@ class UnwritableConfigTests(unittest.TestCase):
         self.assertIn("is not writable", self.cursor()["config_error"])
 
     def test_a_config_the_plan_does_not_rewrite_is_never_refused(self):
-        self.real.write_text(json.dumps({"mcpServers": {"velesdb-memory": {"url": mod.daemon_url(18090)}}}),
+        self.real.write_text(json.dumps({"mcpServers": {"velesdb-memory": {"url": wizard_write.daemon_url(18090)}}}),
                              encoding="utf-8")
         self.cfg.symlink_to(self.real)
         self.assertIsNone(self.cursor("daemon")["config_error"])
-        plan = mod.build_plan(self.home, self.home / "store", "daemon", 18090, scan_cli=False)
+        plan = wizard_plan.build_plan(self.home, self.home / "store", "daemon", 18090, scan_cli=False)
         self.assertEqual([a for a in plan["actions"] if a.get("harness") == "cursor"], [])
-        found = {h["name"]: h for h in mod.detect_harnesses(self.home, "linux", scan_cli=False)}
+        found = {h["name"]: h for h in wizard_harnesses.detect_harnesses(self.home, "linux", scan_cli=False)}
         self.assertIsNone(found["cursor"]["config_error"])
 
     def test_the_plan_and_the_writer_share_one_precondition(self):
         self.cfg.write_text('{"mcpServers": {}}', encoding="utf-8")
-        with unittest.mock.patch.object(mod, "config_write_refusal", return_value="the one reason") as rule:
+        with unittest.mock.patch.object(wizard_write, "config_write_refusal", return_value="the one reason") as rule:
             self.assertEqual(self.cursor()["config_error"], "the one reason")
-            self.assertEqual(mod._atomic_write(self.cfg, b"{}", dry=True, kind="cursor-json"), "the one reason")
+            self.assertEqual(wizard_write._atomic_write(self.cfg, b"{}", dry=True, kind="cursor-json"), "the one reason")
         self.assertEqual(rule.call_count, 2)
 
     def test_a_writable_config_is_not_refused(self):
