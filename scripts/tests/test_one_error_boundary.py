@@ -241,6 +241,27 @@ class NestingTests(unittest.TestCase):
                     self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                     self.assertIn("cannot read server.json: is nested too deep", done.stderr.replace(str(root) + os.sep, ""))
 
+    def test_a_manifest_nested_too_deep_is_one_named_refusal(self):
+        """The same at the TOML boundary, for each manifest and every tool
+        that reads it (review r16 N2)."""
+        deep = "deep = " + "[" * 100_000 + "]" * 100_000 + "\n"
+        readers = {"Cargo.toml": set(TOOLS) - {"memory bumper"} | {"release check"},
+                   MEMORY_MANIFEST: set(TOOLS) - {"bumper"} | {"memory release check"}}
+        for rel, tools in readers.items():
+            with tempfile.TemporaryDirectory() as directory:
+                root = tree(directory)
+                head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+                (root / "tags.txt").write_text(f"{head}\trefs/tags/v8.2.0\n{head}\trefs/tags/velesdb-memory-v0.18.0\n", encoding="utf-8")
+                for tool in sorted(tools):
+                    subprocess.run(["git", "-C", str(root), "checkout", "-q", "--", "."], check=True)
+                    (root / rel).write_text(deep + TREE[rel], encoding="utf-8")
+                    done = run_any(root, tool)
+                    said = (done.stdout + done.stderr).replace(str(root) + os.sep, "")
+                    with self.subTest(manifest=rel, tool=tool):
+                        self.assertNotIn("Traceback", said)
+                        self.assertEqual(done.returncode, 1, said)
+                        self.assertIn(f"cannot read {Path(rel)}: is nested too deep", said)
+
 
 #: release check -> its command line: the train's own version, its tag on HEAD.
 RELEASE = {

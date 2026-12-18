@@ -163,10 +163,14 @@ def read_json(path: Path, shape: "dict[tuple[str, ...], type] | None" = None) ->
 
 
 def _manifest(text: str, where: "Path | str") -> dict:
+    """The manifest `text`, parsed: one that is not TOML, or nests deeper
+    than the parser recurses, is refused by its path."""
     try:
         return tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
         raise UnreadableSource(where, f"is not TOML ({error})") from None
+    except RecursionError:
+        raise UnreadableSource(where, "is nested too deep") from None
 
 
 def _table(data: dict, train: str) -> "dict | None":
