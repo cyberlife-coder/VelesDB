@@ -12,7 +12,9 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from scripts.tests.wizard_test_support import JSON_SECTIONS, NEEDS_TOMLLIB, mod
+from scripts.tests.wizard_test_support import SCRATCH, JSON_SECTIONS, NEEDS_TOMLLIB, mod
+
+setUpModule, tearDownModule = SCRATCH.enter, SCRATCH.leave  # the shared scratch HOME
 
 NEW = "https://127.0.0.1:18090/mcp"
 

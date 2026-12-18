@@ -13,7 +13,9 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from scripts.tests.wizard_test_support import SCRIPT_PATH, mod, JSON_SECTIONS, NEEDS_TOMLLIB
+from scripts.tests.wizard_test_support import SCRATCH, SCRIPT_PATH, mod, JSON_SECTIONS, NEEDS_TOMLLIB
+
+setUpModule, tearDownModule = SCRATCH.enter, SCRATCH.leave  # the shared scratch HOME
 
 
 #: Vibe configs naming velesdb-memory in every spelling TOML allows, each with

@@ -61,6 +61,14 @@ def expand(template: str, home: Path) -> Path:
     return resolve(template, home) or home / ".nonexistent-candidate"
 
 
+def names(template: str) -> "set[str]":
+    """Every variable TEMPLATE reads, those of its defaults included."""
+    found: "set[str]" = set()
+    for _, _, name, default in _variables(template[1:] if template.startswith("~") else template):
+        found |= {name} | (names(default) if default else set())
+    return found
+
+
 def _substituted(template: str, home: Path, env: "Mapping[str, str]") -> "str | None":
     base, rest = (str(home), template[1:]) if template.startswith("~") else ("", template)
     parts, done = [base], 0

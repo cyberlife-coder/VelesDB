@@ -29,12 +29,16 @@ NO_CLAUDE_CLI = "the claude CLI is not on PATH, and Claude Code is wired through
 _CMD_METACHARS = '%&^|<>"!'
 
 
+#: Where Claude Code reads `.claude.json` when CLAUDE_CONFIG_DIR is set.
+CLAUDE_JSON = "${CLAUDE_CONFIG_DIR}/.claude.json"
+
+
 def json_path(home: Path) -> Path:
     """Claude Code's `.claude.json` for HOME. Claude Code reads it from inside
     CLAUDE_CONFIG_DIR when that is set (its own documentation), which only
     describes the account running the wizard: an explicit other HOME keeps
     `<home>/.claude.json`."""
-    configured = wizard_paths.resolve("${CLAUDE_CONFIG_DIR}/.claude.json", home)
+    configured = wizard_paths.resolve(CLAUDE_JSON, home)
     return configured.expanduser() if configured else home / ".claude.json"
 
 

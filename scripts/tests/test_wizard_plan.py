@@ -12,7 +12,9 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from scripts.tests.wizard_test_support import mod, NEEDS_TOMLLIB
+from scripts.tests.wizard_test_support import SCRATCH, mod, NEEDS_TOMLLIB
+
+setUpModule, tearDownModule = SCRATCH.enter, SCRATCH.leave  # the shared scratch HOME
 
 
 def BRIDGE(url: str) -> dict:  # noqa: N802  (a fixture, named as the entry it is)

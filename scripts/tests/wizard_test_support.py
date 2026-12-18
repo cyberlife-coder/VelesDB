@@ -1,14 +1,26 @@
 """What the install wizard's test modules (test_velesdb_install_wizard and
 test_wizard_*) share: the wizard, loaded once as it runs as a script, and
-their fixtures."""
+their fixtures.
+
+SCRATCH is their one shared module fixture: each module sets
+`setUpModule, tearDownModule = SCRATCH.enter, SCRATCH.leave`. The harness
+CLIs are already behind the package's logging shims (scripts/tests/__init__),
+and the wizard also reads the configs under the home it scans, Path.home() by
+default (build_plan, main): SCRATCH points HOME there at a scratch directory,
+so no test reads the developer's own configs."""
 
 from __future__ import annotations
 
+import atexit
 import importlib.util
 import json
+import os
+import shutil
 import sys
+import tempfile
 import types
 import unittest
+import unittest.mock
 from pathlib import Path
 
 SCRIPT_PATH = Path(__file__).resolve().parent.parent / "velesdb_install_wizard.py"
@@ -29,7 +41,47 @@ def _load_script() -> types.ModuleType:
     return module
 
 
-mod = _load_script()
+class ScratchHome:
+    """HOME (USERPROFILE on Windows) pointed at a scratch directory, and every
+    variable that moves a client's config unset (account_variables), while
+    entered; leave() gives them back."""
+
+    def __init__(self) -> None:
+        self.home = Path(tempfile.mkdtemp(prefix="wizard-scratch-home-"))
+        atexit.register(shutil.rmtree, self.home, True)
+        self._saved: "dict[str, str | None]" = {}
+
+    def enter(self) -> None:
+        names = ("HOME", "USERPROFILE", *account_variables())
+        self._saved = {name: os.environ.pop(name, None) for name in names}
+        os.environ["HOME"] = os.environ["USERPROFILE"] = str(self.home)
+
+    def leave(self) -> None:
+        for name, value in self._saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+    @property
+    def outside_home(self) -> "str | None":
+        """The HOME enter() found: the one no test may read."""
+        return self._saved.get("HOME")
+
+
+def account_variables() -> "frozenset[str]":
+    """Every variable the wizard reads to find a config of the account: those
+    its config templates name, CLAUDE_CONFIG_DIR (Claude Code's .claude.json)
+    and LOCALAPPDATA (where it installs the binary on Windows)."""
+    templates = [template for h in mod.HARNESSES for key in ("configs", "legacy")
+                 for listed in h.get(key, {}).values() for template in listed]
+    found = set().union(*(mod.wizard_paths.names(t) for t in [*templates, mod.wizard_claude.CLAUDE_JSON]))
+    return frozenset(found | {"LOCALAPPDATA"})
+
+
+SCRATCH = ScratchHome()
+with unittest.mock.patch.dict(os.environ, {"HOME": str(SCRATCH.home), "USERPROFILE": str(SCRATCH.home)}):
+    mod = _load_script()  # its DEFAULT_STORE is under the scratch home
 
 
 #: Each JSON layout and the top-level object that holds its servers.

@@ -14,7 +14,46 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from scripts.tests.wizard_test_support import mod, NEEDS_TOMLLIB
+import scripts.tests as tests_package
+from scripts.tests.wizard_test_support import SCRATCH, account_variables, mod, NEEDS_TOMLLIB
+
+setUpModule, tearDownModule = SCRATCH.enter, SCRATCH.leave  # the shared scratch HOME
+
+
+class ScratchHomeTests(unittest.TestCase):
+    """No wizard test reaches the developer's own harness CLIs or configs:
+    every CLI resolves to the package's logging shim, and every wizard test
+    module runs in the one shared scratch HOME, the variables that move a
+    config unset — what build_plan and main scan when given no home."""
+
+    def test_every_wizard_test_module_runs_in_the_scratch_home(self):
+        here = Path(__file__).resolve().parent
+        users = sorted(path.stem for path in here.glob("test_*.py")
+                       if "wizard_test_support import" in path.read_text(encoding="utf-8"))
+        self.assertLessEqual({"test_wizard_cline", "test_package_wizard"}, set(users))  # the last runs the bundle
+        for name in users:
+            module = __import__(f"scripts.tests.{name}", fromlist=["setUpModule"])
+            with self.subTest(module=name):
+                self.assertEqual((getattr(module, "setUpModule", None), getattr(module, "tearDownModule", None)),
+                                 (SCRATCH.enter, SCRATCH.leave))
+
+    def test_home_is_the_scratch_home_and_no_variable_moves_a_config(self):
+        self.assertEqual({Path.home(), Path(os.environ["USERPROFILE"]), Path(os.path.expanduser("~"))},
+                         {SCRATCH.home})
+        self.assertNotEqual(SCRATCH.outside_home, str(SCRATCH.home))
+        self.assertLessEqual({"XDG_CONFIG_HOME", "CODEX_HOME", "APPDATA", "CLINE_MCP_SETTINGS_PATH",
+                              "CLAUDE_CONFIG_DIR", "LOCALAPPDATA"}, account_variables())
+        self.assertEqual(account_variables() & set(os.environ), set())
+        self.assertTrue(mod.DEFAULT_STORE.is_relative_to(SCRATCH.home))
+
+    def test_the_default_scan_finds_each_cli_through_its_logging_shim_and_runs_none(self):
+        before = tests_package.GUARD.calls()
+        plan = mod.build_plan(Path.home(), mod.DEFAULT_STORE, None, 18090)
+        clis = {h["name"]: h["cli"] for h in mod.HARNESSES if h["cli"]}
+        self.assertEqual({h["name"] for h in plan["harnesses"] if h["installed"]}, set(clis))
+        for cli in clis.values():
+            self.assertEqual(Path(mod.shutil.which(cli)).parent, tests_package.GUARD.bin_dir, cli)
+        self.assertEqual(tests_package.GUARD.calls(), before)
 
 
 class PackagedBuildTests(unittest.TestCase):

@@ -10,7 +10,9 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from scripts.tests.wizard_test_support import mod
+from scripts.tests.wizard_test_support import SCRATCH, mod
+
+setUpModule, tearDownModule = SCRATCH.enter, SCRATCH.leave  # the shared scratch HOME
 
 
 class ClineSharedSettingsTests(unittest.TestCase):

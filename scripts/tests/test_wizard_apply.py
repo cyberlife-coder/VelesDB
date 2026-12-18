@@ -12,7 +12,9 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from scripts.tests.wizard_test_support import mod, _make_store, NEEDS_TOMLLIB
+from scripts.tests.wizard_test_support import SCRATCH, mod, _make_store, NEEDS_TOMLLIB
+
+setUpModule, tearDownModule = SCRATCH.enter, SCRATCH.leave  # the shared scratch HOME
 
 
 class EmbedderStepTests(unittest.TestCase):

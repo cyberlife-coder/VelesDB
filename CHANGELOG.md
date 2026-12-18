@@ -1569,7 +1569,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   2026-12-18). Every test module under `scripts/tests` runs with a shim for each
   harness CLI first on `PATH`, and a discover run ends with a check that fails
   when a test reached one; the installer's uninstall test unwires through fake
-  `claude` and `codex` instead of the developer's own.
+  `claude` and `codex` instead of the developer's own. The wizard's test
+  modules, the packaging tests that run the bundled wizard included, also share
+  one scratch `HOME` with every variable that moves a client's config unset, so
+  no test reads the developer's own configs.
 
 - **A vector write behind an unreplayable WAL survives the next open** (core,
   2026-12-13). A `vectors.wal` in which the scan from its first byte

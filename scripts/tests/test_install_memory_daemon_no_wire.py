@@ -17,7 +17,9 @@ import unittest.mock
 from pathlib import Path
 
 from scripts.tests.test_install_memory_daemon import POWERSHELL_INSTALLER, REPO_ROOT, SHELL_INSTALLER, InstallerHarness
-from scripts.tests.wizard_test_support import mod
+from scripts.tests.wizard_test_support import SCRATCH, mod
+
+setUpModule, tearDownModule = SCRATCH.enter, SCRATCH.leave  # the shared scratch HOME
 
 CLIENTS = ("claude-code", "codex", "claude-desktop", "windsurf", "devin")
 #: The daemon steps main() runs before wiring, stubbed: no build, no service.

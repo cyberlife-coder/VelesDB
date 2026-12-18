@@ -26,6 +26,10 @@ def _load(name: str, filename: str):
     return module
 
 
+from scripts.tests.wizard_test_support import SCRATCH  # noqa: E402
+
+setUpModule, tearDownModule = SCRATCH.enter, SCRATCH.leave  # the shared scratch HOME, for the wizards it runs
+
 pkg = _load("package_wizard", "package_wizard.py")
 ver = _load("validate_package", "validate_package.py")
 
