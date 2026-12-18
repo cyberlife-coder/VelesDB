@@ -1642,268 +1642,131 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request; `scripts/tests/test_docs_only_reach.py` fails if a condition
   comes back on the way to one of them. The compile and test steps of the
   job keep the filter.
-- **The stamp guard refuses a stale stamp anywhere in the tree** (tooling,
-  2026-12-17). A stamp a release left behind, on a page a pull request did
-  not touch, was not read by `check-version-stamps.py --base`. In that mode
-  the guard now also runs both bumpers at the head's own versions over
-  every Markdown page of the head tree (CHANGELOGs aside), in memory, and
-  refuses each line they would rewrite, with the bumper run that fixes it.
-- **The stamp guard accepts an added stamp the bumpers would write**
-  (tooling, 2026-12-17). `scripts/check-version-stamps.py --base` refused
-  every stamp a diff added, a new page's included, so a new page with an
-  `Applies to:` footer at the current version could not merge. An added
-  stamp (a new line or a new page) is now accepted when it is exactly what
-  the bumpers write at the head's versions: a line both bumpers leave as it
-  is, a memory version named by name that is the one the memory train
-  declares, and a date not after the UTC day the guard runs. A stale or
-  foreign value, or a day not yet come, is still refused. A second copy of
-  the node README footer at the current version, refused again by the entry
-  below, passes; removed stamps and stamps moved past another stay refused.
-- **The CLI integration tests start `velesdb` offline** (tests,
-  2026-12-17). Outside CI the `velesdb` binary sends an update check to
-  `velesdb.com` when it starts, and six test files of `velesdb-cli` started
-  it without `VELESDB_NO_UPDATE_CHECK=1`, so a local `cargo test` reached the
-  network. Every CLI test now starts the binary through one launcher,
-  `crates/velesdb-cli/tests/common/mod.rs`, which sets the variable and
-  drops `VELESDB_CONFIG`; the update-check wiring tests keep their loopback
-  endpoints. `scripts/tests/test_binary_tests_stay_offline.py` refuses an
-  integration test that starts `velesdb` or `velesdb-server` anywhere else.
-- **The stamp guard judges stamps by identity** (tooling, 2026-12-17).
-  `scripts/check-version-stamps.py --base` paired the changed lines of a
-  diff by place and credited a version to the train of the last package
-  name before it on the line, and each fix of that model opened another
-  edge: a release that also wrote a sentence right above a footer was
-  refused as "a stamp line moved", and a `velesdb-memory-vX.Y.Z` tag after
-  a `velesdb-core` name was held to the workspace. The guard now reads the
-  stamps of a page as the bumpers' own rules find them, each rule run alone,
-  so a stamp is known by its train and rule, plus each memory version the
-  page names by name. The head must hold the stamps of the page the
-  bumpers write from the base, for the versions the head declares, in the
-  same order, and each of them must be the line the bumpers write there,
-  with the day window of a dated line kept. Prose is not read: a stamp moved
-  past a paragraph, or a sentence written next to it, is accepted. A stamp
-  added is refused, so a second copy of the node README footer in a memory
-  release, accepted by the earlier entry on stamps that left their place,
-  is refused again, and a stale stamp of a changed page is held to what the
-  bumpers write. The line-diff pairing and the name crediting are gone.
-- **A history above the current version is flagged** (tooling,
-  2026-12-17). The docs freshness guard flagged a floor above the current
-  manifest version of its train, and skipped a version framed as history
-  however high: `introduced in velesdb-core 9.0.0` passed in a tree at
-  8.2.0. A history above the current version names a release that has not
-  run, and is flagged like a floor above it. `RELEASE.md` says that a page
-  cannot announce an upcoming minimum or feature before its release.
-- **The memory `Last updated:` locator stays on its line** (tooling,
-  2026-12-17). The locator the memory bumper and `check-version-sync.py`
-  share allowed a line break between `velesdb-memory` and its version: a
-  version opening the line after a `Last updated:` line was read as the
-  stamp, and the bumper dated that next line. The blank between them is now
-  spaces or tabs only.
-- **The stamp tests read the day from the bumpers' clock** (tooling,
-  2026-12-17). Three tests of the stamp guard took "today" from the host's
-  local day while the bumpers and the guard read the UTC day: on a host
-  east of UTC after its local midnight they failed. They now ask
-  `release_day()`, and a test pins that its default is the UTC day on a
-  host at UTC+14. The bumper's usage text said the date defaults to
-  "today"; it names the UTC day.
-- **The memory `Last updated:` line is written where it is read** (tooling,
-  2026-12-17). On a `Last updated:` line that names two memory versions, the
-  memory bumper moved the first and `check-version-sync.py` read the last:
-  the release wrote one place and the check read the other. Both now locate
-  it through `last_updated_memory` in `check-version-sync.py`, the first
-  `velesdb-memory X.Y.Z` of the line.
-- **A floor above the current version is flagged** (tooling, 2026-12-17).
-  Since floors became prose, the docs freshness guard skipped every one,
-  including a minimum no release has reached: `Requires velesdb-wasm 9.0.0
-  or later` in a tree at 8.2.0 passed. `--guard versions` now flags a floor
-  above the current manifest version of its train; a floor at or below it
-  is still prose.
-- **One locator names the current stamp of a page** (tooling,
-  2026-12-17). The README footer writers leave a version a line names as
-  history (a sentence that says the version "introduced" a feature) and
-  move the footer, but
-  `check-version-sync.py` read the first occurrence on the page: a README
-  with a history line before its footer was reported out of sync after the
-  release had written it. `current_matches` in `check-version-sync.py` now
-  locates the current occurrences, by the docs freshness guard's test, for
-  the writers and for the footer readers, which also report current footers
-  that disagree. The stamp guard reads a `velesdb-memory-vX.Y.Z` tag by name,
-  so a line that names one as history is held like other memory history.
-- **The blank line above a memory README footer is prose** (tooling,
-  2026-12-17). The stamp guard's pattern for the `` `velesdb-memory vX.Y.Z`
-  · Last updated: `` footer allowed leading blanks that crossed a line
-  break, so the match started on the blank line above the footer and that
-  line was held as a memory stamp: writing a sentence on it was refused as a
-  stamp edit. The pattern now matches within the footer's own line.
-- **A stamp line has moved only when it left its place** (tooling,
-  2026-12-17). The stamp guard named a line a move when it was what the
-  bumpers write for any stamp line of the base, the line still in its place
-  included: a memory release that also added a second copy of the
-  `velesdb-node` README footer, the first copy unmoved, was refused as "a
-  stamp line moved". A line now moved only from a base line the diff takes
-  out of its place; a copy beside a line in place is an added line, accepted
-  when a train the diff moves writes it.
-- **One clock dates a release and bounds its day** (tooling, 2026-12-17).
-  The bumpers dated a line with the local day, and the stamp guard refused
-  a day after the date of the commit the diff ends on. On a pull request
-  that commit is GitHub's merge commit, dated in UTC, and a release bumped
-  and checked before it is committed runs on a later day than the last
-  commit: a pre-commit check of a release made the next morning was refused.
-  The bumpers now date with the UTC day (`release_day()` in
-  `scripts/bump_version.py`), and the guard bounds the day by the UTC day it
-  runs on.
-- **The stamp guard names a moved stamp line as moved** (tooling,
-  2026-12-17). A stamp line moved within a page was refused with a reason
-  that was not the cause: "its rule writes no date" or "no owning version
-  changes in this diff". The refusal now says the line moved, and from
-  which line to which.
-- **A floor is read as a page writes it** (tooling, 2026-12-17). The floor
-  test of the docs freshness guard, which the bumpers and the stamp guard
-  also apply, missed a floor in code or bold (`` `velesdb-wasm 8.1.0` or
-  later ``, `at least **VelesDB 8.1.0**`), behind a package scope (`at least
-  @wiscale/velesdb-memory-node@0.14.0`), in brackets (`(or later)`) or
-  written `8.1.0+`, and took `velesdb-core 8.2.0 or higher-level bindings`
-  for one. It reads all of these as a page means them now; no claim of the
-  tree changes reading.
-- **A floor is prose to the stamp guard on both trains** (tooling,
-  2026-12-17). The floor entry below said the stamp guard reads a minimum
-  version as prose; that held for the workspace only. The guard reads every
-  line naming a memory version as a stamp by name, and refused an edit of
-  `Requires velesdb-memory 0.14.0 or later`. It now applies the docs
-  freshness guard's floor test before it holds a memory line, so a floor
-  is prose whichever train it names; a memory version named as history is
-  still held.
-- **The memory bumper leaves history and floors as they are** (tooling,
-  2026-12-17). Three of its writers move every occurrence on a page: the
-  crate README footer (`` `velesdb-memory vX.Y.Z` ``), the Node addon's
-  (`` `velesdb-node vX.Y.Z` `` and `@wiscale/velesdb-memory-node@X.Y.Z`) and
-  the `velesdb-memory-vX.Y.Z` tag. Each rewrote a line naming the version a
-  feature was introduced in, a package published since, or a tag a fix
-  shipped in. They now ask the docs freshness guard which occurrences it
-  reads as current, the test the sweep's writers already used, and leave
-  the history and floors it names; the guard reads a tag named as history
-  as history too. The `server.json` writer moved every `"version"` key of
-  the file; it now writes the root `version` and each `packages[*].version`,
-  the keys `check-version-sync.py` reads, through the same parse, and
-  refuses a file in another form rather than reformat it.
-- **The stamp guard reads a dated line from the bumpers alone, and bounds
-  its day** (tooling, 2026-12-17). `scripts/check-version-stamps.py` kept a
-  second model of the release beside the bumpers (a dated line "keeps the
-  date it had where its version does not move"), and accepted any date on a
-  line a release dates: a memory release could set the parity matrix's
-  `Last updated:` to a day in 2999. What a release writes is now read from
-  the bumpers only, and the day of a dated line whose version moves must
-  exist, not be before the day the page had, and not be after the commit's.
-- **A bumper run at the current version writes only what is stale**
-  (tooling, 2026-12-17). The documented fix for a stamp a release left
-  behind is to run its bumper at the current version, and that run rewrote
-  lines that were already current: `bump_version.py 8.2.0` on a tree at
-  8.2.0 re-dated the `Last updated:` lines of `ECOSYSTEM_PARITY.md` and
-  `VELESQL_CONFORMANCE_MATRIX.md` and dropped the clause of the `ROADMAP.md`
-  header, and the stamp guard refused the commit as hand edits. Both
-  bumpers are now idempotent: at the version a line carries they write
-  nothing on it. One date policy holds for both trains on a dated line: it
-  takes the day of the run where its version moves and keeps its day
-  otherwise. The memory bumper moved the `velesdb-memory` version of the
-  parity matrix's `Last updated:` line without dating it, leaving the day of
-  another release beside the new version; it now dates it like the
-  workspace bumper does.
+- **A version stamp is the line a bumper writes, and the stamp guard holds
+  it to that on both trains** (tooling, 2026-12-18).
+  `scripts/check-version-stamps.py --base` refused every added line its own
+  pattern took for a stamp: the diff `scripts/bump_version.py` produces was
+  refused, so a release could not pass the check it is pushed under, a line
+  a release left behind could not be fixed, and a hand edit of a shape the
+  pattern did not know (a guide's `*Version X.Y.Z -- Last updated: …*`
+  header, the `**VelesDB version:**` label, a title's `— vX.Y.Z`) passed.
+  The guard now loads `bump_version.py` and reads the stamps of each changed
+  page as the bumpers' own rules find them (the page's targets, and the
+  sweep's rules where the docs freshness guard reads the page), each rule
+  run alone, so a stamp is known by its train and its rule. The head holds
+  the stamps of the page the bumpers write from the base, for the version
+  each owner declares at the head (the root `Cargo.toml` for the workspace,
+  `crates/velesdb-memory/Cargo.toml` for the memory train, both runs
+  composed on a line they share), in the same order. A release of either
+  train is accepted, and so is a stale line brought up by running the bumper
+  at the current version; a stamp edited by hand, removed, or moved past
+  another stamp is refused. Prose is not read: a stamp moved past a
+  paragraph, or a sentence written beside it, is no stamp edit. A stamp a
+  diff adds (a second copy of a footer, a new page with an `Applies to:`
+  footer) is accepted when it is exactly the line the bumpers write at the
+  head's versions. Where a release dates a line, the day must exist, not be
+  before the page's and not after the UTC day the guard runs. A renamed page
+  is read against the name it had. A refusal names the line that changed,
+  shows a dated line with the day a release would write, and says when a
+  train goes back (`the memory train goes back from X to Y`).
+  `docs/contributing/RELEASE.md` and `scripts/guards.json` state the rule.
+- **A version named in prose is prose, on both trains** (tooling,
+  2026-12-18). Only a stamp's shape is owned by the stamp guard: a footer, a
+  label, a header, a pin, an install command, a named memory stamp such as
+  the roadmap's cadence line. A version a sentence names, kept current by
+  the sweep or named as history or as a floor, is not: an older version in
+  a migration note or an ADR, bullets naming history reordered, and a
+  sentence naming the current version deleted are accepted on either train.
+  A stale current claim in prose is still refused, by the docs freshness
+  guard and by the guard's pass over the tree. A `Last updated` footer stays
+  a stamp only a bumper writes.
+- **A stale stamp is refused anywhere in the tree** (tooling, 2026-12-18).
+  In `--base` mode the stamp guard also runs both bumpers at the head's own
+  versions over every Markdown page of the tree (CHANGELOGs aside), in
+  memory, and refuses each line they would rewrite, on a page the diff does
+  not touch too, naming the bumper run that fixes it. A local run also reads
+  the pages git does not track yet, ignored ones aside.
+- **A target entry leaves its table only with its stamp or its page**
+  (tooling, 2026-12-18). The stamp guard, the sync check and the bumpers
+  read their rules from the head, so a diff that dropped a page from both
+  `TARGETS` tables and edited its stamp was judged by rules that no longer
+  read it. In `--base` mode the stamp guard compares the `*TARGETS` tables of
+  `scripts/bump_version.py` and `scripts/check-version-sync.py` at the base
+  and at the head, and refuses by name an entry dropped while its file still
+  carries a line that rule writes.
+- **The stamp guards decode git as UTF-8** (tooling, 2026-12-18). The stamp
+  guard read `git show` and `git diff` with the locale's encoding: under the
+  C locale it stopped on the `·` of a footer, and Windows' cp1252 would
+  garble it into false refusals. Every git read of the stamp guard, and the
+  file listing of the docs freshness guard, now decodes UTF-8.
+- **Every line in a stamp's shape is a stamp** (tooling, 2026-12-18). Five
+  rules of the workspace bumper rewrote only the first match on their page
+  (the `**VelesDB version:**` label, the `# Version:` header of a TOML
+  sample, the `*Version X.Y.Z` guide banner, the `# Title — vX.Y.Z` heading,
+  the `**vX.Y.Z**` banner of the TypeScript SDK README), and
+  `check-version-sync.py` read only that one, so a stale second copy passed
+  every check. They now rewrite every current match, and the sync readers
+  read every one and report current copies that disagree (`8.2.0/8.1.0`).
+  The title rule reads the H1 only, so a `## … (historical — vX.Y.Z)`
+  heading is never moved by a release. An install command that pins a
+  workspace package (`pip install velesdb==X.Y.Z`, `docker pull
+  …/velesdb:X.Y.Z`, `cargo install velesdb-cli --version X.Y.Z`) is a claim
+  of the docs freshness guard (`install-command-core`) on every page it
+  sweeps, rewritten by the release. A README that names a version as history
+  before its footer is read by its footer: one locator, `current_matches`,
+  names the current occurrences for the writers and the readers.
 - **The memory train has a bumper: `bump_version.py --memory X.Y.Z`**
-  (tooling, 2026-12-14). `velesdb-memory` and its Node addon version on
-  their own, and no script wrote their lines: each memory release was done
-  by hand, and left lines behind (the roadmap and the architecture page at
-  0.17.1, the release guide at 0.1.0). `scripts/bump_version.py --memory`
-  now writes the owning manifest, every line `check-version-sync.py` holds
-  to the memory crate (its `MEMORY_TARGETS`, the one list of them: each is
-  read there and written here under the same format name, and a test
-  writes each line of the tree and reads it back), and the memory claims
-  the docs freshness guard reads as current, such as the `Applies to:
-  velesdb-memory X.Y.Z` footers of four guides, which no list named. A line
-  that names a memory version as history (`since velesdb-memory 0.14.1`, the
-  version a benchmark measured) is no target. The reader of the release
-  guide's row no longer reads the line after the row.
-  `docs/contributing/RELEASE.md` gives the memory release its command, and
-  fixes a line a release left stale by running the bumper at the current
-  version, history left as it is; it no longer says the memory train has no
-  bumper or that no later release rewrites such a line.
-- **A minimum version is a floor, not the version a page describes**
-  (tooling, 2026-12-14). `Requires velesdb-wasm 8.1.0 or later` was a current
-  claim to the docs freshness guard: the guard called it stale once the
-  workspace moved on, and `scripts/bump_version.py`, which asks the guard,
-  rewrote it at each release into a floor the page never meant. A version
-  the phrase right around it states as a minimum (`X or later`, `or newer`,
-  `or above`, `or higher`, `at least X`, `>= X`, within its sentence, a
-  wrapped line included) is now read like a historical reference: the guard
-  does not check it, the release leaves it as it is, and the stamp guard
-  reads its line as prose. A floor word elsewhere in the sentence (`at least
-  two nodes run velesdb-core X.Y.Z`) still leaves the version a current
-  claim. One list, in `scripts/check-doc-freshness.py`, serves both; no line
-  of the tree changes reading.
-- **A stamp line is accepted only as the line a bumper writes, on both
-  trains** (tooling, 2026-12-14). `scripts/check-version-stamps.py --base`
-  refused every edit of a stamp line outside a release, so a line a release
-  left behind could not be fixed: `ROADMAP.md` still named `velesdb-memory`
-  0.17.1 with the crate at 0.18.0. An edited stamp line, on either side of
-  the diff, is now accepted iff it is the line the bumpers write there from
-  the base page for the version each owner declares at the head
-  (`bump_version.py` for the workspace, `bump_version.py --memory` for the
-  memory train, both composed on a line they share): a release of either
-  train, and a stale line brought up by running the bumper at the current
-  version. A memory release moving the `velesdb-node` README footer, which
-  the guard refused, now passes; half of that footer brought up is refused;
-  a line that names a memory version as history (a benchmark's version, a
-  `velesdb>=` floor, the release a change came in) is refused, since no
-  bumper writes it; a stamp line moved, even within the lines a diff
-  changes, is refused; a value the bumper does not write on the
-  architecture page's memory line is refused by this guard and not only by
-  `check-version-sync.py`. `docs/contributing/RELEASE.md` and
-  `scripts/guards.json` state the rule.
-- **The version-stamp guard holds each stamp to the train that owns it**
-  (tooling, 2026-12-14). The guard's text said every stamp of a changed
-  line carries the value its owner now has; the code accepted the value of
-  either owner, and read one version per name. In a memory release
-  `Requires velesdb-wasm 0.19.0` passed, in a workspace release
-  `velesdb-memory 8.3.0 ships it` passed, and so did a second version after
-  the first (`velesdb-wasm 8.3.0 loads it, 7.0.0 did not`). The owner is now
-  told by the name that introduces the version (a crate of the workspace,
-  or the memory crate and its Node addon), every version one of those names
-  introduces on the line is read, and the new version counts for the line
-  only where it does not stand under the other train's name. A version no
-  name of ours introduces is not held to a train.
-- **Renaming a stamped page is no longer refused as a hand-edited stamp**
-  (tooling, 2026-12-14). `scripts/check-version-stamps.py --base` asked git
-  for the diff of each page by its new name, and a renamed page then reads
-  as a new one: every line added, its footer among them. The diff is now
-  read against the name the page had, so a rename adds nothing and an edit
-  inside a renamed page is still seen. A page line that opens with `++`
-  was skipped as a diff header; it is read.
-- **A version stamp is a line the release rewrites, as the release script
-  says** (tooling, 2026-12-14). `scripts/check-version-stamps.py --base`
-  kept a regular expression of its own for "a stamp line", four shapes wide,
-  while `scripts/bump_version.py` rewrites many more: the
-  `*Version X.Y.Z -- Last updated: …*` header of three guides, the
-  `"version"` of the health snippets, the `# Version:` of a TOML sample, a
-  title's `— vX.Y.Z`, the `**VelesDB version:**` label, the image tag and
-  the `.deb` release URL of the installation guide, the TypeScript SDK
-  banner, and the `Last updated … (vX.Y.Z` lines. A hand edit of any of
-  those, the date of a guide header alone for instance, passed. The guard
-  now asks the release: it loads `bump_version.py`, applies to each changed
-  page the rules a release applies there (its `TARGETS` entries, and the
-  sweep's when the docs freshness guard reads the page), and a line those
-  rules change is a stamp line. A rule added to the bumper is a line the
-  guard holds, with nothing else to edit. Both sides of the diff are read,
-  so a stamp line removed, or reworded until no rule matches it, is refused
-  too. In a release, the line must be the one the bumper writes for the
-  version the tree declares: its date aside where a rule dates the line
-  with the day the release runs (the `Last updated … (vX.Y.Z` lines), and
-  the date the page had everywhere else, so a guide header whose date is
-  moved by hand in a release diff is refused. The memory train has no
-  bumper: its stamps are still read by name, a memory package name followed
-  by its version or the footer of its README. What no rule rewrites is no
-  longer a stamp (`currently X.Y.Z`, a version on a page the release does
-  not read), and what the sweep rewrites now is one: a new sample pinning
-  `velesdb-core = "X.Y.Z"` or a new sentence naming `VelesDB X.Y.Z` on a
-  swept page arrives only with a release.
+  (tooling, 2026-12-18). `velesdb-memory` and its Node addon version on
+  their own, and each memory release was done by hand. `scripts/bump_version.py
+  --memory` writes the owning manifest, every line `check-version-sync.py`
+  holds to the memory crate (its `MEMORY_TARGETS`, read there and written
+  here under the same format name), and the memory claims the docs freshness
+  guard reads as current, such as the `Applies to: velesdb-memory X.Y.Z`
+  footers of four guides. It leaves the history and floors a page names, by
+  the docs freshness guard's own test; writes only the root `version` and
+  each `packages[*].version` of `server.json`, refusing a file in another
+  form; and moves and dates the memory version of a `Last updated:` line
+  through the locator `check-version-sync.py` reads it with, within that
+  line. `docs/contributing/RELEASE.md` gives the memory release its command.
+- **A bumper run at the current version writes only what is stale, dated
+  with the UTC day** (tooling, 2026-12-18). Running `bump_version.py 8.2.0`
+  on a tree at 8.2.0, the documented fix for a stamp a release left behind,
+  re-dated `Last updated:` lines and dropped the clause of the `ROADMAP.md`
+  header. Both bumpers are now idempotent: at the version a line carries
+  they write nothing on it, and a dated line takes the day of the run only
+  where its version moves. The day is the UTC day (`release_day()`), which
+  the stamp guard bounds a release's dates by, and which the usage text and
+  the tests read.
+- **A floor is prose, and a floor or history above the current version is
+  flagged** (tooling, 2026-12-18). `Requires velesdb-wasm 8.1.0 or later` was
+  a current claim to the docs freshness guard: called stale once the
+  workspace moved on, and rewritten by each release into a floor the page
+  never meant. A version the phrase right around it states as a minimum
+  (`or later`, `or newer`, `or above`, `or higher`, `at least`, `>=`, `X+`,
+  in code, bold, brackets or behind a package scope) is now read like
+  history: not checked, left by the release, prose to the stamp guard; a
+  floor word elsewhere in the sentence (`at least two nodes run velesdb-core
+  X.Y.Z`) leaves a current claim. A floor or a history above the current
+  version of its train names a release that has not run and is flagged
+  (`introduced in velesdb-core 9.0.0` in a tree at 8.2.0). One list in
+  `scripts/check-doc-freshness.py` serves the guard and the bumpers.
+- **The tests start every binary with the update check off** (tests,
+  2026-12-18). Outside CI `velesdb` and `velesdb-server` send an update
+  check to `velesdb.com` when they start, and six CLI test files started
+  `velesdb` without `VELESDB_NO_UPDATE_CHECK=1`, so a local `cargo test`
+  reached the network. The `[env]` table of `.cargo/config.toml` now forces
+  the variable on every process cargo runs, which every child a test starts
+  inherits, whatever the shape of the launch; `cargo run` in a checkout runs
+  with the check off too, and a built binary is unchanged.
+  `scripts/tests/test_binary_tests_stay_offline.py` holds that entry and
+  refuses a test or bench that names the variable other than to set it to
+  `1` or read it, clears a child's environment without setting it again,
+  or turns the check on outside the two update-check wiring tests, which
+  serve the endpoint they point it at on loopback. The CLI tests start the binary
+  through one launcher, `crates/velesdb-cli/tests/common/mod.rs`, which
+  gives it a home of its own under cargo's test scratch directory and drops
+  `VELESDB_CONFIG`, so the REPL history and per-user files never land in the
+  developer's home.
 - **The curl guard answers 2, on one line, when it cannot read its input**
   (tooling, 2026-12-14). `scripts/check-curl-openapi.py` documents exit 2
   for input it cannot read and exit 1 for findings. A page that is not
@@ -1988,22 +1851,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docs/guides/MCP_SERVER_SETUP.md`), and one anchor each in
   `docs/SOUNDNESS.md`, `docs/guides/CLI_VELESQL_COOKBOOK.md`,
   `docs/guides/INSTALLATION.md` and `docs/guides/TUNING_GUIDE.md`.
-- **The version-stamp guard accepts the release it exists to protect**
-  (tooling, 2026-12-14). `scripts/check-version-stamps.py --base` refused
-  every added line that carries a version stamp, and the `lint` job runs it
-  on a push to `main` against the commit the branch was on: the diff
-  `scripts/bump_version.py` produces was refused on each of the stamp lines
-  it rewrites, so a release could not pass the required check it is pushed
-  under. A stamp is now derived from the version that owns it. A changed
-  stamp line is accepted when an owning version — the workspace's, or the
-  one `velesdb-memory` declares for its train — moves forward in the same
-  diff, every stamp of the line carries the value its owner now has, and
-  the line carries the new value; every other edit of a stamp line is
-  refused as before, with the reason printed (no owning version changes; a
-  value no owner declares; the new version absent from the line). A version
-  that goes back, which is what a branch cut before a release looks like
-  against the released base, covers nothing. `docs/contributing/RELEASE.md`
-  states the rule.
 - **Seven pages corrected against the engine** (docs, 2026-12-14): four
   guides, the VelesQL specification, the API reference and the README of
   the icon pack. `docs/guides/SERVER_REST_TOUR.md` queried a sparse index no
@@ -2124,19 +1971,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   narrative `docs/quickstart/timing-results.md` said in the present tense
   that the removed script rewrites the Dockerfile labels; it now says the
   old bumper did, and that `bump_version.py` does today.
-
-- **CI guard: the version-stamp guard reads the two stamps written with a
-  `v`** (tooling, 2026-12-14). `scripts/check-version-stamps.py` took a
-  version for a stamp only when it stood bare after a crate name. The two
-  stamps a release writes with a `v` prefix were outside it: the
-  `` `<crate> vX.Y.Z` · Last updated: `` footer of a crate README was held
-  only where the same line also carries `Applies to: velesdb-core X.Y.Z`,
-  which the footer of `crates/velesdb-memory/README.md` does not, and the
-  `covers vX.Y.Z (current)` clause of the `ROADMAP.md` header only because
-  that line names another version further on. Both shapes are now stamps
-  on their own. A release named by its tag in a sentence that also names a crate
-  (`velesdb-core` pinned by git tag `v3.9.0`) is still not one, and the
-  self-test pins three such lines of the tree.
 
 - **`/query` answers `404` for a missing collection on every statement**
   (REST server, 2026-12-13). `DROP COLLECTION nope`, `DELETE FROM nope …`,
