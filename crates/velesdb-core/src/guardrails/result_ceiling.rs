@@ -81,9 +81,19 @@ pub(crate) fn admit_match_clause(clause: &MatchClause, ceiling: usize) -> Result
     admit_limit(clause.return_clause.limit, ceiling)
 }
 
+/// Refuses a written `LIMIT` above `ceiling`, naming that `LIMIT`.
 fn admit_limit(limit: Option<u64>, ceiling: usize) -> Result<()> {
-    let Some(limit) = limit else {
-        return Ok(());
-    };
-    admit_result_rows(usize::try_from(limit).unwrap_or(usize::MAX), ceiling).map(drop)
+    match limit {
+        Some(limit) if usize::try_from(limit).unwrap_or(usize::MAX) > ceiling => {
+            Err(Error::GuardRail {
+                kind: GuardRailKind::Capacity,
+                message: format!(
+                    "LIMIT {limit} asks for more rows than search.max_results ({ceiling}), \
+                     the most rows one request returns: ask for at most {ceiling}, or raise \
+                     search.max_results (at most 10000) in the configuration"
+                ),
+            })
+        }
+        _ => Ok(()),
+    }
 }

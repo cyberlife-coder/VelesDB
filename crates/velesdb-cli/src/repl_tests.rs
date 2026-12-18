@@ -46,6 +46,7 @@ fn test_query_result_empty() {
         rows: vec![],
         duration_ms: 0.0,
         kind: QueryKind::Select,
+        default_limit: None,
     };
     assert!(result.rows.is_empty());
     assert!((result.duration_ms - 0.0).abs() < f64::EPSILON);
@@ -61,6 +62,7 @@ fn test_query_result_with_data() {
         rows: vec![row],
         duration_ms: 1.5,
         kind: QueryKind::Select,
+        default_limit: None,
     };
 
     assert_eq!(result.rows.len(), 1);
@@ -74,6 +76,7 @@ fn test_query_kind_ddl() {
         rows: vec![],
         duration_ms: 0.5,
         kind: QueryKind::Ddl,
+        default_limit: None,
     };
     assert_eq!(result.kind, QueryKind::Ddl);
 }
@@ -84,6 +87,7 @@ fn test_query_kind_dml() {
         rows: vec![],
         duration_ms: 0.3,
         kind: QueryKind::Dml,
+        default_limit: None,
     };
     assert_eq!(result.kind, QueryKind::Dml);
 }
@@ -305,6 +309,7 @@ fn test_print_result_empty() {
         rows: vec![],
         duration_ms: 0.0,
         kind: QueryKind::Select,
+        default_limit: None,
     };
     // Should not panic on empty results
     print_result(&result, "table");
@@ -320,6 +325,7 @@ fn test_print_result_json_format() {
         rows: vec![row],
         duration_ms: 1.0,
         kind: QueryKind::Select,
+        default_limit: None,
     };
     // Should not panic
     print_result(&result, "json");
@@ -335,6 +341,7 @@ fn test_print_result_table_format() {
         rows: vec![row],
         duration_ms: 2.0,
         kind: QueryKind::Select,
+        default_limit: None,
     };
     // Should not panic
     print_result(&result, "table");

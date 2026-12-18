@@ -42,37 +42,53 @@ pub fn execute_query(
     }
 
     // Apply REPL session settings (the session's search quality into the AST
-    // WITH-options, max_results as a LIMIT cap). Inline overrides always win.
-    if let Some(session) = session {
-        apply_session_settings(&mut parsed, session);
-    }
+    // WITH-options, max_results as the default LIMIT of a read written
+    // without one). What the user wrote always wins.
+    let default_limit = session.and_then(|session| {
+        apply_session_settings(&mut parsed, session, db.config().search.max_results)
+    });
 
     // Aggregation (GROUP BY / COUNT / SUM / ...) routes through the dedicated
     // aggregate engine; the standard SELECT projection path returns empty rows
     // for aggregate columns, so without this the REPL would print raw rows.
-    if !parsed.is_match_query() && parsed.select.is_aggregation_query() {
-        return run_aggregation_query(db, &parsed, start);
-    }
-
-    run_row_query(db, &parsed, active_collection, start)
+    let result = if !parsed.is_match_query() && parsed.select.is_aggregation_query() {
+        run_aggregation_query(db, &parsed, start)
+    } else {
+        run_row_query(db, &parsed, active_collection, start)
+    };
+    result.map(|result| QueryResult {
+        default_limit,
+        ..result
+    })
 }
 
-/// Applies REPL session settings to a parsed query before execution.
+/// Applies REPL session settings to a parsed query before execution, and
+/// returns the `LIMIT` it added, if any, for the REPL to announce.
 ///
 /// The session's search quality (its `ef_search` when set, else its `mode`
-/// when set) goes into the SELECT `WITH` options of a query that names none of its own
-/// (an inline `mode`, `quality` or `ef_search` always wins), and
-/// `max_results` caps the effective `LIMIT`. Match/aggregate queries are not
-/// touched (those clauses only steer the vector-search pipeline).
+/// when set) goes into the SELECT `WITH` options of a query that names none
+/// of its own (an inline `mode`, `quality` or `ef_search` always wins; a
+/// MATCH takes none). A read written without a `LIMIT` — a SELECT, its
+/// compound, a MATCH `RETURN`, `SELECT EDGES` — gets the session
+/// `max_results` as its `LIMIT`, at most `ceiling` (the database's
+/// `search.max_results`). A `LIMIT` the user wrote is never changed: one
+/// above the ceiling is the database's to refuse. A statement that reads no
+/// rows (DDL, DML, SHOW, DESCRIBE, ...) gets no `LIMIT`.
 pub fn apply_session_settings(
     parsed: &mut velesdb_core::velesql::Query,
     session: &SessionSettings,
-) {
-    if parsed.is_match_query() {
-        return;
+    ceiling: usize,
+) -> Option<u64> {
+    if !parsed.is_match_query() {
+        inject_session_with_options(&mut parsed.select, session);
     }
-    inject_session_with_options(&mut parsed.select, session);
-    cap_limit_to_max_results(&mut parsed.select, session.max_results());
+    let slot = read_limit_slot(parsed)?;
+    if slot.is_some() {
+        return None;
+    }
+    let limit = u64::try_from(session.max_results().min(ceiling)).unwrap_or(u64::MAX);
+    *slot = Some(limit);
+    Some(limit)
 }
 
 /// Injects the session's search quality into the SELECT `WITH` options of a
@@ -118,14 +134,39 @@ fn inject_session_with_options(
         });
 }
 
-/// Caps the effective `LIMIT` at the session `max_results`: a missing `LIMIT`
-/// becomes `max_results`, and a larger explicit `LIMIT` is reduced to it.
-fn cap_limit_to_max_results(
-    select: &mut velesdb_core::velesql::SelectStatement,
-    max_results: usize,
-) {
-    let cap = max_results as u64;
-    select.limit = Some(select.limit.map_or(cap, |l| l.min(cap)));
+/// The `LIMIT` of a read statement — a MATCH `RETURN`, `SELECT EDGES`, the
+/// window of a compound (its last operand), a SELECT — or `None` for a
+/// statement that reads no rows for its caller.
+fn read_limit_slot(parsed: &mut velesdb_core::velesql::Query) -> Option<&mut Option<u64>> {
+    use velesdb_core::velesql::DmlStatement;
+    let select_edges = matches!(parsed.dml, Some(DmlStatement::SelectEdges(_)));
+    if !select_edges && reads_no_rows(parsed) {
+        return None;
+    }
+    if let Some(DmlStatement::SelectEdges(edges)) = parsed.dml.as_mut() {
+        return Some(&mut edges.limit);
+    }
+    if let Some(clause) = parsed.match_clause.as_mut() {
+        return Some(&mut clause.return_clause.limit);
+    }
+    match parsed
+        .compound
+        .as_mut()
+        .and_then(|c| c.operations.last_mut())
+    {
+        Some((_, last)) => Some(&mut last.limit),
+        None => Some(&mut parsed.select.limit),
+    }
+}
+
+/// Whether `parsed` hands its caller no read rows: DDL, introspection, an
+/// admin statement, a write, `TRAIN`.
+fn reads_no_rows(parsed: &velesdb_core::velesql::Query) -> bool {
+    parsed.is_ddl_query()
+        || parsed.is_introspection_query()
+        || parsed.is_admin_query()
+        || parsed.is_dml_query()
+        || parsed.is_train()
 }
 
 /// Returns `true` when a SELECT or MATCH `WHERE` references a `$parameter`
@@ -181,6 +222,7 @@ fn run_row_query(
         rows,
         duration_ms: start.elapsed().as_secs_f64() * 1000.0,
         kind,
+        default_limit: None,
     })
 }
 
@@ -251,6 +293,7 @@ fn run_aggregation_query(
         rows: aggregate_value_to_rows(value),
         duration_ms: start.elapsed().as_secs_f64() * 1000.0,
         kind: QueryKind::Select,
+        default_limit: None,
     })
 }
 
@@ -319,3 +362,7 @@ pub(crate) fn contains_param_vector(condition: &velesdb_core::velesql::Condition
 #[cfg(test)]
 #[path = "repl_execute_tests.rs"]
 mod repl_execute_tests;
+
+#[cfg(test)]
+#[path = "repl_default_limit_tests.rs"]
+mod repl_default_limit_tests;

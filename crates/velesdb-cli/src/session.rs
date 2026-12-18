@@ -19,7 +19,7 @@ pub struct SessionSettings {
     timeout_ms: u64,
     /// Enable reranking after quantized search.
     rerank: bool,
-    /// Maximum results per query.
+    /// The `LIMIT` of a read written without one.
     max_results: usize,
     /// Active collection (for \use command).
     active_collection: Option<String>,
@@ -101,6 +101,25 @@ impl SessionSettings {
     #[must_use]
     pub fn active_collection(&self) -> Option<&str> {
         self.active_collection.as_deref()
+    }
+
+    /// Refuses a `max_results` above `ceiling`, the database's
+    /// `search.max_results`: a session default LIMIT the database would
+    /// refuse is refused when it is set, not on every query after.
+    ///
+    /// # Errors
+    ///
+    /// The refusal, naming `search.max_results`, when `value` is an integer
+    /// above `ceiling`; any other `value` is left to [`Self::set`].
+    pub fn admit_max_results(value: &str, ceiling: usize) -> Result<(), String> {
+        match value.parse::<usize>() {
+            Ok(max) if max > ceiling => Err(format!(
+                "max_results {max} is above search.max_results ({ceiling}), the most rows \
+                 this database returns per request: set at most {ceiling}, or raise \
+                 search.max_results in the configuration"
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// Sets a session parameter.
@@ -273,7 +292,8 @@ fn parse_mode(value: &str) -> Result<SearchQuality, String> {
 /// display-only rather than silently claiming they affect queries.
 ///
 /// `mode`, `ef_search` and `max_results` ARE wired (injected into the query AST
-/// / applied as a LIMIT cap); `timeout_ms` and `rerank` are not.
+/// / given as the default LIMIT of a read written without one); `timeout_ms`
+/// and `rerank` are not.
 #[must_use]
 pub fn is_unwired_setting(key: &str) -> bool {
     matches!(

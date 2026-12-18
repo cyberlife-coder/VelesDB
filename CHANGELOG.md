@@ -44,6 +44,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by it. Migration: ask for at most the ceiling and page with `OFFSET`, or
   raise `search.max_results` (at most 10,000).
 
+- **BREAKING (CLI): the REPL `max_results` is a default `LIMIT`, never a
+  cap** (CLI, 2026-12-18). In 8.2.0 the REPL wrote the session
+  `max_results` (100 by default) into the `LIMIT` of every statement but a
+  MATCH, lowering a `LIMIT` the user wrote above it and giving SHOW, CREATE
+  and DML a `LIMIT` the database then refused. After: a read written
+  without a `LIMIT` (a SELECT, a compound, a MATCH `RETURN`, `SELECT
+  EDGES`) gets the session `max_results`, at most the database's
+  `search.max_results`, and the result says `LIMIT N added`; a `LIMIT` the
+  user wrote is never changed (one above `search.max_results` is refused,
+  and the refusal names it); a statement that reads no rows gets none.
+  `\set max_results` above `search.max_results` is refused when set.
+  Migration: write the `LIMIT` you want.
+
 - **BREAKING (core, REST server, CLI, Tauri, Python, mobile): a `NEAR` row
   carries the score of its stored vector at every `LIMIT`** (core,
   2026-12-14). In 8.2.0 the score of a row depended on how deep the search

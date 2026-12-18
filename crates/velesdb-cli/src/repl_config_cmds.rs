@@ -62,7 +62,7 @@ pub(crate) fn cmd_clear() -> CommandResult {
     CommandResult::Continue
 }
 
-pub(crate) fn cmd_set(config: &mut ReplConfig, parts: &[&str]) -> CommandResult {
+pub(crate) fn cmd_set(db: &Database, config: &mut ReplConfig, parts: &[&str]) -> CommandResult {
     if parts.len() < 3 {
         println!("Usage: \\set <setting> <value>\n");
         println!("Settings: mode, ef_search, timeout_ms, rerank, max_results\n");
@@ -70,6 +70,12 @@ pub(crate) fn cmd_set(config: &mut ReplConfig, parts: &[&str]) -> CommandResult 
     }
     let key = parts[1];
     let value = parts[2];
+    if key.eq_ignore_ascii_case("max_results") {
+        let ceiling = db.config().search.max_results;
+        if let Err(refusal) = SessionSettings::admit_max_results(value, ceiling) {
+            return CommandResult::Error(refusal);
+        }
+    }
     match config.session.set(key, value) {
         Ok(()) => {
             println!("{} = {}", key.cyan(), value.green());

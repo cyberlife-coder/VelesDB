@@ -740,8 +740,10 @@ Session Settings
 velesdb> SELECT * FROM products WHERE vector NEAR $v LIMIT 10;
 ```
 
-> Note: `max_results` is a REPL display setting. Independently of the CLI,
-> the engine applies a default `LIMIT 10` to any SELECT without an explicit
+> Note: `max_results` is the `LIMIT` the REPL gives a read written without
+> one (at most the database's `search.max_results`, announced with the
+> result); a `LIMIT` you write is never changed. Outside the REPL, the
+> engine applies a default `LIMIT 10` to any SELECT without an explicit
 > `LIMIT` clause (exceptions: `MATCH ... RETURN` and UNION/INTERSECT/EXCEPT
 > queries, which have no default).
 

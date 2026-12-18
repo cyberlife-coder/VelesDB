@@ -7,6 +7,9 @@ use crate::repl_execute::execute_query;
 use crate::session::SessionSettings;
 use crate::test_fixtures::{seed_docs, seed_docs_refusing_perfect};
 
+/// The default `search.max_results` of a database these tests open.
+const CEILING: usize = 1_000;
+
 /// Regression (parity backlog #2): the REPL must route `GROUP BY` / aggregate
 /// queries through the aggregate engine, not return raw rows. Previously
 /// `execute_query` only forked match-vs-`Database::execute_query`, and the
@@ -139,7 +142,7 @@ fn test_session_ef_search_injected_into_ast() {
     let mut parsed =
         velesdb_core::velesql::Parser::parse("SELECT * FROM docs WHERE vector NEAR [1.0, 2.0]")
             .expect("parse");
-    crate::repl_execute::apply_session_settings(&mut parsed, &session);
+    crate::repl_execute::apply_session_settings(&mut parsed, &session, CEILING);
 
     let with = parsed
         .select
@@ -164,7 +167,7 @@ fn test_session_mode_is_not_injected_over_an_inline_quality() {
         "SELECT * FROM docs WHERE vector NEAR [1.0, 2.0] WITH (quality = true)",
     ] {
         let mut parsed = velesdb_core::velesql::Parser::parse(query).expect("parse");
-        crate::repl_execute::apply_session_settings(&mut parsed, &session);
+        crate::repl_execute::apply_session_settings(&mut parsed, &session, CEILING);
         let with = parsed
             .select
             .with_clause
@@ -187,7 +190,7 @@ fn test_session_ef_search_is_not_injected_over_an_inline_bad_value() {
         "SELECT * FROM docs WHERE vector NEAR [1.0, 2.0] WITH (ef_search = true)",
     ] {
         let mut parsed = velesdb_core::velesql::Parser::parse(query).expect("parse");
-        crate::repl_execute::apply_session_settings(&mut parsed, &session);
+        crate::repl_execute::apply_session_settings(&mut parsed, &session, CEILING);
         let with = parsed
             .select
             .with_clause
@@ -214,7 +217,7 @@ fn test_inline_ef_search_wins_over_session() {
         "SELECT * FROM docs WHERE vector NEAR [1.0, 2.0] WITH(ef_search=64)",
     )
     .expect("parse");
-    crate::repl_execute::apply_session_settings(&mut parsed, &session);
+    crate::repl_execute::apply_session_settings(&mut parsed, &session, CEILING);
 
     let with = parsed.select.with_clause.as_ref().expect("inline WITH");
     assert_eq!(
@@ -234,7 +237,7 @@ fn quality_options_after(
     session: &SessionSettings,
 ) -> Vec<(String, velesdb_core::velesql::WithValue)> {
     let mut parsed = velesdb_core::velesql::Parser::parse(query).expect("parse");
-    crate::repl_execute::apply_session_settings(&mut parsed, session);
+    crate::repl_execute::apply_session_settings(&mut parsed, session, CEILING);
     let options = parsed.select.with_clause.map(|with| with.options);
     options
         .unwrap_or_default()
@@ -283,7 +286,7 @@ fn test_session_ef_search_reaches_the_search() {
 #[test]
 fn test_an_untouched_session_leaves_the_configured_quality_in_force() {
     let mut parsed = velesdb_core::velesql::Parser::parse(NEAR).expect("parse");
-    crate::repl_execute::apply_session_settings(&mut parsed, &SessionSettings::new());
+    crate::repl_execute::apply_session_settings(&mut parsed, &SessionSettings::new(), CEILING);
     assert!(
         parsed.select.with_clause.is_none(),
         "an untouched session injected {:?}",

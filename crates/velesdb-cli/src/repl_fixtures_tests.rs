@@ -21,6 +21,16 @@ pub(crate) fn seed_docs_refusing_perfect(dir: &TempDir, n: u64) -> Database {
     )
 }
 
+/// As [`seed_docs`], in a database whose `search.max_results` is `ceiling`.
+pub(crate) fn seed_docs_capped(dir: &TempDir, ceiling: usize, n: u64) -> Database {
+    let mut config = velesdb_core::VelesConfig::default();
+    config.search.max_results = ceiling;
+    seed(
+        Database::open_with_config(dir.path(), config).expect("open db"),
+        n,
+    )
+}
+
 /// As [`seed_docs`], in a database opened through the CLI's `--config` path
 /// with a `velesdb.toml` holding `toml`.
 pub(crate) fn seed_docs_configured(dir: &TempDir, toml: &str, n: u64) -> Database {
