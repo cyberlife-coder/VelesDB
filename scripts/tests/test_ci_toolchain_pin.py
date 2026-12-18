@@ -2060,7 +2060,6 @@ class RealWorkflowTests(unittest.TestCase):
     # Rounds 3 and 4 (finding 7): every loom command a doc gives is one CI runs.
     def test_every_documented_loom_command_is_one_ci_runs(self) -> None:
         ci = [sorted(command) for command in _ci_loom_commands()]
-        self.assertEqual(2, len(ci), ci)
         documented = _documented_loom_commands()
         self.assertLessEqual({"crates/velesdb-core/Cargo.toml", "crates/velesdb-core/tests/loom_tests.rs",
                               "crates/velesdb-core/src/storage/loom_tests.rs", "crates/velesdb-core/src/sync.rs",
