@@ -8,8 +8,8 @@ user set (`startup_timeout_sec`, `enabled`, `disabled`, `autoApprove`, a
 `cwd` while the entry stays stdio, ...) — keep_user_fields(). Each client
 has its own entry (SHAPES, one row per client): Claude Desktop reads stdio
 only and gets the mcp-remote bridge, Windsurf a `serverUrl`, Devin a
-`transport`, Cline a `streamableHttp` type. A stdio rewire keeps the user's
-arguments and merges the user's environment (merge_env).
+`transport`, Cline a `streamableHttp` or `stdio` type. A stdio rewire keeps
+the user's arguments and merges the user's environment (merge_env).
 
 rewrite() is the one writer of a config file: it reads the file
 (wizard_mcp_config.read_config), sets the entry where the file holds it
@@ -89,6 +89,20 @@ def _opencode_stdio(old: dict, bin_path: str, env: "dict[str, str]") -> dict:
             "environment": merge_env(old.get("environment"), env)}
 
 
+def _cline_flat(old: dict) -> dict:
+    """A Cline entry in its nested `{"transport": {...}}` form read as the
+    flat one: the transport's fields over the entry's own."""
+    nested = old.get("transport")
+    if not isinstance(nested, dict):
+        return old
+    return {**{key: value for key, value in old.items() if key != "transport"}, **nested}
+
+
+def _cline_stdio(old: dict, bin_path: str, env: "dict[str, str]") -> dict:
+    """The stdio form Cline's loader names: `type: "stdio"`."""
+    return {"type": "stdio", **_stdio(old, bin_path, env)}
+
+
 def _vibe_stdio(old: dict, bin_path: str, env: "dict[str, str]") -> dict:
     return {"name": SERVER, "transport": "stdio", **_stdio(old, bin_path, env)}
 
@@ -100,13 +114,15 @@ class Shape(NamedTuple):
     `stale` are fields every rewire drops: a form the client does not read
     (Windsurf's `url`: it reads `serverUrl`), one the entry replaces
     (Cline's nested `transport`), or a credential the local daemon must
-    never be sent (OpenCode's `identity`, whose token goes as a bearer)."""
+    never be sent (OpenCode's `identity`, whose token goes as a bearer).
+    `flat` reads an entry in the client's flat form (Cline's nested one)."""
 
     stdio: frozenset
     http: frozenset
     to_stdio: "Callable[[dict, str, dict], dict]"
     to_http: "Callable[[Target], dict]"
     stale: frozenset = frozenset()
+    flat: "Callable[[dict], dict]" = dict
 
 
 def _owned(names: str) -> frozenset:
@@ -120,8 +136,9 @@ def _owned(names: str) -> frozenset:
 SHAPES = {
     "cursor-json": Shape(_owned("type command args env cwd"), _owned("type url headers auth"),
                          _stdio, lambda t: {"url": t.url}),
-    "cline-json": Shape(_owned("type command args env cwd"), _owned("type url headers"),
-                        _stdio, lambda t: {"type": "streamableHttp", "url": t.url}, _owned("transport")),
+    "cline-json": Shape(_owned("type transportType command args env cwd"), _owned("type transportType url headers"),
+                        _cline_stdio, lambda t: {"type": "streamableHttp", "url": t.url}, _owned("transport"),
+                        _cline_flat),
     "claude-desktop-json": Shape(_owned("command args env type url headers"),
                                  _owned("command args env type url headers"), _desktop_stdio, _desktop_http),
     "windsurf-json": Shape(_owned("type command args env"), _owned("type serverUrl url headers"),
@@ -153,8 +170,8 @@ def keep_user_fields(kind: str, target: str, old: object, new: dict) -> dict:
 
 def entry_for(kind: str, target: Target, old: object) -> dict:
     """The entry a harness of KIND gets for TARGET, over OLD, its entry."""
-    old = old if isinstance(old, dict) else {}
     shape = SHAPES[kind]
+    old = shape.flat(old) if isinstance(old, dict) else {}
     if target.transport == "http":
         new = shape.to_http(target)
     else:

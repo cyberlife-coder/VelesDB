@@ -141,5 +141,70 @@ class ClineSharedSettingsTests(unittest.TestCase):
         self.assertIn("velesdb-memory", json.loads(code.read_text(encoding="utf-8"))["mcpServers"])
 
 
+class ClineEntryTests(unittest.TestCase):
+    """The entry Cline's loader accepts (config-loader.ts in
+    github.com/cline/cline, sdk/packages/core/src/extensions/mcp): a stdio
+    one, `type: "stdio"` with its command, arguments, environment and working
+    directory, or a `type: "streamableHttp"` one with its URL. Read from the
+    flat form or the nested `transport`, the user's arguments, environment
+    and working directory survive a stdio rewire; `transportType`, the form
+    before `type`, is the wizard's in both transports."""
+
+    URL = "https://127.0.0.1:18090/mcp"
+    BASE = {"autoApprove", "disabled", "timeout"}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.bin = self.root / "velesdb-memory"
+        self.bin.write_bytes(b"")
+
+    def entry(self, old: "dict | None", mode: str) -> dict:
+        cfg = self.root / "cline_mcp_settings.json"
+        cfg.write_text(json.dumps({"mcpServers": {} if old is None else {"velesdb-memory": old}}), encoding="utf-8")
+        harness = {"name": "cline", "kind": "cline-json", "config": str(cfg), "installed": True}
+        status = mod.wire_harness(harness, mode, str(self.bin), 18090, {"VELESDB_MEMORY_PATH": "/s"}, dry=False)
+        self.assertTrue(status.startswith("cline: wired"), status)
+        entry = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]["velesdb-memory"]
+        self.assertClineLoads(entry)
+        return entry
+
+    def assertClineLoads(self, entry: dict) -> None:
+        """ENTRY matches one of the loader's stdio and streamableHttp shapes."""
+        strings = lambda value: isinstance(value, dict) and all(isinstance(v, str) for v in value.values())
+        if entry.get("type") == "streamableHttp":
+            self.assertLessEqual(set(entry) - self.BASE, {"type", "url", "headers"}, entry)
+            self.assertTrue(isinstance(entry["url"], str) and strings(entry.get("headers", {})), entry)
+            return
+        self.assertEqual(entry.get("type"), "stdio", entry)
+        self.assertLessEqual(set(entry) - self.BASE, {"type", "command", "args", "cwd", "env"}, entry)
+        self.assertTrue(isinstance(entry["command"], str) and entry["command"], entry)
+        self.assertTrue(all(isinstance(arg, str) for arg in entry.get("args", [])), entry)
+        self.assertTrue(strings(entry.get("env", {})) and entry.get("cwd", "x"), entry)
+
+    def test_a_new_stdio_entry_says_stdio(self):
+        self.assertEqual(self.entry(None, "stdio"), {"type": "stdio", "command": str(self.bin), "args": [],
+                                                     "env": {"VELESDB_MEMORY_PATH": "/s"}})
+
+    def test_a_nested_stdio_entry_keeps_the_user_s_arguments_environment_and_directory(self):
+        nested = {"transport": {"type": "stdio", "command": "/old", "args": ["-q"], "cwd": "/w", "env": {"K": "1"}},
+                  "transportType": "stdio", "autoApprove": ["recall"]}
+        flat = {"command": "/old", "args": ["-q"], "cwd": "/w", "env": {"K": "1"}, "transportType": "stdio",
+                "autoApprove": ["recall"]}
+        for old in (nested, flat):
+            with self.subTest(old=old):
+                self.assertEqual(self.entry(old, "stdio"), {
+                    "autoApprove": ["recall"], "type": "stdio", "command": str(self.bin), "args": ["-q"],
+                    "env": {"K": "1", "VELESDB_MEMORY_PATH": "/s"}, "cwd": "/w"})
+
+    def test_transport_type_is_dropped_by_a_rewire_to_either_transport(self):
+        for old in ({"type": "streamableHttp", "url": self.URL, "transportType": "http"},
+                    {"command": "/old", "transportType": "stdio"}, {"url": "x", "transportType": "sse"}):
+            for mode in ("daemon", "stdio"):
+                with self.subTest(old=old, mode=mode):
+                    self.assertNotIn("transportType", self.entry(dict(old), mode))
+
+
 if __name__ == "__main__":
     unittest.main()
