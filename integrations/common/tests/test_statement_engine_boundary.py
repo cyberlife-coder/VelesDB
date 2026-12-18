@@ -223,13 +223,14 @@ def test_a_read_collections_that_is_not_a_method_is_refused_by_name(monkeypatch,
 # refused what the engine admitted: a quote in a comment was an
 # "unterminated literal". The engine's list is the only own-collection
 # verdict; a statement the lexer cannot read is classified from the parse.
+# (How an aggregate is told from a read, comment or not, is
+# test_statement_engine_aggregation.py: the engine's has_aggregation().)
 ENGINE_ADMITS = [
     ("SELECT * FROM docs LIMIT 5 --> don't", READ),
     ("SELECT * FROM docs WHERE x <-- it's\n 5", READ),
     ("SELECT * FROM docs WHERE `a/*b` = 1 LIMIT 5", READ),
     ("SELECT * FROM docs WHERE t = 'a--b' LIMIT 5", READ),
     ("MATCH (a)<--(b) RETURN a LIMIT 5", READ),
-    ("SELECT COUNT(*) FROM docs -- it's the count", AGGREGATE),
     ("SELECT cat, COUNT(*) FROM docs GROUP BY cat -- don't", AGGREGATE),
 ]
 
@@ -246,29 +247,9 @@ def test_no_lexer_rule_refuses_what_the_engine_admits(engine_reads, statement, k
     admit_collections("match_query", statement, OWN)
 
 
-def test_classify_reads_a_statement_with_a_quote_in_a_comment():
-    statement = "SELECT COUNT(*) FROM docs -- it's the count"
-
-    assert classify(statement).kind == AGGREGATE
-    assert classify("SELECT * FROM docs LIMIT 5 -- don't").kind == READ
-
-
-# Review r6 L1: the parser names COUNT(*) and a plain column `Count` alike
-# (`parsed.columns == ["Count"]`). With a quote in a comment the lexer had no
-# tokens, and the tokenless rule took the column for an aggregate.
-COUNT_OR_COLUMN = [
-    ("SELECT Count FROM docs -- it's a column", READ),
-    ("SELECT COUNT(*) FROM docs -- it's", AGGREGATE),
-]
-
-
-@pytest.mark.parametrize("statement, kind", COUNT_OR_COLUMN, ids=["column", "call"])
-def test_a_column_named_like_an_aggregate_is_told_from_the_call(engine_reads, statement, kind):
-    assert classify(statement).kind == kind
-    engine_reads(OWN)
-    assert admit_read_statement("query", statement, OWN).kind == kind
-
-
+# Review r6 L1 / r7 L1: the parser names COUNT(*) and a plain column `Count`
+# alike (`parsed.columns == ["Count"]`). Without the engine's verdict, a
+# statement the lexer cannot read that selects such a column is refused.
 def _unlexable(query_str: str) -> Any:
     raise ValueError("the statement has an unterminated literal at offset 0, so it cannot be checked")
 

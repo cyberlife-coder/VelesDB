@@ -359,15 +359,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is not a method, and one that raises are refused by name (review r5: a
   `str` answer was read letter by letter, and `[]` or `[None]` admitted
   `FROM other`). It is then the only own-collection verdict: no rule of
-  the fallback applies. The tokens only classify there, and the lexer reads
-  a `--` comment to the end of the line exactly as the grammar does
-  (review r6: it did not, so a quote inside a comment left it without
-  tokens, and the tokenless rule took a plain column `Count` for
-  `COUNT(*)` — the parse names both `Count` — and answered rows as an
-  aggregate); `/* */` is no VelesQL comment, and neither binding parses
-  it. A statement the lexer still cannot read is classified from the parse
-  where the parse can tell, and refused by name ("cannot be classified")
-  where it selects a column named like an aggregate.
+  the fallback applies. An aggregate is told from a read by the binding's
+  `ParsedStatement.has_aggregation()` where it has one, validated the same
+  way (a method answering `True` or `False`), and the statement is then not
+  lexed to classify it. The lexer reads no comment, and no context-free one
+  could: `--` is a comment in one place and part of an edge arrow (`<--`)
+  inside a graph pattern in another (review r6 and r7: a quote inside a
+  comment left the lexer without tokens, and the tokenless rule took a
+  plain column `Count` for `COUNT(*)` — the parse names both `Count`; a
+  lexer that skipped `--` read `MATCH (a)<--(b)` as `MATCH (a)<`). So it
+  refuses a text holding `--` or `/*`, and serves only where comments never
+  reach it: the fallback below refuses those marks before it lexes, and
+  without `has_aggregation()` a statement that selects a column named like
+  an aggregate and cannot be lexed is refused by name ("cannot be
+  classified"), never guessed at.
   No published wheel has it yet. Otherwise, on 8.2.0 and the binding built from this tree today, the
   collections are read fail-closed. That fallback does not read comments: a
   `--` or a `/*` anywhere in the text — a comment, an edge arrow such as

@@ -46,15 +46,15 @@ _NOT_A_READ = {
 
 # VelesQL's quoting forms (the engine's ``grammar.pest``): a ``'...'``
 # literal with ``''`` for a quote, a ``"..."`` name with ``""`` for one, a
-# backtick-quoted name, and a ``$name`` parameter; and its one comment,
-# ``--`` to the end of the line (``\n`` only), skipped where it stands
-# outside a quoting form, as the grammar skips it. Checked by parsing on the
-# tree and the 8.2.0 bindings: ``/* */`` is no comment (it does not parse)
-# and stays symbols, and ``5--3`` or ``$a--b`` start a comment after ``5`` or
-# ``$a``. The own-collection fallback does not rely on this: it refuses a
-# statement holding ``--`` or ``/*`` before it lexes
-# (:func:`admit_collections`). No alternative can match one text two ways,
-# so a scan is linear in the statement's length.
+# backtick-quoted name, and a ``$name`` parameter. The lexer reads no
+# comment, and no context-free one could: the grammar reads ``--`` as a
+# comment in one place and as part of an edge arrow (``<--``) inside a graph
+# pattern in another. So :func:`lex` refuses a text holding ``--`` or ``/*``,
+# and it serves only where comments never reach it: the own-collection
+# fallback refuses those marks by name before it lexes, and classification
+# lexes only on a binding without the engine's aggregation verdict
+# (:func:`engine_has_aggregation`). No alternative can match one text two
+# ways, so a scan is linear in the statement's length.
 _TOKEN = re.compile(
     r"""
     (?P<space>\s+)
@@ -64,12 +64,11 @@ _TOKEN = re.compile(
     |(?P<parameter>\$[A-Za-z_][A-Za-z0-9_]*)
     |(?P<word>[A-Za-z_][A-Za-z0-9_]*)
     |(?P<number>[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)
-    |(?P<comment>--[^\n]*)
     |(?P<symbol>[^'"`])
     """,
     re.VERBOSE | re.DOTALL,
 )
-_SKIPPED = frozenset({"space", "comment"})
+_SKIPPED = frozenset({"space"})
 _OPENED = {"'": "literal", '"': "quoted name", "`": "quoted name"}
 #: The keywords of every construct whose collections the parse does not name.
 #: The grammar matches a keyword without a word boundary (``UNIONSELECT`` is
@@ -101,9 +100,9 @@ class Statement:
     grouped: bool = False
 
 
-def _statement(tokens: Optional[List[Token]], parsed: Any) -> Statement:
+def _statement(query_str: str, tokens: Optional[List[Token]], parsed: Any) -> Statement:
     return Statement(
-        kind=_kind(tokens, parsed),
+        kind=_kind(query_str, tokens, parsed),
         collection=parsed.collection_name,
         grouped=bool(parsed.has_group_by()),
     )
@@ -127,15 +126,24 @@ def _token(found: "re.Match[str]") -> Optional[Token]:
 def lex(query_str: str) -> List[Token]:
     """Split ``query_str`` into VelesQL tokens: words, quoted names, literals.
 
-    Every own-collection check reads these tokens, so a word inside a
-    literal or a quoted name is never taken for a clause. Whitespace and a
-    ``--`` comment are skipped exactly as the grammar skips them; ``/*`` is
-    two symbols, as the grammar has no block comment (the fallback refuses
-    a statement holding ``--`` or ``/*`` before it lexes).
+    Every own-collection check of the fallback reads these tokens, so a
+    word inside a literal or a quoted name is never taken for a clause.
+    Whitespace is skipped. The lexer reads no comment: the grammar reads
+    ``--`` as a comment or as part of an edge arrow (``<--``) depending on
+    where it stands, which no scan of the text can tell, so a text holding
+    ``--`` or ``/*`` is refused wherever they stand.
 
     Raises:
-        ValueError: a literal or a quoted name is not closed.
+        ValueError: the text holds ``--`` or ``/*``, or a literal or a
+            quoted name is not closed.
     """
+    marked = _first_mark(query_str)
+    if marked is not None:
+        raise ValueError(
+            f"the statement holds {marked[1]!r} at offset {marked[0]}, which the lexer "
+            "does not read (a comment, or part of an edge arrow such as '<--'), so it "
+            "cannot be checked"
+        )
     tokens: List[Token] = []
     position = 0
     while position < len(query_str):
@@ -174,8 +182,8 @@ def _tokens_if_any(query_str: str) -> Optional[List[Token]]:
 
     Where they only classify a statement the engine parsed (never decide
     its collections), a statement the lexer cannot read is classified from
-    the parse alone, where the parse alone can tell
-    (:func:`_calls_an_aggregate`).
+    the parse alone, where the parse alone can tell, and refused where it
+    cannot (:func:`_calls_an_aggregate`).
     """
     try:
         return lex(query_str)
@@ -188,16 +196,17 @@ def _admission(
 ) -> Tuple[Any, Optional[List[str]], Optional[List[Token]]]:
     """The parse, the engine's list of read collections (if any), and the tokens.
 
-    With the engine's list, that list is the only own-collection verdict:
-    the tokens only classify, and a lexer failure is no refusal. Without
-    it the fallback decides, and it does not read comments: a statement
-    holding ``--`` or ``/*`` is refused before it is lexed
+    With the engine's list, that list is the only own-collection verdict,
+    and the statement is not lexed here (``None``): it is lexed later only
+    where it must be classified or a refusal named and the engine cannot
+    say. Without it the fallback decides, and it does not read comments: a
+    statement holding ``--`` or ``/*`` is refused before it is lexed
     (:func:`_refuse_unread_text`), and an unreadable one is refused.
     """
     parsed = _parse(query_str)
     reads = engine_read_collections(parsed)
     if reads is not None:
-        return parsed, reads, _tokens_if_any(query_str)
+        return parsed, reads, None
     _refuse_unread_text(method, query_str, collection_name)
     return parsed, None, lex(query_str)
 
@@ -207,12 +216,18 @@ def _admission(
 _UNREAD_MARKS = ("--", "/*")
 
 
+def _first_mark(query_str: str) -> Optional[Tuple[int, str]]:
+    """The offset and text of the first ``--`` or ``/*``, if the text holds one."""
+    found = [(query_str.find(mark), mark) for mark in _UNREAD_MARKS if mark in query_str]
+    return min(found) if found else None
+
+
 def _refuse_unread_text(method: str, query_str: str, collection_name: str) -> None:
     """Refuse a ``--`` or ``/*`` anywhere in the text, comment or not."""
-    found = [(query_str.find(mark), mark) for mark in _UNREAD_MARKS if mark in query_str]
-    if not found:
+    marked = _first_mark(query_str)
+    if marked is None:
         return
-    offset, mark = min(found)
+    offset, mark = marked
     raise ValueError(
         f"{method}() runs on this store's collection {collection_name!r}, and the "
         f"statement holds {mark!r} at offset {offset}. This velesdb cannot name the "
@@ -266,7 +281,7 @@ def _calls_an_aggregate(tokens: Optional[List[Token]], columns: List[str]) -> bo
     )
 
 
-def _kind(tokens: Optional[List[Token]], parsed: Any) -> str:
+def _kind(query_str: str, tokens: Optional[List[Token]], parsed: Any) -> str:
     if parsed.is_ddl():
         return DDL
     if parsed.is_dml():
@@ -275,9 +290,25 @@ def _kind(tokens: Optional[List[Token]], parsed: Any) -> str:
         return READ
     if not parsed.is_select():
         return OTHER
-    if parsed.has_group_by() or _calls_an_aggregate(tokens, parsed.columns):
-        return AGGREGATE
-    return READ
+    return AGGREGATE if _aggregates(query_str, tokens, parsed) else READ
+
+
+def _aggregates(query_str: str, tokens: Optional[List[Token]], parsed: Any) -> bool:
+    """Whether a ``SELECT`` aggregates: the engine's verdict where it gives one.
+
+    Without it (:func:`engine_has_aggregation`), a ``GROUP BY`` aggregates,
+    and a column the parser names like an aggregate is read from the
+    tokens, lexed only then: a statement the lexer cannot read, one holding
+    ``--`` or ``/*`` included, is refused rather than guessed at.
+    """
+    verdict = engine_has_aggregation(parsed)
+    if verdict is not None:
+        return verdict
+    if parsed.has_group_by():
+        return True
+    if not _AGGREGATE_COLUMNS.intersection(parsed.columns):
+        return False
+    return _calls_an_aggregate(tokens if tokens is not None else _tokens_if_any(query_str), parsed.columns)
 
 
 def _is_symbol(tokens: List[Token], index: int, texts: str) -> bool:
@@ -353,13 +384,21 @@ def classify(query_str: str) -> Statement:
         ``TRAIN``); ``collection`` is the name the statement gives, or
         ``None`` when it names none.
 
+    An aggregate is told from a read by the binding's parse where it can
+    say (``has_aggregation()``, :func:`engine_has_aggregation`); the
+    statement is not lexed then. Otherwise a ``GROUP BY`` aggregates, and a
+    column the parser names like an aggregate (``COUNT(*)`` and a column
+    ``Count`` are both ``Count``) is read from the statement's tokens.
+
     Raises:
         ValueError: the statement does not parse (carrying the engine's
-            message), or the lexer cannot read a statement that selects a
-            column named like an aggregate, so it cannot be classified.
+            message); the binding's ``has_aggregation`` is not a method
+            answering ``True`` or ``False``; or, without it, the statement
+            selects a column named like an aggregate and the lexer cannot
+            read it (an unclosed quote, a ``--`` or a ``/*``), so it
+            cannot be classified.
     """
-    parsed = _parse(query_str)
-    return _statement(_tokens_if_any(query_str), parsed)
+    return _statement(query_str, None, _parse(query_str))
 
 
 def _explains(tokens: Optional[List[Token]]) -> bool:
@@ -370,8 +409,17 @@ def _explains(tokens: Optional[List[Token]]) -> bool:
     return head < len(tokens) and tokens[head].kind == "word" and tokens[head].text.upper().startswith("EXPLAIN")
 
 
-def _refuse_by_head(method: str, tokens: Optional[List[Token]], parsed: Any) -> None:
-    """Refuse, by name, a ``SELECT EDGES`` and an ``EXPLAIN``."""
+def _refuse_by_head(method: str, query_str: str, tokens: Optional[List[Token]], parsed: Any) -> None:
+    """Refuse, by name, a ``SELECT EDGES`` and an ``EXPLAIN``.
+
+    Only a statement the parse calls neither a ``SELECT`` nor a ``MATCH``
+    can be one, and it is refused whatever its head: the head only names
+    the refusal, and it is lexed for that alone.
+    """
+    if parsed.is_select() or parsed.is_match():
+        return
+    if tokens is None:
+        tokens = _tokens_if_any(query_str)
     if _selects_edges(tokens, parsed):
         raise ValueError(
             f"{method}() runs SELECT and MATCH statements on the store's points, and "
@@ -400,8 +448,8 @@ def admit_read_statement(
             collection than ``collection_name`` (:func:`admit_collections`).
     """
     parsed, reads, tokens = _admission(method, query_str, collection_name)
-    _refuse_by_head(method, tokens, parsed)
-    statement = _statement(tokens, parsed)
+    _refuse_by_head(method, query_str, tokens, parsed)
+    statement = _statement(query_str, tokens, parsed)
     reason = _NOT_A_READ.get(statement.kind)
     if reason is not None:
         raise ValueError(
@@ -450,6 +498,19 @@ def admit_collections(method: str, query_str: str, collection_name: str) -> None
 _ABSENT = object()
 
 
+@dataclass(frozen=True)
+class _Seam:
+    """One verdict of the binding's parse: its method, what it decides, its answer."""
+
+    name: str
+    decides: str
+    answers: str
+
+
+_READS = _Seam("read_collections", "the collections the statement reads cannot be checked", "a list of names")
+_AGGREGATES = _Seam("has_aggregation", "the statement cannot be classified", "True or False")
+
+
 def engine_read_collections(parsed: Any) -> Optional[List[str]]:
     """The collections the engine's parse says a statement reads, if it says.
 
@@ -463,38 +524,65 @@ def engine_read_collections(parsed: Any) -> Optional[List[str]]:
             call raised, or its answer is not a list (or tuple) of non-empty
             ``str`` names — named, never read as a verdict.
     """
-    static = inspect.getattr_static(parsed, "read_collections", _ABSENT)
-    if static is _ABSENT:
+    answer = _engine_answer(parsed, _READS)
+    return None if answer is _ABSENT else _engine_names(answer)
+
+
+def engine_has_aggregation(parsed: Any) -> Optional[bool]:
+    """Whether the engine's parse says a statement aggregates, if it says.
+
+    A binding whose ``ParsedStatement`` has ``has_aggregation()`` answers
+    with the predicate ``Database::execute_query`` refuses an aggregation
+    with; ``None`` on a binding without it, such as the published 8.2.0
+    wheel. Where it answers, it is the one classification of a ``SELECT``
+    as an aggregate or a read, and the statement is not lexed for it.
+
+    Raises:
+        ValueError: ``has_aggregation`` is there but is not a method, the
+            call raised, or its answer is not ``True`` or ``False`` —
+            named, never read as a verdict.
+    """
+    answer = _engine_answer(parsed, _AGGREGATES)
+    if answer is _ABSENT:
         return None
+    if not isinstance(answer, bool):
+        raise _engine_refusal(_AGGREGATES, f"has_aggregation() answered {answer!r}, not True or False")
+    return answer
+
+
+def _engine_answer(parsed: Any, seam: _Seam) -> Any:
+    """What the binding's ``seam`` method answers; ``_ABSENT`` without one."""
+    static = inspect.getattr_static(parsed, seam.name, _ABSENT)
+    if static is _ABSENT:
+        return _ABSENT
     if inspect.isdatadescriptor(static):
-        raise _engine_refusal("read_collections is an attribute, not a method")
-    reader = getattr(parsed, "read_collections")
-    if not callable(reader):
-        raise _engine_refusal(f"read_collections is a {type(reader).__name__}, not a method")
+        raise _engine_refusal(seam, f"{seam.name} is an attribute, not a method")
+    method = getattr(parsed, seam.name)
+    if not callable(method):
+        raise _engine_refusal(seam, f"{seam.name} is a {type(method).__name__}, not a method")
     try:
-        answer = reader()
+        return method()
     except Exception as exc:
-        raise _engine_refusal(f"read_collections() raised {type(exc).__name__}: {exc}") from exc
-    return _engine_names(answer)
+        raise _engine_refusal(seam, f"{seam.name}() raised {type(exc).__name__}: {exc}") from exc
 
 
 def _engine_names(answer: Any) -> List[str]:
     """``answer`` as collection names, or a refusal naming what is wrong."""
     if not isinstance(answer, (list, tuple)):
-        raise _engine_refusal(f"read_collections() answered {answer!r}, not a list of collection names")
+        raise _engine_refusal(_READS, f"read_collections() answered {answer!r}, not a list of collection names")
     for name in answer:
         if not isinstance(name, str) or not name:
             raise _engine_refusal(
-                f"read_collections() answered {list(answer)!r}, and {name!r} is not a collection name"
+                _READS, f"read_collections() answered {list(answer)!r}, and {name!r} is not a collection name"
             )
     return list(answer)
 
 
-def _engine_refusal(problem: str) -> ValueError:
+def _engine_refusal(seam: _Seam, problem: str) -> ValueError:
     return ValueError(
-        f"velesdb's ParsedStatement.{problem}, so the collections the statement reads "
-        "cannot be checked: run it through Database.execute_query, or reinstall a "
-        "velesdb whose read_collections() answers a list of names"
+        f"velesdb's ParsedStatement.{problem}, so {seam.decides}: run it through "
+        f"Database.execute_query, or reinstall a velesdb whose {seam.name}() answers "
+        f"{seam.answers}"
     )
 
 
@@ -696,6 +784,7 @@ __all__ = [
     "admit_collections",
     "admit_read_statement",
     "classify",
+    "engine_has_aggregation",
     "engine_read_collections",
     "lex",
     "quote_column",

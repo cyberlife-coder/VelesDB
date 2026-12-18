@@ -148,41 +148,6 @@ def test_the_lexer_reads_every_quoting_form():
     ]
 
 
-def test_the_lexer_skips_a_line_comment_as_the_grammar_does():
-    # Review r6 L1: the grammar's only comment is `--` to the end of the
-    # line (checked by parsing on both bindings: "\r" does not end it, and
-    # "/* */" is no comment, it does not parse). A quote inside a comment
-    # no longer leaves the lexer without tokens.
-    tokens = lex(
-        "SELECT Count FROM docs -- it's a column\r still the comment\n"
-        "WHERE t = '--' AND $a--b\nAND x = 5--3\nLIMIT 2 /* y */"
-    )
-
-    assert [(token.kind, token.text) for token in tokens] == [
-        ("word", "SELECT"),
-        ("word", "Count"),
-        ("word", "FROM"),
-        ("word", "docs"),
-        ("word", "WHERE"),
-        ("word", "t"),
-        ("symbol", "="),
-        ("string", "--"),
-        ("word", "AND"),
-        ("parameter", "a"),
-        ("word", "AND"),
-        ("word", "x"),
-        ("symbol", "="),
-        ("number", "5"),
-        ("word", "LIMIT"),
-        ("number", "2"),
-        ("symbol", "/"),
-        ("symbol", "*"),
-        ("word", "y"),
-        ("symbol", "*"),
-        ("symbol", "/"),
-    ]
-
-
 @pytest.mark.parametrize(
     "statement",
     ["SELECT * FROM docs WHERE t = 'open", "SELECT `open FROM docs", 'SELECT "open FROM docs'],

@@ -28,7 +28,6 @@ from velesdb_common.statements import (  # noqa: E402
     READ,
     admit_collections,
     admit_read_statement,
-    lex,
 )
 
 OWN = "docs"
@@ -222,15 +221,6 @@ def test_a_dash_dash_or_a_slash_star_anywhere_is_refused_before_lexing(statement
         assert f"the statement holds {mark!r} at offset {statement.index(mark)}" in message
         assert "Database.execute_query" in message and "read_collections()" in message
         assert "unterminated" not in message
-
-
-def test_the_fallback_refuses_a_comment_the_lexer_could_skip():
-    # The lexer skips a -- comment as the grammar does; the fallback still
-    # refuses the raw text first, so no reading of a comment is relied on.
-    assert [token.text for token in lex("MATCH (a)<--(b) RETURN a")] == ["MATCH", "(", "a", ")", "<"]
-    message = _refusal(lambda: admit_collections("match_query", "MATCH (a)<--(b) RETURN a", OWN))
-
-    assert "the statement holds '--' at offset 10" in message
 
 
 def test_a_join_the_parse_reports_is_refused_whatever_the_tokens_say(fallback):
