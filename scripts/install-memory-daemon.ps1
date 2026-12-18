@@ -181,6 +181,17 @@ function Show-Usage {
 
 if ($Help) { Show-Usage; exit 0 }
 
+# -NoWire leaves every client alone; -Uninstall removes their wiring and
+# -WireOnly does nothing but wire them: together they contradict each other.
+foreach ($contradiction in @(
+        @{ Set = $Uninstall; Flag = '-Uninstall'; Does = 'removes the client wiring' },
+        @{ Set = $WireOnly; Flag = '-WireOnly'; Does = 'only wires the clients' })) {
+    if ($NoWire -and $contradiction.Set) {
+        Write-ErrorMsg "-NoWire contradicts $($contradiction.Flag): $($contradiction.Flag) $($contradiction.Does), which -NoWire leaves alone — pass one of them"
+        exit 1
+    }
+}
+
 function Test-Interactive {
     # Mirrors the shell script's `[ -t 0 ]`: only prompt when there's a real
     # console attached, not under CI / a redirected pipe.

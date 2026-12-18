@@ -1409,7 +1409,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   In daemon mode the wizard runs `install-memory-daemon.sh|.ps1` with the new
   `--no-wire` (`-NoWire`) switch, which wires no client: the wizard is the
   only writer of the harness configs, where the installer used to configure
-  five clients before the wizard wrote their configs again.
+  five clients before the wizard wrote their configs again. The switch
+  refuses `--uninstall` and `--wire-only` (`-Uninstall`, `-WireOnly`), which
+  contradict it, before any step.
 - **A wizard rewrite changes the velesdb-memory entry and nothing else**
   (install wizard, 2026-12-18). JSON configs are read with comments and
   trailing commas (Zed's `settings.json` and OpenCode's config are JSONC: Zed's,

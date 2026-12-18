@@ -45,10 +45,6 @@ class NoWireInstallerTests(InstallerHarness):
         return subprocess.run(argv, cwd=REPO_ROOT, env=self.environment(), text=True, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=60, check=False)
 
-    def test_the_wire_only_path_wires_no_client(self) -> None:
-        self.assertNoClientTouched(self._run(["bash", str(SHELL_INSTALLER), "--wire-only", "--skip-ca-trust",
-                                              "--no-wire"]))
-
     def test_the_install_path_wires_no_client(self) -> None:
         """The real main(), its daemon steps stubbed: every wire step it runs
         writes nothing."""
@@ -57,10 +53,28 @@ class NoWireInstallerTests(InstallerHarness):
         script = f'source "$1" --from-release --no-wire; {stubs}; main'
         self.assertNoClientTouched(self._run(["bash", "-c", script, "bash", str(SHELL_INSTALLER)]))
 
-    def test_the_powershell_installer_wires_no_client(self) -> None:
+    def assertRefusedUntouched(self, result: subprocess.CompletedProcess, contradiction: str) -> None:
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(contradiction, result.stdout)
+        self.assertFalse(self.calls.exists(), self.calls.read_text() if self.calls.exists() else "")
+        written = [p for p in self.root.rglob("*") if p.is_file() and p.parent != self.fake_bin]
+        self.assertEqual(written, [])
+
+    def test_no_wire_with_uninstall_or_wire_only_is_refused_as_contradictory(self) -> None:
+        """--uninstall removes the client wiring and --wire-only does nothing
+        but wire: with --no-wire, either is a contradiction, refused before
+        any step."""
+        for other in ("--uninstall", "--wire-only"):
+            with self.subTest(other=other):
+                result = self._run(["bash", str(SHELL_INSTALLER), "--no-wire", other, "--skip-ca-trust"])
+                self.assertRefusedUntouched(result, f"--no-wire contradicts {other}")
+
+    def test_the_powershell_installer_refuses_the_same_contradictions(self) -> None:
         quoted = str(POWERSHELL_INSTALLER).replace("'", "''")
-        result = self.run_pwsh(f"& '{quoted}' -WireOnly -SkipCaTrust -NoWire", self.environment())
-        self.assertNoClientTouched(result)
+        for other in ("-Uninstall", "-WireOnly"):
+            with self.subTest(other=other):
+                result = self.run_pwsh(f"& '{quoted}' -NoWire {other} -SkipCaTrust", self.environment())
+                self.assertRefusedUntouched(result, f"-NoWire contradicts {other}")
 
 
 

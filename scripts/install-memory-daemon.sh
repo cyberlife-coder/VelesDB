@@ -162,6 +162,17 @@ for arg in "$@"; do
   esac
 done
 
+# --no-wire leaves every client alone; --uninstall removes their wiring and
+# --wire-only does nothing but wire them: together they contradict each other.
+refuse_no_wire_with() {
+  echo -e "${RED}❌ --no-wire contradicts $1: $1 $2, which --no-wire leaves alone — pass one of them${NC}"
+  exit 1
+}
+if [ "$NO_WIRE" = "1" ]; then
+  [ "$UNINSTALL" = "1" ] && refuse_no_wire_with --uninstall "removes the client wiring"
+  [ "$WIRE_ONLY" = "1" ] && refuse_no_wire_with --wire-only "only wires the clients"
+fi
+
 should_skip() {
   [ "$NO_WIRE" = "1" ] && return 0
   case " $SKIP_CLIENTS " in
