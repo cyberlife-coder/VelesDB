@@ -549,64 +549,73 @@ impl LogPayloadStorage {
     /// untouched in that case, and the batch is taken back off the WAL —
     /// out of the writer and the file — so that no later flush makes it
     /// durable and no open replays it (logged when that fails).
-    // The wal/index/write_offset triple is held together for the whole record
-    // write on purpose: the WAL bytes, the index entries they describe and the
-    // offset that bounds them must move as one, or a concurrent reader can see
-    // an offset past bytes the index does not yet describe. The block they sit
-    // in already exists to release all three before the auto-snapshot check.
-    #[expect(clippy::significant_drop_tightening)]
     pub fn delete_batch(&mut self, ids: &[u64]) -> io::Result<()> {
-        /// Tombstone record size: Marker(1) + ID(8) + CRC32(4).
-        const TOMBSTONE_BYTES: u64 = 1 + 8 + 4;
-
         // SAFETY: `&mut self` serializes all writers, so the read-then-write
         // gap below cannot race a concurrent `store(id)` (same argument as
         // the single-`delete` guard).
-        let live: Vec<u64> = {
-            let index = self.index.read();
-            ids.iter()
-                .copied()
-                .filter(|id| index.contains_key(id))
-                .collect()
-        };
+        let live = self.live_ids(ids);
         if live.is_empty() {
             return Ok(());
         }
-
-        // Scoped block: all lock guards are released before the auto-snapshot
-        // check, which itself acquires locks (see `create_snapshot`).
-        {
-            let mut wal = self.wal.write();
-            let mut index = self.index.write();
-            let mut offset = self.write_offset.write();
-
-            let mut records = Vec::with_capacity(live.len() * 13);
-            for &id in &live {
-                records.push(CRC_DELETE_MARKER);
-                records.extend_from_slice(&id.to_le_bytes());
-                records.extend_from_slice(&compute_delete_crc(id).to_le_bytes());
-            }
-            append_record(&mut wal, &records, &mut offset)?;
-            // ONE sync for the whole batch. Refused, the batch is taken back
-            // off the WAL — out of the writer and the file — so that no later
-            // flush, and no open, finds a tombstone of a delete that failed.
-            if let Err(error) = Self::sync_wal(&mut wal, self.durability) {
-                if !Self::take_back(&mut wal, &mut offset) {
-                    self.changes.record(live.iter().copied());
-                }
-                return Err(error);
-            }
-            self.changes.record(live.iter().copied());
-
-            for &id in &live {
-                *offset += TOMBSTONE_BYTES;
-                index.remove(&id);
-            }
-        }
-
+        // The locks are released before the auto-snapshot check, which
+        // itself acquires them (see `create_snapshot`).
+        self.write_tombstones(&live)?;
         self.maybe_auto_snapshot();
         Ok(())
     }
+
+    /// The ids of `ids` the index holds, in the order given.
+    fn live_ids(&self, ids: &[u64]) -> Vec<u64> {
+        let index = self.index.read();
+        ids.iter()
+            .copied()
+            .filter(|id| index.contains_key(id))
+            .collect()
+    }
+
+    /// Appends the tombstones of `live` under one sync, then removes them
+    /// from the index. Refused, the batch is taken back off the WAL — out
+    /// of the writer and the file — so that no later flush, and no open,
+    /// finds a tombstone of a delete that failed.
+    // The wal/index/write_offset triple is held together for the whole record
+    // write on purpose: the WAL bytes, the index entries they describe and the
+    // offset that bounds them must move as one, or a concurrent reader can see
+    // an offset past bytes the index does not yet describe.
+    #[expect(clippy::significant_drop_tightening)]
+    fn write_tombstones(&mut self, live: &[u64]) -> io::Result<()> {
+        /// Tombstone record size: Marker(1) + ID(8) + CRC32(4).
+        const TOMBSTONE_BYTES: u64 = 1 + 8 + 4;
+
+        let mut wal = self.wal.write();
+        let mut index = self.index.write();
+        let mut offset = self.write_offset.write();
+        append_record(&mut wal, &tombstones(live), &mut offset)?;
+        if let Err(error) = Self::sync_wal(&mut wal, self.durability) {
+            if !Self::take_back(&mut wal, &mut offset) {
+                self.changes.record(live.iter().copied());
+            }
+            return Err(error);
+        }
+        self.changes.record(live.iter().copied());
+        for &id in live {
+            *offset += TOMBSTONE_BYTES;
+            index.remove(&id);
+        }
+        Ok(())
+    }
+}
+
+/// The CRC-protected tombstones of `ids`, one after the other:
+/// `Marker(0xC4) | ID(8) | CRC32(4)` each — the bytes of as many single
+/// deletes.
+fn tombstones(ids: &[u64]) -> Vec<u8> {
+    let mut records = Vec::with_capacity(ids.len() * 13);
+    for &id in ids {
+        records.push(CRC_DELETE_MARKER);
+        records.extend_from_slice(&id.to_le_bytes());
+        records.extend_from_slice(&compute_delete_crc(id).to_le_bytes());
+    }
+    records
 }
 
 impl PayloadStorage for LogPayloadStorage {

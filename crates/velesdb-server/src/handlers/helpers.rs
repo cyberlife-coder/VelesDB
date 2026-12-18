@@ -128,45 +128,60 @@ pub(crate) fn core_error_response(
 /// circuit breaker counts by, so a `4xx` answer and "does not open the
 /// breaker" cannot drift apart.
 pub(crate) fn http_status_for_error(e: &velesdb_core::Error) -> StatusCode {
+    if let Some(status) = guard_rail_status_of_the_client(e) {
+        return status;
+    }
+    if let Some(&(_, status)) = STATUS_BY_CODE.iter().find(|(code, _)| *code == e.code()) {
+        return status;
+    }
+    // 400 Bad Request — every other client error, a depth, cardinality or
+    // capacity ceiling the request crossed included
+    if e.is_caller_error() {
+        return StatusCode::BAD_REQUEST;
+    }
+    // 503 Service Unavailable — a locked database, an open breaker, and load
+    // the engine could not carry (the server's own time limit, the memory
+    // budget); 500 Internal Server Error — everything else
+    if matches!(
+        e,
+        velesdb_core::Error::DatabaseLocked(_) | velesdb_core::Error::GuardRail { .. }
+    ) {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    }
+}
+
+/// The errors whose status their code says alone, by `VELES-XXX` code.
+const STATUS_BY_CODE: &[(&str, StatusCode)] = &[
+    // 404 Not Found: a collection, a point, an edge, a node
+    ("VELES-002", StatusCode::NOT_FOUND),
+    ("VELES-003", StatusCode::NOT_FOUND),
+    ("VELES-020", StatusCode::NOT_FOUND),
+    ("VELES-022", StatusCode::NOT_FOUND),
+    // 409 Conflict: a collection or an edge that exists, a collection that
+    // cannot be opened
+    ("VELES-001", StatusCode::CONFLICT),
+    ("VELES-019", StatusCode::CONFLICT),
+    ("VELES-039", StatusCode::CONFLICT),
+    // 403 Forbidden: the database's observer policy turned the request down
+    ("VELES-037", StatusCode::FORBIDDEN),
+];
+
+/// The status of a guard rail the client ran into: 408 Request Timeout for
+/// the request's own time budget, 429 Too Many Requests for its rate limit.
+fn guard_rail_status_of_the_client(e: &velesdb_core::Error) -> Option<StatusCode> {
     use velesdb_core::{Error, GuardRailKind, TimeoutBudget};
     match e {
-        // 404 Not Found
-        Error::CollectionNotFound(_)
-        | Error::PointNotFound(_)
-        | Error::EdgeNotFound(_)
-        | Error::NodeNotFound(_) => StatusCode::NOT_FOUND,
-
-        // 409 Conflict
-        Error::CollectionExists(_) | Error::EdgeExists(_) | Error::CollectionUnopenable { .. } => {
-            StatusCode::CONFLICT
-        }
-
-        // 403 Forbidden — the database's observer policy turned the request down
-        Error::AccessDenied(_) => StatusCode::FORBIDDEN,
-
-        // 408 Request Timeout — the request's own time budget ran out
         Error::GuardRail {
             kind: GuardRailKind::Timeout(TimeoutBudget::Client),
             ..
-        } => StatusCode::REQUEST_TIMEOUT,
-
-        // 429 Too Many Requests — the client's rate limit
+        } => Some(StatusCode::REQUEST_TIMEOUT),
         Error::GuardRail {
             kind: GuardRailKind::RateLimit,
             ..
-        } => StatusCode::TOO_MANY_REQUESTS,
-
-        // 400 Bad Request — every other client error, a depth, cardinality
-        // or capacity ceiling the request crossed included
-        e if e.is_caller_error() => StatusCode::BAD_REQUEST,
-
-        // 503 Service Unavailable — a locked database, an open breaker, and
-        // load the engine could not carry (the server's own time limit, the
-        // memory budget)
-        Error::DatabaseLocked(_) | Error::GuardRail { .. } => StatusCode::SERVICE_UNAVAILABLE,
-
-        // 500 Internal Server Error — everything else
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
+        } => Some(StatusCode::TOO_MANY_REQUESTS),
+        _ => None,
     }
 }
 

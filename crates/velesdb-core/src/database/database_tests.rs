@@ -410,24 +410,6 @@ fn test_database_execute_query_insert_with_params() {
     assert_eq!(payload["age"], serde_json::json!(30));
 }
 
-#[test]
-fn test_create_collection_rejects_existing_on_disk_dir_not_loaded() {
-    let dir = tempdir().unwrap();
-    let coll_dir = dir.path().join("orphaned");
-    std::fs::create_dir_all(&coll_dir).unwrap();
-    // A corrupted collection, which the start-up load cannot open.
-    std::fs::write(coll_dir.join("config.json"), "{invalid json").unwrap();
-
-    let db = Database::open(dir.path()).unwrap();
-    let result = db.create_collection("orphaned", 8, DistanceMetric::Cosine);
-    // The name is taken, and the refusal says by what: a collection that
-    // could not be opened (VELES-039), and why.
-    assert!(
-        matches!(&result, Err(e @ Error::CollectionUnopenable { .. }) if e.to_string().contains("config.json")),
-        "{result:?}"
-    );
-}
-
 // ---------------------------------------------------------------------------
 // execute_train tests
 // ---------------------------------------------------------------------------

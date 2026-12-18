@@ -318,3 +318,23 @@ fn a_delete_refuses_a_collection_behind_a_link_that_cannot_be_opened() {
     assert_eq!(std::fs::read(target.join("kept.bin")).expect("left"), KEPT);
     assert!(dir.path().join("c").exists(), "the link is left");
 }
+
+/// A directory whose config.json the start-up load cannot read takes the
+/// name: a create of it is refused, saying by what and why (VELES-039).
+#[test]
+fn test_create_collection_rejects_existing_on_disk_dir_not_loaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let coll_dir = dir.path().join("orphaned");
+    std::fs::create_dir_all(&coll_dir).unwrap();
+    // A corrupted collection, which the start-up load cannot open.
+    std::fs::write(coll_dir.join("config.json"), "{invalid json").unwrap();
+
+    let db = Database::open(dir.path()).unwrap();
+    let result = db.create_collection("orphaned", 8, DistanceMetric::Cosine);
+    // The name is taken, and the refusal says by what: a collection that
+    // could not be opened (VELES-039), and why.
+    assert!(
+        matches!(&result, Err(e @ Error::CollectionUnopenable { .. }) if e.to_string().contains("config.json")),
+        "{result:?}"
+    );
+}
