@@ -12,7 +12,7 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from scripts.tests.wizard_test_support import NEEDS_TOMLLIB, mod
+from scripts.tests.wizard_test_support import JSON_SECTIONS, NEEDS_TOMLLIB, mod
 
 NEW = "https://127.0.0.1:18090/mcp"
 
@@ -151,6 +151,30 @@ class CommentOwnershipTests(unittest.TestCase):
                 after = self.json.set_member(before, ("mcpServers",), "velesdb-memory", {"url": NEW})
                 self.assertEqual(after, '{\n  "mcpServers": {\n    "a": {"command": "x"}, // a\'s\n'
                                         '    "velesdb-memory": {\n      "url": "' + NEW + '"\n    }\n  }\n}\n')
+
+
+class EmptyDocumentTests(_Rewrites):
+    """One rule for a JSON config with no member: an empty file, or one of
+    comments only, is an empty document — read as no entry, and written
+    with its comments kept."""
+
+    DOCUMENTS = ("", "\n", "// my settings\n", "/* one */\n// two\n", "// no newline")
+
+    def test_it_reads_as_no_entry(self):
+        for kind, _section in JSON_SECTIONS:
+            for text in self.DOCUMENTS:
+                with self.subTest(kind=kind, text=text):
+                    cfg = self.root / "empty.json"
+                    cfg.write_text(text, encoding="utf-8")
+                    self.assertEqual(mod.wizard_mcp_config.read_entry(kind, cfg), mod.wizard_mcp_config.Entry())
+
+    def test_it_is_written_with_its_comments_kept(self):
+        for text in self.DOCUMENTS:
+            with self.subTest(text=text):
+                after = self.wire("zed-context-servers", text).decode("utf-8")
+                comments = text.rstrip("\n") + "\n" if text.strip() else ""
+                self.assertEqual(after, comments + json.dumps({"context_servers": {"velesdb-memory": {"url": NEW}}},
+                                                              indent=2) + "\n")
 
 class OpenCodeFormsTests(_Rewrites):
     """OpenCode reads its servers from `mcp.<name>` (V1, read by every

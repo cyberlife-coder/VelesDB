@@ -40,16 +40,20 @@ def _blank(match: "re.Match[str]") -> str:
 
 
 def loads(text: str) -> object:
-    """TEXT, JSON with comments and trailing commas, parsed. Raises ValueError."""
-    return json.loads(plain(text))
+    """TEXT, JSON with comments and trailing commas, parsed: a text with no
+    value, empty or comments only, is an empty document, {}. Raises
+    ValueError."""
+    code = plain(text)
+    return json.loads(code) if code.strip() else {}
 
 
 def set_member(text: str, path: "tuple[str, ...]", key: str, value: object) -> str:
     """TEXT, a JSON object, with the member KEY of the object at PATH set to
     VALUE and nothing else changed. Raises ValueError when no such splice is
     safe."""
-    if not plain(text).strip():
-        return json.dumps(_nested(path, {key: value}), indent=2, ensure_ascii=False) + "\n"
+    if not plain(text).strip():  # an empty document: its comments, then the object
+        document = json.dumps(_nested(path, {key: value}), indent=2, ensure_ascii=False) + "\n"
+        return (text.rstrip("\n") + "\n" if text.strip() else "") + document
     expected = copy.deepcopy(loads(text))
     holder = expected
     for name in path:

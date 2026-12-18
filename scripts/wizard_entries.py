@@ -183,7 +183,7 @@ def _json_rewrite(kind: str, text: str, path: Path, target: Target) -> str:
     every version reads. An OpenCode V2 entry wins, so a V1 copy of it is a
     stale duplicate, removed in the same write."""
     section = JSON_LAYOUTS[kind].section
-    data = json_document(text, path, section) if text.strip() else {}
+    data = json_document(text, path, section)
     where = entry_section(kind, data)
     entry = entry_for(kind, target, json_entry(kind, data))
     try:
