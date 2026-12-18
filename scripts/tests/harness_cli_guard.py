@@ -38,7 +38,9 @@ def harness_clis() -> frozenset[str]:
 
 
 def _write_shim(directory: Path, name: str, log: Path) -> None:
-    """A program called NAME that appends its command line to LOG and fails."""
+    """A program called NAME that appends its command line to LOG and fails.
+    On Windows it is a `.cmd`: shells and PATH lookups find it, but a direct
+    CreateProcess of a bare NAME only looks for NAME.exe."""
     if sys.platform == "win32":
         body = f'@echo {name} %*>> "{log}"\r\n@exit /b 97\r\n'
         (directory / f"{name}.cmd").write_text(body, encoding="utf-8")
