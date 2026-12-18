@@ -247,6 +247,23 @@ class ByteRewriteTests(_Rewrites):
         self.assertNotIn("\n", after.replace("\r\n", ""))
 
 
+    def test_a_nan_elsewhere_in_a_json_config_does_not_stop_the_rewrite(self):
+        """NaN is not equal to itself: the parse-back compares documents in
+        which it is, so a config holding one is still rewired."""
+        self.assertRewiredBesideNan("cursor-json",
+                                    '{"x": NaN, "mcpServers": {"velesdb-memory": {"command": "/old"}}}\n')
+
+    @NEEDS_TOMLLIB
+    def test_a_nan_elsewhere_in_a_toml_config_does_not_stop_the_rewrite(self):
+        self.assertRewiredBesideNan("codex-toml", 'x = nan\n[mcp_servers.velesdb-memory]\ncommand = "/old"\n')
+        self.assertRewiredBesideNan("vibe-toml", 'x = nan\n[[mcp_servers]]\nname = "velesdb-memory"\n'
+                                                   'transport = "stdio"\ncommand = "/old"\n')
+
+    def assertRewiredBesideNan(self, kind: str, before: str) -> None:
+        after = self.wire(kind, before, name=f"{kind}.cfg").decode("utf-8")
+        self.assertIn(NEW, after)
+        self.assertTrue(after.startswith(before[:7]), after)
+
     @NEEDS_TOMLLIB
     def test_a_comment_holding_a_unicode_line_break_stays_after_the_entry(self):
         """Only \\n ends a TOML line: a comment holding U+2028 or U+0085 is one

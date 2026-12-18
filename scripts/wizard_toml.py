@@ -30,6 +30,7 @@ parse back to the intended table is Unrewritable: its harness is skipped.
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Callable, NamedTuple
 
@@ -94,7 +95,7 @@ def rewrite_codex(text: str, table: dict, entry: dict, created: bool) -> str:
     to ENTRY; CREATED when there was no config. Raises Unrewritable when the
     result would be anything else, NoTomlParser when it cannot be checked."""
     expected = {**table, "mcp_servers": {**table.get("mcp_servers", {}), SERVER: entry}}
-    return _parsed_back(_with_codex_entry(text, table, entry), expected.__eq__, created)
+    return _parsed_back(_with_codex_entry(text, table, entry), lambda after: _same(after, expected), created)
 
 
 def _with_codex_entry(text: str, table: dict, entry: dict) -> str:
@@ -128,7 +129,13 @@ def _trivia_start(text: str, start: int, end: int) -> int:
 def rewrite_vibe(text: str, table: dict, entry: dict, created: bool) -> str:
     """rewrite_codex, for Vibe's array of servers."""
     new = _with_entry(text, table, entry) if text.strip() else _table(entry)
-    return _parsed_back(new, lambda after: _parts(after) == ([entry], *_parts(table)[1:]), created)
+    return _parsed_back(new, lambda after: _same(_parts(after), ([entry], *_parts(table)[1:])), created)
+
+
+def _same(parsed: object, expected: object) -> bool:
+    """Whether two parsed TOML values are equal, NaN equal to NaN: `nan` is
+    a new float at each parse, and a float NaN is unequal to itself."""
+    return json.dumps(parsed, sort_keys=True, default=repr) == json.dumps(expected, sort_keys=True, default=repr)
 
 
 def _parsed_back(text: str, accepts: "Callable[[dict], bool]", created: bool) -> str:
