@@ -52,6 +52,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Database.execute_query`, `executeQuery`) instead of EXPLAIN; a caller
   that relied on EXPLAIN ANALYZE to perform a write performs it there.
 
+- **BREAKING (Python): `Collection.explain` and `GraphCollection.explain`
+  return `Database.explain`'s plan, and take `params`** (python,
+  2026-12-18). The handle built its own plan dict from the AST
+  (`build_explain_dict`) with four keys, on statistics it recomputed by
+  walking the column store on every call, and `GraphCollection.explain`
+  asked no read gate; so it could answer differently from
+  `Database.explain` for the same read. It was so in 8.2.0. After: the
+  statement is scoped to the handle (core's `Database::scope_handle_read`)
+  and planned by core's `Database::explain_query_with_params`, the method
+  behind `Database.explain`, so both return the same dict for the same
+  retargeted statement, through the same read gate and plan cache. Key
+  mapping: `tree`, `estimated_cost_ms`, `filter_strategy` and `index_used`
+  are unchanged; `cache_hit` and `plan_reuse_count` are new. The
+  statistics are the collection's stored ones (from `ANALYZE`), as
+  `Database.explain` uses, no longer a fresh walk per call. `explain(sql,
+  params=None)` takes the parameters `Database.explain` takes; a plan binds
+  none. A read of another collection, a write, `DESCRIBE` and `SHOW` are
+  refused as before. Migration: a caller that compared the dict's keys
+  with a fixed set of four adds the two cache keys; a caller of
+  `GraphCollection.explain` under an observer that denies the read now gets
+  the refusal `Database.explain` gives.
+
 - **BREAKING (core, Python, mobile, WASM, REST): a collection handle reads
   its own collection only, and `read_collections()` says which collections
   a statement reads** (core, Python, mobile, WASM, server, 2026-12-18). A

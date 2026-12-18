@@ -1145,13 +1145,27 @@ class Collection:
         """
         ...
 
-    def explain(self, query_str: str) -> Dict[str, Any]:
-        """Return execution plan for a VelesQL query.
+    def explain(
+        self, query_str: str, params: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """Return the execution plan of a read on this collection (EXPLAIN).
 
-        The plan is calibrated with this collection's indexed fields and
-        statistics: a SELECT whose WHERE targets an indexed field shows an
-        ``IndexLookup`` node and a MATCH reports a real traversal strategy.
-        Raises ``ValueError`` for a semantically invalid query.
+        The statement is retargeted onto this collection and planned by
+        :meth:`Database.explain`, so the two return the same dict for the
+        same retargeted statement: the plan is calibrated with this
+        collection's indexed fields and statistics (a SELECT whose WHERE
+        targets an indexed field shows an ``IndexLookup`` node) and goes
+        through the same plan cache. ``params`` are accepted for parity with
+        :meth:`Database.explain`; a plan binds none of them.
+
+        Returns:
+            Dict with keys ``tree``, ``estimated_cost_ms``,
+            ``filter_strategy``, ``index_used``, ``cache_hit``,
+            ``plan_reuse_count``.
+
+        Raises:
+            ValueError: For a statement this handle refuses (a write, a read
+                of another collection) or a semantically invalid one.
         """
         ...
 
@@ -2435,17 +2449,27 @@ class _GraphCollectionMembers:
         """
         ...
 
-    def explain(self, query_str: str) -> Dict[str, Any]:
+    def explain(
+        self, query_str: str, params: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
         """Return query execution plan (EXPLAIN).
 
-        MATCH queries report a real traversal strategy; a semantically
-        invalid query raises ``ValueError``.
+        The statement is retargeted onto this graph collection and planned
+        by :meth:`Database.explain`; MATCH queries report a real traversal
+        strategy. ``params`` are accepted for parity; a plan binds none.
 
         Args:
             query_str: VelesQL query string
+            params: Optional query parameters.
 
         Returns:
-            Dict with tree, estimated_cost_ms, filter_strategy, index_used
+            Dict with keys ``tree``, ``estimated_cost_ms``,
+            ``filter_strategy``, ``index_used``, ``cache_hit``,
+            ``plan_reuse_count``.
+
+        Raises:
+            ValueError: For a statement this handle refuses or a
+                semantically invalid one.
         """
         ...
 

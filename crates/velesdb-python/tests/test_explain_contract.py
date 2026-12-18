@@ -4,6 +4,9 @@
   answer the one table every surface shares:
   ``conformance/explain_contract_cases.json``
   (``docs/VELESQL_SPEC.md``, EXPLAIN).
+* ``Collection.explain`` and ``GraphCollection.explain`` are core's plan of the
+  statement retargeted onto the handle: the same dict as
+  ``Database.explain`` on that retargeted form, ``params`` included.
 """
 
 import json
@@ -25,6 +28,16 @@ pytestmark = pytest.mark.skipif(not VELESDB_AVAILABLE, reason="velesdb not built
 TABLE_PATH = (
     pathlib.Path(__file__).resolve().parents[3] / "conformance" / "explain_contract_cases.json"
 )
+PLAN_KEYS = {
+    "tree",
+    "estimated_cost_ms",
+    "filter_strategy",
+    "index_used",
+    "cache_hit",
+    "plan_reuse_count",
+}
+# What a plan says, as opposed to how it was obtained (cache bookkeeping).
+PLAN_CONTENT = ("tree", "estimated_cost_ms", "filter_strategy", "index_used")
 
 
 @pytest.fixture
@@ -128,3 +141,59 @@ def test_every_entry_point_answers_the_table(db):
         wrong += _case_mismatches(db, case, case.get("params", table["default_params"]))
     wrong += _writes_seen(db)
     assert not wrong, "\n".join(wrong)
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "SELECT * FROM docs WHERE x > 2 LIMIT 3",
+        "SELECT * FROM vectors WHERE x > 2 LIMIT 3",
+        "SELECT cat, COUNT(*) FROM vectors GROUP BY cat",
+        "MATCH (a)-[:REL]->(b) RETURN a, b LIMIT 5",
+    ],
+)
+def test_a_handle_s_explain_is_the_database_plan_of_the_retargeted_statement(db, written):
+    plan = db.get_collection("docs").explain(written)
+    retargeted = written.replace("FROM vectors", "FROM docs")
+    expected = db.explain(retargeted, params={"_collection": "docs"})
+    assert set(plan) == PLAN_KEYS
+    assert {k: plan[k] for k in PLAN_CONTENT} == {k: expected[k] for k in PLAN_CONTENT}
+
+
+def test_a_handle_s_explain_reads_the_database_plan_cache(db):
+    """A plan the database compiled for a read is the plan the handle's
+    explain() reports for the same read, from the same cache."""
+    sql = "SELECT * FROM docs WHERE x > 1 LIMIT 2"
+    docs = db.get_collection("docs")
+    assert docs.explain(sql)["cache_hit"] is False
+    db.execute_query(sql)
+    assert docs.explain(sql)["cache_hit"] is True
+
+
+def test_a_handle_s_explain_takes_params_like_the_database(db):
+    docs = db.get_collection("docs")
+    sql = "SELECT * FROM docs WHERE vector NEAR $v LIMIT 2"
+    with_params = docs.explain(sql, params={"v": [1.0, 0.0, 0.0, 0.0]})
+    without = docs.explain(sql)
+    assert set(with_params) == PLAN_KEYS
+    # A plan binds no parameter: the plan does not depend on them.
+    assert with_params["tree"] == without["tree"]
+    assert with_params["tree"] == db.explain(sql, params={"v": [1.0, 0.0, 0.0, 0.0]})["tree"]
+
+
+def test_a_handle_s_explain_still_shows_an_index_lookup(db):
+    db.execute_query("CREATE INDEX ON docs (cat)")
+    plan = db.get_collection("docs").explain("SELECT * FROM vectors WHERE cat = 'a' LIMIT 5")
+    assert "IndexLookup" in str(plan["tree"])
+
+
+def test_a_graph_handle_s_explain_is_the_database_plan(db):
+    graph = db.create_graph_collection("kg", dimension=4)
+    graph.upsert_node(1, {"_labels": ["Doc"]}, [1.0, 0.0, 0.0, 0.0])
+    graph.upsert_node(2, {"_labels": ["Doc"]}, [0.9, 0.1, 0.0, 0.0])
+    graph.add_edge({"id": 1, "source": 1, "target": 2, "label": "REL"})
+    sql = "MATCH (a)-[:REL]->(b) RETURN a, b LIMIT 5"
+    plan = graph.explain(sql, params={"unused": 1})
+    expected = db.explain(sql, params={"_collection": "kg"})
+    assert set(plan) == PLAN_KEYS
+    assert {k: plan[k] for k in PLAN_CONTENT} == {k: expected[k] for k in PLAN_CONTENT}

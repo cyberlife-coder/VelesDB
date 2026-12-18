@@ -7,9 +7,9 @@ use pyo3::prelude::*;
 use std::collections::HashMap;
 
 use crate::collection::query::{
-    build_explain_analyze_dict, build_explain_dict, convert_params, parse_read_only_velesql,
+    build_explain_analyze_dict, convert_params, parse_read_only_velesql, plan_to_dict,
     refuse_aggregation_ids, run_match_on, run_velesql_match, run_velesql_select,
-    run_velesql_select_ids, validate_query,
+    run_velesql_select_ids,
 };
 use crate::collection_helpers::core_err;
 use crate::graph_collection::PyGraphCollection;
@@ -125,38 +125,42 @@ impl PyGraphCollection {
 
     /// Return query execution plan (EXPLAIN).
     ///
+    /// Core plans it (``Database.explain``'s planner, `VELESQL_SPEC` EXPLAIN)
+    /// on the statement as this graph reads it, so the dict is the one
+    /// ``Database.explain`` returns for that statement: ``tree``,
+    /// ``estimated_cost_ms``, ``filter_strategy``, ``index_used``,
+    /// ``cache_hit``, ``plan_reuse_count``; a MATCH is planned with the
+    /// graph's live statistics.
+    ///
     /// Args:
-    ///     query_str: VelesQL query string
+    ///     query_str: VelesQL read statement.
+    ///     params: Optional query parameters. A plan binds none: one the
+    ///         statement names may be missing, one it does not name is
+    ///         ignored.
     ///
-    /// Returns:
-    ///     Dict with tree, estimated_cost_ms, filter_strategy, index_used
-    ///
-    /// The statement is the one `query` would run: a write, a read of
-    /// another collection or a `FROM` naming one raises, and `DESCRIBE` /
-    /// `SHOW` raise "nothing to plan". The observer's read gate is not asked:
-    /// this plan is built from the AST alone and touches no stored data, so
-    /// there is nothing to scope or leak (`explain_analyze` is gated).
-    #[pyo3(signature = (query_str))]
-    fn explain(&self, py: Python<'_>, query_str: &str) -> PyResult<Py<PyAny>> {
-        // The plan is of a read of this graph, as `query` runs it: a write,
-        // a read of another collection or a `FROM` naming one is refused
-        // (core's `Database::scope_handle_read`), and `DESCRIBE` / `SHOW`
-        // have nothing to plan (`velesql::ensure_plannable`).
+    /// Raises:
+    ///     ValueError: If the statement writes, reads another collection or
+    ///         names one in its ``FROM``, is ``DESCRIBE`` / ``SHOW`` (nothing
+    ///         to plan), or the read gate refuses it.
+    #[pyo3(signature = (query_str, params = None))]
+    fn explain(
+        &self,
+        py: Python<'_>,
+        query_str: &str,
+        params: Option<HashMap<String, Py<PyAny>>>,
+    ) -> PyResult<Py<PyAny>> {
+        // The plan is of a read of this graph, as `query` runs it (core's
+        // `Database::scope_handle_read`); core plans it, gate and EXPLAIN
+        // contract included, as for `Collection.explain`.
         let parsed = parse_read_only_velesql(query_str)?;
-        let parsed = self
-            .db
-            .scope_handle_read(&self.name, &parsed)
-            .and_then(|scoped| {
-                velesdb_core::velesql::ensure_plannable(&scoped)?;
-                Ok(scoped.into_owned())
-            })
-            .map_err(core_err)?;
-        validate_query(&parsed)?;
-        // GraphCollection does not expose the calibrated stats / indexed-field
-        // set publicly; MATCH still reports a real strategy via from_match's
-        // default graph stats.
-        let indexed = std::collections::HashSet::new();
-        build_explain_dict(py, &parsed, &indexed, None)
+        let rust_params = convert_params(py, params)?;
+        let plan = py.detach(move || {
+            self.db
+                .scope_handle_read(&self.name, &parsed)
+                .and_then(|scoped| self.db.explain_query_with_params(&scoped, &rust_params))
+                .map_err(core_err)
+        })?;
+        plan_to_dict(py, &plan)
     }
 
     /// Execute a query with instrumentation and return plan + actual stats (EXPLAIN ANALYZE).

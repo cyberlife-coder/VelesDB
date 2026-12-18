@@ -20,10 +20,10 @@ read gate. This module proves the rest of the Python read surface does too:
 * ``PyGraphCollection.schema`` / ``has_embeddings`` / ``__repr__`` — collection
   metadata reads gated the same way (#2589); ``name`` stays ungated like
   ``Collection.name``.
-* ``Collection.explain()`` is gated too: its plan is calibrated by
-  ``analyze()``, which walks the column store — a denied read must refuse
-  rather than leak the statistics. ``PyGraphCollection.explain()`` stays
-  ungated by design: it builds a plan and reads no data.
+* ``Collection.explain()`` / ``PyGraphCollection.explain()`` are
+  ``Database.explain`` of the retargeted statement, gated the same way: the
+  plan is calibrated by the collection's statistics, so a denied read must
+  refuse rather than leak them.
 * With no observer registered, every path behaves exactly as before
   (zero-overhead allow).
 """
@@ -163,21 +163,24 @@ def test_explain_analyze_deny_fails_closed():
 
 
 def test_explain_deny_fails_closed():
-    """``explain()`` calibrates the plan with ``analyze()``, which walks the
-    column store — a denied read must refuse rather than leak the statistics."""
+    """``explain()`` calibrates the plan with the collection's statistics —
+    a denied read must refuse rather than leak them."""
     with _Db(observer=_deny_reads) as db:
         collection = _seed(db)
         with pytest.raises(Exception):
             collection.explain("SELECT * FROM docs LIMIT 10")
 
 
-def test_graph_explain_stays_ungated_plan_only():
-    """``PyGraphCollection.explain()`` builds the plan from the AST alone —
-    no stats walk — so it stays ungated by design."""
+def test_graph_explain_is_gated_like_the_database_plan():
+    """``PyGraphCollection.explain()`` is ``Database.explain`` of the
+    retargeted statement, so it goes through the same read gate: a denied
+    read is refused, as it is on the database."""
     with _Db(observer=_deny_reads) as db:
         graph = _seed_graph(db)
-        plan = graph.explain("MATCH (n) RETURN n LIMIT 10")
-    assert "tree" in plan
+        with pytest.raises(Exception):
+            graph.explain("MATCH (n) RETURN n LIMIT 10")
+        with pytest.raises(Exception):
+            db.explain("MATCH (n) RETURN n LIMIT 10", params={"_collection": "kg"})
 
 
 # ---------------------------------------------------------------------------
