@@ -594,6 +594,43 @@ class ClineSharedSettingsTests(unittest.TestCase):
             del servers["velesdb-memory"]
             self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"mcpServers": servers}, path)
 
+    def wired_four_times(self, os_name: str, env: dict, config: Path) -> None:
+        """Plan and apply four times over; each run leaves our entry wired in
+        CONFIG and names no stale file, the runs after the first plan nothing."""
+        with unittest.mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home), **env}):
+            for run in range(4):
+                cline = next(h for h in mod.detect_harnesses(self.home, os_name, scan_cli=False)
+                             if h["name"] == "cline")
+                actions = mod._harness_actions([cline], "daemon", 18090)
+                with self.subTest(run=run):
+                    self.assertEqual(len(actions), 1 if run == 0 else 0, actions)
+                    if actions:
+                        self.assertNotIn("stale", mod._action_line(actions[0]))
+                        self.assertEqual(mod.wire_harness(cline, "daemon", None, 18090, {}, dry=False),
+                                         f"cline: wired http ({config})")
+                    entry = json.loads(config.read_text(encoding="utf-8"))["mcpServers"]["velesdb-memory"]
+                    self.assertEqual(entry["url"], self.URL)
+
+    def test_a_config_that_is_the_extension_s_file_is_no_legacy_file_of_itself(self):
+        # Cline's migration skips the extension's file when it is the shared one:
+        # read as both, the entry was written, then removed as stale, every other run
+        self.extension.parent.mkdir(parents=True)
+        for env in ({"CLINE_MCP_SETTINGS_PATH": str(self.extension)},
+                    {"CLINE_DATA_DIR": str(self.extension.parent.parent)}):
+            with self.subTest(env=env):
+                self.extension.write_text(json.dumps({"mcpServers": {"velesdb-memory": {"command": "/x"}}}),
+                                          encoding="utf-8")
+                self.wired_four_times("linux", env, self.extension)
+
+    def test_on_windows_the_same_file_is_matched_whatever_its_case(self):
+        storage = self.home / "AppData" / "Roaming"
+        code = storage / "Code" / "User" / "globalStorage" / "saoudrizwan.claude-dev" / "settings" / self.NAME
+        code.parent.mkdir(parents=True)
+        code.write_text(json.dumps({"mcpServers": {"velesdb-memory": {"command": "/x"}}}), encoding="utf-8")
+        named = Path(str(code).replace("Code", "CODE").replace("globalStorage", "GLOBALSTORAGE"))
+        self.wired_four_times("windows", {"APPDATA": str(storage), "CLINE_MCP_SETTINGS_PATH": str(named)}, named)
+        self.assertIn("velesdb-memory", json.loads(code.read_text(encoding="utf-8"))["mcpServers"])
+
 
 if __name__ == "__main__":
     unittest.main()

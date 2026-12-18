@@ -1523,7 +1523,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and removes a velesdb-memory entry left in every extension file that holds
   one (on Windows both the VS Code and the Cursor globalStorage), the rest of
   each file kept; when the shared file has no entry, the first of those is the
-  one it rewires. Cline before
+  one it rewires. An extension file that is the shared file itself
+  (`CLINE_MCP_SETTINGS_PATH` or `CLINE_DATA_DIR` pointing at it, any case on
+  Windows) is no legacy file, as Cline's migration skips it: the entry the
+  wizard writes there stays. Cline before
   v4.0.0 reads only the extension's file and is not supported: upgrade it
   before running the wizard.
 - **A home directory whose path contains `%` or `$` is scanned as it is**

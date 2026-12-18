@@ -173,6 +173,18 @@ def _existing_configs(harness: dict, home: Path, os_name: str, which: str) -> "l
     return [path for path in found if path.exists()]
 
 
+def _same_file(path: Path, config: "Path | None", os_name: str) -> bool:
+    """Whether PATH, a legacy candidate, is CONFIG itself (Cline's shared
+    file moved onto the extension's): never a legacy file, as Cline's
+    migration skips it. Windows paths match whatever their case."""
+    if config is None:
+        return False
+    if config.exists() and path.samefile(config):
+        return True
+    fold = str.casefold if os_name == "windows" else str
+    return fold(os.path.abspath(path)) == fold(os.path.abspath(config))
+
+
 def default_config(harness: dict, home: Path, os_name: str) -> "Path | None":
     """Where the config of a harness that has none is created: its first
     candidate for OS_NAME that names a path. The one owner of default
@@ -186,26 +198,34 @@ def _detected_harness(harness: dict, home: Path, os_name: str, scan_cli: bool) -
     file: nothing to wire. An installed harness without a config file gets
     the path apply creates it at."""
     existing = _harness_config(harness, home, os_name)
-    legacies = _existing_configs(harness, home, os_name, "legacy")
+    config_path = existing or default_config(harness, home, os_name)
+    found = _existing_configs(harness, home, os_name, "legacy")
     claude_json = _claude_json(harness, home)
     read_path = claude_json or existing
-    installed = _is_installed(harness, read_path or next(iter(legacies), None), scan_cli)
+    installed = _is_installed(harness, [read_path, *found], scan_cli)
     if not installed and harness["cli"] is None:
         return None
-    config_path = existing or (default_config(harness, home, os_name) if installed else None)
+    config_path = config_path if installed else None
     return {
         "name": harness["name"],
         "kind": harness["kind"],
         "skills": harness["skills"],
         "installed": installed,
         "config": str(config_path) if config_path else None,
-        **_read_fields(harness["kind"], read_path, legacies),
+        **_read_fields(harness["kind"], read_path, _legacy_files(found, config_path, os_name)),
         **_claude_fields(claude_json),
     }
 
 
-def _is_installed(harness: dict, read_path: "Path | None", scan_cli: bool) -> bool:
-    return (read_path is not None and read_path.exists()) or (scan_cli and _cli_on_path(harness))
+def _is_installed(harness: dict, files: "list[Path | None]", scan_cli: bool) -> bool:
+    """Whether one of FILES, the harness's config or legacy files, exists, or
+    its CLI is on PATH when SCAN_CLI."""
+    return any(path is not None and path.exists() for path in files) or (scan_cli and _cli_on_path(harness))
+
+
+def _legacy_files(found: "list[Path]", config: "Path | None", os_name: str) -> "list[Path]":
+    """FOUND, the harness's existing legacy files, without CONFIG itself."""
+    return [path for path in found if not _same_file(path, config, os_name)]
 
 
 def _claude_fields(claude_json: "Path | None") -> dict:
