@@ -10,22 +10,35 @@ name: Publish MCPB to MCP Registry
 # it supports npm/pypi/nuget/oci/mcpb. mcpb (a GitHub-release binary bundle) is
 # the on-brand path for a single offline Rust binary — no Node, no Docker.
 #
-# Triggers: velesdb-memory-vX.Y.Z tags, or manual workflow_dispatch with a
-# version that already has a matching git tag / release.
+# Triggers: called by release-memory.yml (`publish-mcpb`) once that release's
+# upgrade guard has passed -- never on the tag push itself, which ran this in
+# parallel with the guard and published to the MCP registry whatever the guard
+# said -- or a manual workflow_dispatch that re-packages a final version whose
+# velesdb-memory-vVERSION release-memory.yml run succeeded on that commit
+# (the check's --final and --train-run).
 
 on:
-  push:
-    tags:
-      - 'velesdb-memory-v[0-9]+.[0-9]+.[0-9]+'
+  workflow_call:
+    inputs:
+      version:
+        description: 'velesdb-memory version to package as mcpb, e.g. 0.2.0'
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       version:
         description: 'velesdb-memory version to (re)package as mcpb, e.g. 0.2.0 (a velesdb-memory-vVERSION tag/release must exist)'
         required: true
 
+# Read-only by default: only release-and-publish holds the write credentials.
 permissions:
-  contents: write   # create/update the GitHub Release and upload .mcpb assets
-  id-token: write   # GitHub OIDC for mcp-publisher (proves io.github.cyberlife-coder/*)
+  contents: read
+
+# A publish of a version is queued behind another of the same version, never
+# cancelled halfway through.
+concurrency:
+  group: release-mcpb-${{ inputs.version }}
+  cancel-in-progress: false
 
 env:
   # rustup never installs a toolchain on its own: a Rust call reached before the
@@ -38,21 +51,36 @@ jobs:
   version:
     name: Resolve version
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    # Only what the check wrote, on a pass only: every push reads these.
     outputs:
       version: ${{ steps.v.outputs.version }}
       tag: ${{ steps.v.outputs.tag }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # `inputs.version` under both triggers. Not `github.event_name`: inside
+      # a called workflow it is the caller's event (`push` on a tag).
       - id: v
         shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="${{ github.event.inputs.version }}"
-          else
-            VERSION="${GITHUB_REF#refs/tags/velesdb-memory-v}"
-          fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=velesdb-memory-v$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Resolved velesdb-memory version: $VERSION"
+          set -euo pipefail
+          # Before anything is built or pushed: the version is this tree's
+          # memory crate version and its velesdb-memory-v tag names the
+          # checked-out commit (a manual dispatch from any other commit, or
+          # with a leading v, stops here). Every push waits for this job's
+          # success (scripts/tests/test_release_publish_gates.py) and reads
+          # the version it wrote. --final: the MCP registry takes no
+          # pre-release. --train-run: dispatched alone, it follows only the
+          # train's successful run for this tag on this commit (release-memory.yml).
+          git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" 'refs/tags/velesdb-memory-v*' > "$RUNNER_TEMP/tags.txt"
+          python3 scripts/check-release-version.py --train memory --version "$VERSION" --tags-file "$RUNNER_TEMP/tags.txt" --final --train-run
 
   build:
     name: Build mcpb (${{ matrix.target }})
@@ -161,13 +189,21 @@ jobs:
   release-and-publish:
     name: Release bundles + publish server.json
     needs: [version, build]
+    if: needs.version.outputs.version != ''
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # create/update the GitHub Release and upload .mcpb assets
+      id-token: write   # GitHub OIDC for mcp-publisher (proves io.github.cyberlife-coder/*)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download all bundles
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          # Called from release-memory.yml, this job shares the caller's run:
+          # without a pattern it would also download that run's npm bindings,
+          # daemon archives and wizard builds.
+          pattern: mcpb-*
           path: bundles
           merge-multiple: true
 

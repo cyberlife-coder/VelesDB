@@ -1604,6 +1604,108 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   own description, and `ef_search`'s says it wins over `mode` and states
   the range read from core's `MIN_EF_SEARCH` / `MAX_EF_SEARCH`.
 
+- **CI: a scheduled run no longer re-tests a commit that already passed**
+  (CI, 2026-12-17). `perf-gate-e2e` and `tsan-concurrency` ran night after
+  night on an unchanged `develop`, green every time. The
+  scheduled workflows (`perf-gate-e2e`, `bench-sift1m-nightly`,
+  `tsan-concurrency`, `registry-drift`, `quality-deep`, `feature-powerset`,
+  `bench-scalability`) now start with a `schedule-gate` job
+  (`.github/workflows/schedule-gate.yml`, rule in
+  `scripts/ci_schedule_skip.py`): on a `schedule` event, every other job is
+  skipped when the commit is the head of the workflow's last completed
+  scheduled run on the same branch and that run succeeded, and the job
+  summary names the commit and links that run. A failed or cancelled last
+  run, a re-run, any other event and an unreadable API all run. `codeql`
+  keeps its weekly run on unchanged code: applying newly released queries is
+  its purpose. To test an unchanged commit anyway, use `workflow_dispatch`.
+
+- **Release: nothing publishes past a train's pre-publish gate** (CI,
+  2026-12-17). In `release-memory.yml`, npm, the release notes and the
+  daemon-archive and wizard assets of the GitHub Release published even when
+  the Upgrade Guard failed (only the crates.io job waited for it), and
+  `release-mcpb.yml` started on the tag push in parallel with the guard and
+  published to the MCP registry whatever it said. In `release.yml`, the GitHub
+  Release read every need through `always()` except `validate-all`, and
+  `docker-publish.yml` pushed images on the tag in parallel with it (and
+  pushed none for a tag created by `tag-release.yml`). Now every publishing
+  job of the memory train waits for `upgrade-guard` and every one of the
+  workspace train for `validate-all`; `release-mcpb.yml` and
+  `docker-publish.yml` are called by their train behind that gate (each keeps
+  a manual dispatch), `tag-release.yml` no longer dispatches
+  `release-mcpb.yml` itself, and `scripts/tests/test_release_publish_gates.py`
+  refuses a publishing job that can run past the gate -- directly, or through
+  a job it needs that runs past it -- and a publisher outside the trains
+  started by a tag push, a `release` event or a `workflow_run` of a release
+  workflow. Image tags now come from the version `validate` checked, passed
+  as `docker-publish.yml`'s `version` input, never from the ref: a branch
+  dispatch of the release tags its image correctly. A pre-release image gets
+  only its own pre-release tag. `release-mcpb.yml`, which shares its
+  caller's run, downloads only the `mcpb-*` bundles, not every artifact of
+  that run. Before any push, every publisher of a version runs
+  `scripts/check-release-version.py`, and every push needs it to have
+  succeeded. It ties the version to a commit: the checked-out commit must be
+  the one the version's own tag names (`vX.Y.Z`, `velesdb-memory-vX.Y.Z`,
+  annotated tags followed), and it refuses when that tag is absent, when the
+  tag list is empty or unreadable, or when the tag names another commit --
+  a manual `docker-publish.yml` dispatch could tag any tree as an
+  already-released version, `develop` right after a release included. It
+  also refuses a version that is not strict SemVer (a leading `v`, a leading
+  zero) or whose `X.Y.Z` is not the checked-out tree's, for a pre-release
+  too. A memory pre-release's GitHub Release is created as a pre-release and
+  publishes no daemon or wizard archive. The GHCR
+  `latest` tag and the GitHub Release's "latest" move only to the highest
+  final release, never to a backport, and a publish is queued, never
+  cancelled midway. The suite also reads `on:` in its scalar and list forms,
+  counts a `create` event as following a release, follows local composite
+  actions, takes a remote reusable workflow as a publisher, counts more
+  registry and release writers, and refuses a `continue-on-error` or `if:`
+  on the gate jobs and their steps. A publisher is any job holding a publish
+  credential -- a write permission on `contents`, `packages`, `id-token`,
+  `attestations`, `pages` or `deployments`, a secret other than
+  `GITHUB_TOKEN`, or an `environment:` -- with the recognised publish
+  commands as a second signal only, and every workflow must declare its
+  `permissions:`; `registry_package`, `repository_dispatch`, `deployment` and
+  `deployment_status` count as following a release. Any reference to a secret
+  counts, a workflow-level `env`, `toJSON(secrets)` and a computed
+  `secrets[...]` name included, and so does `actions: write`, which starts
+  any workflow: a job holding a credential starts no workflow but a train,
+  named by its file. The release-version check is the one producer of the
+  version every push consumes -- it writes the version, its tag, the
+  pre-release flag and `latest` on a pass only, and every push reads them --
+  so a refusal swallowed by its caller leaves nothing to push. No registry
+  takes a pre-release, and `release-mcpb.yml` refuses one on its own
+  dispatch. `docker-publish.yml` and `release-mcpb.yml` dispatched alone
+  publish only after a run of their train file for that version's own tag
+  concluded success on that commit (read-only `gh api`, the train's own
+  endpoint): an rc's success does not release its final. A failed train is
+  re-run while GitHub allows it, otherwise dispatched from the tag with only
+  the missing `publish_*` inputs on -- never bypassed. A pre-release
+  publishes nothing outside GitHub: every credential-holding job of a train
+  is final-only unless declared, with its reason, the credentials it may hold
+  and the publish commands it may carry, the jobs it calls included at any
+  depth. A publisher's YAML names no version but the check's output, which
+  runs last in a job nothing skips: each reference it makes is a literal
+  path its context allows (a status, a named output, a declared boolean
+  input, a variable the YAML defines, a `github` scalar naming no commit,
+  ref or version); any X.Y.Z in its YAML text outside `uses:` is refused,
+  tool pins, comments and heredoc bodies included (a tool is pinned by
+  `uses:` SHA or installed in a build job); every job-level `uses:` is a call
+  in the one spelling the walker follows, and a call reaching a publisher
+  reaches a workflow with its own check. `secrets.*` is judged by the
+  credential rule. Another job's or a step's output reaches a publisher
+  only from the check, from `docker/metadata-action` whose every tag rule
+  takes that output, or where it is declared with the action producing it.
+  A download in a called workflow sets only `name`, `pattern`, `path` and
+  `merge-multiple`, and names one literal artifact or its declared prefix.
+  The rules read the YAML text: a version assembled by an expression or by
+  shell expansion (command substitution, parameter and arithmetic
+  expansion, quoting), or passed through `GITHUB_ENV`/`GITHUB_OUTPUT`, is
+  not read; the authority is the check, which binds HEAD to the tag commit.
+  The Docker image is pushed with `packages:
+  write` alone: its BuildKit provenance and SBOM need no OIDC token and no
+  artifact attestation. The workflow tests read YAML strictly, refusing a
+  duplicate key and keys that differ only in case.
+
 ### Added
 
 - **`EXPLAIN MATCH …` and `EXPLAIN SELECT EDGES …` parse, through the
@@ -2067,6 +2169,256 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   beside the complete list clap prints from the enum. Both are corrected, as
   are the two export examples of the CLI command reference, which used
   `--output` for the file.
+
+- **The install wizard reads Claude Code's entry from HOME, without running
+  `claude`** (install wizard, 2026-12-18). Detection ran
+  `claude mcp list --scope user`, an option `claude mcp list` does not have: the
+  command always failed, so the wizard never saw a velesdb-memory entry in
+  Claude Code and planned every Claude Code wiring as `absent`. It ran whenever
+  a `claude` was on `PATH`, even under `--no-cli-scan` and whatever `--home`
+  named. The entry is now read from `<home>/.claude.json`'s top-level
+  `mcpServers`, the user scope `claude mcp add --scope user` writes; a project's
+  own servers (under `projects`) are not the user scope. When `--home` is the
+  home of the account running the wizard and `CLAUDE_CONFIG_DIR` is set,
+  `.claude.json` is read from inside that directory, where Claude Code keeps it.
+  Claude Code counts as installed when that file exists, also under
+  `--no-cli-scan`. A local-scope entry (`projects.<path>.mcpServers`) takes
+  precedence in its project and is left as it is: the plan warns about it,
+  naming the projects. When the `claude` CLI is not on `PATH`, the plan says so
+  and skips Claude Code. Apply runs the CLI by the path `PATH` resolves it to
+  (`claude.cmd` on Windows); a failed `claude mcp add` after the `remove` puts
+  the previous entry back with `claude mcp add-json`, and a CLI that times out
+  or vanished fails Claude Code only, where it used to crash the apply. Likewise
+  an error writing a config file (its folder, the backup, the temporary file,
+  the replace) fails that harness only, with the error, and the others are still
+  wired. When the CLI is a `.cmd` or `.bat` shim, which runs through cmd.exe, a
+  variable, path or argument holding one of `% & ^ | < > " !` (the store path,
+  the binary path apply may install, the user's own variables and arguments)
+  refuses Claude Code by name in the plan, so apply changes nothing, with the
+  remedy (remove it, or put the native `claude.exe` first on `PATH`): no cmd.exe
+  quoting keeps them literal. A previous entry holding one is shown to re-add
+  by hand instead of being restored through the shim. The plan shows the exact
+  `claude mcp add` command apply runs, variables and arguments included, where
+  it used to show a generic one.
+- **"Already wired" means wired to this daemon** (install wizard, 2026-12-18).
+  An `http` entry counts as wired only when it points at this daemon's
+  `https://127.0.0.1:<port>/mcp`; one pointing anywhere else, such as the
+  previous port after `--port` changed, is rewired, and the plan names both
+  URLs, `http (<old>)->http (<new>)`. An `sse` entry is rewired to streamable
+  HTTP whatever its URL (`sse->http`): the daemon does not speak SSE.
+- **The install wizard's plan is what `--apply` does** (install wizard,
+  2026-12-18). Each installed harness is planned `wire`, `create`, `skip` or
+  `refuse`, and apply follows the plan harness by harness:
+  - `refuse`: a config the wizard cannot read (not UTF-8, not valid JSON or
+    TOML, a root or server table of the wrong type), or one the plan rewrites
+    that it would not replace (a symlink or a hard-linked file, whose link the
+    replace would cut, a file it cannot write, a folder
+    where it cannot create the file it swaps in; a config the plan leaves as
+    it is, such as one already wired, is never refused). Apply then refuses
+    the whole plan before any step:
+    no Ollama, no binary, no daemon, no other harness. Such a config used to
+    crash the wizard, read as `absent`, or be refused only when its turn to be
+    written came.
+  - `skip`, with the reason: a config the wizard reads but cannot rewrite in
+    place (a JSON key written twice, two velesdb-memory servers in Vibe's
+    config, a Codex server written as an inline table),
+    found by building the rewrite in memory when the plan is made; a TOML
+    config where Python has no TOML parser (before 3.11; the packaged wizard
+    has one), with the remedy; a missing `claude` CLI. The other harnesses are
+    wired.
+  - `create`: a harness found by its CLI without a config file. Its config is
+    created where the harness reads it, folders included, with the mode a new
+    file of the user's gets (0666 less the umask). It used to be planned as a
+    wiring and skipped at apply.
+  In daemon mode the wizard runs `install-memory-daemon.sh|.ps1` with the new
+  `--no-wire` (`-NoWire`) switch, which wires no client: the wizard is the
+  only writer of the harness configs, where the installer used to configure
+  five clients before the wizard wrote their configs again. The switch
+  refuses `--uninstall` and `--wire-only` (`-Uninstall`, `-WireOnly`), which
+  contradict it, before any step.
+- **A wizard rewrite changes the velesdb-memory entry and nothing else**
+  (install wizard, 2026-12-18). JSON configs are read with comments and trailing
+  commas (Zed's `settings.json` and OpenCode's config are JSONC: Zed's, with its
+  default comments, used to be refused) and the entry is spliced in place, in
+  the file's own indentation, where the whole file used to be re-rendered
+  without its comments. A comment belongs to the member whose line it ends:
+  removing a stale entry keeps every other comment and every byte outside the
+  entry (the user's trailing comma, a one-line object's spacing), and a new
+  entry goes after the previous member's own comment. An empty JSON config, or
+  one of comments only, is an empty document: read as holding no entry (it used
+  to be refused) and written with its comments kept. An entry that cannot be
+  written as UTF-8 (a variable or path of undecodable bytes) refuses its harness
+  by name, where it used to stop the wizard with a traceback. TOML tables are
+  found by their parsed header, however it is spelled and never inside a string:
+  Codex's entry is its `[mcp_servers.velesdb-memory]` table with its sub-tables
+  (the `.env` one `codex mcp add --env` writes used to be refused), and Vibe's
+  is the server whose parsed name is `velesdb-memory`, in `[[mcp_servers]]`
+  tables or an inline array. A UTF-8 BOM, CRLF line endings and the comments and
+  blank lines around the entry are kept, where a TOML rewrite dropped the
+  comments and blank lines between the entry and the next table: a comment
+  holding U+2028 or U+0085 included (only `\n` ends a TOML line), and never a
+  line of a multi-line string that starts with `#`. The wizard owns the entry's
+  transport fields only: a rewire drops the fields of the transport it leaves
+  and keeps the user's own (`enabled`, timeouts, `cwd` while the entry stays
+  stdio, `autoApprove`, ...), and a stdio rewire keeps the user's arguments and
+  environment variables; a field the rewire sets again keeps its place, so
+  rewiring an entry the wizard wrote gives back the same bytes (Cline's,
+  OpenCode's and Vibe's moved a field on a second run). Every rewrite is parsed
+  back and written only when it is the intended entry with the rest unchanged (a
+  `NaN` or TOML `nan` elsewhere in the config counts as unchanged); one backup,
+  the newest, is kept beside the config, as `<name>.velesdb-wizard.bak.<ns>`:
+  the wizard prunes its own backups only, never the installer's
+  `<name>.bak.<epoch>` or the user's. TOML values come from one renderer, which
+  quotes a key that is not bare and escapes control characters. Zed gets its
+  documented flat `command`/`args`/`env` entry. OpenCode's entry is read and
+  rewritten where it lives: in its native V2 `mcp.servers` when that holds it
+  (V2 wins over V1, and a stale V1 copy of it is removed in the same write),
+  else in the V1 `mcp.<name>` form every OpenCode version reads, where a new
+  entry goes too. OpenCode's remote entry says `oauth: false`: OpenCode turns
+  OAuth on for remote servers by default and the daemon has none, so an entry
+  with OAuth on is rewired (`http+oauth->http`). One rule holds for every
+  client, both Cline forms included: a rewire to another origin (scheme, host,
+  port) drops every credential bound to the old URL — `headers`, Codex's
+  `bearer_token_env_var` and `http_headers`, Vibe's `api_key_*`, Cline's and
+  Cursor's OAuth settings, OpenCode's `identity` (whose token it sends as a
+  bearer token) — so the local daemon is never sent a foreign credential; a
+  rewire within the same origin keeps them. The origin is read strictly:
+  an `http` or `https` authority of `host[:port]` alone, with a valid host and
+  port, then any path, query or fragment. An old URL with another scheme,
+  anything else in its authority (userinfo, percent-encoding), or a backslash,
+  whitespace, ASCII control character or DEL anywhere has none and loses its
+  credentials. Where the wizard and a
+  WHATWG parser (Node, Electron, Zed) could read a URL apart, as with
+  `https://evil.example\@127.0.0.1:18090/mcp`, the difference can only drop
+  a credential, never keep one. A Cline entry naming both a nested
+  `transport` and a top-level `url` or `headers`, which Cline's loader may
+  read through its legacy schema, has no origin either: it is never counted
+  as wired, and its rewire keeps none of its credentials. Claude Code,
+  rewired by `claude mcp remove` and `claude mcp add` with the URL alone,
+  loses its entry's headers on every rewire, within the same origin too: the
+  safe direction.
+- **Each client gets the entry it reads** (install wizard, 2026-12-18). Every
+  JSON client used to get `{"url", "type": "http"}` in daemon mode. Claude
+  Desktop never reads a URL entry, so the wizard replaced the working
+  `mcp-remote` bridge `install-memory-daemon` writes with one Desktop ignored.
+  Each client now has its own entry (`wizard_entries.SHAPES`): Claude Desktop
+  gets the installer's bridge (npx, the pinned `mcp-remote@0.1.38`, the daemon's
+  CA in `NODE_EXTRA_CA_CERTS`), and is skipped with the reason when Node.js
+  20.18.1+ is missing. The plan runs `node --version` once, lists it among the
+  checks it ran (`Vérifié: claude-desktop: ...`), and apply wires with the
+  bridge the plan found. Windsurf gets `serverUrl`, Devin `transport: "http"`,
+  Cline `type: "streamableHttp"` or `type: "stdio"`, the two shapes its loader
+  accepts, Cursor its documented `url`. Cline's nested `{"transport": {"type",
+  "url"|"command"}}` form is read as the flat one: a stdio rewire keeps the
+  arguments, environment and `cwd` set in either, and the rewired entry is flat,
+  never the nested form beside it; `transportType`, the form before `type`, is
+  dropped by either rewire. A bridge to this daemon counts as wired and is left
+  as it is; an entry in a form its client does not run is rewired
+  (`unread-url`), its stale fields dropped. A contract test pins the wizard's
+  entries to the shell installer's, and another to the one table of daemon
+  entries in `MCP_SERVER_SETUP.md`, which showed Cline a `type: "http"` entry it
+  reads as legacy SSE; the table has a row for every client the wizard writes
+  (Codex and Vibe included), each checked against the wizard's entries.
+- **Each config is found where its client reads it** (install wizard,
+  2026-12-18). The config paths were one list for every OS, and the variables
+  that move a config were not read: Codex's `CODEX_HOME`, Zed's and OpenCode's
+  `XDG_CONFIG_HOME`, OpenCode's `OPENCODE_CONFIG_DIR`. OpenCode's
+  `opencode.jsonc` was not found, so a second `opencode.json` was created beside
+  it, and OpenCode on Windows was looked for under `%APPDATA%`, where it keeps
+  nothing. Each client now has its paths per OS, from its documentation,
+  variables included; a variable's value is trimmed, and an empty or
+  whitespace-only one is unset. The variables describe the
+  account running the wizard: with an explicit other `--home`, every path,
+  `%APPDATA%` included, derives from that home.
+- **Devin's entry is written to `mcp_config.json`** (install wizard and
+  `install-memory-daemon.sh|.ps1`, 2026-12-18). Since v3000.3 Devin reads its
+  MCP servers from `~/.config/devin/mcp_config.json`
+  (`%APPDATA%\devin\mcp_config.json`) and moves the `mcpServers` it finds in
+  `config.json` there at startup; both writers wrote `config.json`. They now
+  write `mcp_config.json`, without `config.json`'s `version` envelope, and
+  remove a velesdb-memory entry left in `config.json`, the rest of that file
+  (its version, hooks and other servers) kept, so Devin does not move the stale
+  copy back; uninstall removes it from both. The wizard reads both files: an
+  entry left only in `config.json` is the one it rewires, its user fields kept,
+  the plan names the stale entry it removes, and a `config.json` it cannot read
+  (Devin's, or a Cline extension file) is a named warning of the plan (`a stale
+  velesdb-memory entry may remain in <path> — <reason>`) while the client is
+  wired, never a refusal of the plan. Devin before v3000.3 reads only
+  `config.json` and is not supported: upgrade it before running the wizard or
+  the installers.
+- **`install-memory-daemon.ps1` needs PowerShell 7, as its guide says**
+  (2026-12-18). The guide asks for PowerShell 7+, but the wizard fell back to
+  Windows PowerShell 5.1 when `pwsh` was missing. The script now says
+  `#Requires -Version 7.0`, which PowerShell enforces by name, and the wizard
+  runs it with `pwsh` only, saying so when it is missing.
+- **`install-memory-daemon.ps1` writes a JSON config whole** (2026-12-18). Every
+  JSON config it edits (Claude Desktop's, Windsurf's, Devin's, and on uninstall)
+  goes through one writer: `ConvertTo-Json -Depth 100`, where `-Depth 10` turned
+  anything nested deeper into a flattened string, and a document nested deeper
+  than 100 levels is refused by name and left as it is, with no `.bak` beside
+  it: the backup is made once the document is known to be written whole. It is
+  written as UTF-8 without BOM, and a missing config is no longer created before
+  it is known to be writable. Both installers report a Devin `config.json` they
+  cannot parse by name, in the wizard's words (`devin: wired …; a stale
+  velesdb-memory entry may remain in <path> — it is not valid JSON; remove it by
+  hand if it is there`).
+- **`install-memory-daemon.sh` keeps a JSON config's mode and refuses a
+  symlinked one** (2026-12-18). It replaced Windsurf's, Claude Desktop's and
+  Devin's config with a file `mktemp` created in `/tmp`: the config came back
+  `0600` whatever its mode, and a symlinked config became a plain file, cut
+  from its target. The new file is now created beside the config with its
+  mode, and a symlinked config is refused by name (`refused: <path> is a
+  symlink — refusing to touch it`), as the wizard refuses one; uninstall
+  leaves a symlinked config to be cleaned by hand. A symlinked Devin
+  `config.json` and an uninstalled config are named only when they hold a
+  velesdb-memory entry; uninstall rewrites only a config that holds one.
+- **`install-memory-daemon.sh|.ps1` sum up each client as it ended**
+  (2026-12-18). The summary printed `<client>: wired` for every client not
+  skipped, also one whose config was refused (not valid JSON, too deep to
+  write whole), whose write failed, or whose Claude Desktop bridge was not
+  written for want of Node.js. Each client now has one outcome record —
+  `wired → <path>`, `refused: <reason>`, `skipped (<reason>)`, `not wired
+  (<reason>)`, with `its stale entry removed from <path>`, `stale entry left
+  in <path>` or `a stale velesdb-memory entry may remain in <path>` appended
+  for Devin — printed in the log when its wiring ends
+  and again by the summary; a client that recorded none is `not wired`.
+- **Cline's entry is written to its shared settings file** (install wizard,
+  2026-12-18). Cline v4.0.0 reads its MCP servers only from its shared
+  `cline_mcp_settings.json`, found in Cline's own order: the file
+  `CLINE_MCP_SETTINGS_PATH` names, else `$CLINE_DATA_DIR/settings/`, else
+  `${CLINE_DIR:-~/.cline}/data/settings/`, each value trimmed. The VS Code
+  extension moves its legacy files there once and no longer reads them: those
+  of Cline's own `getLegacyMcpSettingsSources`, the globalStorage
+  `cline_mcp_settings.json` of the editor it runs in (VS Code or Cursor, on
+  every OS) and `~/Documents/Cline/MCP/cline_mcp_settings.json`. The wizard
+  writes the shared file, created if missing, and removes a velesdb-memory
+  entry left in every legacy file that holds one, the rest of each file kept;
+  when the shared file has no entry, the first of those is the one it
+  rewires. An extension file that is the shared file itself
+  (`CLINE_MCP_SETTINGS_PATH` or `CLINE_DATA_DIR` pointing at it, any case on
+  Windows) is no legacy file, as Cline's migration skips it: the entry the
+  wizard writes there stays. While Cline holds the `<file>.lock` directory it
+  writes its settings under, the plan refuses Cline by name (`Cline is writing
+  its settings`) and apply writes nothing there; a lock beside a legacy file
+  leaves only that file's cleanup, a named warning of the plan. A lock older
+  than Cline's 10 s stale window was left by a crash and holds nothing back:
+  beside the shared file it is named, and Cline takes it over on its next
+  write; beside a legacy file, which Cline no longer writes and so never
+  takes over, it is named to remove by hand. Cline before v4.0.0 reads
+  only the extension's file and is not supported: upgrade it
+  before running the wizard.
+- **A home directory whose path contains `%` or `$` is scanned as it is**
+  (install wizard, 2026-12-18): every config under it used to be skipped as an
+  unresolved variable, or had the `$NAME` in its path replaced by that
+  variable's value.
+- **The wizard's tests never run a real harness CLI** (install wizard tests,
+  2026-12-18). Every test module under `scripts/tests` runs with a shim for each
+  harness CLI first on `PATH`, and a discover run ends with a check that fails
+  when a test reached one; the installer's uninstall test unwires through fake
+  `claude` and `codex` instead of the developer's own. The wizard's test
+  modules, the packaging tests that run the bundled wizard included, also share
+  one scratch `HOME` with every variable that moves a client's config unset, so
+  no test reads the developer's own configs.
 
 - **A vector write behind an unreplayable WAL survives the next open** (core,
   2026-12-13). A `vectors.wal` in which the scan from its first byte

@@ -34,6 +34,14 @@ env:
   RECALL_MIN: 0.95
 
 jobs:
+  # Skips every other job on a scheduled run whose commit the last scheduled
+  # run already passed (scripts/ci_schedule_skip.py owns the rule).
+  schedule-gate:
+    uses: ./.github/workflows/schedule-gate.yml
+    permissions:
+      actions: read
+      contents: read
+
   # ===========================================================================
   # Scheduled 100K-scale recall validation (QUALITY_BAR.md Gate 1 at scale)
   #
@@ -45,7 +53,8 @@ jobs:
   # ===========================================================================
   recall-100k:
     name: Scheduled Recall ≥ 0.95 (100K/384D)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: schedule-gate
+    if: ${{ !cancelled() && needs.schedule-gate.outputs.skip != 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -136,7 +145,8 @@ jobs:
   # ===========================================================================
   recall-100k-rust:
     name: Scheduled Rust 100K recall (Fast/Balanced/Accurate/Perfect)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: schedule-gate
+    if: ${{ !cancelled() && needs.schedule-gate.outputs.skip != 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

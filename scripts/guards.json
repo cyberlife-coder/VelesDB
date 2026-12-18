@@ -388,6 +388,166 @@
       ]
     },
     {
+      "script": "scripts/check-release-version.py",
+      "purpose": "Before any push, a publisher that takes a version refuses one that is not the checked-out commit's: strict SemVer with no leading v, X.Y.Z of the train manifest, and the version's tag peeled to the checked-out commit (missing, empty or unreadable tags refuse); with --final a pre-release, and with --train-run a side publisher dispatched alone unless a run of its train file for that version's tag concluded success on that commit. Only on a pass does it write the version, tag, pre-release flag and whether it moves `latest` (only the highest final tag of its train): it is the one producer of the version every push consumes.",
+      "workflow": ".github/workflows/release.yml",
+      "job": "validate",
+      "required": false,
+      "mode": "strict",
+      "self_test": "scripts.tests.test_check_release_version",
+      "self_test_required": true,
+      "blind_spot": {
+        "issue": null,
+        "summary": "Runs only in the release workflows (release.yml and release-memory.yml `validate`, docker-publish.yml `check`, release-mcpb.yml `version`), not in CI Success: a release is when the version exists. scripts.tests.test_release_versions pins that every check step reads the tags under `set -euo pipefail` with no `||` and no `--head`, that its job exports only what it wrote, that every push reads that output, that every credential-holding job of a train is final-only unless declared, that the check is the last step of a job nothing skips or tolerates, and that the side publishers pass --train-run; scripts.tests.test_release_publish_gates pins that the pushes inside docker-publish.yml and release-mcpb.yml wait for that job's success; scripts.tests.test_release_version_sources pins that a publisher's YAML names no version but that output (any X.Y.Z in a publisher's YAML text outside `uses:` is refused; a version assembled by an expression or by shell expansion -- command substitution, parameter and arithmetic expansion, quoting -- or passed through GITHUB_ENV/GITHUB_OUTPUT is left to the check, which binds HEAD to the tag commit)."
+      },
+      "must_refuse": [
+        {
+          "vector": "develop right after the 8.2.0 release: its workspace says 8.2.0 too, but the v8.2.0 tag names another commit — the re-tag the commit tie exists for",
+          "files": {
+            "Cargo.toml": "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"8.2.0\"\n",
+            "tags.txt": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\trefs/tags/v8.2.0\n"
+          },
+          "accepts": {
+            "Cargo.toml": "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"8.2.0\"\n",
+            "tags.txt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/tags/v8.2.0\n"
+          },
+          "argv": [
+            "--train",
+            "workspace",
+            "--version",
+            "8.2.0",
+            "--root",
+            "{root}",
+            "--tags-file",
+            "{root}/tags.txt",
+            "--head",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ]
+        },
+        {
+          "vector": "a manual dispatch naming 8.1.0 on a tree whose workspace is 8.2.0",
+          "files": {
+            "Cargo.toml": "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"8.2.0\"\n",
+            "tags.txt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/tags/v8.1.0\n"
+          },
+          "accepts": {
+            "Cargo.toml": "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"8.1.0\"\n",
+            "tags.txt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/tags/v8.1.0\n"
+          },
+          "argv": [
+            "--train",
+            "workspace",
+            "--version",
+            "8.1.0",
+            "--root",
+            "{root}",
+            "--tags-file",
+            "{root}/tags.txt",
+            "--head",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ]
+        },
+        {
+          "vector": "a leading v, with which metadata-action pushes `latest` alone",
+          "files": {
+            "Cargo.toml": "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"8.2.0\"\n",
+            "tags.txt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/tags/v8.2.0\n"
+          },
+          "accepts": {
+            "Cargo.toml": "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"8.2.0\"\n",
+            "tags.txt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/tags/v8.2.0\n"
+          },
+          "argv": {
+            "files": [
+              "--train",
+              "workspace",
+              "--version",
+              "v8.2.0",
+              "--root",
+              "{root}",
+              "--tags-file",
+              "{root}/tags.txt",
+              "--head",
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ],
+            "accepts": [
+              "--train",
+              "workspace",
+              "--version",
+              "8.2.0",
+              "--root",
+              "{root}",
+              "--tags-file",
+              "{root}/tags.txt",
+              "--head",
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ]
+          }
+        },
+        {
+          "vector": "an empty tag list: the version cannot be tied to a commit, so it is refused",
+          "files": {
+            "Cargo.toml": "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"8.2.0\"\n",
+            "tags.txt": ""
+          },
+          "accepts": {
+            "Cargo.toml": "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"8.2.0\"\n",
+            "tags.txt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/tags/v8.2.0\n"
+          },
+          "argv": [
+            "--train",
+            "workspace",
+            "--version",
+            "8.2.0",
+            "--root",
+            "{root}",
+            "--tags-file",
+            "{root}/tags.txt",
+            "--head",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ]
+        },
+        {
+          "vector": "a pre-release given to the MCP registry's check, which takes final versions only (--final)",
+          "files": {
+            "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.18.0\"\n",
+            "tags.txt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/tags/velesdb-memory-v0.18.0-rc.1\n"
+          },
+          "accepts": {
+            "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.18.0\"\n",
+            "tags.txt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/tags/velesdb-memory-v0.18.0-rc.1\n"
+          },
+          "argv": {
+            "files": [
+              "--train",
+              "memory",
+              "--version",
+              "0.18.0-rc.1",
+              "--root",
+              "{root}",
+              "--tags-file",
+              "{root}/tags.txt",
+              "--head",
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "--final"
+            ],
+            "accepts": [
+              "--train",
+              "memory",
+              "--version",
+              "0.18.0-rc.1",
+              "--root",
+              "{root}",
+              "--tags-file",
+              "{root}/tags.txt",
+              "--head",
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ]
+          }
+        }
+      ]
+    },
+    {
       "script": "scripts/check-feature-claims.py",
       "purpose": "Documented feature claims match real exports.",
       "workflow": ".github/workflows/ci.yml",
@@ -1937,7 +2097,7 @@
   "unwired": [
     {
       "script": "scripts/memory_upgrade_guard.py",
-      "reason": "Not in `CI Success`, by design: it builds the last published velesdb-memory and this tree (two cold cargo builds) and replays upgrade, rollback and a kill mid-write. It runs as `Memory Upgrade Guard` on pull requests that touch the memory crate or core, and `release-memory.yml` makes `publish-crate` need it, so nothing reaches crates.io without it. scripts.tests.test_memory_upgrade_guard proves every decision around the builds: the base release, the retrieval floor, the step order and each refusal.",
+      "reason": "Not in `CI Success`, by design: it builds the last published velesdb-memory and this tree (two cold cargo builds) and replays upgrade, rollback and a kill mid-write. It runs as `Memory Upgrade Guard` on pull requests that touch the memory crate or core, and `release-memory.yml` makes every publishing job need it, so nothing reaches crates.io, npm, the MCP registry or the GitHub Release without it. scripts.tests.test_memory_upgrade_guard proves every decision around the builds: the base release, the retrieval floor, the step order and each refusal.",
       "issue": null
     },
     {
@@ -1988,6 +2148,12 @@
       "workflow": ".github/workflows/github-models-probe.yml",
       "job": "probe",
       "reason": "A measurement harness, not a gate: manual-dispatch probe for #1944 whose exit 1 means 'a case scored fatal' - a result to record, which is why the workflow runs it with `|| true` and fails only on a missing result file. It refuses nothing on any merge path and sits outside CI Success by design."
+    },
+    {
+      "script": "scripts/ci_schedule_skip.py",
+      "workflow": ".github/workflows/schedule-gate.yml",
+      "job": "decide",
+      "reason": "Decides whether a scheduled run re-tests a commit its workflow's last scheduled run already passed, and writes that as the `skip` output the caller's jobs obey. It refuses nothing: every path, an unreadable API included, exits 0, and every doubt resolves to running. Its decisions are pinned by scripts.tests.test_ci_schedule_skip."
     }
   ],
   "last_updated": "2026-11-14"

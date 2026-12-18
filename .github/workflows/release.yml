@@ -31,6 +31,10 @@ on:
         description: 'Create GitHub Release'
         type: boolean
         default: true
+      publish_docker:
+        description: 'Build and push the multi-arch image to GHCR'
+        type: boolean
+        default: true
 
 concurrency:
   group: release-${{ github.ref }}
@@ -54,9 +58,12 @@ jobs:
   validate:
     name: Validate
     runs-on: ubuntu-latest
+    # Only what the release-version check wrote, which it writes on a pass
+    # only: a refusal leaves every publisher of the train without a version.
     outputs:
-      version: ${{ steps.version.outputs.version }}
-      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
+      version: ${{ steps.release-version.outputs.version }}
+      is_prerelease: ${{ steps.release-version.outputs.is_prerelease }}
+      latest: ${{ steps.release-version.outputs.latest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -74,9 +81,9 @@ jobs:
           else
             VERSION=${GITHUB_REF#refs/tags/v}
           fi
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          [[ "$VERSION" == *"-"* ]] && echo "is_prerelease=true" >> $GITHUB_OUTPUT || echo "is_prerelease=false" >> $GITHUB_OUTPUT
-          echo "Version: $VERSION"
+          # A candidate only: the release-version check below decides.
+          echo "candidate=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Candidate version: $VERSION"
 
       - name: Verify CI passed on tagged commit (REL-06)
         env:
@@ -117,23 +124,30 @@ jobs:
       # as silent no-ops on already-published versions. This gate makes a
       # partial harmonization impossible to tag again.
       - name: Verify version sync across policed manifests (REL-07)
+        run: python3 scripts/check-version-sync.py
+
+      # The one release-version check every publisher of a version runs
+      # (scripts/check-release-version.py): the version is this tree's
+      # workspace version, for a pre-release too, and its v-tag names the
+      # checked-out commit -- a tree that merely says the same version (develop
+      # right after a release) is refused. It moves `latest` only when it is
+      # the highest final v* tag (a backport never does). `ls-remote` without
+      # --refs, so an annotated tag's peeled commit is listed.
+      - name: Check the version against this tree
+        id: release-version
         env:
-          TAG_VERSION: ${{ steps.version.outputs.version }}
-          IS_PRERELEASE: ${{ steps.version.outputs.is_prerelease }}
+          TAG_VERSION: ${{ steps.version.outputs.candidate }}
         run: |
-          python3 scripts/check-version-sync.py
-          if [ "$IS_PRERELEASE" = "false" ]; then
-            WORKSPACE_VERSION=$(sed -n '/\[workspace.package\]/,/^\[/p' Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)
-            if [ "$WORKSPACE_VERSION" != "$TAG_VERSION" ]; then
-              echo "::error::Tag v$TAG_VERSION does not match workspace version $WORKSPACE_VERSION. Run scripts/bump_version.py $TAG_VERSION before tagging."
-              exit 1
-            fi
-            echo "Tag matches workspace version $WORKSPACE_VERSION; all policed manifests in sync."
-          fi
+          set -euo pipefail
+          git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" 'refs/tags/v*' > "$RUNNER_TEMP/tags.txt"
+          python3 scripts/check-release-version.py --train workspace --version "$TAG_VERSION" --tags-file "$RUNNER_TEMP/tags.txt"
 
   # ===========================================================================
   # 1b. Pre-publish Validation Gate (REL-05)
   # ===========================================================================
+  # The one owner of "may this release publish": every job that publishes --
+  # crates.io, PyPI, npm, GHCR, the GitHub Release -- needs it, directly or
+  # through a job that does (scripts/tests/test_release_publish_gates.py).
   validate-all:
     name: Pre-publish validation
     runs-on: ubuntu-latest
@@ -311,21 +325,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: "publish-crates"
-
-      - name: Validate workspace version
-        run: |
-          WORKSPACE_VERSION=$(python - <<'PY'
-          import tomllib
-          with open('Cargo.toml', 'rb') as f:
-              data = tomllib.load(f)
-          print(data['workspace']['package']['version'])
-          PY
-          )
-          if [ "$WORKSPACE_VERSION" != "${{ needs.validate.outputs.version }}" ]; then
-            echo "❌ Workspace version ($WORKSPACE_VERSION) does not match release version (${{ needs.validate.outputs.version }})"
-            exit 1
-          fi
-          echo "✅ Workspace version: $WORKSPACE_VERSION"
 
       - name: Publish crates in dependency order
         env:
@@ -622,16 +621,16 @@ jobs:
         if: matrix.package == 'wasm'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
           cd crates/velesdb-wasm
           wasm-pack build --target web --release
           cd pkg
-          VERSION=${{ needs.validate.outputs.version }}
           node -e "const p=require('./package.json'); p.name='@wiscale/velesdb-wasm'; p.version='$VERSION'; require('fs').writeFileSync('package.json',JSON.stringify(p,null,2))"
           # Publish, but only tolerate a genuine "already published" (same version
           # on npm). Any other failure (auth/E404-on-PUT, registry) MUST fail the
-          # job — do not swallow it (regression guard: v1.16.0 npm publish failed
-          # silently on an expired token and shipped nothing).
+          # job — do not swallow it (regression guard: an earlier npm publish
+          # failed silently on an expired token and shipped nothing).
           if npm publish --access public; then
             echo "✅ published @wiscale/velesdb-wasm@$VERSION"
           elif npm view "@wiscale/velesdb-wasm@$VERSION" version >/dev/null 2>&1; then
@@ -644,10 +643,15 @@ jobs:
         if: matrix.package == 'typescript-sdk'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
           cd sdks/typescript
           npm install && npm run build
-          PKG_VERSION=$(node -p "require('./package.json').version")
+          # npm publishes what package.json says: it must be the checked
+          # version (REL-07 keeps it in sync; this proves it at the push).
+          if [ "$(node -p "require('./package.json').version")" != "$VERSION" ]; then
+            echo "::error::package.json does not say the checked version $VERSION"; exit 1
+          fi
           # The PUBLISHED package pins @wiscale/velesdb-wasm to this release
           # (the memory wedge needs the wasm build shipping WasmMemoryService),
           # so npm enforces the capability floor at install/upgrade time. The
@@ -664,46 +668,66 @@ jobs:
           # until/unless the wasm leg lands. Bounded wait, then hard fail:
           # better an unpublished SDK leg (re-runnable via workflow_dispatch)
           # than an immutably published one requiring a ghost version.
-          # Poll the RANGE the manifest will carry (not the exact version:
-          # a patch-level drift between the SDK's package.json and the tag
-          # must not strand the publish when ^X.Y.0 would resolve fine), and
-          # bypass npm's packument cache each attempt (--prefer-online) so a
+          # Poll the RANGE the manifest will carry (`^` the checked version,
+          # which package.json was just proven to say), and bypass npm's packument cache each attempt (--prefer-online) so a
           # late sibling publish is seen within one iteration. npm view's
           # exit code on an unmatched range is unreliable across versions —
           # test for non-empty output instead.
           for i in $(seq 1 40); do
-            if [ -n "$(npm view "@wiscale/velesdb-wasm@^$PKG_VERSION" version --prefer-online 2>/dev/null)" ]; then
+            if [ -n "$(npm view "@wiscale/velesdb-wasm@^$VERSION" version --prefer-online 2>/dev/null)" ]; then
               break
             fi
             if [ "$i" = "40" ]; then
-              echo "❌ no @wiscale/velesdb-wasm matching ^$PKG_VERSION on npm after 10 min — not publishing an SDK that depends on it"; exit 1
+              echo "❌ no @wiscale/velesdb-wasm matching ^$VERSION on npm after 10 min — not publishing an SDK that depends on it"; exit 1
             fi
-            echo "⏳ waiting for @wiscale/velesdb-wasm@^$PKG_VERSION on npm ($i/40)"; sleep 15
+            echo "⏳ waiting for @wiscale/velesdb-wasm@^$VERSION on npm ($i/40)"; sleep 15
           done
           node -e "const p=require('./package.json'); p.dependencies['@wiscale/velesdb-wasm']='^'+p.version; require('fs').writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n')"
           if npm publish --access public; then
-            echo "✅ published @wiscale/velesdb-sdk@$PKG_VERSION"
-          elif npm view "@wiscale/velesdb-sdk@$PKG_VERSION" version >/dev/null 2>&1; then
-            echo "⏭️ @wiscale/velesdb-sdk@$PKG_VERSION already on npm — skipping"
+            echo "✅ published @wiscale/velesdb-sdk@$VERSION"
+          elif npm view "@wiscale/velesdb-sdk@$VERSION" version >/dev/null 2>&1; then
+            echo "⏭️ @wiscale/velesdb-sdk@$VERSION already on npm — skipping"
           else
-            echo "❌ npm publish FAILED for @wiscale/velesdb-sdk@$PKG_VERSION (auth/registry error, NOT already-published)"; exit 1
+            echo "❌ npm publish FAILED for @wiscale/velesdb-sdk@$VERSION (auth/registry error, NOT already-published)"; exit 1
           fi
 
       - name: Build & Publish Tauri Plugin
         if: matrix.package == 'tauri-plugin'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
           cd crates/tauri-plugin-velesdb/guest-js
           npm install && npm run build
-          PKG_VERSION=$(node -p "require('./package.json').version")
-          if npm publish --access public; then
-            echo "✅ published @wiscale/tauri-plugin-velesdb@$PKG_VERSION"
-          elif npm view "@wiscale/tauri-plugin-velesdb@$PKG_VERSION" version >/dev/null 2>&1; then
-            echo "⏭️ @wiscale/tauri-plugin-velesdb@$PKG_VERSION already on npm — skipping"
-          else
-            echo "❌ npm publish FAILED for @wiscale/tauri-plugin-velesdb@$PKG_VERSION (auth/registry error, NOT already-published)"; exit 1
+          # npm publishes what package.json says: it must be the checked
+          # version (REL-07 keeps it in sync; this proves it at the push).
+          if [ "$(node -p "require('./package.json').version")" != "$VERSION" ]; then
+            echo "::error::package.json does not say the checked version $VERSION"; exit 1
           fi
+          if npm publish --access public; then
+            echo "✅ published @wiscale/tauri-plugin-velesdb@$VERSION"
+          elif npm view "@wiscale/tauri-plugin-velesdb@$VERSION" version >/dev/null 2>&1; then
+            echo "⏭️ @wiscale/tauri-plugin-velesdb@$VERSION already on npm — skipping"
+          else
+            echo "❌ npm publish FAILED for @wiscale/tauri-plugin-velesdb@$VERSION (auth/registry error, NOT already-published)"; exit 1
+          fi
+
+  # ===========================================================================
+  # 5b. Docker image (docker-publish.yml), behind the pre-publish gate
+  # ===========================================================================
+  publish-docker:
+    name: Publish Docker image
+    needs: [validate, validate-all]
+    if: github.event_name == 'push' || inputs.publish_docker
+    # What docker-publish's jobs ask; `actions: read` is its check's (it reads
+    # this workflow's runs when dispatched alone). A call asking more fails whole.
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+    uses: ./.github/workflows/docker-publish.yml
+    with:
+      version: ${{ needs.validate.outputs.version }}
 
   # ===========================================================================
   # 6. Create GitHub Release
@@ -711,10 +735,15 @@ jobs:
   github-release:
     name: GitHub Release
     runs-on: ubuntu-latest
-    needs: [validate, build, package-skills]
+    needs: [validate, validate-all, build, package-skills]
+    # `always()` lets a skipped build through, so the gate has to be read by
+    # name: without the `validate-all` line the release published its
+    # binaries whatever the pre-publish validation said.
     if: |
       always() &&
       needs.validate.result == 'success' &&
+      needs.validate-all.result == 'success' &&
+      needs.validate.outputs.version != '' &&
       (github.event_name == 'push' || inputs.publish_github) &&
       (needs.build.result == 'success' || needs.build.result == 'skipped') &&
       (needs.package-skills.result == 'success' || needs.package-skills.result == 'skipped')
@@ -769,6 +798,8 @@ jobs:
           name: VelesDB v${{ needs.validate.outputs.version }}
           body_path: RELEASE_NOTES.md
           prerelease: ${{ needs.validate.outputs.is_prerelease == 'true' }}
+          # Only the highest final release becomes `latest`; a backport keeps it where it is.
+          make_latest: ${{ needs.validate.outputs.latest }}
           files: artifacts/*
           generate_release_notes: true
 
@@ -817,7 +848,7 @@ jobs:
             echo "::notice::develop contient deja main — rien a reporter."
             exit 0
           fi
-          branch="chore/back-merge-${VERSION:-$GITHUB_REF_NAME}"
+          branch="chore/back-merge-$VERSION"
           git checkout -B "$branch" origin/main
           git push -u origin "$branch" --force-with-lease
 
@@ -829,7 +860,7 @@ jobs:
           #        ici recreerait exactement l'oubli que ce job corrige.
           set +e
           out=$(gh pr create --base develop --head "$branch" \
-            --title "chore: reporter la release ${VERSION:-$GITHUB_REF_NAME} de main vers develop" \
+            --title "chore: reporter la release $VERSION de main vers develop" \
             --body "Back-merge automatique, ouvert par le pipeline de release.
 
           \`main\` porte des commits que \`develop\` n'a pas. Sans ce report, la prochaine branche de release rencontre des conflits sans raison d'etre — et resoudre un conflit est le moment ou l'on perd du travail sans le voir.
@@ -848,7 +879,7 @@ jobs:
   summary:
     name: Summary
     runs-on: ubuntu-latest
-    needs: [validate, build, publish-crates, publish-pypi-wheels, publish-pypi-common, publish-pypi-pure, publish-npm, github-release, back-merge]
+    needs: [validate, build, publish-crates, publish-pypi-wheels, publish-pypi-common, publish-pypi-pure, publish-npm, publish-docker, github-release, back-merge]
     if: always()
     steps:
       - name: Summary
@@ -864,6 +895,7 @@ jobs:
           echo "| PyPI common | ${{ needs.publish-pypi-common.result == 'success' && '✅' || (needs.publish-pypi-common.result == 'skipped' && '⏭️' || '⚠️') }} |" >> $GITHUB_STEP_SUMMARY
           echo "| PyPI pure | ${{ needs.publish-pypi-pure.result == 'success' && '✅' || (needs.publish-pypi-pure.result == 'skipped' && '⏭️' || '⚠️') }} |" >> $GITHUB_STEP_SUMMARY
           echo "| npm | ${{ needs.publish-npm.result == 'success' && '✅' || (needs.publish-npm.result == 'skipped' && '⏭️' || '⚠️') }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Docker (GHCR) | ${{ needs.publish-docker.result == 'success' && '✅' || (needs.publish-docker.result == 'skipped' && '⏭️' || '⚠️') }} |" >> $GITHUB_STEP_SUMMARY
           echo "| GitHub Release | ${{ needs.github-release.result == 'success' && '✅' || (needs.github-release.result == 'skipped' && '⏭️' || '❌') }} |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "### 🔄 Re-run Options" >> $GITHUB_STEP_SUMMARY
