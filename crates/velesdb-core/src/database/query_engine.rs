@@ -176,6 +176,10 @@ impl Database {
     /// `write_generation` counters (sorted by collection name) to form a
     /// `PlanKey`.
     ///
+    /// The key of a statement as it is written: a top-level `MATCH` that
+    /// names its collection through `_collection` is planned on that
+    /// collection, which only `plan_key` reads from the parameters.
+    ///
     /// # Why canonical JSON instead of `Debug`
     ///
     /// `format!("{query:?}")` is non-deterministic when the `Query` AST
@@ -313,52 +317,7 @@ impl Database {
         // collections exist.
         self.resolve_read_sources(query, params)?;
 
-        let plan_key = self.build_plan_key(query);
-
-        if let Some(cached) = self.compiled_plan_cache.get(&plan_key) {
-            let mut plan = cached.plan.clone();
-            plan.cache_hit = Some(true);
-            plan.plan_reuse_count = Some(
-                cached
-                    .reuse_count
-                    .load(std::sync::atomic::Ordering::Relaxed),
-            );
-            return Ok(plan);
-        }
-
-        let mut plan = self.build_plan_with_stats(query);
-        plan.cache_hit = Some(false);
-        plan.plan_reuse_count = Some(0);
-        Ok(plan)
-    }
-
-    /// Builds a query plan, resolving calibrated collection statistics AND
-    /// the registered secondary index set from the registry when available
-    /// (#471 — EXPLAIN real costs, #607 — `IndexLookup` wiring).
-    ///
-    /// The returned plan's `estimated_cost_ms` and `filter_strategy` are
-    /// calibrated via `CostEstimator` when stats exist for the query's
-    /// primary collection. Falls back to heuristics otherwise. The
-    /// `indexed_fields` argument is populated from
-    /// `Database::indexed_fields_for` so that `IndexLookup` nodes appear
-    /// in the EXPLAIN tree for WHERE clauses targeting indexed columns.
-    fn build_plan_with_stats(&self, query: &crate::velesql::Query) -> crate::velesql::QueryPlan {
-        let primary = &query.select.from;
-        let core_stats = self.get_collection_stats(primary).ok().flatten();
-        let indexed = self.indexed_fields_for(primary);
-        // For MATCH queries thread the live graph CollectionStats so the
-        // MatchTraversal strategy reflects the real graph shape (backlog #14).
-        let match_stats = query
-            .match_clause
-            .is_some()
-            .then(|| self.match_stats_for(primary))
-            .flatten();
-        crate::velesql::QueryPlan::from_query_with_all_stats(
-            query,
-            &indexed,
-            core_stats.as_ref(),
-            match_stats.as_ref(),
-        )
+        Ok(self.cached_plan(query, params))
     }
 
     /// Executes a query with instrumentation and returns both plan and actual stats.
@@ -629,8 +588,7 @@ impl Database {
         // existence check does not increment the hit/miss counters or
         // `reuse_count`. Only `explain_query` (which surfaces these values to
         // callers) should call `get()`.
-        let pre_exec_key = self.build_plan_key(query);
-        let is_cached = self.compiled_plan_cache.contains(&pre_exec_key);
+        let is_cached = self.plan_is_cached(query, params);
 
         let results = self.execute_select_query(query, params, probe)?;
 
@@ -644,7 +602,7 @@ impl Database {
         // live when the plan was actually compiled — not a potentially stale
         // pre-execution snapshot.
         if !is_cached {
-            self.populate_plan_cache(query);
+            self.populate_plan_cache(query, params);
         }
 
         Ok(results)
@@ -762,22 +720,10 @@ impl Database {
         Ok(rows)
     }
 
-    /// Collects sorted, deduplicated collection names referenced by a query,
-    /// including all compound operands (UNION, INTERSECT, EXCEPT).
-    ///
-    /// RF-DEDUP: Shared by `build_plan_key` and `populate_plan_cache`, which
-    /// both need the same sorted collection-name list from the query AST.
-    fn referenced_collection_names(query: &crate::velesql::Query) -> Vec<String> {
-        let mut names: Vec<String> = Self::select_sources(query).map(str::to_string).collect();
-        names.sort();
-        names.dedup();
-        names
-    }
-
     /// Every collection name the SELECT `query` states reads, in the order
     /// the read resolves them: its `FROM` and its JOINs, then those of each
     /// set-operation operand.
-    fn select_sources(query: &crate::velesql::Query) -> impl Iterator<Item = &str> {
+    pub(super) fn select_sources(query: &crate::velesql::Query) -> impl Iterator<Item = &str> {
         let operands = query.compound.iter().flat_map(|c| &c.operations);
         std::iter::once(&query.select)
             .chain(operands.map(|(_, select)| select))
@@ -871,19 +817,6 @@ impl Database {
 
     // NOTE: analyze_join_pushdown_for_select, apply_post_join_filters
     // moved to join_pushdown.rs (NLOC/file reduction)
-
-    /// Inserts a compiled plan into the cache after a cache miss (CACHE-02).
-    fn populate_plan_cache(&self, query: &crate::velesql::Query) {
-        let compiled = std::sync::Arc::new(crate::cache::CompiledPlan {
-            plan: self.build_plan_with_stats(query),
-            referenced_collections: Self::referenced_collection_names(query),
-            compiled_at: std::time::Instant::now(),
-            reuse_count: std::sync::atomic::AtomicU64::new(0),
-        });
-        // Rebuild key after execution to reflect current write_generation (C-1).
-        let post_exec_key = self.build_plan_key(query);
-        self.compiled_plan_cache.insert(post_exec_key, compiled);
-    }
 
     /// Dispatches a DML statement (INSERT, UPSERT, UPDATE, DELETE, or edge mutations).
     pub(super) fn execute_dml(

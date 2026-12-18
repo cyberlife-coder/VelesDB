@@ -1872,6 +1872,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`EXPLAIN` of a MATCH that names its collection through `_collection`
+  is planned on that collection** (core, REST, Python, 2026-12-18). The
+  planner read the statistics of the statement's empty `FROM`, so a MATCH
+  addressed by `_collection` was planned on the default statistics whatever
+  it read — the depth of a `VectorFirst` seed search was the same for every
+  collection — and its plan cache key ignored the parameter, so two
+  collections with equal generations had one key. After: the planner reads
+  the MATCH with its `_collection` written into its `FROM`, as a collection
+  handle scopes it, so the MATCH is planned on that collection's graph
+  statistics and keyed under that collection. No other parameter is part of
+  a plan key (a plan binds none), so a cached plan keeps its hit whatever a
+  `NEAR` binds. No plan was reused across collections before: execution
+  does not cache a MATCH plan.
+
 - **VelesQL: a subquery in a `UNION` / `INTERSECT` / `EXCEPT` operand is
   resolved and gated** (core, 2026-12-18). The subquery resolver walked the
   first `SELECT` alone, so `SELECT … FROM a UNION SELECT … FROM b WHERE x <

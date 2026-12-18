@@ -17,6 +17,11 @@ Moved out of `crates/velesdb-core/README.md` to keep that file under the
   generation counter. Inserts, updates and deletes increment it. Cached plans
   whose key embeds a stale generation are bypassed — there is no explicit
   invalidation call to make and no stale-read window to reason about.
+- **One read, one plan.** A plan is keyed by what it depends on: the
+  statement as the planner reads it, the schema version, and the generations
+  of the collections it reads. Parameters are not part of it (a plan binds
+  none), except the `_collection` that names the collection a `MATCH` reads,
+  which is planned on that collection's statistics.
 - **LRU eviction.** Capacity is bounded; least-recently-used plans are evicted
   when the cache is full.
 

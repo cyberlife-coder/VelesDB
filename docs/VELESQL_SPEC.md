@@ -2683,7 +2683,7 @@ on each surface runs it.
 |-----------|------------------|-------------------|-------------------------------|
 | SELECT, aggregation, GROUP BY, JOIN, scalar subquery | planned | runs it, reports what ran | one row holding the plan |
 | Compound (`UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`) | every operand planned, each under a `SetOperation` node | runs it | one row |
-| MATCH | planned (a MATCH that names no collection is planned on the default statistics) | runs it; a MATCH needs a target collection (`@collection` or `_collection`) to run | one row |
+| MATCH | planned on the statistics of the collection it reads (its `_collection`, or the collection of the handle it runs on); a MATCH that names no collection is planned on the default statistics | runs it; a MATCH needs a target collection (`@collection` or `_collection`) to run | one row |
 | SELECT EDGES | planned as a scan of the collection's edges | runs it | one row |
 | `EXPLAIN <read>` given to the API | the read it carries is planned (one level is unwrapped) | runs that read | syntax error (`EXPLAIN EXPLAIN`) |
 | INSERT, UPSERT, UPDATE, DELETE, INSERT/DELETE EDGE, CREATE, DROP, TRUNCATE, ALTER, CREATE/DROP INDEX, ANALYZE, FLUSH, TRAIN | refused: `EXPLAIN plans a read` | refused, nothing runs | syntax error |
@@ -2711,6 +2711,14 @@ which can differ from the plan's estimated `filter_strategy`.
 Read access: EXPLAIN is a read of every collection the plan names, so it
 passes the same read gate as the statement: a denied read refuses the plan
 before any statistics are looked up.
+
+Plan cache: running a SELECT caches its plan, and `cache_hit` says whether
+EXPLAIN found the plan there (EXPLAIN caches nothing, and neither does a
+MATCH or an aggregation). A plan is
+cached under what it depends on: the statement as the planner reads it, the
+schema, and the write and analyze generations of the collections it reads.
+A parameter is no part of a plan, except the `_collection` that names the
+collection a MATCH reads: two `_collection` values are two plans.
 
 #### Phase 2A enhancements (v1.13.0)
 

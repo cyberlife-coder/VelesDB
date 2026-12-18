@@ -35,6 +35,7 @@ mod join_pushdown;
 mod match_query;
 mod metadata_ops;
 mod persistence;
+mod plan_cache;
 mod query_engine;
 mod query_engine_agg;
 mod query_engine_dml;
@@ -69,6 +70,8 @@ mod guardrails_wiring_tests;
 mod hnsw_config_wiring_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod metrics_wiring_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod plan_cache_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod query_compound_aggregate_tests;
 #[cfg(all(test, feature = "persistence"))]
