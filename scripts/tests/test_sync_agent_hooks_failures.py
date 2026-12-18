@@ -26,6 +26,7 @@ Review r7 (ts-hooks) of the installer:
 from __future__ import annotations
 
 import errno
+import os
 import shutil
 import sys
 import unittest
@@ -254,6 +255,76 @@ class UninstallTouchesOnlyWhatIsOurs(_InstallerTest):
         for dry_run in ((), ("--dry-run",)):
             with self.subTest(dry_run=bool(dry_run)):
                 self.assertEqual(self.main("--uninstall", "--client", "codex", *dry_run), (0, nothing, ""))
+
+
+def _rename_fails(fails):
+    """A rename for which FAILS(src, dst) holds fails with a full disk;
+    every other rename runs as before."""
+    real = os.replace
+
+    def replace(src, dst, *args, **kwargs):
+        if fails(Path(src), Path(dst)):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(src, dst, *args, **kwargs)
+
+    return mock.patch.object(os, "replace", replace)
+
+
+class AFailedRegistryWriteLeavesItsDirectoryAsFound(_InstallerTest):
+    """Review r8 (item 21): "rolled back" and "unchanged" are literal: the
+    registry's directory, listing and bytes, is as it was — no fresh
+    `.velesdb-backup` left behind, and a backup that was there kept as it was."""
+
+    FOREIGN = UninstallTouchesOnlyWhatIsOurs.FOREIGN
+    OLD_BACKUP = b'{"an": "older backup"}\n'
+
+    @property
+    def backup(self) -> Path:
+        return self.registry.with_name(self.registry.name + ".velesdb-backup")
+
+    def renames(self, backup_before: bool) -> dict:
+        """Each rename a registry write makes, by what it does."""
+        found = {
+            "the new registry into place": lambda src, dst: dst == self.registry and "staging-" in src.name,
+            "the new backup into place": lambda src, dst: dst == self.backup and "staging-" in src.name,
+        }
+        if backup_before:
+            found["the backup that was there aside"] = lambda src, dst: src == self.backup
+        return found
+
+    def assert_found_as_was(self, *argv: str) -> None:
+        for backup_before in (False, True):
+            self.backup.unlink(missing_ok=True)
+            if backup_before:
+                self.backup.write_bytes(self.OLD_BACKUP)
+            for rename, fails in self.renames(backup_before).items():
+                with self.subTest(backup_before=backup_before, failing=rename):
+                    before = _snapshot(self.home)
+                    with _rename_fails(fails):
+                        code, out, err = self.main(*argv)
+
+                    self.assertEqual(code, 1, out + err)
+                    self.assertEqual(err, f"--{argv[0][2:]} --client codex: No space left on device ({self.registry})\n")
+                    self.assertEqual(_snapshot(self.home), before)
+
+    def test_an_install_whose_registry_write_fails(self) -> None:
+        self.registry.parent.mkdir()
+        self.registry.write_bytes(self.FOREIGN)
+        self.assert_found_as_was("--install", "--client", "codex")
+
+    def test_an_uninstall_whose_registry_write_fails(self) -> None:
+        self.assertEqual(self.main("--install", "--client", "codex")[0], 0)
+        self.assert_found_as_was("--uninstall", "--client", "codex")
+
+    def test_a_write_that_succeeds_leaves_only_the_registry_and_its_backup(self) -> None:
+        self.registry.parent.mkdir()
+        self.registry.write_bytes(self.FOREIGN)
+        self.backup.write_bytes(self.OLD_BACKUP)
+        self.assertEqual(self.main("--install", "--client", "codex")[0], 0)
+
+        self.assertEqual(sorted(path.name for path in self.registry.parent.iterdir()),
+                         ["hooks", "hooks.json", "hooks.json.velesdb-backup"])
+        self.assertEqual(self.backup.read_bytes(), self.FOREIGN, "the backup is the registry as it was")
 
 
 class OneOwnerPerCheck(_InstallerTest):

@@ -19,7 +19,6 @@ from __future__ import annotations
 import json
 import os
 import shlex
-import shutil
 import stat
 import sys
 import tempfile
@@ -520,43 +519,83 @@ def foreign_entries(entries: list, client: str = "claude") -> list:
 
 
 def write_settings(document: dict, client: str = "claude") -> None:
-    """Back up, then replace atomically.
+    """Back up, then replace atomically; a failure changes nothing.
 
     The document is serialized consistently with two-space indentation and a
     trailing newline. Semantic content outside this tool's entries is kept.
     Existing permissions are preserved; a new registry starts private (0600).
+    The backup and the new document are written in full beside the registry
+    before either is renamed into place, and a rename that fails undoes the
+    other: the registry's directory is then as it was, byte for byte (no new
+    `.velesdb-backup`, and a backup that was there kept as it was).
     """
     registry = settings_path(client)
     path = settings_write_target(client)
     path.parent.mkdir(parents=True, exist_ok=True)
     mode = stat.S_IMODE(path.stat().st_mode) if path.is_file() else 0o600
-    if path.is_file():
-        backup = path.with_name(path.name + ".velesdb-backup")
-        backup_fd, backup_staging_name = tempfile.mkstemp(
-            dir=path.parent,
-            prefix=f".{path.name}.backup-staging-",
-        )
-        backup_staging = Path(backup_staging_name)
-        try:
-            with path.open("rb") as source, os.fdopen(backup_fd, "wb") as target:
-                shutil.copyfileobj(source, target)
-            os.chmod(backup_staging, mode)
-            os.replace(backup_staging, backup)
-        finally:
-            backup_staging.unlink(missing_ok=True)
-    descriptor, staging_name = tempfile.mkstemp(
-        dir=path.parent,
-        prefix=f".{path.name}.staging-",
-    )
-    staging = Path(staging_name)
+    text = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+    staged: "list[Path]" = []
     try:
+        if path.is_file():
+            staged.append(_staged(path, "backup-staging", mode, path.read_bytes()))
         # mkstemp creates mode 0600 before the first byte is written, avoiding
         # a transient world-readable registry under a permissive umask.
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps(document, indent=2, ensure_ascii=False) + "\n")
-        os.chmod(staging, mode)
-        os.replace(staging, path)
+        staged.insert(0, _staged(path, "staging", mode, text.encode("utf-8")))
+        _rename_into_place(path, *staged)
     finally:
-        staging.unlink(missing_ok=True)
+        for leftover in staged:
+            leftover.unlink(missing_ok=True)
     if registry.is_symlink() and not registry.samefile(path):
         raise SystemExit(f"registry symlink changed during update: {registry}")
+
+
+def _staged(path: Path, kind: str, mode: int, content: bytes) -> Path:
+    """CONTENT written in full to a new hidden file beside PATH, with MODE."""
+    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.{kind}-")
+    staging = Path(name)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(content)
+        os.chmod(staging, mode)
+    except BaseException:
+        staging.unlink(missing_ok=True)
+        raise
+    return staging
+
+
+def _rename_into_place(path: Path, staging: Path, backup_staging: "Path | None" = None) -> None:
+    """Rename BACKUP_STAGING onto PATH's backup and STAGING onto PATH, both
+    or neither: when one fails, the backup that was there is put back (or
+    the new one removed) before the error is raised again."""
+    if backup_staging is None:
+        os.replace(staging, path)
+        return
+    backup = path.with_name(path.name + ".velesdb-backup")
+    kept = _set_aside(backup)
+    try:
+        os.replace(backup_staging, backup)
+        os.replace(staging, path)
+    except BaseException:
+        if kept is not None:
+            os.replace(kept, backup)
+        else:
+            backup.unlink(missing_ok=True)
+        raise
+    if kept is not None:
+        kept.unlink()
+
+
+def _set_aside(backup: Path) -> "Path | None":
+    """Move an existing BACKUP (a file or a link, as it is) to a new hidden
+    name beside it, and return that name; `None` when there is none."""
+    if not os.path.lexists(backup):
+        return None
+    descriptor, name = tempfile.mkstemp(dir=backup.parent, prefix=f".{backup.name}.kept-")
+    os.close(descriptor)
+    kept = Path(name)
+    try:
+        os.replace(backup, kept)
+    except BaseException:
+        kept.unlink(missing_ok=True)
+        raise
+    return kept

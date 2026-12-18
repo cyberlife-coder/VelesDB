@@ -2836,7 +2836,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   device`), then the destination you will look at. The mode a message names
   is the one given: a `--check` that cannot read a registry says `--check`,
   not `--install`. An install that fails writing the registry puts the hook
-  tree back as it was, and `--client all` stopped by a failure now lists,
+  tree back as it was, and a registry write that fails (install or
+  uninstall) leaves the registry's directory byte for byte as it was: the
+  `.velesdb-backup` it had just written is removed, and a backup that was
+  already there is kept as it was, where it used to be overwritten with the
+  current registry (review r8). `--client all` stopped by a failure now lists,
   after the refusal, the clients installed (or uninstalled), the one rolled
   back or left part way, and those not attempted. `--check` refuses a
   shared library that is malformed or not UTF-8 by name, as an install
