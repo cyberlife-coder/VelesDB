@@ -159,14 +159,20 @@ python3 scripts/sync-agent-hooks.py --uninstall         # remove ours, and only 
 
 A handler is *ours* when one of its commands executes a file of the installed
 hook tree: the program (past `VAR=value` and `env`), or the script `sh`,
-`bash`, `zsh`, `python`, `python3` or `node` runs once every option before it
-is one the installer knows, with the words it takes (`-o pipefail`,
-`--rcfile <file>`, `node -r <module>`, `--env-file <file>`, `-W ignore`; a
-shell's `-c` string, `-lc` or `-ec` alike, read as a command of its own),
-found as the shell finds it (`~`, `$HOME`, `${HOME}`, quotes, `..`, a symbolic
-link). A command with an option the installer does not know, or one after
-which no script file runs (a shell's `-s` or `-n`, `python -m`, `node -e`,
-`--version`), is not ours. A path a command only hands to another program
+`dash`, `bash`, `zsh`, `python`, `python3` or `node` runs once every option
+before it is one that interpreter's own table knows, with the words it takes
+(`-o pipefail`, `--rcfile <file>`, `node -r <module>`, `--env-file <file>`,
+`-W ignore`; a shell's `-c` string, `-lc` or `-ec` alike, read as a command
+of its own), found as the shell finds it (`~`, `$HOME`, `${HOME}`, quotes,
+`..`, a symbolic link). Each table holds only options checked against that
+interpreter, by running it: bash, dash (as `sh` and `dash`), zsh, Python 3
+and Node.js. The shells differ, and each is read as itself: `-o` takes only a
+name that shell accepts, and bash's `-O` only a `shopt` name; bash's long
+options count only before its first short one; zsh's `-O` is a flag of its
+own (`zsh -O ~/u.zsh <tree>/x.sh` runs `~/u.zsh`), and its `-b` is not
+known. A command with an option its table does not know, or one after which
+no script file runs (a shell's `-s` or `-n`, `python -m`, `python -x`,
+`node -e`, `--version`), is not ours. A path a command only hands to another program
 (`cat ~/.codex/hooks/velesdb-memory/notes.json`, `bash --rcfile
 <tree>/x ~/mine.sh`) or redirects to is never ours: `--uninstall` leaves that
 handler and that file where they are, and names the file.
@@ -187,11 +193,15 @@ every hook file an interrupted uninstall left included, and a second Ctrl-C
 while a write is put back names what it left and what is missing. **On
 Windows, which cannot hold Ctrl-C off**, one that lands in the few Python
 instructions between the rename returning and the run marking it is read as
-before it, though the registry was written: an install then says `rolled
-back` while its registry holds the new entries, naming a tree the put-back
-removed or replaced, and an uninstall says `nothing changed` with its registry
-stripped. Run the same command again. (`--stage` undoes its moves there, so
-what it says stays true.) **On Windows,
+before it, and the write is put back, though the registry was written. A
+first install then says `interrupted; left part way: codex (left behind:
+~/.codex)`: its registry holds the new entries, naming a tree the put-back
+removed. A re-install says `interrupted; rolled back: codex`: the tree it
+replaced is put back, and its registry holds the new entries, which name that
+tree. An uninstall says `interrupted; nothing changed` with its registry
+stripped and every hook file still there. Run the same command again.
+`--stage` says `interrupted; nothing changed`, and it is so: each move is
+recorded before its rename, so the undo removes the tree moved last too. **On Windows,
 which has no `flock`, runs are not locked against each other**: do not run
 two at once there. Nothing is said about it on each run; `not locked:
 <reason> (<path>)` is said only when a lock that should have worked cannot be

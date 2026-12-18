@@ -484,13 +484,17 @@ def _move_into_place(target: Path, host_dirs: "list[str]", state: dict, commit: 
     """Move each staged tree into `target`, the last by COMMIT's rename (the
     stage's commit point), undoing the moves if one fails or is interrupted
     before it (what cannot be removed goes to `state["stuck"]`).
-    `state["writing"]` is kept on the tree being moved."""
+    `state["writing"]` is kept on the tree being moved. Each destination
+    (none is there: `stage_all` refuses a DIR holding one) is recorded
+    before its rename, so the undo covers a rename that returned before the
+    mark (a Ctrl-C there, where it cannot be held off); the undo, `removed`,
+    acts only on a recorded path that is there."""
     moved = []
     try:
         for index, host_dir in enumerate(host_dirs, 1):
             state["writing"] = target / host_dir
-            (commit.rename if index == len(host_dirs) else os.replace)(state["staging"] / host_dir, state["writing"])
             moved.append(state["writing"])
+            (commit.rename if index == len(host_dirs) else os.replace)(state["staging"] / host_dir, state["writing"])
     except BaseException:
         if not commit.done:
             state["stuck"] += removed(moved)

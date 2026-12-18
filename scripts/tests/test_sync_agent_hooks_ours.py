@@ -1,8 +1,9 @@
 """A handler is ours when its command executes a file of our installed tree.
 
 The program a command runs — past `VAR=value` (and `env`) prefixes, and for
-a known interpreter (sh, bash, zsh, python, python3, node) the script it is
-handed, a shell's `-c` string read the same way (an option cluster that
+a known interpreter (sh, dash, bash, zsh, python, python3, node, each
+read with its own option table: test_sync_agent_hooks_shells) the script
+it is handed, a shell's `-c` string read the same way (an option cluster that
 holds `c`, such as `-lc` or `-ec`, is `-c`; after `-s` the shell reads
 standard input and the next words are its arguments, so no file is
 executed) — is normalised as the

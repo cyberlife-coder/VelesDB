@@ -3049,11 +3049,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     shipped by this repository, registered as ours`). A handler is ours
     only when one of its commands executes a file of the installed tree:
     the program, past `VAR=value` and `env`, or the script that `sh`,
-    `bash`, `zsh`, `python`, `python3` or `node` runs, once every option
-    before that script is one the interpreter's table knows, with the
-    number of words it takes (a shell's flags, `-o`/`-O` and `--rcfile`/
-    `--init-file` with their value, `--` and `-`; python's flags and
-    `-W`/`-X` with their value; node's `-r`/`--require`, `--import`,
+    `dash`, `bash`, `zsh`, `python`, `python3` or `node` runs, once every
+    option before that script is one that interpreter's own table knows,
+    with the number of words it takes. Each table holds only options
+    checked by running that interpreter — bash, dash (as `sh` and `dash`),
+    zsh, Python 3 and Node.js — and each shell is read as itself (bash's
+    flags, `-o` with a name bash accepts, `-O`/`+O` with a `shopt` name, and
+    `--rcfile`/`--init-file` with their value and its other long options
+    only before its first short one; dash's flags and `-o` with a name dash
+    accepts; zsh's flags, where `-O`/`+O` is a flag of its own — `zsh -O
+    ~/u.zsh <tree>/x.sh` runs `~/u.zsh`, so that handler is not ours — and
+    `-o` takes a name zsh accepts, its `-b` not known; `--` and `-` for
+    every shell; python's flags, not `-x`, which skips the script's first
+    line, `-W`/`-X` with their value and `--check-hash-based-pycs` with
+    `default`, `always` or `never`; node's `-r`/`--require`, `--import`,
     `--loader`, `--title`, `--env-file`, `--redirect-warnings` and
     `-C`/`--conditions` with their value, attached with `=` or not). A
     shell's `-c` string is read as a command of its own (`-lc` and `-ec`
@@ -3110,11 +3119,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     <hooks>/velesdb-memory/session-start.sh, ...)`). On Windows, which
     cannot hold Ctrl-C off, one that lands in the few Python instructions
     between the rename returning and the mark being set is read as before
-    the commit: an install says `rolled back` while its registry already
-    holds the new entries, naming a tree the put-back removed or replaced
-    (run `--install` again), and an uninstall says `nothing changed` with its registry
-    already stripped (run `--uninstall` again); `--stage` undoes its moves
-    there, so what it says stays true. A second Ctrl-C while a write is put
+    the commit, and the write is put back. A first install says
+    `interrupted; left part way: codex (left behind: ~/.codex)`, its
+    registry holding the new entries and naming a tree the put-back
+    removed; a re-install says `interrupted; rolled back: codex`, the tree
+    it replaced put back and its registry holding the new entries, which
+    name that tree; an uninstall says `interrupted; nothing changed` with
+    its registry already stripped and every hook file still there. Running
+    the same command again settles each. `--stage` says `interrupted;
+    nothing changed`, and it is so: each move is recorded before its
+    rename, so the undo removes the tree moved last too. A second Ctrl-C while a write is put
     back stops the put-back there and names what it left and what is
     missing (`left part way: codex (left behind:
     <hooks>/.velesdb-memory.previous-<pid>; missing:
