@@ -18,7 +18,9 @@ red on the current tree can be wired as a warning while the others block:
 
 ``versions``
     No version on a page of the tree contradicts the manifest that owns it.
-    Two sources of truth, read by ``doc_sources.train_versions``:
+    Two sources of truth, read by ``doc_sources.train_versions`` (a manifest
+    that is missing, a directory, or declares no version is refused by its
+    path, exit 1):
       * ``[workspace.package].version`` in ``Cargo.toml``      -> velesdb-core
       * ``version`` in ``crates/velesdb-memory/Cargo.toml``    -> velesdb-memory
     The pages are the registry (``bump_version.stamp_pages``: the tracked

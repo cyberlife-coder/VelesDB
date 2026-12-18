@@ -139,6 +139,27 @@ class OneBoundaryTests(unittest.TestCase):
                             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
 
+class MissingManifestTests(unittest.TestCase):
+    """A manifest that is missing, or a directory in its place, is a named
+    error in every tool that reads it, never a silent pass (review r14 L4;
+    docs round 21 item 45)."""
+
+    def test_each_manifest_missing_or_a_directory(self):
+        for rel in ("Cargo.toml", MEMORY_MANIFEST):
+            for form in ("missing", "a directory"):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = tree(directory)
+                    (root / rel).unlink()
+                    if form == "a directory":
+                        (root / rel).mkdir()
+                    for tool in ("stamps", "stamps --base", "sync", "freshness"):
+                        done = run(root, tool)
+                        with self.subTest(manifest=rel, form=form, tool=tool):
+                            self.assertNotIn("Traceback", done.stderr + done.stdout)
+                            self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                            self.assertIn(f"cannot read {Path(directory) / rel}: it is {form}", done.stderr)
+
+
 class ShapeTests(unittest.TestCase):
     """A JSON document in another shape: refused by its path and key where it is parsed, never a traceback."""
 

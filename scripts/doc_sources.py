@@ -4,7 +4,7 @@ The stamp guard, the sync check, the docs freshness guard and both release
 bumpers read pages, JSON documents and the two manifests that own a
 version. Each read goes through this module, so a file they cannot read is
 one named refusal with its path (`UnreadableSource`): a page that is not
-UTF-8, a document that is not JSON or holds another type than its reader
+UTF-8, a file that is missing or a directory, a document that is not JSON or holds another type than its reader
 expects at a key it reads (`check_shape`: a list where an object is, a
 string where a list is), a manifest whose version has no release parts
 (`version = "banana"`), or a file the system will not open. `run` is
@@ -54,8 +54,12 @@ def _raw(path: Path) -> str:
     """The text of `path`, read as UTF-8, its line ends as they are written."""
     try:
         data = path.read_bytes()
+    except FileNotFoundError:
+        raise UnreadableSource(path, "it is missing") from None
+    except IsADirectoryError:
+        raise UnreadableSource(path, "it is a directory") from None
     except OSError as error:
-        raise UnreadableSource(path, f"cannot be read ({error.strerror or error})") from None
+        raise UnreadableSource(path, f"the system will not open it ({error.strerror or error})") from None
     return decode(data, path)
 
 
@@ -157,12 +161,10 @@ def declared_version(text: str, where: "Path | str", train: str) -> "str | None"
     return m.group(1) if m else None
 
 
-def train_versions(root: Path) -> "dict[str, str | None]":
-    """The version each train's manifest declares, or None for a manifest the tree does not hold."""
-    return {
-        train: declared_version(read_page(root / rel), root / rel, train) if (root / rel).is_file() else None
-        for train, rel in MANIFESTS.items()
-    }
+def train_versions(root: Path) -> "dict[str, str]":
+    """The version each train's manifest declares: a manifest that is
+    missing, a directory, or declares none is refused by name."""
+    return {train: owned_version(root, train) for train in MANIFESTS}
 
 
 def owned_version(root: Path, train: str) -> str:

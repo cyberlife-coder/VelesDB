@@ -16,11 +16,18 @@ from scripts.tests.version_stamps_edge_cases import DiagnosticTests, GuardEdgeTe
 from scripts.tests.version_stamps_prose_cases import ProseRuleTests  # noqa: F401  (collected by discovery)
 
 
+def manifests(root: Path) -> None:
+    """The two manifests that own a version, as every tool reads them: a tree without one is refused."""
+    (root / "Cargo.toml").write_text('[workspace.package]\nversion = "8.2.0"\n', encoding="utf-8")
+    (root / "crates/velesdb-memory").mkdir(parents=True)
+    (root / "crates/velesdb-memory/Cargo.toml").write_text('[package]\nname = "velesdb-memory"\nversion = "0.18.0"\n', encoding="utf-8")
+
+
 class FooterTests(unittest.TestCase):
     def test_footer_matching_workspace_passes(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            (root / "Cargo.toml").write_text('version = "8.2.0"\n', encoding="utf-8")
+            manifests(root)
             (root / "docs").mkdir()
             (root / "docs" / "GUIDE.md").write_text(
                 "Last updated: 2026-11-11 - Applies to: velesdb-core 8.2.0\n", encoding="utf-8"
@@ -31,7 +38,7 @@ class FooterTests(unittest.TestCase):
     def test_stale_footer_refused(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            (root / "Cargo.toml").write_text('version = "8.2.0"\n', encoding="utf-8")
+            manifests(root)
             (root / "docs").mkdir()
             (root / "docs" / "GUIDE.md").write_text(
                 "Applies to: velesdb-core 8.1.0\n", encoding="utf-8"
@@ -43,7 +50,7 @@ class FooterTests(unittest.TestCase):
     def test_changelog_excluded_from_footer_scan(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            (root / "Cargo.toml").write_text('version = "8.2.0"\n', encoding="utf-8")
+            manifests(root)
             (root / "CHANGELOG.md").write_text(
                 "## [8.1.0] - 2026-11-06\n\nApplies to: velesdb-core 8.1.0\n", encoding="utf-8"
             )
@@ -55,7 +62,7 @@ class HardcodedAssertTests(unittest.TestCase):
     def test_hardcoded_version_in_test_assertion_refused(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            (root / "Cargo.toml").write_text('version = "8.2.0"\n', encoding="utf-8")
+            manifests(root)
             tests = root / "crates" / "velesdb-cli" / "tests"
             tests.mkdir(parents=True)
             (tests / "serve_tests.rs").write_text(
@@ -70,7 +77,7 @@ class HardcodedAssertTests(unittest.TestCase):
     def test_allowlisted_historical_fixture_passes(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            (root / "Cargo.toml").write_text('version = "8.2.0"\n', encoding="utf-8")
+            manifests(root)
             tests = root / "crates" / "velesdb-core" / "src"
             tests.mkdir(parents=True)
             (tests / "config_tests.rs").write_text(
@@ -88,7 +95,7 @@ class HardcodedAssertTests(unittest.TestCase):
     def test_env_pkg_version_assertion_passes(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            (root / "Cargo.toml").write_text('version = "8.2.0"\n', encoding="utf-8")
+            manifests(root)
             tests = root / "crates" / "velesdb-cli" / "tests"
             tests.mkdir(parents=True)
             (tests / "serve_tests.rs").write_text(

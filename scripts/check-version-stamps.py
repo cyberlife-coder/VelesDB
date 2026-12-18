@@ -117,7 +117,7 @@ SOME_DAY = datetime.date(2000, 1, 1)
 HARDCODED_VERSION_ASSERT_RE = re.compile(r'\.contains\(\s*"(\d+\.\d+\.\d+)"\s*\)')
 
 
-def workspace_version(root: Path) -> str | None:
+def workspace_version(root: Path) -> str:
     return train_versions(root)[SOURCE_WORKSPACE]
 
 
@@ -214,9 +214,7 @@ def owning_versions(root: Path, base: str) -> Verdict:
     verdict = Verdict({}, {}, {}, {})
     versions = train_versions(root)
     for owner, train in SOURCE_TRAIN.items():
-        manifest, now = MANIFESTS[train], versions[train]
-        if now is not None:
-            _read_train(verdict, owner, _version_at(root, base, manifest), now)
+        _read_train(verdict, owner, _version_at(root, base, MANIFESTS[train]), versions[train])
     return verdict
 
 
