@@ -1554,12 +1554,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cline_mcp_settings.json`, found in Cline's own order: the file
   `CLINE_MCP_SETTINGS_PATH` names, else `$CLINE_DATA_DIR/settings/`, else
   `${CLINE_DIR:-~/.cline}/data/settings/`, each value trimmed. The VS Code
-  extension moves its globalStorage `cline_mcp_settings.json` there once and
-  no longer reads it. The wizard writes the shared file, created if missing,
-  and removes a velesdb-memory entry left in every extension file that holds
-  one (on Windows both the VS Code and the Cursor globalStorage), the rest of
-  each file kept; when the shared file has no entry, the first of those is the
-  one it rewires. An extension file that is the shared file itself
+  extension moves its legacy files there once and no longer reads them: those
+  of Cline's own `getLegacyMcpSettingsSources`, the globalStorage
+  `cline_mcp_settings.json` of the editor it runs in (VS Code or Cursor, on
+  every OS) and `~/Documents/Cline/MCP/cline_mcp_settings.json`. The wizard
+  writes the shared file, created if missing, and removes a velesdb-memory
+  entry left in every legacy file that holds one, the rest of each file kept;
+  when the shared file has no entry, the first of those is the one it
+  rewires. An extension file that is the shared file itself
   (`CLINE_MCP_SETTINGS_PATH` or `CLINE_DATA_DIR` pointing at it, any case on
   Windows) is no legacy file, as Cline's migration skips it: the entry the
   wizard writes there stays. While Cline holds the `<file>.lock` directory it

@@ -93,10 +93,22 @@ __version__ = BUILD_VERSION or "source"
 #: Cline >= v4.0.0 reads its servers only from its shared settings file, in
 #: its own order (getSharedMcpSettingsPath, values trimmed): the file
 #: CLINE_MCP_SETTINGS_PATH names, else CLINE_DATA_DIR/settings, else
-#: ${CLINE_DIR:-~/.cline}/data/settings. The VS Code extension's
-#: globalStorage file, migrated there once, is its legacy file.
+#: ${CLINE_DIR:-~/.cline}/data/settings. Its legacy files, migrated there
+#: once, are those of getLegacyMcpSettingsSources (github.com/cline/cline,
+#: apps/vscode/src/hosts/vscode/mcp-settings-legacy-migration.ts): the
+#: extension's globalStorage file in the editor's user data (VS Code or
+#: Cursor), then Documents/Cline/MCP (getDocumentsPath: ~/Documents unless
+#: Windows or xdg-user-dir moved it).
 _CLINE = "${CLINE_MCP_SETTINGS_PATH:-${CLINE_DATA_DIR:-${CLINE_DIR:-~/.cline}/data}/settings/cline_mcp_settings.json}"
-_CLINE_EXTENSION = "Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json"
+_CLINE_EXTENSION = "User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json"
+
+
+def _cline_legacy(user_data: str) -> "list[str]":
+    """Cline's legacy files, the editors' user data under USER_DATA."""
+    return [f"{user_data}/{editor}/{_CLINE_EXTENSION}" for editor in ("Code", "Cursor")] + \
+        ["~/Documents/Cline/MCP/cline_mcp_settings.json"]
+
+
 _DESKTOP = "Claude/claude_desktop_config.json"
 _OPENCODE_DIR = f"${{OPENCODE_CONFIG_DIR:-{wizard_paths.XDG_CONFIG}/opencode}}"
 HARNESSES: list[dict] = [
@@ -108,10 +120,8 @@ HARNESSES: list[dict] = [
     {"name": "cursor", "cli": "cursor", "configs": wizard_paths.everywhere("~/.cursor/mcp.json"),
      "kind": "cursor-json", "skills": None},
     {"name": "cline", "cli": None, "kind": "cline-json", "skills": None, "configs": wizard_paths.everywhere(_CLINE),
-     "legacy": wizard_paths.per_os([f"~/Library/Application Support/{_CLINE_EXTENSION}"],
-                                   [f"~/.config/{_CLINE_EXTENSION}"],
-                                   [f"{wizard_paths.APPDATA}/{_CLINE_EXTENSION}",
-                                    f"{wizard_paths.APPDATA}/Cursor/{_CLINE_EXTENSION.split('/', 1)[1]}"])},
+     "legacy": wizard_paths.per_os(_cline_legacy("~/Library/Application Support"),
+                                   _cline_legacy(wizard_paths.XDG_CONFIG), _cline_legacy(wizard_paths.APPDATA))},
     {"name": "zed", "cli": "zed", "kind": "zed-context-servers", "skills": None,
      "configs": wizard_paths.per_os(["~/.config/zed/settings.json"], [f"{wizard_paths.XDG_CONFIG}/zed/settings.json"],
                                     [f"{wizard_paths.APPDATA}/Zed/settings.json"])},

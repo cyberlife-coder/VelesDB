@@ -105,6 +105,33 @@ class ClineSharedSettingsTests(unittest.TestCase):
             del servers["velesdb-memory"]
             self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"mcpServers": servers}, path)
 
+    def test_the_legacy_files_are_cline_s_own_sources_on_every_os(self):
+        """getLegacyMcpSettingsSources: the extension's globalStorage file of
+        the editor it runs in (VS Code or Cursor), and Documents/Cline/MCP."""
+        rest = Path("User") / "globalStorage" / "saoudrizwan.claude-dev" / "settings" / self.NAME
+        documents = self.home / "Documents" / "Cline" / "MCP" / self.NAME
+        roots = {"macos": self.home / "Library" / "Application Support", "linux": self.home / ".config",
+                 "windows": self.home / "AppData" / "Roaming"}
+        legacy = next(h for h in mod.HARNESSES if h["name"] == "cline")["legacy"]
+        for os_name, root in roots.items():
+            with self.subTest(os=os_name):
+                found = [mod.wizard_paths.expand(template, self.home)
+                         for template in mod.wizard_paths.candidates(legacy, os_name)]
+                self.assertEqual(found, [root / "Code" / rest, root / "Cursor" / rest, documents])
+
+    def test_an_entry_left_in_the_documents_file_is_removed_on_every_os(self):
+        documents = self.home / "Documents" / "Cline" / "MCP" / self.NAME
+        documents.parent.mkdir(parents=True)
+        for os_name in ("macos", "linux", "windows"):
+            with self.subTest(os=os_name):
+                documents.write_text(json.dumps({"mcpServers": {"velesdb-memory": {"url": self.URL}}}),
+                                     encoding="utf-8")
+                cline = next(h for h in mod.detect_harnesses(self.home, os_name, scan_cli=False)
+                             if h["name"] == "cline")
+                status = mod.wire_harness(cline, "daemon", None, 18090, {}, dry=False)
+                self.assertTrue(status.endswith(f"; its stale entry removed from {documents}"), status)
+                self.assertEqual(json.loads(documents.read_text(encoding="utf-8")), {"mcpServers": {}})
+
     def test_while_cline_holds_its_settings_lock_the_plan_refuses_cline_by_name(self):
         """Cline writes its settings under a `<file>.lock` directory: a write
         of ours then would race its own."""
