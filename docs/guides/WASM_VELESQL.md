@@ -141,7 +141,13 @@ target and `@collection`s, the read an `EXPLAIN` carries — through core's
 `Query::gate_reads`, the walk core's own gate uses. A collection handle from
 `getCollection` asks the observer registered when it was handed out, about
 its collection, before every read it answers: `search`, and the `len`,
-`is_empty` and `dimension` properties.
+`is_empty` and `dimension` properties. A write asks the read gate nothing, so a
+delete reports what it removed to a caller the gate denies reads: the
+handle's `remove` whether the id was there, `removePoints` how many ids were,
+`removeEdge` whether the edge was. Core does the same under an observer that
+denies reads and allows writes — a collection's `delete_counted` counts the
+ids that existed, `DELETE EDGE` returns `deleted` — and only VelesQL `DELETE`
+returns no row; WASM has no write hook to ask instead.
 
 Each `bindings` node id is its exact decimal string, as REST `/match` sends it
 (a JSON number rounds a `u64` past 2^53). `projected` keeps core's VelesQL row

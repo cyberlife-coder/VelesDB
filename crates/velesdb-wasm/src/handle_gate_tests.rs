@@ -99,3 +99,28 @@ fn a_denied_handle_read_never_reaches_the_store() {
         assert!(!reached, "the store was read past a denial");
     }
 }
+
+/// A delete is a write: under an observer that denies every read, the
+/// handle's `remove` and the database's `removePoints` still report what
+/// they removed, as core's `delete_counted` does under the same observer
+/// (`velesdb-core/tests/delete_under_read_denial.rs`).
+#[test]
+fn a_delete_reports_what_it_removed_whatever_the_read_gate_says() {
+    let mut db = WasmDatabase::new();
+    db.create_collection("docs", 4, "cosine")
+        .expect("test: create");
+    let handle = db.get_collection("docs").expect("test: handle");
+    for id in 1..=3 {
+        handle
+            .insert(id, &[1.0, 0.0, 0.0, 0.0])
+            .expect("test: insert");
+    }
+    db.register_observer(Rc::new(DenyAll));
+    let handle = db.get_collection("docs").expect("test: gated handle");
+    assert!(handle.remove(1), "an id that was there");
+    assert!(!handle.remove(1), "an id that is gone");
+    assert_eq!(
+        db.remove_points("docs", vec![2, 9]).expect("test: remove"),
+        1
+    );
+}
