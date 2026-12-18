@@ -373,7 +373,7 @@ def build(target: str, version: str, out: Path) -> int:
     return 0
 
 
-def main(argv: "list[str] | None" = None) -> int:
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--target", choices=sorted(set(_TARGETS.values())), default=None,
                         help="build target (default: this machine; PyInstaller cannot cross-compile)")
@@ -382,19 +382,25 @@ def main(argv: "list[str] | None" = None) -> int:
     parser.add_argument("--apply", action="store_true", help="really run PyInstaller (+hdiutil on macOS)")
     parser.add_argument("--source", action="store_true",
                         help=f"build {SOURCE_ASSET} instead (no PyInstaller, any machine)")
-    args = parser.parse_args(argv)
-    if args.source:
-        out = Path(args.out)
-        out.mkdir(parents=True, exist_ok=True)
-        version = args.version or memory_version()
-        asset = build_source_bundle(version, out)
-        problem = smoke_source_bundle(asset, version)
-        if problem:
-            print(f"source bundle REFUSED: {problem}", file=sys.stderr)
-            return 1
-        print(f"asset: {asset} ({write_sidecar(asset).name}, runs)")
-        return 0
+    return parser
 
+
+def _source(args: argparse.Namespace) -> int:
+    """--source: build the source bundle and refuse it unless it runs."""
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    version = args.version or memory_version()
+    asset = build_source_bundle(version, out)
+    problem = smoke_source_bundle(asset, version)
+    if problem:
+        print(f"source bundle REFUSED: {problem}", file=sys.stderr)
+        return 1
+    print(f"asset: {asset} ({write_sidecar(asset).name}, runs)")
+    return 0
+
+
+def _binary(args: argparse.Namespace) -> int:
+    """The PyInstaller build: its plan, then the build itself with --apply."""
     target = args.target or detect_target()
     version = args.version or memory_version()
     out = Path(args.out)
@@ -406,6 +412,11 @@ def main(argv: "list[str] | None" = None) -> int:
         print(f"cannot build {args.target} on this machine: PyInstaller does not cross-compile", file=sys.stderr)
         return 2
     return build(target, version, out)
+
+
+def main(argv: "list[str] | None" = None) -> int:
+    args = _parser().parse_args(argv)
+    return _source(args) if args.source else _binary(args)
 
 
 if __name__ == "__main__":
