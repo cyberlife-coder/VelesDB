@@ -131,17 +131,16 @@ from agent_hooks_staging import (  # noqa: E402
     Leftovers,
     Interrupted,
     WriteFailed,
+    HeldCommit,
     as_command,
-    committed_as,
     held,
-    interrupted_as,
     interrupted_line,
     lock_directories,
     say_waiting,
     leftover_report,
     gone,
+    past_commit,
     remove_installed,
-    removed_after_commit,
     replace_tree,
     say_removal,
     say_unexpected,
@@ -151,6 +150,7 @@ from agent_hooks_staging import (  # noqa: E402
     staged_when_interrupted,
     read_failure,
     say_stopped,
+    uninstall_standing,
     unusable_path,
     unwritable_path,
 )
@@ -339,13 +339,14 @@ def extra_installed_files(client: str = "claude") -> "list[str]":
     return sorted(present - set(source_files(client)) - set(LOCAL_FILES))
 
 
-def install_scripts(client: str = "claude", then: "Callable[[], Leftovers] | None" = None) -> Leftovers:
+def install_scripts(client: str = "claude", then: "Callable[[], Leftovers] | None" = None, commit=None) -> Leftovers:
     """Replace CLIENT's hook tree by rename, carrying the local layer across,
-    then run THEN (the registry write) with the new tree in place; a failure
-    of either puts back what was there (`replace_tree`). Returns what could
-    not be removed once both were in place."""
+    then run THEN (the registry write, by COMMIT) with the new tree in place;
+    a failure of either before COMMIT is done puts back what was there
+    (`replace_tree`). Returns what could not be removed once both were in
+    place."""
     target = hooks_write_target(client)
-    return replace_tree(target, lambda staging: _stage_with_local_layer(client, target, staging), then)
+    return replace_tree(target, lambda staging: _stage_with_local_layer(client, target, staging), then, commit)
 
 
 def _stage_with_local_layer(client: str, target: Path, staging: Path) -> None:
@@ -572,8 +573,11 @@ def run_install(dry_run: bool, client: str = "claude") -> int:
     if dry_run:
         _print_install_plan(client, drifted + absent, extras, extra_entries)
         return 0
-    left = install_scripts(client, then=lambda: _register(client))
-    with interrupted_as("done", left):
+    # The install stands once its registry's rename returns (COMMIT's mark):
+    # a Ctrl-C after it says installed, wherever the code stood.
+    commit = HeldCommit()
+    with past_commit(commit):
+        left = install_scripts(client, then=lambda: _register(client, commit), commit=commit)
         for _event, script in hooks_for(client):
             print(f"  installed {script}")
         print(f"  reconciled {len(hooks_for(client))} entr(y/ies) in {settings_path(client).name}")
@@ -581,13 +585,13 @@ def run_install(dry_run: bool, client: str = "claude") -> int:
     return 0
 
 
-def _register(client: str) -> Leftovers:
+def _register(client: str, commit: HeldCommit) -> Leftovers:
     """Write CLIENT's entries into its registry: the second half of an install.
     An `OSError` from `write_settings` left the registry as it was; one
-    whose undoing failed is a `WriteFailed` naming what it left. Its commit
-    point is the install's: a Ctrl-C in its cleanup says the install is done."""
+    whose undoing failed is a `WriteFailed` naming what it left. Its rename
+    (COMMIT's) is the install's commit point."""
     with _writing(settings_path(client), undone=True):
-        return write_settings(merge_entries(read_settings(client), client), client, removed_after_commit)
+        return write_settings(merge_entries(read_settings(client), client), client, commit)
 
 
 def _say_leftovers(left: Leftovers) -> None:
@@ -611,15 +615,18 @@ def run_uninstall(dry_run: bool, client: str = "claude") -> int:
             if (target / name).is_file():
                 print(f"  would preserve machine-local {name}")
         return 0
-    # A registry holding none of ours is not rewritten, nor backed up.
-    # Its registry written, an uninstall stands part way until its files go.
-    left: Leftovers = []
-    if entries:
-        with _writing(registry, undone=True), committed_as("left"):
-            left = write_settings(strip_entries(document, client), client, removed_after_commit)
-    with interrupted_as("left", left):
+    # A registry holding none of ours is not rewritten, nor backed up: the
+    # first file removed is then the change. Its registry written (COMMIT's
+    # mark), an uninstall stands part way until its files go, and a Ctrl-C
+    # names every hook file still there.
+    commit, left = HeldCommit(), []
+    hook_files = [hooks_write_target(client) / name for name in files + ours]
+    commit.pending, commit.done = list(hook_files), not entries
+    with past_commit(commit, lambda: uninstall_standing(hook_files, bool(entries))):
+        if entries:
+            with _writing(registry, undone=True):
+                left = write_settings(strip_entries(document, client), client, commit)
         stuck = _removed_files(client, files + ours)
-    with interrupted_as("left" if stuck else "done", left):
         _say_uninstalled(client, (files, ours, foreign), entries, (stuck, left))
         _say_leftovers(left)
     return 0
@@ -695,8 +702,9 @@ def run_stage(raw: str, clients: "tuple[str, ...]" = tuple(HOST_DIRS), dry_run: 
     if refusals:
         return 1
     target = Path(raw)
-    with staged_when_interrupted(clients):
-        failure, left = stage_all(target, clients, stage_source) if not dry_run else (None, [])
+    commit = HeldCommit()
+    with staged_when_interrupted(clients), past_commit(commit):
+        failure, left = stage_all(target, clients, stage_source, commit) if not dry_run else (None, [])
         if failure is not None:
             print(failure, file=sys.stderr)
             return 1

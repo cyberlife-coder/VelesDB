@@ -159,24 +159,39 @@ python3 scripts/sync-agent-hooks.py --uninstall         # remove ours, and only 
 
 A handler is *ours* when one of its commands executes a file of the installed
 hook tree: the program (past `VAR=value` and `env`), or the script `sh`,
-`bash`, `zsh`, `python`, `python3` or `node` runs (a shell's `-c` string, `-lc`
-or `-ec` alike, read as a command of its own; nothing after a shell's `-s`,
-whose script comes from standard input), found as the shell finds it
-(`~`, `$HOME`, `${HOME}`, quotes, `..`, a symbolic link). A path a command only
-hands to another program (`cat ~/.codex/hooks/velesdb-memory/notes.json`) or
-redirects to is never ours: `--uninstall` leaves that handler and that file
-where they are, and names the file.
+`bash`, `zsh`, `python`, `python3` or `node` runs once every option before it
+is one the installer knows, with the words it takes (`-o pipefail`,
+`--rcfile <file>`, `node -r <module>`, `--env-file <file>`, `-W ignore`; a
+shell's `-c` string, `-lc` or `-ec` alike, read as a command of its own),
+found as the shell finds it (`~`, `$HOME`, `${HOME}`, quotes, `..`, a symbolic
+link). A command with an option the installer does not know, or one after
+which no script file runs (a shell's `-s` or `-n`, `python -m`, `node -e`,
+`--version`), is not ours. A path a command only hands to another program
+(`cat ~/.codex/hooks/velesdb-memory/notes.json`, `bash --rcfile
+<tree>/x ~/mine.sh`) or redirects to is never ours: `--uninstall` leaves that
+handler and that file where they are, and names the file.
 
 Two runs never interleave: a run that writes takes an exclusive `flock` on
 HOME (and on a client root outside it), a check a shared one, and a run that
 finds the lock held says `waiting for another run of sync-agent-hooks` and
 waits. Ctrl-C at any point releases what the run locked and exits 130 with one
-line, never a traceback. Before a client's write stands it is put back (an
-uninstall's removals are not) and the line says `interrupted; nothing
-changed`, or where each client stands; once it stands, a Ctrl-C in its
-cleanup or its report says the client is done and names every path left
-behind, and a second Ctrl-C while a write is put back names what it left and
-what is missing. **On Windows,
+line, never a traceback. A write stands once its last rename returns (the
+registry's, or `--stage`'s last tree): the run marks it so as the rename
+returns, with Ctrl-C held off from just before the rename until it is
+marked. Before a client's write stands it is put back (an uninstall's
+removals are not) and the line says `interrupted; nothing changed`, or where
+each client stands; once it stands, a Ctrl-C anywhere after it — its
+cleanup, its report — says the client is done (an uninstall whose hook
+files are not all gone yet, left part way) and names every path left behind,
+every hook file an interrupted uninstall left included, and a second Ctrl-C
+while a write is put back names what it left and what is missing. **On
+Windows, which cannot hold Ctrl-C off**, one that lands in the few Python
+instructions between the rename returning and the run marking it is read as
+before it, though the registry was written: an install then says `rolled
+back` while its registry holds the new entries, naming a tree the put-back
+removed or replaced, and an uninstall says `nothing changed` with its registry
+stripped. Run the same command again. (`--stage` undoes its moves there, so
+what it says stays true.) **On Windows,
 which has no `flock`, runs are not locked against each other**: do not run
 two at once there. Nothing is said about it on each run; `not locked:
 <reason> (<path>)` is said only when a lock that should have worked cannot be

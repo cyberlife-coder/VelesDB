@@ -8,8 +8,9 @@ touches a hook script; the installer owns the trees and the composed
 library and imports this module, which it ships beside (in a checkout, the
 source bundle and the packaged wizard alike: `BUNDLED_RESOURCES`).
 
-The registry belongs to its owner. Only handlers whose command names this
-installer's tree are ours (`is_ours`); every merge and strip works at hook
+The registry belongs to its owner. Only handlers whose command executes a
+file of this installer's tree are ours (`is_ours`, reading the command
+through `agent_hooks_commands`); every merge and strip works at hook
 granularity so a foreign hook in the same group survives, and the document
 is never printed.
 """
@@ -19,14 +20,15 @@ from __future__ import annotations
 import errno
 import json
 import os
-import re
 import shlex
 import stat
 import sys
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Iterable
+
+from agent_hooks_commands import executed_files
 
 
 class WriteFailed(Exception):
@@ -465,103 +467,19 @@ def _ours(hook: dict, client: str) -> "tuple[bool, set[str]]":
     command executes: one read of the command, so `is_ours`,
     `registered_scripts`, `--check` and `--uninstall` never disagree.
 
-    A handler is ours when it executes a file of the tree: the program of
-    one of its commands (`_executed`), found as the shell finds it (`~`,
-    `$HOME` and `${HOME}`, any variable set, `..`, a symlink), resolves
-    into the tree. A path
-    the command only hands to another program, or redirects to, is never
-    ours: the user's handler that reads a file kept there stays theirs.
+    A handler is ours when it executes a file of the tree: the file one of
+    its commands executes (`agent_hooks_commands.executed_files`: the
+    program, or a known interpreter's script past options its table
+    knows), found as the shell finds it (`~`, `$HOME` and `${HOME}`, any
+    variable set, `..`, a symlink), resolves into the tree. A path the
+    command only hands to another program, or redirects to, is never ours:
+    the user's handler that reads a file kept there stays theirs.
     """
     tree = os.path.realpath(hooks_target(client))
-    found = (os.path.expanduser(os.path.expandvars(word)) for word in _executed(hook.get("command", "")))
+    found = (os.path.expanduser(os.path.expandvars(word)) for word in executed_files(hook.get("command", "")))
     executed = {os.path.realpath(path) for path in found}
     inside = {os.path.relpath(path, tree) for path in executed if path.startswith(tree + os.sep)}
     return bool(inside), inside
-
-
-#: The interpreters whose script argument is the file a command executes;
-#: a shell's `-c` string is a command of its own.
-_SHELLS = frozenset({"sh", "bash", "zsh"})
-_INTERPRETERS = _SHELLS | {"python", "python3", "node"}
-#: The options of those interpreters that take a value, and those after
-#: which no script file follows (`python -m`, `node -e`).
-_VALUED = frozenset({"-o", "+o", "-O", "+O", "-W", "-X", "-r", "--require"})
-_NO_SCRIPT = frozenset({"-c", "-m", "-e", "-p", "--eval", "--print"})
-#: A shell's one-letter options, alone or run together (`-c`, `-lc`, `-eo`),
-#: and what an option that ends the options says follows: a command
-#: string, or no script file (a shell's stdin, `python -m`, `node -e`).
-_CLUSTER = re.compile(r"[-+][A-Za-z]+")
-_STRING, _NO_FILE = "a command string", "no script file"
-_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-
-
-def _executed(command: str) -> "list[str]":
-    """The file each simple command of COMMAND executes, as written: past
-    `VAR=value` and `env`, the program, or a known interpreter's script."""
-    try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        words = list(lexer)
-    except ValueError:
-        return []
-    return [path for simple in _simple_commands(words) for path in _program(simple)]
-
-
-def _simple_commands(words: "list[str]") -> "list[list[str]]":
-    """WORDS split at `;`, `&&`, `|` and the like, each redirection and its
-    target dropped: a redirected-to path is written, never executed."""
-    commands: "list[list[str]]" = [[]]
-    for before, word in zip([""] + words, words):
-        kind = _operator(word)
-        if kind == "separator":
-            commands.append([])
-        elif not (kind or _operator(before) == "redirection"):
-            commands[-1].append(word)
-    return [simple for simple in commands if simple]
-
-
-def _operator(word: str) -> str:
-    """What shell operator WORD is: "redirection", "separator", or "" (a word)."""
-    if not set(word) <= set("<>&|;()"):
-        return ""
-    return "redirection" if set(word) & set("<>") else "separator"
-
-
-def _program(words: "list[str]") -> "list[str]":
-    """The file one simple command executes (none for a script it cannot name)."""
-    while words and (words[0] == "env" or _ASSIGNMENT.match(words[0])):
-        words = words[1:]
-    if not words or os.path.basename(words[0]) not in _INTERPRETERS:
-        return words[:1]
-    return _script(os.path.basename(words[0]) in _SHELLS, words[1:])
-
-
-def _script(shell: bool, arguments: "list[str]") -> "list[str]":
-    """The script an interpreter's ARGUMENTS name, past its options; a
-    shell's `-c` string read as a command of its own, and none after a
-    shell's `-s` (it reads standard input; the next words are arguments)."""
-    while arguments and arguments[0].startswith(("-", "+")):
-        option = _option(shell, arguments[0])
-        if option in (_STRING, _NO_FILE):
-            return _executed(arguments[1]) if option == _STRING and len(arguments) > 1 else []
-        arguments = arguments[2:] if option in _VALUED else arguments[1:]
-    return arguments[:1]
-
-
-def _option(shell: bool, option: str) -> str:
-    """What an interpreter's OPTION says follows it: `_NO_FILE` after one
-    of `_NO_SCRIPT` (not a shell's: `bash -e` is errexit) or a shell's `s`
-    (it reads standard input; the next words are its arguments),
-    `_STRING` after a shell's `c`, alone or run together (`-lc`, `-ec`),
-    else the option, a shell's cluster as its last letter (`-eo` takes a
-    value as `-o` does)."""
-    if not shell:
-        return _NO_FILE if option in _NO_SCRIPT else option
-    if not _CLUSTER.fullmatch(option):
-        return option
-    if "c" in option[1:]:
-        return _STRING
-    return _NO_FILE if "s" in option[1:] else option[0] + option[-1]
 
 
 def registered_scripts(document: dict, client: str = "claude") -> "set[str]":
@@ -662,7 +580,27 @@ def foreign_entries(entries: list, client: str = "claude") -> list:
     return groups
 
 
-def write_settings(document: dict, client: str = "claude", cleanup: "Callable | None" = None) -> "list[tuple[Path, OSError]]":
+class Commit:
+    """A registry write's commit point, its last rename: `done` once that
+    rename returned, and every path the write's run still has to remove
+    once it stands (`pending`, what a Ctrl-C after it names when still
+    there). `cleanup` removes what the write set aside (`removed`); the
+    installer's own (`agent_hooks_staging.HeldCommit`) holds Ctrl-C off
+    across the rename and the flag, and says the write stands on a Ctrl-C
+    in its cleanup."""
+
+    def __init__(self) -> None:
+        self.done, self.pending = False, []
+
+    def rename(self, source: Path, target: Path) -> None:
+        os.replace(source, target)
+        self.done = True
+
+    def cleanup(self, paths: "list[Path]") -> "list[tuple[Path, OSError]]":
+        return removed(paths)
+
+
+def write_settings(document: dict, client: str = "claude", commit: "Commit | None" = None) -> "list[tuple[Path, OSError]]":
     """Back up, then replace atomically; a failure changes nothing.
 
     The document is serialized consistently with two-space indentation and a
@@ -678,10 +616,14 @@ def write_settings(document: dict, client: str = "claude", cleanup: "Callable | 
     Returns:
         What could not be removed once the new registry was in place (the
         backup that was there, set aside): each path, with its error. The
-        write itself stands; a leftover never rolls it back. CLEANUP removes
-        it (`removed` by default); a caller that reports a Ctrl-C passes one
-        that says the write stands (the installer's `removed_after_commit`).
+        write itself stands; a leftover never rolls it back. COMMIT (a
+        `Commit` by default) renames the new registry into place, marks the
+        write done as that rename returns, and removes what was set aside:
+        a caller that reports a Ctrl-C reads that mark, never where the
+        code stood, and passes one that holds Ctrl-C off across the rename
+        (the installer's `HeldCommit`).
     """
+    commit = commit if commit is not None else Commit()
     registry = settings_path(client)
     path = settings_write_target(client)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -693,14 +635,14 @@ def write_settings(document: dict, client: str = "claude", cleanup: "Callable | 
         # mkstemp creates mode 0600 before the first byte is written, avoiding
         # a transient world-readable registry under a permissive umask.
         staging = _staged(path, "staging", mode, text.encode("utf-8"), staged)
-        left = _rename_into_place(registry, path, staging, backup_staging, cleanup)
+        left = _rename_into_place(registry, path, staging, backup_staging, commit)
+        if registry.is_symlink() and not registry.samefile(path):
+            raise SystemExit(f"registry symlink changed during update: {registry}")
     except BaseException as error:
         stuck = removed(staged)
         if isinstance(error, Exception):
             _raise_with_leftovers(registry, error, stuck)
         raise
-    if registry.is_symlink() and not registry.samefile(path):
-        raise SystemExit(f"registry symlink changed during update: {registry}")
     return left
 
 
@@ -750,25 +692,28 @@ def _staged(path: Path, kind: str, mode: int, content: bytes, made: "list[Path]"
 
 
 def _rename_into_place(
-    registry: Path, path: Path, staging: Path, backup_staging: "Path | None" = None, cleanup: "Callable | None" = None
+    registry: Path, path: Path, staging: Path, backup_staging: "Path | None", commit: Commit
 ) -> "list[tuple[Path, OSError]]":
-    """Rename BACKUP_STAGING onto PATH's backup and STAGING onto PATH, both
-    or neither: when one fails, the backup that was there is put back (or
-    the new one removed) before the error is raised again. Returns what
-    could not be removed once both are in place, by CLEANUP
-    (`write_settings`)."""
+    """Rename BACKUP_STAGING onto PATH's backup and STAGING onto PATH (the
+    commit point: COMMIT's rename), both or neither: when one fails before
+    the commit, the backup that was there is put back (or the new one
+    removed) before the error is raised again. Returns what could not be
+    removed once both are in place, by COMMIT's cleanup (`write_settings`)."""
     if backup_staging is None:
-        os.replace(staging, path)
+        commit.rename(staging, path)
         return []
     backup = path.with_name(path.name + ".velesdb-backup")
     kept = _set_aside(registry, backup)
+    aside = [kept] if kept is not None else []
+    commit.pending[:0] = aside
     try:
         os.replace(backup_staging, backup)
-        os.replace(staging, path)
+        commit.rename(staging, path)
     except BaseException as error:
-        _put_backup_back(registry, error, backup, kept)
+        if not commit.done:
+            _put_backup_back(registry, error, backup, kept)
         raise
-    return (cleanup or removed)([kept] if kept is not None else [])
+    return commit.cleanup(aside)
 
 
 def _put_backup_back(registry: Path, error: BaseException, backup: Path, kept: "Path | None") -> None:

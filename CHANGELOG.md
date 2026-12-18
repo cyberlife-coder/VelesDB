@@ -2960,8 +2960,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   way is undone the same way and ends the run, exit 130, with one line:
   `interrupted; nothing changed`, or what could not be put back and every
   path it left (a second Ctrl-C during the undo stops it there and says
-  so). Once every tree is in place, a Ctrl-C while the emptied staging
-  directory is removed or the trees are named says they are staged and
+  so). Once every tree is in place (the last one's move returned, with
+  Ctrl-C held off across it), a Ctrl-C as that move completes, while the
+  emptied staging directory is removed or the trees are named says they are staged and
   names what is left (`interrupted; staged: codex; left behind:
   <DIR>/.staging-<suffix>`). The `--stage` help says `--client` chooses the hosts.
 
@@ -3043,16 +3044,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     as `unexpected` — and remove one only when a handler of ours in the
     registry executes it from that tree (`removed <name> from <tree>: not
     shipped by this repository, registered as ours`). A handler is ours
-    when one of its commands executes a file of the installed tree: the
-    program, past `VAR=value` and `env`, or the script that `sh`, `bash`,
-    `zsh`, `python`, `python3` or `node` runs (a shell's `-c` string read
-    as a command of its own, `-lc` or `-ec` alike; after a shell's `-s` the
-    words are arguments to a script read from standard input, and no file
-    is executed), found as the shell finds it (`~`, `$HOME`,
-    `${HOME}`, quotes, `..`, a symbolic link). A path a command only passes
-    to another program or redirects to is never ours: a handler of yours
-    that reads a file you keep in the tree stays in the registry, and the
-    file stays where it is. One reading of the command decides for
+    only when one of its commands executes a file of the installed tree:
+    the program, past `VAR=value` and `env`, or the script that `sh`,
+    `bash`, `zsh`, `python`, `python3` or `node` runs, once every option
+    before that script is one the interpreter's table knows, with the
+    number of words it takes (a shell's flags, `-o`/`-O` and `--rcfile`/
+    `--init-file` with their value, `--` and `-`; python's flags and
+    `-W`/`-X` with their value; node's `-r`/`--require`, `--import`,
+    `--loader`, `--title`, `--env-file`, `--redirect-warnings` and
+    `-C`/`--conditions` with their value, attached with `=` or not). A
+    shell's `-c` string is read as a command of its own (`-lc` and `-ec`
+    alike). An option the table does not know, or one after which no
+    script file runs (`-s`, `-n`, `python3 -m`, `python3 -c`, `python3 -`,
+    `node -e`, `--version`), names no file, and such a handler is never
+    ours: `bash --rcfile <tree>/x ~/run.sh`, `node --env-file <tree>/x
+    run.js` and `node --redirect-warnings <tree>/w run.js` run your
+    script, and their handler and file are kept. Paths are found as the
+    shell finds them (`~`, `$HOME`, `${HOME}`, quotes, `..`, a symbolic
+    link). A path a command only passes to another program or redirects to
+    is never ours: a handler of yours that reads a file you keep in the
+    tree stays in the registry, and the file stays where it is. One reading of the command decides for
     `--check`, `--uninstall` and the files an install registers; any other
     file is left where it is and named (`left <name> in <tree>: not
     shipped by this repository, not registered as ours`). `LOCAL.md` is
@@ -3075,17 +3086,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     stderr and waits for the other to finish. Ctrl-C at any point releases
     every lock the run took and exits 130 with one line, never a
     traceback, while the script loads its modules included. The commit
-    point owns what the line says. Before a client's write stands, the
-    write is put back (an uninstall's removals are not) and the line says
-    `interrupted; nothing changed`, or where each client stands
-    (`interrupted; installed: claude; rolled back: codex; not attempted:
-    windsurf, devin`; `left part way: codex` for an uninstall). Once it
-    stands (the new tree and the registry renamed into place), a Ctrl-C
-    while the replaced tree (`.previous-<pid>`) or the registry backup set
-    aside (`.kept-`) is removed, or while the run reports, says the client
-    is done and names every path left (`interrupted; installed: codex (left
-    behind: <path>)`); an uninstall whose registry is written is `left part
-    way` until its files are removed. A second Ctrl-C while a write is put
+    point owns what the line says: a write stands once its last rename
+    returns (the registry's, for an install or an uninstall; the last
+    tree's, for `--stage`), and the run marks it so as that rename returns,
+    with Ctrl-C held off from just before the rename until the mark is set.
+    What a Ctrl-C reports is read off that mark, never off where the code
+    stood. Before it, the write is put back (an uninstall's removals are
+    not) and the line says `interrupted; nothing changed`, or where each
+    client stands (`interrupted; installed: claude; rolled back: codex;
+    not attempted: windsurf, devin`). Once it stands, a Ctrl-C as the
+    rename completes, in the registry's symbolic-link check that follows
+    it, while the replaced tree (`.previous-<pid>`) or the registry backup
+    set aside (`.kept-`) is removed, or while the run reports, says the
+    client is done and names every path left (`interrupted; installed:
+    codex (left behind: <path>)`): an install is never reported rolled
+    back while its registry names the new tree. An uninstall whose
+    registry is written is `left part way` until its files are removed,
+    and its line names every hook file still there, as a failed removal
+    does (`interrupted; left part way: codex (left behind:
+    <hooks>/velesdb-memory/session-start.sh, ...)`). On Windows, which
+    cannot hold Ctrl-C off, one that lands in the few Python instructions
+    between the rename returning and the mark being set is read as before
+    the commit: an install says `rolled back` while its registry already
+    holds the new entries, naming a tree the put-back removed or replaced
+    (run `--install` again), and an uninstall says `nothing changed` with its registry
+    already stripped (run `--uninstall` again); `--stage` undoes its moves
+    there, so what it says stays true. A second Ctrl-C while a write is put
     back stops the put-back there and names what it left and what is
     missing (`left part way: codex (left behind:
     <hooks>/.velesdb-memory.previous-<pid>; missing:

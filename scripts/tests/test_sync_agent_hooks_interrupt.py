@@ -168,7 +168,13 @@ class TheCommandLineExits130WithOneLine(unittest.TestCase):
         )
         self.assertEqual(installed.returncode, 0, installed.stderr)
         code, out, err = self.cli("unlink", "--uninstall", "--client", "codex", where="session-start.sh")
-        self.assertEqual((code, out, err), (130, "", "interrupted; left part way: codex\n"))
+        tree = self.home / ".codex" / "hooks" / "velesdb-memory"
+        left = sorted(str(path) for path in tree.rglob("*") if path.is_file())
+        self.assertIn(str(tree / "session-start.sh"), left)
+        self.assertEqual((code, out), (130, ""))
+        named = err.removeprefix("interrupted; left part way: codex (left behind: ").removesuffix(")\n")
+        self.assertNotEqual(named, err, "every hook file left is named")
+        self.assertEqual(sorted(named.split(", ")), left)
         self.assertNotIn("velesdb-memory", (self.home / ".codex" / "hooks.json").read_text(encoding="utf-8"))
 
     def test_an_uninstall_interrupted_before_it_wrote_changed_nothing(self) -> None:

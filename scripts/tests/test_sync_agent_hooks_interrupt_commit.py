@@ -130,7 +130,9 @@ class AnUninstallPastItsRegistryWriteIsLeftPartWay(_Interrupted):
             line = self.interrupted("--uninstall", "--client", "codex")
 
         kept = self.kept()
-        self.assertEqual(line, f"interrupted; left part way: codex (left behind: {kept[0]})")
+        named = line.removeprefix("interrupted; left part way: codex (left behind: ").removesuffix(")").split(", ")
+        files = sorted(str(path) for path in self.tree.rglob("*") if path.is_file())
+        self.assertEqual((named[0], sorted(named[1:])), (str(kept[0]), files), "the backup, then every hook file left")
         self.assertNotIn("velesdb-memory", self.registry.read_text(encoding="utf-8"))
         self.assertTrue((self.tree / "session-start.sh").is_file(), "its files are not removed yet")
 

@@ -34,9 +34,10 @@ BUNDLED_RESOURCES: tuple[str, ...] = (
     "scripts/install-memory-daemon.ps1",
     "scripts/sync-skills.py",
     "scripts/sync-agent-hooks.py",
-    # The client and path halves sync-agent-hooks.py imports from beside itself.
+    # The client, path and command halves sync-agent-hooks.py imports from beside itself.
     "scripts/agent_hooks_registry.py",
     "scripts/agent_hooks_staging.py",
+    "scripts/agent_hooks_commands.py",
 )
 #: The hook sources sync-agent-hooks.py installs from (its test suite stays out).
 BUNDLED_TREES: tuple[str, ...] = (

@@ -17,6 +17,9 @@ removes and what it says agree in both directions.
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
 import sys
 import unittest
 
@@ -46,6 +49,13 @@ EXECUTED = {
     "second command": ("echo start; bash {tree}/old.sh", "old.sh"),
     "direct": ("{tree}/old.sh", "old.sh"),
     "python": ("python3 {tree}/old.sh", "old.sh"),
+    "bash --norc": ("bash --norc {tree}/old.sh", "old.sh"),
+    "bash --": ("bash -- {tree}/old.sh", "old.sh"),
+    "bash -O": ("bash -O extglob {tree}/old.sh", "old.sh"),
+    "python3 -I": ("python3 -I {tree}/old.sh", "old.sh"),
+    "python3 -Wignore": ("python3 -Wignore {tree}/old.sh", "old.sh"),
+    "node --require=": ("node --require={home}/bin/pre.js {tree}/old.sh", "old.sh"),
+    "bash --rcfile, then the script": ("bash --rcfile {home}/bin/rc {tree}/old.sh", "old.sh"),
 }
 
 #: Commands that name a file of the tree without executing it.
@@ -60,6 +70,23 @@ NAMED_ONLY = {
     "bash -s": "bash -s {tree}/old.sh",
     "bash -es": "bash -es {tree}/old.sh < {home}/bin/run.sh",
     "bash -lc's $0": "bash -lc 'echo hi' {tree}/old.sh",
+    "bash --rcfile": "bash --rcfile {tree}/old.sh {home}/bin/run.sh",
+    "bash --init-file": "bash --init-file {tree}/old.sh {home}/bin/run.sh",
+    "node --env-file": "node --env-file {tree}/old.sh {home}/bin/run.js",
+    "node --redirect-warnings": "node --redirect-warnings {tree}/old.sh {home}/bin/run.js",
+    "node -r": "node -r {tree}/old.sh {home}/bin/run.js",
+    "node --require": "node --require {tree}/old.sh {home}/bin/run.js",
+    "node --import": "node --import {tree}/old.sh {home}/bin/run.js",
+    "node --loader": "node --loader {tree}/old.sh {home}/bin/run.js",
+    "node --title": "node --title {tree}/old.sh {home}/bin/run.js",
+    "an unknown option": "bash --unknown {tree}/old.sh",
+    "an unknown letter": "bash -n {tree}/old.sh",
+    "python3 -V": "python3 -V {tree}/old.sh",
+    "node --version": "node --version {tree}/old.sh",
+    "an unknown option with a value": "node --frobnicate=1 {tree}/old.sh",
+    "bash -oe, the option's value": "bash -oe {tree}/old.sh {home}/bin/run.sh",
+    "bash -co, the option's value": "bash -co {tree}/old.sh {home}/bin/run.sh",
+    "python3 - reads standard input": "python3 - {tree}/old.sh",
 }
 
 
@@ -141,6 +168,70 @@ class AUserFileNamedAsAnArgumentIsKept(_Ours):
         self.assertIn("  my-notes.json: unexpected (installed, not shipped by this repository)\n", out)
         self.assertNotIn("unexpected registry state", out)
         self.assertEqual(code, 1, out + err)
+
+
+#: Commands run for real (`bash -c`), with `{T}` our codex tree and `{U}` a
+#: directory of the user's; `t.*` and `u.*` files there append their name to
+#: a log when run. Those `is_ours` must name ours, the rest it must not.
+REAL_OURS = (
+    "bash -lc '{T}/t.sh'", "bash -ec '{T}/t.sh'", "bash -eo pipefail {T}/t.sh", "bash -o pipefail {T}/t.sh",
+    "bash -e {T}/t.sh", "bash -x {T}/t.sh", "bash -O extglob {T}/t.sh", "bash +O extglob {T}/t.sh",
+    "bash -- {T}/t.sh", "bash - {T}/t.sh", "bash --norc {T}/t.sh", "sh -c '{T}/t.sh'", "sh -ec '{T}/t.sh'",
+    "python3 -I {T}/t.py", "python3 -W ignore {T}/t.py", "python3 -X dev {T}/t.py", "python3 -E -s {T}/t.py",
+    "node {T}/t.js", "node --title x {T}/t.js", "node --no-warnings {T}/t.js", "node --require={U}/u.js {T}/t.js",
+    "env A=1 bash {T}/t.sh", "A=1 {T}/t.sh", "bash --rcfile {U}/u.rc {T}/t.sh", "bash --init-file {U}/u.rc {T}/t.sh",
+)
+REAL_NOT_OURS = (
+    "bash -s {T}/t.sh", "bash -e {U}/u.sh {T}/t.sh", "bash -s {U}/u.sh < {T}/t.sh", "bash -c -e '{T}/t.sh'",
+    "bash -c '{U}/u.sh' {T}/t.sh", "bash --rcfile {T}/t.rc {U}/u.sh", "bash --init-file {T}/t.rc {U}/u.sh",
+    "bash -n {T}/t.sh", "bash --unknown {T}/t.sh", "bash {U}/u.sh {T}/t.sh",
+    "python3 -c 'import os' {T}/t.py", "python3 -m json.tool {T}/t.py", "python3 -Wignore {U}/u.py {T}/t.py",
+    "python3 --check-hash-based-pycs always {U}/u.py", "python3 -V {T}/t.py",
+    "node -e '1' {T}/t.js", "node -r {T}/t.js {U}/u.js", "node --env-file {T}/t.env {U}/u.js",
+    "node --redirect-warnings {T}/w.log {U}/u.js", "node --version {T}/t.js", "env -i bash {T}/t.sh",
+    "bash -oe {T}/t.sh {U}/u.sh", "bash -co {T}/t.sh {U}/u.sh", "python3 - {T}/t.py < {U}/u.py",
+    "node --frobnicate=1 {T}/t.js",
+)
+
+
+class WhatTheInterpreterRunsDecides(_Ours):
+    """`is_ours` against what bash, python3 and node run for real: a
+    handler is ours only when its command runs a file of the tree; one
+    with an option the table does not know is not (the safe direction)."""
+
+    def test_a_command_named_ours_runs_a_file_of_the_tree(self) -> None:
+        log = self.home / "log"
+        tree, user = self._files(log)
+        for command in REAL_OURS + REAL_NOT_OURS:
+            if command.startswith("node") and shutil.which("node") is None:
+                continue
+            command = command.format(T="~/.codex/hooks/velesdb-memory", U=user)
+            with self.subTest(command=command):
+                ran = self._run(command, log)
+                ours = self.registry_module().is_ours({"command": command}, "codex")
+                self.assertEqual(ours, command in [c.format(T="~/.codex/hooks/velesdb-memory", U=user) for c in REAL_OURS])
+                if ours:
+                    self.assertTrue(any(name.startswith("t.") for name in ran), f"ours, and ran {ran}")
+
+    def _files(self, log) -> "tuple":
+        tree, user = self.tree, self.home / "user"
+        for directory, name in ((tree, "t"), (user, "u")):
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / f"{name}.sh").write_text(f"echo {name}.sh >> {log}\n", encoding="utf-8")
+            (directory / f"{name}.rc").write_text(f"echo {name}.rc >> {log}\n", encoding="utf-8")
+            (directory / f"{name}.py").write_text(f"open({str(log)!r}, 'a').write('{name}.py\\n')\n", encoding="utf-8")
+            (directory / f"{name}.js").write_text(
+                f"require('fs').appendFileSync({str(log)!r}, '{name}.js\\n')\n", encoding="utf-8"
+            )
+            (directory / f"{name}.env").write_text("A=1\n", encoding="utf-8")
+            os.chmod(directory / f"{name}.sh", 0o755)
+        return tree, user
+
+    def _run(self, command: str, log) -> "list[str]":
+        log.unlink(missing_ok=True)
+        subprocess.run(["bash", "-c", command], stdin=subprocess.DEVNULL, capture_output=True, cwd=self.home,
+                       env=dict(os.environ, HOME=str(self.home)), timeout=60, check=False)
+        return log.read_text(encoding="utf-8").split() if log.exists() else []
 
 
 if __name__ == "__main__":
