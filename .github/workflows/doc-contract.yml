@@ -27,8 +27,10 @@ on:
       - 'skills/**'
       - 'scripts/check-doc-contract.sh'
       - 'scripts/check-doc-freshness.py'
-      # The claim shapes and the reading of history the guard imports.
+      # The claim shapes and the reading of history the guard imports, and
+      # the reader of install commands they import.
       - 'scripts/doc_version_claims.py'
+      - 'scripts/doc_install_pins.py'
       - 'scripts/check-mcp-doc-contract.py'
       - 'scripts/tests/test_check_doc_freshness.py'
       - 'scripts/tests/test_doc_version_claims.py'

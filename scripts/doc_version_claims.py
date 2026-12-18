@@ -11,7 +11,9 @@ each reads as one thing.
 from __future__ import annotations
 
 import re
-from typing import NamedTuple
+from typing import Callable, NamedTuple
+
+from doc_install_pins import COMMAND_RE, install_pins
 
 
 class VersionClaim(NamedTuple):
@@ -28,6 +30,9 @@ class VersionClaim(NamedTuple):
     #: A stamp shape, not prose: history only by its own line
     #: (`is_historical_stamp`), never by the sentence around it.
     stamp: bool = False
+    #: Reads the claim's matches when one pattern cannot (an install command
+    #: read token by token); `pattern` then locates the candidates only.
+    reader: "Callable[[str], list] | None" = None
 
 
 # Old versions remain useful when the prose makes their historical role
@@ -156,19 +161,15 @@ VERSION_CLAIMS: "tuple[VersionClaim, ...]" = (
         "install-command-core",
         "velesdb-core",
         # An install command that pins a workspace package is a stamp in its
-        # own shape: a pip requirement `velesdb==X`, a docker image
-        # `…/velesdb:X`, a Rust crate install with `--version X`. None read as
-        # prose, so a stale one survived every guard (review r8 N5).
-        re.compile(
-            r"(?:\bpip3?\s+install\s+(?:-U\s+|--upgrade\s+)?[\"']?[\w-]*velesdb(?![\w-]*memory)[\w-]*\s*==\s*"
-            r"|\bdocker\s+pull\s+[\w./-]*velesdb(?!-memory)[\w-]*:"
-            r"|\bcargo\s+install\s+(?:--locked\s+)?(?:velesdb-(?!memory)[\w-]+|tauri-plugin-velesdb)(?:\s+--locked)?\s+--version[\s=])"
-            r"(\d+\.\d+\.\d+)\b"
-        ),
+        # own shape (review r8 N5), read as a command (review r9 L-a): every
+        # requirement, image and crate version it pins, on every page
+        # `scanned_doc_files` sweeps. `doc_install_pins` is the one reader.
+        COMMAND_RE,
         exact=True,
         description="install command pinning a workspace package",
         allow_historical=True,
         stamp=True,
+        reader=install_pins,
     ),
 )
 
@@ -215,6 +216,11 @@ def is_minimum_version_reference(text: str, match: "re.Match[str]") -> bool:
     """Whether the phrase right around a version, in its sentence, states it as a floor."""
     start, end = _sentence_bounds(text, match)
     return MINIMUM_VERSION_RE.search(f"{text[start : match.start()]}\0{text[match.end() : end]}") is not None
+
+
+def claim_matches(claim: VersionClaim, text: str) -> list:
+    """Every match of a claim on a page, current or not: its reader's, or its pattern's."""
+    return claim.reader(text) if claim.reader else list(claim.pattern.finditer(text))
 
 
 def _line_around(text: str, match: "re.Match[str]") -> "tuple[str, str]":

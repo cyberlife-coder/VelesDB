@@ -28,11 +28,22 @@ def sibling_imports(path: Path) -> "set[str]":
     return {name for name in names if (SCRIPTS / f"{name}.py").is_file()}
 
 
+def modules_read_by(path: Path) -> "set[str]":
+    """The modules of scripts/ a script reads, directly or through another."""
+    seen: "set[str]" = set()
+    todo = sibling_imports(path)
+    while todo:
+        name = todo.pop()
+        seen.add(name)
+        todo |= sibling_imports(SCRIPTS / f"{name}.py") - seen
+    return seen
+
+
 class WorkflowCoverageTests(unittest.TestCase):
     def test_the_doc_contract_push_filter_names_every_module_the_guard_reads(self):
         text = WORKFLOW.read_text(encoding="utf-8")
         listed = set(re.findall(r"^\s*-\s*'([^']+)'", text, re.M))
-        for name in sibling_imports(SCRIPTS / "check-doc-freshness.py") | {"doc_version_claims"}:
+        for name in modules_read_by(SCRIPTS / "check-doc-freshness.py") | {"doc_version_claims", "doc_install_pins"}:
             with self.subTest(module=name):
                 self.assertIn(f"scripts/{name}.py", listed)
         self.assertIn("scripts/tests/test_doc_version_claims.py", listed)
@@ -43,6 +54,94 @@ class WorkflowCoverageTests(unittest.TestCase):
     def test_the_guard_reads_its_claims_from_this_module(self):
         self.assertEqual(sibling_imports(SCRIPTS / "check-doc-freshness.py"), {"doc_version_claims"})
         self.assertTrue(claims.VERSION_CLAIMS)
+
+
+INSTALL = next(claim for claim in claims.VERSION_CLAIMS if claim.name == "install-command-core")
+
+#: Install commands and the workspace versions each pins (review r9 L-a):
+#: a requirement with extras, a flag before it, a second package, the crate
+#: version before the crate, an image a `docker run` starts.
+PINNED = {
+    "pip install velesdb[all]==8.1.0": ["8.1.0"],
+    "pip install -q velesdb==8.1.0": ["8.1.0"],
+    "pip install velesdb==8.2.0 langchain-velesdb==8.1.0": ["8.2.0", "8.1.0"],
+    "cargo install --version 8.1.0 velesdb-cli": ["8.1.0"],
+    "docker run -d -p 8080:8080 velesdb/velesdb:8.1.0": ["8.1.0"],
+    "pip install velesdb==8.1.0": ["8.1.0"],
+    "uv pip install 'velesdb==8.1.0'": ["8.1.0"],
+    "python3 -m pip install --upgrade \"velesdb[all]==8.1.0\"": ["8.1.0"],
+    "docker pull ghcr.io/cyberlife-coder/velesdb:8.1.0": ["8.1.0"],
+    "cargo install velesdb-cli --version 8.1.0": ["8.1.0"],
+    "cargo install --locked velesdb-cli --version=8.1.0": ["8.1.0"],
+    "cargo install velesdb-cli@8.1.0 velesdb-server@8.1.0": ["8.1.0", "8.1.0"],
+    "docker run --rm \\\n  -v data:/data \\\n  velesdb/velesdb:8.1.0": ["8.1.0"],
+}
+#: Commands that pin no workspace version.
+UNPINNED = (
+    "pip install velesdb",
+    'pip install "velesdb>=8.1.0"',
+    "cargo install velesdb-memory --version 0.18.0",
+    "cargo install ripgrep --version 1.2.3",
+    "docker run -v velesdb:/data alpine:3.20.1",
+    "pip install langchain==0.3.1 && echo velesdb==8.1.0",
+    "pip install foo  # velesdb==8.1.0 is pinned elsewhere",
+)
+
+
+class InstallPinTests(unittest.TestCase):
+    """An install command is read as a command, token by token (review r9 L-a)."""
+
+    def versions(self, text: str) -> "list[str]":
+        return [m.group(1) for m in claims.claim_matches(INSTALL, text)]
+
+    def test_every_pin_of_a_workspace_package_is_read(self):
+        for command, expected in PINNED.items():
+            with self.subTest(command=command):
+                self.assertEqual(self.versions(f"```bash\n{command}\n```\n"), expected)
+
+    def test_a_command_that_pins_no_workspace_version_is_not_read(self):
+        for command in UNPINNED:
+            with self.subTest(command=command):
+                self.assertEqual(self.versions(f"```bash\n{command}\n```\n"), [])
+
+    def test_the_match_spans_the_version_on_its_own_line(self):
+        text = "docker run --rm \\\n  velesdb/velesdb:8.1.0\n"
+        (m,) = claims.claim_matches(INSTALL, text)
+        self.assertEqual(text[m.start(1) : m.end(1)], "8.1.0")
+        self.assertEqual(text.count("\n", 0, m.start()), 1)
+
+    def test_a_release_rewrites_every_pin_of_a_command(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import bump_version
+
+        for command, expected in PINNED.items():
+            with self.subTest(command=command):
+                text = f"```bash\n{command.replace('8.1.0', '8.2.0')}\n```\n"
+                written, count = bump_version._bump_guarded_claim(text, "install-command-core", "8.3.0")
+                self.assertEqual((written, count), (text.replace("8.2.0", "8.3.0"), len(expected)))
+
+    def test_no_page_outside_the_sweep_pins_an_install_command(self):
+        # The sweep is root *.md, docs/, sdks/, integrations/, demos/,
+        # benchmarks/ and crates/*/README.md (`scanned_doc_files`), less its
+        # historical exclusions. A page elsewhere that pins one widens it.
+        import subprocess
+
+        fresh = _freshness()
+        swept = {path.resolve() for path in fresh.scanned_doc_files(ROOT)}
+        roots = ("docs/", "sdks/", "integrations/", "demos/", "benchmarks/")
+        tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", "*.md"], capture_output=True, text=True, check=True).stdout.split()
+        outside = [rel for rel in tracked if "/" in rel and not rel.startswith(roots) and (ROOT / rel).resolve() not in swept]
+        pinned = [rel for rel in outside if claims.claim_matches(INSTALL, (ROOT / rel).read_text(encoding="utf-8"))]
+        self.assertEqual(pinned, [])
+
+
+def _freshness():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("check_doc_freshness_for_claims_tests", SCRIPTS / "check-doc-freshness.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 if __name__ == "__main__":

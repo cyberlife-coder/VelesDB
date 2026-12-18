@@ -58,7 +58,12 @@ the number of places it changed:
   or states as a minimum (`X or later`, `at least X`, `>= X`) is true at every
   later release, and the script leaves it as it is. A claim in a stamp's
   shape (an install command, a `velesdb-memory-vX.Y.Z` tag) is history only
-  by its own line, before its version, never by the sentence around it. A minimum or a history
+  by its own line, before its version, never by the sentence around it. An
+  install command is read as a command, token by token
+  ([`scripts/doc_install_pins.py`](../../scripts/doc_install_pins.py)): every
+  requirement it pins (`velesdb[all]==X`, a second package), the crate
+  version wherever `--version` stands, the tag of each image a `docker pull`
+  or `docker run` names. A minimum or a history
   above the current version of its train names a release that has not run:
   the guard flags it as false. A page therefore cannot announce an upcoming
   minimum (`requires X.Y.Z or later`) or an upcoming feature (`introduced in

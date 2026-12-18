@@ -306,7 +306,7 @@ def claim_matches(text: str, claim) -> "list[re.Match[str]]":
     claims = load_claims()
     return [
         m
-        for m in claim.pattern.finditer(text)
+        for m in claims.claim_matches(claim, text)
         if not claims.claim_is_historical(claim, text, m)
     ]
 

@@ -65,7 +65,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 
 # The claim shapes, and the reading of history and floors the bumper and the
 # sync check share, live in a sibling module.
-from doc_version_claims import VERSION_CLAIMS, false_claim  # noqa: E402  (a sibling module, not a package)
+from doc_version_claims import VERSION_CLAIMS, claim_matches, false_claim  # noqa: E402  (a sibling module, not a package)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -415,7 +415,7 @@ def guard_versions(root: Path) -> "tuple[list[str], list[str]]":
         text = path.read_text(encoding="utf-8")
         for claim in VERSION_CLAIMS:
             actual = expected[claim.crate]
-            matches = list(claim.pattern.finditer(text))
+            matches = claim_matches(claim, text)
             claims_seen += len(matches)
             failures += [
                 f"{rel(root, path)}:{line_of(text, m.start())}: {claim.description} says {m.group(1)}, but {claim.crate} "
