@@ -31,6 +31,17 @@ impl Collection {
         crate::guardrails::admit_match_clause(clause, self.runtime_max_results())
     }
 
+    /// Runs `read`, the whole statement `query`, within the ceiling
+    /// ([`crate::guardrails::within_ceiling`]); `rows` counts its answer.
+    pub(crate) fn within_ceiling<T>(
+        &self,
+        query: &Query,
+        read: impl FnOnce() -> Result<T>,
+        rows: impl FnOnce(&T) -> usize,
+    ) -> Result<T> {
+        crate::guardrails::within_ceiling(query, self.runtime_max_results(), read, rows)
+    }
+
     /// `sql` parsed through the collection's query cache.
     pub(crate) fn parse_query(&self, sql: &str) -> Result<std::sync::Arc<Query>> {
         Ok(self.query.query_cache.parse(sql)?)

@@ -76,6 +76,28 @@ pub(crate) fn admit_statement_rows(query: &Query, rows: usize, ceiling: usize) -
     }
 }
 
+/// Runs `read`, the whole statement `query`, within `ceiling`: a read's
+/// `LIMIT` above it is refused before `read` runs, and a read whose answer
+/// holds more rows than it (`rows` counts them) after; any other statement
+/// runs unmeasured. The one place both checks of a statement fire.
+pub(crate) fn within_ceiling<T>(
+    query: &Query,
+    ceiling: usize,
+    read: impl FnOnce() -> Result<T>,
+    rows: impl FnOnce(&T) -> usize,
+) -> Result<T> {
+    admit_statement(query, ceiling)?;
+    let answer = read()?;
+    admit_statement_rows(query, rows(&answer), ceiling)?;
+    Ok(answer)
+}
+
+/// The rows an aggregation's answer hands back: one per group of a
+/// `GROUP BY`, one for a scalar aggregate.
+pub(crate) fn aggregate_rows(answer: &serde_json::Value) -> usize {
+    answer.as_array().map_or(1, Vec::len)
+}
+
 /// Refuses a MATCH whose `RETURN` `LIMIT` asks for more rows than `ceiling`.
 pub(crate) fn admit_match_clause(clause: &MatchClause, ceiling: usize) -> Result<()> {
     admit_limit(clause.return_clause.limit, ceiling)

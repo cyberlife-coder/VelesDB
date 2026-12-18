@@ -35,7 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `k` of every typed-collection search (REST `/search` and its batch, the
   SDKs' `search`, `text_search`, `hybrid_search`, `sparse_search`,
   `multi_query_search`, ...), the MATCH entry points (`execute_match`,
-  `match_query_ordered`, `Database::match_query`, REST `/match`), and the
+  `match_query_ordered`, `Database::match_query`, REST `/match`), an
+  aggregation through `Database::execute_aggregate` and a collection's
+  `execute_aggregate` (REST `/query`, the CLI, Python, Tauri: a `LIMIT`
+  above the ceiling, or more groups than it, is refused), and the
   WASM executor and the TypeScript SDK's WASM-backend `query()` (`V024`
   only, a `QueryError` in the SDK: neither has `search.max_results`). A LIMIT-less
   aggregation in the WASM executor returns every group, past 100,000 too.

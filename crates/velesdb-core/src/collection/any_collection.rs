@@ -164,13 +164,20 @@ impl AnyCollection {
     ///
     /// # Errors
     ///
-    /// Returns an error if the query is invalid or aggregation computation fails.
+    /// Returns an error if the query is invalid or aggregation computation fails, or
+    /// [`crate::error::GuardRailKind::Capacity`] when, served by a `Database`, its
+    /// `LIMIT` or the groups it returns exceed `search.max_results`.
     pub fn execute_aggregate(
         &self,
         query: &crate::velesql::Query,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<serde_json::Value> {
-        self.inner().execute_aggregate(query, params)
+        let inner = self.inner();
+        inner.within_ceiling(
+            query,
+            || inner.execute_aggregate(query, params),
+            crate::guardrails::aggregate_rows,
+        )
     }
 
     /// Returns collection diagnostics.

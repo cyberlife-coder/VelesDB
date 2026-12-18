@@ -33,16 +33,24 @@ impl Database {
     /// # Errors
     ///
     /// Returns an error if validation fails, the read gate refuses the read,
-    /// the collection cannot be resolved, or aggregation execution fails.
+    /// the collection cannot be resolved, or aggregation execution fails;
+    /// [`crate::error::GuardRailKind::Capacity`] when its `LIMIT`, or the
+    /// groups it returns, exceed `search.max_results`.
     pub fn execute_aggregate(
         &self,
         query: &crate::velesql::Query,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<serde_json::Value> {
         // Reported like any `execute_query` statement: once, at its boundary,
-        // its scalar subqueries included.
+        // its scalar subqueries included; bounded by `search.max_results`
+        // there too, by its groups (#2591).
         self.report_statement(query, params, || {
-            self.execute_aggregate_gated(query, params, &GateDecisions::default())
+            crate::guardrails::within_ceiling(
+                query,
+                self.config.search.max_results,
+                || self.execute_aggregate_gated(query, params, &GateDecisions::default()),
+                crate::guardrails::aggregate_rows,
+            )
         })
     }
 

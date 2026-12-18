@@ -1937,7 +1937,8 @@ a request above one is refused.
   without a `LIMIT` that would hand back more rows — a `MATCH ... RETURN`,
   a compound, a SELECT whose default `LIMIT 10` is above a smaller ceiling
   — is refused too. The ceiling counts the rows returned, after `ORDER BY`,
-  `OFFSET` and `LIMIT`; a deployment that reads deeper pages raises it.
+  `OFFSET` and `LIMIT` — the groups of a `GROUP BY`, one row for a scalar
+  aggregate; a deployment that reads deeper pages raises it.
 - The ceiling bounds reads only — SELECT, a compound, MATCH, `SELECT
   EDGES`. A write (INSERT, UPSERT, UPDATE, DELETE) or a statement that hands
   back no read rows (SHOW, DESCRIBE, EXPLAIN, DDL, TRAIN, FLUSH) is never

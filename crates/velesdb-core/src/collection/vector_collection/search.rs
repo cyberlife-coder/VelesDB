@@ -563,12 +563,18 @@ impl VectorCollection {
     /// # Errors
     ///
     /// - Returns an error if the query is invalid or aggregation computation fails.
+    /// - [`crate::error::GuardRailKind::Capacity`] when, served by a `Database`,
+    ///   its `LIMIT` or the groups it returns exceed `search.max_results`.
     pub fn execute_aggregate(
         &self,
         query: &crate::velesql::Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<serde_json::Value> {
-        self.inner.execute_aggregate(query, params)
+        self.inner.within_ceiling(
+            query,
+            || self.inner.execute_aggregate(query, params),
+            crate::guardrails::aggregate_rows,
+        )
     }
 
     /// Executes a parsed `VelesQL` query.
