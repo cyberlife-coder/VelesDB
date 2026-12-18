@@ -326,6 +326,32 @@ class ManifestTableTests(unittest.TestCase):
                         # The workspace's path-dependency pin moves with it, by design.
                         self.assertEqual((root / rel).read_text(encoding="utf-8"), text.replace(before, after))
 
+    def test_a_version_line_inside_a_string_is_not_the_version(self):
+        """A multi-line string of the train's table can hold a line reading
+        `version = "<current>"` above the key (review r16 N1). The bumper
+        writes where a probe written there reads back as the table's
+        version, and refuses when no line does, writing nothing."""
+        description = 'description = """\nversion = "0.18.0"\n"""\n'
+        manifest = TREE[MEMORY_MANIFEST].replace('name = "velesdb-memory"\n', 'name = "velesdb-memory"\n' + description)
+        literal = manifest.replace('\nversion = "0.18.0"\n\n', "\nversion = '0.18.0'\n\n")
+        refusal = f"cannot read {Path(MEMORY_MANIFEST)}: its version is not a `version = \"X.Y.Z\"` line of [package]: a bumper cannot write it"
+        cases = {
+            "the key below the string": (manifest, 0, manifest.replace('version = "0.18.0"\n\n', 'version = "0.19.0"\n\n')),
+            "a key written as a literal string": (literal, 1, literal),
+        }
+        for case, (text, code, written) in cases.items():
+            with tempfile.TemporaryDirectory() as directory:
+                root = tree(directory)
+                (root / MEMORY_MANIFEST).write_text(text, encoding="utf-8")
+                done = run(root, "memory bumper")
+                said = (done.stdout + done.stderr).replace(str(root) + os.sep, "")
+                with self.subTest(case=case):
+                    self.assertNotIn("Traceback", said)
+                    self.assertEqual(done.returncode, code, said)
+                    self.assertEqual((root / MEMORY_MANIFEST).read_text(encoding="utf-8"), written)
+                    if code:
+                        self.assertIn(refusal, said)
+
 
 if __name__ == "__main__":
     unittest.main()

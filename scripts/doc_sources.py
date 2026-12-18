@@ -36,8 +36,8 @@ from doc_version_claims import MEMORY, WORKSPACE, UnreadableVersion, release_par
 MANIFESTS = {WORKSPACE: "Cargo.toml", MEMORY: "crates/velesdb-memory/Cargo.toml"}
 #: The table of each train's manifest its version is the `version` key of.
 TABLES = {WORKSPACE: ("workspace", "package"), MEMORY: ("package",)}
-#: A table header line, and the `version = "..."` line of a table.
-HEADER_RE = re.compile(r"^[ \t]*\[", re.MULTILINE)
+#: A `version = "..."` line: where a bumper may write a version, once
+#: `tomllib` reads a probe written there as the version of the table.
 VERSION_LINE_RE = re.compile(r'^[ \t]*version[ \t]*=[ \t]*"([^"\\]*)"', re.MULTILINE)
 
 
@@ -210,17 +210,30 @@ def manifest_version(text: str, where: "Path | str", train: str) -> str:
 
 def version_span(text: str, where: "Path | str", train: str) -> "tuple[int, int]":
     """Where in `text` the version of `train` is written: the span of the
-    quoted value of the `version` line of its table, the value `tomllib`
-    reads there. A version written another way (a literal string, a dotted
-    key, an inline table) is refused rather than guessed at."""
+    quoted value of a `version = "..."` line that `tomllib` reads as the
+    `version` of its table, proved by writing a probe there and parsing the
+    manifest again. A line that only looks like it (inside a multi-line
+    string, in another table) is passed over, and a version written another
+    way (a literal string, a dotted key, an inline table) is refused rather
+    than guessed at."""
     version = manifest_version(text, where, train)
-    header = re.compile(r"^[ \t]*\[[ \t]*" + r"[ \t]*\.[ \t]*".join(map(re.escape, TABLES[train])) + r"[ \t]*\][ \t]*(?:#.*)?$", re.MULTILINE)
-    start = header.search(text)
-    end = HEADER_RE.search(text, start.end()) if start else None
-    line = VERSION_LINE_RE.search(text, start.end(), end.start() if end else len(text)) if start else None
-    if line is None or line.group(1) != version:
-        raise UnreadableSource(where, f"its version is not a `version = \"X.Y.Z\"` line of {_table_name(train)}: a bumper cannot write it")
-    return line.span(1)
+    for line in VERSION_LINE_RE.finditer(text):
+        if line.group(1) == version and _reads_back(text, line.span(1), train):
+            return line.span(1)
+    raise UnreadableSource(where, f"its version is not a `version = \"X.Y.Z\"` line of {_table_name(train)}: a bumper cannot write it")
+
+
+def _reads_back(text: str, span: "tuple[int, int]", train: str) -> bool:
+    """Whether a probe written at `span` of `text` is what `tomllib` then
+    reads as the version of `train`."""
+    probe = "version-span-probe"
+    while probe in text:
+        probe += "-"
+    try:
+        table = _table(tomllib.loads(text[: span[0]] + probe + text[span[1] :]), train)
+    except (tomllib.TOMLDecodeError, RecursionError):
+        return False
+    return table is not None and table.get("version") == probe
 
 
 def train_versions(root: Path) -> "dict[str, str]":
