@@ -150,7 +150,12 @@ class GraphOpsBase:
 
         Raises:
             SecurityError: If query fails validation.
-            ValueError: If the store's collection does not exist yet.
+            ValueError: If the store's collection does not exist yet, or the
+                statement is refused as ``query()`` and ``match_query()``
+                refuse it (:func:`velesdb_common.statements.admit_read_statement`:
+                a write, a schema change, neither a ``SELECT`` nor a
+                ``MATCH``, ``SELECT EDGES``, another collection), or is
+                itself an ``EXPLAIN``.
         """
         refuse_unknown_kwargs("explain_query", kwargs)
         return self.explain(query_str)
