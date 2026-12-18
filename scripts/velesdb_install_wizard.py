@@ -768,14 +768,17 @@ def probe_health(port: int, attempts: int = 10) -> "tuple[bool, str]":
 
 
 def config_write_refusal(path: Path) -> "str | None":
-    """Why the writers would refuse to replace PATH, or None: a symlink (the
-    replace would cut the link), a file they cannot write, or a directory in
+    """Why the writers would refuse to replace PATH, or None: a symlink or a
+    hard-linked file (the replace would cut the link), a file they cannot write, or a directory in
     which they cannot create the temporary file the replace swaps in.
     The plan asks the same question of each config it rewrites, so apply
     refuses such a config before any step instead of when it gets to write
     it."""
     if path.is_symlink():
         return f"{path} is a symlink — refusing to touch it"
+    links = path.stat().st_nlink if path.exists() else 1
+    if links > 1:
+        return f"{path} has {links} hard links — the replace would cut them; refusing to touch it"
     if path.exists() and not os.access(path, os.W_OK):
         return f"{path} is not writable"
     folder = next(parent for parent in path.parents if parent.exists())

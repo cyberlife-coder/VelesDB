@@ -1380,7 +1380,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `refuse`, and apply follows the plan harness by harness:
   - `refuse`: a config the wizard cannot read (not UTF-8, not valid JSON or
     TOML, a root or server table of the wrong type), or one the plan rewrites
-    that it would not replace (a symlink, a file it cannot write, a folder
+    that it would not replace (a symlink or a hard-linked file, whose link the
+    replace would cut, a file it cannot write, a folder
     where it cannot create the file it swaps in; a config the plan leaves as
     it is, such as one already wired, is never refused). Apply then refuses
     the whole plan before any step:

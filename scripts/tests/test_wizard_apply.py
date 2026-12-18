@@ -269,6 +269,17 @@ class ApplyTests(unittest.TestCase):
         self.assertIn(f"windsurf: wired http ({home / '.codeium' / 'windsurf' / 'mcp_config.json'})", statuses)
         self.assertTrue(mod._statuses_failed(statuses))
 
+    @unittest.skipUnless(hasattr(os, "link"), "hard links")
+    def test_a_hard_linked_config_is_refused_like_a_symlink(self):
+        home = self._home()
+        real, cfg = home / "dotfiles.json", home / "mcp.json"
+        real.write_text("{}", encoding="utf-8")
+        os.link(real, cfg)
+        self.assertEqual(mod.config_write_refusal(cfg),
+                         f"{cfg} has 2 hard links — the replace would cut them; refusing to touch it")
+        self.assertIn("REFUSED", self._wire(cfg))
+        self.assertEqual(real.read_text(encoding="utf-8"), "{}")
+
     def test_wiring_refuses_malformed(self):
         home = self._home()
         cfg = home / "mcp.json"
