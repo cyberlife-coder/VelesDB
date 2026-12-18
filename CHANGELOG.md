@@ -22,8 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `search.max_results` with `VELES-027` (`GuardRailKind::Capacity`, a
   caller error: HTTP 400 on the REST server, 422 on `/query`), naming the
   ceiling and how to
-  raise it, even when fewer rows match; a statement that would hand back
-  more rows is refused too. Every engine refuses a `LIMIT` above
+  raise it, even when fewer rows match; a read that would hand back
+  more rows is refused too. The ceiling bounds reads only (SELECT, a
+  compound, MATCH, `SELECT EDGES`): a write (INSERT, UPSERT, UPDATE,
+  DELETE) or a statement that hands back no read rows (SHOW, DESCRIBE,
+  EXPLAIN, DDL, TRAIN, FLUSH) is never measured against it, before or
+  after it runs. Every engine refuses a `LIMIT` above
   `MAX_SELECT_LIMIT` at validation with `V024`
   (`ValidationErrorKind::LimitAboveCeiling`). The surfaces: `VelesQL`
   through `Database::execute_query` and a collection's `execute_query` /

@@ -487,7 +487,7 @@ impl Database {
         crate::guardrails::admit_statement(query, ceiling)?;
         let authorized = self.authorize_statement(query, params, decisions)?;
         let results = self.execute_query_inner(&authorized, params, probe, decisions)?;
-        crate::guardrails::admit_result_rows(results.len(), ceiling)?;
+        crate::guardrails::admit_statement_rows(query, results.len(), ceiling)?;
         Ok(results)
     }
 

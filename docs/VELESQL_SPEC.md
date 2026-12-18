@@ -1938,6 +1938,10 @@ a request above one is refused.
   a compound, a SELECT whose default `LIMIT 10` is above a smaller ceiling
   — is refused too. The ceiling counts the rows returned, after `ORDER BY`,
   `OFFSET` and `LIMIT`; a deployment that reads deeper pages raises it.
+- The ceiling bounds reads only — SELECT, a compound, MATCH, `SELECT
+  EDGES`. A write (INSERT, UPSERT, UPDATE, DELETE) or a statement that hands
+  back no read rows (SHOW, DESCRIBE, EXPLAIN, DDL, TRAIN, FLUSH) is never
+  measured against it, before or after it runs.
 - A collection opened without a `Database` (`Collection::open`,
   `VectorCollection::create`) has no `search.max_results` ceiling.
 
