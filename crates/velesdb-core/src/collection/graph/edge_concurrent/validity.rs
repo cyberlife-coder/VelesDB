@@ -54,8 +54,13 @@ impl SnapshotValidity {
     /// Marks the snapshot stale. A write calls this once the shards hold
     /// it, never before: a rebuild that cleared the flag in between would
     /// read the shards without the write and leave the flag clear.
+    ///
+    /// A swap, as every change of the flag is: read-modify-writes take
+    /// effect in one order, so a mark that comes after a rebuild's clear
+    /// is the flag's last value, and a clear that comes after a mark reads
+    /// it and synchronizes with the write behind it.
     pub(crate) fn mark_stale(&self) {
-        self.stale.store(true, Ordering::Release);
+        self.stale.swap(true, Ordering::AcqRel);
     }
 
     /// Whether a write marked the snapshot stale since a rebuild cleared
@@ -118,8 +123,15 @@ impl Rebuilding<'_> {
     /// either way: a store filled without a write that set the flag has a
     /// snapshot that lacks its edges, and a rebuild that ends without
     /// installing one must not leave that snapshot looking current.
+    ///
+    /// A swap, as [`Self::clear_stale_flag`] does it, never a plain store:
+    /// the swap reads the last write's mark and synchronizes with it, so
+    /// the read that follows sees that write in the shards. A store could
+    /// overwrite the mark without seeing the write behind it, read the
+    /// shards without it, and leave a snapshot that lacks it current
+    /// ([`SnapshotValidity::mark_stale`]).
     pub(crate) fn clear_stale_flag_for_a_full_rebuild(&mut self) {
-        self.validity.stale.store(false, Ordering::Release);
+        self.validity.stale.swap(false, Ordering::AcqRel);
         self.owes_a_snapshot = true;
     }
 
@@ -144,7 +156,7 @@ impl Rebuilding<'_> {
 impl Drop for Rebuilding<'_> {
     fn drop(&mut self) {
         if self.owes_a_snapshot {
-            self.validity.stale.store(true, Ordering::Release);
+            self.validity.stale.swap(true, Ordering::AcqRel);
         }
         self.validity.ended.fetch_add(1, Ordering::AcqRel);
     }

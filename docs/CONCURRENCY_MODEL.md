@@ -1226,7 +1226,12 @@ in that order (`SnapshotValidity::is_current`; loom models run that very
 type, `edge_concurrent/validity_loom_tests.rs`). Read the other way — the
 flag, then a count of rebuilds in progress — a reader could read the flag a
 failing rebuild had cleared, and the count once it had ended, and take the
-old snapshot for a current one. A full rebuild that a write raced installs
+old snapshot for a current one. Every change of the flag is a swap — a
+write's mark and a rebuild's clear alike — so the changes take effect in
+one order: a clear reads the last mark and synchronizes with the write
+behind it, so the shards it reads next hold that write, and a mark that
+comes after a clear is the flag's last value. A plain store could
+overwrite a mark without seeing the write behind it. A full rebuild that a write raced installs
 a clustered snapshot that lacks the write, and the write's flag keeps it
 from being taken for current: `get_neighbors`, `with_neighbors`,
 `outgoing_degree` and `has_read_snapshot` read the shards until the next

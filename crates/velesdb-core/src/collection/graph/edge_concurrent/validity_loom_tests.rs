@@ -102,8 +102,10 @@ fn a_current_snapshot_holds_every_completed_write() {
 }
 
 /// A write, a full rebuild and a lazy one: the build lock installs them in
-/// the order they read, and the flag-plain store of the full rebuild never
-/// leaves a snapshot that lacks the write looking current.
+/// the order they read, and the full rebuild's clear of the flag — a swap,
+/// which sees the write behind the mark it clears, and is seen by a mark
+/// that comes after it — never leaves a snapshot that lacks the write
+/// looking current.
 #[test]
 fn a_full_rebuild_and_a_lazy_one_install_in_the_order_they_read() {
     loom::model(|| {
