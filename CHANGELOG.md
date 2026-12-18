@@ -2231,7 +2231,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `[workspace.package]` for the workspace and of `[package]` for
   `velesdb-memory`, for every version tool and the release check alike, and
   both bumpers write that key where it stands (`version_span`) and no
-  other line. A manifest without its table or its version, or whose memory
+  dependency's `version` line, but one: in the root manifest a workspace
+  release also moves the pin of the workspace's own path dependency,
+  `velesdb-core = { path = "crates/velesdb-core", version = "X.Y.Z" }`,
+  which the sync check holds to the workspace (`cargo_dep_pin`). A manifest without its table or its version, or whose memory
   version inherits the workspace's, is refused by its path (`cannot read
   crates/velesdb-memory/Cargo.toml: inherits the workspace version …`).
 - **The tracked-documents guard refuses a tree without an entry document
