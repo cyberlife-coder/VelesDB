@@ -104,22 +104,13 @@ jobs:
           [[ "$VERSION" == *"-"* ]] && echo "is_prerelease=true" >> "$GITHUB_OUTPUT" || echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
           echo "Version: $VERSION"
 
+      # The one release-version check every publisher of a version runs
+      # (scripts/check-release-version.py): the version is the memory
+      # crate's, or a pre-release of it, with no leading v.
       - name: Verify tag matches crate version
         env:
           TAG_VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          CRATE_VERSION=$(python - <<'PY'
-          import tomllib
-          with open('crates/velesdb-memory/Cargo.toml', 'rb') as f:
-              data = tomllib.load(f)
-          print(data['package']['version'])
-          PY
-          )
-          if [ "$CRATE_VERSION" != "$TAG_VERSION" ]; then
-            echo "::error::Tag version ($TAG_VERSION) does not match crates/velesdb-memory/Cargo.toml ($CRATE_VERSION). Bump the crate version and re-tag."
-            exit 1
-          fi
-          echo "✅ velesdb-memory version: $CRATE_VERSION"
+        run: python3 scripts/check-release-version.py --train memory --version "$TAG_VERSION"
 
       - name: Verify CI passed on tagged commit (REL-06)
         env:

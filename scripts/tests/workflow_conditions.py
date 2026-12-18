@@ -13,8 +13,14 @@ character scan, blind to string literals: `'('` and `')'` inside a quoted
 string moved its depth, so a top-level `||` could hide between two literals
 and a well-formed group could be refused. Here a literal is one token, with
 `''` as the escaped quote, and anything this reader cannot vouch for -- an
-unterminated literal, an unbalanced parenthesis, text mixed with `${{ }}` --
-raises `ConditionError` rather than being guessed at.
+unterminated literal, an unbalanced parenthesis, text mixed with `${{ }}` or a
+`}}` that closes the expression early -- raises `ConditionError` rather than
+being guessed at.
+
+It reads what the runner reads: function names and string comparisons ignore
+case (`Always()` is `always()`, `'SUCCESS'` is `'success'`), and spacing is
+free (`a=='b'`, `! cancelled()`). Terms come back in one canonical spelling so
+the suites can compare them as text.
 """
 
 from __future__ import annotations
@@ -26,8 +32,15 @@ import re
 TOKEN = re.compile(r"'(?:[^']|'')*'|&&|\|\||[()]|[^'()&|]+")
 DEPTH = {"(": 1, ")": -1}
 # The tail of a token that calls a status function when a `(` follows it.
-STATUS_NAME = re.compile(r"(?:^|[^\w.-])(?:always|cancelled|failure|success)$")
-SUCCESS_DEMAND = re.compile(r"needs\.(?P<need>[A-Za-z0-9_-]+)\.result == 'success'")
+STATUS_NAME = re.compile(r"(?:^|[^\w.-])(?:always|cancelled|failure|success)$", re.IGNORECASE)
+# Either operand order; the runner compares strings ignoring case.
+SUCCESS_DEMAND = re.compile(
+    r"needs\.(?P<need>[A-Za-z0-9_-]+)\.result == 'success'"
+    r"|'success' == needs\.(?P<needr>[A-Za-z0-9_-]+)\.result",
+    re.IGNORECASE,
+)
+COMPARISON = re.compile(r"\s*(==|!=|<=|>=|<|>)\s*")
+NEGATION = re.compile(r"!\s+")
 
 
 class ConditionError(ValueError):
@@ -39,9 +52,13 @@ def unwrap(expression: str) -> str:
     text = expression.strip()
     if text.startswith("${{") and text.endswith("}}"):
         text = text[3:-2]
-    if "${{" in text:
-        raise ConditionError(f"text mixed with `${{{{ }}}}`, always truthy: {expression!r}")
     return text
+
+
+def canonical(chunk: str) -> str:
+    """A run outside any literal, in one spelling: single spaces, `a == b`, `!x`."""
+    spaced = COMPARISON.sub(r" \1 ", " ".join(chunk.split()))
+    return NEGATION.sub("!", spaced).strip()
 
 
 def tokens(expression: str) -> "list[str]":
@@ -52,9 +69,16 @@ def tokens(expression: str) -> "list[str]":
         if match is None:
             raise ConditionError(f"cannot read the expression from {text[position:]!r}")
         position = match.end()
-        token = match.group()
-        found.append(token if token.startswith("'") else " ".join(token.split()))
+        found.append(_token(match.group(), expression))
     return [token for token in found if token]
+
+
+def _token(token: str, expression: str) -> str:
+    if token.startswith("'"):
+        return token
+    if "${{" in token or "}}" in token:
+        raise ConditionError(f"text mixed with `${{{{ }}}}`, always truthy: {expression!r}")
+    return canonical(token)
 
 
 def split_top_level(found: "list[str]", operator: str) -> "list[list[str]]":
@@ -135,4 +159,14 @@ def uses_status_function(expression: str) -> bool:
 
 def demanded_successes(terms: "list[str]") -> "set[str]":
     """The needs a conjunction demands `success` of, each as a whole term."""
-    return {match.group("need") for match in map(SUCCESS_DEMAND.fullmatch, terms) if match}
+    matches = [match for match in map(SUCCESS_DEMAND.fullmatch, terms) if match]
+    return {match.group("need") or match.group("needr") for match in matches}
+
+
+def triggers(document: dict) -> dict:
+    """A workflow's `on:` as a mapping, whichever of its three forms it takes."""
+    # PyYAML reads the bare key `on` as the boolean True.
+    found = document.get("on", document.get(True)) or {}
+    if isinstance(found, str):
+        return {found: None}
+    return found if isinstance(found, dict) else {name: None for name in found}

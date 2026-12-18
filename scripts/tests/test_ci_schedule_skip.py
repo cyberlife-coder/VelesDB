@@ -27,7 +27,7 @@ from unittest import mock
 
 import yaml
 
-from scripts.tests.workflow_conditions import ConditionError, conjuncts, uses_status_function
+from scripts.tests.workflow_conditions import ConditionError, conjuncts, triggers, uses_status_function
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPT_PATH = REPO_ROOT / "scripts" / "ci_schedule_skip.py"
@@ -249,12 +249,6 @@ def workflow_documents() -> "dict[str, dict]":
     }
 
 
-def triggers(document: dict) -> dict:
-    # PyYAML reads the bare key `on` as the boolean True.
-    found = document.get("on", document.get(True)) or {}
-    return found if isinstance(found, dict) else {name: None for name in found}
-
-
 def as_list(value: object) -> "list[str]":
     if value is None:
         return []
@@ -283,9 +277,10 @@ def gate_condition_problem(expression: str) -> "str | None":
         terms = conjuncts(expression)
     except ConditionError as error:
         return str(error)
-    if terms[0] not in STATUS_TERMS:
+    # The runner ignores case in function names and string comparisons.
+    if terms[0].lower() not in STATUS_TERMS:
         return f"does not start with one of {STATUS_TERMS}: {expression!r}"
-    if terms[1:2] != [GATE_TERM]:
+    if [term.lower() for term in terms[1:2]] != [GATE_TERM]:
         return f"its second term is not `{GATE_TERM}`: {expression!r}"
     if any(uses_status_function(term) for term in terms[2:]):
         return f"a second status function would fail it closed: {expression!r}"
@@ -375,6 +370,9 @@ class GateConditionStructure(unittest.TestCase):
             # A parenthesis inside a string is a character, not a group.
             self.PREFIX + " && (contains(github.ref, ')')) }}",
             self.PREFIX + " && (github.head_ref != '(' || inputs.it''s) }}",
+            # The runner's spellings: no spaces, a spaced negation, any case.
+            "${{ ! cancelled() && needs.schedule-gate.outputs.skip!='true' }}",
+            "${{ Always() && needs.schedule-gate.outputs.skip != 'TRUE' }}",
         ):
             with self.subTest(expression=expression):
                 self.assertIsNone(gate_condition_problem(expression))
@@ -388,6 +386,9 @@ class GateConditionStructure(unittest.TestCase):
             self.PREFIX + " && (github.ref == 'unterminated) }}",
             # A second status function fails the job closed when the gate failed.
             self.PREFIX + " && success() }}",
+            self.PREFIX + " && SUCCESS() }}",
+            # Closed early: the rest is text, and the whole value always true.
+            "${{ !cancelled() }} && needs.schedule-gate.outputs.skip != 'true' }}",
             "${{ !cancelled() }} && ${{ needs.schedule-gate.outputs.skip != 'true' }}",
             "${{ needs.schedule-gate.outputs.skip != 'true' }}",
             "${{ github.event_name == 'schedule' || inputs.run_miri }}",

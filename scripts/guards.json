@@ -388,6 +388,66 @@
       ]
     },
     {
+      "script": "scripts/check-release-version.py",
+      "purpose": "Before any push, a publisher that takes a version refuses one that is not the checked-out tree's (format, no leading v, X.Y.Z of the train manifest, final and pre-release), and decides whether it may move `latest` (only the highest final tag of its train).",
+      "workflow": ".github/workflows/release.yml",
+      "job": "validate",
+      "required": false,
+      "mode": "strict",
+      "self_test": "scripts.tests.test_check_release_version",
+      "self_test_required": true,
+      "blind_spot": {
+        "issue": null,
+        "summary": "Runs only in the release workflows (release.yml and release-memory.yml `validate`, docker-publish.yml `check`, release-mcpb.yml `version`), not in CI Success: a release is when the version exists. scripts.tests.test_release_publish_gates pins that every publishing job of those four workflows needs a job that runs it."
+      },
+      "must_refuse": [
+        {
+          "vector": "a manual dispatch naming 8.1.0 on a tree whose workspace is 8.2.0 — the image re-tag the check exists for",
+          "files": {
+            "Cargo.toml": "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"8.2.0\"\n"
+          },
+          "accepts": {
+            "Cargo.toml": "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"8.1.0\"\n"
+          },
+          "argv": [
+            "--train",
+            "workspace",
+            "--version",
+            "8.1.0",
+            "--root",
+            "{root}"
+          ]
+        },
+        {
+          "vector": "a leading v, with which metadata-action pushes `latest` alone",
+          "files": {
+            "Cargo.toml": "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"8.2.0\"\n"
+          },
+          "accepts": {
+            "Cargo.toml": "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"8.2.0\"\n"
+          },
+          "argv": {
+            "files": [
+              "--train",
+              "workspace",
+              "--version",
+              "v8.2.0",
+              "--root",
+              "{root}"
+            ],
+            "accepts": [
+              "--train",
+              "workspace",
+              "--version",
+              "8.2.0",
+              "--root",
+              "{root}"
+            ]
+          }
+        }
+      ]
+    },
+    {
       "script": "scripts/check-feature-claims.py",
       "purpose": "Documented feature claims match real exports.",
       "workflow": ".github/workflows/ci.yml",
@@ -1937,7 +1997,7 @@
   "unwired": [
     {
       "script": "scripts/memory_upgrade_guard.py",
-      "reason": "Not in `CI Success`, by design: it builds the last published velesdb-memory and this tree (two cold cargo builds) and replays upgrade, rollback and a kill mid-write. It runs as `Memory Upgrade Guard` on pull requests that touch the memory crate or core, and `release-memory.yml` makes `publish-crate` need it, so nothing reaches crates.io without it. scripts.tests.test_memory_upgrade_guard proves every decision around the builds: the base release, the retrieval floor, the step order and each refusal.",
+      "reason": "Not in `CI Success`, by design: it builds the last published velesdb-memory and this tree (two cold cargo builds) and replays upgrade, rollback and a kill mid-write. It runs as `Memory Upgrade Guard` on pull requests that touch the memory crate or core, and `release-memory.yml` makes every publishing job need it, so nothing reaches crates.io, npm, the MCP registry or the GitHub Release without it. scripts.tests.test_memory_upgrade_guard proves every decision around the builds: the base release, the retrieval floor, the step order and each refusal.",
       "issue": null
     },
     {

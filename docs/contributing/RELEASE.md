@@ -11,9 +11,9 @@ The release path runs on these GitHub Actions workflows:
 | `ci.yml` | Push/PR to main | Tests, lint, security audit |
 | `tag-release.yml` | Manual dispatch on develop/main | Guarded tag creation when direct git push is impossible |
 | `release.yml` | Tag `v*` | Full publication |
-| `docker-publish.yml` | Called by `release.yml` (after `validate-all`, with the validated version); manual dispatch re-pushes a version | Multi-arch image to GHCR |
+| `docker-publish.yml` | Called by `release.yml` (after `validate-all`, with the validated version); manual dispatch re-pushes a version, from the tree of that version only | Multi-arch image to GHCR |
 | `release-memory.yml` | Tag `velesdb-memory-v*` | Independent `velesdb-memory` publication |
-| `release-mcpb.yml` | Called by `release-memory.yml` (final version, after its upgrade guard); manual dispatch re-packages an existing release | MCPB bundles + publication to the MCP registry |
+| `release-mcpb.yml` | Called by `release-memory.yml` (final version, after its upgrade guard); manual dispatch re-packages an existing release, from the tree of that version only | MCPB bundles + publication to the MCP registry |
 | `bench-regression.yml` | Pull request to `main` or `develop` | Regression benchmarks |
 
 ## Publishing a Release
@@ -130,10 +130,24 @@ runs past a skipped build, demands its success by name. A failed gate holds
 crates.io, PyPI, npm, GHCR and the GitHub Release alike
 (`scripts/tests/test_release_publish_gates.py` pins it).
 
+Every workflow that publishes a given version -- `release.yml` and
+`release-memory.yml` in `validate`, `docker-publish.yml` and
+`release-mcpb.yml` in their first job -- runs
+`scripts/check-release-version.py` before anything is pushed. It refuses a
+version that is not `X.Y.Z` or `X.Y.Z-<pre-release>` (a leading `v`
+included), or whose `X.Y.Z` is not the checked-out tree's: the workspace
+version for `vX.Y.Z`, the `velesdb-memory` crate's for
+`velesdb-memory-vX.Y.Z`. A manual dispatch from another tree, or a
+pre-release cut from a tree that is not its release, stops there. Publishers
+queue behind one another; none is cancelled halfway through a push.
+
 `release.yml` calls `docker-publish.yml` itself (`publish-docker`), passing
 the version `validate` checked: every image tag comes from that version,
-never from the ref. A final version is tagged `X.Y.Z`, `X.Y` and `latest`; a
-pre-release only `X.Y.Z-rc.N`, never `X.Y` or `latest`. On a manual dispatch
+never from the ref. A final version is tagged `X.Y.Z` and `X.Y`; a
+pre-release gets only its own pre-release tag (`X.Y.Z-beta.1`), never `X.Y`.
+`latest` -- the GHCR tag and the GitHub Release alike -- moves only forward:
+it is set only when the version is the highest final `v*` tag, so a backport
+release never takes it. On a manual dispatch
 of `release.yml`, the `publish_docker` input chooses whether the image is
 pushed, as `publish_crates`, `publish_pypi`, `publish_npm` and
 `publish_github` do for theirs; on `release-memory.yml`, `publish_mcpb` does
@@ -192,7 +206,7 @@ git push origin vX.Y.Z-beta.1
 The workflow automatically detects pre-releases and:
 - Creates a GitHub Release marked "Pre-release"
 - Does **NOT** publish to crates.io/PyPI/npm
-- Pushes the GHCR image under its own `X.Y.Z-rc.N` tag only, never `X.Y` or `latest`
+- Pushes the GHCR image under its own pre-release tag (`X.Y.Z-beta.1`) only, never `X.Y` or `latest`
 
 ## Required Secrets
 

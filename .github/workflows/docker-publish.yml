@@ -9,10 +9,12 @@ name: Docker Publish
 # Every image tag comes from the `version` input -- release.yml passes the
 # version its `validate` job checked -- never from the ref: a dispatch of the
 # release from a branch would otherwise tag the image after the branch, or
-# not at all. A pre-release version (it has a `-`) gets its own `X.Y.Z-rc.N`
-# tag only: metadata-action extends nothing but `{{version}}` for a
-# pre-release, and `latest` is off. The dispatch stays for a manual re-push:
-# run it from the release tag, with that tag's version.
+# not at all. The `check` job refuses, before any push, a version that is not
+# the checked-out tree's (scripts/check-release-version.py). A pre-release
+# gets only its own pre-release tag (X.Y.Z-beta.1): metadata-action extends
+# nothing but `{{version}}` for a pre-release, and `latest` is off. The
+# dispatch stays for a manual re-push: run it from the release tag, with that
+# tag's version.
 on:
   workflow_call:
     inputs:
@@ -27,9 +29,11 @@ on:
         required: true
         type: string
 
+# A publish is queued behind another of the same version, never cancelled
+# halfway through a push.
 concurrency:
   group: docker-publish-${{ inputs.version }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   # rustup never installs a toolchain on its own: a Rust call reached before the
@@ -39,8 +43,34 @@ env:
   IMAGE_NAME: cyberlife-coder/velesdb
 
 jobs:
+  # Before any push: the version is this tree's workspace version (a manual
+  # dispatch from another tree, or with a leading v, stops here), and it moves
+  # `latest` only when it is the highest final v* tag -- a backport never does.
+  check:
+    name: Check the version against this tree
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      latest: ${{ steps.check.outputs.latest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the version and whether it moves latest
+        id: check
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          git ls-remote --tags --refs "https://github.com/${GITHUB_REPOSITORY}.git" 'refs/tags/v*' > "$RUNNER_TEMP/tags.txt"
+          python3 scripts/check-release-version.py --train workspace --version "$VERSION" --tags-file "$RUNNER_TEMP/tags.txt"
+
   build-push:
     name: Build & Push (${{ matrix.platform }})
+    needs: check
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -75,13 +105,14 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          # `latest` only from the line below, never from the semver lines.
+          # `latest` only from the line below, never from the semver lines,
+          # and only when the check found this the highest final release.
           flavor: |
             latest=false
           tags: |
             type=semver,pattern={{version}},value=v${{ inputs.version }}
             type=semver,pattern={{major}}.{{minor}},value=v${{ inputs.version }}
-            type=raw,value=latest,enable=${{ !contains(inputs.version, '-') }}
+            type=raw,value=latest,enable=${{ needs.check.outputs.latest == 'true' }}
 
       - name: Build and push by digest
         id: build
@@ -113,7 +144,7 @@ jobs:
   merge-manifest:
     name: Merge multi-arch manifest
     runs-on: ubuntu-latest
-    needs: build-push
+    needs: [check, build-push]
     permissions:
       contents: read
       packages: write
@@ -143,13 +174,14 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          # `latest` only from the line below, never from the semver lines.
+          # `latest` only from the line below, never from the semver lines,
+          # and only when the check found this the highest final release.
           flavor: |
             latest=false
           tags: |
             type=semver,pattern={{version}},value=v${{ inputs.version }}
             type=semver,pattern={{major}}.{{minor}},value=v${{ inputs.version }}
-            type=raw,value=latest,enable=${{ !contains(inputs.version, '-') }}
+            type=raw,value=latest,enable=${{ needs.check.outputs.latest == 'true' }}
 
       - name: Create and push manifest
         working-directory: /tmp/digests

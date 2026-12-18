@@ -1174,9 +1174,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   workflow. Image tags now come from the version `validate` checked, passed
   as `docker-publish.yml`'s `version` input, never from the ref: a branch
   dispatch of the release tags its image correctly. A pre-release image gets
-  its own `X.Y.Z-rc.N` tag only. `release-mcpb.yml`, which shares its
+  only its own pre-release tag. `release-mcpb.yml`, which shares its
   caller's run, downloads only the `mcpb-*` bundles, not every artifact of
-  that run.
+  that run. Before any push, every publisher of a version runs
+  `scripts/check-release-version.py`, which refuses a version with a leading
+  `v` or whose `X.Y.Z` is not the checked-out tree's, for a pre-release too:
+  a manual `docker-publish.yml` dispatch could tag any tree as an
+  already-released version, and a `-rc` could be cut from any tree. The GHCR
+  `latest` tag and the GitHub Release's "latest" move only to the highest
+  final release, never to a backport, and a publish is queued, never
+  cancelled midway. The suite also reads `on:` in its scalar and list forms,
+  counts a `create` event as following a release, follows local composite
+  actions, takes a remote reusable workflow as a publisher, counts more
+  registry and release writers, and refuses a `continue-on-error` or `if:`
+  on the gate jobs and their steps.
 
 ### Added
 

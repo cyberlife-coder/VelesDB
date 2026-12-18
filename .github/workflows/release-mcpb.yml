@@ -48,6 +48,9 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       tag: ${{ steps.v.outputs.tag }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # `inputs.version` under both triggers. Not `github.event_name`: inside
       # a called workflow it is the caller's event (`push` on a tag).
       - id: v
@@ -56,10 +59,10 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          if [ -z "$VERSION" ]; then
-            echo "::error::no velesdb-memory version given"
-            exit 1
-          fi
+          # Before anything is built or pushed: the version is this tree's
+          # memory crate version (a manual dispatch from another tree, or
+          # with a leading v, stops here).
+          python3 scripts/check-release-version.py --train memory --version "$VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=velesdb-memory-v$VERSION" >> "$GITHUB_OUTPUT"
           echo "Resolved velesdb-memory version: $VERSION"

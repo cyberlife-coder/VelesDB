@@ -61,6 +61,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       is_prerelease: ${{ steps.version.outputs.is_prerelease }}
+      latest: ${{ steps.release-version.outputs.latest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -121,19 +122,21 @@ jobs:
       # as silent no-ops on already-published versions. This gate makes a
       # partial harmonization impossible to tag again.
       - name: Verify version sync across policed manifests (REL-07)
+        run: python3 scripts/check-version-sync.py
+
+      # The one release-version check every publisher of a version runs
+      # (scripts/check-release-version.py): the version is this tree's
+      # workspace version, for a pre-release too -- an rc is cut from the
+      # tree of its release, never from any other -- and it moves `latest`
+      # only when it is the highest final v* tag (a backport never does).
+      - name: Check the version against this tree
+        id: release-version
         env:
           TAG_VERSION: ${{ steps.version.outputs.version }}
-          IS_PRERELEASE: ${{ steps.version.outputs.is_prerelease }}
         run: |
-          python3 scripts/check-version-sync.py
-          if [ "$IS_PRERELEASE" = "false" ]; then
-            WORKSPACE_VERSION=$(sed -n '/\[workspace.package\]/,/^\[/p' Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)
-            if [ "$WORKSPACE_VERSION" != "$TAG_VERSION" ]; then
-              echo "::error::Tag v$TAG_VERSION does not match workspace version $WORKSPACE_VERSION. Run scripts/bump_version.py $TAG_VERSION before tagging."
-              exit 1
-            fi
-            echo "Tag matches workspace version $WORKSPACE_VERSION; all policed manifests in sync."
-          fi
+          set -euo pipefail
+          git ls-remote --tags --refs "https://github.com/${GITHUB_REPOSITORY}.git" 'refs/tags/v*' > "$RUNNER_TEMP/tags.txt"
+          python3 scripts/check-release-version.py --train workspace --version "$TAG_VERSION" --tags-file "$RUNNER_TEMP/tags.txt"
 
   # ===========================================================================
   # 1b. Pre-publish Validation Gate (REL-05)
@@ -319,20 +322,12 @@ jobs:
         with:
           shared-key: "publish-crates"
 
+      # Same tree as `validate`, which ran scripts/check-release-version.py;
+      # re-run here so this job never trusts the version it is handed.
       - name: Validate workspace version
-        run: |
-          WORKSPACE_VERSION=$(python - <<'PY'
-          import tomllib
-          with open('Cargo.toml', 'rb') as f:
-              data = tomllib.load(f)
-          print(data['workspace']['package']['version'])
-          PY
-          )
-          if [ "$WORKSPACE_VERSION" != "${{ needs.validate.outputs.version }}" ]; then
-            echo "❌ Workspace version ($WORKSPACE_VERSION) does not match release version (${{ needs.validate.outputs.version }})"
-            exit 1
-          fi
-          echo "✅ Workspace version: $WORKSPACE_VERSION"
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: python3 scripts/check-release-version.py --train workspace --version "$VERSION"
 
       - name: Publish crates in dependency order
         env:
@@ -796,6 +791,8 @@ jobs:
           name: VelesDB v${{ needs.validate.outputs.version }}
           body_path: RELEASE_NOTES.md
           prerelease: ${{ needs.validate.outputs.is_prerelease == 'true' }}
+          # Only the highest final release becomes `latest`; a backport keeps it where it is.
+          make_latest: ${{ needs.validate.outputs.latest }}
           files: artifacts/*
           generate_release_notes: true
 

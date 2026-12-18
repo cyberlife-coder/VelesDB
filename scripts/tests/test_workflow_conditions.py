@@ -9,6 +9,7 @@ from scripts.tests.workflow_conditions import (
     conjuncts,
     demanded_successes,
     tokens,
+    triggers,
     uses_status_function,
 )
 
@@ -26,6 +27,11 @@ class Tokens(unittest.TestCase):
             "a & b",
             "a | b",
             "${{ a }} && ${{ b }}",
+            # Closed early, the rest is text: `${{ x }} && y }}` is a non-empty
+            # string, always true.
+            "${{ always() }} && needs.guard.result == 'success' }}",
+            "a }} && b",
+            "a == '}}' }}",
         ):
             with self.subTest(expression=expression):
                 with self.assertRaises(ConditionError):
@@ -64,9 +70,31 @@ class Conjuncts(unittest.TestCase):
                     conjuncts(expression)
 
 
+class EquivalentForms(unittest.TestCase):
+    """The runner's own spellings read as the canonical term."""
+
+    def test_spacing_around_operators_and_negation(self) -> None:
+        self.assertEqual(
+            conjuncts("! cancelled() && needs.a.result=='success' && b!='c'"),
+            ["!cancelled()", "needs.a.result == 'success'", "b != 'c'"],
+        )
+
+    def test_a_brace_inside_a_literal_is_a_character(self) -> None:
+        self.assertEqual(conjuncts("${{ a == '}}' }}"), ["a == '}}'"])
+
+
 class StatusFunctions(unittest.TestCase):
     def test_each_status_function_is_found(self) -> None:
-        for expression in ("always()", "!cancelled()", "a && failure()", "(success() && b)"):
+        # The runner matches function names ignoring case.
+        for expression in (
+            "always()",
+            "!cancelled()",
+            "a && failure()",
+            "(success() && b)",
+            "Always()",
+            "ALWAYS()",
+            "! Cancelled()",
+        ):
             with self.subTest(expression=expression):
                 self.assertTrue(uses_status_function(expression))
 
@@ -89,6 +117,28 @@ class DemandedSuccesses(unittest.TestCase):
             " && needs.c.result != 'failure'"
         )
         self.assertEqual(demanded_successes(terms), {"a"})
+
+    def test_the_runner_compares_strings_ignoring_case(self) -> None:
+        terms = conjuncts(
+            "always() && needs.a.result == 'SUCCESS' && 'success' == needs.b.result"
+            " && needs.c.result=='Success'"
+        )
+        self.assertEqual(demanded_successes(terms), {"a", "b", "c"})
+
+
+class Triggers(unittest.TestCase):
+    """`on:` in each of its three forms, as one mapping."""
+
+    def test_each_form(self) -> None:
+        for document, expected in (
+            ({True: "release"}, {"release": None}),
+            ({"on": "push"}, {"push": None}),
+            ({True: ["push", "create"]}, {"push": None, "create": None}),
+            ({True: {"release": {"types": ["published"]}}}, {"release": {"types": ["published"]}}),
+            ({}, {}),
+        ):
+            with self.subTest(document=document):
+                self.assertEqual(triggers(document), expected)
 
 
 if __name__ == "__main__":
