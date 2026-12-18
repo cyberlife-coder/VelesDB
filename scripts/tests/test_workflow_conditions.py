@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
+
+import yaml
 
 from scripts.tests.workflow_conditions import (
     ConditionError,
     conjuncts,
     demanded_successes,
+    load_yaml,
     tokens,
     triggers,
     uses_status_function,
 )
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 class Tokens(unittest.TestCase):
@@ -139,6 +145,34 @@ class Triggers(unittest.TestCase):
         ):
             with self.subTest(document=document):
                 self.assertEqual(triggers(document), expected)
+
+
+class StrictLoading(unittest.TestCase):
+    """A duplicate key is refused: PyYAML keeps the last, the runner refuses the file,
+    and a suite reading the last one pins a workflow that never runs."""
+
+    def test_a_duplicate_key_is_refused_by_name(self) -> None:
+        for text, key in (
+            ("jobs:\n  a:\n    if: always()\n    if: success()\n", "'if'"),
+            ("on: push\non: release\n", "True"),
+            ("a: 1\nb:\n  - c: 1\n    c: 2\n", "'c'"),
+        ):
+            with self.subTest(text=text):
+                with self.assertRaises(yaml.YAMLError) as caught:
+                    load_yaml(text)
+                self.assertIn(f"duplicate key {key}", str(caught.exception))
+
+    def test_a_well_formed_document_reads_as_safe_load_reads_it(self) -> None:
+        text = "on:\n  push: {tags: ['v*']}\njobs:\n  a: &x {k: 1}\n  b: *x\nv: !!str 1\n"
+        self.assertEqual(load_yaml(text), yaml.safe_load(text))
+
+    def test_every_workflow_and_local_action_of_the_repository_reads(self) -> None:
+        paths = sorted((REPO_ROOT / ".github" / "workflows").glob("*.y*ml"))
+        paths += sorted((REPO_ROOT / ".github" / "actions").glob("**/action.y*ml"))
+        self.assertGreater(len(paths), 10)
+        for path in paths:
+            with self.subTest(path=path.name):
+                self.assertIsInstance(load_yaml(path.read_text(encoding="utf-8")), dict)
 
 
 if __name__ == "__main__":

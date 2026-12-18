@@ -10,8 +10,12 @@ only as strong as its reading of a credential. This suite pins that reading:
 * `actions: write` is one: it starts any workflow, a publisher included. The
   one workflow that holds it to start the trains, `tag-release.yml`, is held
   structurally: a credential-holding job dispatches nothing but a train, by
-  file name, in any spelling (`gh workflow run`, quoted, or a POST to a
-  `.../dispatches` endpoint);
+  file name, in any spelling (`gh workflow run`, quoted, through a variable
+  such as `$GH workflow run`, a POST to a `.../dispatches` endpoint, or
+  github-script's `createWorkflowDispatch`). This scan is defense in depth:
+  a side publisher started alone is refused by its own check, which asks the
+  train's run of that tag (`--train-run`, scripts/check-release-version.py);
+  the scan only keeps such a start from being written at all;
 * a called workflow asks for no more than its caller grants: GitHub refuses
   the whole call otherwise, so a side publisher would never run;
 * "a release workflow" -- whose `workflow_run` follows a release -- is one
@@ -41,8 +45,11 @@ from scripts.tests.test_release_publish_gates import (
 # The only workflows a job may start: the trains, by file name. Each side
 # publisher is called by its train, behind the train's gate.
 DISPATCHABLE = {"release.yml", "release-memory.yml"}
-# The command through its line continuations.
-WORKFLOW_RUN = re.compile(r"\bgh\s+workflow\s+run\b(?P<rest>(?:\\\n|\\.|[^\\\n])*)")
+# The command through its line continuations, whatever names the `gh` binary.
+WORKFLOW_RUN = re.compile(r"\bworkflow\s+run\b(?P<rest>(?:\\\n|\\.|[^\\\n])*)")
+# github-script's REST call: the workflow is a literal file name, or it is refused.
+CREATE_DISPATCH = re.compile(r"\bcreateWorkflowDispatch\s*\((?P<args>[^)]*)\)?")
+WORKFLOW_ID = re.compile(r"\bworkflow_id\s*:\s*(?P<quote>['\"`])(?P<file>[^'\"`]+)(?P=quote)")
 DISPATCHES = re.compile(r"(?P<path>[^\s'\"]*)/dispatches\b")
 TRAIN_DISPATCH = re.compile(r"actions/workflows/(?P<file>[^/\s'\"]+)$")
 # `gh workflow run` options that take a value; the first other word is the workflow.
@@ -53,11 +60,27 @@ LEVELS = {"none": 0, "read": 1, "write": 2}
 def dispatch_problems(text: str) -> "list[str]":
     """Each workflow start in `text` that is not a train named by its file."""
     problems = [problem for match in WORKFLOW_RUN.finditer(text) if (problem := run_problem(match.group("rest")))]
-    for match in DISPATCHES.finditer(text):
-        target = TRAIN_DISPATCH.search(match.group("path"))
-        if target is None or target.group("file") not in DISPATCHABLE:
-            problems.append(f"POST {match.group('path')}/dispatches starts something other than a train")
+    problems += api_problems(text, DISPATCHES, "path", TRAIN_DISPATCH, "POST {}/dispatches")
+    problems += api_problems(text, CREATE_DISPATCH, "args", WORKFLOW_ID, "createWorkflowDispatch({})")
     return problems
+
+
+def api_problems(text: str, call: re.Pattern, group: str, train: re.Pattern, label: str) -> "list[str]":
+    """Each API start in `text` whose target is not a train by file name."""
+    problems = []
+    for match in call.finditer(text):
+        target = train.search(match.group(group))
+        if target is None or target.group("file") not in DISPATCHABLE:
+            problems.append(f"{label.format(match.group(group))} starts something other than a train")
+    return problems
+
+
+def dispatch_text(job: dict) -> str:
+    """What the job's steps execute, with every `with:` input: a github-script
+    `script` runs as surely as a `run:` does."""
+    steps = job.get("steps") or []
+    inputs = [str(value) for step in steps for value in (step.get("with") or {}).values()]
+    return "\n".join([step_text(steps), *inputs])
 
 
 def run_problem(rest: str) -> "str | None":
@@ -143,11 +166,17 @@ class OnlyTheTrainsAreStarted(unittest.TestCase):
             for name, job in jobs_of(load(path.name)).items():
                 if not credentials(job):
                     continue
-                text = step_text(job.get("steps") or [])
-                starts += len(WORKFLOW_RUN.findall(text)) + len(DISPATCHES.findall(text))
+                text = dispatch_text(job)
+                starts += sum(len(p.findall(text)) for p in (WORKFLOW_RUN, DISPATCHES, CREATE_DISPATCH))
                 with self.subTest(workflow=path.name, job=name):
                     self.assertEqual(dispatch_problems(text), [])
         self.assertGreater(starts, 0, "tag-release starts the trains: a reader that sees none is blind")
+
+    def test_a_script_input_is_read_like_a_run(self) -> None:
+        job = {"steps": [{"uses": "actions/github-script@0", "with": {"script": (
+            "await github.rest.actions.createWorkflowDispatch({owner: 'o', repo: 'r', workflow_id: 'docker-publish.yml', ref: 'v1'})"
+        )}}]}
+        self.assertTrue(dispatch_problems(dispatch_text(job)))
 
     def test_tag_release_holds_the_credential_it_dispatches_with(self) -> None:
         jobs = jobs_of(load("tag-release.yml"))
@@ -158,6 +187,7 @@ class OnlyTheTrainsAreStarted(unittest.TestCase):
             'gh workflow run release-memory.yml \\\n  --ref "$TAG" \\\n  --field version="$VERSION"',
             'gh workflow run --ref "$TAG" release.yml -f version=1',
             'gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/dispatches" -f ref="$TAG"',
+            "github.rest.actions.createWorkflowDispatch({owner, repo, workflow_id: 'release-memory.yml', ref: tag})",
         ):
             with self.subTest(text=text):
                 self.assertEqual(dispatch_problems(text), [])
@@ -174,6 +204,10 @@ class OnlyTheTrainsAreStarted(unittest.TestCase):
             'gh api repos/o/r/dispatches -f event_type=released',
             'curl -X POST "https://api.github.com/repos/o/r/actions/workflows/docker-publish.yml/dispatches"',
             "gh workflow run 'unterminated",
+            '$GH workflow run release-mcpb.yml --ref "$TAG"',
+            '"$gh_bin" workflow run docker-publish.yml',
+            "await github.rest.actions.createWorkflowDispatch({owner, repo, workflow_id: 'release-mcpb.yml', ref})",
+            "github.rest.actions.createWorkflowDispatch({ ...context.repo, workflow_id: name, ref })",
         ):
             with self.subTest(text=text):
                 self.assertTrue(dispatch_problems(text))

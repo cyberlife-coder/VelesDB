@@ -154,19 +154,42 @@ writes `version`, `tag`, `is_prerelease` and `latest` to its job's outputs on
 a pass only, those outputs are all the job exports, no other job reads the
 unchecked `version` input, and every push runs only on a checked output (a
 `needs.<check>.outputs.version != ''` or `is_prerelease == 'false'` term). A
-refusal that were swallowed would leave the publishers nothing to push. No
-registry -- crates.io, PyPI, npm, the MCP registry -- takes a pre-release:
-each of their jobs runs only when `is_prerelease` is `false`, and
-`release-mcpb.yml` refuses a pre-release on its own dispatch too (`--final`).
+refusal that were swallowed would leave the publishers nothing to push. Every
+version, tag or ref a publisher names -- in an expression or as a shell
+variable -- is the check's output, read from the step's `env:`; `inputs`,
+`github.ref_name`, `GITHUB_REF_NAME` and a variable set in the script are
+refused, so the published version cannot differ from the checked one. The
+check runs as the last step of its job (after REL-06 and, for the memory
+crate, the packaging dry-run), and nothing skips or tolerates that job.
+
+A pre-release publishes nothing outside GitHub: every job of a train that
+holds a credential runs only when `is_prerelease` is `false`, unless it is
+declared able to serve a pre-release -- the GHCR image (its own tag only),
+the GitHub Release (marked as a pre-release) and its notes, and the
+back-merge pull request. A new publisher is therefore final-only until
+declared. `release-mcpb.yml` refuses a pre-release on its own dispatch too
+(`--final`).
 
 A side publisher dispatched alone publishes only what its train published:
 `docker-publish.yml` and `release-mcpb.yml` pass `--train-run`, which -- when
 the run is not the train's own call (a called workflow's `github` context is
 its caller's) -- reads the train's runs on the checked-out commit, read-only
 (`gh api .../actions/workflows/<train>/runs?head_sha=`), and refuses unless
-one concluded success; a missing, failed or unreadable answer refuses. To
-publish again after a failed train run, re-run the train's failed jobs: that
-run is the one whose gate the publish must pass.
+a run of that train file, for that version's own tag, concluded success; a
+missing, failed or unreadable answer refuses, and so does a success of
+another version on the same commit (an rc and its final tagged on one
+commit). To publish again after a failed train run, go through the train:
+re-run its failed jobs while GitHub still allows it (30 days after the run),
+otherwise dispatch the train from the tag (`--ref <tag>`) with only the
+still-missing `publish_*` inputs on. That run is the one whose gate the
+publish must pass.
+
+The rule governs the tags whose tree holds these workflows: those cut after
+it was merged. A dispatch runs the workflow file of the ref it is given, so
+an older tag runs the older workflows of its own tree, which do not ask. For
+example, `v8.2.0` never had a successful `release.yml` run, and its tree
+predates the rule: a side publisher dispatched from `v8.2.0` is not covered
+by it, and its versions are published through its train as above.
 
 `scripts/tests/test_release_publish_gates.py` decides what a publisher is by
 what a job can do, not by how it is written: a job holding a publish

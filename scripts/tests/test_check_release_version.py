@@ -15,6 +15,7 @@ may move `latest`.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -270,52 +271,116 @@ RUNS_0171 = {
 }
 
 
+T820 = "v8.2.0"
+T0171 = "velesdb-memory-v0.17.1"
+MEMORY_RUN = RUNS_0171["workflow_runs"][0]
+
+
+def one_run(**fields: object) -> dict:
+    return {"total_count": 1, "workflow_runs": [{**MEMORY_RUN, **fields}]}
+
+
 class ASidePublisherDispatchFollowsItsTrain(unittest.TestCase):
     """docker-publish and release-mcpb, dispatched alone, publish only what their train published."""
 
-    def test_a_successful_train_run_on_the_commit_passes(self) -> None:
-        self.assertIsNone(crv.train_run_problem(RUNS_0171, "release-memory.yml", M0171))
+    def test_a_successful_train_run_of_the_tag_passes(self) -> None:
+        self.assertIsNone(crv.train_run_problem(RUNS_0171, "release-memory.yml", M0171, T0171))
 
-    def test_a_train_that_never_succeeded_on_the_commit_is_refused(self) -> None:
-        self.assertIn("concluded success", crv.train_run_problem(RUNS_820, "release.yml", V820))
+    def test_a_train_that_never_succeeded_on_the_tag_is_refused(self) -> None:
+        problem = crv.train_run_problem(RUNS_820, "release.yml", V820, T820)
+        self.assertIn("concluded success", problem)
+        # The remedy that exists: a re-run while GitHub keeps it, else a dispatch of the train.
+        self.assertIn("re-run", problem)
+        self.assertIn("dispatch release.yml from v8.2.0", problem)
 
-    def test_a_success_on_another_commit_or_still_running_is_refused(self) -> None:
-        self.assertIsNotNone(crv.train_run_problem(RUNS_0171, "release-memory.yml", V820))
-        running = {"workflow_runs": [{**RUNS_0171["workflow_runs"][0], "status": "in_progress", "conclusion": None}]}
-        self.assertIsNotNone(crv.train_run_problem(running, "release-memory.yml", M0171))
+    def test_a_success_of_another_version_on_the_same_commit_is_refused(self) -> None:
+        # rc.1 and the final release tagged on one commit: the rc's train
+        # succeeded, the final's failed. The final is not published by the rc's run.
+        answer = {"workflow_runs": [
+            {**MEMORY_RUN, "head_branch": "velesdb-memory-v0.17.1-rc.1", "conclusion": "success"},
+            {**MEMORY_RUN, "head_branch": T0171, "conclusion": "failure"},
+        ]}
+        self.assertIsNotNone(crv.train_run_problem(answer, "release-memory.yml", M0171, T0171))
+        self.assertIsNone(crv.train_run_problem(answer, "release-memory.yml", M0171, "velesdb-memory-v0.17.1-rc.1"))
+
+    def test_each_field_of_the_run_must_be_the_train_s(self) -> None:
+        for fields in (
+            {"head_sha": V820},
+            {"head_branch": "develop"},
+            {"path": ".github/workflows/release-mcpb.yml"},
+            {"path": "release-memory.yml"},
+            {"status": "in_progress", "conclusion": None},
+            {"conclusion": "skipped"},
+        ):
+            with self.subTest(fields=fields):
+                self.assertIsNotNone(crv.train_run_problem(one_run(**fields), "release-memory.yml", M0171, T0171))
+        self.assertIsNone(crv.train_run_problem(one_run(), "release-memory.yml", M0171, T0171))
 
     def test_an_empty_or_unreadable_answer_is_refused(self) -> None:
-        for answer in ({"total_count": 0, "workflow_runs": []}, {}, {"message": "Not Found"}, [], None, "x"):
+        for answer in ({"total_count": 0, "workflow_runs": []}, {}, {"message": "Not Found"}, [], None, "x",
+                       {"workflow_runs": ["x"]}):
             with self.subTest(answer=answer):
-                self.assertIsNotNone(crv.train_run_problem(answer, "release.yml", V820))
+                self.assertIsNotNone(crv.train_run_problem(answer, "release.yml", V820, T820))
 
     def test_the_train_s_own_call_reads_no_run(self) -> None:
         # Called by its train, the github context is the train's: its gate already holds.
         ref = "cyberlife-coder/VelesDB/.github/workflows/release.yml@refs/tags/v8.2.0"
         with mock.patch.object(crv, "_train_runs", side_effect=AssertionError("read")):
-            self.assertIsNone(crv.dispatch_problem("workspace", V820, {"GITHUB_WORKFLOW_REF": ref}))
-
-    def test_a_dispatch_reads_the_train_s_runs_on_the_commit(self) -> None:
-        env = {
-            "GITHUB_WORKFLOW_REF": "cyberlife-coder/VelesDB/.github/workflows/release-mcpb.yml@refs/tags/velesdb-memory-v0.17.1",
-            "GITHUB_REPOSITORY": "cyberlife-coder/VelesDB",
-        }
-        with mock.patch.object(crv, "_train_runs", return_value=RUNS_0171) as runs:
-            self.assertIsNone(crv.dispatch_problem("memory", M0171, env))
-        runs.assert_called_once_with("cyberlife-coder/VelesDB", "release-memory.yml", M0171)
-        docker = {**env, "GITHUB_WORKFLOW_REF": "cyberlife-coder/VelesDB/.github/workflows/docker-publish.yml@refs/tags/v8.2.0"}
-        with mock.patch.object(crv, "_train_runs", return_value=RUNS_820):
-            self.assertIsNotNone(crv.dispatch_problem("workspace", V820, docker))
+            self.assertIsNone(crv.dispatch_problem("workspace", T820, V820, {"GITHUB_WORKFLOW_REF": ref}))
 
     def test_an_unknown_caller_or_a_failed_read_is_refused(self) -> None:
-        self.assertIsNotNone(crv.dispatch_problem("workspace", V820, {}))
+        self.assertIsNotNone(crv.dispatch_problem("workspace", T820, V820, {}))
         env = {"GITHUB_WORKFLOW_REF": "o/r/.github/workflows/docker-publish.yml@refs/tags/v8.2.0", "GITHUB_REPOSITORY": "o/r"}
         failure = subprocess.CalledProcessError(1, ["gh"])
         with mock.patch.object(crv, "_train_runs", side_effect=failure):
-            self.assertIsNotNone(crv.dispatch_problem("workspace", V820, env))
+            self.assertIsNotNone(crv.dispatch_problem("workspace", T820, V820, env))
         with mock.patch.object(crv, "_train_runs", side_effect=ValueError("not JSON")):
-            self.assertIsNotNone(crv.dispatch_problem("workspace", V820, env))
+            self.assertIsNotNone(crv.dispatch_problem("workspace", T820, V820, env))
 
+
+FAKE_GH = """#!/bin/sh
+printf '%s\\n' "$@" > "$FAKE_GH_ARGV"
+cat "$FAKE_GH_ANSWER"
+"""
+
+
+class TheTrainRunsAreReadFromTheTrainEndpoint(unittest.TestCase):
+    """`gh` itself is replaced, not `_train_runs`: the request the script makes is pinned."""
+
+    def setUp(self) -> None:
+        self.bin = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.bin)
+        gh = self.bin / "gh"
+        gh.write_text(FAKE_GH, encoding="utf-8")
+        gh.chmod(0o755)
+        self.argv = self.bin / "argv"
+        self.answer = self.bin / "answer.json"
+        env = {"PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}",
+               "FAKE_GH_ARGV": str(self.argv), "FAKE_GH_ANSWER": str(self.answer)}
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def dispatch(self, train: str, tag: str, sha: str, answer: object) -> "str | None":
+        self.answer.write_text(json.dumps(answer), encoding="utf-8")
+        environ = {"GITHUB_WORKFLOW_REF": f"o/r/.github/workflows/release-mcpb.yml@refs/tags/{tag}", "GITHUB_REPOSITORY": "o/r"}
+        return crv.dispatch_problem(train, tag, sha, environ)
+
+    def test_the_request_is_the_train_s_runs_on_the_commit(self) -> None:
+        self.assertIsNone(self.dispatch("memory", T0171, M0171, RUNS_0171))
+        self.assertEqual(
+            self.argv.read_text(encoding="utf-8").splitlines(),
+            ["api", f"repos/o/r/actions/workflows/release-memory.yml/runs?head_sha={M0171}&per_page=100"],
+        )
+
+    def test_the_recorded_failure_is_refused_through_gh(self) -> None:
+        self.assertIsNotNone(self.dispatch("workspace", T820, V820, RUNS_820))
+        self.assertIn("actions/workflows/release.yml/runs", self.argv.read_text(encoding="utf-8"))
+
+    def test_an_answer_that_is_not_json_is_refused(self) -> None:
+        self.answer.write_text("<html>", encoding="utf-8")
+        environ = {"GITHUB_WORKFLOW_REF": "o/r/.github/workflows/docker-publish.yml@x", "GITHUB_REPOSITORY": "o/r"}
+        self.assertIsNotNone(crv.dispatch_problem("workspace", T820, V820, environ))
 
 
 class MainReadsTheTrainRunOnDemand(Fixture):
@@ -325,10 +390,10 @@ class MainReadsTheTrainRunOnDemand(Fixture):
         with mock.patch.dict(os.environ, env), mock.patch.object(crv, "_train_runs", return_value=RUNS_820):
             self.assertEqual(self.run_main("workspace", "8.2.0", V820, "--train-run"), (1, ""))
             self.assertEqual(self.run_main("workspace", "8.2.0", V820)[0], 0)
-        with mock.patch.dict(os.environ, env), mock.patch.object(crv, "_train_runs", return_value={
-            "workflow_runs": [{**RUNS_820["workflow_runs"][0], "conclusion": "success"}]
-        }):
+        succeeded = {"workflow_runs": [{**RUNS_820["workflow_runs"][0], "conclusion": "success"}]}
+        with mock.patch.dict(os.environ, env), mock.patch.object(crv, "_train_runs", return_value=succeeded) as runs:
             self.assertEqual(self.run_main("workspace", "8.2.0", V820, "--train-run"), (0, PASSED))
+        runs.assert_called_once_with("o/r", "release.yml", V820)
 
 
 if __name__ == "__main__":

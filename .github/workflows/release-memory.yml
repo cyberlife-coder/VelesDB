@@ -83,6 +83,7 @@ jobs:
     # only: a refusal leaves every publisher of the train without a version.
     outputs:
       version: ${{ steps.release-version.outputs.version }}
+      tag: ${{ steps.release-version.outputs.tag }}
       is_prerelease: ${{ steps.release-version.outputs.is_prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -107,19 +108,6 @@ jobs:
           # A candidate only: the release-version check below decides.
           echo "candidate=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Candidate version: $VERSION"
-
-      # The one release-version check every publisher of a version runs
-      # (scripts/check-release-version.py): the version is the memory
-      # crate's X.Y.Z or that exact pre-release, with no leading v, and its
-      # velesdb-memory-v tag names the checked-out commit.
-      - name: Verify tag matches crate version
-        id: release-version
-        env:
-          TAG_VERSION: ${{ steps.version.outputs.candidate }}
-        run: |
-          set -euo pipefail
-          git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" 'refs/tags/velesdb-memory-v*' > "$RUNNER_TEMP/tags.txt"
-          python3 scripts/check-release-version.py --train memory --version "$TAG_VERSION" --tags-file "$RUNNER_TEMP/tags.txt"
 
       - name: Verify CI passed on tagged commit (REL-06)
         env:
@@ -152,6 +140,20 @@ jobs:
           echo "📦 Dry-run packaging velesdb-memory..."
           cargo publish --dry-run --locked -p velesdb-memory
           echo "✅ velesdb-memory packaging validated"
+
+      # The one release-version check every publisher of a version runs
+      # (scripts/check-release-version.py): the version is the memory
+      # crate's X.Y.Z or that exact pre-release, with no leading v, and its
+      # velesdb-memory-v tag names the checked-out commit. It runs last, so
+      # REL-06 and the packaging dry-run hold before a version is declared.
+      - name: Verify tag matches crate version
+        id: release-version
+        env:
+          TAG_VERSION: ${{ steps.version.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" 'refs/tags/velesdb-memory-v*' > "$RUNNER_TEMP/tags.txt"
+          python3 scripts/check-release-version.py --train memory --version "$TAG_VERSION" --tags-file "$RUNNER_TEMP/tags.txt"
 
   # ===========================================================================
   # 2. Put the CHANGELOG on the GitHub Release
@@ -210,7 +212,7 @@ jobs:
       - name: Publish them on the release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: velesdb-memory-v${{ needs.validate.outputs.version }}
+          TAG: ${{ needs.validate.outputs.tag }}
           IS_PRERELEASE: ${{ needs.validate.outputs.is_prerelease }}
         run: |
           set -euo pipefail
@@ -688,7 +690,7 @@ jobs:
       - name: Attach archives to the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: velesdb-memory-v${{ needs.validate.outputs.version }}
+          TAG: ${{ needs.validate.outputs.tag }}
         run: |
           set -euo pipefail
           # --latest=false: same reasoning as release-mcpb.yml — the
@@ -802,7 +804,7 @@ jobs:
       - name: Attach them to the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: velesdb-memory-v${{ needs.validate.outputs.version }}
+          TAG: ${{ needs.validate.outputs.tag }}
         run: |
           set -euo pipefail
           if ! gh release view "$TAG" >/dev/null 2>&1; then
@@ -823,7 +825,9 @@ jobs:
     name: Back-merge main into develop
     runs-on: ubuntu-latest
     needs: [validate, publish-crate]
-    if: needs.publish-crate.result == 'success'
+    # publish-crate runs for a final release only; the term says so here too,
+    # where the pre-release rule reads it.
+    if: needs.validate.outputs.is_prerelease == 'false' && needs.publish-crate.result == 'success'
     permissions:
       contents: write
       pull-requests: write
@@ -834,7 +838,7 @@ jobs:
       - name: Ouvrir la PR de back-merge
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ github.ref_name }}
+          TAG: ${{ needs.validate.outputs.tag }}
         run: |
           set -eu
           git config user.name  "$(git log -1 --format='%an' origin/main)"
@@ -843,7 +847,7 @@ jobs:
             echo "::notice::develop contient deja main — rien a reporter."
             exit 0
           fi
-          branch="chore/back-merge-${VERSION:-$GITHUB_REF_NAME}"
+          branch="chore/back-merge-$TAG"
           git checkout -B "$branch" origin/main
           git push -u origin "$branch" --force-with-lease
 
@@ -855,7 +859,7 @@ jobs:
           #        ici recreerait exactement l'oubli que ce job corrige.
           set +e
           out=$(gh pr create --base develop --head "$branch" \
-            --title "chore: reporter la release ${VERSION:-$GITHUB_REF_NAME} de main vers develop" \
+            --title "chore: reporter la release $TAG de main vers develop" \
             --body "Back-merge automatique, ouvert par le pipeline de release.
 
           \`main\` porte des commits que \`develop\` n'a pas. Sans ce report, la prochaine branche de release rencontre des conflits sans raison d'etre — et resoudre un conflit est le moment ou l'on perd du travail sans le voir.

@@ -25,9 +25,7 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
-import yaml
-
-from scripts.tests.workflow_conditions import ConditionError, conjuncts, triggers, uses_status_function
+from scripts.tests.workflow_conditions import ConditionError, conjuncts, load_yaml, triggers, uses_status_function
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPT_PATH = REPO_ROOT / "scripts" / "ci_schedule_skip.py"
@@ -244,7 +242,7 @@ class MainWritesTheVerdict(unittest.TestCase):
 
 def workflow_documents() -> "dict[str, dict]":
     return {
-        path.name: yaml.safe_load(path.read_text(encoding="utf-8"))
+        path.name: load_yaml(path.read_text(encoding="utf-8"))
         for path in sorted(WORKFLOW_DIR.glob("*.yml"))
     }
 
@@ -342,7 +340,9 @@ class EveryScheduledWorkflowIsGated(unittest.TestCase):
                     continue
                 with self.subTest(workflow=name, job=job_name):
                     self.assertIn(GATE_JOB, as_list(job.get("needs")))
-                    self.assertIn(f"needs.{GATE_JOB}.outputs.skip != 'true'", condition(job))
+                    # A top-level term, read by the shared reader: a substring
+                    # would also match the clause inside an `||` or a string.
+                    self.assertIn(GATE_TERM, [term.lower() for term in conjuncts(str(job.get("if", "")))])
 
     def test_a_gate_that_failed_to_decide_leaves_the_jobs_running(self) -> None:
         # Without a status function a job needing a failed gate is skipped:
@@ -402,7 +402,7 @@ class GateConditionStructure(unittest.TestCase):
         text = path.read_text(encoding="utf-8")
         live = "&& (github.event_name == 'schedule' || inputs.run_miri) }}"
         self.assertEqual(text.count(live), 1)
-        mutant = yaml.safe_load(
+        mutant = load_yaml(
             text.replace(live, "&& github.event_name == 'schedule' || inputs.run_miri }}")
         )
         self.assertIsNotNone(gate_condition_problem(mutant["jobs"]["miri"]["if"]))

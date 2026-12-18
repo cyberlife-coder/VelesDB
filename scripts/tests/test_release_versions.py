@@ -9,8 +9,16 @@ publish (past its train's gate); this suite pins *what* it publishes:
   job exports only what the check step wrote (on a pass only), no other job
   reads the unchecked input, and every push reads a checked output -- so a
   refusal swallowed by its caller leaves nothing to push;
-* no registry receives a pre-release, and a side publisher dispatched alone
-  publishes only what its train published on that commit;
+* a train's job that holds a credential runs for a final release only, unless
+  it is declared able to serve a pre-release, with its reason; a side
+  publisher dispatched alone publishes only what its train published on that
+  commit;
+* the check is the last step of its job, which nothing skips or tolerates:
+  REL-06 and the packaging dry-run hold before a version is declared;
+* every version a publisher names is the check's: an expression, or a shell
+  variable, that names a version, a tag or a ref reads
+  `needs.<check>.outputs.*` and nothing else, and the check's command line is
+  read as the shell reads it, so a flag in a comment is no flag;
 * docker-publish tags the image with the version `validate` checked, never
   with the ref, and `latest` follows that check's decision;
 * a called workflow shares its caller's run: its artifact downloads name what
@@ -20,6 +28,7 @@ publish (past its train's gate); this suite pins *what* it publishes:
 from __future__ import annotations
 
 import re
+import shlex
 import unittest
 
 from scripts.tests.test_release_publish_gates import (
@@ -27,11 +36,12 @@ from scripts.tests.test_release_publish_gates import (
     REPO_WRITERS,
     WORKFLOW_DIR,
     ancestors,
+    credentials,
     expressions,
     jobs_of,
     load,
     publishes,
-    step_text,
+    tolerance,
     triggers,
 )
 from scripts.tests.workflow_conditions import ConditionError, conjuncts
@@ -44,7 +54,7 @@ VERSION_TAKERS = {
     "docker-publish.yml": "workspace",
     "release-mcpb.yml": "memory",
 }
-CHECK = re.compile(r"python3 scripts/check-release-version\.py --train (?P<train>\w+)\b")
+CHECK_SCRIPT = "scripts/check-release-version.py"
 # Each taker's check: (job, step id). The job exports what that step wrote.
 CHECK_JOBS = {
     "release.yml": ("validate", "release-version"),
@@ -54,13 +64,36 @@ CHECK_JOBS = {
 }
 CHECKED = ("version", "tag", "is_prerelease", "latest")
 UNCHECKED = re.compile(r"\b(?:github\.event\.)?inputs\.version\b", re.I)
-# A registry upload: crates.io, PyPI, npm, the MCP registry.
-REGISTRY = re.compile(
-    r"\bcargo publish\b(?![^\n#]*--dry-run)|\b(?:npm|pnpm|yarn)\b[^\n#;&|]*?\bpublish\b(?![^\n#]*--dry-run)"
-    r"|pypa/gh-action-pypi-publish|\btwine upload\b|\bmaturin (?:upload|publish)\b|maturin-action@\S* (?:upload|publish)\b"
-    r"|\b(?:uv|poetry|hatch) publish\b|mcp-publisher publish|release-mcpb\.yml"
-)
 FINAL_ONLY = "needs.validate.outputs.is_prerelease == 'false'"
+TRAIN_FILES = ("release.yml", "release-memory.yml")
+# The jobs of a train that hold a credential and still run for a pre-release,
+# and why each may. Every other credential holder of a train carries
+# FINAL_ONLY as a top-level `if:` term: a new one is final-only until declared.
+PRERELEASE_CAPABLE = {
+    ("release.yml", "publish-docker"): (
+        "an rc image is tagged with its own version only; `latest` follows the check, false for a pre-release"
+    ),
+    ("release.yml", "github-release"): "creates the GitHub release with `prerelease:` from the check",
+    ("release.yml", "back-merge"): (
+        "opens the main-into-develop pull request, which carries no version; nothing leaves the repository"
+    ),
+    ("release-memory.yml", "publish-release-notes"): (
+        "creates the GitHub release with `--prerelease` from the check, so the release notes exist for an rc"
+    ),
+}
+# A context reference in an expression: `github.ref_name`, `inputs['version']`,
+# `toJSON(inputs)` (a whole context, no member).
+CONTEXT = re.compile(
+    r"(?<![\w.-])(?P<context>github|inputs|env|vars|needs|steps|jobs|matrix|strategy|runner)\b"
+    r"(?P<members>(?:\s*\.\s*[\w-]+|\s*\[[^\]]*\])*)",
+    re.I,
+)
+NAMES_A_VERSION = re.compile(r"version|ref|tag|sha", re.I)
+# A shell variable whose name has one of these words: `$VERSION`, `$TAG`,
+# `$GITHUB_REF_NAME`, `${PKG_VERSION}`.
+VERSION_WORDS = {"version", "tag", "tags", "ref", "refs"}
+EXPRESSION_BODY = re.compile(r"\$\{\{(.*)\}\}", re.S)
+SHELL_READ = re.compile(r"\$\{?!?(?P<name>[A-Za-z_]\w*)")
 
 
 def check_steps(workflow: str) -> "list[tuple[str, dict]]":
@@ -69,20 +102,31 @@ def check_steps(workflow: str) -> "list[tuple[str, dict]]":
         (name, step)
         for name, job in load(workflow)["jobs"].items()
         for step in job.get("steps") or []
-        if CHECK.search(str(step.get("run", "")))
+        if check_command(str(step.get("run", "")))
     ]
 
 
-def check_command(run: str) -> str:
-    """The line that runs the check: a flag named in a comment is no flag."""
-    return "\n".join(line for line in run.splitlines() if CHECK.search(line) and not line.lstrip().startswith("#"))
+def check_command(run: str) -> "list[str]":
+    """The check's arguments as the shell reads them: continuations joined,
+    comments dropped -- a flag named in a comment is no flag. Empty when the
+    step does not run the check."""
+    for line in run.replace("\\\n", " ").splitlines():
+        try:
+            argv = shlex.split(line, comments=True)
+        except ValueError:
+            continue
+        if argv[:2] == ["python3", CHECK_SCRIPT]:
+            return argv[2:]
+    return []
+
+
+def check_train(run: str) -> "str | None":
+    argv = check_command(run)
+    return argv[argv.index("--train") + 1] if "--train" in argv[:-1] else None
 
 
 def runs_check(job: dict, train: str) -> bool:
-    return any(
-        (m := CHECK.search(str(step.get("run", "")))) is not None and m.group("train") == train
-        for step in job.get("steps") or []
-    )
+    return any(check_train(str(step.get("run", ""))) == train for step in job.get("steps") or [])
 
 
 class EveryVersionIsCheckedBeforeAnyPush(unittest.TestCase):
@@ -142,7 +186,7 @@ class EveryVersionIsCheckedBeforeAnyPush(unittest.TestCase):
                 found = load(workflow)["jobs"][job]
                 self.assertEqual(found["outputs"]["latest"], f"${{{{ steps.{step_id}.outputs.latest }}}}")
                 (step,) = [s for s in found["steps"] if s.get("id") == step_id]
-                self.assertRegex(step["run"], CHECK.pattern + r".*--tags-file")
+                self.assertIn("--tags-file", check_command(step["run"]))
         steps = load("release.yml")["jobs"]["github-release"]["steps"]
         (create,) = [s for s in steps if str(s.get("uses", "")).startswith("softprops/action-gh-release@")]
         self.assertEqual(create["with"].get("make_latest"), "${{ needs.validate.outputs.latest }}")
@@ -203,32 +247,180 @@ class TheCheckIsTheOneProducerOfTheVersion(unittest.TestCase):
                             self.assertNotIn("--head", run)
 
 
-class NoRegistryTakesAPreRelease(unittest.TestCase):
-    def registry_publishers(self, workflow: str) -> "dict[str, dict]":
-        jobs = load(workflow)["jobs"]
-        return {
-            name: job for name, job in jobs.items()
-            if REGISTRY.search(step_text(job.get("steps") or []) + str(job.get("uses", "")))
-        }
+def top_terms(job: dict) -> "list[str]":
+    """The job's top-level `if:` terms, lowercased; none when it cannot be read."""
+    try:
+        return [term.lower() for term in conjuncts(job["if"])] if "if" in job else []
+    except ConditionError:
+        return []
 
-    def test_every_registry_publisher_of_a_train_is_for_a_final_release(self) -> None:
+
+class NoCredentialServesAPreReleaseUndeclared(unittest.TestCase):
+    """The rule is inverted: final-only is the default for every credential."""
+
+    def test_every_credential_holder_of_a_train_is_for_a_final_release(self) -> None:
+        for workflow in TRAIN_FILES:
+            check, _ = CHECK_JOBS[workflow]
+            for name, job in jobs_of(load(workflow)).items():
+                if name == check or (workflow, name) in PRERELEASE_CAPABLE or not credentials(job):
+                    continue
+                with self.subTest(workflow=workflow, job=name):
+                    self.assertIn(FINAL_ONLY, top_terms(job), job.get("if"))
+
+    def test_every_declared_job_exists_holds_a_credential_and_has_a_reason(self) -> None:
+        for (workflow, name), reason in PRERELEASE_CAPABLE.items():
+            with self.subTest(workflow=workflow, job=name):
+                self.assertIn(workflow, TRAIN_FILES)
+                self.assertTrue(credentials(jobs_of(load(workflow))[name]), "declared, yet holds no credential")
+                self.assertGreater(len(reason.split()), 5)
+
+    def test_the_registry_publishers_are_among_the_credential_holders(self) -> None:
         expected = {
             "release.yml": {"publish-crates", "publish-pypi-wheels", "publish-pypi-sdist", "publish-pypi-common",
                             "publish-pypi-pure", "publish-npm"},
-            "release-memory.yml": {"publish-crate", "publish-npm", "publish-mcpb"},
+            "release-memory.yml": {"publish-crate", "publish-npm", "publish-mcpb", "publish-daemon-archive",
+                                   "publish-wizard"},
         }
         for workflow, names in expected.items():
-            found = self.registry_publishers(workflow)
-            with self.subTest(workflow=workflow):
-                self.assertLessEqual(names, set(found), "the registry reader misses a publisher")
-            for name, job in found.items():
+            jobs = jobs_of(load(workflow))
+            for name in names:
                 with self.subTest(workflow=workflow, job=name):
-                    terms = conjuncts(job["if"]) if "if" in job else []
-                    self.assertIn(FINAL_ONLY, [term.lower() for term in terms])
+                    self.assertTrue(credentials(jobs[name]))
+                    self.assertNotIn((workflow, name), PRERELEASE_CAPABLE)
+
+    def test_a_term_inside_an_or_is_no_term(self) -> None:
+        self.assertNotIn(FINAL_ONLY, top_terms({"if": f"{FINAL_ONLY} || inputs.publish_npm"}))
+        self.assertIn(FINAL_ONLY, top_terms({"if": f"{FINAL_ONLY.upper()} && inputs.publish_npm"}))
+        self.assertEqual(top_terms({"if": "(a"}), [])
 
     def test_the_mcp_registry_refuses_a_pre_release_on_its_own_dispatch(self) -> None:
         ((_, step),) = check_steps("release-mcpb.yml")
         self.assertIn("--final", check_command(step["run"]))
+
+
+class TheCheckIsTheLastWordOfItsJob(unittest.TestCase):
+    """The check runs last, in a job nothing skips and nothing tolerates.
+
+    Its outputs are the version every publisher reads, so REL-06 (CI passed on
+    the commit) and the packaging dry-run must hold before it declares one; a
+    job-level `if:` would skip it (a skipped need is no failure to an `if:`
+    with a status function), a `continue-on-error` would turn a refusal green.
+    """
+
+    def test_the_check_step_is_last(self) -> None:
+        for workflow, (check, step_id) in CHECK_JOBS.items():
+            steps = load(workflow)["jobs"][check]["steps"]
+            with self.subTest(workflow=workflow):
+                self.assertEqual(steps[-1].get("id"), step_id)
+                self.assertTrue(check_command(steps[-1]["run"]))
+
+    def test_the_check_job_carries_no_skip_and_no_tolerance(self) -> None:
+        for workflow, (check, _) in CHECK_JOBS.items():
+            with self.subTest(workflow=workflow):
+                self.assertEqual(tolerance(check, load(workflow)["jobs"][check]), [])
+
+    def test_the_memory_check_follows_rel_06_and_the_packaging_dry_run(self) -> None:
+        names = [step.get("name", "") for step in load("release-memory.yml")["jobs"]["validate"]["steps"]]
+        last = len(names) - 1
+        for before in ("Verify CI passed on tagged commit (REL-06)", "Validate packaging (dry-run)"):
+            with self.subTest(step=before):
+                self.assertLess(names.index(before), last)
+
+
+def version_references(expression: str) -> "list[str]":
+    """Each context reference in `expression` that names a version, a tag or a
+    ref -- or that cannot say what it names: a whole context, a computed index."""
+    found = []
+    for match in CONTEXT.finditer(expression):
+        members = re.sub(r"\s+", "", match.group("members"))
+        computed = re.search(r"\[(?!'[^']*'\])", members) is not None
+        if not members or computed or NAMES_A_VERSION.search(members):
+            found.append(match.group(0).strip())
+    return found
+
+
+def checked_reference(reference: str, check: str) -> bool:
+    """`needs.<check>.outputs.<checked>`, or a step's own output in the job."""
+    flat = re.sub(r"\s+", "", reference).lower()
+    outputs = "|".join(CHECKED)
+    return re.fullmatch(rf"needs\.{re.escape(check)}\.outputs\.(?:{outputs})|steps\.[\w-]+\.outputs\.[\w-]+", flat) is not None
+
+
+def version_variables(run: str) -> "set[str]":
+    """The shell variables a `run:` reads whose name has a version word."""
+    names = {m.group("name") for m in SHELL_READ.finditer(run)}
+    return {name for name in names if VERSION_WORDS & set(name.lower().split("_"))}
+
+
+def environment_of(job: dict, step: dict) -> dict:
+    return {**(job.get("workflow-env") or {}), **(job.get("env") or {}), **(step.get("env") or {})}
+
+
+def variable_problems(job: dict, check: str) -> "list[str]":
+    """Each version variable a step reads that is not the check's output."""
+    found = []
+    for step in job.get("steps") or []:
+        run, env = str(step.get("run", "")), environment_of(job, step)
+        for name in sorted(version_variables(run)):
+            value = str(env.get(name, ""))
+            assigned = re.search(rf"(?<![\w$]){re.escape(name)}\+?=", run) is not None
+            body = EXPRESSION_BODY.fullmatch(value.strip())
+            if assigned or body is None or not checked_reference(body.group(1).strip(), check):
+                found.append(f"{step.get('name') or step.get('uses')}: ${name}")
+    return found
+
+
+def publisher_problems(workflow: str) -> "dict[str, list[str]]":
+    check, _ = CHECK_JOBS[workflow]
+    problems = {}
+    for name, job in jobs_of(load(workflow)).items():
+        if name == check or not publishes(job):
+            continue
+        refs = [ref for text in expressions(job) for ref in version_references(text)]
+        problems[name] = [r for r in refs if not checked_reference(r, check)] + variable_problems(job, check)
+    return problems
+
+
+class EveryVersionAPublisherNamesIsTheChecks(unittest.TestCase):
+    """A positive rule, not a blacklist: an expression or a shell variable of a
+    publisher that names a version, a tag or a ref is `needs.<check>.outputs.*`
+    (or a step's own output); `inputs`, `github.event.inputs`, `github.ref*`,
+    `GITHUB_REF*`, `env`/`vars` indirection and a variable set in the script
+    all fail, whatever their spelling."""
+
+    def test_every_publisher_names_only_the_checked_version(self) -> None:
+        for workflow in CHECK_JOBS:
+            for name, problems in publisher_problems(workflow).items():
+                with self.subTest(workflow=workflow, job=name):
+                    self.assertEqual(problems, [])
+
+    def test_the_reader_sees_each_spelling(self) -> None:
+        for expression in (
+            "inputs.version", "inputs['version']", "github.event.inputs.version", "github.ref_name",
+            "GitHub.Ref", "env.VERSION", "vars.RELEASE_TAG", "toJSON(inputs)", "inputs[format('v{0}', 1)]",
+            "needs.build.outputs.version", "github.sha", "format('v{0}', inputs.version)",
+        ):
+            with self.subTest(expression=expression):
+                refs = version_references(expression)
+                self.assertTrue(refs)
+                self.assertFalse(all(checked_reference(ref, "validate") for ref in refs))
+        for expression in ("needs.validate.outputs.version", "needs.validate.outputs.tag",
+                           "steps.meta.outputs.tags", "inputs.publish_npm", "github.event_name"):
+            with self.subTest(expression=expression):
+                self.assertTrue(all(checked_reference(ref, "validate") for ref in version_references(expression)))
+
+    def test_a_variable_is_the_checks_only_through_the_step_environment(self) -> None:
+        checked = {"env": {"VERSION": "${{ needs.validate.outputs.version }}"}}
+        self.assertEqual(variable_problems({"steps": [{**checked, "run": 'echo "$VERSION"'}]}, "validate"), [])
+        for step in (
+            {**checked, "run": 'echo "${VERSION:-$GITHUB_REF_NAME}"'},
+            {**checked, "run": 'VERSION=$(git describe)\necho "$VERSION"'},
+            {"env": {"VERSION": "${{ inputs.version }}"}, "run": 'echo "$VERSION"'},
+            {"env": {"TAG": "v${{ needs.validate.outputs.version }}"}, "run": 'echo "$TAG"'},
+            {"run": 'PKG_VERSION=$(node -p 1)\nnpm view "x@$PKG_VERSION"'},
+        ):
+            with self.subTest(run=step["run"]):
+                self.assertNotEqual(variable_problems({"steps": [step]}, "validate"), [])
 
 
 class ASidePublisherDispatchedAloneFollowsItsTrain(unittest.TestCase):

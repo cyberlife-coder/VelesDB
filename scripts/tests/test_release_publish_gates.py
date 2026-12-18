@@ -54,12 +54,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import yaml
-
 from scripts.tests.workflow_conditions import (
     ConditionError,
     conjuncts,
     demanded_successes,
+    load_yaml,
     triggers,
     uses_status_function,
 )
@@ -138,7 +137,7 @@ DECLARED_REMOTE_CALLS: "dict[str, str]" = {}
 
 
 def load(name: str) -> dict:
-    return yaml.safe_load((WORKFLOW_DIR / name).read_text(encoding="utf-8"))
+    return load_yaml((WORKFLOW_DIR / name).read_text(encoding="utf-8"))
 
 
 def jobs_of(document: dict) -> dict:
@@ -232,7 +231,7 @@ def composite_text(uses: str) -> str:
         return ""
     folder = REPO_ROOT / local.group("path")
     found = [folder / name for name in ("action.yml", "action.yaml") if (folder / name).is_file()]
-    runs = yaml.safe_load(found[0].read_text(encoding="utf-8")).get("runs", {}) if found else {}
+    runs = load_yaml(found[0].read_text(encoding="utf-8")).get("runs", {}) if found else {}
     return step_text(runs.get("steps") or []) if runs.get("using") == "composite" else ""
 
 

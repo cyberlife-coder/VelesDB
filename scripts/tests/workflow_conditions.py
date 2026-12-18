@@ -21,11 +21,18 @@ It reads what the runner reads: function names and string comparisons ignore
 case (`Always()` is `always()`, `'SUCCESS'` is `'success'`), and spacing is
 free (`a=='b'`, `! cancelled()`). Terms come back in one canonical spelling so
 the suites can compare them as text.
+
+Every workflow suite reads its YAML through `load_yaml`, which refuses a
+duplicate key: PyYAML keeps the last of two `if:` keys, while the runner
+refuses the file, so a suite reading the last one would pin a workflow that
+never runs.
 """
 
 from __future__ import annotations
 
 import re
+
+import yaml
 
 # A string literal (`''` escapes a quote), an operator, a parenthesis, or a run
 # of anything else. A lone `&`, `|` or `'` matches nothing and is refused.
@@ -41,6 +48,31 @@ SUCCESS_DEMAND = re.compile(
 )
 COMPARISON = re.compile(r"\s*(==|!=|<=|>=|<|>)\s*")
 NEGATION = re.compile(r"!\s+")
+
+
+class _StrictLoader(yaml.SafeLoader):
+    """`yaml.SafeLoader` that refuses a mapping holding the same key twice."""
+
+
+def _unique_mapping(loader: _StrictLoader, node: yaml.MappingNode) -> dict:
+    loader.flatten_mapping(node)
+    seen: "set[object]" = set()
+    for key_node, _ in node.value:
+        key = loader.construct_object(key_node, deep=True)
+        if key in seen:
+            raise yaml.constructor.ConstructorError(
+                "while reading a mapping", node.start_mark, f"duplicate key {key!r}", key_node.start_mark
+            )
+        seen.add(key)
+    return loader.construct_mapping(node, deep=True)
+
+
+_StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _unique_mapping)
+
+
+def load_yaml(text: str) -> object:
+    """The document, as `yaml.safe_load` reads it, unless a mapping repeats a key."""
+    return yaml.load(text, Loader=_StrictLoader)  # noqa: S506 -- a SafeLoader subclass
 
 
 class ConditionError(ValueError):

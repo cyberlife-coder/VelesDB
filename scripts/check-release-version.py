@@ -25,9 +25,12 @@ With `--final` (release-mcpb.yml: the MCP registry takes final versions
 only) a pre-release is refused. With `--train-run` (docker-publish.yml and
 release-mcpb.yml, the side publishers) a run of the side publisher that its
 train did not call -- a manual dispatch -- passes only when a run of the
-train (release.yml, release-memory.yml) on the checked-out commit concluded
-success, read with `gh api .../actions/workflows/<train>/runs?head_sha=`; a
-missing, failed or unreadable answer refuses. Called by its train, the run's
+train (release.yml, release-memory.yml) for this version's tag on the
+checked-out commit concluded success, read with `gh api
+.../actions/workflows/<train>/runs?head_sha=` (`path` the train's,
+`head_branch` the tag); a missing, failed or unreadable answer refuses. The
+remedy is the train: re-run its failed jobs while GitHub allows it (30 days),
+otherwise dispatch it from the tag with only the missing `publish_*` inputs on. Called by its train, the run's
 GITHUB_WORKFLOW_REF is the train's (a called workflow's `github` context is
 its caller's) and the train's own gate holds.
 
@@ -124,20 +127,28 @@ def commit_problem(refs: "dict[str, str]", tag: str, head: str) -> "str | None":
     return None
 
 
-def train_run_problem(answer: object, workflow: str, sha: str) -> "str | None":
-    """Why a recorded `.../workflows/<workflow>/runs?head_sha=<sha>` answer shows no successful run."""
+def train_run_problem(answer: object, workflow: str, sha: str, tag: str) -> "str | None":
+    """Why a `.../workflows/<workflow>/runs?head_sha=<sha>` answer shows no successful run of `tag`.
+
+    The run must be the train's (`path`), of this version (`head_branch` is the
+    tag on a tag push and on a `--ref <tag>` dispatch), on this commit, and it
+    must have concluded success: an rc's run on the same commit is not the
+    final release's.
+    """
     runs = answer.get("workflow_runs") if isinstance(answer, dict) else None
     if not isinstance(runs, list):
         return f"cannot read the {workflow} runs of {sha}"
-    if any(isinstance(run, dict) and run.get("head_sha") == sha and run.get("conclusion") == "success" for run in runs):
+    wanted = {"path": f".github/workflows/{workflow}", "head_branch": tag, "head_sha": sha, "conclusion": "success"}
+    if any(isinstance(run, dict) and all(run.get(key) == value for key, value in wanted.items()) for run in runs):
         return None
     return (
-        f"no {workflow} run on {sha} concluded success: publish through the train "
-        "(re-run its failed jobs), not by dispatching this workflow alone"
+        f"no {workflow} run of {tag} on {sha} concluded success. Publish through the train: re-run its "
+        f"failed jobs while GitHub still allows it (30 days), otherwise dispatch {workflow} from {tag} "
+        "with only the still-missing publish_* inputs on"
     )
 
 
-def dispatch_problem(train: str, head: str, environ: "dict[str, str]") -> "str | None":
+def dispatch_problem(train: str, tag: str, head: str, environ: "dict[str, str]") -> "str | None":
     """Why this run of a side publisher, outside its train's own call, may not publish."""
     workflow = TRAINS[train][3]
     caller = CALLER.search(environ.get("GITHUB_WORKFLOW_REF", ""))
@@ -149,7 +160,7 @@ def dispatch_problem(train: str, head: str, environ: "dict[str, str]") -> "str |
         answer = _train_runs(environ["GITHUB_REPOSITORY"], workflow, head)
     except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
         return f"cannot read the {workflow} runs of {head}: {error!r}"
-    return train_run_problem(answer, workflow, head)
+    return train_run_problem(answer, workflow, head, tag)
 
 
 def main(argv: "list[str] | None" = None) -> int:
@@ -188,7 +199,7 @@ def refusal(args: argparse.Namespace) -> "tuple[str | None, dict[str, str]]":
         return f"cannot read the tags or the checked-out commit: {error}", {}
     problem = commit_problem(refs, TRAINS[args.train][2] + args.version, head)
     if problem is None and args.train_run:
-        problem = dispatch_problem(args.train, head, dict(os.environ))
+        problem = dispatch_problem(args.train, TRAINS[args.train][2] + args.version, head, dict(os.environ))
     return problem, refs
 
 

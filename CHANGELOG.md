@@ -1210,8 +1210,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so a refusal swallowed by its caller leaves nothing to push. No registry
   takes a pre-release, and `release-mcpb.yml` refuses one on its own
   dispatch. `docker-publish.yml` and `release-mcpb.yml` dispatched alone
-  publish only after a run of their train on that commit concluded success
-  (read-only `gh api`); a failed train is re-run, not bypassed.
+  publish only after a run of their train file for that version's own tag
+  concluded success on that commit (read-only `gh api`, the train's own
+  endpoint): an rc's success does not release its final. A failed train is
+  re-run while GitHub allows it, otherwise dispatched from the tag with only
+  the missing `publish_*` inputs on -- never bypassed. A pre-release
+  publishes nothing outside GitHub: every credential-holding job of a train
+  is final-only unless declared, with its reason. Every version a publisher
+  names is the check's output, which runs last in a job nothing skips; the
+  workflow tests read YAML strictly, refusing a duplicate key.
 
 ### Added
 
