@@ -1516,8 +1516,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   uninstall) goes through one writer: `ConvertTo-Json -Depth 100`, where
   `-Depth 10` turned anything nested deeper into a flattened string, and a
   document nested deeper than 100 levels is refused by name and left as it
-  is. It is written as UTF-8 without BOM, and a missing config is no longer
-  created before it is known to be writable. Both
+  is, with no `.bak` beside it: the backup is made once the document is known
+  to be written whole. It is written as UTF-8 without BOM, and a missing
+  config is no longer created before it is known to be writable. Both
   installers report a Devin `config.json` they cannot parse by name, in the
   wizard's words (`devin: wired …; a stale velesdb-memory entry may remain in
   <path> — it is not valid JSON; remove it by hand if it is there`).

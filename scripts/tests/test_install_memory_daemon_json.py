@@ -103,6 +103,17 @@ class PowerShellJsonWriteTests(InstallerHarness):
         result = self.run_powershell(self.environment())
         self.assertIn("mcp_config.json nests deeper than 100 levels", result.stdout)
         self.assertEqual(self.windsurf.read_text(encoding="utf-8"), text)
+        self.assertEqual([p.name for p in self.windsurf.parent.iterdir()], ["mcp_config.json"])  # no backup
+
+    def test_a_config_json_too_deep_to_clean_gets_no_backup(self) -> None:
+        self.devin_dir.mkdir(parents=True)
+        text = json.dumps({"deep": nested(120), "mcpServers": {"velesdb-memory": {"command": "/old"}}})
+        (self.devin_dir / "config.json").write_text(text, encoding="utf-8")
+        result = self.run_powershell(self.environment())
+        self.assertIn("config.json nests deeper than 100 levels", result.stdout)
+        self.assertEqual((self.devin_dir / "config.json").read_text(encoding="utf-8"), text)
+        self.assertEqual(sorted(p.name for p in self.devin_dir.iterdir() if "config.json" in p.name and
+                                "mcp_" not in p.name), ["config.json"])
 
     def test_devin_s_stale_entry_is_removed_from_a_deep_config_json_whole(self) -> None:
         self.devin_dir.mkdir(parents=True)

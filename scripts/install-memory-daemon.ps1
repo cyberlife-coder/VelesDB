@@ -913,17 +913,21 @@ function Set-ClaudeDesktopClient {
     Write-Warn '   velesdb-memory appears in Settings -> Developer as "running".'
 }
 
-# Write-JsonFile PATH JSON
+# Write-JsonFile PATH JSON [-Backup]
 # The one writer of the JSON configs this script edits: the whole document
 # (ConvertTo-Json -Depth 100, the deepest it serialises: a deeper document is
-# refused by name, never truncated), as UTF-8 without BOM on every PowerShell
-# version. Throws, PATH left as it was, when it refuses.
+# refused by name, never truncated), as UTF-8 without BOM. -Backup copies an
+# existing PATH to PATH.bak.<epoch> once the document is known to be written
+# whole. Throws, PATH left as it was and no backup made, when it refuses.
 function Write-JsonFile {
-    param([string]$Path, $Json)
+    param([string]$Path, $Json, [switch]$Backup)
     $truncated = $null
     $text = $Json | ConvertTo-Json -Depth 100 -WarningAction SilentlyContinue -WarningVariable truncated
     if ($truncated) {
         throw "$Path nests deeper than 100 levels, more than ConvertTo-Json writes whole — left unchanged"
+    }
+    if ($Backup -and (Test-Path $Path)) {
+        Copy-Item -Path $Path -Destination "$Path.bak.$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
     }
     $file = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     [System.IO.File]::WriteAllText($file, $text + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
@@ -962,14 +966,9 @@ function Set-JsonClient {
         return
     }
 
-    if ($existed) {
-        $backup = "$ConfigPath.bak.$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
-        Copy-Item -Path $ConfigPath -Destination $backup
-    }
-
     try {
         $json = & $Mutator $json
-        Write-JsonFile -Path $ConfigPath -Json $json
+        Write-JsonFile -Path $ConfigPath -Json $json -Backup
         Set-ClientOutcome $Name "wired -> $ConfigPath"
     } catch {
         Set-ClientOutcome $Name "refused: $($_.Exception.Message)"
@@ -1041,10 +1040,9 @@ function Remove-StaleDevinEntry {
         return
     }
     if ($null -eq (Get-OurEntry $legacy)) { return }
-    Copy-Item -Path $DevinLegacyConfig -Destination "$DevinLegacyConfig.bak.$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
     $legacy.mcpServers.PSObject.Properties.Remove('velesdb-memory')
     try {
-        Write-JsonFile -Path $DevinLegacyConfig -Json $legacy
+        Write-JsonFile -Path $DevinLegacyConfig -Json $legacy -Backup
     } catch {
         Set-ClientOutcome 'devin' "$(Get-ClientOutcome 'devin'); stale entry left in $DevinLegacyConfig — $($_.Exception.Message)"
         return
