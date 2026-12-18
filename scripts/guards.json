@@ -38,7 +38,7 @@
     "gate-contracts.yml runs these suites with a bare actions/setup-python and",
     "installs nothing, so importing PyYAML here would be an ImportError in CI — a",
     "guard that cannot run. json is stdlib everywhere. Same reasoning that keeps",
-    "the workflow parsers in test_ci_gate_reachability.py regex-based."
+    "the workflow parsers of test_ci_gate_reachability.py (ci_gate_workflow.py) regex-based."
   ],
   "guards": [
     {
