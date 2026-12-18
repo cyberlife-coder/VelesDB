@@ -389,7 +389,7 @@
     },
     {
       "script": "scripts/check-release-version.py",
-      "purpose": "Before any push, a publisher that takes a version refuses one that is not the checked-out commit's: strict SemVer with no leading v, X.Y.Z of the train manifest, and the version's tag peeled to the checked-out commit (missing, empty or unreadable tags refuse); then decides whether it may move `latest` (only the highest final tag of its train).",
+      "purpose": "Before any push, a publisher that takes a version refuses one that is not the checked-out commit's: strict SemVer with no leading v, X.Y.Z of the train manifest, and the version's tag peeled to the checked-out commit (missing, empty or unreadable tags refuse); with --final a pre-release, and with --train-run a side publisher dispatched alone whose train never concluded success on that commit. Only on a pass does it write the version, tag, pre-release flag and whether it moves `latest` (only the highest final tag of its train): it is the one producer of the version every push consumes.",
       "workflow": ".github/workflows/release.yml",
       "job": "validate",
       "required": false,
@@ -398,7 +398,7 @@
       "self_test_required": true,
       "blind_spot": {
         "issue": null,
-        "summary": "Runs only in the release workflows (release.yml and release-memory.yml `validate`, docker-publish.yml `check`, release-mcpb.yml `version`), not in CI Success: a release is when the version exists. scripts.tests.test_release_versions pins that every check step reads the tags under `set -euo pipefail` with no `||`, and that every publishing job needs a job that runs it; scripts.tests.test_release_publish_gates pins that the pushes inside docker-publish.yml and release-mcpb.yml wait for that job's success."
+        "summary": "Runs only in the release workflows (release.yml and release-memory.yml `validate`, docker-publish.yml `check`, release-mcpb.yml `version`), not in CI Success: a release is when the version exists. scripts.tests.test_release_versions pins that every check step reads the tags under `set -euo pipefail` with no `||` and no `--head`, that its job exports only what it wrote, that every push reads that output, that no registry takes a pre-release and that the side publishers pass --train-run; scripts.tests.test_release_publish_gates pins that the pushes inside docker-publish.yml and release-mcpb.yml wait for that job's success."
       },
       "must_refuse": [
         {
@@ -506,6 +506,44 @@
             "--head",
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
           ]
+        },
+        {
+          "vector": "a pre-release given to the MCP registry's check, which takes final versions only (--final)",
+          "files": {
+            "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.18.0\"\n",
+            "tags.txt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/tags/velesdb-memory-v0.18.0-rc.1\n"
+          },
+          "accepts": {
+            "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.18.0\"\n",
+            "tags.txt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/tags/velesdb-memory-v0.18.0-rc.1\n"
+          },
+          "argv": {
+            "files": [
+              "--train",
+              "memory",
+              "--version",
+              "0.18.0-rc.1",
+              "--root",
+              "{root}",
+              "--tags-file",
+              "{root}/tags.txt",
+              "--head",
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "--final"
+            ],
+            "accepts": [
+              "--train",
+              "memory",
+              "--version",
+              "0.18.0-rc.1",
+              "--root",
+              "{root}",
+              "--tags-file",
+              "{root}/tags.txt",
+              "--head",
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ]
+          }
         }
       ]
     },

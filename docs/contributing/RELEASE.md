@@ -11,9 +11,9 @@ The release path runs on these GitHub Actions workflows:
 | `ci.yml` | Push/PR to main | Tests, lint, security audit |
 | `tag-release.yml` | Manual dispatch on develop/main | Guarded tag creation when direct git push is impossible |
 | `release.yml` | Tag `v*` | Full publication |
-| `docker-publish.yml` | Called by `release.yml` (after `validate-all`, with the validated version); manual dispatch re-pushes a version, from that version's tag only | Multi-arch image to GHCR |
+| `docker-publish.yml` | Called by `release.yml` (after `validate-all`, with the validated version); manual dispatch re-pushes a version, from that version's tag only, once a `release.yml` run on that commit has succeeded | Multi-arch image to GHCR |
 | `release-memory.yml` | Tag `velesdb-memory-v*` | Independent `velesdb-memory` publication |
-| `release-mcpb.yml` | Called by `release-memory.yml` (final version, after its upgrade guard); manual dispatch re-packages an existing release, from that version's tag only | MCPB bundles + publication to the MCP registry |
+| `release-mcpb.yml` | Called by `release-memory.yml` (final version, after its upgrade guard); manual dispatch re-packages a final release, from that version's tag only, once a `release-memory.yml` run on that commit has succeeded | MCPB bundles + publication to the MCP registry |
 | `bench-regression.yml` | Pull request to `main` or `develop` | Regression benchmarks |
 
 ## Publishing a Release
@@ -149,14 +149,38 @@ manual dispatch is given without a leading `v` (`8.2.0`, not `v8.2.0`); the
 tag names keep theirs. Publishers queue behind one another; none is
 cancelled halfway through a push.
 
+The check is also the one producer of the version every push consumes: it
+writes `version`, `tag`, `is_prerelease` and `latest` to its job's outputs on
+a pass only, those outputs are all the job exports, no other job reads the
+unchecked `version` input, and every push runs only on a checked output (a
+`needs.<check>.outputs.version != ''` or `is_prerelease == 'false'` term). A
+refusal that were swallowed would leave the publishers nothing to push. No
+registry -- crates.io, PyPI, npm, the MCP registry -- takes a pre-release:
+each of their jobs runs only when `is_prerelease` is `false`, and
+`release-mcpb.yml` refuses a pre-release on its own dispatch too (`--final`).
+
+A side publisher dispatched alone publishes only what its train published:
+`docker-publish.yml` and `release-mcpb.yml` pass `--train-run`, which -- when
+the run is not the train's own call (a called workflow's `github` context is
+its caller's) -- reads the train's runs on the checked-out commit, read-only
+(`gh api .../actions/workflows/<train>/runs?head_sha=`), and refuses unless
+one concluded success; a missing, failed or unreadable answer refuses. To
+publish again after a failed train run, re-run the train's failed jobs: that
+run is the one whose gate the publish must pass.
+
 `scripts/tests/test_release_publish_gates.py` decides what a publisher is by
 what a job can do, not by how it is written: a job holding a publish
 credential -- a write permission on `contents`, `packages`, `id-token`,
-`attestations`, `pages` or `deployments`, a secret other than
-`GITHUB_TOKEN`, or an `environment:` -- is a publisher, and every workflow
-must declare its `permissions:`. Recognised publish commands are a second
-signal only; a step that publishes with a credential obtained at run time
-from outside GitHub is seen only by them.
+`attestations`, `pages`, `deployments` or `actions` (which starts any
+workflow), any reference to a secret other than `GITHUB_TOKEN` (in a step,
+the job, or the workflow-level `env`, a whole `toJSON(secrets)` or a computed
+`secrets[...]` name included), or an `environment:` -- is a publisher, and
+every workflow must declare its `permissions:`. Recognised publish commands
+are a second signal only; a step that publishes with a credential obtained
+at run time from outside GitHub is seen only by them. A job holding a
+credential starts no workflow but a train, named by its file (`gh workflow
+run release.yml`), in any spelling; a called workflow asks no permission its
+caller does not grant.
 
 `release.yml` calls `docker-publish.yml` itself (`publish-docker`), passing
 the version `validate` checked: every image tag comes from that version,

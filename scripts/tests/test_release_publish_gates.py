@@ -17,8 +17,11 @@ The rule, one owner per train:
   for it to have run.
 
 A publisher is, first, a job that holds a publish credential: a write
-permission on contents, packages, id-token, attestations, pages or
-deployments, a secret other than GITHUB_TOKEN, or an `environment:`. Publish
+permission on contents, packages, id-token, attestations, pages, deployments
+or actions (which starts any workflow), any reference to a secret other than
+GITHUB_TOKEN -- in a step, the job, or the workflow-level `env` every job
+inherits, `toJSON(secrets)` and a computed `secrets[...]` name included --
+or an `environment:` (`test_release_credentials` pins that reading). Publish
 commands and actions are a second signal only: a marker list never converges,
 while nothing publishes without a credential. The limit, in one sentence: a
 step that publishes with a credential it obtains at run time without any of
@@ -36,13 +39,16 @@ suite shares. The non-publishing list cannot hide a publisher: a job on it
 that holds a credential or carries a publish command fails the suite (one
 declared job may write to this repository only, with its reason). And no
 workflow outside the trains may publish on anything that follows a release: a
-tag push, a `create`, `release`, `registry_package` or `repository_dispatch`
-event, or a `workflow_run` of a workflow that publishes or tags.
+tag push, a `create`, `release`, `registry_package`, `repository_dispatch`,
+`deployment` or `deployment_status` event, or a `workflow_run` of a release
+workflow: a train, the workflow that tags, or one that holds a credential and
+starts on one of those events.
 """
 
 from __future__ import annotations
 
 import re
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -64,7 +70,10 @@ WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
 TRAINS = {
     "release-memory.yml": (
         "upgrade-guard",
-        {"validate", "upgrade-guard", "build-node", "build-daemon-archive", "build-wizard", "build-wizard-source"},
+        {
+            "validate", "upgrade-guard", "build-node", "build-daemon-archive", "build-wizard", "build-wizard-source",
+            "back-merge",
+        },
     ),
     "release.yml": (
         "validate-all",
@@ -82,10 +91,16 @@ REPO_WRITERS = {
         "pushes a chore/ branch and opens a pull request into develop; nothing leaves the "
         "repository, and #2748 keeps it off the release jobs so develop never diverges"
     ),
+    ("release-memory.yml", "back-merge"): (
+        "the same back-merge pull request, opened once the crate is published; nothing leaves the repository"
+    ),
 }
 REPO_WRITE = {"contents: write"}
-WRITE_SCOPES = ("contents", "packages", "id-token", "attestations", "pages", "deployments")
-SECRET = re.compile(r"secrets\.([A-Za-z0-9_-]+)|secrets\[\s*'([^']+)'\s*\]")
+WRITE_SCOPES = ("contents", "packages", "id-token", "attestations", "pages", "deployments", "actions")
+EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+# The `secrets` context, whatever follows it: `.NAME`, `['NAME']`, or anything
+# else -- `toJSON(secrets)`, `secrets[format(...)]` -- which names no one secret.
+SECRET = re.compile(r"(?<![\w.-])secrets\b(?:\s*\.\s*([A-Za-z_][\w-]*)|\s*\[\s*'([^']*)'\s*\])?", re.I)
 
 # A rehearsal flag counts only before a shell comment: `cargo publish  # --dry-run`
 # publishes.
@@ -127,10 +142,12 @@ def load(name: str) -> dict:
 
 
 def jobs_of(document: dict) -> dict:
-    """The jobs, each with the permissions it runs with: its own, else the workflow's."""
+    """The jobs, each with what it runs with: its permissions, else the workflow's,
+    and the workflow-level `env` (under `workflow-env`)."""
     granted = document.get("permissions")
+    inherited = {"workflow-env": document["env"]} if document.get("env") else {}
     return {
-        name: job if "permissions" in job or granted is None else {**job, "permissions": granted}
+        name: {**job, **inherited} if "permissions" in job or granted is None else {**job, **inherited, "permissions": granted}
         for name, job in document["jobs"].items()
     }
 
@@ -150,9 +167,26 @@ def write_scopes(granted: object) -> "set[str]":
 
 
 def secrets_held(job: dict) -> "set[str]":
-    names = {a or b for a, b in SECRET.findall(yaml.safe_dump(job))}
-    found = {f"secrets.{name}" for name in names if name.upper() != "GITHUB_TOKEN"}
+    found = {secret_name(match) for text in expressions(job) for match in SECRET.finditer(text)}
+    found.discard(None)
     return found | {"secrets: inherit"} if job.get("secrets") == "inherit" else found
+
+
+def secret_name(match: "re.Match[str]") -> "str | None":
+    name = match.group(1) or match.group(2)
+    if name is None:
+        return "secrets (the whole context, or a computed name)"
+    return None if name.upper() == "GITHUB_TOKEN" else f"secrets.{name}"
+
+
+def expressions(value: object, key: object = None) -> "list[str]":
+    """Every expression in `value`: each `${{ }}` body, and each `if:` whole."""
+    if isinstance(value, dict):
+        return [found for k, v in value.items() for found in expressions(v, k)]
+    if isinstance(value, list):
+        return [found for item in value for found in expressions(item)]
+    text = str(value)
+    return [text] if key == "if" else EXPRESSION.findall(text)
 
 
 def as_list(value: object) -> "list[str]":
@@ -236,18 +270,20 @@ def gated(jobs: dict, name: str, gate: str) -> bool:
 
 
 def release_workflow_names() -> "set[str]":
-    """The `name:` of every workflow that publishes, and of the one that tags."""
-    names = {load("tag-release.yml")["name"]}
+    """The `name:` of each train, of the workflow that tags, and of every workflow
+    that holds a credential and starts on a release trigger."""
+    names = {load(workflow)["name"] for workflow in (*TRAINS, "tag-release.yml")}
     for path in sorted(WORKFLOW_DIR.glob("*.yml")):
         document = load(path.name)
-        if any(publishes(job) for job in jobs_of(document).values()):
+        holds = any(credentials(job) for job in jobs_of(document).values())
+        if holds and release_trigger(triggers(document), set()):
             names.add(document["name"])
     return names
 
 
 def release_trigger(on: dict, releases: "set[str]") -> "str | None":
     """The trigger that starts a workflow after a release, if it has one."""
-    for event in ("release", "create", "registry_package", "repository_dispatch"):
+    for event in ("release", "create", "registry_package", "repository_dispatch", "deployment", "deployment_status"):
         if event in on:
             return event
     if "push" in on and pushes_tags(on["push"] or {}):
@@ -507,6 +543,7 @@ class GateProblemsRefusesEachShape(unittest.TestCase):
 
     def test_a_publish_inside_a_local_composite_action_is_found(self) -> None:
         root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
         action = root / ".github" / "actions" / "pub"
         action.mkdir(parents=True)
         (action / "action.yml").write_text(

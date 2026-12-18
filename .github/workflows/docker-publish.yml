@@ -14,7 +14,8 @@ name: Docker Publish
 # gets only its own pre-release tag (X.Y.Z-beta.1): metadata-action extends
 # nothing but `{{version}}` for a pre-release, and `latest` is off. The
 # dispatch stays for a manual re-push: run it from the release tag, with that
-# tag's version.
+# tag's version, once a release.yml run on that commit has succeeded (the
+# check's --train-run). Every push reads the version the check wrote.
 on:
   workflow_call:
     inputs:
@@ -53,7 +54,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
+    # Only what the check wrote, on a pass only: every push reads these.
     outputs:
+      version: ${{ steps.check.outputs.version }}
       latest: ${{ steps.check.outputs.latest }}
     steps:
       - name: Checkout
@@ -65,14 +69,18 @@ jobs:
         id: check
         env:
           VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" 'refs/tags/v*' > "$RUNNER_TEMP/tags.txt"
-          python3 scripts/check-release-version.py --train workspace --version "$VERSION" --tags-file "$RUNNER_TEMP/tags.txt"
+          # --train-run: dispatched alone, the image follows only a release.yml
+          # run that concluded success on this commit.
+          python3 scripts/check-release-version.py --train workspace --version "$VERSION" --tags-file "$RUNNER_TEMP/tags.txt" --train-run
 
   build-push:
     name: Build & Push (${{ matrix.platform }})
     needs: check
+    if: needs.check.outputs.version != ''
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -112,8 +120,8 @@ jobs:
           flavor: |
             latest=false
           tags: |
-            type=semver,pattern={{version}},value=v${{ inputs.version }}
-            type=semver,pattern={{major}}.{{minor}},value=v${{ inputs.version }}
+            type=semver,pattern={{version}},value=v${{ needs.check.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=v${{ needs.check.outputs.version }}
             type=raw,value=latest,enable=${{ needs.check.outputs.latest == 'true' }}
 
       - name: Build and push by digest
@@ -147,6 +155,7 @@ jobs:
     name: Merge multi-arch manifest
     runs-on: ubuntu-latest
     needs: [check, build-push]
+    if: needs.check.outputs.version != ''
     permissions:
       contents: read
       packages: write
@@ -181,8 +190,8 @@ jobs:
           flavor: |
             latest=false
           tags: |
-            type=semver,pattern={{version}},value=v${{ inputs.version }}
-            type=semver,pattern={{major}}.{{minor}},value=v${{ inputs.version }}
+            type=semver,pattern={{version}},value=v${{ needs.check.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=v${{ needs.check.outputs.version }}
             type=raw,value=latest,enable=${{ needs.check.outputs.latest == 'true' }}
 
       - name: Create and push manifest
@@ -194,6 +203,6 @@ jobs:
 
       - name: Inspect manifest
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.check.outputs.version }}
         run: |
           docker buildx imagetools inspect "${REGISTRY}/${IMAGE_NAME}:${VERSION}"

@@ -21,10 +21,22 @@ be published again as X. A missing, empty or unreadable tags file, or a
 missing tag, refuses (fail closed). Both real paths satisfy it: a tag push
 checks out the tag, and tag-release.yml dispatches with `--ref <tag>`.
 
+With `--final` (release-mcpb.yml: the MCP registry takes final versions
+only) a pre-release is refused. With `--train-run` (docker-publish.yml and
+release-mcpb.yml, the side publishers) a run of the side publisher that its
+train did not call -- a manual dispatch -- passes only when a run of the
+train (release.yml, release-memory.yml) on the checked-out commit concluded
+success, read with `gh api .../actions/workflows/<train>/runs?head_sha=`; a
+missing, failed or unreadable answer refuses. Called by its train, the run's
+GITHUB_WORKFLOW_REF is the train's (a called workflow's `github` context is
+its caller's) and the train's own gate holds.
+
 Then it decides whether the version moves `latest`: only a final version at
 least as high as every final tag of its train does; a backport or a
-pre-release never does. It writes `latest=true|false` to $GITHUB_OUTPUT when
-that variable is set, and only when the version passed.
+pre-release never does. Only when the version passed does it write, to
+$GITHUB_OUTPUT when that variable is set, `version`, `tag`, `is_prerelease`
+and `latest`: it is the one producer of the version every push consumes, so
+a refusal swallowed by its caller leaves the publishers nothing to push.
 
 Exit 0 when the version passes, 1 when it is refused.
 """
@@ -32,6 +44,7 @@ Exit 0 when the version passes, 1 when it is refused.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -47,11 +60,13 @@ VERSION = re.compile(rf"(?P<core>{NUMBER}\.{NUMBER}\.{NUMBER})(?:-{IDENTIFIER}(?
 FINAL = re.compile(rf"(?P<major>{NUMBER})\.(?P<minor>{NUMBER})\.(?P<patch>{NUMBER})")
 PEELED = "^{}"
 
-# train -> (manifest, the table holding its version, tag prefix)
+# train -> (manifest, the table holding its version, tag prefix, train workflow)
 TRAINS = {
-    "workspace": ("Cargo.toml", ("workspace", "package"), "v"),
-    "memory": ("crates/velesdb-memory/Cargo.toml", ("package",), "velesdb-memory-v"),
+    "workspace": ("Cargo.toml", ("workspace", "package"), "v", "release.yml"),
+    "memory": ("crates/velesdb-memory/Cargo.toml", ("package",), "velesdb-memory-v", "release-memory.yml"),
 }
+# owner/repo/.github/workflows/<file>@<ref>: the workflow the run belongs to.
+CALLER = re.compile(r"/\.github/workflows/(?P<file>[^/@]+)@")
 
 
 def version_problem(version: str, manifest: str) -> "str | None":
@@ -65,7 +80,7 @@ def version_problem(version: str, manifest: str) -> "str | None":
 
 
 def manifest_version(root: Path, train: str) -> str:
-    path, table, _ = TRAINS[train]
+    path, table, _, _ = TRAINS[train]
     data = tomllib.loads((root / path).read_text(encoding="utf-8"))
     for key in table:
         data = data[key]
@@ -109,13 +124,43 @@ def commit_problem(refs: "dict[str, str]", tag: str, head: str) -> "str | None":
     return None
 
 
+def train_run_problem(answer: object, workflow: str, sha: str) -> "str | None":
+    """Why a recorded `.../workflows/<workflow>/runs?head_sha=<sha>` answer shows no successful run."""
+    runs = answer.get("workflow_runs") if isinstance(answer, dict) else None
+    if not isinstance(runs, list):
+        return f"cannot read the {workflow} runs of {sha}"
+    if any(isinstance(run, dict) and run.get("head_sha") == sha and run.get("conclusion") == "success" for run in runs):
+        return None
+    return (
+        f"no {workflow} run on {sha} concluded success: publish through the train "
+        "(re-run its failed jobs), not by dispatching this workflow alone"
+    )
+
+
+def dispatch_problem(train: str, head: str, environ: "dict[str, str]") -> "str | None":
+    """Why this run of a side publisher, outside its train's own call, may not publish."""
+    workflow = TRAINS[train][3]
+    caller = CALLER.search(environ.get("GITHUB_WORKFLOW_REF", ""))
+    if caller is None:
+        return "GITHUB_WORKFLOW_REF names no workflow: a train's call cannot be told from a dispatch"
+    if caller.group("file") == workflow:
+        return None
+    try:
+        answer = _train_runs(environ["GITHUB_REPOSITORY"], workflow, head)
+    except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        return f"cannot read the {workflow} runs of {head}: {error!r}"
+    return train_run_problem(answer, workflow, head)
+
+
 def main(argv: "list[str] | None" = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--train", choices=sorted(TRAINS), required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--tags-file", type=Path, required=True)
     parser.add_argument("--root", type=Path, default=Path("."))
-    parser.add_argument("--head", help="the checked-out commit; `git rev-parse HEAD` by default")
+    parser.add_argument("--head", help="the checked-out commit, for tests only; `git rev-parse HEAD` by default")
+    parser.add_argument("--final", action="store_true", help="refuse a pre-release")
+    parser.add_argument("--train-run", action="store_true", help="outside its train's call, demand the train's success")
     args = parser.parse_args(argv)
     problem, refs = refusal(args)
     if problem:
@@ -124,14 +169,16 @@ def main(argv: "list[str] | None" = None) -> int:
     prefix = TRAINS[args.train][2]
     print(f"{args.version} is the checked-out commit's {args.train} version, tagged {prefix}{args.version}.")
     latest = "true" if moves_latest(args.version, tag_names(refs), prefix) else "false"
-    print(f"latest={latest}")
-    _output(f"latest={latest}\n")
+    prerelease = "false" if FINAL.fullmatch(args.version) else "true"
+    checked = f"version={args.version}\ntag={prefix}{args.version}\nis_prerelease={prerelease}\nlatest={latest}\n"
+    print(checked, end="")
+    _output(checked)
     return 0
 
 
 def refusal(args: argparse.Namespace) -> "tuple[str | None, dict[str, str]]":
     """Why the version is refused (None when it passes), and the tags read."""
-    problem = version_problem(args.version, manifest_version(args.root, args.train))
+    problem = release_problem(args)
     if problem:
         return problem, {}
     try:
@@ -139,12 +186,30 @@ def refusal(args: argparse.Namespace) -> "tuple[str | None, dict[str, str]]":
         head = args.head or _head(args.root)
     except (OSError, subprocess.CalledProcessError) as error:
         return f"cannot read the tags or the checked-out commit: {error}", {}
-    return commit_problem(refs, TRAINS[args.train][2] + args.version, head), refs
+    problem = commit_problem(refs, TRAINS[args.train][2] + args.version, head)
+    if problem is None and args.train_run:
+        problem = dispatch_problem(args.train, head, dict(os.environ))
+    return problem, refs
+
+
+def release_problem(args: argparse.Namespace) -> "str | None":
+    """Why the version itself is refused, before any tag is read."""
+    problem = version_problem(args.version, manifest_version(args.root, args.train))
+    if problem is None and args.final and not FINAL.fullmatch(args.version):
+        problem = f"{args.version!r} is a pre-release: this publisher takes final versions only"
+    return problem
 
 
 def _head(root: Path) -> str:
     out = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True)
     return out.stdout.strip()
+
+
+def _train_runs(repository: str, workflow: str, sha: str) -> object:
+    """The train's runs on `sha`, read-only, through the run's GITHUB_TOKEN (`gh api`)."""
+    path = f"repos/{repository}/actions/workflows/{workflow}/runs?head_sha={sha}&per_page=100"
+    out = subprocess.run(["gh", "api", path], capture_output=True, text=True, check=True)
+    return json.loads(out.stdout)
 
 
 def _output(line: str) -> None:

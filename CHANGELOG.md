@@ -1199,8 +1199,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `attestations`, `pages` or `deployments`, a secret other than
   `GITHUB_TOKEN`, or an `environment:` -- with the recognised publish
   commands as a second signal only, and every workflow must declare its
-  `permissions:`; `registry_package` and `repository_dispatch` count as
-  following a release.
+  `permissions:`; `registry_package`, `repository_dispatch`, `deployment` and
+  `deployment_status` count as following a release. Any reference to a secret
+  counts, a workflow-level `env`, `toJSON(secrets)` and a computed
+  `secrets[...]` name included, and so does `actions: write`, which starts
+  any workflow: a job holding a credential starts no workflow but a train,
+  named by its file. The release-version check is the one producer of the
+  version every push consumes -- it writes the version, its tag, the
+  pre-release flag and `latest` on a pass only, and every push reads them --
+  so a refusal swallowed by its caller leaves nothing to push. No registry
+  takes a pre-release, and `release-mcpb.yml` refuses one on its own
+  dispatch. `docker-publish.yml` and `release-mcpb.yml` dispatched alone
+  publish only after a run of their train on that commit concluded success
+  (read-only `gh api`); a failed train is re-run, not bypassed.
 
 ### Added
 

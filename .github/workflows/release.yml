@@ -58,9 +58,11 @@ jobs:
   validate:
     name: Validate
     runs-on: ubuntu-latest
+    # Only what the release-version check wrote, which it writes on a pass
+    # only: a refusal leaves every publisher of the train without a version.
     outputs:
-      version: ${{ steps.version.outputs.version }}
-      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
+      version: ${{ steps.release-version.outputs.version }}
+      is_prerelease: ${{ steps.release-version.outputs.is_prerelease }}
       latest: ${{ steps.release-version.outputs.latest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -79,9 +81,9 @@ jobs:
           else
             VERSION=${GITHUB_REF#refs/tags/v}
           fi
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          [[ "$VERSION" == *"-"* ]] && echo "is_prerelease=true" >> $GITHUB_OUTPUT || echo "is_prerelease=false" >> $GITHUB_OUTPUT
-          echo "Version: $VERSION"
+          # A candidate only: the release-version check below decides.
+          echo "candidate=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Candidate version: $VERSION"
 
       - name: Verify CI passed on tagged commit (REL-06)
         env:
@@ -134,7 +136,7 @@ jobs:
       - name: Check the version against this tree
         id: release-version
         env:
-          TAG_VERSION: ${{ steps.version.outputs.version }}
+          TAG_VERSION: ${{ steps.version.outputs.candidate }}
         run: |
           set -euo pipefail
           git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" 'refs/tags/v*' > "$RUNNER_TEMP/tags.txt"
@@ -709,11 +711,14 @@ jobs:
     name: Publish Docker image
     needs: [validate, validate-all]
     if: github.event_name == 'push' || inputs.publish_docker
+    # What docker-publish's jobs ask; `actions: read` is its check's (it reads
+    # this workflow's runs when dispatched alone). A call asking more fails whole.
     permissions:
       contents: read
       packages: write
       id-token: write
       attestations: write
+      actions: read
     uses: ./.github/workflows/docker-publish.yml
     with:
       version: ${{ needs.validate.outputs.version }}
@@ -732,6 +737,7 @@ jobs:
       always() &&
       needs.validate.result == 'success' &&
       needs.validate-all.result == 'success' &&
+      needs.validate.outputs.version != '' &&
       (github.event_name == 'push' || inputs.publish_github) &&
       (needs.build.result == 'success' || needs.build.result == 'skipped') &&
       (needs.package-skills.result == 'success' || needs.package-skills.result == 'skipped')

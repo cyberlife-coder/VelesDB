@@ -5,6 +5,12 @@ publish (past its train's gate); this suite pins *what* it publishes:
 
 * every publisher that takes a version runs `scripts/check-release-version.py`
   before any push, and a publish is queued, never cancelled midway;
+* that check is the one producer of the version every push consumes: its
+  job exports only what the check step wrote (on a pass only), no other job
+  reads the unchecked input, and every push reads a checked output -- so a
+  refusal swallowed by its caller leaves nothing to push;
+* no registry receives a pre-release, and a side publisher dispatched alone
+  publishes only what its train published on that commit;
 * docker-publish tags the image with the version `validate` checked, never
   with the ref, and `latest` follows that check's decision;
 * a called workflow shares its caller's run: its artifact downloads name what
@@ -17,13 +23,18 @@ import re
 import unittest
 
 from scripts.tests.test_release_publish_gates import (
+    LOCAL_CALL,
+    REPO_WRITERS,
     WORKFLOW_DIR,
     ancestors,
+    expressions,
     jobs_of,
     load,
     publishes,
+    step_text,
     triggers,
 )
+from scripts.tests.workflow_conditions import ConditionError, conjuncts
 
 
 # Every publisher that takes a version, and the train whose manifest it is.
@@ -34,6 +45,22 @@ VERSION_TAKERS = {
     "release-mcpb.yml": "memory",
 }
 CHECK = re.compile(r"python3 scripts/check-release-version\.py --train (?P<train>\w+)\b")
+# Each taker's check: (job, step id). The job exports what that step wrote.
+CHECK_JOBS = {
+    "release.yml": ("validate", "release-version"),
+    "release-memory.yml": ("validate", "release-version"),
+    "docker-publish.yml": ("check", "check"),
+    "release-mcpb.yml": ("version", "v"),
+}
+CHECKED = ("version", "tag", "is_prerelease", "latest")
+UNCHECKED = re.compile(r"\b(?:github\.event\.)?inputs\.version\b", re.I)
+# A registry upload: crates.io, PyPI, npm, the MCP registry.
+REGISTRY = re.compile(
+    r"\bcargo publish\b(?![^\n#]*--dry-run)|\b(?:npm|pnpm|yarn)\b[^\n#;&|]*?\bpublish\b(?![^\n#]*--dry-run)"
+    r"|pypa/gh-action-pypi-publish|\btwine upload\b|\bmaturin (?:upload|publish)\b|maturin-action@\S* (?:upload|publish)\b"
+    r"|\b(?:uv|poetry|hatch) publish\b|mcp-publisher publish|release-mcpb\.yml"
+)
+FINAL_ONLY = "needs.validate.outputs.is_prerelease == 'false'"
 
 
 def check_steps(workflow: str) -> "list[tuple[str, dict]]":
@@ -44,6 +71,11 @@ def check_steps(workflow: str) -> "list[tuple[str, dict]]":
         for step in job.get("steps") or []
         if CHECK.search(str(step.get("run", "")))
     ]
+
+
+def check_command(run: str) -> str:
+    """The line that runs the check: a flag named in a comment is no flag."""
+    return "\n".join(line for line in run.splitlines() if CHECK.search(line) and not line.lstrip().startswith("#"))
 
 
 def runs_check(job: dict, train: str) -> bool:
@@ -96,10 +128,12 @@ class EveryVersionIsCheckedBeforeAnyPush(unittest.TestCase):
             for job, step in steps:
                 with self.subTest(workflow=workflow, job=job):
                     run = step["run"]
-                    self.assertIn("--tags-file", run)
+                    self.assertIn("--tags-file", check_command(run))
                     self.assertIn("set -euo pipefail", run)
                     self.assertNotIn("||", run)
                     self.assertNotIn("continue-on-error", step)
+                    # The script writes the outputs, on a pass only; the step adds none.
+                    self.assertNotIn("GITHUB_OUTPUT", run)
 
     def test_the_workspace_latest_follows_the_check(self) -> None:
         # Pinned by expression, from the output to the step that computed it.
@@ -112,6 +146,109 @@ class EveryVersionIsCheckedBeforeAnyPush(unittest.TestCase):
         steps = load("release.yml")["jobs"]["github-release"]["steps"]
         (create,) = [s for s in steps if str(s.get("uses", "")).startswith("softprops/action-gh-release@")]
         self.assertEqual(create["with"].get("make_latest"), "${{ needs.validate.outputs.latest }}")
+
+
+def checked_term(check: str) -> re.Pattern:
+    """A top-level `if:` term that is true only when the check passed."""
+    return re.compile(rf"needs\.{re.escape(check)}\.outputs\.(?:version != ''|is_prerelease == 'false')", re.I)
+
+
+def reads_checked_output(job: dict, check: str) -> bool:
+    """Whether the job runs only on a version the check wrote."""
+    if LOCAL_CALL.match(str(job.get("uses", ""))):
+        # The called workflow's own check refuses an empty version.
+        return (job.get("with") or {}).get("version") == f"${{{{ needs.{check}.outputs.version }}}}"
+    try:
+        terms = conjuncts(job["if"]) if "if" in job else []
+    except ConditionError:
+        return False
+    return any(checked_term(check).fullmatch(term) for term in terms)
+
+
+class TheCheckIsTheOneProducerOfTheVersion(unittest.TestCase):
+    def test_the_check_job_exports_only_what_the_check_wrote(self) -> None:
+        for workflow, (job, step_id) in CHECK_JOBS.items():
+            outputs = load(workflow)["jobs"][job]["outputs"]
+            with self.subTest(workflow=workflow):
+                self.assertIn("version", outputs)
+            for key, value in outputs.items():
+                with self.subTest(workflow=workflow, output=key):
+                    self.assertIn(key, CHECKED)
+                    self.assertEqual(value, f"${{{{ steps.{step_id}.outputs.{key} }}}}")
+
+    def test_no_other_job_reads_the_unchecked_version(self) -> None:
+        for workflow, (check, _) in CHECK_JOBS.items():
+            for name, job in load(workflow)["jobs"].items():
+                if name == check:
+                    continue
+                with self.subTest(workflow=workflow, job=name):
+                    self.assertEqual([e for e in expressions(job) if UNCHECKED.search(e)], [])
+
+    def test_every_push_reads_a_checked_output(self) -> None:
+        for workflow, (check, _) in CHECK_JOBS.items():
+            for name, job in jobs_of(load(workflow)).items():
+                if name == check or (workflow, name) in REPO_WRITERS or not publishes(job):
+                    continue
+                with self.subTest(workflow=workflow, job=name):
+                    self.assertTrue(reads_checked_output(job, check), job.get("if"))
+
+    def test_no_workflow_names_the_commit_for_the_check(self) -> None:
+        # `--head` is a test seam: a workflow's check reads `git rev-parse HEAD`.
+        for path in sorted(WORKFLOW_DIR.glob("*.yml")):
+            for name, job in load(path.name)["jobs"].items():
+                for step in job.get("steps") or []:
+                    run = str(step.get("run", ""))
+                    if "check-release-version.py" in run:
+                        with self.subTest(workflow=path.name, job=name):
+                            self.assertNotIn("--head", run)
+
+
+class NoRegistryTakesAPreRelease(unittest.TestCase):
+    def registry_publishers(self, workflow: str) -> "dict[str, dict]":
+        jobs = load(workflow)["jobs"]
+        return {
+            name: job for name, job in jobs.items()
+            if REGISTRY.search(step_text(job.get("steps") or []) + str(job.get("uses", "")))
+        }
+
+    def test_every_registry_publisher_of_a_train_is_for_a_final_release(self) -> None:
+        expected = {
+            "release.yml": {"publish-crates", "publish-pypi-wheels", "publish-pypi-sdist", "publish-pypi-common",
+                            "publish-pypi-pure", "publish-npm"},
+            "release-memory.yml": {"publish-crate", "publish-npm", "publish-mcpb"},
+        }
+        for workflow, names in expected.items():
+            found = self.registry_publishers(workflow)
+            with self.subTest(workflow=workflow):
+                self.assertLessEqual(names, set(found), "the registry reader misses a publisher")
+            for name, job in found.items():
+                with self.subTest(workflow=workflow, job=name):
+                    terms = conjuncts(job["if"]) if "if" in job else []
+                    self.assertIn(FINAL_ONLY, [term.lower() for term in terms])
+
+    def test_the_mcp_registry_refuses_a_pre_release_on_its_own_dispatch(self) -> None:
+        ((_, step),) = check_steps("release-mcpb.yml")
+        self.assertIn("--final", check_command(step["run"]))
+
+
+class ASidePublisherDispatchedAloneFollowsItsTrain(unittest.TestCase):
+    """docker-publish and release-mcpb ask their train's run on the commit (scripts/check-release-version.py)."""
+
+    def test_each_side_publisher_check_reads_the_train_run(self) -> None:
+        for workflow in ("docker-publish.yml", "release-mcpb.yml"):
+            check, step_id = CHECK_JOBS[workflow]
+            job = load(workflow)["jobs"][check]
+            (step,) = [s for s in job["steps"] if s.get("id") == step_id]
+            with self.subTest(workflow=workflow):
+                self.assertIn("--train-run", check_command(step["run"]))
+                self.assertEqual(step["env"].get("GH_TOKEN"), "${{ github.token }}")
+                self.assertEqual(job["permissions"], {"contents": "read", "actions": "read"})
+
+    def test_the_trains_do_not_ask_their_own_run(self) -> None:
+        for workflow in ("release.yml", "release-memory.yml"):
+            for _, step in check_steps(workflow):
+                with self.subTest(workflow=workflow):
+                    self.assertNotIn("--train-run", check_command(step["run"]))
 
 
 class APreReleasePublishesWhatCratesDo(unittest.TestCase):
@@ -132,7 +269,8 @@ class APreReleasePublishesWhatCratesDo(unittest.TestCase):
 
 
 class DockerTagsComeFromTheTrainVersion(unittest.TestCase):
-    """docker-publish tags the image with the version `validate` checked.
+    """docker-publish tags the image with the version `validate` checked, as its
+    own `check` job re-checked it and wrote it out.
 
     It read `github.ref`: inside the call that is the caller's tag, but a
     dispatch of the train from a branch published images tagged after the
@@ -167,7 +305,7 @@ class DockerTagsComeFromTheTrainVersion(unittest.TestCase):
                 self.assertIs(version["required"], True)
                 self.assertEqual(version["type"], "string")
 
-    def test_every_tag_is_derived_from_the_input(self) -> None:
+    def test_every_tag_is_derived_from_the_checked_version(self) -> None:
         steps = self.metadata_steps()
         self.assertEqual(len(steps), 2)
         for step in steps:
@@ -175,16 +313,16 @@ class DockerTagsComeFromTheTrainVersion(unittest.TestCase):
                 self.assertEqual(step["with"]["flavor"].strip(), "latest=false")
                 for line in step["with"]["tags"].strip().splitlines():
                     if line.startswith("type=semver,"):
-                        self.assertTrue(line.endswith(",value=v${{ inputs.version }}"), line)
+                        self.assertTrue(line.endswith(",value=v${{ needs.check.outputs.version }}"), line)
                     else:
                         self.assertEqual(
                             line, "type=raw,value=latest,enable=${{ needs.check.outputs.latest == 'true' }}"
                         )
 
-    def test_the_manifest_is_inspected_under_the_input(self) -> None:
+    def test_the_manifest_is_inspected_under_the_checked_version(self) -> None:
         steps = self.document["jobs"]["merge-manifest"]["steps"]
         (inspect,) = [step for step in steps if "imagetools inspect" in str(step.get("run", ""))]
-        self.assertEqual(inspect.get("env"), {"VERSION": "${{ inputs.version }}"})
+        self.assertEqual(inspect.get("env"), {"VERSION": "${{ needs.check.outputs.version }}"})
         self.assertIn(":${VERSION}", inspect["run"])
 
     def test_the_train_passes_the_validated_version(self) -> None:

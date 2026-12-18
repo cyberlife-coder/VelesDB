@@ -13,8 +13,9 @@ name: Publish MCPB to MCP Registry
 # Triggers: called by release-memory.yml (`publish-mcpb`) once that release's
 # upgrade guard has passed -- never on the tag push itself, which ran this in
 # parallel with the guard and published to the MCP registry whatever the guard
-# said -- or a manual workflow_dispatch that re-packages a version whose
-# velesdb-memory-vVERSION release already exists.
+# said -- or a manual workflow_dispatch that re-packages a final version whose
+# velesdb-memory-vVERSION release-memory.yml run succeeded on that commit
+# (the check's --final and --train-run).
 
 on:
   workflow_call:
@@ -50,6 +51,10 @@ jobs:
   version:
     name: Resolve version
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    # Only what the check wrote, on a pass only: every push reads these.
     outputs:
       version: ${{ steps.v.outputs.version }}
       tag: ${{ steps.v.outputs.tag }}
@@ -63,18 +68,19 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # Before anything is built or pushed: the version is this tree's
           # memory crate version and its velesdb-memory-v tag names the
           # checked-out commit (a manual dispatch from any other commit, or
           # with a leading v, stops here). Every push waits for this job's
-          # success (scripts/tests/test_release_publish_gates.py).
+          # success (scripts/tests/test_release_publish_gates.py) and reads
+          # the version it wrote. --final: the MCP registry takes no
+          # pre-release. --train-run: dispatched alone, it follows only a
+          # release-memory.yml run that concluded success on this commit.
           git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" 'refs/tags/velesdb-memory-v*' > "$RUNNER_TEMP/tags.txt"
-          python3 scripts/check-release-version.py --train memory --version "$VERSION" --tags-file "$RUNNER_TEMP/tags.txt"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=velesdb-memory-v$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Resolved velesdb-memory version: $VERSION"
+          python3 scripts/check-release-version.py --train memory --version "$VERSION" --tags-file "$RUNNER_TEMP/tags.txt" --final --train-run
 
   build:
     name: Build mcpb (${{ matrix.target }})
@@ -183,6 +189,7 @@ jobs:
   release-and-publish:
     name: Release bundles + publish server.json
     needs: [version, build]
+    if: needs.version.outputs.version != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write   # create/update the GitHub Release and upload .mcpb assets
