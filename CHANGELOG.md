@@ -1607,11 +1607,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A flush no longer loses an edge added while it writes the edge
   snapshot** (core, 2026-12-14). A flush wrote `edge_store.bin` and then
-  emptied
-  `edges.wal` without holding a lock across the two: an edge added in
-  between was acknowledged, cut out of the WAL, and in no snapshot — gone
-  after a restart. After: the flush holds the edge WAL's append lock from
-  before the snapshot reads the store until the WAL is emptied.
+  emptied `edges.wal` without holding a lock across the two: an edge added
+  in between was acknowledged, cut out of the WAL, and in no snapshot —
+  gone after a restart. After: the flush copies the edge store under the
+  edge WAL's append lock, writes the snapshot with the lock released, and
+  takes the lock again only to drop the WAL entries the snapshot holds. An
+  edge changed meanwhile is acknowledged at once and kept in the WAL, and
+  no `add_edge`, `remove_edge` or delete of a node with edges waits for the
+  snapshot's write and fsync.
 
 - **A delete removes a node's edges before the node, and runs to its end**
   (core, 2026-12-14). `Collection::delete` removed the rows, released its
@@ -1688,16 +1691,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   build reads version 1, and a build that reads only version 1 refuses a
   collection whose manifest is version 2 (its open fails, no file is
   changed).
-
-- **A flush no longer holds edge changes across its edge snapshot write**
-  (core, 2026-12-14). `flush` held the edge WAL's append lock from the copy
-  of the edge store to the truncation of `edges.wal`, across the snapshot's
-  write and fsync: every `add_edge`, `remove_edge` and delete of a node with
-  edges — and the reads queued behind such a delete's storage guards —
-  waited for the disk. After: the store is copied under the lock, the
-  snapshot written with it released, and the lock taken again only to drop
-  the WAL entries the snapshot holds; an edge changed meanwhile is
-  acknowledged at once and kept in the WAL.
 
 - **A bulk write that fails after it stored its points indexes them as
   stored** (core, 2026-12-14). On a collection with the asynchronous index
