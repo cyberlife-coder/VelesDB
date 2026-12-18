@@ -71,6 +71,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     #[inline]
     #[must_use]
     pub fn search(&self, query: &[f32], k: usize, ef_search: usize) -> Vec<(NodeId, f32)> {
+        self.refresh_base_csr();
         let prepared_query = self.prepare_query(query);
         let results = self.search_prepared(&prepared_query, k, ef_search);
         Self::recycle_cow(prepared_query);
@@ -142,6 +143,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         ef_search: usize,
         num_probes: usize,
     ) -> Vec<(NodeId, f32)> {
+        self.refresh_base_csr();
         let prepared_query = self.prepare_query(query);
         let result = self.search_multi_entry_prepared(&prepared_query, k, ef_search, num_probes);
         Self::recycle_cow(prepared_query);
@@ -261,6 +263,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         k: usize,
         ef_search: usize,
     ) -> (Vec<(NodeId, f32)>, Option<ResumableSearch>) {
+        self.refresh_base_csr();
         let prepared_query = self.prepare_query(query);
         let outcome = self.search_resumable_prepared(&prepared_query, k, ef_search);
         Self::recycle_cow(prepared_query);

@@ -1,0 +1,79 @@
+# The HNSW base-layer CSR is rebuilt by readers, amortized, and judged per node
+
+Status: accepted
+
+The flat CSR snapshot of the HNSW base layer (#2075, #2674) is never rebuilt
+by a write. A reader rebuilds it once the nodes written since the last build
+reach a fixed fraction of the nodes the snapshot covers. Whether a read may use
+the snapshot is decided node by node, by an epoch stamp each write leaves on
+its node under that node's list lock.
+
+**Why.** #2674 rebuilt the whole snapshot — O(N + E) — whenever a reader found
+64 or more writes pending, and an insert is such a reader: its own traversal
+reads layer 0. Every insert records its own neighbour writes, so a run of
+sequential inserts rebuilt the snapshot every second insert and building a
+graph became quadratic. The scheduled scalability and SIFT1M benches exceeded
+their time limits from the first run after it. A smaller threshold change
+would only move the constant: any fixed write count between rebuilds is
+quadratic over a growing graph.
+
+The same design also had a freshness race. A rebuild cleared the global dirty
+flag when it published, so a write landing on a list the build had already
+read, but before the publish, was marked clean while absent from the
+snapshot. Per-node stamps remove the flag: no publish ever clears anything,
+and a write the build missed carries the new epoch because it acquired the
+list lock after the build had opened that epoch and released the list.
+
+**What the literature and the reference implementations do.**
+
+- Construction reads the live, locked adjacency. hnswlib's insert-time
+  `searchBaseLayer` takes the per-node `link_list_locks_` mutex for every node
+  it expands, while its query-time `searchBaseLayerST` reads the same arrays
+  without one; faiss builds under a per-node `LockVector` in
+  `HNSW::add_with_locks`. Neither rebuilds any read structure during
+  construction. Here an insert's traversal does the same for every node
+  written since the last build, and uses the snapshot for the rest.
+- A read-optimised immutable structure beside a write path, merged in bulk
+  once the writes are large enough to pay for the merge: LLAMA keeps a CSR
+  base snapshot plus delta snapshots of later writes; FreshDiskANN keeps a
+  read-only graph index plus in-memory delta indices and merges once the
+  deltas pass a size threshold. The per-node stamp is the smallest delta that
+  works here: the live lists already are the write-optimised side.
+- Rebuilding a static structure only after a number of updates proportional to
+  its size keeps the total rebuild work linear in the updates — the
+  static-to-dynamic transformations of Bentley and Saxe, and Overmars's global
+  rebuilding. Each rebuild here waits for `covered / 8` distinct dirtied
+  nodes (`CSR_REBUILD_DIRTY_DIVISOR`, floored at `CSR_REBUILD_MIN_DIRTY`), so
+  it copies at most `(1 + max degree) * 9` slots per write that caused it.
+
+**What it costs.** Four bytes per base-layer node for the stamp, and one
+atomic load per expanded node on the read path. A read-mostly graph reads at
+most an eighth of its nodes through their locks between rebuilds; an
+insert-only run reads its new nodes through their locks, as every read did
+before #2674.
+
+**Evidence.** `index/hnsw/native/graph/csr_freshness_tests.rs`: sequential
+inserts perform no rebuild; with a search after every insert the rebuild work
+stays under the bound above; snapshot reads equal the locked lists under
+interleaved and concurrent inserts and searches, and after a reorder.
+`index/hnsw/native/csr_adjacency_tests.rs` replays the publish race step by
+step.
+
+**Sources.**
+
+- Y. A. Malkov, D. A. Yashunin, *Efficient and robust approximate nearest
+  neighbor search using Hierarchical Navigable Small World graphs*,
+  arXiv:1603.09320.
+- hnswlib, `hnswlib/hnswalg.h` (`searchBaseLayer`, `searchBaseLayerST`,
+  `link_list_locks_`), <https://github.com/nmslib/hnswlib>.
+- faiss, `faiss/impl/HNSW.cpp` (`add_with_locks`),
+  <https://github.com/facebookresearch/faiss>.
+- P. Macko, V. J. Marathe, D. W. Margo, M. I. Seltzer, *LLAMA: Efficient
+  graph analytics using Large Multiversioned Arrays*, ICDE 2015, 363–374.
+- A. Singh, S. J. Subramanya, R. Krishnaswamy, H. V. Simhadri,
+  *FreshDiskANN: A Fast and Accurate Graph-Based ANN Index for Streaming
+  Similarity Search*, arXiv:2105.09613.
+- J. L. Bentley, J. B. Saxe, *Decomposable searching problems I:
+  Static-to-dynamic transformation*, J. Algorithms 1(4), 301–358, 1980.
+- M. H. Overmars, *The Design of Dynamic Data Structures*, LNCS 156,
+  Springer, 1983.

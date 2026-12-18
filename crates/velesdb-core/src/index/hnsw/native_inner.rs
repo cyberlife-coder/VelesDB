@@ -453,20 +453,22 @@ impl NativeHnswInner {
         self.search(query, k, ef_search)
     }
 
-    /// Forced layer-0 CSR rebuild after `insert_batch_parallel` (#2075).
-    /// Standard backend only — the quantized backends own a different
-    /// traversal path.
-    pub(crate) fn rebuild_base_csr(&self) {
+    /// Layer-0 CSR refresh after `insert_batch_parallel` (#2075): the
+    /// batch's writes count toward the threshold every reader applies, so a
+    /// bulk load publishes its snapshot here while a small batch into a
+    /// large graph does not pay a full rebuild. Standard backend only — the
+    /// quantized backends own a different traversal path.
+    pub(crate) fn refresh_base_csr(&self) {
         if let HnswBackend::Standard(hnsw) = &self.backend {
-            hnsw.rebuild_base_csr();
+            hnsw.refresh_base_csr();
         }
     }
 
-    /// [`Self::rebuild_base_csr`] conditioned on the batch having placed —
+    /// [`Self::refresh_base_csr`] conditioned on the batch having placed —
     /// keeps the branch out of `try_insert_batch`'s complexity budget.
-    pub(crate) fn rebuild_base_csr_when(&self, placed_ok: bool) {
+    pub(crate) fn refresh_base_csr_when(&self, placed_ok: bool) {
         if placed_ok {
-            self.rebuild_base_csr();
+            self.refresh_base_csr();
         }
     }
 

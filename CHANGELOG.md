@@ -1348,6 +1348,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Sequential HNSW inserts are no longer quadratic** (core, 2026-12-18).
+  Since the layer-0 CSR snapshot (#2674), an insert's own traversal rebuilt
+  the whole snapshot whenever 64 writes were pending, and every insert
+  records its own neighbour writes, so building an index one vector at a
+  time rebuilt it every second insert; the same held for any batch insert,
+  which forced a full rebuild at its end whatever its size. After: a write
+  never rebuilds the snapshot. A search rebuilds it once the nodes written
+  since the last build reach an eighth of the nodes it covers, and so does
+  the end of a batch insert, so the total rebuild work stays linear in the
+  writes. Whether a read may use the snapshot is now decided node by node,
+  by an epoch stamp each write leaves under its list lock; this also closes
+  a race in which a write landing between a rebuild's read of its list and
+  the publish was marked clean while missing from the snapshot. Search
+  results and the persisted format are unchanged. Decision note:
+  `docs/decisions/hnsw-csr-amortized-rebuild.md`.
+
 - **A vector write behind an unreplayable WAL survives the next open** (core,
   2026-12-13). A `vectors.wal` in which the scan from its first byte
   reaches no CRC-valid record — a pre-CRC legacy

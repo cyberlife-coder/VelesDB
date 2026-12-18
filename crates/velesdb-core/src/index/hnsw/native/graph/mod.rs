@@ -23,6 +23,8 @@ mod reorder;
 pub(crate) mod safety_counters;
 mod search;
 pub(crate) use search::ResumableSearch;
+#[cfg(test)]
+mod csr_freshness_tests;
 mod search_pipeline;
 mod search_pools;
 mod search_state;
@@ -595,13 +597,15 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         result
     }
 
-    /// Forced layer-0 CSR rebuild after a batch insert (#2075): the O(N+E)
-    /// cost is amortized over the whole batch here instead of being paid by
-    /// the first reader past the dirty threshold.
+    /// Layer-0 CSR refresh (#2075), taken by readers at query entry and at
+    /// the end of a batch insert: rebuilds the snapshot once the nodes
+    /// written since the last build reach the amortization threshold
+    /// (`csr_adjacency`'s module doc), otherwise costs one counter load.
+    /// An insert's own traversal never calls it.
     #[inline]
-    pub(in crate::index::hnsw) fn rebuild_base_csr(&self) {
+    pub(in crate::index::hnsw) fn refresh_base_csr(&self) {
         if let Some(base) = self.layers.read().first() {
-            base.rebuild_csr();
+            base.refresh_csr();
         }
     }
 
