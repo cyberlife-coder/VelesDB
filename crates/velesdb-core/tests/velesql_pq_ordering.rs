@@ -42,12 +42,12 @@ fn setup(codec: &str) -> (TempDir, Database) {
     let db = Database::open(dir.path()).expect("restore trained quantizer");
     let c = db.get_vector_collection("rows").expect("rows");
     c.upsert(vec![point(9, 1.0, 0.3)]).expect("fourth row");
-    // The nearest f32 vector (#9) shares a code with #3: its code ranks it
-    // behind #1 and #2, at #3's distance. The codes choose the candidates;
-    // each row returned carries its full-precision vector's score.
-    let hits = c.search(&[1.0, 0.0], 1).expect("the code's best row");
-    assert_eq!(hits.iter().map(|r| r.point.id).collect::<Vec<_>>(), [1]);
-    assert!((hits[0].score - 4.0).abs() < 1e-5, "{codec}");
+    // The nearest f32 vector (#9) shares a code with #3: its code would rank
+    // it behind #1 and #2, at #3's distance. The pool the walk gathers is
+    // ranked on full-precision vectors, so #9 heads every page.
+    let hits = c.search(&[1.0, 0.0], 1).expect("the nearest row");
+    assert_eq!(hits.iter().map(|r| r.point.id).collect::<Vec<_>>(), [9]);
+    assert!((hits[0].score - 0.3).abs() < 1e-5, "{codec}");
     let hits = c.search(&[1.0, 0.0], 4).expect("default search");
     let ids: Vec<_> = hits.iter().map(|r| r.point.id).collect();
     assert_eq!(ids, [9, 1, 2, 3], "{codec}");
@@ -75,15 +75,14 @@ fn explicit_similarity_ranks_original_vectors_before_the_pq_cut() {
 
 /// Bare `similarity()` and the score expressions read the score a row
 /// carries — its full-precision vector's, never its code's: #9 and #3 share
-/// a code, and their vectors rank them apart. A page the codes cut keeps
-/// the candidates they chose.
+/// a code, and their vectors rank them apart.
 #[test]
 fn bare_similarity_and_score_expressions_read_the_full_precision_score() {
     for codec in ["pq", "opq"] {
         let (_dir, db) = setup(codec);
         let order = "vector NEAR $q ORDER BY";
         for (keys, ids) in [
-            ("similarity() DESC LIMIT 1", &[1][..]),
+            ("similarity() DESC LIMIT 1", &[9][..]),
             ("similarity() DESC, id ASC LIMIT 1", &[9]),
             ("similarity() ASC LIMIT 4", &[3, 2, 1, 9]),
             ("similarity() * 1 DESC, id DESC LIMIT 1", &[3]),
@@ -131,9 +130,11 @@ fn a_similarity_threshold_uses_original_vectors_beyond_the_adc_prefix() {
     let c = db.get_vector_collection("rows").expect("rows");
     c.upsert((10..50).map(|id| point(id, -3.0, 0.0)).collect::<Vec<_>>())
         .expect("vectors with the nearest code");
-    let prefix = c.search(&[1.0, 0.0], 20).expect("default ADC prefix");
+    // #9's code ranks it behind the 40 rows coded nearer; the pool the
+    // walk gathers is ranked on full-precision vectors, so it heads the page.
+    let prefix = c.search(&[1.0, 0.0], 20).expect("default search");
     assert_eq!(prefix.len(), 20);
-    assert!(prefix.iter().all(|r| r.point.id != 9));
+    assert_eq!(prefix[0].point.id, 9);
     // The only vector closer than one is #9. Its centroid is farther than four.
     for key in ["similarity()", "similarity(vector, $q)"] {
         assert_order(
@@ -349,6 +350,33 @@ fn a_product_quantized_row_carries_its_full_vectors_score_on_every_path() {
                         assert_eq!(exact[&id], bits, "{metric:?} {tail}: row {id}");
                     }
                 }
+            }
+        }
+    }
+}
+
+/// A product-quantized page is a window of one ranking — the pool ranked
+/// on full-precision scores — at every `OFFSET`, under the bare key and an
+/// explicit order alike, and the search's `k = 1` is the head of its `k = 4`.
+#[test]
+fn a_pq_page_is_a_window_of_one_ranking() {
+    for codec in ["pq", "opq"] {
+        let (_dir, db) = setup(codec);
+        let c = db.get_vector_collection("rows").expect("rows");
+        let ids = |k: usize| -> Vec<u64> {
+            let hits = c.search(&[1.0, 0.0], k).expect("search");
+            hits.iter().map(|r| r.point.id).collect()
+        };
+        assert_eq!(ids(1), ids(4)[..1], "{codec}");
+        for (order, whole) in [
+            ("", [9_u64, 1, 2, 3]),
+            ("ORDER BY similarity() ASC", [3, 2, 1, 9]),
+        ] {
+            let tail = format!("vector NEAR $q {order}");
+            assert_order(&db, &format!("{tail} LIMIT 4"), &whole);
+            for (offset, id) in whole.iter().enumerate() {
+                let page = format!("{tail} LIMIT 1 OFFSET {offset}");
+                assert_order(&db, &page, &[*id]);
             }
         }
     }

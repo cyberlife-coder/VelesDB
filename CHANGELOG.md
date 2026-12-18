@@ -179,15 +179,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   code (an ADC approximation) on an unfiltered `NEAR`, the score of its
   stored vector under a metadata filter or a `WITH` option. The same row
   and query vector gave two scores, and a page could rank a row by its
-  code above rows whose vectors are nearer. After: the codes choose the
-  candidates and rank them for the cut; each row returned carries the
-  score of the vector the collection keeps at full precision, on every
-  path — with or without a filter, under one sort key or several, under
-  every `mode` and `rerank` — and the page is ordered by that score. Only
-  an index that keeps no full-precision vectors still returns a code's
-  score. Cost: the rows a search returns are scored once more, on their
-  stored vectors. Migration: a caller that kept a product-quantized
-  collection's scores and compares them with new ones re-reads them.
+  code above rows whose vectors are nearer; the codes also cut the page,
+  so `LIMIT 1` could miss the nearest row `LIMIT 4` returned first, and
+  `OFFSET` pages could repeat a row. After: the walk gathers a candidate
+  pool of `oversampling` times `OFFSET + LIMIT` rows (at least
+  `OFFSET + LIMIT + 32`), and the pool is ranked, cut and paged by one
+  score — the score of the vector the collection keeps at full precision —
+  which each row returned carries, on every path: with or without a
+  filter, under one sort key or several, under every `mode` and `rerank`.
+  A page is a window of that one ranking. Only an index that keeps no
+  full-precision vectors ranks and scores rows by their codes. Cost: every
+  candidate of the pool is scored on its stored vector. Migration: a
+  caller that kept a product-quantized collection's scores or pages and
+  compares them with new ones re-reads them.
 
 - **BREAKING (core, REST server, CLI, Tauri, Python, WASM): a compound one
   of whose operands is an aggregation is refused** (core, 2026-11-20).

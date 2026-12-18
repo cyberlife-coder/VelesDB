@@ -95,7 +95,10 @@ fn a_bounded_f32_order_keeps_its_scorer_across_live_quantizer_training() {
     db.execute_query(&train, &params).expect("enable PQ");
     c.upsert(vec![Point::without_payload(3, vec![5.1])])
         .expect("point in far code");
-    assert_eq!(c.search(&[4.9], 1).expect("native ADC")[0].point.id, 1);
+    // The code of row 3 (5.1) sits in the far centroid (10.0): its ADC
+    // score would rank row 1 first, but a product-quantized search ranks
+    // its pool on the full-precision vectors, as the bounded f32 order does.
+    assert_eq!(c.search(&[4.9], 1).expect("pool search")[0].point.id, 3);
     assert_eq!(
         c.inner
             .search_with_opts(&[4.9], 1, &opts)

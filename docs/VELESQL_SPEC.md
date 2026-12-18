@@ -1738,11 +1738,14 @@ its stored vector's score), and by an index built without exact distances
 (Rust: `HnswIndex::new_fast_insert`) outside `mode = 'perfect'`, which scans
 every stored vector on every path. Under Euclidean, DotProduct and
 Hamming the two scores are the same bits. On a product-quantized collection
-the codes choose the candidates and their scores are not returned: a row
-carries the score of the vector the collection keeps at full precision for
-it, on every path — with or without a filter, under one sort key or
-several, under every `mode` and `rerank`. Only an index that keeps no
-full-precision vectors returns the score of a row's code.
+the walk gathers a candidate pool of `oversampling` times `OFFSET + LIMIT`
+rows (at least `OFFSET + LIMIT + 32`), and the pool is ranked, cut and
+paged by one score: the score of the vector the collection keeps at full
+precision for each row, which the row carries, on every path — with or
+without a filter, under one sort key or several, under every `mode` and
+`rerank`. A page is a window of that ranking; the codes' own scores are
+never returned. Only an index that keeps no full-precision vectors ranks
+and scores rows by their codes.
 
 Under Cosine and Jaccard the cut of a page can fall inside a tie of the
 graph. The walk then runs again twice as deep, at most twice, and the page

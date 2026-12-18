@@ -88,19 +88,16 @@ impl Collection {
         })
     }
 
-    /// The best `k` of a product-quantized search's candidates. The codes
-    /// choose them: a candidate with a code is ranked by its code's score
-    /// (for the Euclidean metric the SIMD batch ADC of
-    /// [`pq_adc_batch_rescore`], per item for the others), one without a
-    /// code by its stored vector's. The rows kept carry the score of their
-    /// full-precision vector ([`Self::full_precision_scores`]): a code's
-    /// score ranks, it is not returned while the vector it stands for is
-    /// kept.
-    ///
-    /// With `stored_scores_owed` the candidates arrive with the graph's
-    /// score, and each row is scored on its stored vector once: a row
-    /// without a code before the ranking, a kept row with a code after it.
-    /// A row the index no longer maps is dropped.
+    /// The best `k` of a product-quantized search's candidates, ranked, cut
+    /// and scored by one score. The walk gathered the pool (`oversampling`
+    /// times the rows asked for, at least 32 more); with the collection's
+    /// full-precision vectors kept, every candidate is ranked on its
+    /// full-precision vector's score — the search's own (`stored_scores_owed`
+    /// false), else its stored vector's, computed now for each candidate — so
+    /// a page and a deeper page of the same query are windows of one ranking.
+    /// An index that keeps no full-precision vectors ranks and scores each
+    /// row by its code's score (a row without a code by the one it came
+    /// with). A row the index no longer maps is dropped.
     fn rescore_pq_candidates(
         &self,
         query: &[f32],
@@ -109,67 +106,19 @@ impl Collection {
         candidates: Vec<ScoredResult>,
         stored_scores_owed: bool,
     ) -> Vec<ScoredResult> {
-        let candidates = if stored_scores_owed {
-            self.with_stored_scores(query, candidates, false)
+        let mut rows = if !self.storage.index.has_vector_storage() {
+            self.pq_scores(query, metric, &candidates)
+                .unwrap_or(candidates)
+        } else if stored_scores_owed {
+            self.storage
+                .index
+                .rerank_candidates_simd(query, &candidates)
         } else {
             candidates
         };
-        let mut rows = self
-            .pq_scores(query, metric, &candidates)
-            .unwrap_or_else(|| candidates.clone());
         resolve::sort_scored_by_metric(&mut rows, metric.higher_is_better());
         rows.truncate(k);
-        let mut rows = self.full_precision_scores(query, rows, &candidates, stored_scores_owed);
-        resolve::sort_scored_by_metric(&mut rows, metric.higher_is_better());
         rows
-    }
-
-    /// The score each `kept` row of a product-quantized search carries: the
-    /// score of the full-precision vector the index keeps for it — the
-    /// search's own score for the row (`searched`), or, where that was the
-    /// graph's (`stored_scores_owed`), its stored vector's, computed now for
-    /// a row with a code. Only an index that keeps no vectors leaves a row
-    /// the score of its code.
-    fn full_precision_scores(
-        &self,
-        query: &[f32],
-        kept: Vec<ScoredResult>,
-        searched: &[ScoredResult],
-        stored_scores_owed: bool,
-    ) -> Vec<ScoredResult> {
-        if !self.storage.index.has_vector_storage() {
-            return kept;
-        }
-        if stored_scores_owed {
-            return self.with_stored_scores(query, kept, true);
-        }
-        let searched: std::collections::HashMap<u64, f32> =
-            searched.iter().map(|row| (row.id, row.score)).collect();
-        kept.into_iter()
-            .map(|row| {
-                let score = searched.get(&row.id).copied().unwrap_or(row.score);
-                ScoredResult::new(row.id, score)
-            })
-            .collect()
-    }
-
-    /// `rows`, those with a product-quantizer code (`coded`) or those
-    /// without one (`!coded`) scored on their stored vectors; the others
-    /// as they came. A row to score that the index no longer maps is
-    /// dropped.
-    fn with_stored_scores(
-        &self,
-        query: &[f32],
-        rows: Vec<ScoredResult>,
-        coded: bool,
-    ) -> Vec<ScoredResult> {
-        let cache = self.storage.pq_cache.read();
-        let (to_score, mut kept): (Vec<_>, Vec<_>) = rows
-            .into_iter()
-            .partition(|row| cache.contains_key(&row.id) == coded);
-        drop(cache);
-        kept.extend(self.storage.index.rerank_candidates_simd(query, &to_score));
-        kept
     }
 
     /// Returns the native PQ search scores in input order. A row without a

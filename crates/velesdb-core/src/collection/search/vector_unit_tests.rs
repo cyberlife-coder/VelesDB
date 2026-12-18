@@ -108,9 +108,9 @@ fn pq_rows() -> (tempfile::TempDir, crate::Database) {
 }
 
 /// A product-quantized search returns the score of each row's
-/// full-precision vector, not its code's: with the stored score owed, a row
-/// without a code is scored before the ranking and a kept row with a code
-/// after it; a row the index no longer maps is dropped. With nothing owed,
+/// full-precision vector, not its code's: with the stored score owed, every
+/// candidate is scored on its stored vector, coded or not, before the
+/// ranking; a row the index no longer maps is dropped. With nothing owed,
 /// a row keeps the score the search gave it.
 #[test]
 fn a_pq_row_carries_the_score_of_its_full_precision_vector() {
