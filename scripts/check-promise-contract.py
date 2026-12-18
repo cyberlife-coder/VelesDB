@@ -263,12 +263,19 @@ def _has_hidden_computation(command: str) -> bool:
             in_single = True
         elif char == '"':
             in_double = not in_double
-        elif char == "`" or command.startswith("$(", index):
-            return True
-        elif not in_double and (command.startswith(("<(", ">("), index) or char == "\n"):
+        elif _opens_computation(command, index, in_double):
             return True
         index += 1
     return False
+
+
+def _opens_computation(command: str, index: int, in_double: bool) -> bool:
+    """Whether a substitution or, outside double quotes, a process
+    substitution or a second line starts at `index` of `command`, read
+    outside single quotes."""
+    if command[index] == "`" or command.startswith("$(", index):
+        return True
+    return not in_double and (command.startswith(("<(", ">("), index) or command[index] == "\n")
 
 
 def re_derives(claim: dict) -> bool:
@@ -290,26 +297,51 @@ def _only_finds_text(command: str) -> bool:
     fail a claim that really re-derives."""
     if _has_hidden_computation(command):
         return False
+    tokens = _shell_tokens(command)
+    if tokens is None:
+        return False
+    programs = _stage_programs(_without_redirects(tokens))
+    return bool(programs) and all(program in _TEXT_ONLY_PROGRAMS for program in programs)
+
+
+def _shell_tokens(command: str) -> "list[str] | None":
+    """The words and operators of `command` as the shell splits them, None
+    when shlex cannot read it."""
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     try:
         raw_tokens = list(lexer)
     except ValueError:
-        return False
+        return None
     tokens = []
     for token in raw_tokens:
         operators = _OPERATOR.findall(token)
         tokens.extend(operators if "".join(operators) == token else [token])
-    programs, expect_program, skip_next = [], True, False
+    return tokens
+
+
+def _without_redirects(tokens: "list[str]") -> "list[str]":
+    """`tokens` without each redirection and the file it names."""
+    kept, skip_next = [], False
     for token in tokens:
         if skip_next:
             skip_next = False
         elif token in _REDIRECTS:
             skip_next = True
-        elif token in _SHELL_SEPARATORS:
+        else:
+            kept.append(token)
+    return kept
+
+
+def _stage_programs(tokens: "list[str]") -> "list[str]":
+    """The program each stage of a command runs, a `grep -c` whose count
+    feeds the next stage marked as one that computes."""
+    programs, expect_program = [], True
+    for token in tokens:
+        if token in _SHELL_SEPARATORS:
             _settle_count(programs, piped=token in {"|", "|&"})
             expect_program = True
-        elif expect_program and (token in _SHELL_PREFIXES or _ASSIGNMENT.fullmatch(token)):
+        elif expect_program and _is_prefix(token):
             continue
         elif expect_program:
             programs.append(pathlib.PurePath(token).name)
@@ -317,7 +349,13 @@ def _only_finds_text(command: str) -> bool:
         elif programs[-1] in _COUNTING_SEARCHES and _is_count_flag(token):
             programs[-1] = _COUNTING
     _settle_count(programs, piped=False)
-    return bool(programs) and all(program in _TEXT_ONLY_PROGRAMS for program in programs)
+    return programs
+
+
+def _is_prefix(token: str) -> bool:
+    """Whether `token` comes before a stage's program: a shell keyword or an
+    environment assignment."""
+    return token in _SHELL_PREFIXES or _ASSIGNMENT.fullmatch(token) is not None
 
 
 def _settle_count(programs: list, piped: bool) -> None:
@@ -425,21 +463,12 @@ def stale_major_failures(
     fatal: "list[str]" = []
     accepted: "list[str]" = []
     for claim in claims:
-        if re_derives(claim):
+        taken = _measured_major(claim)
+        if taken is None or taken[1] >= ws_major:
             continue
-        measured = str(claim.get("measured_version", "")).strip()
-        if not measured or measured.lower() in {"unknown", "n/a"}:
-            continue
-        measured_major = _major(measured)
-        if measured_major is None or measured_major >= ws_major:
-            continue
-        claim_id = claim.get("id", "<unknown>")
-        waiver = claim.get("stale_accepted")
-        if (
-            isinstance(waiver, dict)
-            and str(waiver.get("reason", "")).strip()
-            and waiver.get("for_workspace_major") == ws_major
-        ):
+        measured, claim_id = taken[0], claim.get("id", "<unknown>")
+        waiver = _waiver_for(claim, ws_major)
+        if waiver is not None:
             accepted.append(
                 f"[{claim_id}] measured on {measured} — waived for {ws_major}.x "
                 f"(granted {waiver.get('granted', 'undated')}): {waiver['reason']}"
@@ -453,6 +482,31 @@ def stale_major_failures(
             f"for_workspace_major {ws_major}"
         )
     return fatal, accepted
+
+
+def _measured_major(claim: dict) -> "tuple[str, int] | None":
+    """The version a claim that ages was measured on, and its major; None
+    for a claim that re-derives its figure or records no readable version."""
+    if re_derives(claim):
+        return None
+    measured = str(claim.get("measured_version", "")).strip()
+    if not measured or measured.lower() in {"unknown", "n/a"}:
+        return None
+    major = _major(measured)
+    return None if major is None else (measured, major)
+
+
+def _waiver_for(claim: dict, ws_major: int) -> "dict | None":
+    """The claim's `stale_accepted` waiver when it gives a reason and is
+    scoped to the workspace major `ws_major`, else None."""
+    waiver = claim.get("stale_accepted")
+    if (
+        isinstance(waiver, dict)
+        and str(waiver.get("reason", "")).strip()
+        and waiver.get("for_workspace_major") == ws_major
+    ):
+        return waiver
+    return None
 
 
 def workspace_version(root: pathlib.Path) -> str:
@@ -535,22 +589,29 @@ def _probe_release_asset(item, opener) -> str | None:
     url, locations = item
     request = Request(url, method="HEAD", headers={"User-Agent": "VelesDB-doc-guard"})
     for attempt in range(RELEASE_ASSET_ATTEMPTS):
+        retry = attempt + 1 < RELEASE_ASSET_ATTEMPTS
         try:
-            with opener(request, timeout=RELEASE_ASSET_TIMEOUT_SECONDS) as response:
-                status = getattr(response, "status", None)
-                status = response.getcode() if status is None else status
-        except HTTPError as exc:
-            status = exc.code
+            status = _head_status(request, opener)
         except (URLError, TimeoutError, OSError) as exc:
-            if attempt + 1 < RELEASE_ASSET_ATTEMPTS:
+            if retry:
                 continue
             return f"[release-asset] {', '.join(locations)}: {url} is unreachable: {exc}"
         if status == 200:
             return None
-        if status >= 500 and attempt + 1 < RELEASE_ASSET_ATTEMPTS:
+        if status >= 500 and retry:
             continue
         return f"[release-asset] {', '.join(locations)}: {url} returned HTTP {status}"
     raise AssertionError("release-asset retry loop did not return")
+
+
+def _head_status(request: Request, opener) -> int:
+    """The HTTP status `request` answers with, an error status included."""
+    try:
+        with opener(request, timeout=RELEASE_ASSET_TIMEOUT_SECONDS) as response:
+            status = getattr(response, "status", None)
+            return response.getcode() if status is None else status
+    except HTTPError as exc:
+        return exc.code
 
 
 def check_latest_release_assets(root: pathlib.Path, opener=None) -> list[str]:
@@ -598,34 +659,40 @@ def run_validation_commands(
             )
             continue
 
-        try:
-            result = subprocess.run(
-                command,
-                shell=True,
-                cwd=root,
-                capture_output=True,
-                text=True,
-                timeout=EXECUTABLE_CLAIM_TIMEOUT_SECONDS,
-            )
-        except subprocess.TimeoutExpired:
-            failures.append(
-                f"[{claim_id}] validation_command timed out after "
-                f"{EXECUTABLE_CLAIM_TIMEOUT_SECONDS}s: {command!r}"
-            )
-            continue
-
-        executed.append(claim_id)
-        if result.returncode != 0:
-            detail = (result.stderr or result.stdout).strip()
-            message = (
-                f"[{claim_id}] validation_command failed (exit "
-                f"{result.returncode}): {command!r}"
-            )
-            if detail:
-                message += f" — {detail}"
-            failures.append(message)
+        ran, failure = _execute_claim(claim_id, command, root)
+        if ran:
+            executed.append(claim_id)
+        if failure is not None:
+            failures.append(failure)
 
     return executed, skipped, failures
+
+
+def _execute_claim(claim_id: str, command: str, root: pathlib.Path) -> "tuple[bool, str | None]":
+    """Runs one claim's ``validation_command``: whether it ran to an exit
+    code, and the failure it reports, None when it passed."""
+    try:
+        result = subprocess.run(
+            command,
+            shell=True,
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=EXECUTABLE_CLAIM_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        return False, (
+            f"[{claim_id}] validation_command timed out after "
+            f"{EXECUTABLE_CLAIM_TIMEOUT_SECONDS}s: {command!r}"
+        )
+    if result.returncode == 0:
+        return True, None
+    detail = (result.stderr or result.stdout).strip()
+    message = (
+        f"[{claim_id}] validation_command failed (exit "
+        f"{result.returncode}): {command!r}"
+    )
+    return True, message + (f" — {detail}" if detail else "")
 
 
 def _report(title: str, messages: "list[str]") -> None:
@@ -641,19 +708,46 @@ def _report(title: str, messages: "list[str]") -> None:
         print(f"  - {msg}")
 
 
+def _registry_data(root: pathlib.Path) -> dict:
+    """The registry document, empty when there is none.
+
+    Read only if it is there. This used to be an unconditional
+    `json.loads(REGISTRY.read_text())`, which raised FileNotFoundError before
+    check_registry's own "Missing registry file" line could ever be printed —
+    so its graceful path at the top was unreachable, and a missing registry
+    exited 1 through a traceback. Exit 1 by crashing is not a refusal."""
+    registry = registry_path(root)
+    return json.loads(registry.read_text(encoding="utf-8")) if registry.exists() else {}
+
+
+def _report_measurements(claims: "list[dict]", root: pathlib.Path) -> "tuple[list[str], list[str]]":
+    """Reports the claims with no sourced measurement and those measured on
+    an older release than the workspace ships; returns the unsourced ones
+    and those a full major behind with no waiver (fatal)."""
+    unsourced = unsourced_claims(claims)
+    _report("Claims with no sourced measurement (honest debt, not a failure):", unsourced)
+
+    version = workspace_version(root)
+    stale = stale_claims(claims, version)
+    _report(f"Claims measured on an older release than {version} (re-measure):", stale)
+
+    stale_fatal, stale_waived = stale_major_failures(claims, version)
+    _report("Claims a full major behind (accepted by a dated waiver):", stale_waived)
+    _report(
+        "Claims a full major behind the shipping workspace (FATAL — "
+        "re-measure or waive explicitly):",
+        stale_fatal,
+    )
+    return unsourced, stale_fatal
+
+
 def run(root: pathlib.Path) -> int:
     registry_failures = check_registry(root)
     overclaim_failures = check_capacity_mode_overclaim(root)
     release_asset_failures = check_latest_release_assets(root)
     mcpb_link_failures = check_mcpb_release_links(root)
 
-    # Read the registry only if it is there. This used to be an unconditional
-    # `json.loads(REGISTRY.read_text())`, which raised FileNotFoundError before
-    # check_registry's own "Missing registry file" line could ever be printed —
-    # so its graceful path at the top was unreachable, and a missing registry
-    # exited 1 through a traceback. Exit 1 by crashing is not a refusal.
-    registry = registry_path(root)
-    data = json.loads(registry.read_text(encoding="utf-8")) if registry.exists() else {}
+    data = _registry_data(root)
     claims = data.get("claims", [])
     provenance_failures = check_provenance(claims)
     family_failures = check_claim_families(data, root)
@@ -670,20 +764,7 @@ def run(root: pathlib.Path) -> int:
     _report("re_derives check failed:", re_derive_failures)
     _report("Documentary claims not auto-verified:", skipped)
 
-    unsourced = unsourced_claims(claims)
-    _report("Claims with no sourced measurement (honest debt, not a failure):", unsourced)
-
-    version = workspace_version(root)
-    stale = stale_claims(claims, version)
-    _report(f"Claims measured on an older release than {version} (re-measure):", stale)
-
-    stale_fatal, stale_waived = stale_major_failures(claims, version)
-    _report("Claims a full major behind (accepted by a dated waiver):", stale_waived)
-    _report(
-        "Claims a full major behind the shipping workspace (FATAL — "
-        "re-measure or waive explicitly):",
-        stale_fatal,
-    )
+    unsourced, stale_fatal = _report_measurements(claims, root)
 
     failure_groups = (
         registry_failures,
