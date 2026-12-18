@@ -55,6 +55,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The `batch_size` of a scroll page (`scroll_batch` on every collection
   type) above `search.max_results` is refused too; it used to be cut to
   it. The CLI `data export` scrolls in pages of at most the ceiling.
+  An `AgentMemory` read on a `Database` (`semantic().query` and its
+  filtered, excluding and explicit-quality forms,
+  `episodic().recall_similar`, `recent` and `older_than`,
+  `procedural().recall`) refuses a `k` or `limit` above
+  `search.max_results` the same way; in 8.2.0 it ignored the ceiling and
+  returned up to `k` rows. What a memory read fetches internally to survive
+  TTL eviction and filter misses, and the consolidation `auto_expire` runs,
+  are not measured.
   Unchanged: a collection opened without a `Database` has no
   `search.max_results` ceiling. Migration: ask for at most the ceiling and
   page with `OFFSET` down to row 100,000 (`OFFSET` plus `LIMIT` at most

@@ -545,7 +545,7 @@ impl AgentMemory {
         // than this cycle will process (the "truncated" signal).
         let old_events = self
             .episodic
-            .older_than(cutoff_timestamp, cap.saturating_add(1))?;
+            .older_than_unchecked(cutoff_timestamp, cap.saturating_add(1))?;
         let truncated = old_events.len() > cap;
         let mut consolidated = 0;
 

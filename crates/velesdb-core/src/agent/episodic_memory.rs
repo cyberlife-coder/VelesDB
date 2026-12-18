@@ -347,7 +347,9 @@ impl EpisodicMemory {
     ///
     /// # Errors
     ///
-    /// Returns an error when the collection is unavailable.
+    /// Returns an error when the collection is unavailable, and
+    /// [`AgentMemoryError::DatabaseError`] (`GuardRail` / `Capacity`) when
+    /// `limit` is above the `Database`'s `search.max_results`.
     pub fn recent(
         &self,
         limit: usize,
@@ -359,7 +361,7 @@ impl EpisodicMemory {
             crate::observer::QueryOperationKind::Select,
             "episodic memory recent",
         )?;
-        let collection = memory_helpers::get_collection(&self.db, &self.collection_name)?;
+        let collection = super::result_ceiling::admitted(&self.db, &self.collection_name, limit)?;
 
         Ok(self.fetch_temporal_events(
             limit,
@@ -375,8 +377,21 @@ impl EpisodicMemory {
     ///
     /// # Errors
     ///
-    /// Returns an error when the collection is unavailable.
+    /// Returns an error when the collection is unavailable, and
+    /// [`AgentMemoryError::DatabaseError`] (`GuardRail` / `Capacity`) when
+    /// `limit` is above the `Database`'s `search.max_results`.
     pub fn older_than(
+        &self,
+        timestamp: i64,
+        limit: usize,
+    ) -> Result<Vec<(u64, String, i64)>, AgentMemoryError> {
+        super::result_ceiling::admitted(&self.db, &self.collection_name, limit)?;
+        self.older_than_unchecked(timestamp, limit)
+    }
+
+    /// [`Self::older_than`] without the ceiling: consolidation's own read of
+    /// one cycle's events, which no caller receives.
+    pub(super) fn older_than_unchecked(
         &self,
         timestamp: i64,
         limit: usize,
@@ -404,7 +419,9 @@ impl EpisodicMemory {
     /// # Errors
     ///
     /// Returns an error when the embedding dimension is invalid, when the collection
-    /// is unavailable, or when vector search fails.
+    /// is unavailable, or when vector search fails, and
+    /// [`AgentMemoryError::DatabaseError`] (`GuardRail` / `Capacity`) when `k`
+    /// is above the `Database`'s `search.max_results`.
     pub fn recall_similar(
         &self,
         query_embedding: &[f32],

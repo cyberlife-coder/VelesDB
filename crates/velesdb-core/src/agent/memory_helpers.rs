@@ -321,7 +321,7 @@ pub(super) fn search_filtered(
         QueryOperationKind::VectorSearch,
         "memory similarity recalls",
     )?;
-    let collection = get_collection(db, collection_name)?;
+    let collection = super::result_ceiling::admitted(db, collection_name, k)?;
     search_live(&collection, query_embedding, k, ttl, kind, None)
 }
 
