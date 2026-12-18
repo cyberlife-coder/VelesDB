@@ -225,7 +225,9 @@ class ConfigReaderTests(unittest.TestCase):
                            for v in ([], ["velesdb-memory"], "x", None, 3)})
             for data, expected in shapes.items():
                 with self.subTest(kind=kind, data=data):
-                    self.assertIn(expected, self.reason(kind, data) or "absent")
+                    reason = self.reason(kind, data) or "absent"
+                    self.assertIn(expected, reason)
+                    self.assertEqual(reason.count(" is "), 1, reason)  # one reason, never one wrapped in another
 
     def test_a_missing_section_or_entry_is_absent_not_unreadable(self):
         for kind, section in JSON_SECTIONS:

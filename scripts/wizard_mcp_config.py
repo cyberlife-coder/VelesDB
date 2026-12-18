@@ -87,8 +87,9 @@ def json_config(path: Path, section: str) -> dict:
     SECTION, when present, is an object too."""
     if not path.exists():
         return {}
+    text = read_text(path)  # its own reason: Unreadable is a ValueError too
     try:
-        data = json.loads(read_text(path))
+        data = json.loads(text)
     except ValueError as e:
         raise Unreadable(f"{path} is not valid JSON ({e})") from None
     if not isinstance(data, dict):
