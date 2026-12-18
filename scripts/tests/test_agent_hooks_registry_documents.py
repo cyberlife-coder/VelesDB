@@ -18,19 +18,19 @@ installs any, and the wizard's status carries the refusal.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import shutil
-import sys
 import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
 
 from scripts.tests.test_sync_agent_hooks import load_installer, run
+from scripts.tests.wizard_test_support import SCRATCH, wizard_skills_hooks
 
-SCRIPTS = Path(__file__).resolve().parents[1]
+# drives the install wizard's hooks step: the wizard tests' shared scratch HOME
+setUpModule, tearDownModule = SCRATCH.enter, SCRATCH.leave
 
 REGISTRY = {
     "claude": ".claude/settings.json",
@@ -147,22 +147,11 @@ class ReadSettingsIsTheOneReader(unittest.TestCase):
         self.assertEqual(str(raised.exception), refusal)
 
 
-def _wizard():
-    path = SCRIPTS / "velesdb_install_wizard.py"
-    if str(SCRIPTS) not in sys.path:
-        sys.path.insert(0, str(SCRIPTS))
-    spec = importlib.util.spec_from_file_location("velesdb_install_wizard_documents", path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
 class TheWizardCarriesTheRefusal(unittest.TestCase):
     def test_a_malformed_registry_is_a_named_status_not_an_escape(self) -> None:
         if shutil.which("bash") is None or shutil.which("jq") is None:
             self.skipTest("bash or jq is not installed")
-        wizard = _wizard()
+        wizard = wizard_skills_hooks  # the wizard module that installs the hooks
         for document, says in MALFORMED:
             with self.subTest(document=document):
                 home = _home()
