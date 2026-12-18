@@ -431,9 +431,9 @@ class PlannedCreateTests(unittest.TestCase):
 
     def test_the_default_config_path_follows_the_os(self):
         zed = next(h for h in mod.HARNESSES if h["name"] == "zed")
-        with unittest.mock.patch.dict(mod.os.environ, {"APPDATA": str(self.home / "AppData")}):
-            self.assertEqual(mod.default_config(zed, self.home, "windows"), self.home / "AppData" / "Zed" / "settings.json")
-            self.assertEqual(mod.default_config(zed, self.home, "linux"), self.home / ".config" / "zed" / "settings.json")
+        windows = self.home / "AppData" / "Roaming" / "Zed" / "settings.json"
+        self.assertEqual(mod.default_config(zed, self.home, "windows"), windows)
+        self.assertEqual(mod.default_config(zed, self.home, "linux"), self.home / ".config" / "zed" / "settings.json")
 
 
 if __name__ == "__main__":

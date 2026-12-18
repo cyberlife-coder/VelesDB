@@ -126,7 +126,8 @@ class CrossPlatformDetectionTests(unittest.TestCase):
 
     def test_expand_tilde_and_env_vars(self):
         home = self._home()
-        with unittest.mock.patch.dict(os.environ, {"APPDATA": str(home / "AppData" / "Roaming")}):
+        account = {"HOME": str(home), "USERPROFILE": str(home), "APPDATA": str(home / "AppData" / "Roaming")}
+        with unittest.mock.patch.dict(os.environ, account):
             p = mod._expand("%APPDATA%/Zed/settings.json", home)
             self.assertEqual(p, home / "AppData" / "Roaming" / "Zed" / "settings.json")
         self.assertEqual(mod._expand("~/.cursor/mcp.json", home), home / ".cursor" / "mcp.json")
@@ -143,10 +144,11 @@ class CrossPlatformDetectionTests(unittest.TestCase):
         """`%` and `$` belong to the template, never to HOME or to a value:
         a home called `a%b` or `x$HOME` is a path, not a template."""
         root = self._home()
-        environment = {"APPDATA": str(root / "app%data$HOME"), "HOME": "/elsewhere", "X": "/injected"}
+        environment = {"APPDATA": str(root / "app%data$HOME"), "X": "/injected"}
         for name in ("a%b", "x$HOME", "y$X", "z${X}", "w%X%"):
             home = root / name
-            with self.subTest(home=name), unittest.mock.patch.dict(os.environ, environment):
+            account = {**environment, "HOME": str(home), "USERPROFILE": str(home)}  # the account's own home
+            with self.subTest(home=name), unittest.mock.patch.dict(os.environ, account):
                 self.assertEqual(mod._expand("~/.cursor/mcp.json", home), home / ".cursor" / "mcp.json")
                 self.assertEqual(mod._expand("%APPDATA%/Zed/settings.json", home),
                                  root / "app%data$HOME" / "Zed" / "settings.json")
@@ -240,6 +242,64 @@ class CrossPlatformDetectionTests(unittest.TestCase):
         for h in mod.HARNESSES:
             self.assertTrue(h["configs"] or h["cli"], h["name"])
 
+
+
+class DefaultConfigTests(unittest.TestCase):
+    """Each client's config, per OS, where the client reads it: the
+    variables that move it (XDG_CONFIG_HOME, CODEX_HOME, OPENCODE_CONFIG_DIR,
+    %APPDATA%) describe the account running the wizard, so an explicit other
+    --home derives every path from that home."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+
+    def default(self, name: str, os_name: str = "linux") -> "Path | None":
+        return mod.default_config(next(h for h in mod.HARNESSES if h["name"] == name), self.home, os_name)
+
+    def account(self, **env: str) -> "unittest.mock._patch":
+        """This home as the account's own, with ENV set."""
+        return unittest.mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home), **env})
+
+    def test_an_explicit_home_derives_the_windows_paths_from_itself(self):
+        elsewhere = {"APPDATA": "/elsewhere/Roaming", "USERPROFILE": "/elsewhere", "CODEX_HOME": "/elsewhere/c",
+                     "XDG_CONFIG_HOME": "/elsewhere/x", "OPENCODE_CONFIG_DIR": "/elsewhere/o"}
+        with unittest.mock.patch.dict(os.environ, elsewhere):
+            self.assertEqual(self.default("zed", "windows"), self.home / "AppData" / "Roaming" / "Zed" / "settings.json")
+            self.assertEqual(self.default("codex", "windows"), self.home / ".codex" / "config.toml")
+            self.assertEqual(self.default("opencode", "windows"), self.home / ".config" / "opencode" / "opencode.json")
+            self.assertEqual(self.default("zed"), self.home / ".config" / "zed" / "settings.json")
+
+    def test_the_account_s_variables_move_its_configs(self):
+        with self.account(XDG_CONFIG_HOME=str(self.home / "x"), CODEX_HOME=str(self.home / "c")):
+            self.assertEqual(self.default("zed"), self.home / "x" / "zed" / "settings.json")
+            self.assertEqual(self.default("zed", "macos"), self.home / ".config" / "zed" / "settings.json")
+            self.assertEqual(self.default("codex", "windows"), self.home / "c" / "config.toml")
+            self.assertEqual(self.default("opencode", "macos"), self.home / "x" / "opencode" / "opencode.json")
+        with self.account(XDG_CONFIG_HOME=str(self.home / "x"), OPENCODE_CONFIG_DIR=str(self.home / "o")):
+            self.assertEqual(self.default("opencode", "windows"), self.home / "o" / "opencode.json")
+        with self.account(XDG_CONFIG_HOME="", CODEX_HOME=""):  # empty is unset, as the clients read it
+            self.assertEqual(self.default("zed"), self.home / ".config" / "zed" / "settings.json")
+            self.assertEqual(self.default("codex"), self.home / ".codex" / "config.toml")
+
+    def test_an_existing_jsonc_config_is_the_one_detected_and_written(self):
+        jsonc = self.home / ".config" / "opencode" / "opencode.jsonc"
+        jsonc.parent.mkdir(parents=True)
+        jsonc.write_text('{\n  // mine\n  "mcp": {},\n}\n', encoding="utf-8")
+        found = {h["name"]: h for h in mod.detect_harnesses(self.home, "windows", scan_cli=False)}
+        self.assertEqual(found["opencode"]["config"], str(jsonc))
+        status = mod.wire_harness(found["opencode"], "daemon", None, 18090, {}, dry=False)
+        self.assertEqual(status, f"opencode: wired http ({jsonc})")
+        self.assertEqual(sorted(p.name for p in jsonc.parent.iterdir() if ".bak" not in p.name), ["opencode.jsonc"])
+
+    def test_a_config_under_codex_home_is_the_one_detected(self):
+        config = self.home / "c" / "config.toml"
+        config.parent.mkdir()
+        config.write_text("", encoding="utf-8")
+        with self.account(CODEX_HOME=str(self.home / "c")):
+            found = {h["name"]: h for h in mod.detect_harnesses(self.home, "linux", scan_cli=False)}
+        self.assertEqual(found["codex"]["config"], str(config))
 
 class ClaudeConfigDirTests(unittest.TestCase):
     """Claude Code reads `.claude.json` from inside CLAUDE_CONFIG_DIR when it

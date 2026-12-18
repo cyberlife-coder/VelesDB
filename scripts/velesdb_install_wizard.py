@@ -35,7 +35,6 @@ import importlib.util
 import io
 import json
 import os
-import re
 import platform
 import shutil
 import tempfile
@@ -55,6 +54,7 @@ import wizard_bridge
 import wizard_embedder
 import wizard_entries
 import wizard_mcp_config
+import wizard_paths
 import wizard_release
 
 DEFAULT_STORE = Path.home() / ".velesdb-memory"
@@ -82,96 +82,42 @@ except ImportError:
 #: has no release version of its own.
 __version__ = BUILD_VERSION or "source"
 
-#: One entry per supported harness. `configs` is a flat, OS-agnostic candidate
-#: list (first existing wins). `kind` says how the MCP entry is read/written.
-#: `skills` is the harness skills root (sync-skills.py compatible for
-#: claude/codex; others are informational).
+#: One entry per supported harness. `configs` are its config templates per OS
+#: (wizard_paths; first existing wins, the first that names a path is where
+#: a missing one is created), from each client's documentation. `kind` says
+#: how the MCP entry is read and written. `skills` is the harness skills root
+#: (sync-skills.py compatible for claude/codex; others are informational).
+_CLINE = "Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json"
+_DESKTOP = "Claude/claude_desktop_config.json"
+_OPENCODE_DIR = f"${{OPENCODE_CONFIG_DIR:-{wizard_paths.XDG_CONFIG}/opencode}}"
 HARNESSES: list[dict] = [
-    # `configs` is a flat candidate list, OS-agnostic: `~` and env vars
-    # (%APPDATA%, $HOME, ...) that do not exist on the current platform simply
-    # resolve to non-existent paths and are skipped — one table works on
-    # macOS, Linux and Windows alike.
-    {
-        "name": "claude-code",
-        "cli": "claude",
-        # wired through the `claude` CLI; its entry is read from .claude.json
-        # (claude_json_path), which is no config the wizard writes itself
-        "configs": [],
-        "kind": "claude-cli",
-        "skills": "~/.claude/skills",
-    },
-    {
-        "name": "codex",
-        "cli": "codex",
-        "configs": ["~/.codex/config.toml", "%USERPROFILE%/.codex/config.toml"],
-        "kind": "codex-toml",
-        "skills": "~/.codex/skills",
-    },
-    {
-        "name": "cursor",
-        "cli": "cursor",
-        "configs": ["~/.cursor/mcp.json", "%USERPROFILE%/.cursor/mcp.json"],
-        "kind": "cursor-json",
-        "skills": None,
-    },
-    {
-        "name": "cline",
-        "cli": None,
-        "configs": [
-            "~/Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json",
-            "~/.config/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json",
-            "%APPDATA%/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json",
-            "%APPDATA%/Cursor/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json",
-        ],
-        "kind": "cline-json",
-        "skills": None,
-    },
-    {
-        "name": "zed",
-        "cli": "zed",
-        "configs": ["~/.config/zed/settings.json", "%APPDATA%/Zed/settings.json"],
-        "kind": "zed-context-servers",
-        "skills": None,
-    },
-    {
-        "name": "opencode",
-        "cli": "opencode",
-        "configs": ["~/.config/opencode/opencode.json", "%APPDATA%/opencode/opencode.json"],
-        "kind": "opencode-mcp",
-        "skills": None,
-    },
-    {
-        "name": "claude-desktop",
-        "cli": None,
-        "configs": [
-            "~/Library/Application Support/Claude/claude_desktop_config.json",
-            "%APPDATA%/Claude/claude_desktop_config.json",
-            "~/.config/Claude/claude_desktop_config.json",
-        ],
-        "kind": "claude-desktop-json",
-        "skills": None,
-    },
-    {
-        "name": "windsurf",
-        "cli": None,
-        "configs": ["~/.codeium/windsurf/mcp_config.json", "%USERPROFILE%/.codeium/windsurf/mcp_config.json"],
-        "kind": "windsurf-json",
-        "skills": None,
-    },
-    {
-        "name": "devin",
-        "cli": "devin",
-        "configs": ["~/.config/devin/config.json", "%APPDATA%/devin/config.json"],
-        "kind": "devin-envelope",
-        "skills": None,
-    },
-    {
-        "name": "vibe",
-        "cli": "vibe",
-        "configs": ["~/.vibe/config.toml", "%USERPROFILE%/.vibe/config.toml"],
-        "kind": "vibe-toml",
-        "skills": "~/.vibe/skills",
-    },
+    # wired through the `claude` CLI; its entry is read from .claude.json
+    # (claude_json_path), which is no config the wizard writes itself
+    {"name": "claude-code", "cli": "claude", "configs": {}, "kind": "claude-cli", "skills": "~/.claude/skills"},
+    {"name": "codex", "cli": "codex", "configs": wizard_paths.everywhere("${CODEX_HOME:-~/.codex}/config.toml"),
+     "kind": "codex-toml", "skills": "~/.codex/skills"},
+    {"name": "cursor", "cli": "cursor", "configs": wizard_paths.everywhere("~/.cursor/mcp.json"),
+     "kind": "cursor-json", "skills": None},
+    {"name": "cline", "cli": None, "kind": "cline-json", "skills": None,
+     "configs": wizard_paths.per_os([f"~/Library/Application Support/{_CLINE}"], [f"~/.config/{_CLINE}"],
+                                    [f"{wizard_paths.APPDATA}/{_CLINE}",
+                                     f"{wizard_paths.APPDATA}/Cursor/{_CLINE.split('/', 1)[1]}"])},
+    {"name": "zed", "cli": "zed", "kind": "zed-context-servers", "skills": None,
+     "configs": wizard_paths.per_os(["~/.config/zed/settings.json"], [f"{wizard_paths.XDG_CONFIG}/zed/settings.json"],
+                                    [f"{wizard_paths.APPDATA}/Zed/settings.json"])},
+    # OpenCode reads ~/.config/opencode on every OS; OPENCODE_CONFIG_DIR replaces it
+    {"name": "opencode", "cli": "opencode", "kind": "opencode-mcp", "skills": None,
+     "configs": wizard_paths.everywhere(f"{_OPENCODE_DIR}/opencode.json", f"{_OPENCODE_DIR}/opencode.jsonc")},
+    {"name": "claude-desktop", "cli": None, "kind": "claude-desktop-json", "skills": None,
+     "configs": wizard_paths.per_os([f"~/Library/Application Support/{_DESKTOP}"], [f"~/.config/{_DESKTOP}"],
+                                    [f"{wizard_paths.APPDATA}/{_DESKTOP}"])},
+    {"name": "windsurf", "cli": None, "configs": wizard_paths.everywhere("~/.codeium/windsurf/mcp_config.json"),
+     "kind": "windsurf-json", "skills": None},
+    {"name": "devin", "cli": "devin", "kind": "devin-envelope", "skills": None,
+     "configs": wizard_paths.per_os(["~/.config/devin/config.json"], ["~/.config/devin/config.json"],
+                                    [f"{wizard_paths.APPDATA}/devin/config.json"])},
+    {"name": "vibe", "cli": "vibe", "configs": wizard_paths.everywhere("~/.vibe/config.toml"),
+     "kind": "vibe-toml", "skills": "~/.vibe/skills"},
 ]
 
 
@@ -185,40 +131,15 @@ def detect_platform() -> dict:
     return {"os": os_name, "arch": arch, "system": system}
 
 
-#: A template variable: %VAR% (Windows style), ${VAR} or $VAR.
-_TEMPLATE_VAR_RE = re.compile(r"%([A-Za-z_][A-Za-z0-9_]*)%|\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
-
-
-def _expand(path: str, home: Path) -> Path:
-    """Resolve a candidate template: a leading `~` is HOME, and %VAR%, ${VAR}
-    and $VAR are substituted from the environment on EVERY platform
-    (os.path.expandvars only understands %VAR% on Windows). Only the
-    template's own variables are: HOME and the values are paths, whatever
-    `%` or `$` they contain. A template whose variable is unset names no path
-    and is skipped by the caller — that is what makes one table serve every
-    OS."""
-    return _resolved(path, home) or home / ".nonexistent-candidate"  # unresolved variable -> never exists
-
-
-def _resolved(path: str, home: Path) -> "Path | None":
-    """_expand's path, or None when a variable of the template is unset."""
-    base, template = (str(home), path[1:]) if path.startswith("~") else ("", path)
-    names = [_variable_name(m) for m in _TEMPLATE_VAR_RE.finditer(template)]
-    if any(name not in os.environ for name in names):
-        return None
-    return Path(base + _TEMPLATE_VAR_RE.sub(lambda m: os.environ[_variable_name(m)], template))
-
-
-def _variable_name(match: "re.Match[str]") -> str:
-    return next(name for name in match.groups() if name)
+#: A candidate template resolved under a home (wizard_paths).
+_expand = wizard_paths.expand
 
 
 def detect_harnesses(home: Path, os_name: str, scan_cli: bool = True) -> list[dict]:
     """One entry per harness: installed (cli or config dir), config path if
-    any, and whether velesdb-memory is already present in its MCP config.
-    Candidate paths are OS-agnostic, so detection works identically on
-    macOS, Linux and Windows; `os_name` only picks where a missing config is
-    created (default_config). Detection runs no program:
+    any, and whether velesdb-memory is already present in its MCP config,
+    from the harness's config paths for `os_name` (and where a missing
+    config is created, default_config). Detection runs no program:
     `scan_cli` only looks the harness CLIs up on PATH."""
     found = (_detected_harness(h, home, os_name, scan_cli) for h in HARNESSES)
     return [entry for entry in found if entry is not None]
@@ -234,21 +155,18 @@ def _config_fields(kind: str, read_path: "Path | None", config_path: "Path | Non
     return fields
 
 
-def _harness_config(harness: dict, home: Path) -> "Path | None":
-    """The first of the harness's candidate config files that exists."""
-    for candidate in harness["configs"]:
-        path = _expand(candidate, home)
-        if path.exists():
-            return path
-    return None
+def _harness_config(harness: dict, home: Path, os_name: str) -> "Path | None":
+    """The first of the harness's config files for OS_NAME that exists: an
+    existing opencode.jsonc is the config, never a second file beside it."""
+    found = (_expand(candidate, home) for candidate in wizard_paths.candidates(harness["configs"], os_name))
+    return next((path for path in found if path.exists()), None)
 
 
 def default_config(harness: dict, home: Path, os_name: str) -> "Path | None":
     """Where the config of a harness that has none is created: its first
-    candidate for OS_NAME (a %VAR% one on Windows, another elsewhere) whose
-    variables are set. The one owner of default config paths."""
-    native = [c for c in harness["configs"] if c.startswith("%") == (os_name == "windows")]
-    found = (_resolved(candidate, home) for candidate in native or harness["configs"])
+    candidate for OS_NAME that names a path. The one owner of default
+    config paths."""
+    found = (wizard_paths.resolve(c, home) for c in wizard_paths.candidates(harness["configs"], os_name))
     return next((path for path in found if path is not None), None)
 
 
@@ -256,7 +174,7 @@ def _detected_harness(harness: dict, home: Path, os_name: str, scan_cli: bool) -
     """HARNESS as detected under HOME, or None when it has no CLI and no config
     file: nothing to wire. An installed harness without a config file gets
     the path apply creates it at."""
-    existing = _harness_config(harness, home)
+    existing = _harness_config(harness, home, os_name)
     claude_json = _claude_json(harness, home)
     read_path = claude_json or existing
     installed = _is_installed(harness, read_path, scan_cli)
@@ -357,8 +275,8 @@ def claude_json_path(home: Path) -> Path:
     CLAUDE_CONFIG_DIR when that is set (its own documentation), which only
     describes the account running the wizard: an explicit other HOME keeps
     `<home>/.claude.json`."""
-    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
-    if config_dir and home.resolve() == Path.home().resolve():
+    config_dir = wizard_paths.account_env(home).get("CLAUDE_CONFIG_DIR")
+    if config_dir:
         return Path(config_dir).expanduser() / ".claude.json"
     return home / ".claude.json"
 

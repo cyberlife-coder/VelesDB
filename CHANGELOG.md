@@ -1436,6 +1436,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is; an entry in a form its client does not run is rewired (`unread-url`), its
   stale fields dropped. A contract test pins the wizard's entries to the shell
   installer's.
+- **Each config is found where its client reads it** (install wizard,
+  2026-12-18). The config paths were one list for every OS, and the variables
+  that move a config were not read: Codex's `CODEX_HOME`, Zed's and OpenCode's
+  `XDG_CONFIG_HOME`, OpenCode's `OPENCODE_CONFIG_DIR`. OpenCode's
+  `opencode.jsonc` was not found, so a second `opencode.json` was created beside
+  it, and OpenCode on Windows was looked for under `%APPDATA%`, where it keeps
+  nothing. Each client now has its paths per OS, from its documentation,
+  variables included; an empty variable is unset. The variables describe the
+  account running the wizard: with an explicit other `--home`, every path,
+  `%APPDATA%` included, derives from that home.
 - **A home directory whose path contains `%` or `$` is scanned as it is**
   (install wizard, 2026-12-18): every config under it used to be skipped as an
   unresolved variable, or had the `$NAME` in its path replaced by that

@@ -56,8 +56,11 @@ python3 scripts/velesdb_install_wizard.py --json     # machine-readable plan
 
 The wizard detects the platform (macOS / Linux / Windows) and which agent
 harnesses are installed on the machine (Claude Code, Codex, Cursor, Cline,
-Zed, opencode, Claude Desktop, Windsurf, Devin, Vibe — config paths resolved
-per OS, `~` / `%APPDATA%` / `%USERPROFILE%`), checks whether the memory store
+Zed, opencode, Claude Desktop, Windsurf, Devin, Vibe — each config where that
+client reads it on the OS: `XDG_CONFIG_HOME`, `CODEX_HOME`,
+`OPENCODE_CONFIG_DIR` and `%APPDATA%` are honoured for the account running the
+wizard, an explicit `--home` derives every path from that home, and an
+existing `opencode.jsonc` is the config written), checks whether the memory store
 is currently **locked** by a live process (see below), and proposes the right
 mode: single-harness `stdio`, or one shared HTTPS `daemon` when several
 harnesses — or an already-running direct `velesdb-memory` — would otherwise
