@@ -1348,43 +1348,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **The install wizard detects Claude Code's entry for the first time,
-  from HOME and without running `claude`** (install wizard, 2026-12-17).
-  Detection ran `claude mcp list --scope user`, an option `claude mcp list`
-  does not have: the command always failed, so the wizard never saw a
-  velesdb-memory entry in Claude Code and planned every Claude Code wiring
-  as `absent`. It ran whenever a `claude` was on `PATH`, even under
-  `--no-cli-scan` and whatever `--home` named. The entry is now read from
-  `<home>/.claude.json`'s top-level `mcpServers`, the user scope
-  `claude mcp add --scope user` writes and the same file the stdio rewire
-  already merges from; a project's own servers (under `projects`) are not
-  the user scope. When `--home` is the home of the account running the
-  wizard and `CLAUDE_CONFIG_DIR` is set, `.claude.json` is read from inside
-  that directory, where Claude Code keeps it; an explicit other `--home`
-  ignores the variable. A local-scope entry (`projects.<path>.mcpServers`,
-  what `claude mcp add` writes without `--scope`) takes precedence in its
-  project and is left as it is: the plan now warns about it, naming the
-  projects. Detection runs no program. A home directory whose path
-  contains `%` or `$` is scanned as it is: every config under it used to be
-  skipped as an unresolved variable, or had the `$NAME` in its path replaced
-  by that variable's value. What changes for a Claude Code
-  user: the plan shows the entry Claude Code really has, and in daemon mode
-  an `http` entry already wired to this daemon is left untouched instead of
-  being removed and re-added. "Already wired" now means wired to this
-  daemon's `https://127.0.0.1:<port>/mcp`, for every harness: an `http` or
-  `sse` entry pointing anywhere else, such as the previous port after
-  `--port` changed, is rewired, where any `http` entry used to count as
-  wired whatever its URL. A harness config the wizard cannot read — not UTF-8, not
-  valid JSON or TOML, or whose root or server table has the wrong type (a
-  list in a hand-edited Zed or OpenCode config) — is shown in the plan as
-  refused, with the reason, and `--apply` then refuses the whole plan before
-  any step runs: no Ollama, no binary, no daemon, no other harness. Such a
-  file used to crash the wizard with a traceback, or read as `absent` and
-  be refused only when written, after the other steps had run. The wizard's and the daemon installer's
-  test modules put a shim for every harness CLI first on `PATH` and fail when
-  any test reaches one, through whatever API or child process; the
-  installer's uninstall test unwires through fake `claude` and `codex`
-  instead of the developer's own.
+- **The install wizard detects Claude Code's entry for the first time, from
+  HOME and without running `claude`** (install wizard, 2026-12-17). Detection
+  ran `claude mcp list --scope user`, an option `claude mcp list` does not
+  have: the command always failed, so the wizard never saw a velesdb-memory
+  entry in Claude Code and planned every Claude Code wiring as `absent`. It
+  ran whenever a `claude` was on `PATH`, even under `--no-cli-scan` and
+  whatever `--home` named. The entry is now read from `<home>/.claude.json`'s
+  top-level `mcpServers`, the user scope `claude mcp add --scope user` writes
+  and the same file the stdio rewire already merges from; a project's own
+  servers (under `projects`) are not the user scope. Detection runs no
+  program. What changes for a Claude Code user: the plan shows the entry
+  Claude Code really has, and in daemon mode an `http` entry already wired to
+  this daemon is left untouched instead of being removed and re-added. When
+  `--home` is the home of the account running the wizard and
+  `CLAUDE_CONFIG_DIR` is set, `.claude.json` is read from inside that
+  directory, where Claude Code keeps it; an explicit other `--home` ignores
+  the variable. A local-scope entry (`projects.<path>.mcpServers`, what
+  `claude mcp add` writes without `--scope`) takes precedence in its project
+  and is left as it is: the plan now warns about it, naming the projects.
+  "Already wired" now means wired to this daemon's
+  `https://127.0.0.1:<port>/mcp`, for every harness: an `http` or `sse` entry
+  pointing anywhere else, such as the previous port after `--port` changed, is
+  rewired, where any `http` entry used to count as wired whatever its URL. A
+  harness config the wizard cannot read — not UTF-8, not valid JSON or TOML,
+  or whose root or server table has the wrong type (a list in a hand-edited
+  Zed or OpenCode config) — is shown in the plan as refused, with the reason,
+  and `--apply` then refuses the whole plan before any step runs: no Ollama,
+  no binary, no daemon, no other harness. Such a file used to crash the wizard
+  with a traceback, or read as `absent` and be refused only when written,
+  after the other steps had run. A home directory whose path contains `%` or
+  `$` is scanned as it is: every config under it used to be skipped as an
+  unresolved variable, or had the `$NAME` in its path replaced by that
+  variable's value. The wizard's and the daemon installer's test modules put a
+  shim for every harness CLI first on `PATH` and fail when any test reaches
+  one, through whatever API or child process; the installer's uninstall test
+  unwires through fake `claude` and `codex` instead of the developer's own.
 
 - **A vector write behind an unreplayable WAL survives the next open** (core,
   2026-12-13). A `vectors.wal` in which the scan from its first byte
