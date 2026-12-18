@@ -600,8 +600,8 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// Layer-0 CSR refresh (#2075), taken by readers at query entry and at
     /// the end of a batch insert: rebuilds the snapshot once the nodes
     /// written since the last build reach the amortization threshold
-    /// (`csr_adjacency`'s module doc), otherwise costs one counter load.
-    /// An insert's own traversal never calls it.
+    /// (`csr_adjacency`'s module doc), otherwise costs the layers read lock
+    /// and a few loads. An insert's own traversal never calls it.
     #[inline]
     pub(in crate::index::hnsw) fn refresh_base_csr(&self) {
         if let Some(base) = self.layers.read().first() {

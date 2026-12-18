@@ -221,6 +221,16 @@ pub(crate) struct CsrStats {
     pub(crate) writes: u64,
 }
 
+/// The counters behind [`CsrStats`]: atomics, so a write under its list
+/// lock never takes a second lock to count itself.
+#[cfg(test)]
+#[derive(Debug, Default)]
+struct StatCounters {
+    builds: AtomicU64,
+    work: AtomicU64,
+    writes: AtomicU64,
+}
+
 /// Snapshot, epoch and per-node stamps of one layer. Upper layers hold no
 /// stamps and never build, so every call on them is a no-op.
 #[derive(Debug)]
@@ -236,7 +246,7 @@ pub(crate) struct CsrState {
     /// Serializes rebuilds so one reader does the O(N+E) work for all.
     build_lock: Mutex<()>,
     #[cfg(test)]
-    stats: Mutex<CsrStats>,
+    stats: StatCounters,
 }
 
 impl CsrState {
@@ -250,7 +260,7 @@ impl CsrState {
             dirty_nodes: AtomicU64::new(0),
             build_lock: Mutex::new(()),
             #[cfg(test)]
-            stats: Mutex::new(CsrStats::default()),
+            stats: StatCounters::default(),
         }
     }
 
@@ -274,9 +284,7 @@ impl CsrState {
             self.dirty_nodes.fetch_add(1, Ordering::Relaxed);
         }
         #[cfg(test)]
-        {
-            self.stats.lock().writes += 1;
-        }
+        self.stats.writes.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The published snapshot, if any. It may be older than some nodes:
@@ -300,7 +308,8 @@ impl CsrState {
     }
 
     /// Reader-side rebuild, when the nodes dirtied since the last build
-    /// reach the amortization threshold; otherwise a counter load.
+    /// reach the amortization threshold; otherwise a snapshot load and a
+    /// counter load.
     pub(crate) fn refresh(&self, lists: &[RwLock<Vec<NodeId>>]) {
         let covered = self
             .snapshot
@@ -348,9 +357,10 @@ impl CsrState {
     fn publish(&self, snapshot: CsrAdjacency) {
         #[cfg(test)]
         {
-            let mut stats = self.stats.lock();
-            stats.builds += 1;
-            stats.work += snapshot.slots();
+            self.stats.builds.fetch_add(1, Ordering::Relaxed);
+            self.stats
+                .work
+                .fetch_add(snapshot.slots(), Ordering::Relaxed);
         }
         self.snapshot.store(Some(Arc::new(snapshot)));
     }
@@ -365,7 +375,11 @@ impl CsrState {
     /// Rebuild accounting so far.
     #[cfg(test)]
     pub(crate) fn stats(&self) -> CsrStats {
-        *self.stats.lock()
+        CsrStats {
+            builds: self.stats.builds.load(Ordering::Relaxed),
+            work: self.stats.work.load(Ordering::Relaxed),
+            writes: self.stats.writes.load(Ordering::Relaxed),
+        }
     }
 }
 

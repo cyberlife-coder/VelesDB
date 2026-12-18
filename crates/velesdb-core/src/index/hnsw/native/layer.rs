@@ -165,8 +165,8 @@ impl Layer {
 
     /// Reader-side CSR rebuild (base layer only), taken at query entry: a
     /// rebuild runs once the nodes written since the last one reach the
-    /// amortization threshold, otherwise this is one counter load. Writers
-    /// never call it, so a write never pays the O(N+E) rebuild.
+    /// amortization threshold, otherwise this costs a few loads. Writers
+    /// never call it, so a write never pays the O(N + E) rebuild.
     pub(crate) fn refresh_csr(&self) {
         if self.base {
             self.csr.refresh(&self.neighbors);
@@ -174,7 +174,7 @@ impl Layer {
     }
 
     /// Forced CSR rebuild (base layer only): `remap_ids` and graph load —
-    /// the points that already pay O(N+E) themselves.
+    /// the points that already pay O(N + E) themselves.
     pub(crate) fn rebuild_csr(&self) {
         if !self.base {
             return;
