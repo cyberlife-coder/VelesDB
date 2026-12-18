@@ -2719,83 +2719,74 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one reader and validates the document: a JSON object whose `hooks` is an
   object of events, each a list of matcher groups holding a `hooks` list of
   handler objects (for Windsurf, a list of handlers with a `command` or
-  `powershell` string), any `command` a string. A document that breaks
-  this is refused with the file and its JSON path (`refusing registry
+  `powershell` string), any `command` a string, and no text UTF-8 cannot
+  write back (a lone surrogate such as `"\ud800"`, which used to end the
+  write in a `UnicodeEncodeError` traceback). A document that breaks this
+  is refused with the file and its JSON path (`refusing registry
   ~/.claude/settings.json: "hooks"."SessionStart" is an object, not a
-  list`), exit 1, before anything is written, in every mode. `--install`
-  and `--uninstall`, dry run or not, run every selected client's full
-  no-write check before any client is written — its registry document, its
-  destinations (a registry that is a directory or a link to nothing, a hook
-  tree that is a link or holds one, and for an install a directory to
-  create under a file or a broken link — an uninstall creates none, so a
-  client root that is a file or a link to nothing is a client with nothing
-  installed: `--uninstall` has nothing to do and `--check` reports its
-  hooks absent, as before; and a directory the mode writes in that the user
-  cannot write — review r6: it ended in a `PermissionError` traceback,
-  after `--client all` had written the earlier clients, while its dry run
-  passed) and, for an install, its source tree, checked as `--stage`
-  checks it (review r6: no committed `lib/common.sh`, a shared library
-  that is readable UTF-8 and composes; a malformed one used to fail only
-  once `~/.codex/hooks` had been created, and a dry run passed) — so `--client all`
-  writes nothing when a later client refuses (review r5: the destinations
-  were checked as each client was written, after the earlier ones), and
-  its dry run refuses what its real run refuses; the wizard's
-  `hooks <client>: FAILED` status carries the refusal. A write that fails
-  all the same (a full disk, a race) is refused by name —
-  `--install --client codex: Permission denied (~/.codex/hooks.json)` —
-  exit 1, and no later client is written. Foreign content of
-  the right shape (a handler without a `command`, such as a prompt hook) is
-  kept as before. **What to change:** fix or move a registry the installer
-  names, then run it again.
+  list`), exit 1, before anything is written, in every mode and for every
+  client `--client all` selects. `--install` and `--uninstall`, dry run or
+  not, run every selected client's full no-write check before any client
+  is written — its registry document; its destinations (a registry that is
+  a directory or a link to nothing, a hook tree that is a link or holds
+  one, for an install a directory to create under a file or a broken link,
+  and a directory the mode writes in that the user cannot write, which
+  ended in a `PermissionError` traceback after `--client all` had written
+  the clients before it, while the dry run passed); and its source tree,
+  checked as `--stage` checks it (no committed `lib/common.sh`, a shared
+  library that is readable UTF-8 and composes; a malformed one failed only
+  once the install had started writing). An uninstall creates no
+  directory, so a client root that is a file or a link to nothing is a
+  client with nothing installed: `--uninstall` has nothing to do and
+  `--check` reports its hooks absent. `--client all` therefore writes
+  nothing when a later client refuses (the destinations were checked as
+  each client was written, after the earlier ones), its dry run refuses
+  what its real run refuses, and the wizard's `hooks <client>: FAILED`
+  status carries the refusal. Foreign content of the right shape (a handler
+  without a `command`, such as a prompt hook) is kept. **What to change:**
+  fix or move a registry the installer names, then run it again.
 
 - **Agent hooks: the installer's client half is its own module** (tooling,
   2026-12-14). `scripts/sync-agent-hooks.py` had grown past the 500-line
   file budget. Each client's root, hook table and matchers, the handler the
   installer owns for an event, and the reading, merging and atomic writing
-  of the client's JSON registry now live in `scripts/agent_hooks_registry.py`,
-  which the installer imports from beside itself. The install wizard bundles
-  it (`BUNDLED_RESOURCES`), so the source bundle carries it and a PyInstaller
-  build takes it, and its imports, as hidden imports. Behaviour is unchanged:
-  every mode, run under a scratch HOME before and after the move, prints the
-  same output and leaves the same files. The checks read off a path before
-  anything is written there and the `--stage` build later moved, the same
-  way, to `scripts/agent_hooks_staging.py` (bundled alike). A copy of the
-  installer made by hand needs both modules beside it.
+  of the client's JSON registry live in `scripts/agent_hooks_registry.py`;
+  the checks read off a path before anything is written there, the
+  `--stage` build, and the wording of a failure live in
+  `scripts/agent_hooks_staging.py`. The installer imports both from beside
+  itself, and the install wizard bundles both (`BUNDLED_RESOURCES`), so the
+  source bundle carries them and a PyInstaller build takes them, and their
+  imports, as hidden imports. A copy of the installer made by hand needs
+  both modules beside it.
 
-- **Agent hooks: `--stage` honours `--dry-run` and `--client`** (tooling,
-  2026-12-14). `python3 scripts/sync-agent-hooks.py --stage DIR --dry-run`
-  wrote all four host trees, and `--stage DIR --client codex` staged every
-  host: `--stage` read neither option the usage text offers. A dry run now
-  refuses what a real run refuses, then prints `would stage <host>` for each
-  tree and writes nothing; `--client` names the one host staged, and without
-  it (or with `--client all`) every host is staged as before. `--install`,
-  `--uninstall` and `--check` still default to `claude`.
-  The host checks (a host source tree that is a directory, no committed
+- **Agent hooks: `--stage` honours `--dry-run` and `--client`, and leaves
+  `DIR` as it found it when it fails** (tooling, 2026-12-14).
+  `python3 scripts/sync-agent-hooks.py --stage DIR --dry-run` wrote all
+  four host trees, and `--stage DIR --client codex` staged every host:
+  `--stage` read neither option the usage text offers. Each host was
+  checked only as it was written, so a refusal of the third host left the
+  first two staged under `DIR`, and a missing source tree, a shared library
+  that could not be read, or a failed copy ended in a traceback with part
+  of `DIR` written. Now every selected host is checked before anything is
+  written: a host source tree that is a directory, no committed
   `lib/common.sh` under it, a shared library that is readable UTF-8 and
-  composes) ran only inside the writer, and a missing source tree or a
-  shared library that could not be read escaped as a traceback. A dry run therefore
-  reported success where the real run refused, and a real run that refused
-  the third host left the first two staged under `DIR`. Every selected host
-  is now validated before anything is written, in both modes: a dry run
-  refuses exactly what a real run refuses, and a refused real run leaves
-  `DIR` as it found it. That check also refuses, by name, a `DIR` (or, for
-  a new one, the nearest existing directory it is created in) that cannot
-  be written, and a link to nothing where a host tree goes. A real run that fails all the same part way (a
-  copy, a full disk, a move) leaves `DIR` as it found it too, by
-  construction (review r5): the trees are staged in a hidden `.staging-*`
-  directory inside `DIR` (a new `DIR` is created first) and moved into
-  place only once every host is staged, a failure undoes the moves and the
-  directories it created, and the `OSError` is a named refusal that says
-  `DIR` is as it was (or, if it could not be put back, says so), naming
-  the host tree being written under `DIR` (review r6: it said `(None)`;
-  review r7: it named the `.staging-*` path, gone by then). An interrupt (Ctrl-C) part way is undone the same way and then
-  ends the run as before; it used to leave the trees moved so far. Staging
-  inside `DIR` (review r6) means the moves never cross filesystems — a
-  `DIR` that is a mount point, such as a tmpfs, failed every move with
-  `EXDEV` when the staging directory sat beside it — and that only `DIR`,
-  or for a new `DIR` its nearest existing ancestor, must be writable: a
-  `DIR` whose parent cannot be written is no longer refused. The `--stage`
-  help says `--client` chooses the hosts.
+  composes, a `DIR` (or, for a new one, the nearest existing directory it
+  is created in) that can be written, and no link to nothing where a host
+  tree goes. A dry run refuses exactly what a real run refuses, then prints
+  `would stage <host> under DIR` for each tree and writes nothing;
+  `--client` names the one host staged, and without it (or with `--client
+  all`) every host is staged. `--install`, `--uninstall` and `--check`
+  still default to `claude`. A real run stages the trees in a hidden
+  `.staging-*` directory inside `DIR` (a new `DIR` is created first) and
+  moves them into place only once every host is staged, so the moves never
+  cross filesystems (a `DIR` that is a mount point, such as a tmpfs, stages
+  like any other) and only `DIR`, or for a new `DIR` its nearest existing
+  ancestor, must be writable. A failure part way (a copy, a full disk, a
+  move) undoes the moves and the directories it created and is a named
+  refusal, exit 1, that names the host tree under `DIR` and says `DIR` is
+  as it was; when `DIR` cannot be put back, the refusal says so and asks
+  you to look under it before staging again. An interrupt (Ctrl-C) part way is undone the same way and
+  then ends the run. The `--stage` help says `--client` chooses the hosts.
 
 - **Agent hooks: `--stage` with an empty path no longer installs** (tooling,
   2026-12-14). `python3 scripts/sync-agent-hooks.py --stage ""` — what the
@@ -2809,34 +2800,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   block instead of being followed by a copy into the hooks directory; a test
   replays both blocks with a failing `mktemp` and finds nothing written.
 
-- **Agent hooks: the installer says what it failed to write, what it
-  removed, and where `--client all` stopped** (tooling, 2026-12-18; review
-  r7). `scripts/sync-agent-hooks.py` described a failed write three ways:
-  it filled the error's file name in place, printed a `shutil.Error` from a
-  failed copy as its whole list of entries, and named the path the error
-  happened on, such as a `.staging-*` directory already removed. One
-  function (`describe_failure` in `scripts/agent_hooks_staging.py`) now
-  says it for `--install`, `--uninstall` and `--stage`: the error's own
-  reason (for a failed copy, the first file's, such as `No space left on
-  device`), then the destination you will look at. The mode a message names
-  is the one given: a `--check` that cannot read a registry says `--check`,
-  not `--install`. An install that fails writing the registry puts the hook
-  tree back as it was, and a registry write that fails (install or
-  uninstall) leaves the registry's directory byte for byte as it was: the
-  `.velesdb-backup` it had just written is removed, and a backup that was
-  already there is kept as it was, where it used to be overwritten with the
-  current registry (review r8). `--client all` stopped by a failure now lists,
-  after the refusal, the clients installed (or uninstalled), the one rolled
-  back or left part way, and those not attempted. `--check` refuses a
-  shared library that is malformed or not UTF-8 by name, as an install
-  does, instead of ending in a traceback. `--uninstall` leaves a registry
-  holding no entry of ours alone (no rewrite, no `.velesdb-backup`), needs
-  write access only where something of ours is, and reports what it
-  removed — `removed N shipped hook file(s)` and `removed M entr(y/ies)`
-  with the registry's full path, or `nothing to remove` — instead of the
-  counts it would have removed. A missing hook source tree reads the same
-  in every mode: `<path> is not a directory: the repository has no <host>
-  hook tree`.
+- **Agent hooks: the installer says what it failed to write, undoes it or
+  names what it left, and never runs beside another run** (tooling,
+  2026-12-18). In 8.2.0 an `OSError` in any mode of
+  `scripts/sync-agent-hooks.py` — a full disk, a permission, a file removed
+  under it — ended in a Python traceback, after `--client all` had written
+  the clients before it; an install whose registry write failed kept the
+  new hook tree; a registry write that failed left the `.velesdb-backup`
+  overwritten with the current registry; an uninstall printed the
+  counts it would remove, not what it removed; an uninstall without the
+  repository's hook source tree removed the registry entries and the
+  composed `lib/common.sh` only, left the other hook files, and exited 0;
+  and two runs at once could interleave, ending in a traceback with one
+  client half written. Now:
+  - A failed read or write is one message, exit 1, in `--install`,
+    `--uninstall` and `--check`: the mode and client given, the error's own reason (for a failed copy, the first
+    file's, such as `No space left on device`, without its path or error
+    code, on Windows as on POSIX), then the destination you will look at —
+    `--install --client codex: Permission denied (~/.codex/hooks.json)`. No
+    later client is written. A `--check` that cannot read a file says so as
+    `--check --client <client>: <reason> (<path>)`.
+  - A failed install is undone: the hook tree is put back with its
+    `LOCAL.md`, and the registry's directory is left as it was (the
+    `.velesdb-backup` written for this run is removed, and one that was
+    already there is kept as it was). An uninstall rewrites the registry
+    first, undone the same way when it fails; a failure removing the hook
+    files after it is reported as `left part way`. When undoing fails too, the message
+    adds `undoing it failed too: <reason> (<path>)` and names every file
+    left behind — the kept backup, a fresh `.velesdb-backup`, a staged
+    registry, the `.previous-*` hook tree with `LOCAL.md` — and the client
+    is listed as `left part way`, never as rolled back.
+  - `--client all` stopped by a failure lists, after the message, the
+    clients done (`installed`, `uninstalled` or `checked`), the one that
+    failed (`rolled back`, `unchanged` when nothing was written or a read
+    failed, or `left part way` with what it left), and those not reached
+    (`not attempted`, or for `--check`, `not checked`).
+  - Cleanup after a write has succeeded is best effort: a backup or a
+    previous hook tree that cannot be removed never undoes the write; the
+    run exits 0 and prints `left behind, could not be removed: <reason>
+    (<path>)`.
+  - `--uninstall` leaves a registry holding no entry of ours alone (no
+    rewrite, no `.velesdb-backup`), needs write access only where something
+    of ours is, and reports what it removed — `removed N shipped hook
+    file(s)` and `removed M entr(y/ies)` with the registry's full path, or
+    `nothing to remove`. Without the repository's hook source tree it
+    removes nothing and refuses, exit 1: `<path> is not a directory: the
+    repository has no <host> hook tree: the hook files an install put in
+    place cannot be named without it, so nothing was removed`. The other
+    modes refuse a missing source tree with the same first sentence.
+  - `--check` refuses a shared library that is malformed or not UTF-8 by
+    name before comparing anything, as an install does; one that was not
+    UTF-8 ended it in a traceback.
+  - Two runs never interleave: each holds an advisory lock (`flock`) on
+    HOME and on each client root outside it (or the nearest directory of
+    it that exists) — exclusive for `--install`
+    and `--uninstall`, shared for `--check` — and waits for the other to
+    finish. Where `flock` is unavailable (Windows), runs are not locked.
 
 - **Integrations: the tables and test commands say what the packages do**
   (integrations, 2026-12-14). `integrations/README.md` described payloads

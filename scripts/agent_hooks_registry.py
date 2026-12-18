@@ -24,6 +24,35 @@ import sys
 import tempfile
 from pathlib import Path
 
+
+class WriteFailed(Exception):
+    """A write that failed, and where it left what it wrote.
+
+    `path` is the destination the user knows. `undone` says that what was
+    there before is back as it was. When it is not, `leftovers` names every
+    file or directory the failed write left behind, and `restore` is the
+    error that kept the put-back from finishing, with the path it was
+    putting back (`None` when nothing failed but the put-back could not be
+    complete). `unchanged` marks a failure before anything was written (a
+    read). The write's own error is the cause (`raise WriteFailed(...) from
+    error`).
+    """
+
+    def __init__(
+        self,
+        path: Path,
+        undone: bool,
+        leftovers: "tuple[Path, ...]" = (),
+        restore: "tuple[BaseException, Path] | None" = None,
+        unchanged: bool = False,
+    ) -> None:
+        super().__init__(str(path))
+        self.path = path
+        self.undone = undone and not leftovers
+        self.leftovers = tuple(leftovers)
+        self.restore = restore
+        self.unchanged = unchanged
+
 REPO = Path(__file__).resolve().parents[1]
 
 SOURCE = REPO / "integrations" / "agent-hooks" / "claude-code" / "hooks"
@@ -334,7 +363,7 @@ def _load_settings(client: str) -> "tuple[str | None, dict]":
     except (OSError, UnicodeDecodeError) as exc:
         problem = f"the document cannot be read ({exc})"
     else:
-        problem = _document_problem(document, client)
+        problem = _document_problem(document, client) or _unwritable_text(document)
     if problem is None:
         return None, document
     return (
@@ -355,6 +384,20 @@ def _not(where: str, value: object, wanted: str) -> str:
         name for kinds, name in _JSON_KINDS if isinstance(value, kinds)
     )
     return f"{where} is {kind}, not {wanted}"
+
+
+def _unwritable_text(document: object) -> "str | None":
+    """A string the document holds that cannot be written back as UTF-8: a
+    lone surrogate, which JSON's `\\ud800` escape reads but no file holds."""
+    try:
+        json.dumps(document, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError as exc:
+        found = exc.object[exc.start:exc.end]
+        return (
+            f"the document holds a lone surrogate ({found.encode('unicode_escape').decode()}), "
+            "which UTF-8 cannot encode, so it could not be written back"
+        )
+    return None
 
 
 def _document_problem(document: object, client: str) -> "str | None":
@@ -518,7 +561,7 @@ def foreign_entries(entries: list, client: str = "claude") -> list:
     return groups
 
 
-def write_settings(document: dict, client: str = "claude") -> None:
+def write_settings(document: dict, client: str = "claude") -> "list[tuple[Path, OSError]]":
     """Back up, then replace atomically; a failure changes nothing.
 
     The document is serialized consistently with two-space indentation and a
@@ -526,8 +569,15 @@ def write_settings(document: dict, client: str = "claude") -> None:
     Existing permissions are preserved; a new registry starts private (0600).
     The backup and the new document are written in full beside the registry
     before either is renamed into place, and a rename that fails undoes the
-    other: the registry's directory is then as it was, byte for byte (no new
-    `.velesdb-backup`, and a backup that was there kept as it was).
+    other: the registry's directory is then as it was (no new
+    `.velesdb-backup`, and a backup that was there kept as it was). When
+    the undoing fails too, `WriteFailed` names every file it left, with the
+    write's own error as its cause.
+
+    Returns:
+        What could not be removed once the new registry was in place (the
+        backup that was there, set aside): each path, with its error. The
+        write itself stands; a leftover never rolls it back.
     """
     registry = settings_path(client)
     path = settings_write_target(client)
@@ -541,12 +591,37 @@ def write_settings(document: dict, client: str = "claude") -> None:
         # mkstemp creates mode 0600 before the first byte is written, avoiding
         # a transient world-readable registry under a permissive umask.
         staged.insert(0, _staged(path, "staging", mode, text.encode("utf-8")))
-        _rename_into_place(path, *staged)
-    finally:
-        for leftover in staged:
-            leftover.unlink(missing_ok=True)
+        left = _rename_into_place(registry, path, *staged)
+    except BaseException as error:
+        stuck = _removed(staged)
+        if isinstance(error, Exception):
+            _raise_with_leftovers(registry, error, stuck)
+        raise
     if registry.is_symlink() and not registry.samefile(path):
         raise SystemExit(f"registry symlink changed during update: {registry}")
+    return left
+
+
+def _raise_with_leftovers(registry: Path, error: Exception, stuck: "list[tuple[Path, OSError]]") -> None:
+    """Raise ERROR as a `WriteFailed` naming what it left, when it left anything."""
+    if not stuck and not isinstance(error, WriteFailed):
+        return
+    paths = tuple(path for path, _error in stuck)
+    if isinstance(error, WriteFailed):
+        raise WriteFailed(error.path, False, error.leftovers + paths, error.restore) from error.__cause__
+    raise WriteFailed(registry, False, paths, (stuck[0][1], stuck[0][0])) from error
+
+
+def _removed(paths: "list[Path]") -> "list[tuple[Path, OSError]]":
+    """Remove each of PATHS that is there, as far as it goes: those that
+    could not be removed, with their errors."""
+    stuck = []
+    for path in paths:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            stuck.append((path, exc))
+    return stuck
 
 
 def _staged(path: Path, kind: str, mode: int, content: bytes) -> Path:
@@ -563,28 +638,41 @@ def _staged(path: Path, kind: str, mode: int, content: bytes) -> Path:
     return staging
 
 
-def _rename_into_place(path: Path, staging: Path, backup_staging: "Path | None" = None) -> None:
+def _rename_into_place(
+    registry: Path, path: Path, staging: Path, backup_staging: "Path | None" = None
+) -> "list[tuple[Path, OSError]]":
     """Rename BACKUP_STAGING onto PATH's backup and STAGING onto PATH, both
     or neither: when one fails, the backup that was there is put back (or
-    the new one removed) before the error is raised again."""
+    the new one removed) before the error is raised again. Returns what
+    could not be removed once both are in place (`write_settings`)."""
     if backup_staging is None:
         os.replace(staging, path)
-        return
+        return []
     backup = path.with_name(path.name + ".velesdb-backup")
     kept = _set_aside(backup)
     try:
         os.replace(backup_staging, backup)
         os.replace(staging, path)
-    except BaseException:
+    except BaseException as error:
+        _put_backup_back(registry, error, backup, kept)
+        raise
+    return _removed([kept] if kept is not None else [])
+
+
+def _put_backup_back(registry: Path, error: BaseException, backup: Path, kept: "Path | None") -> None:
+    """Put back the backup that was there (or remove the new one) after
+    ERROR; when that fails too, raise a `WriteFailed` naming what is left
+    (an interrupt is raised again as it was)."""
+    try:
         if kept is not None:
             os.replace(kept, backup)
         else:
             backup.unlink(missing_ok=True)
-        raise
-    if kept is not None:
-        kept.unlink()
-
-
+    except OSError as restore_error:
+        if not isinstance(error, Exception):
+            return
+        left = tuple(found for found in (backup, kept) if found is not None and os.path.lexists(found))
+        raise WriteFailed(registry, False, left, (restore_error, backup)) from error
 def _set_aside(backup: Path) -> "Path | None":
     """Move an existing BACKUP (a file or a link, as it is) to a new hidden
     name beside it, and return that name; `None` when there is none."""

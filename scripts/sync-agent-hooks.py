@@ -105,11 +105,15 @@ from agent_hooks_registry import (  # noqa: E402,F401
     write_settings,
 )
 from agent_hooks_staging import (  # noqa: E402
+    Leftovers,
     WriteFailed,
-    describe_failure,
+    held,
+    leftover_report,
+    nearest_existing,
     replace_tree,
     stage_all,
     stage_refusal,
+    stopped_report,
     unusable_path,
     unwritable_path,
 )
@@ -217,10 +221,10 @@ def host_refusal(client: str) -> "str | None":
     `lib/common.sh` under it would mean two sources of truth; the shared
     library must be readable UTF-8 and well formed, or it cannot be composed.
     """
-    source = source_for(client)
-    if not source.is_dir():
-        return f"{source} is not a directory: the repository has no {HOST_DIRS[client]} hook tree"
-    committed = source / "lib" / "common.sh"
+    missing = source_refusal(client)
+    if missing is not None:
+        return missing
+    committed = source_for(client) / "lib" / "common.sh"
     if committed.exists():
         return (
             f"{committed} must not exist — lib/common.sh is composed from "
@@ -234,6 +238,15 @@ def host_refusal(client: str) -> "str | None":
     except (OSError, UnicodeDecodeError) as exc:
         reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
         return f"{SHARED_LIB} cannot be read ({reason}): lib/common.sh is composed from it"
+    return None
+
+
+def source_refusal(client: str) -> "str | None":
+    """Why the repository has no hook tree for CLIENT, or None: the one
+    check of it, for every mode (an uninstall names what it removes from it)."""
+    source = source_for(client)
+    if not source.is_dir():
+        return f"{source} is not a directory: the repository has no {HOST_DIRS[client]} hook tree"
     return None
 
 
@@ -288,12 +301,13 @@ def extra_installed_files(client: str = "claude") -> "list[str]":
     return sorted(present - set(source_files(client)) - set(LOCAL_FILES))
 
 
-def install_scripts(client: str = "claude", then: "Callable[[], None] | None" = None) -> None:
+def install_scripts(client: str = "claude", then: "Callable[[], Leftovers] | None" = None) -> Leftovers:
     """Replace CLIENT's hook tree by rename, carrying the local layer across,
     then run THEN (the registry write) with the new tree in place; a failure
-    of either puts back what was there (`replace_tree`)."""
+    of either puts back what was there (`replace_tree`). Returns what could
+    not be removed once both were in place."""
     target = hooks_write_target(client)
-    replace_tree(target, lambda staging: _stage_with_local_layer(client, target, staging), then)
+    return replace_tree(target, lambda staging: _stage_with_local_layer(client, target, staging), then)
 
 
 def _stage_with_local_layer(client: str, target: Path, staging: Path) -> None:
@@ -405,13 +419,21 @@ def _written_directories(client: str, installing: bool) -> "list[Path]":
     """
     registry, tree = settings_write_target(client), hooks_target(client)
     if not installing:
-        ours = registry.is_file() and our_entry_count(read_settings(client), client) > 0
-        files = {(tree / name).parent for name in installed_shipped_files(client)}
-        return ([registry.parent] if ours else []) + sorted(files)
+        return _uninstalled_directories(client, registry, tree)
     found = [registry.parent, tree.parent]
     if tree.is_dir():
         found += [tree, *(path for path in tree.rglob("*") if path.is_dir())]
     return found
+
+
+def _uninstalled_directories(client: str, registry: Path, tree: Path) -> "list[Path]":
+    """Where an uninstall of CLIENT writes: beside a registry holding an
+    entry of ours (a document that cannot be used is refused by name,
+    `settings_refusal`, never read here), and beside each shipped file."""
+    readable = registry.is_file() and settings_refusal(client) is None
+    ours = readable and our_entry_count(read_settings(client), client) > 0
+    files = {(tree / name).parent for name in installed_shipped_files(client)}
+    return ([registry.parent] if ours else []) + sorted(files)
 
 
 @contextlib.contextmanager
@@ -524,17 +546,26 @@ def run_install(dry_run: bool, client: str = "claude") -> int:
     if dry_run:
         _print_install_plan(client, drifted + absent, extras, extra_entries)
         return 0
-    install_scripts(client, then=lambda: _register(client))
+    left = install_scripts(client, then=lambda: _register(client))
     for _event, script in hooks_for(client):
         print(f"  installed {script}")
     print(f"  reconciled {len(hooks_for(client))} entr(y/ies) in {settings_path(client).name}")
+    _say_leftovers(left)
     return 0
 
 
-def _register(client: str) -> None:
-    """Write CLIENT's entries into its registry: the second half of an install."""
-    with _writing(settings_path(client)):
-        write_settings(merge_entries(read_settings(client), client), client)
+def _register(client: str) -> Leftovers:
+    """Write CLIENT's entries into its registry: the second half of an install.
+    An `OSError` from `write_settings` left the registry as it was; one
+    whose undoing failed is a `WriteFailed` naming what it left."""
+    with _writing(settings_path(client), undone=True):
+        return write_settings(merge_entries(read_settings(client), client), client)
+
+
+def _say_leftovers(left: Leftovers) -> None:
+    """Name what a run that succeeded could not remove: it stands, and those are left."""
+    for line in leftover_report(left):
+        print(line)
 
 
 def run_uninstall(dry_run: bool, client: str = "claude") -> int:
@@ -551,12 +582,14 @@ def run_uninstall(dry_run: bool, client: str = "claude") -> int:
                 print(f"  would preserve machine-local {name}")
         return 0
     # A registry holding none of ours is not rewritten, nor backed up.
+    left: Leftovers = []
     if entries:
         with _writing(registry, undone=True):
-            write_settings(strip_entries(document, client), client)
+            left = write_settings(strip_entries(document, client), client)
     with _writing(target):
         uninstall_scripts(client)
     _say_removal("removed", files, entries, target, registry)
+    _say_leftovers(left)
     return 0
 
 
@@ -622,7 +655,18 @@ def _client_refusals(client: str, installing: bool) -> "list[str]":
     found = [settings_refusal(client), _unsafe_destination(client, installing)]
     if installing:
         found.append(host_refusal(client) or _jq_refusal())
+    else:
+        found.append(_uninstall_source_refusal(client))
     return [message for message in found if message is not None]
+
+
+def _uninstall_source_refusal(client: str) -> "str | None":
+    """An uninstall removes the files the repository ships for CLIENT, named
+    from its source tree: without one it cannot tell which, and removes none."""
+    missing = source_refusal(client)
+    if missing is None:
+        return None
+    return f"{missing}: the hook files an install put in place cannot be named without it, so nothing was removed"
 
 
 def write_refusals(clients: "tuple[str, ...]", installing: bool) -> "list[str]":
@@ -663,12 +707,6 @@ def chosen_clients(client: "str | None", default: str) -> "tuple[str, ...]":
 
 #: The modes, as parsed. A message names its mode as `--<mode>`.
 MODES = ("check", "install", "uninstall", "stage")
-#: Where each client of `--client all` stands once a write failed: those
-#: done, the failed one (put back as it was, or not), those not reached.
-STOPPED = {
-    "install": ("installed", "rolled back", "left part way"),
-    "uninstall": ("uninstalled", "unchanged", "left part way"),
-}
 
 
 def parse_arguments(argv: "list[str] | None") -> argparse.Namespace:
@@ -704,6 +742,21 @@ def main(argv: "list[str] | None" = None) -> int:
     if args.mode == "stage":
         return run_stage(args.stage, chosen_clients(args.client, "all"), args.dry_run)
     clients = chosen_clients(args.client, "claude")
+    with held(lock_directories(clients), exclusive=args.mode != "check"):
+        return _run_clients(args, clients)
+
+
+def lock_directories(clients: "tuple[str, ...]") -> "set[Path]":
+    """The directories a run on CLIENTS locks (`held`): HOME, which every run
+    with it shares and none creates, and the nearest existing directory of
+    each client root outside it (`CODEX_HOME`, `DEVIN_CONFIG_HOME`)."""
+    home = nearest_existing(Path.home())
+    outside = (client_root(client) for client in clients)
+    return {home} | {nearest_existing(root) for root in outside if home not in (root, *root.parents)}
+
+
+def _run_clients(args: argparse.Namespace, clients: "tuple[str, ...]") -> int:
+    """Refuse, or run the mode on each of CLIENTS until one fails."""
     refused = check_refusals(clients) if args.mode == "check" else write_refusals(clients, args.mode == "install")
     if refused:
         return 1
@@ -714,9 +767,9 @@ def main(argv: "list[str] | None" = None) -> int:
         try:
             results.append(_run_client(args, client))
         except OSError as exc:
-            # Checked before any client was written, a write can still fail
-            # (a full disk, a race): it is named, and no later client is written.
-            _say_stopped(args.mode, clients, index, WriteFailed(_read_path(exc, client), True), exc)
+            # A read that failed (a race, a permission): nothing was written
+            # for CLIENT, and no later client is written.
+            _say_stopped(args.mode, clients, index, WriteFailed(_read_path(exc, client), True, unchanged=True), exc)
             return 1
         except WriteFailed as failed:
             _say_stopped(args.mode, clients, index, failed, failed.__cause__)
@@ -730,19 +783,9 @@ def _read_path(exc: OSError, client: str) -> Path:
 
 
 def _say_stopped(mode: str, clients: "tuple[str, ...]", index: int, failed: WriteFailed, cause) -> None:
-    """Name the failure that stopped CLIENTS at INDEX; for several clients
-    written to, where each one stands."""
-    print(f"--{mode} --client {clients[index]}: {describe_failure(cause, failed.path)}", file=sys.stderr)
-    if len(clients) < 2 or mode not in STOPPED:
-        return
-    done, undone, left = STOPPED[mode]
-    for label, names in (
-        (done, clients[:index]),
-        (undone if failed.undone else left, clients[index:index + 1]),
-        ("not attempted", clients[index + 1:]),
-    ):
-        if names:
-            print(f"  {label}: {', '.join(names)}", file=sys.stderr)
+    """Name the failure that stopped CLIENTS at INDEX (`stopped_report`)."""
+    for line in stopped_report(mode, clients, index, failed, cause):
+        print(line, file=sys.stderr)
 
 
 def _run_client(args: argparse.Namespace, client: str) -> int:

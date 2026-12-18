@@ -4,8 +4,9 @@ a failed write is told.
 The path half of `sync-agent-hooks.py`: the checks read off a path before
 anything is written there (`unusable_path`, `unwritable_path`), the
 `--stage DIR` build that leaves `DIR` as it found it when it fails part
-way, and the one description of a write that failed (`describe_failure`,
-`WriteFailed`), for every mode. The installer owns the host trees and the
+way, the one description of a write that failed (`describe_failure`,
+`WriteFailed`, `stopped_report`), for every mode, and the advisory lock a
+run holds (`held`). The installer owns the host trees and the
 composed library, so the build takes the function that stages one host
 (`build`) from it; this module imports only the client table. It ships beside the installer (in a
 checkout, the source bundle and the packaged wizard alike:
@@ -16,24 +17,20 @@ from __future__ import annotations
 
 import contextlib
 import os
-import re
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable, Iterator
 
-from agent_hooks_registry import HOST_DIRS
+from agent_hooks_registry import HOST_DIRS, WriteFailed
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows has no flock: runs are not locked there
+    fcntl = None  # type: ignore[assignment]
 
-class WriteFailed(Exception):
-    """A write that failed: the destination the user knows (`path`), and
-    whether what was there before is back as it was (`undone`). The error
-    itself is the cause (`raise WriteFailed(...) from error`)."""
-
-    def __init__(self, path: Path, undone: bool) -> None:
-        super().__init__(str(path))
-        self.path = path
-        self.undone = undone
+#: What a run left that it could not remove, each with its error.
+Leftovers = "list[tuple[Path, OSError]]"
 
 
 def describe_failure(exc: BaseException, path: Path) -> str:
@@ -56,16 +53,44 @@ def _reason(exc: BaseException) -> str:
     return str(exc) or type(exc).__name__
 
 
-#: How `copytree` writes an entry's error: `str()` of the `OSError`.
-_ENTRY_REASON = re.compile(r"\[Errno -?\d+\] ([^:]+)")
-
-
 def _first_entry_reason(exc: shutil.Error) -> str:
+    """The reason of a `shutil.Error`'s first entry, read off the entry.
+
+    `copytree` records each file it could not copy as `(src, dst, reason)`,
+    the reason being `str()` of the `OSError` — `[Errno 28] No space left
+    on device: '<dst>'` on POSIX, `[WinError 5] Access is denied: '<dst>'`
+    on Windows. The reason is what is left once the bracketed code and the
+    entry's own paths are cut, whatever the platform wrote, so a staging
+    path never reaches the message.
+    """
     entries = exc.args[0] if exc.args and isinstance(exc.args[0], list) else []
     if not entries or not isinstance(entries[0], tuple) or len(entries[0]) != 3:
         return str(exc)
-    found = _ENTRY_REASON.match(str(entries[0][2]))
-    return found.group(1) if found else str(entries[0][2])
+    source, destination, reason = entries[0]
+    if isinstance(reason, OSError):
+        return reason.strerror or str(reason)
+    return _without_code(_without_path(str(reason), (str(destination), str(source))))
+
+
+def _without_path(text: str, paths: "tuple[str, ...]") -> str:
+    """TEXT without a trailing `: '<path>'` naming one of PATHS (or any path
+    once those are tried: what follows the last `: '`)."""
+    for path in paths:
+        for written in (repr(path), f"'{path}'", f'"{path}"'):
+            if text.endswith(f": {written}"):
+                return text[: -len(written) - 2]
+    for quote in ("'", '"'):
+        cut = text.rfind(f": {quote}")
+        if cut > 0 and text.endswith(quote):
+            return text[:cut]
+    return text
+
+
+def _without_code(text: str) -> str:
+    """TEXT without a leading bracketed error code (`[Errno 28] `, `[WinError 5] `)."""
+    if text.startswith("[") and "] " in text:
+        return text.split("] ", 1)[1]
+    return text
 
 
 def nearest_existing(target: Path) -> Path:
@@ -159,8 +184,8 @@ def stage_all(
 
 
 def replace_tree(
-    target: Path, build: "Callable[[Path], None]", then: "Callable[[], None] | None" = None
-) -> None:
+    target: Path, build: "Callable[[Path], None]", then: "Callable[[], Leftovers | None] | None" = None
+) -> Leftovers:
     """Replace `target` by the tree `build` makes, by rename, then run `then`
     with the new tree in place.
 
@@ -169,14 +194,20 @@ def replace_tree(
     the tree it replaced, or nothing at all (the directories made for the
     new one included). A failed write is raised as `WriteFailed`, naming
     `target` (or what `then` named) and whether the put-back worked; when
-    it did not, the replaced tree is kept beside `target` for recovery. An
+    it did not, every path it left is named (the replaced tree is kept
+    beside `target` for recovery), with the error that stopped it. An
     interrupt is raised again as it was.
+
+    Returns:
+        What could not be removed once the new tree was in place (the tree
+        it replaced, and what `then` returns): the write itself stands.
     """
     existed = os.path.lexists(target)
     created = missing_directories(target.parent)
     staging = target.parent / f".{target.name}.staging-{os.getpid()}"
     previous = target.parent / f".{target.name}.previous-{os.getpid()}"
     swapped = False
+    left: Leftovers = []
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         for leftover in (staging, previous):
@@ -187,37 +218,67 @@ def replace_tree(
         os.replace(staging, target)
         swapped = True
         if then is not None:
-            then()
+            left = list(then() or [])
     except BaseException as exc:
         shutil.rmtree(staging, ignore_errors=True)
         failed = _as_write_failure(exc, target, _put_back(target, previous, swapped, existed, created))
         if failed is None:
             raise
         raise failed from (exc.__cause__ if isinstance(exc, WriteFailed) else exc)
-    shutil.rmtree(previous, ignore_errors=True)
+    return _removed_tree(previous) + left
 
 
-def _as_write_failure(exc: BaseException, target: Path, undone: bool) -> "WriteFailed | None":
-    """EXC as the `WriteFailed` it reports, now that the put-back is known."""
+def _removed_tree(tree: Path) -> Leftovers:
+    """Remove TREE when it is there; `[(TREE, error)]` when it could not be."""
+    try:
+        if os.path.lexists(tree):
+            shutil.rmtree(tree)
+    except OSError as exc:
+        return [(tree, exc)]
+    return []
+
+
+#: What `_put_back` leaves: the paths, and the error that stopped it.
+PutBack = "tuple[list[Path], tuple[BaseException, Path] | None]"
+
+
+def _as_write_failure(exc: BaseException, target: Path, put_back: PutBack) -> "WriteFailed | None":
+    """EXC as the `WriteFailed` it reports, now that the put-back is known:
+    undone only when both it and what `then` raised were."""
+    leftovers, restore = put_back
     if isinstance(exc, WriteFailed):
-        return WriteFailed(exc.path, undone)
-    return WriteFailed(target, undone) if isinstance(exc, OSError) else None
+        return WriteFailed(exc.path, exc.undone, exc.leftovers + tuple(leftovers), exc.restore or restore)
+    return WriteFailed(target, True, tuple(leftovers), restore) if isinstance(exc, OSError) else None
 
 
-def _put_back(target: Path, previous: Path, swapped: bool, existed: bool, created: "list[Path]") -> bool:
-    """Put back what `replace_tree` found at `target`; whether it now is.
+def _put_back(target: Path, previous: Path, swapped: bool, existed: bool, created: "list[Path]") -> PutBack:
+    """Put back what `replace_tree` found at `target`; what it could not.
 
     The new tree goes once it was swapped in (a tree that appeared there
     otherwise is not ours, and the replaced one then stays beside it), the
     replaced tree comes back, and the directories made for the new one go.
+    Returns every path still left — the replaced tree, the new one, a
+    directory made for it — and the error that stopped the put-back.
     """
-    if swapped:
-        shutil.rmtree(target, ignore_errors=True)
-    if previous.exists() and not os.path.lexists(target):
-        with contextlib.suppress(OSError):
+    restore = _swapped_back(target, previous, swapped)
+    _remove_directories(created)
+    left = [previous] if previous.exists() else []
+    if swapped and os.path.lexists(target) and (left or not existed):
+        left.append(target)
+    return left + [path for path in created if os.path.lexists(path)], restore
+
+
+def _swapped_back(target: Path, previous: Path, swapped: bool) -> "tuple[BaseException, Path] | None":
+    """Remove the new tree (once swapped in) and rename the replaced one
+    back; the error that stopped it, with `target`, or `None`."""
+    try:
+        if swapped:
+            shutil.rmtree(target)
+        if previous.exists() and not os.path.lexists(target):
             os.replace(previous, target)
-    gone = _remove_directories(created)
-    return gone and os.path.lexists(target) == existed and not previous.exists()
+    except OSError as exc:
+        return exc, target
+    return None
 
 
 def _remove_directories(created: "list[Path]") -> bool:
@@ -263,3 +324,89 @@ def _stage_failure(
     if _listing(target) == found and (found is not None or not os.path.lexists(target)):
         return f"--stage {target}: {reason}: nothing was staged: {target} is as it was"
     return f"--stage {target}: {reason}, and {target} could not be put back as it was: look under it before staging again"
+
+
+#: Where each client of a run stands once one stopped it, by its outcome:
+#: done, put back as it was, never written, left part way, not reached.
+STOPPED = {
+    "install": ("installed", "rolled back", "unchanged", "left part way", "not attempted"),
+    "uninstall": ("uninstalled", "unchanged", "unchanged", "left part way", "not attempted"),
+    "check": ("checked", "not checked", "not checked", "not checked", "not checked"),
+}
+
+
+def stopped_report(mode: str, clients: "tuple[str, ...]", index: int, failed: WriteFailed, cause) -> "list[str]":
+    """The lines that name the failure that stopped CLIENTS at INDEX.
+
+    The error and the destination; when the put-back failed too, its error
+    and every path it left, under "left part way" (for one client as for
+    several); and, for several clients, where each one stands.
+    """
+    lines = [f"--{mode} --client {clients[index]}: {describe_failure(cause, failed.path)}"]
+    if failed.restore is not None:
+        lines.append(f"  undoing it failed too: {describe_failure(*failed.restore)}")
+    if len(clients) > 1 or failed.leftovers:
+        lines += _standings(STOPPED[mode], clients, index, failed)
+    return lines
+
+
+def _standings(labels: "tuple[str, ...]", clients: "tuple[str, ...]", index: int, failed: WriteFailed) -> "list[str]":
+    """Where each client stands, one line per label, the failed one's
+    leftovers named with it."""
+    done, undone, unchanged, left, unreached = labels
+    stood = unchanged if failed.unchanged else undone if failed.undone else left
+    standing = {}
+    for label, names in ((done, clients[:index]), (stood, [_named_with_leftovers(clients[index], failed)]),
+                         (unreached, clients[index + 1:])):
+        standing.setdefault(label, []).extend(names)
+    return [f"  {label}: {', '.join(names)}" for label, names in standing.items() if names]
+
+
+def _named_with_leftovers(client: str, failed: WriteFailed) -> str:
+    if not failed.leftovers:
+        return client
+    return f"{client} (left behind: {', '.join(str(path) for path in failed.leftovers)})"
+
+
+def leftover_report(left: Leftovers) -> "list[str]":
+    """The lines that name what a run that succeeded could not remove."""
+    return [f"  left behind, could not be removed: {describe_failure(error, path)}" for path, error in left]
+
+
+@contextlib.contextmanager
+def held(directories: "Iterable[Path]", exclusive: bool) -> Iterator[None]:
+    """Hold an advisory lock on each of DIRECTORIES for the block: exclusive
+    for a run that writes, shared for one that reads.
+
+    Two runs that write never interleave (an uninstall removing the tree an
+    install is renaming into place); a check never reads a half-written
+    install. The locks are taken in one order, so two runs cannot each hold
+    one the other waits for. Where the platform has no `flock` (Windows),
+    or a directory cannot be opened, the run is not locked.
+    """
+    descriptors = []
+    try:
+        for directory in sorted(set(directories), key=str):
+            descriptor = _locked(directory, exclusive)
+            if descriptor is not None:
+                descriptors.append(descriptor)
+        yield
+    finally:
+        for descriptor in reversed(descriptors):
+            os.close(descriptor)
+
+
+def _locked(directory: Path, exclusive: bool) -> "int | None":
+    """A descriptor of DIRECTORY holding its lock, or `None` where none can be held."""
+    if fcntl is None:
+        return None
+    try:
+        descriptor = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    except OSError:
+        return None
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
