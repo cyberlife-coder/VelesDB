@@ -15,7 +15,6 @@ from __future__ import annotations
 import datetime
 import re
 import unittest
-from pathlib import Path
 
 from scripts.tests.test_bump_version import SCRIPTS, bump
 

@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import unittest
 
-from scripts.tests.curl_openapi_fixture import BAD, GOOD, REPO_ROOT, SPEC, UNKNOWN, URL, Verdicts, fence, guard, page_verdicts, run, tree
+from scripts.tests.curl_openapi_fixture import BAD, GOOD, REPO_ROOT, SPEC, UNKNOWN, URL, Verdicts, fence, page_verdicts, run, tree
 from scripts.tests.curl_openapi_lexed_cases import (  # noqa: F401  (collected by discovery)
     BrokenBlockTests,
     CommandWordTests,

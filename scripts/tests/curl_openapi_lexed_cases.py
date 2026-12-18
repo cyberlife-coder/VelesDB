@@ -418,7 +418,7 @@ class RequestTests(Verdicts):
 
     def test_the_method_defaults_to_post_with_a_body_and_to_get_with_a_query(self) -> None:
         self.assertAccepted(fence(f"curl {URL} -d '{GOOD}'"))
-        self.assertRefused(fence(f"curl http://localhost:8080/guardrails -d '{{}}'"), "`POST /guardrails` is not an operation")
+        self.assertRefused(fence("curl http://localhost:8080/guardrails -d '{}'"), "`POST /guardrails` is not an operation")
         self.assertNotJudged(fence(f"curl -G {URL} -d 'limit=5'"), "no body is sent")
         self.assertNotJudged(fence(f"curl --get {URL} -d 'limit=5'"), "no body is sent")
         self.assertRefused(fence("curl -G http://localhost:8080/query -d 'q=1'"), "`GET /query` is not an operation")
