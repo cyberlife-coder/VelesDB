@@ -227,6 +227,15 @@ CASES = {
         'This page describes velesdb-core 1.2.3.\nIntroduced in velesdb-core 0.9.0.\n',
         'This page describes velesdb-core 9.8.7.\nIntroduced in velesdb-core 0.9.0.\n',
     ),
+    'install_command_core': Case(
+        3,
+        'pip install velesdb==1.2.3\n\ndocker pull ghcr.io/cyberlife-coder/velesdb:1.2.3\n\n'
+        'cargo install velesdb-cli --version 1.2.3\n\npip install velesdb-memory==1.2.3\n\n'
+        'Since 0.9.0, `pip install velesdb==0.9.0` works.\n',
+        'pip install velesdb==9.8.7\n\ndocker pull ghcr.io/cyberlife-coder/velesdb:9.8.7\n\n'
+        'cargo install velesdb-cli --version 9.8.7\n\npip install velesdb-memory==1.2.3\n\n'
+        'Since 0.9.0, `pip install velesdb==0.9.0` works.\n',
+    ),
     'doc_last_updated_version': Case(
         1,
         'Last updated: 2026-01-01 (v1.2.3 + notes; velesdb-memory 0.1.0)\nLast updated: 2026-01-01 (v1.2.3)\n',

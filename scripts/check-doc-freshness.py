@@ -253,6 +253,23 @@ VERSION_CLAIMS: "tuple[VersionClaim, ...]" = (
         description="current velesdb-memory product version in prose",
         allow_historical=True,
     ),
+    VersionClaim(
+        "install-command-core",
+        "velesdb-core",
+        # An install command that pins a workspace package is a stamp in its
+        # own shape: `pip install velesdb==X`, `docker pull …/velesdb:X`,
+        # `cargo install velesdb-cli --version X`. None read as prose, so a
+        # stale one survived every guard (review r8 N5).
+        re.compile(
+            r"(?:\bpip3?\s+install\s+(?:-U\s+|--upgrade\s+)?[\"']?[\w-]*velesdb(?![\w-]*memory)[\w-]*\s*==\s*"
+            r"|\bdocker\s+pull\s+[\w./-]*velesdb(?!-memory)[\w-]*:"
+            r"|\bcargo\s+install\s+(?:--locked\s+)?(?:velesdb-(?!memory)[\w-]+|tauri-plugin-velesdb)(?:\s+--locked)?\s+--version[\s=])"
+            r"(\d+\.\d+\.\d+)\b"
+        ),
+        exact=True,
+        description="install command pinning a workspace package",
+        allow_historical=True,
+    ),
 )
 
 

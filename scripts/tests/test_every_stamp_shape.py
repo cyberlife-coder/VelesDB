@@ -33,6 +33,17 @@ SHAPES = (
 )
 HISTORICAL = "## 7. NLOC Health Map (historical — v1.14.0, 2026-01-01)\n"
 
+#: (review r8 N5) An install command that pins the product: each its own
+#: shape, owned on every page the docs freshness guard sweeps.
+INSTALLS = (
+    "pip install velesdb==8.2.0",
+    "pip install 'velesdb==8.2.0'",
+    "docker pull ghcr.io/cyberlife-coder/velesdb:8.2.0",
+    "cargo install velesdb-cli --version 8.2.0",
+    "cargo install --locked velesdb-cli --version=8.2.0",
+)
+SWEPT_PAGE = "docs/guides/TUTORIAL.md"
+
 
 class EveryStampShapeTests(unittest.TestCase):
     def repo(self, files: "dict[str, str]") -> StampRepo:
@@ -80,6 +91,39 @@ class EveryStampShapeTests(unittest.TestCase):
         for rel, fmt, _current, _stale in SHAPES:
             with self.subTest(fmt=fmt):
                 self.assertEqual(SYNC._READERS[fmt](ROOT / rel), version)
+
+
+class InstallCommandTests(unittest.TestCase):
+    """`pip install velesdb==X`, `docker pull …velesdb:X`, `cargo install … --version X` (r8 N5)."""
+
+    def test_a_stale_install_command_is_refused_by_the_stamp_guard(self):
+        for command in INSTALLS:
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as directory:
+                repo = StampRepo(directory, {SWEPT_PAGE: f"```bash\n{command}\n```\n"})
+                repo.write({SWEPT_PAGE: f"```bash\n{command}\n{command.replace('8.2.0', '8.1.0')}\n```\n"})
+                code, out = repo.verdict()
+                self.assertEqual(code, 1, out)
+                self.assertIn("a stamp added", out)
+
+    def test_a_release_rewrites_every_current_install_command(self):
+        for command in INSTALLS:
+            with self.subTest(command=command):
+                text = f"{command}\n\nSince VelesDB 7.0.0: `pip install velesdb==7.0.0` was the first wheel.\n\n{command}\n"
+                rewritten = bump.release_rewrite(text, ROOT / SWEPT_PAGE, list(bump.SWEPT_FORMATS), "8.3.0", SOME_DAY)
+                self.assertEqual(rewritten, text.replace("8.2.0", "8.3.0"))
+
+    def test_the_docs_freshness_guard_refuses_a_stale_install_command(self):
+        guard = bump.load_guard()
+        for command in INSTALLS:
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "crates/velesdb-memory").mkdir(parents=True)
+                (root / "Cargo.toml").write_text('[workspace.package]\nversion = "8.2.0"\n', encoding="utf-8")
+                (root / "crates/velesdb-memory/Cargo.toml").write_text('version = "0.18.0"\n', encoding="utf-8")
+                (root / "docs").mkdir()
+                (root / "docs/page.md").write_text(f"{command.replace('8.2.0', '8.1.0')}\n", encoding="utf-8")
+                failures, _info = guard.guard_versions(root)
+                self.assertTrue(any("[install-command-core]" in failure for failure in failures), failures)
 
 
 if __name__ == "__main__":

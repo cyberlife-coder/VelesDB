@@ -240,6 +240,7 @@ RULE_FOR_CLAIM = {
     "workspace-version-stamp": "workspace_stamp",
     "published-packages-core": "published_packages_core",
     "prose-core-version": "prose_core_version",
+    "install-command-core": "install_command_core",
 }
 
 #: The same for the memory train: every claim the guard compares to the
@@ -258,6 +259,7 @@ GUARD_CLAIM_FORMATS = {
     "published_packages_core": "published-packages-core",
     "prose_core_version": "prose-core-version",
     "prose_memory_version": "prose-memory-version",
+    "install_command_core": "install-command-core",
 }
 
 _GUARD = None
@@ -507,6 +509,7 @@ SPECIAL_RULES: "dict[str, Callable[[str, _Bump], tuple[str, int]]]" = {
     "published_packages_core": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["published_packages_core"], bump.ver),
     "prose_core_version": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["prose_core_version"], bump.ver),
     "prose_memory_version": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["prose_memory_version"], bump.ver),
+    "install_command_core": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["install_command_core"], bump.ver),
     "doc_last_updated_version": lambda text, bump: _bump_last_updated(text, bump.ver, bump.date),
     "doc_last_updated_memory_version": lambda text, bump: _bump_last_updated_memory(text, bump.ver, bump.date),
 }
