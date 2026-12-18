@@ -184,7 +184,9 @@ commit). To publish again after a failed train run, go through the train:
 re-run its failed jobs while GitHub still allows it (30 days after the run),
 otherwise dispatch the train from the tag (`--ref <tag>`) with only the
 still-missing `publish_*` inputs on. That run is the one whose gate the
-publish must pass.
+publish must pass. A manual `docker-publish.yml` dispatch waits for the
+train's call for the same version to finish (one `docker-publish-<version>`
+concurrency group): a pending run in the group is replaced, never a running one.
 
 The rule governs the tags whose tree holds these workflows: those cut after
 it was merged. A dispatch runs the workflow file of the ref it is given, so

@@ -1,14 +1,19 @@
-"""Where every version a publisher names comes from: the check, and nothing else.
+"""The version references a publisher's YAML may hold: the check's output.
 
 The companion of `test_release_versions`. A positive rule, not a blacklist:
 an expression or a shell variable of a publisher that names a version, a tag
 or a ref is `needs.<check>.outputs.*`; `inputs`, `github.event.inputs`,
 `github.ref*`, `GITHUB_REF*`, `env`/`vars` indirection and a variable set in
-the script all fail, whatever their spelling. A shell variable is the
-check's only through the step's `env:`. A step output reaches a publisher
-only from an allowed producer fed nothing but checked outputs
-(`docker/metadata-action`), or where it is declared with its reason (the
-docker build's digest); any other, whatever its name, is refused.
+the script fail. A shell variable is the check's only through the step's
+`env:`. A `steps` or `needs` output reaches a publisher only from the check,
+from an allowed producer whose own rule passes (`docker/metadata-action`,
+every tag rule taking the checked version), or where it is declared with its
+reason (the docker build's digest).
+
+The limit: shell command substitution and `GITHUB_ENV`/`GITHUB_OUTPUT`
+indirection inside a script are not statically closed. The authority is the
+check binding HEAD to the tag commit; this rule keeps the publishers on what
+it wrote.
 """
 
 from __future__ import annotations
@@ -32,20 +37,15 @@ NAMES_A_VERSION = re.compile(r"version|ref|tag|sha", re.I)
 VERSION_WORDS = {"version", "tag", "tags", "ref", "refs"}
 EXPRESSION_BODY = re.compile(r"\$\{\{(.*)\}\}", re.S)
 SHELL_READ = re.compile(r"\$\{?!?(?P<name>[A-Za-z_]\w*)")
-# The only actions whose outputs may reach a publisher (an exact `uses:`
-# prefix), and why. Fed nothing but checked outputs, they pass those on; any
-# other step output a publisher reads -- a script's, github-script's, a local
-# composite action's -- is refused, whatever its name: `result` names no
-# version and can carry one.
-PRODUCERS = {
-    "docker/metadata-action@": "builds the image tags from the `value=` it is given, which is the checked version",
-}
-# Step outputs that carry no version, each allowed only in the job named, and why.
-DECLARED_STEP_OUTPUTS = {
-    ("docker-publish.yml", "build-push", "build", "digest"): (
+# Outputs a publisher reads that are neither the check's nor an allowed
+# producer's, each allowed only in the job named, and why.
+DECLARED_OUTPUTS = {
+    ("docker-publish.yml", "build-push", "steps.build.outputs.digest"): (
         "the content digest of the image just pushed, exported for merge-manifest; it names a blob, not a version"
     ),
 }
+# A metadata-action tag rule that takes the checked version as its value.
+SEMVER_RULE = re.compile(r"type=semver,pattern=(?:\{\{(?:version|major|minor|patch)\}\}\.?)+,value=v?\$\{\{\s*(?P<ref>[^{}]+?)\s*\}\}")
 
 
 def version_references(expression: str) -> "list[str]":
@@ -74,13 +74,68 @@ def checked_reference(reference: str, check: str, steps: "list[dict] | tuple" = 
 
 
 def fed_by_the_check(step: dict, check: str, steps: "list[dict] | tuple", seen: frozenset) -> bool:
-    """Whether a step's outputs are the check's: an allowed producer whose
-    version-bearing inputs are all checked, recursively -- and that has one
-    (metadata-action given none reads the ref)."""
-    if not str(step.get("uses", "")).startswith(tuple(PRODUCERS)):
-        return False
-    refs = [ref for text in expressions({"with": step.get("with"), "env": step.get("env")}) for ref in version_references(text)]
-    return bool(refs) and all(checked_reference(ref, check, steps, seen) for ref in refs)
+    return producer_problem(step, check, steps, seen) is None
+
+
+def producer_problem(step: dict, check: str, steps: "list[dict] | tuple" = (), seen: frozenset = frozenset()) -> "str | None":
+    """Why the step's outputs are not the check's: it is no allowed producer,
+    an input names an unchecked version, or the producer's own rule refuses.
+    The one predicate for every producer, wherever it is used."""
+    rule = producer_rule(str(step.get("uses", "")))
+    if rule is None:
+        return f"{step.get('uses') or 'a script'} is no allowed producer"
+    if not all(checked_reference(ref, check, steps, seen) for ref in input_references(step)):
+        return "an input names an unchecked version"
+    return rule(step, check)
+
+
+def producer_rule(uses: str):
+    """The own rule of the allowed producer `uses` names, or None."""
+    return next((rule for prefix, (rule, _) in PRODUCERS.items() if uses.startswith(prefix)), None)
+
+
+def input_references(step: dict) -> "list[str]":
+    """Each version reference in the step's `with:` and `env:`."""
+    given = {"with": step.get("with"), "env": step.get("env")}
+    return [ref for text in expressions(given) for ref in version_references(text)]
+
+
+def metadata_problem(step: dict, check: str) -> "str | None":
+    """metadata-action makes tags from its rules alone: each must take the
+    checked version (`type=semver,...,value=<checked>`) or be the one `latest`
+    line the check enables, with `latest=false` as the flavor. A rule with no
+    expression (`type=ref`, `type=sha`, a value-less semver, `{{branch}}`)
+    reads the ref."""
+    given = step.get("with") or {}
+    if str(given.get("flavor", "")).strip() != "latest=false":
+        return "its flavor is not `latest=false`"
+    rules = tag_rules(given)
+    if not rules:
+        return "no tag rule given"
+    unchecked = [rule for rule in rules if not tag_rule_checked(rule, check)]
+    return f"tag rules not from the check: {unchecked}" if unchecked else None
+
+
+def tag_rules(given: dict) -> "list[str]":
+    return [line.strip() for line in str(given.get("tags", "")).splitlines() if line.strip()]
+
+
+def tag_rule_checked(rule: str, check: str) -> bool:
+    semver = SEMVER_RULE.fullmatch(rule)
+    if semver is not None:
+        return re.sub(r"\s+", "", semver.group("ref")).lower() == f"needs.{check}.outputs.version"
+    return rule == f"type=raw,value=latest,enable=${{{{ needs.{check}.outputs.latest == 'true' }}}}"
+
+
+# The only actions whose outputs may reach a publisher (an exact `uses:`
+# prefix), each with its own rule and why. Any other step output a publisher
+# reads -- a script's, github-script's, a local composite action's -- is
+# refused: `result` names no version and can carry one.
+PRODUCERS = {
+    "docker/metadata-action@": (
+        metadata_problem, "builds the image tags from its rules, each taking the checked version",
+    ),
+}
 
 
 def version_variables(run: str) -> "set[str]":
@@ -124,40 +179,54 @@ def publisher_problems(workflow: str) -> "dict[str, list[str]]":
 
 def job_problems(job: dict, check: str, where: "tuple[str, str]" = ("", "")) -> "list[str]":
     """Each version, tag or ref the job names that is not the check's, and
-    each step output it reads that no allowed producer or declaration covers."""
-    refs = [ref for text in expressions(job) for ref in version_references(text) if not ref.lower().startswith("steps")]
+    each output it reads that is neither the check's, an allowed producer's,
+    nor declared."""
+    refs = [
+        ref for text in expressions(job) for ref in version_references(text)
+        if not ref.lower().startswith(OUTPUT_CONTEXTS)
+    ]
     steps = job.get("steps") or ()
     unchecked = [r for r in refs if not checked_reference(r, check, steps)]
-    return unchecked + step_output_problems(job, check, where) + variable_problems(job, check)
+    return unchecked + output_problems(job, check, where) + variable_problems(job, check)
 
 
-def step_output_problems(job: dict, check: str, where: "tuple[str, str]") -> "list[str]":
+OUTPUT_CONTEXTS = ("steps", "needs")
+
+
+def output_problems(job: dict, check: str, where: "tuple[str, str]") -> "list[str]":
+    """Each `steps`/`needs` output the job reads -- by its shape, not its
+    name -- that is not the check's, an allowed producer's, or
+    declared for this job."""
     steps = job.get("steps") or ()
-    found = []
-    for ref in step_references(job):
-        output = re.fullmatch(r"steps\.([\w-]+)\.outputs\.([\w-]+)", re.sub(r"\s+", "", ref).lower())
-        if output is not None and (*where, *output.groups()) in DECLARED_STEP_OUTPUTS:
-            continue
-        if not checked_reference(ref, check, steps):
-            found.append(ref)
-    return found
-
-
-def step_references(job: dict) -> "list[str]":
-    """Each `steps` reference that reads an output, or whose member is computed."""
-    matches = [m for text in expressions(job) for m in CONTEXT.finditer(text) if m.group("context").lower() == "steps"]
     return [
-        m.group(0).strip() for m in matches
-        if re.search(r"\.outputs(?:\.|\[|$)|\[", re.sub(r"\s+", "", m.group("members")).lower())
+        ref for ref in output_references(job)
+        if (*where, re.sub(r"\s+", "", ref).lower()) not in DECLARED_OUTPUTS and not checked_reference(ref, check, steps)
     ]
 
 
-class EveryVersionAPublisherNamesIsTheChecks(unittest.TestCase):
-    """A positive rule, not a blacklist: an expression or a shell variable of a
-    publisher that names a version, a tag or a ref is `needs.<check>.outputs.*`
-    (or the output of an action fed only by those); `inputs`, `github.event.inputs`, `github.ref*`,
-    `GITHUB_REF*`, `env`/`vars` indirection and a variable set in the script
-    all fail, whatever their spelling."""
+def output_references(job: dict) -> "list[str]":
+    """Each `steps`/`needs` reference that reads an output, or that cannot say
+    what it reads: a whole context, a computed member."""
+    matches = [
+        m for text in expressions(job) for m in CONTEXT.finditer(text)
+        if m.group("context").lower() in OUTPUT_CONTEXTS
+    ]
+    return [
+        m.group(0).strip() for m in matches
+        if not m.group("members").strip() or re.search(r"\.outputs(?:\.|\[|$)|\[", re.sub(r"\s+", "", m.group("members")).lower())
+    ]
+
+
+# A metadata-action input that makes every tag from the checked version.
+CHECKED_TAGS = {
+    "flavor": "latest=false\n",
+    "tags": "type=semver,pattern={{version}},value=v${{ needs.validate.outputs.version }}\n",
+}
+
+
+class APublisherReadsTheChecksVersion(unittest.TestCase):
+    """The rule of the module docstring, on fixtures and on every live
+    publisher; it reads the YAML, not what a script computes."""
 
     def test_every_publisher_names_only_the_checked_version(self) -> None:
         for workflow in CHECK_JOBS:
@@ -184,7 +253,7 @@ class EveryVersionAPublisherNamesIsTheChecks(unittest.TestCase):
         # An action fed by checked outputs passes its outputs on; a script, or
         # an action fed by anything else (or by nothing: metadata-action then
         # reads the ref), makes its own version.
-        meta = {"id": "meta", "uses": "docker/metadata-action@0", "with": {"tags": "type=semver,value=v${{ needs.validate.outputs.version }}"}}
+        meta = {"id": "meta", "uses": "docker/metadata-action@0", "with": CHECKED_TAGS}
         uses = {"env": {"TAGS": "${{ steps.meta.outputs.tags }}"}, "run": 'echo "$TAGS"'}
         self.assertEqual(job_problems({"steps": [meta, uses]}, "validate"), [])
         for producer in (
@@ -212,8 +281,53 @@ class EveryVersionAPublisherNamesIsTheChecks(unittest.TestCase):
         ):
             with self.subTest(producer=producer):
                 self.assertNotEqual(job_problems({"steps": [producer, consumer]}, "validate"), [])
-        allowed = {"id": "pick", "uses": "docker/metadata-action@0", "with": {"tags": "value=v${{ needs.validate.outputs.version }}"}}
+        allowed = {"id": "pick", "uses": "docker/metadata-action@0", "with": CHECKED_TAGS}
         self.assertEqual(job_problems({"steps": [allowed, consumer]}, "validate"), [])
+
+    def test_a_publisher_reads_no_output_of_another_job(self) -> None:
+        # Structural, not by name: `name` names no version and can carry one.
+        for ref in ("needs.package-skills.outputs.name", "needs.build.outputs.x", "toJSON(needs)",
+                    "needs['validate'].outputs.version", "needs.validate.outputs.other"):
+            job = {"steps": [{"uses": "softprops/action-gh-release@0", "with": {"tag_name": f"${{{{ {ref} }}}}"}}]}
+            with self.subTest(ref=ref):
+                self.assertNotEqual(job_problems(job, "validate", ("release.yml", "github-release")), [])
+        fine = {"if": "needs.build.result == 'success'", "with": {"tag_name": "v${{ needs.validate.outputs.version }}"}}
+        self.assertEqual(job_problems(fine, "validate", ("release.yml", "github-release")), [])
+
+    def test_metadata_action_is_a_producer_only_with_checked_tag_rules(self) -> None:
+        semver = "type=semver,pattern={{version}},value=v${{ needs.validate.outputs.version }}"
+        latest = "type=raw,value=latest,enable=${{ needs.validate.outputs.latest == 'true' }}"
+        ok = {"uses": "docker/metadata-action@0", "with": {"flavor": "latest=false\n", "tags": f"{semver}\n{latest}\n"}}
+        self.assertIsNone(producer_problem(ok, "validate"))
+        for tags, flavor in (
+            (f"{semver}\ntype=ref,event=tag,priority=1000", "latest=false"),
+            ("type=sha", "latest=false"),
+            ("type=semver,pattern={{version}}", "latest=false"),
+            ("type=raw,value={{branch}}", "latest=false"),
+            ("type=semver,pattern={{branch}},value=v${{ needs.validate.outputs.version }}", "latest=false"),
+            ("type=semver,pattern={{version}},value=v${{ github.ref_name }}", "latest=false"),
+            ("type=raw,value=latest,enable=true", "latest=false"),
+            ("", "latest=false"),
+            (semver, ""),
+            (semver, "latest=auto"),
+        ):
+            with self.subTest(tags=tags, flavor=flavor):
+                self.assertIsNotNone(producer_problem({**ok, "with": {"flavor": flavor, "tags": tags}}, "validate"))
+        self.assertIsNotNone(producer_problem({"uses": "actions/github-script@0"}, "validate"))
+
+    def test_every_live_producer_passes_the_one_predicate(self) -> None:
+        # docker-publish tags the image from the version its check wrote;
+        # `latest` follows the check's decision (test_release_versions pins
+        # the consumers).
+        found = 0
+        for workflow, (check, _) in CHECK_JOBS.items():
+            for name, job in load(workflow)["jobs"].items():
+                for step in job.get("steps") or []:
+                    if str(step.get("uses", "")).startswith(tuple(PRODUCERS)):
+                        found += 1
+                        with self.subTest(workflow=workflow, job=name):
+                            self.assertIsNone(producer_problem(step, check))
+        self.assertEqual(found, 2)
 
     def test_a_declared_step_output_passes_only_where_declared(self) -> None:
         build = {"id": "build", "uses": "docker/build-push-action@0"}
@@ -225,10 +339,10 @@ class EveryVersionAPublisherNamesIsTheChecks(unittest.TestCase):
         self.assertNotEqual(job_problems({"steps": [{"run": "${{ steps['build'].outputs.digest }}"}]}, "check"), [])
 
     def test_every_declared_step_output_is_used(self) -> None:
-        for (workflow, job, step_id, output), reason in DECLARED_STEP_OUTPUTS.items():
+        for (workflow, job, reference), reason in DECLARED_OUTPUTS.items():
             with self.subTest(workflow=workflow, job=job):
                 text = str(load(workflow)["jobs"][job])
-                self.assertIn(f"steps.{step_id}.outputs.{output}", text)
+                self.assertIn(reference, text)
                 self.assertGreater(len(reason.split()), 5)
 
     def test_a_variable_is_the_checks_only_through_the_step_environment(self) -> None:

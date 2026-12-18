@@ -16,8 +16,8 @@ publish (past its train's gate); this suite pins *what* it publishes:
 * the check is the last step of its job, which nothing skips or tolerates:
   REL-06 and the packaging dry-run hold before a version is declared;
 * the check's command line is read as the shell reads it, so a flag in a
-  comment is no flag (`test_release_version_sources` pins that every version
-  a publisher names is the check's);
+  comment is no flag (`test_release_version_sources` pins that a publisher's
+  YAML names no version but the check's);
 * docker-publish tags the image with the version `validate` checked, never
   with the ref, and `latest` follows that check's decision;
 * a called workflow shares its caller's run: its artifact downloads name what
@@ -32,7 +32,6 @@ import unittest
 
 from scripts.tests.test_release_publish_gates import (
     LOCAL_CALL,
-    PUBLISH_MARKERS,
     REPO_WRITERS,
     WORKFLOW_DIR,
     ancestors,
@@ -40,8 +39,8 @@ from scripts.tests.test_release_publish_gates import (
     expressions,
     jobs_of,
     load,
+    publish_markers,
     publishes,
-    step_text,
     tolerance,
     triggers,
     walk,
@@ -267,11 +266,6 @@ def declared_jobs_of(name: str, job: dict) -> "list[tuple[str, dict]]":
     return list(walk(name, job))
 
 
-def publish_markers(job: dict) -> "list[str]":
-    """Each publish command or action the job's steps carry, as written."""
-    return [match.group(0) for match in PUBLISH_MARKERS.finditer(step_text(job.get("steps") or []))]
-
-
 class NoCredentialServesAPreReleaseUndeclared(unittest.TestCase):
     """The rule is inverted: final-only is the default for every credential."""
 
@@ -445,7 +439,8 @@ def proof_problem(run: str) -> "str | None":
 
 class DockerTagsComeFromTheTrainVersion(unittest.TestCase):
     """docker-publish tags the image with the version `validate` checked, as its
-    own `check` job re-checked it and wrote it out.
+    own `check` job re-checked it and wrote it out. Its tag rules are judged by
+    the one producer predicate (test_release_version_sources).
 
     It read `github.ref`: inside the call that is the caller's tag, but a
     dispatch of the train from a branch published images tagged after the
@@ -461,14 +456,6 @@ class DockerTagsComeFromTheTrainVersion(unittest.TestCase):
             if not line.strip().startswith("#")
         )
 
-    def metadata_steps(self) -> "list[dict]":
-        return [
-            step
-            for job in self.document["jobs"].values()
-            for step in job.get("steps") or []
-            if str(step.get("uses", "")).startswith("docker/metadata-action@")
-        ]
-
     def test_it_never_reads_the_ref(self) -> None:
         self.assertNotRegex(self.code, r"github\.ref|GITHUB_REF|ref_name")
 
@@ -480,20 +467,6 @@ class DockerTagsComeFromTheTrainVersion(unittest.TestCase):
                 self.assertIs(version["required"], True)
                 self.assertEqual(version["type"], "string")
 
-    def test_every_tag_is_derived_from_the_checked_version(self) -> None:
-        steps = self.metadata_steps()
-        self.assertEqual(len(steps), 2)
-        for step in steps:
-            with self.subTest(step=step.get("name")):
-                self.assertEqual(step["with"]["flavor"].strip(), "latest=false")
-                for line in step["with"]["tags"].strip().splitlines():
-                    if line.startswith("type=semver,"):
-                        self.assertTrue(line.endswith(",value=v${{ needs.check.outputs.version }}"), line)
-                    else:
-                        self.assertEqual(
-                            line, "type=raw,value=latest,enable=${{ needs.check.outputs.latest == 'true' }}"
-                        )
-
     def test_the_manifest_is_inspected_under_the_checked_version(self) -> None:
         steps = self.document["jobs"]["merge-manifest"]["steps"]
         (inspect,) = [step for step in steps if "imagetools inspect" in str(step.get("run", ""))]
@@ -503,6 +476,26 @@ class DockerTagsComeFromTheTrainVersion(unittest.TestCase):
     def test_the_train_passes_the_validated_version(self) -> None:
         job = load("release.yml")["jobs"]["publish-docker"]
         self.assertEqual(job.get("with"), {"version": "${{ needs.validate.outputs.version }}"})
+
+
+# The artifact families a called workflow may download by pattern, and why.
+DECLARED_DOWNLOAD_PREFIXES = {
+    "mcpb-": "release-mcpb's per-platform .mcpb bundles, uploaded by its own build job",
+    "digests-": "docker-publish's per-platform image digests, uploaded by its own build-push job",
+}
+
+
+def download_problem(step: dict) -> "str | None":
+    """Why a download inside a called workflow may take an artifact of the
+    caller's run: it gives no exact `name` and no declared prefix. A catch-all
+    pattern (`*`, `**`, empty) is no name."""
+    given = step.get("with") or {}
+    name, pattern = given.get("name"), given.get("pattern")
+    if name is not None and pattern is None:
+        return None if str(name).strip() else "an empty name"
+    if name is None and pattern in {f"{prefix}*" for prefix in DECLARED_DOWNLOAD_PREFIXES}:
+        return None
+    return f"neither one name nor a declared prefix: name={name!r}, pattern={pattern!r}"
 
 
 class CalledWorkflowsShareTheCallersRun(unittest.TestCase):
@@ -521,14 +514,25 @@ class CalledWorkflowsShareTheCallersRun(unittest.TestCase):
         # Without a name or pattern a download takes every artifact of the run:
         # release-mcpb's bundles directory received the caller's npm bindings,
         # daemon archives and wizard builds along with the .mcpb files.
+        patterns = set()
         for name, document in self.called().items():
             for job_name, job in document["jobs"].items():
                 for step in job.get("steps") or []:
                     if not str(step.get("uses", "")).startswith("actions/download-artifact@"):
                         continue
+                    patterns.add((step.get("with") or {}).get("pattern"))
                     with self.subTest(workflow=name, job=job_name, step=step.get("name")):
-                        given = step.get("with") or {}
-                        self.assertTrue(given.get("name") or given.get("pattern"))
+                        self.assertIsNone(download_problem(step))
+        self.assertLessEqual({f"{prefix}*" for prefix in DECLARED_DOWNLOAD_PREFIXES}, patterns, "a stale declaration")
+
+    def test_a_catch_all_pattern_names_nothing(self) -> None:
+        for given in ({"pattern": "*"}, {"pattern": "**"}, {"pattern": ""}, {"name": ""}, {},
+                      {"pattern": "m*"}, {"pattern": "bindings-*"}, {"pattern": "mcpb-*", "name": "x"}):
+            with self.subTest(given=given):
+                self.assertIsNotNone(download_problem({"with": given}))
+        for given in ({"name": "lcov-report"}, {"pattern": "mcpb-*"}, {"pattern": "digests-*"}):
+            with self.subTest(given=given):
+                self.assertIsNone(download_problem({"with": given}))
 
     def test_the_mcpb_release_takes_only_mcpb_bundles(self) -> None:
         steps = load("release-mcpb.yml")["jobs"]["release-and-publish"]["steps"]

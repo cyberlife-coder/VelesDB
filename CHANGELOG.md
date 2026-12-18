@@ -1218,9 +1218,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   publishes nothing outside GitHub: every credential-holding job of a train
   is final-only unless declared, with its reason, the credentials it may hold
   and the publish commands it may carry, the jobs it calls included at any
-  depth. Every version a publisher names is the check's output, which runs
-  last in a job nothing skips; a step output reaches a publisher only from
-  `docker/metadata-action` fed by that output, or where it is declared. The
+  depth. A publisher's YAML names no version but the check's output, which
+  runs last in a job nothing skips; another job's or a step's output reaches
+  a publisher only from the check, from `docker/metadata-action` whose every
+  tag rule takes that output, or where it is declared. Shell command
+  substitution and `GITHUB_ENV` indirection are not statically closed: the
+  authority is the check, which binds HEAD to the tag commit. The
   Docker image is pushed with `packages: write` alone: its BuildKit
   provenance and SBOM need no OIDC token and no artifact attestation. The
   workflow tests read YAML strictly, refusing a duplicate key.

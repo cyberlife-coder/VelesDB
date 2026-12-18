@@ -207,10 +207,17 @@ def marked(job: dict) -> bool:
 
 
 def own_marker(job: dict) -> bool:
+    return bool(publish_markers(job))
+
+
+def publish_markers(job: dict) -> "list[str]":
+    """The job's own publish commands, as written -- or, for a reusable workflow
+    of another repository (unreadable from here), the call itself unless declared."""
     uses = str(job.get("uses", ""))
     if REMOTE_CALL.match(uses):
-        return uses.split("@")[0] not in DECLARED_REMOTE_CALLS
-    return bool(PUBLISH_MARKERS.search(step_text(job.get("steps") or [])))
+        target = uses.split("@")[0]
+        return [] if target in DECLARED_REMOTE_CALLS else [f"remote call {target}"]
+    return [match.group(0) for match in PUBLISH_MARKERS.finditer(step_text(job.get("steps") or []))]
 
 
 def walk(label: str, job: dict, seen: "tuple[str, ...]" = ()):
@@ -657,10 +664,8 @@ TOLERANCE_KEYS = ("if", "continue-on-error")
 
 
 def gate_integrity_problems(jobs: dict, gate: str) -> "list[str]":
-    """Why the gate job, or a job of the workflow it calls, may not run in full."""
-    called = LOCAL_CALL.match(str(jobs[gate].get("uses", "")))
-    inner = jobs_of(load(called.group("name"))) if called else {}
-    return [problem for name, job in [(gate, jobs[gate]), *inner.items()] for problem in tolerance(name, job)]
+    """Why the gate job, or a job it calls at any depth (`walk`), may not run in full."""
+    return [problem for label, job in walk(gate, jobs[gate]) for problem in tolerance(label, job)]
 
 
 def tolerance(name: str, job: dict) -> "list[str]":

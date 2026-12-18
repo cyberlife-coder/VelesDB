@@ -276,6 +276,26 @@ class OneWalkerReachesEveryDepth(unittest.TestCase):
         self.assertIn("id-token: write", credentials(jobs["top -> call -> call -> pub"]))
 
 
+    def test_a_skip_two_calls_below_a_gate_is_found(self) -> None:
+        wrapped = {
+            "zz-wrap.yml": {"jobs": {"wrap": {"uses": "./.github/workflows/zz-guard.yml"}}},
+            "zz-guard.yml": {"jobs": {"replay": {"if": "github.event_name == 'pull_request'", "steps": [{"run": "x"}]}}},
+        }
+        with self.walk_with(wrapped):
+            problems = gates.gate_integrity_problems({"guard": {"uses": "./.github/workflows/zz-wrap.yml"}}, "guard")
+        self.assertEqual(problems, ["guard -> wrap -> replay: `if`"])
+
+    def test_the_memory_gate_is_the_guard_workflow(self) -> None:
+        # The gate integrity reading follows this call; pin that it is one.
+        self.assertEqual(load("release-memory.yml")["jobs"]["upgrade-guard"]["uses"], "./.github/workflows/memory-upgrade-guard.yml")
+
+    def test_a_remote_call_is_one_marker_for_every_reader(self) -> None:
+        job = {"uses": "other/repo/.github/workflows/pub.yml@0123456789abcdef0123456789abcdef01234567", "permissions": {"packages": "write"}}
+        self.assertTrue(gates.own_marker(job))
+        self.assertEqual(gates.publish_markers(job), ["remote call other/repo/.github/workflows/pub.yml"])
+        self.assertIs(gates.own_marker({"steps": [{"run": "echo hi"}]}), False)
+
+
 class AReleaseWorkflowPublishesOnARelease(unittest.TestCase):
     def test_ci_is_no_release_and_cla_follows_none(self) -> None:
         names = release_workflow_names()
