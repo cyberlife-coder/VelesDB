@@ -12,8 +12,11 @@ the trail where it is: a statement that does not parse as written, or a
 write handed to ``explain()``/``explain_query()``, which plan reads only
 and name no remedy that would run it. A shape handed a ``_collection``
 parameter (:data:`PARAM_SHAPES`) is followed from every method that takes
-parameters: a ``SELECT``'s remedy drops it, a ``MATCH``'s opens a store on
-the collection it names (``Follower(open_store=)``) and runs it there.
+parameters, whatever its kind: naming another collection, its remedy opens
+a store on that one (``Follower(open_store=)``) and runs the statement
+there with that collection as its own; naming the store's own, it drops
+the parameter. Either way the rows it ends with must be the named
+collection's, read off each row's ``src`` (:func:`problem`).
 Every remedy is one change, with no
 alternative after it: :func:`read_remedy` reads exactly one key, so a
 remedy with another change after it fails. Nothing here is imported by the
@@ -35,7 +38,7 @@ from .statements import CHANGES, NO_PLAN
 
 __all__ = [
     "FOLLOW", "OTHER", "PARAM_SHAPES", "REACHED", "SHAPES", "SHAPES_ON", "Follower", "ListsOnly", "Outcome", "Remedy",
-    "follow_all", "problem", "problems", "read_remedy",
+    "follow_all", "problem", "problems", "read_remedy", "row_sources",
 ]
 
 _P = "SELECT * FROM docs WHERE cat = 'a' LIMIT 5"
@@ -87,15 +90,21 @@ SHAPES: Dict[str, Tuple[str, str]] = {
     "Cglued-let": ("aggregate", "LET x = 1 SELECTCOUNT(*) FROM docs"),
 }
 
-#: The parameters that point a statement at another collection, and the
-#: shapes handed them (from the methods that take parameters): a ``SELECT``
-#: reads the collection its ``FROM`` names and drops them; a ``MATCH`` runs
-#: on a store opened on the collection they name.
+#: The parameters that name another collection, and the shapes handed a
+#: ``_collection`` parameter (from the methods that take parameters): the
+#: kind, the statement and the collection the parameter names, another
+#: (``other``) or the store's own (``docs``). Each row of either collection
+#: carries its name as ``src``, so a followed trail's rows say whose they are.
 OTHER = {statements.COLLECTION_PARAM: "other"}
-PARAM_SHAPES: Dict[str, Tuple[str, str]] = {
-    "Pparam": ("points", _P),
-    "Aparam": ("aggregate", _A),
-    "Mparam": ("match", _M),
+_AS = "SELECT src, COUNT(*) FROM docs GROUP BY src"
+_MS = "MATCH (a) RETURN a.src LIMIT 5"
+PARAM_SHAPES: Dict[str, Tuple[str, str, str]] = {
+    "Pparam": ("points", _P, "other"),
+    "Aparam": ("aggregate", _AS, "other"),
+    "Mparam": ("match", _MS, "other"),
+    "Pown": ("points", _P, "docs"),
+    "Aown": ("aggregate", _AS, "docs"),
+    "Mown": ("match", _MS, "docs"),
 }
 
 #: How a placeholder of a :data:`CHANGES` template reads back.
@@ -110,6 +119,7 @@ _GROUPS = {
     "side": r"(?P<side>after|before)",
     "keyword": r"(?P<keyword>[A-Z]+)",
     "place": r"(?P<place>.+?)",
+    "collection!r": r"'(?P<collection>[^']+)'",
 }
 #: The call ``Database.execute_query`` in a followed trail.
 ENGINE = "execute_query"
@@ -122,7 +132,9 @@ def _pattern(template: str) -> "re.Pattern[str]":
     one change, with no alternative after it."""
     text = re.escape(template)
     for name, group in _GROUPS.items():
-        text = text.replace(re.escape("{" + name + "}"), group)
+        first, *later = text.split(re.escape("{" + name + "}"))
+        again = re.sub(r"\(\?P<(\w+)>[^)]*\)", r"(?P=\1)", group)  # a field named twice is the same word
+        text = first + "".join((group if index == 0 else again) + part for index, part in enumerate(later))
     assert "\\{" not in text, f"a placeholder of {template!r} has no reading"
     return re.compile(f"{text}{_TARGET}", re.S)
 
@@ -222,9 +234,11 @@ def _dropped(follower: "Follower", remedy: Remedy, method: str, statement: str) 
 
 def _elsewhere(follower: "Follower", remedy: Remedy, method: str, statement: str) -> List[Step]:
     """The same call, without its parameters, on a store opened on the
-    collection they named."""
-    named = follower.where[1][statements.COLLECTION_PARAM]
-    return [(remedy.target or method, statement, (follower.open_store(named), None))]
+    collection the remedy names, the statement's ``FROM`` naming it (a
+    ``MATCH`` names none)."""
+    named = remedy.fields["collection"]
+    moved = re.sub(r"\bFROM\s+\w+", f"FROM {named}", statement, count=1)
+    return [(remedy.target or method, moved, (follower.open_store(named), None))]
 
 
 def _unexplained(statement: str) -> str:
@@ -248,7 +262,7 @@ FOLLOW: Dict[str, Callable[["Follower", Remedy, str, str], List[Step]]] = {
     "not a read": _engine,
     "engine": _engine,
     "collection parameter": _dropped,
-    "collection parameter of a MATCH": _elsewhere,
+    "collection parameter naming another": _elsewhere,
 }
 
 
@@ -375,7 +389,40 @@ def problem(shape: str, start: str, outcome: Outcome, answers_aggregates: bool, 
     """What is wrong with where following ``start`` on ``shape`` ended:
     ``None``, or why it is not what was asked for. ``raw`` gives the rows
     ``Collection.query`` returns for a statement, which a ``SELECT``
-    method converts."""
+    method converts. A shape handed a ``_collection`` parameter must end
+    with rows, every one of the collection it names (:func:`_named_problem`)."""
+    return _problem_of(shape, start, outcome, answers_aggregates, raw) or _named_problem(shape, start, outcome)
+
+
+def _named_problem(shape: str, start: str, outcome: Outcome) -> Optional[str]:
+    """Whose rows a trail handed ``_collection`` ended with: each row's
+    ``src``, which must all be the collection the parameter named. An error
+    (checked by :func:`_problem_of`) and a plan have no rows."""
+    if shape not in PARAM_SHAPES or outcome.error is not None or start in PLANS:
+        return None
+    named = PARAM_SHAPES[shape][2]
+    found = row_sources(outcome.answer)
+    return None if found == {named} else f"rows of {sorted(found)}, not of {named!r}, the collection the parameter named"
+
+
+def row_sources(answer: Any) -> "set":
+    """Every ``src`` (or ``<alias>.src``) a row of ``answer`` holds: in a
+    row, its payload or projection, a document's or a node's metadata."""
+    if isinstance(answer, dict):
+        return _own_sources(answer).union(*(row_sources(value) for value in answer.values()))
+    if isinstance(answer, (list, tuple)):
+        return set().union(*(row_sources(item) for item in answer))
+    inner = [getattr(answer, name) for name in ("metadata", "nodes") if hasattr(answer, name)]
+    return set().union(*(row_sources(item) for item in inner))
+
+
+def _own_sources(row: Dict[str, Any]) -> "set":
+    """The ``src`` (or ``<alias>.src``) values ``row`` holds itself."""
+    return {value for key, value in row.items() if key.split(".")[-1] == "src" and isinstance(value, str)}
+
+
+def _problem_of(shape: str, start: str, outcome: Outcome, answers_aggregates: bool, raw: Callable[[str], list]) -> Optional[str]:
+    """:func:`problem`, before the rows of a ``_collection`` shape are read."""
     if outcome.error is not None:
         return _error_problem(shape, outcome, answers_aggregates)
     kind = _kind_of(shape)
@@ -407,11 +454,12 @@ def _aggregate_problem(outcome: Outcome, raw: Callable[[str], list]) -> Optional
 def _rewritten_on_the_same_method(outcome: Outcome) -> bool:
     """Whether the last remedy changed the statement and kept the method:
     an aggregate a change kept on a ``SELECT`` method instead of naming
-    ``aggregate()``. Dropping a parameter changes neither."""
+    ``aggregate()``. A ``_collection`` remedy moves the call, as it was, to
+    the collection named (dropping the parameter changes nothing else)."""
     if len(outcome.calls) < 2:
         return False
-    (before, was, _), (final, statement, _) = outcome.calls[-2], outcome.calls[-1]
-    return before == final and was != statement
+    (before, was, key), (final, statement, _) = outcome.calls[-2], outcome.calls[-1]
+    return before == final and was != statement and not key.startswith("collection parameter")
 
 
 def _rows_problem(outcome: Outcome, raw: Callable[[str], list]) -> Optional[str]:
@@ -458,12 +506,12 @@ def _kind_of(shape: str) -> str:
 
 #: The shapes followed on each binding: the installed one, and the
 #: :class:`ListsOnly` double, which lists ``docs`` only, so it is not
-#: handed a JOIN, which reads another collection, nor a MATCH whose
-#: remedy opens a store on another one.
+#: handed a JOIN, which reads another collection, nor a ``_collection``
+#: naming another one, whose remedy opens a store on it.
 SHAPES_ON = {
     "installed": list(SHAPES) + list(PARAM_SHAPES),
     "lists collections": [name for name, (_kind, statement) in SHAPES.items() if " JOIN " not in statement]
-    + ["Pparam", "Aparam"],
+    + [name for name, (_kind, _statement, named) in PARAM_SHAPES.items() if named == "docs"],
 }
 #: The remedies each binding gives. The installed one refuses a comment
 #: before it classifies; the double refuses only what it cannot classify (an
@@ -495,7 +543,7 @@ def _followed(follower: Follower, shape: str, method: str) -> Any:
     """``shape`` followed from ``method``: the outcomes, the
     ``AssertionError`` of a dead end, or ``None`` for a shape handed
     parameters and a method that takes none (it is never handed them)."""
-    params = OTHER if shape in PARAM_SHAPES else None
+    params = {statements.COLLECTION_PARAM: PARAM_SHAPES[shape][2]} if shape in PARAM_SHAPES else None
     if params and "params" not in inspect.signature(getattr(follower.store, method)).parameters:
         return None
     try:

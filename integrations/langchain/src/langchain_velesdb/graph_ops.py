@@ -91,7 +91,7 @@ class GraphOpsMixin(GraphOpsBase):
                 read another collection than the store's (a ``MATCH`` node
                 annotation naming another collection, a subquery), holds a
                 ``--`` this binding cannot read, or its ``params`` hold
-                ``_collection``, which would run it on another collection.
+                ``_collection``, which never changes the collection it reads.
         """
         refuse_unknown_kwargs("match_query", kwargs, MATCH_OPTIONS)
         validate_query(query_str)

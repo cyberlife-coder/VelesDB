@@ -11,7 +11,8 @@
   Every remedy is one change, with no alternative after it: none names a
   velesdb no release is (one with ``read_collections()``), and the
   ``_collection`` parameter's refusal names the one change that keeps the
-  caller's intent (a store opened on that collection).
+  caller's intent, chosen by the name it holds (a store opened on another
+  collection, or the parameter dropped).
 * What cannot be classified says why: a ``--`` the lexer cannot read (an
   edge arrow ``<--`` is remedied as one, never removed as a comment), or a
   ``SELECT`` run together with the word after it.
@@ -330,21 +331,20 @@ def test_no_remedy_names_a_velesdb_no_release_is(fallback, method, statement):
     assert ", or " not in message.rsplit(": ", 1)[1], message
 
 
-@pytest.mark.parametrize("params", [{"_collection": "other"}, {"_collection": "docs"}])
 @pytest.mark.parametrize(
-    "match, remedy",
-    [(True, "collection parameter of a MATCH"), (False, "collection parameter")],
-    ids=["match", "select"],
+    "params, remedy",
+    [({"_collection": "other"}, "collection parameter naming another"), ({"_collection": "docs"}, "collection parameter")],
+    ids=["another", "its own"],
 )
-def test_the_collection_parameter_is_remedied_by_one_change_that_keeps_the_intent(params, match, remedy):
-    """A MATCH runs on the collection ``_collection`` names: a store opened
-    there runs it. A SELECT reads the one its FROM names and never reads
-    ``_collection``: it is dropped."""
+def test_the_collection_parameter_is_remedied_by_one_change_chosen_by_the_name(params, remedy):
+    """A store's statement reads the store's own collection, and
+    ``_collection`` never changes it: naming another collection, a store
+    opened there runs the statement; naming the store's own, it is dropped."""
     with pytest.raises(ValueError) as refused:
-        statements.refuse_collection_param("query", params, OWN, runs=RUNS["query"], match=match)
+        statements.refuse_collection_param("query", params, OWN, runs=RUNS["query"])
 
     message = str(refused.value)
-    assert _remedy(message) == statements.CHANGES[remedy], message
+    assert _remedy(message) == statements.CHANGES[remedy].format(collection=params["_collection"]), message
     assert ", or " not in _remedy(message), message
 
 

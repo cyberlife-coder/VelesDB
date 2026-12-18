@@ -34,12 +34,22 @@ engine refuses an aggregate as its operand.
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Dict
 
 import pytest
 
 from velesdb_common.statements import CHANGES, NO_PLAN
-from velesdb_common.testing_remedies import FOLLOW, OTHER, PARAM_SHAPES, REACHED, SHAPES_ON, Follower, follow_all, problems
+from velesdb_common.testing_remedies import (
+    FOLLOW,
+    REACHED,
+    SHAPES_ON,
+    Follower,
+    row_sources,
+    follow_all,
+    problems,
+    problem,
+)
 
 from .conftest import HashEmbeddings
 
@@ -57,10 +67,12 @@ def _store(path):
     store = VelesDBVectorStore(embedding=HashEmbeddings(), path=str(path), collection_name="docs")
     store.add_texts(
         ["alpha", "beta", "gamma"],
-        metadatas=[{"cat": "a", "pin": 1}, {"cat": "a", "pin": 2}, {"cat": "b", "pin": 3}],
+        metadatas=[{"cat": "a", "pin": 1, "src": "docs"}, {"cat": "a", "pin": 2, "src": "docs"}, {"cat": "b", "pin": 3, "src": "docs"}],
         ids=["1", "2", "3"],
     )
-    VelesDBVectorStore(embedding=HashEmbeddings(), path=str(path), collection_name="other").add_texts(["delta"], ids=["9"])
+    VelesDBVectorStore(embedding=HashEmbeddings(), path=str(path), collection_name="other").add_texts(
+        ["delta"], metadatas=[{"cat": "a", "pin": 9, "src": "other"}], ids=["9"]
+    )
     return store
 
 
@@ -119,18 +131,41 @@ def _last(outcomes) -> list:
     return [(outcome.calls[-2][2], outcome.store.collection_name, outcome.answer) for outcome in outcomes]
 
 
-def test_a_collection_parameter_is_dropped_from_a_select_and_followed_to_a_store_for_a_match(followed):
-    """A SELECT reads the collection its FROM names, so its trail drops the
-    parameter and reads the store's own; a MATCH runs on the collection the
-    parameter names, so its trail opens a store there and runs it."""
-    outcomes, _reached, query = followed("installed")
+def test_a_collection_parameter_is_followed_to_the_rows_of_the_collection_it_names(followed):
+    """A store's statement reads the store's own collection whatever its
+    kind, and ``_collection`` never changes it: naming another collection,
+    the trail opens a store on it and runs the statement there; naming the
+    store's own, it drops the parameter. Either way the rows are the named
+    collection's (each row's ``src``)."""
+    outcomes, _reached, _query = followed("installed")
 
-    [(key, where, answer)] = _last(outcomes["Pparam", "query"])
-    assert (key, where) == ("collection parameter", "docs")
-    assert len(answer) == len(query(PARAM_SHAPES["Pparam"][1], None)) == 2  # docs' cat 'a' rows
-    [(key, where, _answer)] = _last(outcomes["Mparam", "match_query"])
-    assert (key, where) == ("collection parameter of a MATCH", OTHER["_collection"])
+    for shape, method, key, named, count in (
+        ("Pparam", "query", "collection parameter naming another", "other", 1),
+        ("Mparam", "match_query", "collection parameter naming another", "other", 1),
+        ("Pown", "query", "collection parameter", "docs", 2),
+        ("Mown", "match_query", "collection parameter", "docs", 3),
+    ):
+        [(followed_key, where, answer)] = _last(outcomes[shape, method])
+        assert (followed_key, where) == (key, named), shape
+        rows = getattr(answer, "nodes", answer)
+        assert len(rows) == count and row_sources(rows) == {named}, (shape, rows)
     assert outcomes["Mparam", "explain"] is None  # explain() takes no parameters
+
+
+def test_the_check_reads_the_rows_not_the_store_the_trail_ends_on(followed, answers_aggregates):
+    """The check of a ``_collection`` trail reads its rows, not the store
+    it ended on: the trail handed ``other``, which ended on ``other``'s
+    store, is named by :func:`~velesdb_common.testing_remedies.problem`
+    once its answer holds ``docs``' rows, both collections' or none."""
+    outcomes, _reached, query = followed("installed")
+    [own], [param] = outcomes["Pown", "query"], outcomes["Pparam", "query"]
+    docs_rows, other_rows = (list(getattr(outcome.answer, "nodes", outcome.answer)) for outcome in (own, param))
+
+    for answer in (docs_rows, docs_rows + other_rows, []):
+        judged = dataclasses.replace(param, answer=answer)
+        found = problem("Pparam", "query", judged, answers_aggregates, lambda statement: query(statement, None))
+        assert found == f"rows of {sorted(row_sources(answer))}, not of 'other', the collection the parameter named"
+    assert problem("Pparam", "query", param, answers_aggregates, lambda statement: query(statement, None)) is None
 
 
 def _ids(store) -> list:
