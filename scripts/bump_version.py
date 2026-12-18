@@ -285,6 +285,15 @@ def load_guard():
     return _GUARD
 
 
+def load_claims():
+    """`doc_version_claims.py`, the sibling module that owns the claim shapes
+    and the reading of history and floors the guard applies."""
+    load_guard()  # puts this script's directory on sys.path
+    import doc_version_claims
+
+    return doc_version_claims
+
+
 def claim_matches(text: str, claim) -> "list[re.Match[str]]":
     """The matches of `claim` the guard treats as a CURRENT version claim.
 
@@ -293,11 +302,11 @@ def claim_matches(text: str, claim) -> "list[re.Match[str]]":
     would falsify the page. The decision is the guard's own
     (`is_historical_version_reference`), applied to the same match.
     """
-    guard = load_guard()
+    claims = load_claims()
     return [
         m
         for m in claim.pattern.finditer(text)
-        if not (claim.allow_historical and guard.is_historical_version_reference(text, m))
+        if not (claim.allow_historical and claims.is_historical_version_reference(text, m))
     ]
 
 

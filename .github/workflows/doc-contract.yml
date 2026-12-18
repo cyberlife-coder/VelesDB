@@ -27,8 +27,11 @@ on:
       - 'skills/**'
       - 'scripts/check-doc-contract.sh'
       - 'scripts/check-doc-freshness.py'
+      # The claim shapes and the reading of history the guard imports.
+      - 'scripts/doc_version_claims.py'
       - 'scripts/check-mcp-doc-contract.py'
       - 'scripts/tests/test_check_doc_freshness.py'
+      - 'scripts/tests/test_doc_version_claims.py'
       - 'scripts/tests/test_check_mcp_doc_contract.py'
       # The curl guard, the lexer it stands on and every file of its self-test:
       # scripts/tests/test_check_curl_openapi.py fails when one is missing here.
@@ -71,7 +74,7 @@ jobs:
       # Self-test first: a guard that cannot be shown failing protects nothing.
       # Each guard is pinned RED-then-GREEN on a synthetic repository.
       - name: Self-test the freshness guards
-        run: python3 -m unittest scripts.tests.test_check_doc_freshness
+        run: python3 -m unittest scripts.tests.test_check_doc_freshness scripts.tests.test_doc_version_claims
 
       # BLOCKING. Verified green on the whole tree (16 root docs) at the time
       # this job was added; a new root doc without a stamp fails the build.

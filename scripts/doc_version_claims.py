@@ -1,0 +1,225 @@
+"""How a version named in the documentation reads: a claim of the current
+version, history, or a floor.
+
+The claim shapes the docs freshness guard (`check-doc-freshness.py --guard
+versions`) polices, and the one reading of "historical" and "floor" that the
+guard, the release bumper (`bump_version.py`) and the sync check
+(`check-version-sync.py`) share. Kept apart from the guard's file walking so
+each reads as one thing.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import NamedTuple
+
+
+class VersionClaim(NamedTuple):
+    """One shape of hardcoded version claim found in documentation."""
+
+    name: str
+    crate: str
+    pattern: "re.Pattern[str]"
+    # exact=True  -> the captured X.Y.Z must equal the manifest version.
+    # exact=False -> the captured pin may be a prefix (4, 4.0, 4.0.0).
+    exact: bool
+    description: str = ""
+    allow_historical: bool = False
+
+
+# Old versions remain useful when the prose makes their historical role
+# explicit. A bare old product version has no such protection: readers see it
+# as the version this current page describes.
+HISTORICAL_VERSION_CONTEXT_RE = re.compile(
+    r"\b(?:"
+    r"before|since|introduced|fixed|resolved|removed|deprecated|legacy|"
+    r"up\s+to(?:\s+and\s+including)?|first\s+reproducible\s+run|"
+    r"frozen\s+reference|historical|shipped\s+(?:in|on|up\s+to)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# A floor is the oldest version that works (`Requires velesdb-wasm 8.1.0 or
+# later`, `at least VelesDB 8.1.0`), true at every later release: it is not the
+# version the page describes, and a release must not rewrite it. Unlike the
+# qualifiers above, which may stand anywhere in the sentence, a floor is the
+# phrase around the version itself, so `at least two nodes run velesdb-core
+# X.Y.Z` stays a current claim. `since X.Y.Z` is read above. One list for the
+# guard and for the release bumper, which asks this module. `\0` stands
+# for the version in its sentence; the marks of code and bold around it, a
+# package scope before it, brackets and `X+` after it are the page's
+# formatting. `or higher-level` is no floor.
+MINIMUM_VERSION_RE = re.compile(
+    r"(?:\bat\s+least|>=|≥)[\s`*_]*(?:@[\w-]+/)?\0"
+    r"|\0[`*_]*(?:\+(?![\w.])|\s*\(?or\s+(?:later|newer|above|higher)(?![\w-]))",
+    re.IGNORECASE,
+)
+
+# Sentence and paragraph boundaries, used to scope the search above. A version
+# number is `1.2.3`, never `1. 2. 3`, so a sentence break cannot fall inside
+# one: the period must be followed by whitespace.
+SENTENCE_BREAK_RE = re.compile(r"(?<=[.!?])\s")
+PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t]*\n")
+
+
+VERSION_CLAIMS: "tuple[VersionClaim, ...]" = (
+    VersionClaim(
+        "applies-to-core",
+        "velesdb-core",
+        re.compile(r"Applies to:\s*velesdb-core\s+(\d+\.\d+\.\d+)"),
+        exact=True,
+        description="`Applies to: velesdb-core X.Y.Z` doc stamp",
+    ),
+    VersionClaim(
+        "applies-to-memory",
+        "velesdb-memory",
+        re.compile(r"Applies to:\s*velesdb-memory\s+(\d+\.\d+\.\d+)"),
+        exact=True,
+        description="`Applies to: velesdb-memory X.Y.Z` doc stamp",
+    ),
+    VersionClaim(
+        "workspace-version-stamp",
+        "velesdb-core",
+        re.compile(r"workspace\s+(\d+\.\d+\.\d+)"),
+        exact=True,
+        description="`workspace X.Y.Z` doc stamp",
+    ),
+    VersionClaim(
+        "cargo-pin-core",
+        "velesdb-core",
+        re.compile(
+            # Every crate that versions with the workspace: the Tauri tutorial
+            # pinned tauri-plugin-velesdb 4.3.0 beside velesdb-core 8.0.0, two
+            # majors apart, and its sample could not compile.
+            r'(?:velesdb-(?:core|server|cli|migrate|mobile)|tauri-plugin-velesdb)'
+            r'\s*=\s*(?:\{[^}\n]*?version\s*=\s*)?"[\^~=]?(\d+(?:\.\d+){0,2})"'
+        ),
+        exact=False,
+        description="Cargo dependency pin `velesdb-core = \"...\"` (or a sibling workspace crate) in a doc snippet",
+    ),
+    VersionClaim(
+        "cargo-pin-memory",
+        "velesdb-memory",
+        re.compile(
+            r'velesdb-memory\s*=\s*(?:\{[^}\n]*?version\s*=\s*)?"[\^~=]?(\d+(?:\.\d+){0,2})"'
+        ),
+        exact=False,
+        description="Cargo dependency pin `velesdb-memory = \"...\"` in a doc snippet",
+    ),
+    VersionClaim(
+        "memory-git-tag",
+        "velesdb-memory",
+        re.compile(r"velesdb-memory-v(\d+\.\d+\.\d+)"),
+        exact=True,
+        description="`velesdb-memory-vX.Y.Z` git tag reference",
+        allow_historical=True,
+    ),
+    VersionClaim(
+        "published-packages-core",
+        "velesdb-core",
+        re.compile(r"\bpublished\s+v(\d+\.\d+\.\d+)\s+packages?\b", re.IGNORECASE),
+        exact=True,
+        description="published VelesDB package version in prose",
+    ),
+    VersionClaim(
+        "prose-core-version",
+        "velesdb-core",
+        re.compile(
+            r"\b(?:VelesDB|velesdb-(?:core|server|cli|wasm|python|migrate|mobile|sdk)|tauri-plugin-velesdb)"
+            # A closing backtick and a table cell border may sit between the
+            # name and its version: `velesdb-core` | 5.0.0 survived 8.0.0 in
+            # the server README because the version was one cell over.
+            r"`?\s*(?:\|\s*)?(?:@|v\s*)?(\d+\.\d+\.\d+)\b",
+            re.IGNORECASE,
+        ),
+        exact=True,
+        description="current VelesDB product version in prose",
+        allow_historical=True,
+    ),
+    VersionClaim(
+        "prose-memory-version",
+        "velesdb-memory",
+        re.compile(
+            r"\b(?:velesdb-memory(?:-node)?|velesdb-node)"
+            r"\s*(?:@|v\s*)?(\d+\.\d+\.\d+)\b",
+            re.IGNORECASE,
+        ),
+        exact=True,
+        description="current velesdb-memory product version in prose",
+        allow_historical=True,
+    ),
+    VersionClaim(
+        "install-command-core",
+        "velesdb-core",
+        # An install command that pins a workspace package is a stamp in its
+        # own shape: a pip requirement `velesdb==X`, a docker image
+        # `…/velesdb:X`, a Rust crate install with `--version X`. None read as
+        # prose, so a stale one survived every guard (review r8 N5).
+        re.compile(
+            r"(?:\bpip3?\s+install\s+(?:-U\s+|--upgrade\s+)?[\"']?[\w-]*velesdb(?![\w-]*memory)[\w-]*\s*==\s*"
+            r"|\bdocker\s+pull\s+[\w./-]*velesdb(?!-memory)[\w-]*:"
+            r"|\bcargo\s+install\s+(?:--locked\s+)?(?:velesdb-(?!memory)[\w-]+|tauri-plugin-velesdb)(?:\s+--locked)?\s+--version[\s=])"
+            r"(\d+\.\d+\.\d+)\b"
+        ),
+        exact=True,
+        description="install command pinning a workspace package",
+        allow_historical=True,
+    ),
+)
+
+
+def pin_agrees(pin: str, actual: str) -> bool:
+    """A dependency pin may be shorter than the manifest version but must not
+    contradict it: `4` and `4.0` agree with `4.0.0`, `3.2` does not."""
+    pin_parts = pin.split(".")
+    actual_parts = actual.split(".")
+    if len(pin_parts) > len(actual_parts):
+        return False
+    return actual_parts[: len(pin_parts)] == pin_parts
+
+
+def _sentence_bounds(text: str, match: "re.Match[str]") -> "tuple[int, int]":
+    """Where the prose a historical qualifier may live in starts and ends, for one match.
+
+    Scoped to the sentence around the match, not to the physical line. Prose
+    wraps: `supported since velesdb-memory` can end one line and `0.14.1` open
+    the next, and a line-scoped window reads that second line alone, finds no
+    qualifier, and calls a correctly-framed reference stale. Bounded by the
+    enclosing paragraph so a qualifier in a neighbouring one never leaks in.
+    """
+    para_start = 0
+    for brk in PARAGRAPH_BREAK_RE.finditer(text, 0, match.start()):
+        para_start = brk.end()
+    para_break = PARAGRAPH_BREAK_RE.search(text, match.end())
+    para_end = para_break.start() if para_break else len(text)
+
+    start = para_start
+    for boundary in SENTENCE_BREAK_RE.finditer(text, para_start, match.start()):
+        start = boundary.end()
+    boundary = SENTENCE_BREAK_RE.search(text, match.end(), para_end)
+    return start, boundary.start() if boundary else para_end
+
+
+def is_historical_version_reference(text: str, match: "re.Match[str]") -> bool:
+    """Whether its sentence frames a version as historical, or the phrase right around it as a floor."""
+    start, end = _sentence_bounds(text, match)
+    return bool(HISTORICAL_VERSION_CONTEXT_RE.search(text[start:end])) or is_minimum_version_reference(text, match)
+
+
+def is_minimum_version_reference(text: str, match: "re.Match[str]") -> bool:
+    """Whether the phrase right around a version, in its sentence, states it as a floor."""
+    start, end = _sentence_bounds(text, match)
+    return MINIMUM_VERSION_RE.search(f"{text[start : match.start()]}\0{text[match.end() : end]}") is not None
+
+
+def false_claim(claim: VersionClaim, text: str, match: "re.Match[str]", actual: str) -> bool:
+    """Whether `match` is a current claim the manifest does not hold, or a
+    history or floor above the current version: a release that has not run
+    introduced nothing, and a minimum no release up to now meets is false."""
+    found = match.group(1)
+    if found == actual if claim.exact else pin_agrees(found, actual):
+        return False
+    if not (claim.allow_historical and is_historical_version_reference(text, match)):
+        return True
+    parts = [int(part) for part in found.split(".")]
+    return parts > [int(part) for part in actual.split(".")][: len(parts)]

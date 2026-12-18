@@ -7,6 +7,7 @@ import re
 import sys
 from pathlib import Path
 
+import doc_version_claims
 from version_registry import memory_registry_mismatches
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -385,23 +386,6 @@ def _read_doc_toml_header(path: Path) -> str:
     return _read_every(path, r"(?m)^#[ \t]*Version:[ \t]*(\d+\.\d+\.\d+)", "`# Version: X.Y.Z` line")
 
 
-_FRESHNESS = None
-
-
-def _freshness():
-    """`check-doc-freshness.py`, beside this script, loaded once: it owns the
-    test of a version named as history or as a floor."""
-    global _FRESHNESS
-    if _FRESHNESS is None:
-        import importlib.util
-
-        guard_path = Path(__file__).resolve().parent / "check-doc-freshness.py"
-        spec = importlib.util.spec_from_file_location("check_doc_freshness_for_sync", guard_path)
-        _FRESHNESS = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(_FRESHNESS)
-    return _FRESHNESS
-
-
 def current_matches(pattern: str, text: str) -> "list[re.Match[str]]":
     """The occurrences of `pattern` on a page that are its current stamp.
 
@@ -411,7 +395,7 @@ def current_matches(pattern: str, text: str) -> "list[re.Match[str]]":
     them, and the stamp guard holds what the bumpers write: a history line
     before a footer is left by all three.
     """
-    test = _freshness().is_historical_version_reference
+    test = doc_version_claims.is_historical_version_reference
     return [m for m in re.finditer(pattern, text) if not test(text, m)]
 
 
