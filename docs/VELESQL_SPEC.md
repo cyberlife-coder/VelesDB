@@ -1945,7 +1945,8 @@ a request above one is refused.
 - The ceiling bounds reads only — SELECT, a compound, MATCH, `SELECT
   EDGES`. A write (INSERT, UPSERT, UPDATE, DELETE) or a statement that hands
   back no read rows (SHOW, DESCRIBE, EXPLAIN, DDL, TRAIN, FLUSH) is never
-  measured against it, before or after it runs.
+  measured against it, before or after it runs. Nor is what a statement
+  reads on the way: a scalar subquery, a compound operand, a JOIN stage.
 - A collection opened without a `Database` (`Collection::open`,
   `VectorCollection::create`) has no `search.max_results` ceiling.
 

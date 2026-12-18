@@ -389,7 +389,12 @@ impl Database {
         // The executed read is the statement's one report, MATCH or not.
         let (results, nodes, edges, executed_strategy) =
             self.report_statement(query, params, || {
-                self.execute_query_counted(query, params, &decisions)
+                crate::guardrails::within_ceiling(
+                    query,
+                    self.config.search.max_results,
+                    || self.execute_query_counted(query, params, &decisions),
+                    |(results, ..)| results.len(),
+                )
             })?;
         let stats = ActualStats::from_counted(results.len() as u64, start.elapsed(), nodes, edges)
             .with_executed_filter_strategy(executed_strategy);
@@ -428,8 +433,18 @@ impl Database {
         // Requirement 2: `on_query` fires once per statement, here at its
         // boundary — never inside `execute_query_gated`, which the scalar
         // subqueries this statement resolves re-enter.
+        //
+        // `search.max_results` (#2591) bounds what this statement hands its
+        // caller, here at its boundary too: the scalar subqueries it
+        // resolves, compound operands and JOIN stages are internal fetches,
+        // never measured against it.
         self.report_statement(query, params, || {
-            self.execute_query_gated(query, params, None, &GateDecisions::default())
+            crate::guardrails::within_ceiling(
+                query,
+                self.config.search.max_results,
+                || self.execute_query_gated(query, params, None, &GateDecisions::default()),
+                Vec::len,
+            )
         })
     }
 
@@ -466,6 +481,9 @@ impl Database {
     ///
     /// Unreported: a subquery is part of its statement, so telemetry belongs
     /// to the statement's entry point ([`report_statement`](Self::report_statement)).
+    /// Unmeasured for the same reason: `search.max_results` bounds what the
+    /// statement hands its caller, at its entry point
+    /// ([`crate::guardrails::within_ceiling`]).
     pub(super) fn execute_query_gated(
         &self,
         query: &crate::velesql::Query,
@@ -477,18 +495,8 @@ impl Database {
             return self.execute_query_gated(&rewritten, params, probe, decisions);
         }
         crate::velesql::QueryValidator::validate(query)?;
-        // `search.max_results` is the deployment-wide ceiling on the rows one
-        // query hands back (#2591): a `LIMIT` above it is refused before the
-        // statement runs, a result that would pass it after — never cut. It
-        // holds at this outermost boundary, not inside the engine: compound
-        // operands, JOIN stages and MATCH candidate pools keep their own
-        // fetch windows, and only what the caller receives is bounded.
-        let ceiling = self.config.search.max_results;
-        crate::guardrails::admit_statement(query, ceiling)?;
         let authorized = self.authorize_statement(query, params, decisions)?;
-        let results = self.execute_query_inner(&authorized, params, probe, decisions)?;
-        crate::guardrails::admit_statement_rows(query, results.len(), ceiling)?;
-        Ok(results)
+        self.execute_query_inner(&authorized, params, probe, decisions)
     }
 
     /// Non-VelesQL read-path gate, shared by
@@ -675,16 +683,9 @@ impl Database {
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<(Vec<SearchResult>, u64, u64)> {
         let query = authorized.query();
-        crate::guardrails::admit_statement(query, self.config.search.max_results)?;
         let coll = self.resolve_read_target(authorized, MATCH_TARGET_MISSING)?;
         let sources = self.match_sources(query.match_clause.as_ref())?;
         let counted = coll.execute_query_counted_reading(query, params, &sources)?;
-        // MATCH `RETURN` has no implicit LIMIT: a walk that would hand back
-        // more rows than `search.max_results` is refused (#2591).
-        crate::guardrails::admit_result_rows(
-            counted.results.len(),
-            self.config.search.max_results,
-        )?;
         Ok((
             counted.results,
             counted.nodes_visited,
@@ -745,9 +746,7 @@ impl Database {
             run(query)?
         };
         if let Some(joined) = joined {
-            let page =
-                crate::guardrails::admit_result_rows(rows.len(), self.config.search.max_results)?;
-            joined.finish(&first, page)?;
+            joined.finish(&first, rows.len())?;
         }
         Ok(rows)
     }

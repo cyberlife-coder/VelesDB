@@ -27,7 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compound, MATCH, `SELECT EDGES`): a write (INSERT, UPSERT, UPDATE,
   DELETE) or a statement that hands back no read rows (SHOW, DESCRIBE,
   EXPLAIN, DDL, TRAIN, FLUSH) is never measured against it, before or
-  after it runs. Every engine refuses a `LIMIT` above
+  after it runs; nor is what a statement reads on the way — a scalar
+  subquery, a compound operand, a JOIN stage. Every engine refuses a `LIMIT` above
   `MAX_SELECT_LIMIT` at validation with `V024`
   (`ValidationErrorKind::LimitAboveCeiling`). The surfaces: `VelesQL`
   through `Database::execute_query` and a collection's `execute_query` /

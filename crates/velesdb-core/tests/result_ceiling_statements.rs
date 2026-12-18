@@ -155,3 +155,28 @@ fn a_select_edges_limit_above_the_ceiling_is_refused() {
         run(&db, "SELECT EDGES FROM docs LIMIT 5", &HashMap::new()),
     );
 }
+
+/// The ceiling bounds what a statement hands its caller, not what it reads
+/// on the way: a scalar subquery whose `LIMIT`, or whose default `LIMIT 10`,
+/// is above the ceiling resolves, inside a read, a write and EXPLAIN
+/// ANALYZE alike.
+#[test]
+fn a_subquery_is_never_measured_against_the_ceiling() {
+    let dir = tempfile::TempDir::new().expect("test: tempdir");
+    let (db, collection) = capped(&dir);
+    let none = HashMap::new();
+    for inner in [
+        "SELECT cat FROM docs WHERE id = 4 LIMIT 5",
+        "SELECT cat FROM docs WHERE id = 4",
+    ] {
+        let read = format!("SELECT * FROM docs WHERE cat = ({inner}) LIMIT 1");
+        let rows = run(&db, &read, &none).unwrap_or_else(|e| panic!("{read}: {e}"));
+        assert_eq!(rows.len(), 1, "{read}");
+        let parsed = Parser::parse(&read).expect("test: parse");
+        db.explain_analyze_query(&parsed, &none)
+            .unwrap_or_else(|e| panic!("EXPLAIN ANALYZE {read}: {e}"));
+        let write = format!("UPDATE docs SET tag = 'sub' WHERE cat = ({inner})");
+        run(&db, &write, &none).unwrap_or_else(|e| panic!("{write}: {e}"));
+        assert_eq!(tags(&collection, &[1, 4, 7]), vec!["sub"; 3]);
+    }
+}
