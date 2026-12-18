@@ -96,7 +96,11 @@ whose version inherits the workspace's, a manifest whose version is no
 version) is one refusal naming
 the path (and the key, for a JSON document in another shape), `bump_version: cannot read …`,
 exit 1, and nothing is written. A file it writes keeps its line ends (a
-CRLF page stays CRLF): a release changes the version and nothing else. The stamp guard, the sync check, the
+CRLF page stays CRLF). A release changes the versions it writes, the date
+of each `Last updated:` line whose version it moves and, on a workspace
+release, the clause of the `ROADMAP.md` header on the packages published
+before (below); every other byte of a file, its line ends included, stays
+as it was. The stamp guard, the sync check, the
 docs freshness guard and the release check (`scripts/check-release-version.py`,
 for the train's manifest) refuse such a file the same way, through the one
 reader `scripts/doc_sources.py`. A train's version is its manifest's table's

@@ -2182,7 +2182,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whatever its ends; the bumpers wrote that text back, so a release turned
   every CRLF file it touched into an LF one and its diff held every line.
   `scripts/doc_sources.py` now writes each line back with the end it had
-  (`write_page`), so a release changes the version and nothing else.
+  (`write_page`). A release changes the versions it writes, the date of
+  each `Last updated:` line whose version it moves and, on a workspace
+  release, the `ROADMAP.md` header's clause on the packages published
+  before, and keeps every other byte, line ends included.
 - **The version tools refuse a file they cannot read by its path, never
   with a traceback** (tooling, 2026-12-18). A page that is not UTF-8, a
   `server.json` that is not JSON and a manifest whose version is no version
