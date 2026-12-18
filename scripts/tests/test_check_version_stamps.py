@@ -503,7 +503,7 @@ class DiffModeTests(unittest.TestCase):
         self.assertEqual(repo.verdict()[0], 0)
         repo.commit("8.10.0")
         repo.write({"Cargo.toml": 'version = "8.9.0"\n', "docs/GUIDE.md": self.FOOTER.format("8.9.0")})
-        self.assertIn("no owning version changes", repo.verdict()[1])
+        self.assertIn("the workspace goes back from 8.10.0 to 8.9.0", repo.verdict()[1])
 
     def test_a_manifest_that_appears_is_not_a_release(self):
         # Nothing was released before it: there is no earlier version to move from.
@@ -522,7 +522,7 @@ class DiffModeTests(unittest.TestCase):
         repo.write({"Cargo.toml": 'version = "8.1.0"\n', "docs/GUIDE.md": self.FOOTER.format("8.1.0")})
         code, out = repo.verdict()
         self.assertEqual(code, 1, out)
-        self.assertIn("no owning version changes", out)
+        self.assertIn("the workspace goes back from 8.2.0 to 8.1.0: no bumper writes a version below the base's", out)
 
     def test_the_last_updated_line_a_release_dates_is_covered(self):
         # `doc_last_updated_version` writes the workspace version as `(vX.Y.Z`,

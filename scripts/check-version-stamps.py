@@ -95,9 +95,6 @@ PROBES = (("0.0.0", datetime.date(1970, 1, 1)), ("1.1.1", datetime.date(2000, 2,
 #: Where a line's date is set before two lines are compared: a release dates
 #: the lines it writes with the day it runs, which no diff can know.
 SOME_DAY = datetime.date(2000, 1, 1)
-#: A second day: a line the release writes differently on the two days is
-#: one it dates. Any other line it writes keeps the date it had, if it has one.
-OTHER_DAY = datetime.date(2000, 2, 2)
 MANIFEST_VERSION_RE = re.compile(r'^version\s*=\s*"([^"]+)"', re.M)
 HARDCODED_VERSION_ASSERT_RE = re.compile(r'\.contains\(\s*"(\d+\.\d+\.\d+)"\s*\)')
 VERSIONED_MD_EXCLUDE = re.compile(r"(^|/)CHANGELOG\.md$")
@@ -238,11 +235,13 @@ def _moved_forward(before: "str | None", now: str) -> bool:
 
 class Verdict(NamedTuple):
     """What a diff is read against, by train: the version each declares now,
-    the version its lines are held to, and the ones the diff moves forward."""
+    the version its lines are held to, the ones the diff moves forward, and
+    the (base, head) versions of each that goes back."""
 
     current: "dict[str, str]"
     expected: "dict[str, str]"
     released: "dict[str, str]"
+    back: "dict[str, tuple[str, str]]"
 
 
 def owning_versions(root: Path, base: str) -> Verdict:
@@ -253,20 +252,24 @@ def owning_versions(root: Path, base: str) -> Verdict:
     release, read against the released base: its lines are held to the base
     version, and no line is derived from the move.
     """
-    current: "dict[str, str]" = {}
-    expected: "dict[str, str]" = {}
-    released: "dict[str, str]" = {}
+    verdict = Verdict({}, {}, {}, {})
     for owner, manifest in OWNING_MANIFESTS.items():
         path = root / manifest
         now = declared_version(path.read_text(encoding="utf-8")) if path.exists() else None
-        if now is None:
-            continue
-        before = _version_at(root, base, manifest)
-        current[owner] = now
-        expected[owner] = before if before and _moved_forward(now, before) else now
-        if _moved_forward(before, now):
-            released[owner] = now
-    return Verdict(current, expected, released)
+        if now is not None:
+            _read_train(verdict, owner, _version_at(root, base, manifest), now)
+    return verdict
+
+
+def _read_train(verdict: Verdict, owner: str, before: "str | None", now: str) -> None:
+    """Enter in `verdict` the train `owner`, at `before` in the base and `now` at the head."""
+    verdict.current[owner] = now
+    verdict.expected[owner] = now
+    if before and _moved_forward(now, before):
+        verdict.expected[owner] = before
+        verdict.back[owner] = (before, now)
+    elif _moved_forward(before, now):
+        verdict.released[owner] = now
 
 
 def _undated(line: str) -> str:
@@ -313,13 +316,15 @@ class Page(NamedTuple):
         return sorted(Occurrence(n, f"{owner}:{fmt}") for owner, fmt in owned for n in self.rule_lines(text, fmt))
 
     def expected(self, text: str, versions: "dict[str, str]") -> "tuple[list[str], set[int]]":
-        """What the bumpers write from `text` at `versions`, and the lines they date.
+        """What the bumpers write from `text` at `versions` on the UTC day the guard runs, and the lines they date.
 
-        Read from the bumpers alone: a line they write differently on two
-        days is one whose version moves, and its day is the run's.
+        Read from the bumpers alone: a line they write differently on another
+        day is one whose version moves, and its day is the run's. The lines
+        are dated with today, the day a release run now writes, so a refusal
+        shows a line the bumpers could write.
         """
-        one, other = self.written(text, versions, SOME_DAY), self.written(text, versions, OTHER_DAY)
-        return one, {n for n, (first, second) in enumerate(zip(one, other)) if first != second}
+        today, some = self.written(text, versions, BUMPER.release_day()), self.written(text, versions, SOME_DAY)
+        return today, {n for n, (first, second) in enumerate(zip(today, some)) if first != second}
 
 
 def _page(root: Path, names: "tuple[str, ...]", swept: "set[str]") -> Page:
@@ -443,14 +448,30 @@ def _set_refusals(sides: Sides) -> "list[tuple[str, str]]":
 
     The head's added stamps are already set aside (`_additions`).
     """
+    deleted, inserted = _changed_lines(sides.written, sides.now)
+    refused = _removed(sides, deleted)
+    if refused:
+        return refused
+    crossed = [held for was, held in zip(sides.was, sides.held) if was.kind != held.kind]
+    moved = next((held for held in crossed if held.line in inserted), crossed[0])
+    return [(sides.now[moved.line], REORDERED)]
+
+
+def _removed(sides: Sides, deleted: "set[int]") -> "list[tuple[str, str]]":
+    """Each stamp of a rule the head holds fewer of: those on lines the diff takes out first, then the last."""
     refused: "dict[str, str]" = {}
     for kind in dict.fromkeys(o.kind for o in sides.was + sides.held):
         was, held = _lines_of(sides.was, kind), _lines_of(sides.held, kind)
-        refused.update({sides.written[line]: REMOVED.format(kind) for line in reversed(was[len(held) :])})
-    if refused:
-        return list(refused.items())
-    first = next(held for was, held in zip(sides.was, sides.held) if was.kind != held.kind)
-    return [(sides.now[first.line], REORDERED)]
+        gone = sorted(was, key=lambda n: (n not in deleted, -n))[: max(len(was) - len(held), 0)]
+        refused.update({sides.written[line]: REMOVED.format(kind) for line in sorted(gone)})
+    return list(refused.items())
+
+
+def _changed_lines(written: "list[str]", now: "list[str]") -> "tuple[set[int], set[int]]":
+    """The lines of the bumpers' output the diff takes out or rewrites, and the head lines it puts in or rewrites."""
+    matcher = difflib.SequenceMatcher(None, written, now, autojunk=False)
+    opcodes = [op for op in matcher.get_opcodes() if op[0] != "equal"]
+    return {n for _, start, end, _, _ in opcodes for n in range(start, end)}, {n for *_, start, end in opcodes for n in range(start, end)}
 
 
 def _lines_of(occurrences: "list[Occurrence]", kind: str) -> "list[int]":
@@ -458,6 +479,7 @@ def _lines_of(occurrences: "list[Occurrence]", kind: str) -> "list[int]":
 
 
 NOTHING_MOVED = "no owning version changes in this diff"
+BACK = "{} goes back from {} to {}: no bumper writes a version below the base's"
 
 
 def _edit_why(verdict: Verdict, before: str, written: str, line: str, place: "tuple[bool, set[str]]") -> str:
@@ -475,7 +497,10 @@ def _edit_why(verdict: Verdict, before: str, written: str, line: str, place: "tu
 
 
 def _hand_edit_why(verdict: Verdict, before: str, written: str, line: str, trains: "set[str]") -> str:
-    """Why a line the bumpers do not write is refused: nothing moved, a version of a train, or the line they write."""
+    """Why a line the bumpers do not write is refused: a train gone back, nothing moved, a version of a train, or the line they write."""
+    gone = sorted(trains.intersection(verdict.back))
+    if gone:
+        return BACK.format(TRAIN[gone[0]], *verdict.back[gone[0]])
     edited = set(ANY_TRIPLE_RE.findall(line)) - set(ANY_TRIPLE_RE.findall(before))
     if not verdict.released and written == before and edited <= set(verdict.current.values()):
         return NOTHING_MOVED

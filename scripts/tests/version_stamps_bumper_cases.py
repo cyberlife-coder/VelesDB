@@ -259,4 +259,4 @@ class BumperLineTests(unittest.TestCase):
             {"docs/PIN.md": 'velesdb-core = "8.2.0"\n'},
             {"Cargo.toml": 'version = "8.1.0"\n', "docs/PIN.md": 'velesdb-core = "8.1.0"\n'},
         )
-        self.assertIn("no owning version changes", out)
+        self.assertIn("the workspace goes back from 8.2.0 to 8.1.0", out)
