@@ -1578,9 +1578,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes its settings under, the plan refuses Cline by name (`Cline is writing
   its settings`) and apply writes nothing there; a lock beside a legacy file
   leaves only that file's cleanup, a named warning of the plan. A lock older
-  than Cline's 10 s stale window, which Cline takes over as left by a crash,
-  is named and holds nothing back. Cline before
-  v4.0.0 reads only the extension's file and is not supported: upgrade it
+  than Cline's 10 s stale window was left by a crash and holds nothing back:
+  beside the shared file it is named, and Cline takes it over on its next
+  write; beside a legacy file, which Cline no longer writes, the wizard cleans
+  the file and names the lock to remove by hand. Cline before v4.0.0 reads
+  only the extension's file and is not supported: upgrade it
   before running the wizard.
 - **A home directory whose path contains `%` or `$` is scanned as it is**
   (install wizard, 2026-12-18): every config under it used to be skipped as an

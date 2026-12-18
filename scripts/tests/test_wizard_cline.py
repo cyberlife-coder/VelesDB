@@ -165,6 +165,21 @@ class ClineSharedSettingsTests(unittest.TestCase):
         self.assertEqual(mod.wire_harness(cline, "daemon", None, 18090, {}, dry=False),
                          f"cline: wired http ({self.shared})")
 
+    def test_a_stale_lock_beside_a_legacy_file_is_named_and_the_file_cleaned(self):
+        """Cline no longer writes a legacy file: it never takes that lock over."""
+        self.extension.parent.mkdir(parents=True)
+        self.extension.write_text(json.dumps({"mcpServers": {"velesdb-memory": {"url": self.URL}}}),
+                                  encoding="utf-8")
+        lock = self.extension.with_name(self.NAME + ".lock")
+        lock.mkdir()
+        os.utime(lock, (time.time() - 11, time.time() - 11))
+        cline = self.cline()
+        [action] = mod._harness_actions([cline], "daemon", 18090)
+        self.assertEqual(action["stale"], [str(self.extension)])
+        self.assertEqual(mod._plan_warnings([cline]), [
+            f"cline: {lock} is older than 10 s, left by a Cline that stopped mid-write beside a file it no longer "
+            f"reads — the wizard cleans that file; remove the lock by hand"])
+
     def test_a_lock_beside_a_legacy_file_leaves_only_that_file_s_cleanup(self):
         self.extension.parent.mkdir(parents=True)
         legacy = json.dumps({"mcpServers": {"velesdb-memory": {"type": "streamableHttp", "url": self.URL}}})

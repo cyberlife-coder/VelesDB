@@ -39,9 +39,12 @@ def refusal(path: Path, kind: str) -> "str | None":
 
 def stale_warnings(harness: dict) -> "list[str]":
     """A lock left beside one of HARNESS's files by a client that stopped
-    mid-write, named."""
-    files = [harness["config"], *harness.get("legacy_configs", [])] if harness.get("config") else []
-    locks = [found for found in (held(Path(file), harness["kind"]) for file in files) if found]
+    mid-write, named: the client takes over the one beside its config, never
+    one beside a legacy file, which it no longer writes."""
     client = CLIENTS.get(harness["kind"])
-    return [f"{harness['name']}: {lock} is older than {STALE_S} s, left by a {client} that stopped mid-write — "
-            f"{client} takes it over on its next write" for lock, fresh in locks if not fresh]
+    tails = {harness["config"]: f" — {client} takes it over on its next write"} if harness.get("config") else {}
+    tails.update({file: " beside a file it no longer reads — the wizard cleans that file; remove the lock by hand"
+                  for file in harness.get("legacy_configs", [])})
+    found = [(held(Path(file), harness["kind"]), tail) for file, tail in tails.items()]
+    return [f"{harness['name']}: {lock[0]} is older than {STALE_S} s, left by a {client} that stopped mid-write{tail}"
+            for lock, tail in found if lock and not lock[1]]
