@@ -142,6 +142,27 @@ class TargetTableTests(unittest.TestCase):
         self.assertEqual(set(tables["scripts/check-version-sync.py"]), {"TARGETS", "MINOR_TARGETS", "MEMORY_TARGETS"})
         self.assertEqual(tables["scripts/bump_version.py"]["TARGETS"], set(bump.TARGETS))
 
+    NODE = "crates/velesdb-node/Cargo.toml"
+    NODE_ENTRY = '("crates/velesdb-node/Cargo.toml", "{}")'
+
+    def test_an_entry_kept_under_a_format_that_writes_the_same_lines_is_accepted(self):
+        # Round 24: the napi binding's manifest left `toml` for
+        # `memory_manifest`, which writes the same version line: the page
+        # stays in the table, its stamp still written. A format that writes
+        # none of the lines the old one wrote is still a drop.
+        sync = "scripts/check-version-sync.py"
+        head = (ROOT / sync).read_text(encoding="utf-8")
+        self.assertEqual(head.count(self.NODE_ENTRY.format("memory_manifest")), 1)
+        manifest = '[package]\nname = "velesdb-node"\nversion = "0.18.0"\n'
+        for fmt, expected in (("memory_manifest", []), ("json", [f"{sync}: MEMORY_TARGETS drops ('{self.NODE}', 'toml') while the page still carries that stamp"])):
+            with self.subTest(format=fmt):
+                repo = self.repo()
+                repo.write({sync: head.replace(self.NODE_ENTRY.format("memory_manifest"), self.NODE_ENTRY.format("toml")), self.NODE: manifest})
+                repo.commit("base with the toml entry")
+                repo.write({sync: head.replace(self.NODE_ENTRY.format("memory_manifest"), self.NODE_ENTRY.format(fmt))})
+                found = [v.split(";")[0] for v in mod.target_violations(repo.root, "HEAD")]
+                self.assertEqual(found, expected)
+
     def test_an_entry_dropped_with_its_stamp_or_its_page_is_accepted(self):
         for change in ({self.PAGE: "# Cheat sheet\n\nNo version here.\n"}, None):
             with self.subTest(change=change):

@@ -586,15 +586,27 @@ def _assigned_tables(node: ast.stmt) -> "list[str]":
     return [n.id for n in named if isinstance(n, ast.Name) and n.id.endswith("TARGETS")]
 
 
-def _carries(root: Path, rel: str, fmt: str) -> bool:
-    """Whether the head file `rel` holds a line the rule `fmt` writes (an unknown rule is assumed to)."""
+def _rule_lines(root: Path, rel: str, fmt: str) -> "set[int] | None":
+    """The lines of the head file `rel` the rule `fmt` writes; None for a rule the bumper cannot apply."""
     path = root / rel
     if not path.is_file():
-        return False
+        return set()
     try:
-        return bool(Page(path, {}).rule_lines(read_page(path), fmt))
+        return set(Page(path, {}).rule_lines(read_page(path), fmt))
     except RuntimeError:
+        return None
+
+
+def _carries(root: Path, rel: str, fmt: str, kept: "list[str]") -> bool:
+    """Whether the head file `rel` holds a line the rule `fmt` writes that no
+    rule of `kept` writes there (an unknown rule is assumed to write one):
+    an entry re-keyed to a format writing the same lines has not left."""
+    lines = _rule_lines(root, rel, fmt)
+    if lines is None:
         return True
+    for other in kept:
+        lines -= _rule_lines(root, rel, other) or set()
+    return bool(lines)
 
 
 def target_violations(root: Path, base: str) -> "list[str]":
@@ -614,15 +626,21 @@ def target_violations(root: Path, base: str) -> "list[str]":
 
 
 def _dropped(root: Path, script: str, now: "dict[str, set | None]", then: "dict[str, set | None]") -> "list[str]":
-    """Each entry a readable head table lost from its base table while its page still carries the stamp."""
+    """Each entry a readable head table lost from its base table while its
+    page still carries the stamp, written by no entry the table kept for it."""
     return [
         f"{script}: {table} drops {entry!r} while the page still carries that stamp; "
         "an entry leaves the table with its stamp or its page"
         for table, entries in then.items()
         if now.get(table, set()) is not None
-        for entry in sorted((entries or set()) - (now.get(table) or set()))
-        if _carries(root, *entry)
+        for entry in _left(root, entries or set(), now.get(table) or set())
     ]
+
+
+def _left(root: Path, before: "set[tuple[str, str]]", after: "set[tuple[str, str]]") -> "list[tuple[str, str]]":
+    """The entries of `before` missing from `after` whose page still carries
+    their stamp, written by no entry `after` kept for that page."""
+    return [entry for entry in sorted(before - after) if _carries(root, *entry, [fmt for rel, fmt in after if rel == entry[0]])]
 
 
 def history_marker_violations(root: Path) -> "tuple[list[str], list[str]]":
