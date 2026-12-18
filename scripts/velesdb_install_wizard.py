@@ -457,6 +457,7 @@ def build_plan(home: Path, store: Path, mode: str | None, port: int, scan_cli: b
         "proposed_mode": proposed,
         "embedder": chosen,
         "actions": actions,
+        "checks": _plan_checks(harnesses),
         "warnings": _plan_warnings(harnesses),
     }
 
@@ -478,7 +479,7 @@ def _harness_actions(harnesses: "list[dict]", mode: str, port: int) -> "list[dic
     installed = [h for h in harnesses if h["installed"]]
     target = wire_target(mode, port, installed)
     for h in installed:
-        h.update(_writer_verdict(h, target))
+        h.update(_writer_verdict(h, target), **_planned_bridge(h, target))
     found = (_harness_action(h, target.transport, target.url) for h in installed)
     return [action for action in found if action is not None]
 
@@ -543,13 +544,39 @@ def wire_target(mode: str, port: int, harnesses: "list[dict]", bin_path: str = w
     bridge when one of them is Desktop, or the binary with its environment."""
     if mode != "daemon":
         return wizard_entries.Target("stdio", None, bin_path, env)
-    desktop = any(h["kind"] == "claude-desktop-json" for h in harnesses)
-    return wizard_entries.Target("http", daemon_url(port), bridge=desktop_bridge() if desktop else None)
+    desktop = next((h for h in harnesses if h["kind"] == "claude-desktop-json"), None)
+    return wizard_entries.Target("http", daemon_url(port), bridge=_desktop_bridge(desktop) if desktop else None)
 
 
 def desktop_bridge() -> "wizard_bridge.Bridge | str":
-    """Claude Desktop's bridge on this machine, or why there is none."""
+    """Claude Desktop's bridge on this machine, or why there is none: runs
+    `node --version` (wizard_bridge.resolve)."""
     return wizard_bridge.resolve(detect_platform()["os"])
+
+
+def _desktop_bridge(desktop: dict) -> "wizard_bridge.Bridge | str":
+    """The bridge the plan resolved for DESKTOP (_planned_bridge), else
+    resolved now: Node.js is checked once per plan."""
+    planned = desktop.get("bridge")
+    if planned is None:
+        return desktop_bridge()
+    return wizard_bridge.Bridge(**planned) if isinstance(planned, dict) else planned
+
+
+def _planned_bridge(h: dict, target: "wizard_entries.Target") -> dict:
+    """Claude Desktop's bridge as the plan resolved it, kept on its harness
+    for apply, and the Node.js check that resolved it, for the plan."""
+    bridge = target.bridge
+    if h["kind"] != "claude-desktop-json" or bridge is None:
+        return {}
+    if isinstance(bridge, wizard_bridge.Bridge):
+        return {"bridge": bridge._asdict(), "check": bridge.checked or "Node.js found"}
+    return {"bridge": bridge, "check": bridge}
+
+
+def _plan_checks(harnesses: "list[dict]") -> "list[str]":
+    """The checks the plan ran besides reading configs (_planned_bridge)."""
+    return [f"{h['name']}: {h['check']}" for h in harnesses if h.get("check")]
 
 
 def daemon_url(port: int) -> str:
@@ -617,6 +644,12 @@ def _action_line(action: dict) -> str:
     return line.strip()
 
 
+def _plan_notes(plan: dict, colon: str) -> "list[str]":
+    """The checks the plan ran, then what it warns about, one line each."""
+    return ([f"Vérifié{colon} {check}" for check in plan.get("checks", [])]
+            + [f"Attention{colon} {warning}" for warning in plan.get("warnings", [])])
+
+
 def _endpoint(mode: str, url: "str | None") -> str:
     """A wire action's side, with its URL: a port change then reads as one."""
     return f"{mode} ({url})" if url else mode
@@ -648,8 +681,8 @@ def print_plan(plan: dict) -> None:
         print(f"  - {_action_line(a)}")
     if not plan["actions"]:
         print("  (aucune — déjà à jour)")
-    for warning in plan.get("warnings", []):
-        print(f"Attention: {warning}")
+    for note in _plan_notes(plan, ":"):
+        print(note)
 
 
 
@@ -1263,7 +1296,7 @@ def print_plan_pretty(plan: dict) -> None:
         lines.append(f"  • {_action_line(a)}")
     if not plan["actions"]:
         lines.append("  (aucune — déjà à jour)")
-    lines += [f"Attention : {warning}" for warning in plan.get("warnings", [])]
+    lines += _plan_notes(plan, " :")
     print(_box("velesdb-memory — assistant d'installation", lines, color))
 
 

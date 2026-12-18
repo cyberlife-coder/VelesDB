@@ -30,10 +30,12 @@ NO_NODE = ("Claude Desktop runs stdio servers only, and its bridge to the daemon
 
 class Bridge(NamedTuple):
     """The program that runs the bridge (npx, by its absolute path: Desktop
-    starts it without a shell and with a minimal PATH) and its environment."""
+    starts it without a shell and with a minimal PATH), its environment, and
+    the Node.js check that found it can run."""
 
     command: str
     env: "dict[str, str]"
+    checked: str = ""
 
 
 def ca_cert() -> Path:
@@ -46,32 +48,39 @@ def resolve(os_name: str) -> "Bridge | str":
     """The bridge as install-memory-daemon writes it on OS_NAME (npx.cmd and
     node.exe on Windows, and no PATH, as the PowerShell installer), or why
     there is none: no Node.js, one too old for MCP_REMOTE, or TLS
-    verification turned off."""
+    verification turned off. Runs `node --version`."""
     windows = os_name == "windows"
     npx, node = shutil.which("npx.cmd" if windows else "npx"), shutil.which("node.exe" if windows else "node")
     if npx is None or node is None:
         return NO_NODE
-    refusal = _node_refusal(node)
+    version = _node_version(node)
+    refusal = _node_refusal(version)
     if refusal:
         return refusal
     env = {"NODE_EXTRA_CA_CERTS": str(ca_cert())}
-    return Bridge(npx, env if windows else {**env, "PATH": f"{os.path.dirname(node)}:/usr/bin:/bin"})
+    return Bridge(npx, env if windows else {**env, "PATH": f"{os.path.dirname(node)}:/usr/bin:/bin"},
+                  f"`{node} --version` gave {version}")
 
 
-def _node_refusal(node: str) -> "str | None":
+def _node_version(node: str) -> "str | None":
+    """What `NODE --version` says, as vX.Y.Z, or None."""
+    try:
+        r = subprocess.run([node, "--version"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = re.match(r"v?(\d+)\.(\d+)\.(\d+)", r.stdout.strip()) if r.returncode == 0 else None
+    return found.group(0) if found else None
+
+
+def _node_refusal(version: "str | None") -> "str | None":
     if os.environ.get("NODE_TLS_REJECT_UNAUTHORIZED") == "0":
         return ("NODE_TLS_REJECT_UNAUTHORIZED=0 turns TLS verification off — unset it and re-run "
                 "(NODE_EXTRA_CA_CERTS is how the bridge trusts the daemon)")
-    try:
-        r = subprocess.run([node, "--version"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
-        found = re.match(r"v?(\d+)\.(\d+)\.(\d+)", r.stdout.strip()) if r.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError):
-        found = None
     minimum = ".".join(map(str, MIN_NODE))
-    if found is None:
+    if version is None:
         return f"the Node.js version could not be established ({MCP_REMOTE} needs {minimum}+), {_BY_HAND}"
-    if tuple(map(int, found.groups())) < MIN_NODE:
-        return f"Node.js {found.group(0)} is too old for {MCP_REMOTE} ({minimum}+) — upgrade it and re-run, {_BY_HAND}"
+    if tuple(map(int, re.findall(r"\d+", version))) < MIN_NODE:
+        return f"Node.js {version} is too old for {MCP_REMOTE} ({minimum}+) — upgrade it and re-run, {_BY_HAND}"
     return None
 
 

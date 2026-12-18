@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 import scripts.tests as tests_package
-from scripts.tests.harness_cli_guard import SCRIPTS, HarnessCliGuard, harness_clis
+from scripts.tests.harness_cli_guard import ALLOWED, SCRIPTS, HarnessCliGuard, harness_clis
 
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
@@ -64,6 +64,13 @@ class HarnessCliGuardTests(unittest.TestCase):
         self.assertEqual(clis, set(harness_clis()))
         for cli in clis:
             self.assertEqual(Path(shutil.which(cli)).parent, tests_package.GUARD.bin_dir, cli)
+
+    def test_node_is_allowed_by_name_and_is_no_harness_cli(self):
+        """The plan's `node --version` is the one program outside the harness
+        CLIs the wizard runs, allowed explicitly: no shim stands for it."""
+        self.assertEqual(set(ALLOWED), {"node"})
+        self.assertFalse(set(ALLOWED) & harness_clis())
+        self.assertFalse((tests_package.GUARD.bin_dir / "node").exists())
 
     def test_a_discover_run_ends_with_the_guard_check(self):
         suite = tests_package.load_tests(unittest.TestLoader(), unittest.TestSuite(), "test_harness_cli_guard.py")

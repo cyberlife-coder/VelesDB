@@ -24,6 +24,11 @@ from pathlib import Path
 from typing import Iterable
 
 SCRIPTS = Path(__file__).resolve().parents[1]
+#: Programs the wizard runs that are no harness CLI, let through by name, and
+#: why: each only reads, and a test that needs a known answer puts a fake first
+#: on PATH. The plan runs `node --version` once for Claude Desktop's bridge
+#: (wizard_bridge.resolve).
+ALLOWED = {"node": "`node --version`, the Node.js check of Claude Desktop's bridge: it reads, never configures"}
 
 
 def harness_clis() -> frozenset[str]:

@@ -1457,11 +1457,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Each client now has its own entry (`wizard_entries.SHAPES`): Claude Desktop
   gets the installer's bridge (npx, the pinned `mcp-remote@0.1.38`, the daemon's
   CA in `NODE_EXTRA_CA_CERTS`), and is skipped with the reason when Node.js
-  20.18.1+ is missing. Windsurf gets `serverUrl`, Devin `transport: "http"`,
-  Cline `type: "streamableHttp"`, Cursor its documented `url`. A bridge to this daemon counts as wired and is left as it
-  is; an entry in a form its client does not run is rewired (`unread-url`), its
-  stale fields dropped. A contract test pins the wizard's entries to the shell
-  installer's.
+  20.18.1+ is missing. The plan runs `node --version` once, lists it among the
+  checks it ran (`Vérifié: claude-desktop: ...`), and apply wires with the
+  bridge the plan found. Windsurf gets `serverUrl`, Devin `transport: "http"`,
+  Cline `type: "streamableHttp"`, Cursor its documented `url`. A bridge to this
+  daemon counts as wired and is left as it is; an entry in a form its client
+  does not run is rewired (`unread-url`), its stale fields dropped. A contract
+  test pins the wizard's entries to the shell installer's.
 - **Each config is found where its client reads it** (install wizard,
   2026-12-18). The config paths were one list for every OS, and the variables
   that move a config were not read: Codex's `CODEX_HOME`, Zed's and OpenCode's

@@ -140,6 +140,29 @@ class WiredToThisDaemonTests(unittest.TestCase):
     def test_claude_desktop_without_node_is_planned_as_a_skip_with_the_reason(self):
         _, actions = self._desktop_plan({"type": "http", "url": self.NEW}, mod.wizard_bridge.NO_NODE)
         self.assertEqual(actions, [{"step": "skip", "harness": "claude-desktop", "detail": mod.wizard_bridge.NO_NODE}])
+    @unittest.skipIf(os.name == "nt", "a POSIX fake node")
+    def test_node_runs_once_per_plan_and_the_plan_shows_the_check(self):
+        """Claude Desktop's bridge needs Node.js: the plan runs `node
+        --version` once, shows that check, and apply wires with the bridge
+        the plan resolved instead of running node again."""
+        fake = self.home / "fake-node"
+        fake.mkdir()
+        log = fake / "calls.log"
+        for name in ("node", "npx"):
+            exe = fake / name
+            exe.write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\necho v20.18.1\n', encoding="utf-8")
+            exe.chmod(0o755)
+        self._write(self.DESKTOP, json.dumps({"mcpServers": {}}))
+        out = io.StringIO()
+        with unittest.mock.patch.dict(os.environ, {"PATH": f"{fake}{os.pathsep}{os.environ['PATH']}"}):
+            plan = mod.build_plan(self.home, self.home / "store", "daemon", 18091, scan_cli=False)
+            with contextlib.redirect_stdout(out):
+                mod.print_plan(plan)
+            statuses = mod._wire_planned(plan, None, {}, dry=True)
+        self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["node --version"])
+        self.assertIn(f"Vérifié: claude-desktop: `{fake / 'node'} --version` gave v20.18.1", out.getvalue())
+        self.assertIn(f"claude-desktop: would update {self.home / self.DESKTOP} (http)", statuses)
+
 
 class LockTests(unittest.TestCase):
     def test_free_lock(self):
