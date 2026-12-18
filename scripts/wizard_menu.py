@@ -85,7 +85,7 @@ def _quit(plan: dict, _args) -> "tuple[dict, int | None]":
 
 
 def _apply_now(plan: dict, args) -> "tuple[dict, int | None]":
-    return plan, apply_and_report(plan, args.yes, " :", confirm=_ask_yes_no)
+    return plan, wizard_apply.apply_and_report(plan, args.yes, " :", confirm=_ask_yes_no)
 
 
 def _invalid_choice(plan: dict, _args) -> "tuple[dict, int | None]":
@@ -101,14 +101,3 @@ _MENU_CHOICES: "dict[str, Callable[[dict, object], tuple[dict, int | None]]]" = 
     "3": _quit, "q": _quit, "n": _quit, "": _quit,
     "4": _pick_embedder,
 }
-
-
-def apply_and_report(plan: dict, yes: bool, colon: str, **confirm: "Callable[[str], bool]") -> int:
-    """Apply PLAN, printing each status under a heading (COLON is the
-    French spacing of its colon, or none); the exit code: 1 when a step
-    failed or was refused. CONFIRM is apply_plan's consent prompt."""
-    print(f"Application du plan{colon}")
-    statuses = wizard_apply.apply_plan(plan, dry=False, yes=yes, **confirm)
-    for status in statuses:
-        print(f"  - {status}")
-    return 1 if wizard_apply.statuses_failed(statuses) else 0

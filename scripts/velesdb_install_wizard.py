@@ -42,6 +42,7 @@ import os
 import sys
 from pathlib import Path
 
+import wizard_apply
 import wizard_embedder
 import wizard_menu
 import wizard_plan
@@ -147,7 +148,7 @@ def _run(plan: dict, args: argparse.Namespace) -> int:
         return 0
     if args.apply:
         wizard_render.print_plan(plan)
-        return wizard_menu.apply_and_report(plan, args.yes, ":")
+        return wizard_apply.apply_and_report(plan, args.yes, ":")
     if args.dry_run or not (sys.stdin.isatty() and sys.stdout.isatty()):
         wizard_render.print_plan(plan)
         print("\n(dry-run: --apply pour exécuter, ou lancez sans flag en interactif)", file=sys.stderr)

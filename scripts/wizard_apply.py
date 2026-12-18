@@ -117,3 +117,14 @@ def apply_plan(plan: dict, dry: bool = True, yes: bool = False,
 
 def statuses_failed(statuses: "list[str]") -> bool:
     return any(("FAILED" in st or "REFUSED" in st) for st in statuses)
+
+
+def apply_and_report(plan: dict, yes: bool, colon: str, **confirm: "Callable[[str], bool]") -> int:
+    """Apply PLAN, printing each status under a heading (COLON is the
+    French spacing of its colon, or none); the exit code: 1 when a step
+    failed or was refused. CONFIRM is apply_plan's consent prompt."""
+    print(f"Application du plan{colon}")
+    statuses = apply_plan(plan, dry=False, yes=yes, **confirm)
+    for status in statuses:
+        print(f"  - {status}")
+    return 1 if statuses_failed(statuses) else 0
