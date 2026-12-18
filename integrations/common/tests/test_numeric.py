@@ -12,9 +12,8 @@ type only, and every refusal names the argument.
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
-
-np = pytest.importorskip("numpy")
 import velesdb  # noqa: F401
 
 from velesdb_common.arguments import require_count, validate_score_threshold  # noqa: E402

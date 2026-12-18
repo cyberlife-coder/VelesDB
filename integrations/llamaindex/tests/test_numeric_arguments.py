@@ -6,9 +6,8 @@ Before: ``contains_text_search`` wrote ``k`` into the statement as given
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
-
-np = pytest.importorskip("numpy")
 
 from conftest import text_node  # noqa: E402
 from velesdb_common.security import SecurityError  # noqa: E402

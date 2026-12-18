@@ -465,17 +465,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `velesdb_common.testing.require_extra(module, extra)`, which fails with
   a `pytest.UsageError` where the extra is declared and skips elsewhere.
   That covers the LangChain memory tests (classic `langchain`, which its
-  `dev` extra declares; review r5: those tests skip on an environment
-  without it, so a CI leg that lost it would have passed with them unrun;
-  a memory count capped at 10 000 again fails both the plain and the
-  `--lowest` leg) and the `velesdb-common` REST answer tests (`requests`,
-  its `rest` extra; review r6: they still skipped there). A package's
-  required dependencies are imported plainly, so a missing or broken one
-  fails its suite: 118 `pytest.importorskip` calls and `try: import ...
+  `dev` extra declares: a CI leg that lost it would have passed with them
+  unrun) and the `velesdb-common` REST answer tests (`requests`, its `rest`
+  extra). A package's required dependencies, and theirs (`velesdb`
+  requires `numpy`), are imported plainly, so a missing or broken one
+  fails its suite: the `pytest.importorskip` calls and `try: import ...
   except ImportError: pytest.skip` blocks across the five suites (the
-  connector itself, `velesdb`, `haystack-ai`, `langchain-core`,
+  connector itself, `velesdb`, `numpy`, `haystack-ai`, `langchain-core`,
   `llama-index-core`) turned a broken install into a green run with the
-  module unrun (review r7), and a test reads every suite for them. The
+  module unrun. A test reads every suite, in every directory, for a skip
+  in any form (`importorskip` however it is reached, an import of any kind
+  under a handler that catches `ImportError`, a `find_spec`, a module-level
+  `pytest.skip`). The
   LangChain config pass-through tests, which import the memory classes,
   now take the `dev` extra through `require_extra` like the other memory
   tests.
