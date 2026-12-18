@@ -95,7 +95,8 @@ impl HnswIndex {
         }
         let walk = |scale: usize| self.bitmap_walk(query, k, scale, quality, allowed_ids);
         let mut rows = self.read_past_tied_cut(k, walk);
-        self.rescore_and_sort(query, &mut rows);
+        let device = scorer == IndexRowScores::Rerank { device: true };
+        self.rescore_and_sort(query, &mut rows, device);
         rows.truncate(k);
         Ok(rows)
     }
@@ -122,9 +123,10 @@ impl HnswIndex {
         Ok(rows)
     }
 
-    /// `rows`, each with the score of its stored vector, best first.
-    fn rescore_and_sort(&self, query: &[f32], rows: &mut Vec<ScoredResult>) {
-        *rows = self.rerank_candidates_simd(query, rows);
+    /// `rows`, each with the score of its stored vector, best first, scored
+    /// on `device` — the decision [`Self::row_scores`] made for the search.
+    fn rescore_and_sort(&self, query: &[f32], rows: &mut Vec<ScoredResult>, device: bool) {
+        *rows = self.rerank_candidates(query, rows, device);
         self.metric.sort_scored_results(rows);
     }
 

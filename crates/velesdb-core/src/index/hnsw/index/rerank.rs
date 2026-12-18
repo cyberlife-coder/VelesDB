@@ -177,6 +177,16 @@ impl HnswIndex {
         self.rerank_candidates_simd(query, candidates)
     }
 
+    /// Rescores `rows` on their stored vectors, on the device when
+    /// [`Self::rescores_on_device`] says so for this pool: the rescoring of
+    /// a pool no search decided before it (a PQ candidate pool). Every
+    /// rescoring of rows on their stored vectors goes through
+    /// [`Self::rerank_candidates`], so the one device decision and the
+    /// record of each rescoring cover them all. Mapped rows, in input order.
+    pub(crate) fn rescore(&self, query: &[f32], rows: &[ScoredResult]) -> Vec<ScoredResult> {
+        self.rerank_candidates(query, rows, self.rescores_on_device(rows.len()))
+    }
+
     /// Resolves candidate external IDs to internal indices.
     ///
     /// Shared by both SIMD and GPU reranking paths to eliminate duplication.
@@ -319,9 +329,13 @@ fn record_rescoring(device: bool, rows: usize) {
 /// The rescorings of a candidate list run on this thread since the last
 /// call, oldest first: the device each ran on and the rows it scored.
 #[cfg(test)]
-pub(super) fn take_rescorings() -> Vec<(bool, usize)> {
+pub(crate) fn take_rescorings() -> Vec<(bool, usize)> {
     RESCORINGS.with(std::cell::RefCell::take)
 }
+
+#[cfg(test)]
+#[path = "rescoring_device_tests.rs"]
+mod device_tests;
 
 #[cfg(all(test, feature = "gpu"))]
 #[path = "rerank_tests.rs"]

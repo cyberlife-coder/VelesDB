@@ -144,7 +144,13 @@ fn a_pq_row_carries_the_score_of_its_full_precision_vector() {
     };
     assert_eq!(stored(4), 0.5_f32.to_bits(), "premise: the stored score");
 
+    crate::index::hnsw::index::take_rescorings();
     let page = collection.rescore_pq_candidates(&query, 5, metric, walked.clone(), true);
+    // One rescoring, through the one device decision and its record.
+    assert_eq!(
+        crate::index::hnsw::index::take_rescorings(),
+        vec![(false, 5)]
+    );
     for id in [1, 2, 3, 4] {
         assert_eq!(score_of(&page, id), Some(stored(id)), "row {id}");
     }

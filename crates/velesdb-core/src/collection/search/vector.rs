@@ -110,9 +110,7 @@ impl Collection {
             self.pq_scores(query, metric, &candidates)
                 .unwrap_or(candidates)
         } else if stored_scores_owed {
-            self.storage
-                .index
-                .rerank_candidates_simd(query, &candidates)
+            self.storage.index.rescore(query, &candidates)
         } else {
             candidates
         };

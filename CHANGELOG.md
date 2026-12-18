@@ -104,7 +104,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default build the scores of one row are the same bits on every read. In
   a build with the `gpu` feature they are while both reads pick the same
   scorer: rows rescored
-  together are scored on the host, or on the device once their number times
+  together — a filtered walk's page and a product-quantized pool
+  included — are scored on the host, or on the device once their number times
   the dimension passes the device rerank threshold; a bounded read picks
   its scorer from its candidate pool, a read of the whole ranking from the
   whole index, and a device score can differ from a host score in its last
