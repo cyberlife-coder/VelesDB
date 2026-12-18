@@ -239,6 +239,11 @@ impl Collection {
                 // quality; it reads the options as every dense stream does,
                 // so a `perfect` over the cap is refused on this plan too.
                 self.index_read(search_opts)?;
+                // The filter evaluated on every row, only the rows it passes
+                // scored: the filter-first exact scan, what EXPLAIN ANALYZE
+                // reports as ran, whatever the collection's size.
+                search_opts
+                    .record_executed_strategy(crate::velesql::FilterStrategy::FilterFirstExact);
                 Ok(self.scan_and_score_by_vector(filter, vector, execution_limit))
             }
             _ => self.search_with_filter_and_opts(vector, cbo_search_k, filter, search_opts),

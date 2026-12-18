@@ -13,7 +13,10 @@
 //!   divergence this field exists to surface;
 //! - a filter no index answers that leaves every index answer short of the
 //!   `LIMIT` → the filter-first exact scan (`FilterFirstExact`);
-//! - MATCH and compound queries report nothing.
+//! - a collection the cost model scans rather than searches (six points)
+//!   → the same filter-first exact scan, reported at that size too;
+//! - no filtered vector search ran → nothing: a NEAR without a filter, an
+//!   ordered scan, MATCH and compound queries.
 
 #![allow(clippy::cast_precision_loss)]
 
@@ -196,4 +199,41 @@ fn actual_stats_serde_is_backward_compatible() {
         !round.contains("executed_filter_strategy"),
         "None must stay absent from the wire"
     );
+}
+
+/// Six points, `x = id`, no index: the cost-based planner answers a NEAR
+/// with a filter by scanning the rows the filter passes and scoring only
+/// those (`ExecutionStrategy::GraphFirst`) — the filter-first exact scan,
+/// reported as such at this size as at any other.
+#[test]
+fn a_tiny_collection_reports_the_filter_first_scan_it_ran() {
+    let dir = TempDir::new().expect("temp dir");
+    let db = Database::open(dir.path()).expect("open database");
+    db.create_collection("tiny", 4, DistanceMetric::Cosine)
+        .expect("create collection");
+    let collection = db.get_vector_collection("tiny").expect("get collection");
+    collection
+        .upsert((1..=6_u8).map(|id| {
+            let vector = vec![1.0, f32::from(id) * 0.1, 0.0, 0.0];
+            Point::new(u64::from(id), vector, Some(json!({ "x": id })))
+        }))
+        .expect("upsert");
+    let mut params = HashMap::new();
+    params.insert("v".to_string(), json!([1.0, 0.1, 0.0, 0.0]));
+    let analyze = |sql: &str| {
+        let query = Parser::parse(sql).expect("parse");
+        let output = db
+            .explain_analyze_query(&query, &params)
+            .expect("explain analyze");
+        output.actual_stats.expect("ANALYZE carries actual stats")
+    };
+
+    let filtered = analyze("SELECT * FROM tiny WHERE vector NEAR $v AND x > 4 LIMIT 5");
+    assert_eq!(filtered.actual_rows, 2);
+    assert_eq!(
+        filtered.executed_filter_strategy,
+        Some(FilterStrategy::FilterFirstExact)
+    );
+    let pure = analyze("SELECT * FROM tiny WHERE vector NEAR $v LIMIT 5");
+    assert_eq!(pure.executed_filter_strategy, None, "no filter ran");
 }

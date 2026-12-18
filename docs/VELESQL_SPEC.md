@@ -2707,7 +2707,10 @@ chooses. `EXPLAIN ANALYZE` returns that same plan and, beside it in
 `actual_stats`, what ran: `actual_rows` is the number of rows the statement
 returns (after `LIMIT`), and `executed_filter_strategy` names the filter
 strategy the executor actually used (for example the exact pre-filter scan),
-which can differ from the plan's estimated `filter_strategy`.
+which can differ from the plan's estimated `filter_strategy`. It is reported
+whenever a filtered vector search ran — a single SELECT whose NEAR has a
+filter — at every collection size, and absent when none ran (see
+`actual_stats` below).
 
 Read access: EXPLAIN is a read of every collection the plan names, so it
 passes the same read gate as the statement: a denied read refuses the plan
@@ -2836,7 +2839,7 @@ The result includes the estimated plan (identical to `EXPLAIN`) plus:
 | `nodes_visited` | u64 | For MATCH queries, an approximate (best-effort, lower-bound) graph-traversal node count (start nodes examined + nodes reached by following edges); 0 for non-MATCH queries |
 | `edges_traversed` | u64 | For MATCH queries, an approximate (best-effort, lower-bound) count of edges followed during traversal; 0 for non-MATCH queries |
 | `traversal_counters_approximate` | bool | `true` when `nodes_visited` / `edges_traversed` are strategy-dependent approximations (a lower bound), not exact measured counts; `false` for non-graph queries where both counters are 0. |
-| `executed_filter_strategy` | string \| absent | The filter strategy the executor **actually ran**, recorded at the dispatch site itself (`"pre-filtering (high selectivity)"`, `"pre-filtering (exact, brute-force scan)"`, or `"post-filtering (low selectivity)"`). Present for single SELECTs that went through the filtered vector-search dispatch. **Omitted** for MATCH, compound queries, and arms where the pre/post-filter notion does not apply. Unlike the plan's `filter_strategy` (an estimate), this is ground truth: comparing the two surfaces plan/execution divergence. |
+| `executed_filter_strategy` | string \| absent | The filter strategy the executor **actually ran**, recorded at the dispatch site itself: `"pre-filtering (high selectivity)"` (the index search restricted to the bitmap of the rows the filter's secondary indexes match), `"pre-filtering (exact, brute-force scan)"` (the rows of that bitmap scored exactly, no index search: the bitmap is that small), `"post-filtering (low selectivity)"` (the index search, the filter checked on its candidates), or `"filter-first (exact scan of the rows the filter passes)"` — the filter evaluated on every row, only the rows it passes scored, which runs when the cost model finds that cheaper than an index search (a small collection, a selective filter) and when a filtered search's index answers fall short of its `LIMIT`. Present exactly when a single SELECT ran one of these four filtered vector searches, at every collection size. **Omitted** when none ran: a SELECT without `NEAR`, a `NEAR` without a filter, a `NEAR` whose rows an `ORDER BY` reads by scanning them in order rather than by a filtered search, a MATCH, a compound query (several SELECTs, no single strategy). Unlike the plan's `filter_strategy` (an estimate), this is ground truth: comparing the two surfaces plan/execution divergence. |
 
 > **Note:** `nodes_visited` / `edges_traversed` are an **approximate, best-effort
 > lower bound** on the graph traversal across all MATCH strategies — not exact

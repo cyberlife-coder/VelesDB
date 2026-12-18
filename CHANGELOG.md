@@ -1926,6 +1926,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rows — a missing `FROM`, MATCH `_collection`, `@collection` and `SELECT
   EDGES` collection — that core, REST, Python and WASM each run.
 
+- **`EXPLAIN ANALYZE` reports the filter-first scan at every collection
+  size** (core, REST, Python, 2026-12-18). When the cost model chose to
+  scan the rows a `NEAR`'s filter passes rather than search the index — a
+  small collection, a selective filter — the executor recorded nothing, so
+  `executed_filter_strategy` was absent on a six-point collection for
+  `NEAR $v AND x > 4`. After: that scan reports `"filter-first (exact scan
+  of the rows the filter passes)"`, as the fallback of a filtered search
+  left short already did. The field is absent exactly when no filtered
+  vector search ran — no `NEAR`, a `NEAR` without a filter, rows an `ORDER
+  BY` reads by an ordered scan, a MATCH, a compound query — as
+  `docs/VELESQL_SPEC.md` now states.
+
 - **VelesQL: a subquery in a `UNION` / `INTERSECT` / `EXCEPT` operand is
   resolved and gated** (core, 2026-12-18). The subquery resolver walked the
   first `SELECT` alone, so `SELECT … FROM a UNION SELECT … FROM b WHERE x <
