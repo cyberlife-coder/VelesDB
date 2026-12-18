@@ -1517,6 +1517,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   installers report a Devin `config.json` they cannot parse by name, in the
   wizard's words (`devin: wired …; a stale velesdb-memory entry may remain in
   <path> — it is not valid JSON; remove it by hand if it is there`).
+- **`install-memory-daemon.sh` keeps a JSON config's mode and refuses a
+  symlinked one** (2026-12-18). It replaced Windsurf's, Claude Desktop's and
+  Devin's config with a file `mktemp` created in `/tmp`: the config came back
+  `0600` whatever its mode, and a symlinked config became a plain file, cut
+  from its target. The new file is now created beside the config with its
+  mode, and a symlinked config is refused by name (`refused: <path> is a
+  symlink — refusing to touch it`), as the wizard refuses one; uninstall
+  leaves a symlinked config to be cleaned by hand.
 - **`install-memory-daemon.sh|.ps1` sum up each client as it ended**
   (2026-12-18). The summary printed `<client>: wired` for every client not
   skipped, also one whose config was refused (not valid JSON, too deep to

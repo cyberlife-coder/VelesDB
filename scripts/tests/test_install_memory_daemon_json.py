@@ -208,5 +208,57 @@ class ClientOutcomeSummaryTests(InstallerHarness):
                 self.assertTrue(summary["claude-desktop"].startswith("skipped ("), summary)
 
 
+class ShellJsonFileTests(InstallerHarness):
+    """The shell installer replaces a JSON config through a file beside it
+    that has the config's mode, and refuses a symlinked config, whose
+    replace would cut the link: the wizard's rules."""
+
+    @staticmethod
+    def skipped_clients() -> list[str]:
+        return ["claude-code", "codex", "claude-desktop"]
+
+    def setUp(self) -> None:
+        super().setUp()
+        if shutil.which("jq") is None or os.name == "nt":
+            self.skipTest("the shell installer needs bash and jq")
+        self.windsurf = self.home / ".codeium" / "windsurf" / "mcp_config.json"
+        self.devin = self.home / ".config" / "devin"
+        for folder in (self.windsurf.parent, self.devin):
+            folder.mkdir(parents=True)
+        (self.devin / "mcp_config.json").write_text("{}", encoding="utf-8")
+        self.legacy = {"theme": "dark", "mcpServers": {"velesdb-memory": {"command": "/old"}}}
+
+    def test_a_rewritten_config_keeps_its_mode(self) -> None:
+        self.windsurf.write_text("{}", encoding="utf-8")
+        (self.devin / "config.json").write_text(json.dumps(self.legacy), encoding="utf-8")
+        for path, mode in ((self.windsurf, 0o640), (self.devin / "config.json", 0o604)):
+            path.chmod(mode)
+        result = self.run_shell(self.environment())
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("velesdb-memory", json.loads(self.windsurf.read_text(encoding="utf-8"))["mcpServers"])
+        self.assertEqual(json.loads((self.devin / "config.json").read_text(encoding="utf-8")),
+                         {"theme": "dark", "mcpServers": {}})
+        for path, mode in ((self.windsurf, 0o640), (self.devin / "config.json", 0o604)):
+            self.assertEqual(path.stat().st_mode & 0o777, mode, path)
+        self.assertEqual(sorted(p.name for p in self.windsurf.parent.iterdir() if ".bak." not in p.name),
+                         ["mcp_config.json"])
+
+    def test_a_symlinked_config_is_refused_by_name_and_left_as_it_is(self) -> None:
+        real = self.root / "real"
+        real.mkdir()
+        (real / "windsurf.json").write_text("{}", encoding="utf-8")
+        (real / "devin.json").write_text(json.dumps(self.legacy), encoding="utf-8")
+        self.windsurf.symlink_to(real / "windsurf.json")
+        (self.devin / "config.json").symlink_to(real / "devin.json")
+        result = self.run_shell(self.environment())
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"windsurf: refused: {self.windsurf} is a symlink — refusing to touch it", result.stdout)
+        self.assertIn(f"; stale entry left in {self.devin / 'config.json'} — it is a symlink, refusing to touch it",
+                      result.stdout)
+        self.assertTrue(self.windsurf.is_symlink() and (self.devin / "config.json").is_symlink())
+        self.assertEqual((real / "windsurf.json").read_text(encoding="utf-8"), "{}")
+        self.assertEqual(json.loads((real / "devin.json").read_text(encoding="utf-8")), self.legacy)
+
+
 if __name__ == "__main__":
     unittest.main()

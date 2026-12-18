@@ -1090,6 +1090,21 @@ wire_codex() {
 # Any extra arguments are passed straight to jq (e.g. --argjson entry '...'),
 # so a caller can build a value safely with jq -n instead of string-splicing
 # shell variables into the filter.
+# rewrite_json FILE FILTER [JQ ARGS...]: FILE replaced by jq's FILTER of it,
+# through a temporary file beside it that already has FILE's mode (cp -p):
+# the replace keeps the mode, and never crosses a filesystem. Non-zero, FILE
+# as it was, when jq fails. A symlinked FILE is the caller's to refuse.
+rewrite_json() {
+  local file="$1" filter="$2" tmp
+  shift 2
+  tmp="$(mktemp "$(dirname "$file")/.velesdb-memory.XXXXXX")" || return 1
+  if cp -p "$file" "$tmp" && jq "$@" "$filter" "$file" > "$tmp" && mv "$tmp" "$file"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
 wire_json_client() {
   local name="$1" config_path="$2" jq_filter="$3" require_existing_dir="$4"
   shift 4
@@ -1105,6 +1120,10 @@ wire_json_client() {
     return 0
   fi
   mkdir -p "$config_dir"
+  if [ -L "$config_path" ]; then
+    set_outcome "$name" "refused: $config_path is a symlink — refusing to touch it"
+    return 0
+  fi
 
   require_jq
   local existed=0
@@ -1120,13 +1139,9 @@ wire_json_client() {
     cp "$config_path" "${config_path}.bak.$(date +%s)"
   fi
 
-  local tmp
-  tmp="$(mktemp)"
-  if jq "$@" "$jq_filter" "$config_path" > "$tmp"; then
-    mv "$tmp" "$config_path"
+  if rewrite_json "$config_path" "$jq_filter" "$@"; then
     set_outcome "$name" "wired → $config_path"
   else
-    rm -f "$tmp"
     set_outcome "$name" "refused: jq could not update $config_path"
   fi
 }
@@ -1275,21 +1290,22 @@ wire_devin() {
 # Removes the velesdb-memory entry from Devin's config.json, once mcp_config.json
 # holds ours; the rest of config.json (its version, hooks, other servers) is kept.
 drop_stale_devin_entry() {
-  local entry='.mcpServers["velesdb-memory"]' tmp
+  local entry='.mcpServers["velesdb-memory"]'
   [ -f "$DEVIN_LEGACY_CONFIG" ] && [ -f "$DEVIN_CONFIG" ] || return 0
   jq -e "$entry" "$DEVIN_CONFIG" >/dev/null 2>&1 || return 0
+  if [ -L "$DEVIN_LEGACY_CONFIG" ]; then
+    set_outcome devin "$(outcome_of devin); stale entry left in $DEVIN_LEGACY_CONFIG — it is a symlink, refusing to touch it"
+    return 0
+  fi
   if ! jq empty "$DEVIN_LEGACY_CONFIG" >/dev/null 2>&1; then
     set_outcome devin "$(outcome_of devin); a stale velesdb-memory entry may remain in $DEVIN_LEGACY_CONFIG — it is not valid JSON; remove it by hand if it is there"
     return 0
   fi
   jq -e "$entry" "$DEVIN_LEGACY_CONFIG" >/dev/null 2>&1 || return 0
   cp "$DEVIN_LEGACY_CONFIG" "${DEVIN_LEGACY_CONFIG}.bak.$(date +%s)"
-  tmp="$(mktemp)"
-  if jq "del($entry)" "$DEVIN_LEGACY_CONFIG" > "$tmp"; then
-    mv "$tmp" "$DEVIN_LEGACY_CONFIG"
+  if rewrite_json "$DEVIN_LEGACY_CONFIG" "del($entry)"; then
     set_outcome devin "$(outcome_of devin); its stale entry removed from $DEVIN_LEGACY_CONFIG"
   else
-    rm -f "$tmp"
     set_outcome devin "$(outcome_of devin); stale entry left in $DEVIN_LEGACY_CONFIG — jq could not rewrite it"
   fi
 }
@@ -1319,10 +1335,10 @@ do_uninstall() {
 
   if command -v jq >/dev/null 2>&1; then
     for cfg in "$DESKTOP_CONFIG" "$WINDSURF_CONFIG" "$DEVIN_CONFIG" "$DEVIN_LEGACY_CONFIG"; do
-      if [ -f "$cfg" ] && jq -e . "$cfg" >/dev/null 2>&1; then
-        local tmp
-        tmp="$(mktemp)"
-        jq 'del(.mcpServers["velesdb-memory"])' "$cfg" > "$tmp" && mv "$tmp" "$cfg"
+      if [ -L "$cfg" ]; then
+        echo -e "${YELLOW}⚠️  $cfg is a symlink — remove its velesdb-memory entry by hand${NC}"
+      elif [ -f "$cfg" ] && jq -e . "$cfg" >/dev/null 2>&1; then
+        rewrite_json "$cfg" 'del(.mcpServers["velesdb-memory"])' || true
       fi
     done
   fi
