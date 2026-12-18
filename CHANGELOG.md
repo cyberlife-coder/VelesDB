@@ -390,9 +390,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SELECT (`SELECT COUNT`)"), the backtick escape (`` `selected` ``) for a
   column, property or `AS` alias name, and a rename for a label, a
   relationship type, a node alias, an `@collection` or a `similarity()`
-  field, which have no quoted form. The change a remedy names works on
-  every released `velesdb`; a `velesdb` with `read_collections()` is
-  named only as the alternative after it. A word inside a literal or a quoted name (``WHERE `union`
+  field, which have no quoted form. Every remedy is one change, with no
+  alternative after it, and that change works on every released
+  `velesdb`. A word inside a literal or a quoted name (``WHERE `union`
   = 1``, `tag = 'union'`) is not a clause. What a refusal there tells you
   to do is worded from one table (`velesdb_common.statements.CHANGES`),
   keyed by the method, the kind of the statement and what was refused;
@@ -417,7 +417,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gives the method's answer, or on 8.2.0 the named refusal of an
   aggregate the wheel answers with points. An `EXPLAIN` handed to
   `explain()` or `explain_query()` is refused naming that method ("adds
-  the EXPLAIN itself, so pass the statement without EXPLAIN").
+  the EXPLAIN itself, so pass the statement without EXPLAIN"). A write, a
+  schema change or another statement that is no read handed to
+  `explain()` or `explain_query()` is refused by name with no remedy, since
+  following one would run what was handed in to be planned
+  ("explain() plans a read; no velesdb plans a write (EXPLAIN takes
+  SELECT/MATCH)"): nothing is run and nothing is written.
   An aggregate is told from a search by the engine's verdict where the
   parse gives one (`ParsedStatement.is_aggregation()`, validated the same
   way: a method answering `True` or `False`). Otherwise the engine's rule
@@ -453,9 +458,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   construct); backtick-quote a column, property or `AS` alias name that
   holds `SELECT`, `UNION`, `INTERSECT`, `EXCEPT` or `JOIN`, put a space
   between keywords run together, and rename a label, relationship type,
-  node alias or `similarity()` field that holds one; on a `velesdb`
-  without `read_collections()` (8.2.0), drop every `--` comment and write
-  a `MATCH` arrow `<--` as `<-[]-`; drop a
+  node alias or `similarity()` field that holds one; drop every `--`
+  comment and write a `MATCH` arrow `<--` as `<-[]-`; plan only a
+  `SELECT` or a `MATCH` with `explain()` / `explain_query()`; drop a
   `_collection` parameter; read a plan with `explain()`; put the store's
   own collection name in `FROM` (and in `contains_text_search(collection,
   ...)`); read a LlamaIndex aggregate with `store.aggregate(query, params)`

@@ -205,7 +205,7 @@ def test_a_refusal_names_the_change_for_the_kind_and_the_method_that_runs_it(fal
         )
 
     message = str(refused.value)
-    assert message.endswith(f": {remedy}, or use a velesdb whose ParsedStatement has read_collections()"), message
+    assert message.endswith(f": {remedy}"), message
     assert "execute_query" not in message, message
 
 
@@ -241,7 +241,7 @@ def test_a_glued_word_in_a_match_or_an_aggregate_never_names_the_engine(fallback
 def test_a_glued_word_in_an_aggregate_handed_to_query_names_aggregate(fallback):
     message = _refusal("query", "SELECT COUNT(*) FROM docs WHERE selected = 1", SELECT_AND_MATCH)
 
-    assert "quote it with backticks (`selected`) and run it through aggregate(), or " in message, message
+    assert message.endswith(": quote it with backticks (`selected`) and run it through aggregate()"), message
 
 
 @pytest.mark.parametrize(

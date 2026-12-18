@@ -8,8 +8,8 @@
   (``SELECTCOUNT(*)``) is fixed by a space, not by backticks; backticks are
   named only where the word is a quotable name (a column, a property, an
   ``AS`` alias), and a word in a place without a quoted form is renamed.
-  The change a remedy names works on every released velesdb; one with
-  ``read_collections()`` is named only as the alternative after it.
+  Every remedy is one change that works on every released velesdb: none
+  names a velesdb no release is (one with ``read_collections()``).
 * What cannot be classified says why: a ``--`` the lexer cannot read (an
   edge arrow ``<--`` is remedied as one, never removed as a comment), or a
   ``SELECT`` run together with the word after it.
@@ -17,6 +17,10 @@
   binding's ``read_collections()`` and the unclassified statement too, so
   ``Database.execute_query`` is named only where it returns the method's
   rows. No other site words one.
+* ``explain()`` and ``explain_query()`` handed a write, a schema change or
+  another statement that is not a read refuse it by name, with no remedy
+  that runs it: no velesdb plans one (``EXPLAIN`` takes ``SELECT`` or
+  ``MATCH``), and following ``Database.execute_query`` would run it.
 """
 
 from __future__ import annotations
@@ -34,7 +38,10 @@ from velesdb_common.statements import SELECT_AND_MATCH, SELECT_ONLY, admit_colle
 
 OWN = "docs"
 COMMON = Path(statements.__file__).resolve().parent
-RUNS = {"query": SELECT_AND_MATCH, "velesql": SELECT_AND_MATCH, "aggregate": SELECT_ONLY, "explain": SELECT_AND_MATCH}
+RUNS = {
+    "query": SELECT_AND_MATCH, "velesql": SELECT_AND_MATCH, "aggregate": SELECT_ONLY,
+    "explain": SELECT_AND_MATCH, "explain_query": SELECT_AND_MATCH,
+}
 
 
 class _WithoutVerdicts:
@@ -266,3 +273,54 @@ def test_no_module_but_the_owner_words_a_change_of_the_table():
     sites = set().union(*(_wording(path) for path in sources if path.name not in followers))
 
     assert sources and sites == set(), sites
+
+
+NOT_READS = [
+    ("DELETE FROM docs WHERE id = 1", "a write"),
+    ("INSERT INTO docs (id, cat) VALUES (9, 'x')", "a write"),
+    ("CREATE COLLECTION fresh (dimension = 2, metric = 'cosine')", "a schema change"),
+    ("SHOW COLLECTIONS", "a statement that is no read"),
+]
+NOT_READ_IDS = ["delete", "insert", "create", "show"]
+
+
+@pytest.mark.parametrize("statement, what", NOT_READS, ids=NOT_READ_IDS)
+@pytest.mark.parametrize("method", ["explain", "explain_query"])
+def test_a_plan_method_refuses_what_is_not_a_read_without_a_remedy_that_runs_it(fallback, method, statement, what):
+    with pytest.raises(ValueError) as refused:
+        admit_read_statement(method, statement, OWN, runs=RUNS[method], classifies=False)
+
+    message = str(refused.value)
+    assert message.endswith(f": {method}() plans a read; no velesdb plans {what} (EXPLAIN takes SELECT/MATCH)"), message
+    assert "execute_query" not in message, message
+
+
+@pytest.mark.parametrize("statement, what", NOT_READS, ids=NOT_READ_IDS)
+def test_a_read_method_names_where_a_write_runs(fallback, statement, what):
+    message = _refusal("query", statement)
+
+    assert message.endswith(": run it through Database.execute_query"), message
+    assert "plans" not in message, message
+
+
+SHAPES = [
+    "SELECT * FROM docs LIMIT 5 -- note",
+    "SELECT COUNT(*) FROM docs -- note",
+    "SELECT * FROM docs WHERE MATCH (a)<--(b) LIMIT 5",
+    "SELECT * FROM docs UNION SELECT * FROM docs",
+    "SELECT COUNT(*) FROM docs JOIN other ON docs.id = other.id",
+    "SELECT * FROM docs WHERE pin < (SELECT MAX(pin) FROM docs)",
+    "SELECT * FROM docs WHERE joined = 1",
+    "SELECTCOUNT(*) FROM docs",
+    "MATCH (a:SELECTED)-[:R]->(b) RETURN a LIMIT 5",
+    "MATCH (a)-[:R]->(b) RETURN a LIMIT 5 -- note",
+]
+
+
+@pytest.mark.parametrize("statement", SHAPES, ids=[str(index) for index in range(len(SHAPES))])
+@pytest.mark.parametrize("method", ["query", "aggregate", "explain"])
+def test_no_remedy_names_a_velesdb_no_release_is(fallback, method, statement):
+    message = _refusal(method, statement)
+
+    assert "read_collections" not in message and "use a velesdb" not in message, message
+    assert ", or " not in message.rsplit(": ", 1)[1], message

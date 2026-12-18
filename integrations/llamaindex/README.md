@@ -546,7 +546,11 @@ by "a collection the parse names that is not the store's"):
 
 - a statement that writes or changes the schema (`INSERT`, `UPDATE`,
   `DELETE`, `DROP COLLECTION`, ...) and one that is neither (`SHOW`,
-  `FLUSH`, ...) — DDL and DML go through `velesdb.Database.execute_query`;
+  `FLUSH`, ...) — DDL and DML go through `velesdb.Database.execute_query`,
+  which a read method's refusal names. `explain()` and `explain_query()`
+  name no remedy for one ("explain() plans a read; no velesdb plans a write
+  (EXPLAIN takes SELECT/MATCH)"): following a remedy would run what was
+  handed in to be planned, so nothing is run and nothing is written;
 - `SELECT EDGES`, which reads edges, not points: it is not supported here;
 - a `FROM`, or a `MATCH` node annotation (`(a@name)`), naming another
   collection — the store's own name is admitted;
@@ -589,8 +593,10 @@ statement when it is another one: `aggregate()` for an aggregate handed to
 `velesql()`, `velesql()` for points handed to `aggregate()`. Applied as written,
 each remedy gives the method's answer; on 8.2.0 an aggregate's is refused
 by name, since the wheel answers it with points. Every change a remedy names
-is worded from one table (`velesdb_common.statements.CHANGES`), and the
-package's tests follow each one as written, from every read method.
+is worded from one table (`velesdb_common.statements.CHANGES`): it is one
+change, with no alternative after it, that works on every released
+`velesdb`, and the package's tests follow each one as written, from every
+read method.
 
 A statement is admitted before the store's collection is looked up: on a
 store with no collection yet, a statement the method never runs is refused

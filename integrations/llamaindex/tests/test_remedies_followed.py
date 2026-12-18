@@ -21,7 +21,10 @@ a plan from ``explain()``, ``explain_query()`` and an ``EXPLAIN``; rows
 from ``velesql()`` and ``match_query()``, and through
 ``Database.execute_query`` the rows ``Collection.query`` returns for the
 same statement. A write is named to ``Database.execute_query`` from every
-method, the plan methods included: no ``velesdb`` plans a write. Three
+read method. ``explain()`` and ``explain_query()`` refuse it by name with no
+remedy, since following one would run what was handed in to be planned: no
+``velesdb`` plans a write, the refusal ends the trail, and nothing is
+written. Three
 ends are the statement's own (``ENGINE_ANSWERS``, ``UNPARSED``):
 ``EXPLAIN MATCH`` does not parse, the engine refuses a ``GROUP BY`` that
 selects no aggregate, and, where the binding lists the collections read
@@ -35,7 +38,7 @@ from typing import Dict
 
 import pytest
 
-from velesdb_common.statements import CHANGES
+from velesdb_common.statements import CHANGES, NO_PLAN
 from velesdb_common.testing_remedies import FOLLOW, REACHED, SHAPES_ON, Follower, follow_all, problems
 
 from conftest import text_node
@@ -95,3 +98,27 @@ def test_every_remedy_of_the_table_is_reached_and_followed(followed, binding):
     assert set(FOLLOW) == set(CHANGES)
     assert REACHED["installed"] | REACHED["lists collections"] == set(CHANGES)
     assert set(reached) == REACHED[binding]
+
+
+def _ids(store) -> list:
+    return sorted(row["id"] for row in store._statement_collection().query("SELECT * FROM docs LIMIT 10", None))
+
+
+def test_a_plan_method_handed_a_write_refuses_it_by_name_and_nothing_is_written(tmp_path):
+    store = _store(tmp_path / "db")
+    ids = _ids(store)
+    write = f"DELETE FROM docs WHERE id = {ids[0]}"
+
+    refusals = []
+    for method in ("explain", "explain_query"):
+        with pytest.raises(ValueError) as refused:
+            getattr(store, method)(write)
+        refusals.append(str(refused.value))
+    kept = _ids(store)
+    _database(store).execute_query(write, None)
+
+    for method, message in zip(("explain", "explain_query"), refusals):
+        assert message.endswith(NO_PLAN.format(method=method, what="a write")), message
+        assert "execute_query" not in message and "Database" not in message, message
+    assert kept == ids and len(ids) == 3
+    assert _ids(store) == ids[1:]  # what the statement does once run: the refusal kept it from running

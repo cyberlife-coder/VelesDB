@@ -7,8 +7,12 @@ and :data:`FOLLOW` makes, for each key, the change it asks for. A remedy
 that matches no key, or a key without a way to follow it, fails, so a new
 remedy cannot ship without being followed. :class:`Follower` calls a
 store's method, follows each refusal's remedy, step after step, to the
-answers it gives, and records every step. Nothing here is imported by the
-adapters at run time.
+answers it gives, and records every step. A refusal with no remedy ends
+the trail where it is: a statement that does not parse as written, or a
+write handed to ``explain()``/``explain_query()``, which no velesdb plans
+and which no remedy may run. Every remedy is one change, with no
+alternative after it, that works on every released velesdb. Nothing here
+is imported by the adapters at run time.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ from unittest import mock
 
 from . import statements
 from .aggregates import is_aggregate_row
-from .statements import CHANGES
+from .statements import CHANGES, NO_PLAN
 
 __all__ = [
     "FOLLOW", "REACHED", "SHAPES", "SHAPES_ON", "Follower", "ListsOnly", "Outcome", "Remedy",
@@ -93,20 +97,27 @@ _GROUPS = {
 #: The call ``Database.execute_query`` in a followed trail.
 ENGINE = "execute_query"
 _TARGET = r"(?: and run it through (?P<target>\w+)\(\))?"
-_OTHERWISE = r"(?:, or (?P<otherwise>.+))?"
 
 
 def _pattern(template: str) -> "re.Pattern[str]":
     """The remedy a :data:`CHANGES` template words, read back: its fields as
-    named groups, then the method named after it and the alternative."""
+    named groups, then the method named after it. Nothing else: a remedy is
+    one change, with no alternative after it."""
     text = re.escape(template)
     for name, group in _GROUPS.items():
         text = text.replace(re.escape("{" + name + "}"), group)
     assert "\\{" not in text, f"a placeholder of {template!r} has no reading"
-    return re.compile(f"{text}{_TARGET}{_OTHERWISE}", re.S)
+    return re.compile(f"{text}{_TARGET}", re.S)
 
 
 _PATTERNS = {key: _pattern(template) for key, template in CHANGES.items()}
+#: A plan method's refusal of what is not a read: no remedy, the end.
+_NO_PLAN = re.compile(
+    re.escape(NO_PLAN)
+    .replace(re.escape("{method}"), r"(?P<method>\w+)")
+    .replace(re.escape("{what}"), r"(?P<what>[^(]+)")
+    + "$"
+)
 
 
 @dataclass(frozen=True)
@@ -256,12 +267,18 @@ class Follower:
         try:
             ended.answer = self.call(method, statement)
         except ValueError as exc:
-            if str(exc).startswith(f"{method}() ") and "does not parse" not in str(exc):
+            if str(exc).startswith(f"{method}() ") and not _terminal(str(exc)):
                 return str(exc)
             ended.error = exc
         except Exception as exc:  # noqa: BLE001 - the engine's own answer ends the trail
             ended.error = exc
         return ended
+
+
+def _terminal(message: str) -> bool:
+    """Whether a refusal ends the trail with no remedy: the statement as
+    written does not parse, or a plan method was handed what no velesdb plans."""
+    return "does not parse" in message or _NO_PLAN.search(message) is not None
 
 
 class ListsOnly:
@@ -310,9 +327,10 @@ def problem(shape: str, start: str, outcome: Outcome, answers_aggregates: bool, 
     if outcome.error is not None:
         return _error_problem(shape, outcome, answers_aggregates)
     kind = SHAPES[shape][0]
-    if kind == "write":
+    if kind == "write":  # run where it runs; a plan method refuses it (an error)
         final = outcome.calls[-1][0]
-        return None if final == ENGINE else f"a write ended at {final}()"
+        ran = final == ENGINE and start not in PLANS
+        return None if ran else f"a write from {start}() ended at {final}()"
     if start in PLANS or kind == "plan":
         return _plan_problem(outcome)
     return (_aggregate_problem if kind == "aggregate" else _rows_problem)(outcome, raw)
@@ -351,16 +369,25 @@ def _point_id(row: Dict[str, Any]) -> Any:
 
 def _error_problem(shape: str, outcome: Outcome, answers_aggregates: bool) -> Optional[str]:
     """Whether the error that ended a trail is an answer: the shape's own
-    parse error at once, a binding's refusal of an aggregate it answers
+    parse error at once, a plan method's refusal of a write at once (no
+    remedy, nothing run), a binding's refusal of an aggregate it answers
     with points, or the engine's answer to the statement itself."""
     error, final = str(outcome.error), outcome.calls[-1][0]
-    if "does not parse" in error:  # the statement as written, never one a remedy gave
-        allowed = shape in UNPARSED and len(outcome.calls) == 1
+    if _terminal(error):  # the statement as written, never one a remedy gave
+        allowed = len(outcome.calls) == 1 and _ends_at_once(shape, outcome.calls[0][0], error)
     elif "answered the aggregate statement" in error:
         allowed = final in ("aggregate",) + SELECTS and not answers_aggregates
     else:
         allowed = ENGINE_ANSWERS.get(shape, "\0") in error
     return None if allowed else f"{type(outcome.error).__name__}: {error}"
+
+
+def _ends_at_once(shape: str, start: str, error: str) -> bool:
+    """Whether a refusal with no remedy is the right end: the shape does not
+    parse, or it writes and a plan method was handed it."""
+    if "does not parse" in error:
+        return shape in UNPARSED
+    return SHAPES[shape][0] == "write" and start in PLANS
 
 
 #: The shapes followed on each binding: the installed one, and the

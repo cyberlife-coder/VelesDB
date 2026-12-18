@@ -163,7 +163,7 @@ def test_a_name_with_no_quoted_form_is_sent_to_the_remedy_that_works(statement, 
     # MATCH without a target collection, so the remedy is the rename.
     message = _refusal(lambda: admit_collections("match_query", statement, OWN))
 
-    assert f": rename the {what} so that it holds no VelesQL keyword (it has no quoted form), or " in message, message
+    assert message.endswith(f": rename the {what} so that it holds no VelesQL keyword (it has no quoted form)"), message
     assert "backticks" not in message and "execute_query" not in message, message
 
 
@@ -220,7 +220,7 @@ def test_a_dash_dash_outside_a_literal_is_refused_before_lexing(statement, mark)
         assert f"the statement holds {mark!r} at offset {statement.index(mark)}" in message
         # Database.execute_query returns query()'s rows for a SELECT of points only.
         engine = message.startswith("query()") and statement.startswith("SELECT")
-        assert ("Database.execute_query" in message) is engine and "read_collections()" in message, message
+        assert ("Database.execute_query" in message) is engine and "read_collections()" not in message, message
         assert "unterminated" not in message
 
 

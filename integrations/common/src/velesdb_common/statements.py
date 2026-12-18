@@ -49,18 +49,18 @@ UNCLASSIFIED = "unclassified"
 _AGGREGATE_COLUMNS = frozenset({"Count", "Sum", "Avg", "Min", "Max"})
 # A compound query's set operators: the parse names the first FROM only.
 _SET_OPERATORS = ("UNION", "INTERSECT", "EXCEPT")
-#: What a velesdb that names the collections a statement reads takes.
-_ENGINE_LIST = "use a velesdb whose ParsedStatement has read_collections()"
 #: What runs a ``SELECT`` of points the own-collection fallback cannot
 #: check, for a method whose rows ``Database.execute_query`` returns.
 _THROUGH_ENGINE = "run the statement through Database.execute_query"
-ENGINE_REMEDY = f"{_THROUGH_ENGINE}, or {_ENGINE_LIST}"
+ENGINE_REMEDY = _THROUGH_ENGINE
 #: What runs a statement that is no read at all (a write, the schema).
 _RUN_ELSEWHERE = "run it through Database.execute_query"
 #: Every change a refusal's remedy asks for, by what was refused: the one
 #: table they are worded from (``{method}`` is the method that runs the
-#: changed statement, filled by :class:`_Refused`). A suite that follows
-#: remedies as written reads this table, so a remedy it cannot follow fails.
+#: changed statement, filled by :class:`_Refused`). Each is one change, with
+#: no alternative after it, that works on every released velesdb. A suite
+#: that follows remedies as written reads this table, so a remedy it cannot
+#: follow fails.
 CHANGES = {
     "comment": "remove the {mark!r} comment",
     "arrow": "write the edge arrow '<--' as '<-[]-'",
@@ -77,6 +77,13 @@ CHANGES = {
     "not a read": _RUN_ELSEWHERE,
     "engine": ENGINE_REMEDY,
 }
+#: Why a plan method refuses what is not a read, with no remedy: no velesdb
+#: plans one, and the call that runs it would run it instead of planning it.
+NO_PLAN = "{method}() plans a read; no velesdb plans {what} (EXPLAIN takes SELECT/MATCH)"
+#: What a plan method names for each statement that is not a read.
+_UNPLANNED = {WRITE: "a write", DDL: "a schema change", OTHER: "a statement that is no read"}
+#: The methods that answer with a plan.
+_PLANS = frozenset({"explain", "explain_query"})
 #: The methods whose rows ``Database.execute_query`` returns, for a
 #: ``SELECT`` of points only: it answers an aggregate with points on velesdb
 #: 8.2.0, and refuses a ``MATCH`` without a target collection.
@@ -176,14 +183,18 @@ class _Refused:
             text = f"{text} and run it through {target}()"
         return text
 
-    def remedy(self, change: str, *, engine: bool = True, otherwise: str = _ENGINE_LIST) -> str:
-        """The one remedy of a fallback refusal: ``Database.execute_query``
-        where it returns the same rows (``engine`` and :meth:`engine_answers`),
-        otherwise the change to make to the statement (none: ``""``); then
-        ``otherwise``, the velesdb that would check it."""
+    def remedy(self, change: str, *, engine: bool = True, otherwise: str = "") -> str:
+        """The one remedy of a refusal, one change that works on every
+        released velesdb: ``Database.execute_query`` where it returns the
+        same rows (``engine`` and :meth:`engine_answers`), otherwise the
+        change to make to the statement (none: ``""``). ``otherwise`` is
+        only the fix of a binding whose own answer was malformed
+        (reinstall it), never a velesdb no release is."""
         if engine and self.engine_answers():
-            return f"{_THROUGH_ENGINE}, or {otherwise}"
-        return f"{self.change(change)}, or {otherwise}" if change else otherwise
+            remedy = _THROUGH_ENGINE
+        else:
+            remedy = self.change(change) if change else ""
+        return f"{remedy}, or {otherwise}" if remedy and otherwise else remedy or otherwise
 
 
 def _refused(method: str, changed: str, parsed: Any, selects_with: str, tokens: Optional[List[Token]] = None) -> _Refused:
@@ -438,9 +449,16 @@ def _refuse_by_head(opening: str, method: str, query_str: str, parsed: Any) -> N
         raise ValueError(f"{opening} only, and this one is an EXPLAIN: {remedy}")
 
 
-def _refuse_by_kind(opening: str, runs: Tuple[str, ...], selects_with: str, parsed: Any) -> None:
-    """Refuse a statement that is not one of the kinds ``runs``, by name."""
+def _refuse_by_kind(opening: str, method: str, runs: Tuple[str, ...], selects_with: str, parsed: Any) -> None:
+    """Refuse a statement that is not one of the kinds ``runs``, by name.
+
+    A plan method refuses what is not a read with no remedy (:data:`NO_PLAN`):
+    ``Database.execute_query`` would run it instead of planning it.
+    """
     kind = _read_kind(parsed)
+    if method in _PLANS and kind in _UNPLANNED:
+        why = _NOT_A_READ.get(kind, f"is not a {' or a '.join(runs)}")
+        raise ValueError(f"{opening} only, and this one {why}: {NO_PLAN.format(method=method, what=_UNPLANNED[kind])}")
     if kind in _NOT_A_READ:
         raise ValueError(f"{opening} only, and this one {_NOT_A_READ[kind]}: {CHANGES['not a read']}")
     if kind == OTHER:
@@ -495,7 +513,7 @@ def admit_read_statement(
     try:
         parsed = _parse(query_str)
         _refuse_by_head(opening, method, query_str, parsed)
-        _refuse_by_kind(opening, runs, selects_with, parsed)
+        _refuse_by_kind(opening, method, runs, selects_with, parsed)
         tokens = _admit(opening, method, query_str, collection_name, parsed, selects_with)
         statement = _statement(query_str, tokens, parsed, (method, selects_with) if classifies else None)
     except NotChecked as exc:
@@ -825,6 +843,7 @@ __all__ = [
     "CHANGES",
     "COLLECTION_PARAM",
     "ENGINE_REMEDY",
+    "NO_PLAN",
     "MATCH_ONLY",
     "SELECT_AND_MATCH",
     "SELECT_ONLY",
