@@ -105,11 +105,12 @@ docs freshness guard and the release check (`scripts/check-release-version.py`,
 for the train's manifest) refuse such a file the same way, through the one
 reader `scripts/doc_sources.py`. A train's version is its manifest's table's
 `version` key, read as TOML: `[workspace.package]` for the workspace,
-`[package]` for `velesdb-memory`; a bumper writes that key and no
-dependency's `version` line but one: in the root manifest, a workspace
+`[package]` for `velesdb-memory` and its Node addon; a bumper writes that key
+and no dependency's `version` line but one: in the root manifest, a workspace
 release also moves the pin of the workspace's own path dependency
-(`velesdb-core = { path = "crates/velesdb-core", version = "X.Y.Z" }`),
-which `check-version-sync.py` holds to the workspace (`cargo_dep_pin`). The script does not write `docs/openapi.{json,yaml}`, which the next
+(`velesdb-core = { path = "crates/velesdb-core", version = "X.Y.Z" }`), read
+as TOML too, which `check-version-sync.py` holds to the workspace
+(`cargo_dep_pin`). The script does not write `docs/openapi.{json,yaml}`, which the next
 command regenerates, nor the versions of `velesdb-memory` and of its Node
 addon, which move on their own cadence: a memory release runs the same script
 on that train,

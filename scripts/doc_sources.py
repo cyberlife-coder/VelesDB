@@ -46,6 +46,13 @@ INHERITED = {
 #: A `version = "..."` line: where a bumper may write a version, once
 #: `tomllib` reads a probe written there as the version of the table.
 VERSION_LINE_RE = re.compile(r'^[ \t]*version[ \t]*=[ \t]*"([^"\\]*)"', re.MULTILINE)
+#: The root manifest's pin of the workspace's own path dependency,
+#: `velesdb-core = { path = "crates/velesdb-core", version = "X.Y.Z" }`,
+#: which a workspace release moves with the workspace (`cargo_dep_pin`).
+CORE_PIN = ("workspace", "dependencies", "velesdb-core", "version")
+#: A `version = "..."` assignment where it stands, an inline table's too
+#: (never `rust-version`).
+VERSION_VALUE_RE = re.compile(r'(?<![\w-])version[ \t]*=[ \t]*"([^"\\]*)"')
 
 
 class UnreadableSource(ValueError):
@@ -227,24 +234,55 @@ def version_span(text: str, where: "Path | str", train: str) -> "tuple[int, int]
     string, in another table) is passed over, and a version written another
     way (a literal string, a dotted key, an inline table) is refused rather
     than guessed at."""
-    version = manifest_version(text, where, train)
-    for line in VERSION_LINE_RE.finditer(text):
-        if line.group(1) == version and _reads_back(text, line.span(1), train):
-            return line.span(1)
-    raise UnreadableSource(where, f"its version is not a `version = \"X.Y.Z\"` line of {_table_name(train)}: a bumper cannot write it")
+    span = _written_at(text, VERSION_LINE_RE, manifest_version(text, where, train), (*TABLES[train], "version"))
+    if span is None:
+        raise UnreadableSource(where, f"its version is not a `version = \"X.Y.Z\"` line of {_table_name(train)}: a bumper cannot write it")
+    return span
 
 
-def _reads_back(text: str, span: "tuple[int, int]", train: str) -> bool:
-    """Whether a probe written at `span` of `text` is what `tomllib` then
-    reads as the version of `train`."""
+def core_pin(text: str, where: "Path | str") -> "str | None":
+    """The version the root manifest `text` pins the workspace's own path
+    dependency at (`CORE_PIN`), read as TOML; None when it pins none."""
+    pin = _lookup(_manifest(text, where), CORE_PIN)
+    return pin if isinstance(pin, str) else None
+
+
+def core_pin_span(text: str, where: "Path | str") -> "tuple[int, int] | None":
+    """Where in the root manifest `text` the pin `core_pin` reads is
+    written, proved as `version_span` proves a version: no comment quoting
+    it, no other crate's pin. None when the manifest pins none."""
+    pin = core_pin(text, where)
+    span = None if pin is None else _written_at(text, VERSION_VALUE_RE, pin, CORE_PIN)
+    if pin is not None and span is None:
+        raise UnreadableSource(where, "its velesdb-core pin is not a `version = \"X.Y.Z\"` of [workspace.dependencies]: a bumper cannot write it")
+    return span
+
+
+def _lookup(data: object, keys: "tuple[str, ...]") -> object:
+    """The value at `keys` of a parsed manifest, None where a key is missing."""
+    for key in keys:
+        data = data.get(key) if isinstance(data, dict) else None
+    return data
+
+
+def _written_at(text: str, pattern: "re.Pattern[str]", value: str, keys: "tuple[str, ...]") -> "tuple[int, int] | None":
+    """The span of the first quoted `value` matched by `pattern` that
+    `tomllib` reads at `keys`: a probe written there and the manifest
+    parsed again reads the probe at `keys`. None when no match does."""
     probe = "version-span-probe"
     while probe in text:
         probe += "-"
+    for match in pattern.finditer(text):
+        if match.group(1) == value and _reads_probe(text[: match.start(1)] + probe + text[match.end(1) :], keys, probe):
+            return match.span(1)
+    return None
+
+
+def _reads_probe(text: str, keys: "tuple[str, ...]", probe: str) -> bool:
     try:
-        table = _table(tomllib.loads(text[: span[0]] + probe + text[span[1] :]), train)
+        return _lookup(tomllib.loads(text), keys) == probe
     except (tomllib.TOMLDecodeError, RecursionError):
         return False
-    return table is not None and table.get("version") == probe
 
 
 def train_versions(root: Path) -> "dict[str, str]":

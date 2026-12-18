@@ -668,15 +668,16 @@ def bump_cargo_workspace(ver: str, texts: "dict[Path, str]") -> int:
     path = REPO_ROOT / load_sources().MANIFESTS[load_claims().WORKSPACE]
     text = texts[path] if path in texts else load_sources().read_page(path)
     full, n = _bump_manifest(load_claims().WORKSPACE)(text, _Bump(path, ver, release_day()))
-    # Also bump intra-workspace path-dep pins like
-    # `velesdb-core = { path = "crates/...", version = "X.Y.Z", ... }` — these
-    # are not under [workspace.package] and were a silent drift trap.
-    full, m = re.subn(
-        r'(path = "crates/[^"]+", version = ")' + VERSION_RE + r'(")',
-        r"\g<1>" + ver + r"\g<2>", full,
-    )
+    # Also the pin of the workspace's own path dependency,
+    # `velesdb-core = { path = "crates/velesdb-core", version = "X.Y.Z" }`: not
+    # under [workspace.package], it was a silent drift trap. Read and written
+    # as TOML (`core_pin_span`): no comment quoting it, and no other crate's
+    # path pin, which a workspace release has no business moving.
+    span = load_sources().core_pin_span(full, path)
+    if span is not None:
+        full = full[: span[0]] + ver + full[span[1] :]
     texts[path] = full
-    return n + m
+    return n + (span is not None)
 
 
 def swept_stamp_targets() -> "list[tuple[str, str]]":

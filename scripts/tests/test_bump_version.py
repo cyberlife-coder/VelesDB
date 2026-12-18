@@ -505,6 +505,37 @@ class MemoryTrainTests(unittest.TestCase):
         self.assertTrue(memory_only.isdisjoint(workspace))
 
 
+class CorePinTests(unittest.TestCase):
+    """The root manifest's pin of the workspace's own path dependency is read
+    and written as TOML: the `version` of `velesdb-core` in
+    `[workspace.dependencies]`, wherever its keys stand. Not a comment that
+    quotes it, and not another crate's pin: a `velesdb-memory` path pin is
+    on the memory train, and a crate that happens to share the workspace's
+    version is not the workspace's to move."""
+
+    MANIFEST = (
+        '[workspace.package]\nversion = "8.2.0"\n\n'
+        "[workspace.dependencies]\n"
+        '# was: velesdb-core = { path = "crates/velesdb-core", version = "8.1.0" }\n'
+        'velesdb-memory = { path = "crates/velesdb-memory", version = "0.18.0" }\n'
+        'some-crate = { version = "8.2.0" }\n'
+        'velesdb-core = { version = "8.2.0", path = "crates/velesdb-core", default-features = false }\n'
+    )
+
+    def test_the_sync_check_reads_the_pin_as_toml(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Cargo.toml"
+            path.write_text(self.MANIFEST, encoding="utf-8")
+            self.assertEqual(guard._READERS["cargo_dep_pin"](path), "8.2.0")
+
+    def test_a_workspace_release_moves_that_pin_and_no_other_line(self) -> None:
+        path = bump.REPO_ROOT / "Cargo.toml"
+        texts = {path: self.MANIFEST}
+        self.assertEqual(bump.bump_cargo_workspace("8.3.0", texts), 2)
+        moved = self.MANIFEST.replace('version = "8.2.0"\n\n', 'version = "8.3.0"\n\n')
+        self.assertEqual(texts[path], moved.replace('{ version = "8.2.0", path', '{ version = "8.3.0", path'))
+
+
 class SiblingCratePinTests(unittest.TestCase):
     def test_moves_every_workspace_crate_pin_and_no_other_crate(self) -> None:
         snippet = (

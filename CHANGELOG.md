@@ -2236,7 +2236,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the root manifest a workspace release also moves the pin of the
   workspace's own path dependency, `velesdb-core = { path =
   "crates/velesdb-core", version = "X.Y.Z" }`, which the sync check holds
-  to the workspace (`cargo_dep_pin`). A manifest without its table or its
+  to the workspace (`cargo_dep_pin`). That pin is read and written as TOML
+  too, the `version` of `velesdb-core` in `[workspace.dependencies]`: the
+  sync check read the first line holding `path = "crates/velesdb-core",
+  version = "…"`, a comment quoting it included, and the bumper moved every
+  `path = "crates/…", version = "…"` pin to the workspace's version, a
+  `velesdb-memory` one included. A manifest without its table or its
   version, or whose memory version inherits the workspace's, is refused by
   its path (`cannot read crates/velesdb-memory/Cargo.toml: inherits the
   workspace version …`); the two gates answer it with 2, where the

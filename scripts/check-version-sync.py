@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 import doc_version_claims
-from doc_sources import NPM_LOCK_JSON, OPENAPI_JSON, PACKAGE_JSON, SERVER_JSON, manifest_version, owned_version, read_json, read_page, run as boundary
+from doc_sources import NPM_LOCK_JSON, OPENAPI_JSON, PACKAGE_JSON, SERVER_JSON, core_pin, manifest_version, owned_version, read_json, read_page, run as boundary
 from utf8_console import utf8_streams
 from version_registry import memory_registry_mismatches
 
@@ -532,12 +532,12 @@ def _read_cargo_lock_node(path: Path) -> str:
 
 def _read_cargo_dep_pin(path: Path) -> str:
     """Read the intra-workspace `velesdb-core = { path = ..., version = "X" }`
-    dependency pin from the root Cargo.toml."""
-    text = read_page(path)
-    match = re.search(r'path = "crates/velesdb-core", version = "(\d+\.\d+\.\d+)"', text)
-    if not match:
+    dependency pin from the root Cargo.toml, as TOML (`doc_sources.core_pin`):
+    a comment quoting the pin is not the pin."""
+    pin = core_pin(read_page(path), path)
+    if pin is None:
         raise RuntimeError(f"No velesdb-core path-dep version pin in {path}")
-    return match.group(1)
+    return pin
 
 
 def _read_pip_common_floor(path: Path) -> str:
