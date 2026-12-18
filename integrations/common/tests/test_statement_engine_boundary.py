@@ -155,7 +155,8 @@ def test_an_engine_answer_that_is_not_a_list_of_names_is_refused_by_name(monkeyp
     monkeypatch.setattr(statements, "_parse", lambda query_str: _Answering(real(query_str), answer))
 
     # Database.execute_query is named only where it returns the method's
-    # rows: query() on a SELECT of points. Every refusal names the reinstall.
+    # rows, query() on a SELECT of points, and there it is the one change;
+    # every other refusal names the reinstall alone.
     for check, engine in (
         (lambda: admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH), True),
         (lambda: admit_collections("match_query", statement, OWN), False),
@@ -165,8 +166,9 @@ def test_an_engine_answer_that_is_not_a_list_of_names_is_refused_by_name(monkeyp
             check()
         message = str(refusal.value)
         assert "velesdb's ParsedStatement." in message and problem in message
-        assert message.endswith("reinstall a velesdb whose read_collections() answers a list of names"), message
-        assert ("Database.execute_query" in message) is engine, message
+        one = "run the statement through Database.execute_query" if engine else "reinstall a velesdb whose read_collections() answers a list of names"
+        assert message.endswith(f": {one}"), message
+        assert ", or " not in message.rsplit(": ", 1)[1], message
 
 
 @pytest.mark.parametrize("answer", [lambda: [], lambda: ("docs",)], ids=["empty", "own-tuple"])

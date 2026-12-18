@@ -9,10 +9,11 @@ remedy cannot ship without being followed. :class:`Follower` calls a
 store's method, follows each refusal's remedy, step after step, to the
 answers it gives, and records every step. A refusal with no remedy ends
 the trail where it is: a statement that does not parse as written, or a
-write handed to ``explain()``/``explain_query()``, which no velesdb plans
-and which no remedy may run. Every remedy is one change, with no
-alternative after it, that works on every released velesdb. Nothing here
-is imported by the adapters at run time.
+write handed to ``explain()``/``explain_query()``, which plan reads only
+and name no remedy that would run it. Every remedy is one change, with no
+alternative after it: :func:`read_remedy` reads exactly one key, so a
+remedy with another change after it fails. Nothing here is imported by the
+adapters at run time.
 """
 
 from __future__ import annotations
@@ -115,7 +116,7 @@ _PATTERNS = {key: _pattern(template) for key, template in CHANGES.items()}
 _NO_PLAN = re.compile(
     re.escape(NO_PLAN)
     .replace(re.escape("{method}"), r"(?P<method>\w+)")
-    .replace(re.escape("{what}"), r"(?P<what>[^(]+)")
+    .replace(re.escape("{what}"), r"(?P<what>.+?)")
     + "$"
 )
 
@@ -277,7 +278,8 @@ class Follower:
 
 def _terminal(message: str) -> bool:
     """Whether a refusal ends the trail with no remedy: the statement as
-    written does not parse, or a plan method was handed what no velesdb plans."""
+    written does not parse, or a plan method, which plans reads only, was
+    handed something else."""
     return "does not parse" in message or _NO_PLAN.search(message) is not None
 
 

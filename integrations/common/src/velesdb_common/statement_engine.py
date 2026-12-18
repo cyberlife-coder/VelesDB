@@ -40,9 +40,9 @@ _AGGREGATES = _Seam("is_aggregation", "the statement cannot be classified", "Tru
 class EngineRefusal(NotChecked):
     """A verdict the binding's parse gives wrongly, named: ``problem`` (what
     it answered, and what cannot be decided for it) and ``reinstall`` (the
-    velesdb that answers it). Its message is both; a method that knows what
-    else runs the statement words the remedy around ``reinstall``
-    (``statements._Refused``)."""
+    velesdb that answers it). Its message is both; a method whose rows
+    ``Database.execute_query`` returns names that instead, as the one
+    change (``statements._Refused``)."""
 
     def __init__(self, problem: str, reinstall: str) -> None:
         super().__init__(f"{problem}: {reinstall}")

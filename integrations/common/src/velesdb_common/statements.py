@@ -77,9 +77,10 @@ CHANGES = {
     "not a read": _RUN_ELSEWHERE,
     "engine": ENGINE_REMEDY,
 }
-#: Why a plan method refuses what is not a read, with no remedy: no velesdb
-#: plans one, and the call that runs it would run it instead of planning it.
-NO_PLAN = "{method}() plans a read; no velesdb plans {what} (EXPLAIN takes SELECT/MATCH)"
+#: Why a plan method refuses what is not a read, with no remedy: it plans
+#: reads only, and the call that runs the statement would run it instead
+#: of planning it.
+NO_PLAN = "{method}() plans reads only: {what} is refused, not run"
 #: What a plan method names for each statement that is not a read.
 _UNPLANNED = {WRITE: "a write", DDL: "a schema change", OTHER: "a statement that is no read"}
 #: The methods that answer with a plan.
@@ -184,17 +185,14 @@ class _Refused:
         return text
 
     def remedy(self, change: str, *, engine: bool = True, otherwise: str = "") -> str:
-        """The one remedy of a refusal, one change that works on every
-        released velesdb: ``Database.execute_query`` where it returns the
-        same rows (``engine`` and :meth:`engine_answers`), otherwise the
-        change to make to the statement (none: ``""``). ``otherwise`` is
-        only the fix of a binding whose own answer was malformed
-        (reinstall it), never a velesdb no release is."""
+        """The one remedy of a refusal, one change with no alternative after
+        it: ``Database.execute_query`` where it returns the same rows
+        (``engine`` and :meth:`engine_answers`), else the change to make to
+        the statement, else ``otherwise`` (the reinstall of a binding whose
+        own answer was malformed), else none (``""``)."""
         if engine and self.engine_answers():
-            remedy = _THROUGH_ENGINE
-        else:
-            remedy = self.change(change) if change else ""
-        return f"{remedy}, or {otherwise}" if remedy and otherwise else remedy or otherwise
+            return _THROUGH_ENGINE
+        return (self.change(change) if change else "") or otherwise
 
 
 def _refused(method: str, changed: str, parsed: Any, selects_with: str, tokens: Optional[List[Token]] = None) -> _Refused:
@@ -701,7 +699,9 @@ def _unchecked_construct(tokens: List[Token], parsed: Any) -> Optional[Tuple[str
 def refuse_collection_param(
     method: str, params: Optional[dict], collection_name: str, *, runs: Optional[Tuple[str, ...]] = None
 ) -> None:
-    """Refuse the ``_collection`` parameter, which points a statement elsewhere.
+    """Refuse the ``_collection`` parameter, which points a statement elsewhere,
+    naming the one change that keeps the caller's intent and works on every
+    released velesdb: a store opened on that collection, without it.
 
     Raises:
         ValueError: ``params`` holds ``_collection``, whatever it names;
@@ -711,7 +711,7 @@ def refuse_collection_param(
         raise ValueError(
             f"{_opening(method, runs)} on this store's collection {collection_name!r}, and the "
             f"parameters hold {COLLECTION_PARAM!r}, which runs a statement on another "
-            "one: drop it, or open a store on that collection"
+            "one: open a store on that collection to run it there, without the parameter"
         )
 
 

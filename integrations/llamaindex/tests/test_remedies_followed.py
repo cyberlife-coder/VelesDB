@@ -22,9 +22,9 @@ from ``velesql()`` and ``match_query()``, and through
 ``Database.execute_query`` the rows ``Collection.query`` returns for the
 same statement. A write is named to ``Database.execute_query`` from every
 read method. ``explain()`` and ``explain_query()`` refuse it by name with no
-remedy, since following one would run what was handed in to be planned: no
-``velesdb`` plans a write, the refusal ends the trail, and nothing is
-written. Three
+remedy, since following one would run what was handed in to be planned:
+they plan reads only, the refusal ends the trail, and nothing is written.
+Three
 ends are the statement's own (``ENGINE_ANSWERS``, ``UNPARSED``):
 ``EXPLAIN MATCH`` does not parse, the engine refuses a ``GROUP BY`` that
 selects no aggregate, and, where the binding lists the collections read

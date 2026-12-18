@@ -8,19 +8,22 @@
   (``SELECTCOUNT(*)``) is fixed by a space, not by backticks; backticks are
   named only where the word is a quotable name (a column, a property, an
   ``AS`` alias), and a word in a place without a quoted form is renamed.
-  Every remedy is one change that works on every released velesdb: none
-  names a velesdb no release is (one with ``read_collections()``).
+  Every remedy is one change, with no alternative after it: none names a
+  velesdb no release is (one with ``read_collections()``), and the
+  ``_collection`` parameter's refusal names the one change that keeps the
+  caller's intent (a store opened on that collection).
 * What cannot be classified says why: a ``--`` the lexer cannot read (an
   edge arrow ``<--`` is remedied as one, never removed as a comment), or a
   ``SELECT`` run together with the word after it.
 * Every remedy is worded by ``_Refused``: the malformed answer of the
   binding's ``read_collections()`` and the unclassified statement too, so
   ``Database.execute_query`` is named only where it returns the method's
-  rows. No other site words one.
+  rows, and there it is the one change (no reinstall after it). No other
+  site words one.
 * ``explain()`` and ``explain_query()`` handed a write, a schema change or
   another statement that is not a read refuse it by name, with no remedy
-  that runs it: no velesdb plans one (``EXPLAIN`` takes ``SELECT`` or
-  ``MATCH``), and following ``Database.execute_query`` would run it.
+  that runs it: they plan reads only, and following
+  ``Database.execute_query`` would run it.
 """
 
 from __future__ import annotations
@@ -209,8 +212,9 @@ def test_a_malformed_engine_list_is_remedied_by_the_one_owner(monkeypatch, metho
     message = _refusal(method, statement)
 
     assert "read_collections() answered 'docs', not a list of collection names" in message, message
-    assert message.endswith("reinstall a velesdb whose read_collections() answers a list of names"), message
-    assert ("run the statement through Database.execute_query, or reinstall" in message) is engine, message
+    one = "run the statement through Database.execute_query" if engine else "reinstall a velesdb whose read_collections() answers a list of names"
+    assert message.endswith(f": {one}"), message
+    assert ", or " not in _remedy(message), message
 
 
 def test_a_malformed_engine_list_names_no_method_where_none_is_known(monkeypatch):
@@ -291,8 +295,8 @@ def test_a_plan_method_refuses_what_is_not_a_read_without_a_remedy_that_runs_it(
         admit_read_statement(method, statement, OWN, runs=RUNS[method], classifies=False)
 
     message = str(refused.value)
-    assert message.endswith(f": {method}() plans a read; no velesdb plans {what} (EXPLAIN takes SELECT/MATCH)"), message
-    assert "execute_query" not in message, message
+    assert message.endswith(f": {method}() plans reads only: {what} is refused, not run"), message
+    assert "execute_query" not in message and "EXPLAIN takes" not in message, message
 
 
 @pytest.mark.parametrize("statement, what", NOT_READS, ids=NOT_READ_IDS)
@@ -324,3 +328,24 @@ def test_no_remedy_names_a_velesdb_no_release_is(fallback, method, statement):
 
     assert "read_collections" not in message and "use a velesdb" not in message, message
     assert ", or " not in message.rsplit(": ", 1)[1], message
+
+
+@pytest.mark.parametrize("params", [{"_collection": "other"}, {"_collection": "docs"}])
+def test_the_collection_parameter_is_remedied_by_one_change_that_keeps_the_intent(params):
+    with pytest.raises(ValueError) as refused:
+        statements.refuse_collection_param("query", params, OWN, runs=RUNS["query"])
+
+    message = str(refused.value)
+    assert message.endswith(": open a store on that collection to run it there, without the parameter"), message
+    assert ", or " not in _remedy(message) and "drop it" not in message, message
+
+
+@pytest.mark.parametrize(
+    "remedy", ["remove the '--' comment", "run the statement through Database.execute_query"], ids=["comment", "engine"]
+)
+def test_the_follower_reads_a_remedy_as_one_change_and_nothing_after_it(remedy):
+    from velesdb_common.testing_remedies import read_remedy
+
+    assert read_remedy(f"query() refused it: {remedy}").key in ("comment", "engine")
+    with pytest.raises(AssertionError, match="not one change"):
+        read_remedy(f"query() refused it: {remedy}, or use a velesdb whose ParsedStatement has read_collections()")

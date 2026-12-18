@@ -548,8 +548,8 @@ by "a collection the parse names that is not the store's"):
   `DELETE`, `DROP COLLECTION`, ...) and one that is neither (`SHOW`,
   `FLUSH`, ...) — DDL and DML go through `velesdb.Database.execute_query`,
   which a read method's refusal names. `explain()` and `explain_query()`
-  name no remedy for one ("explain() plans a read; no velesdb plans a write
-  (EXPLAIN takes SELECT/MATCH)"): following a remedy would run what was
+  plan reads only and name no remedy for one ("explain() plans reads only:
+  a write is refused, not run"): following a remedy would run what was
   handed in to be planned, so nothing is run and nothing is written;
 - `SELECT EDGES`, which reads edges, not points: it is not supported here;
 - a `FROM`, or a `MATCH` node annotation (`(a@name)`), naming another

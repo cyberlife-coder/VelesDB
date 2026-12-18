@@ -391,8 +391,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   column, property or `AS` alias name, and a rename for a label, a
   relationship type, a node alias, an `@collection` or a `similarity()`
   field, which have no quoted form. Every remedy is one change, with no
-  alternative after it, and that change works on every released
-  `velesdb`. A word inside a literal or a quoted name (``WHERE `union`
+  alternative after it. A change to the statement or to the method works
+  on every released `velesdb`; only a binding whose own
+  `read_collections()` answers wrongly (no released one has it) is told
+  to reinstall one that answers a list of names, or, for a `SELECT` of
+  points handed to `query()` / `velesql()`, to run it through
+  `Database.execute_query` instead. A `_collection` parameter is refused
+  naming the change that keeps what was asked: open a store on that
+  collection to run the statement there, without the parameter. A word inside a literal or a quoted name (``WHERE `union`
   = 1``, `tag = 'union'`) is not a clause. What a refusal there tells you
   to do is worded from one table (`velesdb_common.statements.CHANGES`),
   keyed by the method, the kind of the statement and what was refused;
@@ -421,8 +427,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   schema change or another statement that is no read handed to
   `explain()` or `explain_query()` is refused by name with no remedy, since
   following one would run what was handed in to be planned
-  ("explain() plans a read; no velesdb plans a write (EXPLAIN takes
-  SELECT/MATCH)"): nothing is run and nothing is written.
+  ("explain() plans reads only: a write is refused, not run"): nothing is
+  run and nothing is written.
   An aggregate is told from a search by the engine's verdict where the
   parse gives one (`ParsedStatement.is_aggregation()`, validated the same
   way: a method answering `True` or `False`). Otherwise the engine's rule
