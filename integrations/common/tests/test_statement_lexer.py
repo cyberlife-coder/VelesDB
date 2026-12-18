@@ -63,7 +63,10 @@ def test_a_construct_that_reads_another_collection_is_refused_by_name(statement,
 
     message = str(refusal.value)
     assert message.startswith(f"query() runs SELECT and MATCH statements on this store's collection 'docs', and {construct}")
-    assert "Database.execute_query" in message
+    # named for a SELECT of points only: it answers an aggregate with points on
+    # 8.2.0 and refuses a MATCH without a target collection
+    points = statement.startswith("SELECT *")
+    assert ("Database.execute_query" in message) is points, message
 
 
 @pytest.mark.parametrize(

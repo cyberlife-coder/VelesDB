@@ -389,15 +389,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   property or `AS` alias name; a label, a relationship type, a node alias,
   an `@collection` or a `similarity()` field has no quoted form. A word
   inside a literal or a quoted name (``WHERE `union` = 1``, `tag =
-  'union'`) is not a clause. What a refusal there tells you to do depends
-  on the method: `query()`, `velesql()` and `match_query()` name
-  `Database.execute_query`, which returns the same rows; `aggregate()`,
-  `explain()` and `explain_query()` never do (on 8.2.0 it answers an
-  aggregate with points, and it runs what `explain()` plans) and say what
-  to change in the statement instead — remove the `--` comment (write a
-  `MATCH` arrow `<--` as `<-[]-`), run each `SELECT` of a `UNION`,
-  `INTERSECT` or `EXCEPT` through the method on its own, drop the `JOIN`,
-  replace the subquery with the value it selects, or quote the name.
+  'union'`) is not a clause. What a refusal there tells you to do is
+  worded in one place, keyed by the method, the kind of the statement and
+  what was refused. `Database.execute_query` is named only for a `SELECT`
+  of points handed to `query()` or `velesql()`, whose rows it returns —
+  never for an aggregate (on 8.2.0 it answers one with points), a `MATCH`
+  (it refuses one without a target collection), or by `match_query()`,
+  `aggregate()`, `explain()` and `explain_query()`. Every other refusal
+  says what to change in the statement — remove the `--` comment, write
+  an edge arrow `<--` as `<-[]-` (read from the tokens: a `<` directly
+  before `--` after a node pattern, in a `MATCH` and a `WHERE MATCH`
+  alike), run each `SELECT` of a `UNION`, `INTERSECT` or `EXCEPT` through
+  the method on its own, drop the `JOIN`, replace the subquery with the
+  value it selects, or quote the name — and names the method that runs
+  the changed statement when it is another one: `aggregate()` for an
+  aggregate handed to `query()` or `velesql()`, `query()` / `velesql()`
+  for points handed to `aggregate()`. Each remedy, applied as written,
+  gives the method's answer, or on 8.2.0 the named refusal of an
+  aggregate the wheel answers with points. An `EXPLAIN` handed to
+  `explain()` or `explain_query()` is refused naming that method ("adds
+  the EXPLAIN itself, so pass the statement without EXPLAIN").
   An aggregate is told from a search by the engine's verdict where the
   parse gives one (`ParsedStatement.is_aggregation()`, validated the same
   way: a method answering `True` or `False`). Otherwise the engine's rule
@@ -409,7 +420,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tokens. Where a `--` keeps the tokens from telling (a `velesdb` with
   `read_collections()` but not `is_aggregation()`), `query()`,
   `velesql()` and `aggregate()` refuse the statement before it runs
-  ("cannot be classified: write it without the '--' comment").
+  ("cannot be classified: write it without the '--' comment"), and a
+  statement admitted unclassified (only `explain()` admits one: it plans
+  it without running it) is refused by name if handed to the engine.
   An aggregate returns its rows — as `Document`s from LangChain's
   `query()`, as dicts from `aggregate()` of both stores — and where the
   installed wheel answers it with points (8.2.0 does), or answers an
@@ -419,12 +432,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and names `aggregate()`; `aggregate()` refuses a statement that returns
   points, a `GROUP BY` on a vector search included (a grouped search), and
   names `query()` / `velesql()`.
-  **What to change:** run DDL and DML, `SELECT EDGES`, a `JOIN`, a
-  compound query, a subquery and a `MATCH` annotating another collection
-  through `velesdb.Database.execute_query` (an aggregate: one `SELECT` at a
-  time through `aggregate()`); backtick-quote a column, property or `AS`
-  alias name that holds `SELECT`, `UNION`, `INTERSECT`, `EXCEPT` or `JOIN`,
-  and run a statement whose label, relationship type, node alias or
+  **What to change:** run DDL and DML, `SELECT EDGES`, and a `SELECT` of
+  points with a `JOIN`, a compound query or a subquery through
+  `velesdb.Database.execute_query` (an aggregate: one `SELECT` at a time
+  through `aggregate()`; a `MATCH`: through `match_query()`, without the
+  construct); backtick-quote a column, property or `AS` alias name that
+  holds `SELECT`, `UNION`, `INTERSECT`, `EXCEPT` or `JOIN`, and run a
+  `SELECT` of points whose label, relationship type, node alias or
   `similarity()` field holds one through `execute_query`; on a `velesdb`
   without `read_collections()` (8.2.0), drop every `--` comment and write
   a `MATCH` arrow `<--` as `<-[]-`; drop a
@@ -476,11 +490,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   module unrun. Every package's `tests/conftest.py` now checks presence in
   `pytest_sessionstart` (`velesdb_common.testing.require_installed`): every
   distribution the package requires, read from its `pyproject.toml` and
-  then transitively from the installed metadata (extras left out, markers
-  evaluated), is imported, each top-level package it installs; one that is
-  missing or does not import stops the session before any test is
-  collected, with its name and what requires it (`numpy (required by
-  velesdb) does not import`). A package whose own conftest imports a
+  then transitively from the installed metadata (the extras a requirement
+  asks for followed — `sqlalchemy[asyncio]` brings `greenlet` — the others
+  left out, markers evaluated), is imported, each top-level package it
+  installs; one that is missing or does not import stops the session
+  before any test is collected, with its name and what requires it
+  (`numpy (required by velesdb) does not import`, `greenlet (required by
+  sqlalchemy[asyncio]) is not installed`). A package whose own conftest imports a
   missing dependency (LangChain's imports `langchain-core`) stops on that
   import first. A lint test also reads every suite, in every directory, for
   the skip spellings it knows (`importorskip` however it is reached, an

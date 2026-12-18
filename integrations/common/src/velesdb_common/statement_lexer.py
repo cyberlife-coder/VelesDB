@@ -128,6 +128,31 @@ def tokens_before_mark(query_str: str) -> List[Token]:
     return tokens
 
 
+def tokens_outside_comments(query_str: str) -> Optional[List[Token]]:
+    """The tokens with every ``--`` outside a literal read as a comment to
+    the end of its line: the statement once its comments are removed.
+
+    Only what a refusal names reads these (the statement it asks for has no
+    comment): an admission never does. ``None`` for a ``/*``, which is no
+    VelesQL syntax, and for an unclosed literal or quoted name.
+    """
+    tokens: List[Token] = []
+    position = 0
+    while position < len(query_str):
+        found = _TOKEN.match(query_str, position)
+        if found is None or found.group() == "/*":
+            return None
+        if found.lastgroup == "mark":
+            line_end = query_str.find("\n", position)
+            position = len(query_str) if line_end < 0 else line_end
+            continue
+        token = _token(found)
+        if token is not None:
+            tokens.append(token)
+        position = found.end()
+    return tokens
+
+
 def first_mark(query_str: str) -> Optional[Tuple[int, str]]:
     """The offset and text of the first ``--`` or ``/*`` outside a literal or
     a quoted name, if the text holds one there."""

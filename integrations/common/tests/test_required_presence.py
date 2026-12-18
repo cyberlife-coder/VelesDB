@@ -4,8 +4,8 @@
 cannot see a spelling it does not know. The guarantee is presence: every
 package's ``conftest.py`` calls ``velesdb_common.testing.require_installed``
 in ``pytest_sessionstart``, which imports every distribution the package
-requires, transitively from the installed metadata (extras left out,
-markers evaluated), and stops the session naming each one that is missing
+requires, transitively from the installed metadata (the extras a
+requirement asks for followed, the others left out, markers evaluated), and stops the session naming each one that is missing
 or does not import, before any test is collected.
 """
 
@@ -119,6 +119,26 @@ def test_an_extra_is_never_required(tmp_path, site):
     _dist(site, "rq-top")
 
     assert "devonly-dist" not in require_installed(_project(tmp_path, "rq-top"))
+
+
+def test_an_extra_a_requirement_asks_for_is_walked(tmp_path, site):
+    # sqlalchemy[asyncio] brings greenlet: a requirement's extras are required.
+    _dist(site, "rq-top", ["rq-base[speed]>=1"])
+    _dist(site, "rq-base", ['rq-fast ; extra == "speed"', 'rq-slow ; extra == "other"'])
+
+    message = _stops(_project(tmp_path, "rq-top"))
+
+    assert "rq-fast (required by rq-base[speed]) is not installed" in message, message
+    assert "rq-slow" not in message, message
+
+
+def test_a_distribution_asked_for_with_and_without_an_extra_is_walked_for_both(tmp_path, site):
+    _dist(site, "rq-top", ["rq-base", "rq-mid"])
+    _dist(site, "rq-mid", ["rq-base[speed]"])
+    _dist(site, "rq-base", ['rq-fast ; extra == "speed"'])
+    _dist(site, "rq-fast")
+
+    assert require_installed(_project(tmp_path, "rq-top")) == ["rq-base", "rq-fast", "rq-mid", "rq-top"]
 
 
 def test_a_namespace_package_imports_its_portion(tmp_path, site):

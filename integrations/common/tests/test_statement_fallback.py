@@ -95,9 +95,11 @@ GLUED = [
 def test_a_keyword_glued_into_a_word_is_refused_and_both_remedies_named(statement, word, keyword):
     _parses(statement)
 
-    # explain() plans a statement Database.execute_query would run: never named for it.
+    # Database.execute_query is named only for the rows of query() on a SELECT
+    # of points: never for explain(), which plans it, a MATCH or an aggregate.
+    points = statement.startswith("SELECT *")
     for check, engine in (
-        (lambda: admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH), True),
+        (lambda: admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH), points),
         (lambda: admit_collections("explain", statement, OWN), False),
     ):
         with pytest.raises(ValueError) as refusal:
@@ -162,11 +164,13 @@ def test_a_name_with_no_quoted_form_is_sent_to_the_remedy_that_works(statement, 
     with pytest.raises(velesdb.VelesQLSyntaxError):
         velesdb.VelesQL.parse(quoted)
 
+    # match_query()'s rows are not Database.execute_query's: it refuses a
+    # MATCH without a target collection, so only the engine's list is named.
     message = _refusal(lambda: admit_collections("match_query", statement, OWN))
 
     assert NO_QUOTED_FORM in message
-    assert "run the statement through Database.execute_query" in message
-    assert "read_collections()" in message
+    assert message.endswith("so for those use a velesdb whose ParsedStatement has read_collections()"), message
+    assert "execute_query" not in message, message
 
 
 # Review r5 H1 (probes p1, p3, p7): each was admitted and ran the other
@@ -220,7 +224,9 @@ def test_a_dash_dash_outside_a_literal_is_refused_before_lexing(statement, mark)
             message.startswith("match_query() runs on this store's collection 'docs'")
         )
         assert f"the statement holds {mark!r} at offset {statement.index(mark)}" in message
-        assert "Database.execute_query" in message and "read_collections()" in message
+        # Database.execute_query returns query()'s rows for a SELECT of points only.
+        engine = message.startswith("query()") and statement.startswith("SELECT")
+        assert ("Database.execute_query" in message) is engine and "read_collections()" in message, message
         assert "unterminated" not in message
 
 

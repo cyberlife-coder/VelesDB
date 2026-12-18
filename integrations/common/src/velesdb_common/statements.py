@@ -24,6 +24,7 @@ from velesdb_common.statement_lexer import (
     is_word,
     lex,
     tokens_before_mark,
+    tokens_outside_comments,
     words,
 )
 
@@ -45,13 +46,15 @@ _AGGREGATE_COLUMNS = frozenset({"Count", "Sum", "Avg", "Min", "Max"})
 _SET_OPERATORS = ("UNION", "INTERSECT", "EXCEPT")
 #: What a velesdb that names the collections a statement reads takes.
 _ENGINE_LIST = "use a velesdb whose ParsedStatement has read_collections()"
-#: What runs a statement the own-collection fallback cannot check, for a
-#: method whose rows ``Database.execute_query`` returns.
+#: What runs a ``SELECT`` of points the own-collection fallback cannot
+#: check, for a method whose rows ``Database.execute_query`` returns.
 ENGINE_REMEDY = f"run the statement through Database.execute_query, or {_ENGINE_LIST}"
-#: The methods whose answer ``Database.execute_query`` does not give: on
-#: velesdb 8.2.0 it answers an aggregate with points, and it runs the
-#: statement ``explain()`` plans. Their remedy says what to change instead.
-_ANSWERED_OTHERWISE = frozenset({"aggregate", "explain", "explain_query"})
+#: The methods whose rows ``Database.execute_query`` returns, for a
+#: ``SELECT`` of points only: it answers an aggregate with points on velesdb
+#: 8.2.0, and refuses a ``MATCH`` without a target collection.
+_ENGINE_ROWS = frozenset({"query", "velesql"})
+#: The change that makes an edge arrow readable to the fallback.
+_ARROW_CHANGE = "write the edge arrow '<--' as '<-[]-'"
 #: The statement kinds a read method runs, as its refusals name them.
 SELECT_AND_MATCH = ("SELECT", "MATCH")
 MATCH_ONLY = ("MATCH",)
@@ -65,6 +68,8 @@ _NOT_A_READ = {
 }
 #: The method that runs a MATCH on every store.
 _MATCHES_WITH = "match_query"
+#: How the parse names a ``MATCH`` (:func:`_read_kind`).
+_MATCH = "MATCH"
 
 #: The keywords of every construct whose collections the parse does not name.
 #: The grammar matches a keyword without a word boundary (``UNIONSELECT`` is
@@ -113,32 +118,90 @@ def _tokens_if_any(query_str: str) -> Optional[List[Token]]:
         return None
 
 
-def _remedy(method: str, change: str) -> str:
-    """What to do with a statement the fallback cannot check.
+@dataclass(frozen=True)
+class _Refused:
+    """What a fallback refusal is keyed by: the method, the kind of the
+    statement its change asks for, and the method that runs that one."""
 
-    ``Database.execute_query`` for a method that returns its rows (with the
-    velesdb that can tell); for one whose answer it does not give, the
-    ``change`` to make to the statement, read off what was refused.
+    method: str
+    kind: str
+    selects_with: str
+
+    def engine_answers(self) -> bool:
+        """Whether ``Database.execute_query`` returns this method's rows."""
+        return self.kind == READ and self.method in _ENGINE_ROWS
+
+    def change(self, change: str) -> str:
+        """``change`` (``{method}`` filled), naming the method that runs the
+        changed statement when it is not this one: ``aggregate()`` for an
+        aggregate handed to ``query()``, ``query()`` for points handed to
+        ``aggregate()``."""
+        target = self.method
+        if self.kind == AGGREGATE and self.method in _ENGINE_ROWS:
+            target = "aggregate"
+        elif self.kind == READ and self.method == "aggregate":
+            target = self.selects_with
+        text = change.format(method=target)
+        if target != self.method and f"{target}()" not in text:
+            text = f"{text} and run it through {target}()"
+        return text
+
+    def remedy(self, change: str, *, engine: bool = True) -> str:
+        """The one remedy of a fallback refusal: ``Database.execute_query``
+        where it returns the same rows (``engine`` and :meth:`engine_answers`),
+        otherwise the change to make to the statement."""
+        if engine and self.engine_answers():
+            return ENGINE_REMEDY
+        return f"{self.change(change)}, or {_ENGINE_LIST}"
+
+
+def _refused(method: str, changed: str, parsed: Any, selects_with: str, tokens: Optional[List[Token]] = None) -> _Refused:
+    """The key of a refusal whose change gives ``changed``.
+
+    Its kind is read from ``changed`` with its comments removed, which is
+    the statement the change asks for: ``MATCH``, or the ``SELECT``'s kind
+    (:data:`UNCLASSIFIED` where even that cannot tell).
     """
-    if method not in _ANSWERED_OTHERWISE:
-        return ENGINE_REMEDY
-    return f"{change.format(method=method)}, or {_ENGINE_LIST}"
+    if parsed.is_match():
+        return _Refused(method, _MATCH, selects_with)
+    try:
+        kind = _kind(changed, tokens or tokens_outside_comments(changed), parsed, classifies=False)
+    except NotChecked:
+        kind = UNCLASSIFIED
+    return _Refused(method, kind, selects_with)
 
 
-def _refuse_unread_text(opening: str, method: str, query_str: str, collection_name: str, parsed: Any) -> None:
+def _is_arrow(query_str: str, offset: int) -> bool:
+    """Whether the ``--`` at ``offset`` ends an edge arrow: a ``<`` directly
+    before it that follows a node pattern's ``)``, in a statement whose
+    tokens up to it hold ``MATCH`` (a top-level ``MATCH`` or a ``WHERE MATCH``)."""
+    before = tokens_before_mark(query_str)
+    return (
+        query_str[offset - 1:offset] == "<"
+        and before[-2:] == [Token("symbol", ")"), Token("symbol", "<")]
+        and "MATCH" in words(before)
+    )
+
+
+def _refuse_unread_text(
+    opening: str, method: str, query_str: str, collection_name: str, parsed: Any, selects_with: str
+) -> None:
     """Refuse a ``--`` or ``/*`` outside a literal or a quoted name."""
     marked = first_mark(query_str)
     if marked is None:
         return
     offset, mark = marked
-    arrow = bool(parsed.is_match()) and mark == "--" and query_str[offset - 1:offset] == "<"
-    change = "write the edge arrow '<--' as '<-[]-'" if arrow else f"remove the {mark!r} comment"
+    if mark == "--" and _is_arrow(query_str, offset):
+        changed = f"{query_str[:offset]}-[]-{query_str[offset + 2:]}"
+        remedy = _refused(method, changed, parsed, selects_with).remedy(_ARROW_CHANGE, engine=False)
+    else:
+        remedy = _refused(method, query_str, parsed, selects_with).remedy(f"remove the {mark!r} comment")
     raise ValueError(
         f"{opening} on this store's collection {collection_name!r}, and the "
         f"statement holds {mark!r} at offset {offset}. This velesdb cannot name the "
         "collections a statement reads, and the check that stands in for it does not "
         "read comments, so it refuses '--' and '/*' outside a literal or a quoted name "
-        f"(a comment, or an edge arrow such as '<--'): {_remedy(method, change)}"
+        f"(a comment, or an edge arrow such as '<--'): {remedy}"
     )
 
 
@@ -169,6 +232,13 @@ def _calls_an_aggregate(tokens: Optional[List[Token]], columns: List[str]) -> Op
     if tokens is None:
         return None if names else False
     listed = _select_list(tokens)
+    if names and not listed:
+        return None  # no SELECT word in the tokens (``SELECTCOUNT(*)``): they cannot tell
+    return _calls_one_of(listed, names)
+
+
+def _calls_one_of(listed: List[Token], names: set) -> bool:
+    """Whether a word of ``names`` is called (followed by ``(``) in ``listed``."""
     return any(
         token.kind == "word" and token.text.upper() in names and after.text == "("
         for token, after in zip(listed, listed[1:])
@@ -201,7 +271,7 @@ def _read_kind(parsed: Any) -> str:
     if parsed.is_dml():
         return WRITE
     if parsed.is_match():
-        return "MATCH"
+        return _MATCH
     return "SELECT" if parsed.is_select() else OTHER
 
 
@@ -300,8 +370,8 @@ def _refuse_by_head(opening: str, method: str, query_str: str, parsed: Any) -> N
         )
     if _explains(tokens):
         remedy = (
-            "explain() adds the EXPLAIN itself, so pass the statement without it"
-            if method == "explain"
+            f"{method}() adds the EXPLAIN itself, so pass the statement without EXPLAIN"
+            if method in ("explain", "explain_query")
             else "pass the statement it explains to explain()"
         )
         raise ValueError(f"{opening} only, and this one is an EXPLAIN: {remedy}")
@@ -367,7 +437,7 @@ def admit_read_statement(
         parsed = _parse(query_str)
         _refuse_by_head(opening, method, query_str, parsed)
         _refuse_by_kind(opening, runs, selects_with, parsed)
-        tokens = _admit(opening, method, query_str, collection_name, parsed)
+        tokens = _admit(opening, method, query_str, collection_name, parsed, selects_with)
         statement = _statement(query_str, tokens, parsed, classifies)
     except NotChecked as exc:
         raise ValueError(f"{opening}, and {exc}") from exc
@@ -402,8 +472,9 @@ def admit_collections(
     well. The message names the backtick escape for a column, property or
     ``AS`` alias name only: the grammar has no quoted form for a label, a
     relationship type, a node alias, an ``@collection`` or a
-    ``similarity()`` field. Those statements run through
-    ``Database.execute_query``.
+    ``similarity()`` field. Each refusal's remedy is worded by
+    :class:`_Refused`, keyed by the method, the kind of the statement its
+    change asks for, and what was refused.
 
     Raises:
         ValueError: naming the store's collection and what was refused,
@@ -416,7 +487,9 @@ def admit_collections(
         raise ValueError(f"{opening}, and {exc}") from exc
 
 
-def _admit(opening: str, method: str, query_str: str, collection_name: str, parsed: Any) -> Optional[List[Token]]:
+def _admit(
+    opening: str, method: str, query_str: str, collection_name: str, parsed: Any, selects_with: str = "query"
+) -> Optional[List[Token]]:
     """One own-collection verdict; the tokens when the fallback lexed them.
 
     With the engine's list (:func:`engine_read_collections`), that list is
@@ -432,21 +505,21 @@ def _admit(opening: str, method: str, query_str: str, collection_name: str, pars
                 "", named, collection_name, "the statement, as the engine reads it,", opening=opening
             )
         return None
-    _refuse_unread_text(opening, method, query_str, collection_name, parsed)
+    _refuse_unread_text(opening, method, query_str, collection_name, parsed, selects_with)
     tokens = lex(query_str)
-    _admit_by_fallback(opening, method, tokens, parsed, collection_name)
+    _admit_by_fallback(opening, tokens, parsed, collection_name, _refused(method, query_str, parsed, selects_with, tokens))
     return tokens
 
 
-def _admit_by_fallback(opening: str, method: str, tokens: List[Token], parsed: Any, collection_name: str) -> None:
+def _admit_by_fallback(opening: str, tokens: List[Token], parsed: Any, collection_name: str, refused: _Refused) -> None:
     """The fail-closed rule from the statement's tokens, for a binding that cannot say."""
     for named in _annotations(tokens):
         require_own_collection("", named, collection_name, "a MATCH node annotation", opening=opening)
-    _refuse_glued_keyword(opening, method, tokens, collection_name)
+    _refuse_glued_keyword(opening, tokens, collection_name, refused)
     found = _unchecked_construct(tokens, parsed)
     if found is not None:
         construct, change = found
-        remedy = _remedy(method, change) if method in _ANSWERED_OTHERWISE else "run it through Database.execute_query"
+        remedy = refused.remedy(change)
         raise ValueError(
             f"{opening} on this store's collection {collection_name!r}, and "
             f"{construct} may read a collection the statement's parse does not name, "
@@ -463,7 +536,7 @@ def _glued_keyword(text: str) -> Optional[str]:
     return min(held)[1]
 
 
-def _refuse_glued_keyword(opening: str, method: str, tokens: List[Token], collection_name: str) -> None:
+def _refuse_glued_keyword(opening: str, tokens: List[Token], collection_name: str, refused: _Refused) -> None:
     """Refuse a bare word the grammar may read as a keyword and more."""
     for token in tokens:
         keyword = _glued_keyword(token.text) if token.kind == "word" else None
@@ -473,10 +546,10 @@ def _refuse_glued_keyword(opening: str, method: str, tokens: List[Token], collec
                 f"the word {token.text!r} holds {keyword}, which VelesQL reads as a "
                 "keyword even inside a word, so the statement may read a collection "
                 "its parse does not name and cannot be checked: if it is a column, "
-                f"property or AS alias name, quote it with backticks (`{token.text}`); "
+                f"property or AS alias name, {refused.change(f'quote it with backticks (`{token.text}`)')}; "
                 "VelesQL has no quoted form for a label, a relationship type, a node "
                 "alias, an @collection or a similarity() field, so for those "
-                f"{ENGINE_REMEDY if method not in _ANSWERED_OTHERWISE else _ENGINE_LIST}"
+                f"{ENGINE_REMEDY if refused.engine_answers() else _ENGINE_LIST}"
             )
 
 
@@ -501,7 +574,7 @@ def _unchecked_construct(tokens: List[Token], parsed: Any) -> Optional[Tuple[str
         if operator in spelled:
             return f"a {operator}", f"run each SELECT of the {operator} through {{method}}() on its own"
     if "JOIN" in spelled or _engine_joins(parsed):
-        return "a JOIN", "drop the JOIN: a store reads its own collection only"
+        return "a JOIN", "drop the JOIN (a store reads its own collection only)"
     own_selects = 0 if parsed.is_match() else 1
     if spelled.count("SELECT") > own_selects:
         return "a subquery (a SELECT inside the statement)", "replace the subquery with the value it selects"
@@ -591,6 +664,9 @@ def run_admitted_statement(
         an :data:`AGGREGATE`.
 
     Raises:
+        ValueError: the statement is :data:`UNCLASSIFIED`, which only
+            ``explain()`` admits (it plans, and never runs, a statement):
+            what it returns cannot be told, so it is not run.
         RuntimeError: the statement is an aggregate and the installed
             ``velesdb`` answered it with points, or answered an aggregate
             without ``GROUP BY`` with no row (it always has exactly one:
@@ -598,6 +674,12 @@ def run_admitted_statement(
             aggregate routing of ``Collection.query``, such as 8.2.0. That
             is not an aggregate's answer, so nothing is returned.
     """
+    if statement.kind == UNCLASSIFIED:
+        raise ValueError(
+            f"{method}() runs a statement once it is classified, and this one is "
+            f"{UNCLASSIFIED}: whether it aggregates cannot be told, so it is not run "
+            "(only explain() admits it, and plans it without running it)"
+        )
     rows = collection.query(query_str, params)
     if statement.kind == AGGREGATE:
         _refuse_unanswered_aggregate(method, statement, rows)

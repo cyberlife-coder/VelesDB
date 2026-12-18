@@ -4,8 +4,11 @@
 8.2.0, and runs a statement where ``explain()`` plans it, so a refusal of
 ``aggregate()``, ``explain()`` or ``explain_query()`` never sends the
 statement there: its remedy is read off what was refused and says what to
-change in the statement. ``query()``, ``velesql()`` and ``match_query()``
-return the rows ``Database.execute_query`` returns, which they may name.
+change in the statement. ``query()`` and ``velesql()`` return the rows
+``Database.execute_query`` returns for a ``SELECT`` of points, which they
+may name there; for an aggregate or a ``MATCH`` they never do (it answers
+an aggregate with points on 8.2.0, and refuses a ``MATCH`` without a
+target collection).
 
 ``aggregate()`` classifies the statement before it runs it: where the
 binding cannot tell an aggregate call from a column named like one, the
@@ -96,13 +99,6 @@ def test_a_name_without_a_quoted_form_is_sent_to_the_engine_list_for_explain(fal
     assert "execute_query" not in message, message
 
 
-@pytest.mark.parametrize("method", ["query", "velesql"])
-def test_a_method_whose_rows_the_engine_returns_may_name_it(fallback, method):
-    message = _refusal(method, "SELECT COUNT(*) FROM docs UNION SELECT COUNT(*) FROM docs", SELECT_AND_MATCH)
-
-    assert "Database.execute_query" in message, message
-
-
 class _Store(GraphOpsBase):
     collection_name = OWN
 
@@ -172,3 +168,120 @@ def test_a_comment_after_a_less_than_in_a_select_is_a_comment(fallback):
     message = _refusal("aggregate", "SELECT COUNT(*) FROM docs WHERE n <-- x\n5", SELECT_ONLY)
 
     assert "remove the '--' comment" in message, message
+
+
+# The remedy owner is keyed by the method, the kind of the statement the
+# change asks for, and what was refused: Database.execute_query is named
+# only where it returns the method's rows (query() and velesql() on a SELECT
+# of points). It answers an aggregate with points on velesdb 8.2.0 and
+# refuses a MATCH without a target collection.
+OWNED = [
+    # (method, statement, the remedy it names)
+    ("query", "SELECT COUNT(*) FROM docs WHERE cat = 'a' -- note", "remove the '--' comment and run it through aggregate()"),
+    ("velesql", "SELECT COUNT(*) FROM docs -- x", "remove the '--' comment and run it through aggregate()"),
+    ("query", "SELECT COUNT(*) FROM docs UNION SELECT COUNT(*) FROM docs", "run each SELECT of the UNION through aggregate() on its own"),
+    ("query", "SELECT COUNT(*) FROM docs JOIN other ON docs.id = other.id", "drop the JOIN (a store reads its own collection only) and run it through aggregate()"),
+    ("query", "SELECT COUNT(*) FROM docs WHERE MATCH (a)<--(b)", "write the edge arrow '<--' as '<-[]-' and run it through aggregate()"),
+    ("query", "SELECT * FROM docs WHERE MATCH (a)<--(b) LIMIT 5", "write the edge arrow '<--' as '<-[]-'"),
+    ("query", "MATCH (a)<--(b) RETURN a LIMIT 5", "write the edge arrow '<--' as '<-[]-'"),
+    ("query", "MATCH (a)-[:R]->(b) RETURN a LIMIT 5 -- note", "remove the '--' comment"),
+    ("match_query", "MATCH (a)<--(b) RETURN a LIMIT 5", "write the edge arrow '<--' as '<-[]-'"),
+    ("match_query", "MATCH (a)-[:R]->(b) RETURN a LIMIT 5 -- note", "remove the '--' comment"),
+    ("aggregate", "SELECT COUNT(*) FROM docs WHERE MATCH (a)<--(b)", "write the edge arrow '<--' as '<-[]-'"),
+    ("aggregate", "SELECT * FROM docs -- every point", "remove the '--' comment and run it through query()"),
+    ("aggregate", "SELECT * FROM docs UNION SELECT * FROM docs", "run each SELECT of the UNION through query() on its own"),
+    ("explain", "SELECT * FROM docs WHERE MATCH (a)<--(b) LIMIT 5", "write the edge arrow '<--' as '<-[]-'"),
+    ("explain_query", "SELECT COUNT(*) FROM docs WHERE MATCH (a)<--(b)", "write the edge arrow '<--' as '<-[]-'"),
+]
+RUNS = {"query": SELECT_AND_MATCH, "velesql": SELECT_AND_MATCH, "match_query": ("MATCH",), "aggregate": SELECT_ONLY}
+
+
+@pytest.mark.parametrize("method, statement, remedy", OWNED, ids=[str(index) for index in range(len(OWNED))])
+def test_a_refusal_names_the_change_for_the_kind_and_the_method_that_runs_it(fallback, method, statement, remedy):
+    with pytest.raises(ValueError) as refused:
+        admit_read_statement(
+            method, statement, OWN, runs=RUNS.get(method, SELECT_AND_MATCH),
+            selects_with="query", classifies=method not in ("explain", "explain_query"),
+        )
+
+    message = str(refused.value)
+    assert message.endswith(f": {remedy}, or use a velesdb whose ParsedStatement has read_collections()"), message
+    assert "execute_query" not in message, message
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "SELECT * FROM docs WHERE cat = 'a' LIMIT 5 -- note",
+        "SELECT * FROM docs UNION SELECT * FROM docs",
+        "SELECT * FROM docs WHERE x = (SELECT MAX(x) FROM docs)",
+    ],
+)
+@pytest.mark.parametrize("method", ["query", "velesql"])
+def test_a_select_of_points_may_be_sent_to_the_engine_which_returns_the_same_rows(fallback, method, statement):
+    message = _refusal(method, statement, SELECT_AND_MATCH)
+
+    assert message.endswith(f": {statements.ENGINE_REMEDY}"), message
+
+
+@pytest.mark.parametrize(
+    "statement",
+    ["MATCH (a:SELECTED) RETURN a LIMIT 5", "SELECTCOUNT(*) FROM docs"],
+)
+def test_a_glued_word_in_a_match_or_an_aggregate_never_names_the_engine(fallback, statement):
+    message = _refusal("query", statement, SELECT_AND_MATCH)
+
+    assert message.endswith("so for those use a velesdb whose ParsedStatement has read_collections()"), message
+    assert "execute_query" not in message, message
+
+
+def test_a_glued_word_in_an_aggregate_handed_to_query_names_aggregate(fallback):
+    message = _refusal("query", "SELECT COUNT(*) FROM docs WHERE selected = 1", SELECT_AND_MATCH)
+
+    assert "quote it with backticks (`selected`) and run it through aggregate();" in message, message
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "SELECT * FROM docs WHERE MATCH (a)-[]->(b) AND n <-- x\n5",
+        "SELECT * FROM docs WHERE n <-- x\n5",
+        "SELECT * FROM docs WHERE name = 'MATCH (a)' AND n <-- x\n5",
+        "SELECT * FROM docs WHERE similarity(e, $v)<-- x\n0.5",
+        "SELECT * FROM docs WHERE MATCH (a)-[]->(b) AND similarity(e, $v) < -- x\n0.5",
+    ],
+)
+def test_a_less_than_before_a_comment_outside_a_node_pattern_is_a_comment(fallback, statement):
+    message = _refusal("explain", statement, SELECT_AND_MATCH)
+
+    assert "remove the '--' comment" in message and "edge arrow '<--' as" not in message, message
+
+
+@pytest.mark.parametrize("method", ["explain", "explain_query"])
+def test_an_explain_handed_to_an_explain_method_is_named_with_it(method):
+    message = _refusal(method, "EXPLAIN SELECT * FROM docs", SELECT_AND_MATCH)
+
+    assert message == (
+        f"{method}() runs SELECT and MATCH statements only, and this one is an EXPLAIN: "
+        f"{method}() adds the EXPLAIN itself, so pass the statement without EXPLAIN"
+    )
+
+
+class _Collection:
+    def __init__(self) -> None:
+        self.asked: List[str] = []
+
+    def query(self, statement, params):
+        self.asked.append(statement)
+        return []
+
+
+def test_an_unclassified_statement_is_never_run():
+    collection = _Collection()
+    unclassified = statements.Statement(kind=statements.UNCLASSIFIED, collection=OWN)
+
+    with pytest.raises(ValueError) as refused:
+        statements.run_admitted_statement(collection, unclassified, "SELECT Count FROM docs -- x", None, method="query")
+
+    assert str(refused.value).startswith("query() runs a statement once it is classified, and this one is unclassified")
+    assert collection.asked == []

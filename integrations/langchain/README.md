@@ -450,8 +450,8 @@ by "a collection the parse names that is not the store's"):
 - every construct whose collections the parse does not name, whatever they
   name, the store's own included: a `JOIN` (in the text, or reported by
   the parse's `has_joins()` / `join_count`), a `UNION`, `INTERSECT` or
-  `EXCEPT`, and a subquery (any `SELECT` past the statement's own) — run
-  those through `Database.execute_query`;
+  `EXCEPT`, and a subquery (any `SELECT` past the statement's own) — the
+  refusal says what to do (below);
 - a bare word that holds `SELECT`, `UNION`, `INTERSECT`, `EXCEPT` or `JOIN`
   anywhere inside it (`UNIONSELECT`, `DESCUNION`, `LEFTJOIN`, `selected`,
   `intersection_count`, `a.joined_at`, a `:Selection` label, a `:JOINED`
@@ -460,25 +460,32 @@ by "a collection the parse names that is not the store's"):
   or `AS` alias name that holds one can be backtick-quoted
   (`` `selected` ``). VelesQL has no quoted form for a label, a
   relationship type, a node alias, an `@collection` or a `similarity()`
-  field, so a statement with such a name runs through
-  `Database.execute_query` (or on a `velesdb` with `read_collections()`);
+  field, so a `SELECT` of points with such a name runs through
+  `Database.execute_query` (from `query()`), and any statement on a
+  `velesdb` with `read_collections()`;
 - a `--` or a `/*` outside a `'literal'` and a quoted name — a comment, or
   an edge arrow such as `<--` in a `MATCH`: the fallback does not read
   comments, so it refuses them where they stand. Inside a literal or a
   quoted name they are text, as the grammar reads them, and are admitted.
-  Run such a statement through `Database.execute_query`, or use a
-  `velesdb` whose parse has `read_collections()`;
+  The refusal says what to do (below);
 - a `_collection` parameter.
 
-What the fallback's refusals tell you to do depends on the method.
-`query()` and `match_query()` return the rows `Database.execute_query`
-returns, and name it. `aggregate()`, `explain()` and `explain_query()` never
-do: on 8.2.0 it answers an aggregate with points, and it runs the statement
-`explain()` plans. They say what to change in the statement instead:
-remove the `--` comment (write a `MATCH` arrow `<--` as `<-[]-`), run each
-`SELECT` of a `UNION`, `INTERSECT` or `EXCEPT` through the method on its
-own, drop the `JOIN`, replace the subquery with the value it selects, or
-quote the name.
+What the fallback's refusals tell you to do depends on the method and on
+the statement. For a `SELECT` of points, `Database.execute_query` returns
+the rows `query()` returns, so a refusal of `query()` names it there
+(an edge arrow excepted: its refusal names the rewrite). It is never named
+for an aggregate (on 8.2.0 it answers one with points) or a
+`MATCH` (it refuses one without a target collection), nor by
+`match_query()`, `aggregate()`, `explain()` or `explain_query()`. Those
+refusals say what to change in the statement: remove the `--` comment,
+write an edge arrow `<--` as `<-[]-` (in a `MATCH` and in a `WHERE MATCH`
+alike), run each `SELECT` of a `UNION`, `INTERSECT` or `EXCEPT` through the
+method on its own, drop the `JOIN`, replace the subquery with the value it
+selects, or quote the name — and name the method that runs the changed
+statement when it is another one: `aggregate()` for an aggregate handed to
+`query()`, `query()` for points handed to `aggregate()`. Applied as written,
+each remedy gives the method's answer; on 8.2.0 an aggregate's is refused
+by name, since the wheel answers it with points.
 
 A statement is admitted before the store's collection is looked up: on a
 store with no collection yet, a statement the method never runs is refused

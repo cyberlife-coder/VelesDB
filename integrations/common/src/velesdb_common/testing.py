@@ -64,8 +64,9 @@ def require_installed(pyproject: Path) -> List[str]:
 
     The project's ``dependencies`` are read from ``pyproject``; each
     distribution they name, and each one those require, from its installed
-    metadata (``importlib.metadata.requires``): extras are left out and
-    environment markers evaluated. A project of this repository run from
+    metadata (``importlib.metadata.requires``): the extras a requirement asks
+    for are followed (``sqlalchemy[asyncio]`` brings greenlet), the others
+    left out, and environment markers evaluated. A project of this repository run from
     its source tree, with no installed metadata, is read from its own
     ``pyproject.toml``. Every distribution found is imported: each
     top-level package or module it installs (the portion of a namespace
@@ -91,37 +92,65 @@ def require_installed(pyproject: Path) -> List[str]:
 
 
 def _walk(pyproject: Path) -> Tuple[Dict[str, str], List[str]]:
-    """Every required distribution, by what requires it, and every failure."""
+    """Every required distribution, by what requires it, and every failure.
+
+    A requirement's extras are followed (``sqlalchemy[asyncio]`` requires
+    what ``sqlalchemy`` requires with ``extra == "asyncio"``: greenlet);
+    each distribution is walked once per extra asked of it.
+    """
     from packaging.requirements import Requirement
 
     root = _project(pyproject)
     local = _local_projects(pyproject.resolve().parents[1])
-    pending = [(Requirement(spec), root["name"]) for spec in root.get("dependencies", [])]
+    pending = [(Requirement(spec), root["name"], "") for spec in root.get("dependencies", [])]
     found: Dict[str, str] = {}
+    walked: set = set()
     failures: List[str] = []
     while pending:
-        requirement, owner = pending.pop(0)
-        name = _required_name(requirement, found)
-        if name is None:
+        requirement, owner, extra = pending.pop(0)
+        name = _required_name(requirement, extra)
+        asked = _newly_asked(name, requirement, walked)
+        if not asked:
             continue
-        found[name] = owner
-        requires, modules, failure = _distribution(name, local)
-        failure = failure or _import_failure(modules)
-        if failure is not None:
-            failures.append(f"{name} (required by {owner}) {failure}")
-        pending += [(Requirement(spec), name) for spec in requires]
+        if name not in found:
+            found[name] = owner
+            failures += _failures(name, owner, local)
+        requires = _distribution(name, local)[0]
+        pending += [(Requirement(spec), _asked_as(name, wanted), wanted) for wanted in asked for spec in requires]
     return found, failures
 
 
-def _required_name(requirement: "Requirement", found: Dict[str, str]) -> Optional[str]:
-    """The distribution ``requirement`` names, unless already found or not
-    required here (an extra's, or a marker this environment does not meet)."""
+def _newly_asked(name: Optional[str], requirement: "Requirement", walked: set) -> List[str]:
+    """The extras of ``name`` (``""`` for none) this requirement asks for
+    that are not walked yet, now marked walked; none for ``name`` ``None``."""
+    if name is None:
+        return []
+    asked = [wanted for wanted in ("", *sorted(requirement.extras)) if (name, wanted) not in walked]
+    walked.update((name, wanted) for wanted in asked)
+    return asked
+
+
+def _asked_as(name: str, extra: str) -> str:
+    """How a requirement's owner is named: ``sqlalchemy[asyncio]`` for an extra's."""
+    return f"{name}[{extra}]" if extra else name
+
+
+def _failures(name: str, owner: str, local: Dict[str, Path]) -> List[str]:
+    """Why ``name`` is missing or does not import, naming ``owner``; empty if it imports."""
+    _requires, modules, failure = _distribution(name, local)
+    failure = failure or _import_failure(modules)
+    return [] if failure is None else [f"{name} (required by {owner}) {failure}"]
+
+
+def _required_name(requirement: "Requirement", extra: str) -> Optional[str]:
+    """The distribution ``requirement`` names, unless this environment does not
+    need it: its marker is not met with ``extra`` (``""`` outside an extra's
+    requirements, so an extra nobody asked for is left out)."""
     from packaging.utils import canonicalize_name
 
-    name = canonicalize_name(requirement.name)
-    if name in found or (requirement.marker is not None and not requirement.marker.evaluate({"extra": ""})):
+    if requirement.marker is not None and not requirement.marker.evaluate({"extra": extra}):
         return None
-    return name
+    return canonicalize_name(requirement.name)
 
 
 def _distribution(name: str, local: Dict[str, Path]) -> Tuple[List[str], List[str], Optional[str]]:
