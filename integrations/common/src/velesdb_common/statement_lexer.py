@@ -3,7 +3,9 @@
 The lexer of :mod:`velesdb_common.statements`: its own-collection fallback
 and its classification read a statement's tokens, never its text, so a word
 inside a literal or a quoted name is never taken for a clause, and a ``--``
-or ``/*`` inside one is text.
+or ``/*`` inside one is text. The place of a token is read here too: a
+``(`` that opens a node pattern, a word the grammar gives no quoted form,
+and keywords run together into one word.
 """
 
 from __future__ import annotations
@@ -215,3 +217,84 @@ def head(tokens: List[Token]) -> int:
         index += 2 if tokens[index].text.upper() == "LET" else 1
         index = _after_value(tokens, index + 1)
     return index
+
+
+def opening_paren(tokens: List[Token], index: int) -> int:
+    """The index of the ``(`` matching the ``)`` at ``index`` (``-1``: none)."""
+    depth = 0
+    for position in range(index, -1, -1):
+        if tokens[position].kind == "symbol" and tokens[position].text in "()":
+            depth += 1 if tokens[position].text == ")" else -1
+            if depth == 0:
+                return position
+    return -1
+
+
+def opens_node(tokens: List[Token], index: int) -> bool:
+    """Whether the ``(`` at ``index`` opens a node pattern: after ``MATCH``,
+    or after ``-``, ``]``, ``>`` or ``,`` in a statement that holds ``MATCH``
+    up to it. After any other word it is a call (``COUNT(*)``,
+    ``similarity(...)``) or a parenthesised value, never a node."""
+    if index < 1:
+        return False
+    before = tokens[index - 1]
+    if before.kind == "word":
+        return before.text.upper() == "MATCH"
+    return is_symbol(tokens, index - 1, "-]>,") and "MATCH" in words(tokens[:index])
+
+
+#: The places of a word that VelesQL gives no quoted form, by the token before it.
+_UNQUOTED_AFTER = {":": "label or relationship type", "|": "relationship type", "@": "@collection", "[": "relationship alias"}
+
+
+def unquoted_place(tokens: List[Token], index: int) -> Optional[str]:
+    """What the word at ``index`` names when the grammar has no quoted form for it, else ``None``."""
+    if index < 1:
+        return None
+    if is_symbol(tokens, index - 1, "".join(_UNQUOTED_AFTER)):
+        return _UNQUOTED_AFTER[tokens[index - 1].text]
+    if is_symbol(tokens, index - 1, "(") and opens_node(tokens, index - 1):
+        return "node alias"
+    if is_symbol(tokens, index - 1, "(") and index > 1 and is_word(tokens[index - 2], "SIMILARITY"):
+        return "similarity() field"
+    return None
+
+
+#: Words the grammar reads as keywords (or literals) when run together with a reading keyword.
+_KEYWORDS_ONLY = re.compile(
+    "(?:SELECT|UNION|INTERSECT|EXCEPT|JOIN|ALL|DISTINCT|DESC|ASC|TRUE|FALSE|NULL|LEFT|RIGHT|INNER|OUTER|FULL|CROSS)+"
+)
+#: Keywords a name follows: a word after one of them is a name, not a keyword.
+_BEFORE_A_NAME = frozenset({"SELECT", "FROM", "WHERE", "AND", "OR", "NOT", "BY", "AS", "ON", "SET", "RETURN", "HAVING", "IN"})
+
+
+def keyword_split(tokens: List[Token], index: int, keyword: str) -> Optional[int]:
+    """Where the word at ``index`` holding ``keyword`` splits into the words
+    the grammar reads, when they are keywords run together: before the
+    keyword after other keywords (``DESCUNION``); after it, when the rest
+    is keywords (``UNIONALL``) or it stands where a keyword does — a
+    statement's or a subquery's head, or after a whole term
+    (``SELECTCOUNT(*)``, ``AS o JOINother``). ``None`` for a name."""
+    word = tokens[index].text.upper()
+    at = word.find(keyword)
+    if at:
+        return at if _KEYWORDS_ONLY.fullmatch(word[:at]) else None
+    if _KEYWORDS_ONLY.fullmatch(word[len(keyword):]) or _keyword_place(tokens, index):
+        return len(keyword)
+    return None
+
+
+def _keyword_place(tokens: List[Token], index: int) -> bool:
+    """Whether the word at ``index`` stands where a keyword does, not a name."""
+    if index == head(tokens) or is_symbol(tokens, index - 1, "()"):
+        return True
+    before = tokens[index - 1]
+    return before.kind in ("name", "number", "string") or (
+        before.kind == "word" and before.text.upper() not in _BEFORE_A_NAME
+    )
+
+
+def split_word(tokens: List[Token], index: int, at: int) -> List[Token]:
+    """The tokens with the word at ``index`` split at ``at``."""
+    word = tokens[index].text
+    return tokens[:index] + [Token("word", word[:at]), Token("word", word[at:])] + tokens[index + 1:]

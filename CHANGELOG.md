@@ -384,22 +384,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   parameter. The grammar matches its keywords without a word boundary
   (`UNIONSELECT` is `UNION` then `SELECT`; `DESCUNION` and `LEFTJOIN` end a
   clause and start a compound query or a join), so a bare word that holds
-  `SELECT`, `UNION`, `INTERSECT`, `EXCEPT` or `JOIN` is refused too; the
-  message names the backtick escape (`` `selected` ``) for a column,
-  property or `AS` alias name; a label, a relationship type, a node alias,
-  an `@collection` or a `similarity()` field has no quoted form. A word
-  inside a literal or a quoted name (``WHERE `union` = 1``, `tag =
-  'union'`) is not a clause. What a refusal there tells you to do is
-  worded in one place, keyed by the method, the kind of the statement and
-  what was refused. `Database.execute_query` is named only for a `SELECT`
+  `SELECT`, `UNION`, `INTERSECT`, `EXCEPT` or `JOIN` is refused too, with
+  the one change its place calls for: a space where keywords are run
+  together at a keyword's place (`SELECTCOUNT(*)`: "put a space after
+  SELECT (`SELECT COUNT`)"), the backtick escape (`` `selected` ``) for a
+  column, property or `AS` alias name, and a rename for a label, a
+  relationship type, a node alias, an `@collection` or a `similarity()`
+  field, which have no quoted form. No remedy names a feature no released
+  `velesdb` has. A word inside a literal or a quoted name (``WHERE `union`
+  = 1``, `tag = 'union'`) is not a clause. What a refusal there tells you
+  to do is worded from one table (`velesdb_common.statements.CHANGES`),
+  keyed by the method, the kind of the statement and what was refused;
+  `velesql()` refusing an aggregate and `aggregate()` refusing points word
+  theirs from it too. `Database.execute_query` is named only for a `SELECT`
   of points handed to `query()` or `velesql()`, whose rows it returns —
   never for an aggregate (on 8.2.0 it answers one with points), a `MATCH`
   (it refuses one without a target collection), or by `match_query()`,
   `aggregate()`, `explain()` and `explain_query()`. Every other refusal
   says what to change in the statement — remove the `--` comment, write
   an edge arrow `<--` as `<-[]-` (read from the tokens: a `<` directly
-  before `--` after a node pattern, in a `MATCH` and a `WHERE MATCH`
-  alike), run each `SELECT` of a `UNION`, `INTERSECT` or `EXCEPT` through
+  before `--` after the `)` of a node pattern, whose `(` follows `MATCH`,
+  or a `-`, `]`, `>` or `,` of a `MATCH` pattern, in a `MATCH` and a
+  `WHERE MATCH` alike; after a call or a parenthesised value, as in
+  `HAVING COUNT(*)<-- c`, the `--` is a comment and its remedy removes
+  it), run each `SELECT` of a `UNION`, `INTERSECT` or `EXCEPT` through
   the method on its own, drop the `JOIN`, replace the subquery with the
   value it selects, or quote the name — and names the method that runs
   the changed statement when it is another one: `aggregate()` for an
@@ -417,10 +425,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and runs through `query()` / `velesql()`, one point per group; any other
   `GROUP BY` aggregates; and a column the parser names like an aggregate
   (`COUNT(*)` and a column `Count` are both `Count`) is read from the
-  tokens. Where a `--` keeps the tokens from telling (a `velesdb` with
-  `read_collections()` but not `is_aggregation()`), `query()`,
-  `velesql()` and `aggregate()` refuse the statement before it runs
-  ("cannot be classified: write it without the '--' comment"), and a
+  tokens. Where they cannot tell (a `velesdb` without `is_aggregation()`),
+  `classify()` refuses the statement, and so do `query()`, `velesql()` and
+  `aggregate()` before it runs (with `read_collections()`; without it, a
+  comment or a glued keyword is refused first), naming the true reason and
+  its fix: a `--` the lexer cannot read past ("cannot be
+  classified: write it without the '--' comment"; an edge arrow there:
+  "write the edge arrow '<--' as '<-[]-'"), or a `SELECT` run together
+  with the word after it ("its SELECT is run together with the word after
+  it ('SELECTCOUNT') ...: put a space after SELECT (`SELECT COUNT`)"). A
   statement admitted unclassified (only `explain()` admits one: it plans
   it without running it) is refused by name if handed to the engine.
   An aggregate returns its rows — as `Document`s from LangChain's
@@ -437,9 +450,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `velesdb.Database.execute_query` (an aggregate: one `SELECT` at a time
   through `aggregate()`; a `MATCH`: through `match_query()`, without the
   construct); backtick-quote a column, property or `AS` alias name that
-  holds `SELECT`, `UNION`, `INTERSECT`, `EXCEPT` or `JOIN`, and run a
-  `SELECT` of points whose label, relationship type, node alias or
-  `similarity()` field holds one through `execute_query`; on a `velesdb`
+  holds `SELECT`, `UNION`, `INTERSECT`, `EXCEPT` or `JOIN`, put a space
+  between keywords run together, and rename a label, relationship type,
+  node alias or `similarity()` field that holds one; on a `velesdb`
   without `read_collections()` (8.2.0), drop every `--` comment and write
   a `MATCH` arrow `<--` as `<-[]-`; drop a
   `_collection` parameter; read a plan with `explain()`; put the store's

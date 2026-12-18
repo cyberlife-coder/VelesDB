@@ -26,22 +26,28 @@ _ABSENT = object()
 
 @dataclass(frozen=True)
 class _Seam:
-    """One verdict of the binding's parse: its method, what it decides, its
-    answer, and what runs the statement meanwhile (``""`` for nothing)."""
+    """One verdict of the binding's parse: its method, what it decides, and its answer."""
 
     name: str
     decides: str
     answers: str
-    remedy: str
 
 
-_READS = _Seam(
-    "read_collections",
-    "the collections the statement reads cannot be checked",
-    "a list of names",
-    "run it through Database.execute_query, or ",
-)
-_AGGREGATES = _Seam("is_aggregation", "the statement cannot be classified", "True or False", "")
+_READS = _Seam("read_collections", "the collections the statement reads cannot be checked", "a list of names")
+_AGGREGATES = _Seam("is_aggregation", "the statement cannot be classified", "True or False")
+
+
+class EngineRefusal(NotChecked):
+    """A verdict the binding's parse gives wrongly, named: ``problem`` (what
+    it answered, and what cannot be decided for it) and ``reinstall`` (the
+    velesdb that answers it). Its message is both; a method that knows what
+    else runs the statement words the remedy around ``reinstall``
+    (``statements._Refused``)."""
+
+    def __init__(self, problem: str, reinstall: str) -> None:
+        super().__init__(f"{problem}: {reinstall}")
+        self.problem = problem
+        self.reinstall = reinstall
 
 
 def engine_read_collections(parsed: Any) -> Optional[List[str]]:
@@ -112,8 +118,8 @@ def _engine_names(answer: Any) -> List[str]:
     return list(answer)
 
 
-def _engine_refusal(seam: _Seam, problem: str) -> NotChecked:
-    return NotChecked(
-        f"velesdb's ParsedStatement.{problem}, so {seam.decides}: {seam.remedy}"
-        f"reinstall a velesdb whose {seam.name}() answers {seam.answers}"
+def _engine_refusal(seam: _Seam, problem: str) -> EngineRefusal:
+    return EngineRefusal(
+        f"velesdb's ParsedStatement.{problem}, so {seam.decides}",
+        f"reinstall a velesdb whose {seam.name}() answers {seam.answers}",
     )

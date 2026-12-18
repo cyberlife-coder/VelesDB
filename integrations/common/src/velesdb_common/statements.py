@@ -12,17 +12,22 @@ refused, or raised, by name — the same on every binding.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Iterator, List, Optional, Tuple
 
 from velesdb_common._binding import load_binding
 from velesdb_common.aggregates import is_aggregate_row
-from velesdb_common.statement_engine import NotChecked, engine_is_aggregation, engine_read_collections
+from velesdb_common.statement_engine import EngineRefusal, NotChecked, engine_is_aggregation, engine_read_collections
 from velesdb_common.statement_lexer import (
     Token,
     first_mark,
     head,
     is_word,
+    keyword_split,
     lex,
+    opening_paren,
+    opens_node,
+    split_word,
+    unquoted_place,
     tokens_before_mark,
     tokens_outside_comments,
     words,
@@ -48,13 +53,34 @@ _SET_OPERATORS = ("UNION", "INTERSECT", "EXCEPT")
 _ENGINE_LIST = "use a velesdb whose ParsedStatement has read_collections()"
 #: What runs a ``SELECT`` of points the own-collection fallback cannot
 #: check, for a method whose rows ``Database.execute_query`` returns.
-ENGINE_REMEDY = f"run the statement through Database.execute_query, or {_ENGINE_LIST}"
+_THROUGH_ENGINE = "run the statement through Database.execute_query"
+ENGINE_REMEDY = f"{_THROUGH_ENGINE}, or {_ENGINE_LIST}"
+#: What runs a statement that is no read at all (a write, the schema).
+_RUN_ELSEWHERE = "run it through Database.execute_query"
+#: Every change a refusal's remedy asks for, by what was refused: the one
+#: table they are worded from (``{method}`` is the method that runs the
+#: changed statement, filled by :class:`_Refused`). A suite that follows
+#: remedies as written reads this table, so a remedy it cannot follow fails.
+CHANGES = {
+    "comment": "remove the {mark!r} comment",
+    "arrow": "write the edge arrow '<--' as '<-[]-'",
+    "set operation": "run each SELECT of the {operator} through {method}() on its own",
+    "join": "drop the JOIN (a store reads its own collection only)",
+    "subquery": "replace the subquery with the value it selects",
+    "keywords run together": "put a space {side} {keyword} (`{first} {second}`)",
+    "name": "quote it with backticks (`{word}`)",
+    "name without a quoted form": "rename the {place} {word!r} so that it holds no VelesQL keyword (it has no quoted form)",
+    "unclassified": "write it without the '--' comment",
+    "explain": "{method}() adds the EXPLAIN itself, so pass the statement without EXPLAIN",
+    "explained elsewhere": "pass the statement it explains to explain()",
+    "another kind": "run it through {method}()",
+    "not a read": _RUN_ELSEWHERE,
+    "engine": ENGINE_REMEDY,
+}
 #: The methods whose rows ``Database.execute_query`` returns, for a
 #: ``SELECT`` of points only: it answers an aggregate with points on velesdb
 #: 8.2.0, and refuses a ``MATCH`` without a target collection.
 _ENGINE_ROWS = frozenset({"query", "velesql"})
-#: The change that makes an edge arrow readable to the fallback.
-_ARROW_CHANGE = "write the edge arrow '<--' as '<-[]-'"
 #: The statement kinds a read method runs, as its refusals name them.
 SELECT_AND_MATCH = ("SELECT", "MATCH")
 MATCH_ONLY = ("MATCH",)
@@ -88,12 +114,16 @@ class Statement:
     grouped: bool = False
 
 
-def _statement(query_str: str, tokens: Optional[List[Token]], parsed: Any, classifies: bool = True) -> Statement:
-    return Statement(
-        kind=_kind(query_str, tokens, parsed, classifies),
-        collection=parsed.collection_name,
-        grouped=bool(parsed.has_group_by()),
-    )
+def _statement(
+    query_str: str, tokens: Optional[List[Token]], parsed: Any, classifies: Optional[Tuple[str, str]] = ("", "query")
+) -> Statement:
+    """The statement, classified. ``classifies`` names the method that runs
+    it and its ``selects_with``: a ``SELECT`` that cannot be classified is
+    refused, its remedy worded for them; ``None`` (``explain()``) admits it."""
+    kind = _kind(query_str, tokens, parsed)
+    if kind == UNCLASSIFIED and classifies is not None:
+        raise _unclassifiable(query_str, parsed, *classifies)
+    return Statement(kind=kind, collection=parsed.collection_name, grouped=bool(parsed.has_group_by()))
 
 
 def _parse(query_str: str) -> Any:
@@ -146,13 +176,14 @@ class _Refused:
             text = f"{text} and run it through {target}()"
         return text
 
-    def remedy(self, change: str, *, engine: bool = True) -> str:
+    def remedy(self, change: str, *, engine: bool = True, otherwise: str = _ENGINE_LIST) -> str:
         """The one remedy of a fallback refusal: ``Database.execute_query``
         where it returns the same rows (``engine`` and :meth:`engine_answers`),
-        otherwise the change to make to the statement."""
+        otherwise the change to make to the statement (none: ``""``); then
+        ``otherwise``, the velesdb that would check it."""
         if engine and self.engine_answers():
-            return ENGINE_REMEDY
-        return f"{self.change(change)}, or {_ENGINE_LIST}"
+            return f"{_THROUGH_ENGINE}, or {otherwise}"
+        return f"{self.change(change)}, or {otherwise}" if change else otherwise
 
 
 def _refused(method: str, changed: str, parsed: Any, selects_with: str, tokens: Optional[List[Token]] = None) -> _Refused:
@@ -165,7 +196,7 @@ def _refused(method: str, changed: str, parsed: Any, selects_with: str, tokens: 
     if parsed.is_match():
         return _Refused(method, _MATCH, selects_with)
     try:
-        kind = _kind(changed, tokens or tokens_outside_comments(changed), parsed, classifies=False)
+        kind = _kind(changed, tokens or tokens_outside_comments(changed), parsed)
     except NotChecked:
         kind = UNCLASSIFIED
     return _Refused(method, kind, selects_with)
@@ -173,13 +204,12 @@ def _refused(method: str, changed: str, parsed: Any, selects_with: str, tokens: 
 
 def _is_arrow(query_str: str, offset: int) -> bool:
     """Whether the ``--`` at ``offset`` ends an edge arrow: a ``<`` directly
-    before it that follows a node pattern's ``)``, in a statement whose
-    tokens up to it hold ``MATCH`` (a top-level ``MATCH`` or a ``WHERE MATCH``)."""
+    before it that follows the ``)`` of a node pattern (:func:`opens_node`)."""
     before = tokens_before_mark(query_str)
     return (
         query_str[offset - 1:offset] == "<"
         and before[-2:] == [Token("symbol", ")"), Token("symbol", "<")]
-        and "MATCH" in words(before)
+        and opens_node(before, opening_paren(before, len(before) - 2))
     )
 
 
@@ -193,9 +223,9 @@ def _refuse_unread_text(
     offset, mark = marked
     if mark == "--" and _is_arrow(query_str, offset):
         changed = f"{query_str[:offset]}-[]-{query_str[offset + 2:]}"
-        remedy = _refused(method, changed, parsed, selects_with).remedy(_ARROW_CHANGE, engine=False)
+        remedy = _refused(method, changed, parsed, selects_with).remedy(CHANGES["arrow"], engine=False)
     else:
-        remedy = _refused(method, query_str, parsed, selects_with).remedy(f"remove the {mark!r} comment")
+        remedy = _refused(method, query_str, parsed, selects_with).remedy(CHANGES["comment"].format(mark=mark))
     raise ValueError(
         f"{opening} on this store's collection {collection_name!r}, and the "
         f"statement holds {mark!r} at offset {offset}. This velesdb cannot name the "
@@ -245,23 +275,52 @@ def _calls_one_of(listed: List[Token], names: set) -> bool:
     )
 
 
-def _unclassifiable(columns: List[str]) -> NotChecked:
-    named = sorted(_AGGREGATE_COLUMNS.intersection(columns))[0]
+def _unclassifiable(query_str: str, parsed: Any, method: str, selects_with: str) -> NotChecked:
+    """Why a ``SELECT`` naming a column like an aggregate cannot be classified,
+    and the change that lets it be, worded by :class:`_Refused`: a ``SELECT``
+    run together with the next word, or a ``--`` the lexer cannot read
+    (:func:`_unread_mark`)."""
+    named = sorted(_AGGREGATE_COLUMNS.intersection(parsed.columns))[0]
+    tokens = _tokens_if_any(query_str)
+    glued = _glued_head(tokens) if tokens is not None else None
+    if glued is None:
+        why, change, changed = _unread_mark(query_str)
+    else:
+        word = tokens[glued].text
+        why = f"its SELECT is run together with the word after it ({word!r}), so its select list cannot be read"
+        change, changed = _spaced(word, len("SELECT"), "SELECT"), split_word(tokens, glued, len("SELECT"))
+    refused = _refused(method, query_str, parsed, selects_with, changed)
     return NotChecked(
-        f"the statement selects {named!r}, which the parser names alike for an "
-        "aggregate call and for a column, and its '--' cannot be read to tell which, "
-        "so it cannot be classified: write it without the '--' comment"
+        f"the statement selects {named!r}, which the parser names alike for an aggregate call "
+        f"and for a column, and {why}, so it cannot be classified: {refused.change(change)}"
     )
 
 
-def _kind(query_str: str, tokens: Optional[List[Token]], parsed: Any, classifies: bool = True) -> str:
+def _unread_mark(query_str: str) -> Tuple[str, str, Optional[List[Token]]]:
+    """Why the lexer cannot read a statement, the change that lets it, and
+    the tokens of the changed statement: an edge arrow is rewritten as one
+    (removing it as a comment breaks the ``MATCH``), a comment removed."""
+    marked = first_mark(query_str)
+    if marked is not None and marked[1] == "--" and _is_arrow(query_str, marked[0]):
+        offset = marked[0]
+        changed = _tokens_if_any(f"{query_str[:offset]}-[]-{query_str[offset + 2:]}")
+        return "its edge arrow '<--' keeps the lexer from reading it to tell which", CHANGES["arrow"], changed
+    return "its '--' keeps the lexer from reading it to tell which", CHANGES["unclassified"], None
+
+
+def _glued_head(tokens: List[Token]) -> Optional[int]:
+    """The index of the statement's head word when it is ``SELECT`` run together with more."""
+    start = head(tokens)
+    word = tokens[start].text.upper() if start < len(tokens) else ""
+    return start if word.startswith("SELECT") and word != "SELECT" else None
+
+
+def _kind(query_str: str, tokens: Optional[List[Token]], parsed: Any) -> str:
+    """What a statement does (:data:`UNCLASSIFIED` where a ``SELECT`` cannot be told)."""
     read = _read_kind(parsed)
     if read != "SELECT":
         return {"MATCH": READ}.get(read, read)
-    aggregates = _aggregates(query_str, tokens, parsed)
-    if aggregates is None and classifies:
-        raise _unclassifiable(parsed.columns)
-    return {True: AGGREGATE, False: READ, None: UNCLASSIFIED}[aggregates]
+    return {True: AGGREGATE, False: READ, None: UNCLASSIFIED}[_aggregates(query_str, tokens, parsed)]
 
 
 def _read_kind(parsed: Any) -> str:
@@ -331,8 +390,10 @@ def classify(query_str: str) -> Statement:
         ValueError: the statement does not parse (carrying the engine's
             message); the binding's ``is_aggregation`` is not a method
             answering ``True`` or ``False``; or, without it, the statement
-            selects a column named like an aggregate and holds a ``--``
-            outside a literal, so it cannot be classified.
+            selects a column named like an aggregate that its tokens cannot
+            tell (a ``--`` outside a literal, a ``SELECT`` run together with
+            the word after it), so it cannot be classified: the message
+            names which, and the change that lets it be.
     """
     return _statement(query_str, None, _parse(query_str))
 
@@ -370,9 +431,9 @@ def _refuse_by_head(opening: str, method: str, query_str: str, parsed: Any) -> N
         )
     if _explains(tokens):
         remedy = (
-            f"{method}() adds the EXPLAIN itself, so pass the statement without EXPLAIN"
+            CHANGES["explain"].format(method=method)
             if method in ("explain", "explain_query")
-            else "pass the statement it explains to explain()"
+            else CHANGES["explained elsewhere"]
         )
         raise ValueError(f"{opening} only, and this one is an EXPLAIN: {remedy}")
 
@@ -381,14 +442,12 @@ def _refuse_by_kind(opening: str, runs: Tuple[str, ...], selects_with: str, pars
     """Refuse a statement that is not one of the kinds ``runs``, by name."""
     kind = _read_kind(parsed)
     if kind in _NOT_A_READ:
-        raise ValueError(f"{opening} only, and this one {_NOT_A_READ[kind]}: run it through Database.execute_query")
+        raise ValueError(f"{opening} only, and this one {_NOT_A_READ[kind]}: {CHANGES['not a read']}")
     if kind == OTHER:
-        raise ValueError(
-            f"{opening} only, and this one is not a {' or a '.join(runs)}: run it through Database.execute_query"
-        )
+        raise ValueError(f"{opening} only, and this one is not a {' or a '.join(runs)}: {CHANGES['not a read']}")
     if kind not in runs:
         elsewhere = _MATCHES_WITH if kind == "MATCH" else selects_with
-        raise ValueError(f"{opening} only, and this one is a {kind}: run it through {elsewhere}()")
+        raise ValueError(f"{opening} only, and this one is a {kind}: {CHANGES['another kind'].format(method=elsewhere)}")
 
 
 def admit_read_statement(
@@ -438,7 +497,7 @@ def admit_read_statement(
         _refuse_by_head(opening, method, query_str, parsed)
         _refuse_by_kind(opening, runs, selects_with, parsed)
         tokens = _admit(opening, method, query_str, collection_name, parsed, selects_with)
-        statement = _statement(query_str, tokens, parsed, classifies)
+        statement = _statement(query_str, tokens, parsed, (method, selects_with) if classifies else None)
     except NotChecked as exc:
         raise ValueError(f"{opening}, and {exc}") from exc
     refuse_collection_param(method, params, collection_name, runs=runs)
@@ -469,10 +528,11 @@ def admit_collections(
     admitted when it names the store's collection. The grammar matches its
     keywords without a word boundary (``UNIONSELECT`` is ``UNION`` then
     ``SELECT``), so a bare word holding one of those keywords is refused as
-    well. The message names the backtick escape for a column, property or
-    ``AS`` alias name only: the grammar has no quoted form for a label, a
-    relationship type, a node alias, an ``@collection`` or a
-    ``similarity()`` field. Each refusal's remedy is worded by
+    well, with the one change its place calls for: a space between
+    keywords run together (``SELECTCOUNT(*)``, ``DESCUNION``), backticks
+    for a column, property or ``AS`` alias name, and a rename where the
+    grammar has no quoted form (a label, a relationship type, a node alias,
+    an ``@collection``, a ``similarity()`` field). Each refusal's remedy is worded by
     :class:`_Refused`, keyed by the method, the kind of the statement its
     change asks for, and what was refused.
 
@@ -498,7 +558,11 @@ def _admit(
     ``--`` or ``/*`` outside a literal is refused before it lexes.
     """
     require_own_collection("", parsed.collection_name, collection_name, "the statement", opening=opening)
-    reads = engine_read_collections(parsed)
+    try:
+        reads = engine_read_collections(parsed)
+    except EngineRefusal as refusal:
+        remedy = _refused(method, query_str, parsed, selects_with).remedy("", otherwise=refusal.reinstall)
+        raise NotChecked(f"{refusal.problem}: {remedy}") from refusal
     if reads is not None:
         for named in reads:
             require_own_collection(
@@ -507,19 +571,24 @@ def _admit(
         return None
     _refuse_unread_text(opening, method, query_str, collection_name, parsed, selects_with)
     tokens = lex(query_str)
-    _admit_by_fallback(opening, tokens, parsed, collection_name, _refused(method, query_str, parsed, selects_with, tokens))
+    _admit_by_fallback(
+        opening, tokens, parsed, collection_name, lambda changed: _refused(method, query_str, parsed, selects_with, changed)
+    )
     return tokens
 
 
-def _admit_by_fallback(opening: str, tokens: List[Token], parsed: Any, collection_name: str, refused: _Refused) -> None:
-    """The fail-closed rule from the statement's tokens, for a binding that cannot say."""
+def _admit_by_fallback(
+    opening: str, tokens: List[Token], parsed: Any, collection_name: str, refused: Callable[[List[Token]], _Refused]
+) -> None:
+    """The fail-closed rule from the statement's tokens, for a binding that
+    cannot say; ``refused`` keys a refusal by the tokens its change gives."""
     for named in _annotations(tokens):
         require_own_collection("", named, collection_name, "a MATCH node annotation", opening=opening)
     _refuse_glued_keyword(opening, tokens, collection_name, refused)
     found = _unchecked_construct(tokens, parsed)
     if found is not None:
         construct, change = found
-        remedy = refused.remedy(change)
+        remedy = refused(tokens).remedy(change)
         raise ValueError(
             f"{opening} on this store's collection {collection_name!r}, and "
             f"{construct} may read a collection the statement's parse does not name, "
@@ -536,21 +605,51 @@ def _glued_keyword(text: str) -> Optional[str]:
     return min(held)[1]
 
 
-def _refuse_glued_keyword(opening: str, tokens: List[Token], collection_name: str, refused: _Refused) -> None:
-    """Refuse a bare word the grammar may read as a keyword and more."""
-    for token in tokens:
+def _refuse_glued_keyword(
+    opening: str, tokens: List[Token], collection_name: str, refused: Callable[[List[Token]], _Refused]
+) -> None:
+    """Refuse a bare word the grammar may read as a keyword and more, with
+    the change its place calls for (:func:`_glued_change`)."""
+    for index, token in enumerate(tokens):
         keyword = _glued_keyword(token.text) if token.kind == "word" else None
         if keyword is not None:
+            change, changed, engine = _glued_change(tokens, index, keyword)
             raise ValueError(
                 f"{opening} on this store's collection {collection_name!r}, and "
                 f"the word {token.text!r} holds {keyword}, which VelesQL reads as a "
                 "keyword even inside a word, so the statement may read a collection "
-                "its parse does not name and cannot be checked: if it is a column, "
-                f"property or AS alias name, {refused.change(f'quote it with backticks (`{token.text}`)')}; "
-                "VelesQL has no quoted form for a label, a relationship type, a node "
-                "alias, an @collection or a similarity() field, so for those "
-                f"{ENGINE_REMEDY if refused.engine_answers() else _ENGINE_LIST}"
+                f"its parse does not name and cannot be checked: {_glued_remedy(refused(changed), change, engine)}"
             )
+
+
+def _glued_remedy(refused: _Refused, change: str, engine: Optional[bool]) -> str:
+    """A space is the whole fix (``engine`` ``None``); a quote or a rename
+    is one, and a velesdb that names what a statement reads another."""
+    return refused.change(change) if engine is None else refused.remedy(change, engine=engine)
+
+
+def _glued_change(tokens: List[Token], index: int, keyword: str) -> Tuple[str, List[Token], Optional[bool]]:
+    """The change for the word at ``index`` holding ``keyword``, the tokens
+    it gives, and whether the engine may run it instead (``None``: the
+    change is the fix). A word in a place without a quoted form is renamed
+    (the engine may run a ``SELECT`` of points); keywords run together take
+    a space (:func:`keyword_split`); any other word is a name, quoted with
+    backticks."""
+    word = tokens[index].text
+    unquoted = unquoted_place(tokens, index)
+    if unquoted is not None:
+        change = CHANGES["name without a quoted form"].format(place=unquoted, word=word)
+        return change, tokens, True
+    at = keyword_split(tokens, index, keyword)
+    if at is not None:
+        return _spaced(word, at, keyword), split_word(tokens, index, at), None
+    return CHANGES["name"].format(word=word), tokens, False
+
+
+def _spaced(word: str, at: int, keyword: str) -> str:
+    """The change that splits WORD at AT: a space after KEYWORD, or before it."""
+    side = "after" if word[:at].upper() == keyword else "before"
+    return CHANGES["keywords run together"].format(side=side, keyword=keyword, first=word[:at], second=word[at:])
 
 
 def _annotations(tokens: List[Token]) -> Iterator[str]:
@@ -572,12 +671,12 @@ def _unchecked_construct(tokens: List[Token], parsed: Any) -> Optional[Tuple[str
     spelled = words(tokens)
     for operator in _SET_OPERATORS:
         if operator in spelled:
-            return f"a {operator}", f"run each SELECT of the {operator} through {{method}}() on its own"
+            return f"a {operator}", CHANGES["set operation"].format(operator=operator, method="{method}")
     if "JOIN" in spelled or _engine_joins(parsed):
-        return "a JOIN", "drop the JOIN (a store reads its own collection only)"
+        return "a JOIN", CHANGES["join"]
     own_selects = 0 if parsed.is_match() else 1
     if spelled.count("SELECT") > own_selects:
-        return "a subquery (a SELECT inside the statement)", "replace the subquery with the value it selects"
+        return "a subquery (a SELECT inside the statement)", CHANGES["subquery"]
     return None
 
 
@@ -723,6 +822,7 @@ __all__ = [
     "OTHER",
     "READ",
     "WRITE",
+    "CHANGES",
     "COLLECTION_PARAM",
     "ENGINE_REMEDY",
     "MATCH_ONLY",

@@ -70,45 +70,44 @@ def _parses(statement: str) -> None:
 
 
 GLUED = [
-    ("SELECT * FROM docs WHERE x = (SELECTid FROM other)", "SELECTid", "SELECT"),
-    ("SELECT * FROM docs WHERE x = 1 UNIONSELECT * FROM other", "UNIONSELECT", "UNION"),
-    ("SELECT * FROM docs AS o JOINother ON o.id = other.id", "JOINother", "JOIN"),
-    ("SELECT * FROM docs WHERE x = 1 EXCEPTSELECT * FROM other", "EXCEPTSELECT", "EXCEPT"),
-    ("SELECT * FROM docs WHERE x = 1 UNIONALL SELECT * FROM other", "UNIONALL", "UNION"),
-    ("SELECT * FROM docs WHERE x = 1 UNIONALLSELECT * FROM other", "UNIONALLSELECT", "UNION"),
-    ("SELECT * FROM docs WHERE x = 1 LIMIT 5UNIONSELECT * FROM other", "UNIONSELECT", "UNION"),
-    ("MATCH (a) WHERE a.x = (SELECTid FROM other) RETURN a", "SELECTid", "SELECT"),
-    ("SELECT * FROM docs ORDER BY x DESCUNION SELECT * FROM other", "DESCUNION", "UNION"),
-    ("SELECT * FROM docs ORDER BY x ASCEXCEPT SELECT * FROM other", "ASCEXCEPT", "EXCEPT"),
-    ("SELECT * FROM docs WHERE x = trueUNION SELECT * FROM other", "trueUNION", "UNION"),
-    ("SELECT * FROM docs WHERE x = falseINTERSECT SELECT * FROM other", "falseINTERSECT", "INTERSECT"),
-    ("SELECT * FROM docs WHERE x IS NULLUNION SELECT * FROM other", "NULLUNION", "UNION"),
-    ("SELECT * FROM docs AS o LEFTJOIN other ON o.id = other.id", "LEFTJOIN", "JOIN"),
-    ("SELECT * FROM docs AS o INNERJOIN other ON o.id = other.id", "INNERJOIN", "JOIN"),
-    ("SELECT * FROM docs AS o LEFT OUTERJOIN other ON o.id = other.id", "OUTERJOIN", "JOIN"),
-    ("SELECT * FROM docs AS o LEFTOUTERJOIN other ON o.id = other.id", "LEFTOUTERJOIN", "JOIN"),
-    ("SELECTCOUNT(*) FROM docs", "SELECTCOUNT", "SELECT"),
+    ("SELECT * FROM docs WHERE x = (SELECTid FROM other)", "SELECTid", "SELECT", "put a space after SELECT (`SELECT id`)"),
+    ("SELECT * FROM docs WHERE x = 1 UNIONSELECT * FROM other", "UNIONSELECT", "UNION", "put a space after UNION (`UNION SELECT`)"),
+    ("SELECT * FROM docs AS o JOINother ON o.id = other.id", "JOINother", "JOIN", "put a space after JOIN (`JOIN other`)"),
+    ("SELECT * FROM docs WHERE x = 1 EXCEPTSELECT * FROM other", "EXCEPTSELECT", "EXCEPT", "put a space after EXCEPT (`EXCEPT SELECT`)"),
+    ("SELECT * FROM docs WHERE x = 1 UNIONALL SELECT * FROM other", "UNIONALL", "UNION", "put a space after UNION (`UNION ALL`)"),
+    ("SELECT * FROM docs WHERE x = 1 UNIONALLSELECT * FROM other", "UNIONALLSELECT", "UNION", "put a space after UNION (`UNION ALLSELECT`)"),
+    ("SELECT * FROM docs WHERE x = 1 LIMIT 5UNIONSELECT * FROM other", "UNIONSELECT", "UNION", "put a space after UNION (`UNION SELECT`)"),
+    ("MATCH (a) WHERE a.x = (SELECTid FROM other) RETURN a", "SELECTid", "SELECT", "put a space after SELECT (`SELECT id`)"),
+    ("SELECT * FROM docs ORDER BY x DESCUNION SELECT * FROM other", "DESCUNION", "UNION", "put a space before UNION (`DESC UNION`)"),
+    ("SELECT * FROM docs ORDER BY x ASCEXCEPT SELECT * FROM other", "ASCEXCEPT", "EXCEPT", "put a space before EXCEPT (`ASC EXCEPT`)"),
+    ("SELECT * FROM docs WHERE x = trueUNION SELECT * FROM other", "trueUNION", "UNION", "put a space before UNION (`true UNION`)"),
+    ("SELECT * FROM docs WHERE x = falseINTERSECT SELECT * FROM other", "falseINTERSECT", "INTERSECT", "put a space before INTERSECT (`false INTERSECT`)"),
+    ("SELECT * FROM docs WHERE x IS NULLUNION SELECT * FROM other", "NULLUNION", "UNION", "put a space before UNION (`NULL UNION`)"),
+    ("SELECT * FROM docs AS o LEFTJOIN other ON o.id = other.id", "LEFTJOIN", "JOIN", "put a space before JOIN (`LEFT JOIN`)"),
+    ("SELECT * FROM docs AS o INNERJOIN other ON o.id = other.id", "INNERJOIN", "JOIN", "put a space before JOIN (`INNER JOIN`)"),
+    ("SELECT * FROM docs AS o LEFT OUTERJOIN other ON o.id = other.id", "OUTERJOIN", "JOIN", "put a space before JOIN (`OUTER JOIN`)"),
+    ("SELECT * FROM docs AS o LEFTOUTERJOIN other ON o.id = other.id", "LEFTOUTERJOIN", "JOIN", "put a space before JOIN (`LEFTOUTER JOIN`)"),
+    ("SELECTCOUNT(*) FROM docs", "SELECTCOUNT", "SELECT", "put a space after SELECT (`SELECT COUNT`)"),
 ]
 
 
-@pytest.mark.parametrize("statement, word, keyword", GLUED, ids=[word for _, word, _ in GLUED])
-def test_a_keyword_glued_into_a_word_is_refused_and_both_remedies_named(statement, word, keyword):
+@pytest.mark.parametrize("statement, word, keyword, change", GLUED, ids=[word for _, word, _, _ in GLUED])
+def test_keywords_run_together_are_refused_and_the_space_named(statement, word, keyword, change):
     _parses(statement)
 
-    # Database.execute_query is named only for the rows of query() on a SELECT
-    # of points: never for explain(), which plans it, a MATCH or an aggregate.
-    points = statement.startswith("SELECT *")
-    for check, engine in (
-        (lambda: admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH), points),
-        (lambda: admit_collections("explain", statement, OWN), False),
+    # The space is the fix: never a backtick (it would make a name of a
+    # keyword), and never the engine, whatever the method.
+    for method, check in (
+        ("query", lambda: admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH)),
+        ("explain", lambda: admit_collections("explain", statement, OWN)),
     ):
         with pytest.raises(ValueError) as refusal:
             check()
         message = str(refusal.value)
         assert f"the word {word!r} holds {keyword}" in message
-        assert f"if it is a column, property or AS alias name, quote it with backticks (`{word}`)" in message
-        assert NO_QUOTED_FORM in message
-        assert ("Database.execute_query" in message) is engine and "read_collections()" in message
+        retarget = " and run it through aggregate()" if method == "query" and "COUNT" in word else ""
+        assert message.endswith(f": {change}{retarget}"), message
+        assert "backticks" not in message and "execute_query" not in message, message
 
 
 @pytest.mark.parametrize(
@@ -138,39 +137,34 @@ def test_a_bare_name_holding_a_keyword_is_refused_with_its_escape():
 # name, but the grammar has no quoted form for a label, a relationship type,
 # a node alias, an @collection or a similarity() field: the quoted statement
 # does not parse.
-NO_QUOTED_FORM = (
-    "VelesQL has no quoted form for a label, a relationship type, a node alias, "
-    "an @collection or a similarity() field"
-)
 UNQUOTABLE = [
-    ("MATCH (a:Selection) RETURN a LIMIT 5", "MATCH (a:`Selection`) RETURN a LIMIT 5", "Selection"),
-    ("MATCH (a)-[:JOINED]->(b) RETURN a, b LIMIT 5", "MATCH (a)-[:`JOINED`]->(b) RETURN a, b LIMIT 5", "JOINED"),
+    ("MATCH (a:Selection) RETURN a LIMIT 5", "MATCH (a:`Selection`) RETURN a LIMIT 5", "label or relationship type 'Selection'"),
+    ("MATCH (a)-[:JOINED]->(b) RETURN a, b LIMIT 5", "MATCH (a)-[:`JOINED`]->(b) RETURN a, b LIMIT 5", "label or relationship type 'JOINED'"),
     (
         "MATCH (selected)-[:KNOWS]->(b) RETURN selected LIMIT 5",
         "MATCH (`selected`)-[:KNOWS]->(b) RETURN `selected` LIMIT 5",
-        "selected",
+        "node alias 'selected'",
     ),
     (
         "SELECT * FROM docs WHERE similarity(selection_vec, $v) > 0.5 LIMIT 5",
         "SELECT * FROM docs WHERE similarity(`selection_vec`, $v) > 0.5 LIMIT 5",
-        "selection_vec",
+        "similarity() field 'selection_vec'",
     ),
 ]
 
 
-@pytest.mark.parametrize("statement, quoted, word", UNQUOTABLE, ids=[word for _, _, word in UNQUOTABLE])
-def test_a_name_with_no_quoted_form_is_sent_to_the_remedy_that_works(statement, quoted, word):
+@pytest.mark.parametrize("statement, quoted, what", UNQUOTABLE, ids=[what.split()[-1] for _, _, what in UNQUOTABLE])
+def test_a_name_with_no_quoted_form_is_sent_to_the_remedy_that_works(statement, quoted, what):
     _parses(statement)
     with pytest.raises(velesdb.VelesQLSyntaxError):
         velesdb.VelesQL.parse(quoted)
 
     # match_query()'s rows are not Database.execute_query's: it refuses a
-    # MATCH without a target collection, so only the engine's list is named.
+    # MATCH without a target collection, so the remedy is the rename.
     message = _refusal(lambda: admit_collections("match_query", statement, OWN))
 
-    assert NO_QUOTED_FORM in message
-    assert message.endswith("so for those use a velesdb whose ParsedStatement has read_collections()"), message
-    assert "execute_query" not in message, message
+    assert f": rename the {what} so that it holds no VelesQL keyword (it has no quoted form), or " in message, message
+    assert "backticks" not in message and "execute_query" not in message, message
 
 
 # Review r5 H1 (probes p1, p3, p7): each was admitted and ran the other

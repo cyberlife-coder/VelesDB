@@ -167,7 +167,8 @@ def test_without_the_engine_verdict_a_comment_or_arrow_is_never_lexed_to_classif
         classify(statement)
     message = str(refusal.value)
     assert "'Count'" in message and "cannot be classified" in message
-    assert "write it without the '--' comment" in message and "through aggregate()" not in message
+    change = "write the edge arrow '<--' as '<-[]-'" if statement == PATTERN else "write it without the '--' comment"
+    assert message.endswith(f": {change}"), message
     assert "Database.execute_query" not in message
 
 

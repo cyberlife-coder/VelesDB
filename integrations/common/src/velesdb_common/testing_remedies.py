@@ -1,0 +1,416 @@
+"""Follow a store's statement refusals as a user would: the remedy as written.
+
+The adapters' ``test_remedies_followed`` suites share this. A refusal ends
+with its remedy, worded from :data:`velesdb_common.statements.CHANGES`;
+:func:`read_remedy` reads it back by that table (every key, nothing else),
+and :data:`FOLLOW` makes, for each key, the change it asks for. A remedy
+that matches no key, or a key without a way to follow it, fails, so a new
+remedy cannot ship without being followed. :class:`Follower` calls a
+store's method, follows each refusal's remedy, step after step, to the
+answers it gives, and records every step. Nothing here is imported by the
+adapters at run time.
+"""
+
+from __future__ import annotations
+
+import re
+from contextlib import ExitStack
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from unittest import mock
+
+from . import statements
+from .aggregates import is_aggregate_row
+from .statements import CHANGES
+
+__all__ = [
+    "FOLLOW", "REACHED", "SHAPES", "SHAPES_ON", "Follower", "ListsOnly", "Outcome", "Remedy",
+    "follow_all", "problem", "problems", "read_remedy",
+]
+
+_P = "SELECT * FROM docs WHERE cat = 'a' LIMIT 5"
+_PU = "SELECT * FROM docs WHERE cat = 'a'"
+_A = "SELECT COUNT(*) FROM docs WHERE cat = 'a'"
+_G = "SELECT cat, COUNT(*) FROM docs GROUP BY cat"
+_M = "MATCH (a)-[:R]->(b) RETURN a LIMIT 5"
+_HAVING = "HAVING COUNT(*)<-- c\n 3"
+#: The statement shapes followed, by name: what the statement asks for
+#: ("points", "aggregate", "match", "plan", "write") and the statement. The first
+#: 33 are the reviewed set; the rest reach the remedies those do not (a
+#: name with no quoted form, a write) and a ``LET`` before a glued ``SELECT``.
+SHAPES: Dict[str, Tuple[str, str]] = {
+    "P--": ("points", _P + " -- note"),
+    "P-mid": ("points", "SELECT * FROM docs WHERE cat = 'a' -- note\nLIMIT 5"),
+    "Parrow": ("points", "SELECT * FROM docs WHERE MATCH (a)<--(b) LIMIT 5"),
+    "Parrow--": ("points", "SELECT * FROM docs WHERE MATCH (a)<--(b) LIMIT 5 -- note"),
+    "Parrow-sp": ("points", "SELECT * FROM docs WHERE MATCH (a) <-- (b) LIMIT 5"),
+    "Punion": ("points", f"{_PU} UNION {_PU}"),
+    "Pintersect": ("points", f"{_PU} INTERSECT {_PU}"),
+    "Pexcept": ("points", f"{_PU} EXCEPT {_PU}"),
+    "Pjoin": ("points", "SELECT * FROM docs JOIN other ON docs.id = other.id LIMIT 5"),
+    "Psub": ("points", "SELECT * FROM docs WHERE pin < (SELECT MAX(pin) FROM docs) LIMIT 5"),
+    "Pglued": ("points", "SELECT * FROM docs WHERE joined = 1 LIMIT 5"),
+    "Pexplain": ("plan", "EXPLAIN " + _P),
+    "A--": ("aggregate", _A + " -- note"),
+    "Aarrow": ("aggregate", "SELECT COUNT(*) FROM docs WHERE MATCH (a)<--(b)"),
+    "Aunion": ("aggregate", f"{_A} UNION {_A.replace(chr(39) + 'a', chr(39) + 'b')}"),
+    "Ajoin": ("aggregate", "SELECT COUNT(*) FROM docs JOIN other ON docs.id = other.id"),
+    "Asub": ("aggregate", "SELECT COUNT(*) FROM docs WHERE pin < (SELECT MAX(pin) FROM docs)"),
+    "Aglued": ("aggregate", "SELECT COUNT(*) FROM docs WHERE joined = 1"),
+    "Aexplain": ("plan", "EXPLAIN " + _A),
+    "G--": ("aggregate", _G + " -- note"),
+    "Gunion": ("aggregate", f"{_G} UNION {_G}"),
+    "C--": ("points", "SELECT Count FROM docs LIMIT 5 -- it's a column"),
+    "Cglued-sel": ("aggregate", "SELECTCOUNT(*) FROM docs"),
+    "Cglued-sel--": ("aggregate", "SELECTCOUNT(*) FROM docs -- c"),
+    "M--": ("match", _M + " -- note"),
+    "Marrow": ("match", "MATCH (a)<--(b) RETURN a LIMIT 5"),
+    "Marrow-nl": ("match", "MATCH (a)<--\n(b) RETURN a LIMIT 5"),
+    "Msub": ("match", "MATCH (a)-[:R]->(b) WHERE a.pin < (SELECT MAX(pin) FROM docs) RETURN a LIMIT 5"),
+    "Mglued": ("match", "MATCH (a)-[:R]->(b) WHERE a.joined = 1 RETURN a LIMIT 5"),
+    "Mexplain": ("plan", "EXPLAIN " + _M),
+    "Fsim-arrowlike": ("aggregate", f"SELECT * FROM docs WHERE MATCH (a)-[:R]->(b) AND pin = 1 GROUP BY cat {_HAVING}"),
+    "Fhaving-agg": ("aggregate", f"SELECT cat, COUNT(*) FROM docs WHERE MATCH (a)-[:R]->(b) GROUP BY cat {_HAVING}"),
+    "Fhaving-nomatch": ("aggregate", f"{_G} {_HAVING}"),
+    "Mlabel": ("match", "MATCH (a:SELECTED)-[:R]->(b) RETURN a LIMIT 5"),
+    "Wdelete": ("write", "DELETE FROM docs WHERE id = 99"),
+    "Cglued-let": ("aggregate", "LET x = 1 SELECTCOUNT(*) FROM docs"),
+}
+
+#: How a placeholder of a :data:`CHANGES` template reads back.
+_GROUPS = {
+    "mark!r": r"'(?P<mark>[^']+)'",
+    "word!r": r"'(?P<word>[^']+)'",
+    "word": r"(?P<word>[^`]+)",
+    "first": r"(?P<first>[^` ]+)",
+    "second": r"(?P<second>[^`]+)",
+    "method": r"(?P<method>\w+)",
+    "operator": r"(?P<operator>[A-Z]+)",
+    "side": r"(?P<side>after|before)",
+    "keyword": r"(?P<keyword>[A-Z]+)",
+    "place": r"(?P<place>.+?)",
+}
+#: The call ``Database.execute_query`` in a followed trail.
+ENGINE = "execute_query"
+_TARGET = r"(?: and run it through (?P<target>\w+)\(\))?"
+_OTHERWISE = r"(?:, or (?P<otherwise>.+))?"
+
+
+def _pattern(template: str) -> "re.Pattern[str]":
+    """The remedy a :data:`CHANGES` template words, read back: its fields as
+    named groups, then the method named after it and the alternative."""
+    text = re.escape(template)
+    for name, group in _GROUPS.items():
+        text = text.replace(re.escape("{" + name + "}"), group)
+    assert "\\{" not in text, f"a placeholder of {template!r} has no reading"
+    return re.compile(f"{text}{_TARGET}{_OTHERWISE}", re.S)
+
+
+_PATTERNS = {key: _pattern(template) for key, template in CHANGES.items()}
+
+
+@dataclass(frozen=True)
+class Remedy:
+    """A remedy read back: the :data:`CHANGES` key, its fields, and the
+    method it names to run the changed statement (``None``: the same one)."""
+
+    key: str
+    fields: Dict[str, str]
+    target: Optional[str]
+
+
+def read_remedy(message: str) -> Remedy:
+    """The remedy that ends a refusal ``message`` (the text after its last
+    ``": "``), read by exactly one :data:`CHANGES` key."""
+    remedy = message.rsplit(": ", 1)[-1]
+    read = [(key, found) for key, pattern in _PATTERNS.items() for found in [pattern.fullmatch(remedy)] if found]
+    assert len(read) == 1, f"the remedy {remedy!r} reads as {[key for key, _found in read]}, not one change"
+    key, found = read[0]
+    fields = {name: value for name, value in found.groupdict().items() if value is not None}
+    return Remedy(key, fields, fields.pop("target", None))
+
+
+def _without_comment(statement: str) -> str:
+    """The statement with its first ``--`` and the rest of that line removed."""
+    return re.sub(r"[ \t]*--[^\n]*", "", statement, count=1)
+
+
+def _keep(change: Callable[[str], str]) -> Callable[["Follower", Remedy, str, str], List[Tuple[str, str]]]:
+    """A change made to the statement, run through the method it names."""
+    return lambda follower, remedy, method, statement: [(remedy.target or method, change(statement))]
+
+
+def _each_select(follower: "Follower", remedy: Remedy, method: str, statement: str) -> List[Tuple[str, str]]:
+    operator = f" {remedy.fields['operator']} "
+    return [(remedy.fields["method"], part) for part in statement.split(operator)]
+
+
+def _spaced(follower: "Follower", remedy: Remedy, method: str, statement: str) -> List[Tuple[str, str]]:
+    first, second = remedy.fields["first"], remedy.fields["second"]
+    assert first + second in statement, f"{first + second!r} is not in {statement!r}"
+    return [(remedy.target or method, statement.replace(first + second, f"{first} {second}", 1))]
+
+
+def _quoted(follower: "Follower", remedy: Remedy, method: str, statement: str) -> List[Tuple[str, str]]:
+    word = remedy.fields["word"]
+    return [(remedy.target or method, re.sub(rf"(?<![`\w]){re.escape(word)}(?![`\w])", f"`{word}`", statement))]
+
+
+def _renamed(follower: "Follower", remedy: Remedy, method: str, statement: str) -> List[Tuple[str, str]]:
+    word = remedy.fields["word"]
+    return [(remedy.target or method, re.sub(rf"\b{re.escape(word)}\b", "x1", statement))]
+
+
+def _with_its_value(follower: "Follower", remedy: Remedy, method: str, statement: str) -> List[Tuple[str, str]]:
+    """The subquery replaced by the value it selects, read through
+    ``aggregate()``; that read itself where this binding refuses it."""
+    inner = re.search(r"\((SELECT [^()]*(?:\([^()]*\)[^()]*)*)\)", statement)
+    try:
+        value = next(iter(follower.store.aggregate(inner.group(1))[0].values()))
+    except RuntimeError:  # this binding cannot read the value: that refusal is the answer
+        return [("aggregate", inner.group(1))]
+    return [(remedy.target or method, statement.replace(inner.group(0), repr(value)))]
+
+
+def _named(follower: "Follower", remedy: Remedy, method: str, statement: str) -> List[Tuple[str, str]]:
+    return [(remedy.fields["method"], statement)]
+
+
+def _engine(follower: "Follower", remedy: Remedy, method: str, statement: str) -> List[Tuple[str, str]]:
+    return [(ENGINE, statement)]
+
+
+def _unexplained(statement: str) -> str:
+    return re.sub(r"^EXPLAIN\s+", "", statement)
+
+
+#: What following each :data:`CHANGES` key does: the calls it asks for.
+FOLLOW: Dict[str, Callable[["Follower", Remedy, str, str], List[Tuple[str, str]]]] = {
+    "comment": _keep(_without_comment),
+    "arrow": _keep(lambda statement: statement.replace("<--", "<-[]-")),
+    "set operation": _each_select,
+    "join": _keep(lambda statement: re.sub(r"\s+JOIN\s+\w+\s+ON\s+\S+\s*=\s*\S+", "", statement)),
+    "subquery": _with_its_value,
+    "keywords run together": _spaced,
+    "name": _quoted,
+    "name without a quoted form": _renamed,
+    "unclassified": _keep(_without_comment),
+    "explain": lambda follower, remedy, method, statement: [(remedy.fields["method"], _unexplained(statement))],
+    "explained elsewhere": lambda follower, remedy, method, statement: [("explain", _unexplained(statement))],
+    "another kind": _named,
+    "not a read": _engine,
+    "engine": _engine,
+}
+
+
+@dataclass
+class Outcome:
+    """Where following one call ends: each call made (method, statement,
+    the remedy key that led to the next), and the answer or the error."""
+
+    calls: List[Tuple[str, str, Optional[str]]] = field(default_factory=list)
+    answer: Any = None
+    error: Optional[BaseException] = None
+
+    def methods(self) -> List[str]:
+        return [method for method, _statement, _key in self.calls]
+
+
+class Follower:
+    """Calls a store's methods and follows every refusal's remedy as written.
+
+    ``engine`` runs a statement through ``Database.execute_query`` with no
+    parameters. A refusal is a ``ValueError`` that starts with the method's
+    name (``"query() runs ..."``) and is not a parse error; any other error
+    ends the trail as the answer it is. ``reached`` gathers the :data:`CHANGES` keys followed.
+    """
+
+    def __init__(self, store: Any, engine: Callable[[str], Any], steps: int = 5) -> None:
+        self.store, self.engine, self.steps = store, engine, steps
+        self.reached: Dict[str, int] = {}
+
+    def call(self, method: str, statement: str) -> Any:
+        return self.engine(statement) if method == ENGINE else getattr(self.store, method)(statement)
+
+    def follow(self, method: str, statement: str) -> List[Outcome]:
+        """Every outcome of calling ``method`` with ``statement`` and
+        following its refusals; a refusal past ``steps`` fails (a loop)."""
+        return self._follow(method, statement, [], self.steps)
+
+    def _follow(self, method: str, statement: str, calls: list, steps: int) -> List[Outcome]:
+        message = self._refusal(method, statement, calls)
+        if not isinstance(message, str):
+            return [message]
+        assert steps, f"still refused after {self.steps} steps: {calls}"
+        remedy = read_remedy(message)
+        self.reached[remedy.key] = self.reached.get(remedy.key, 0) + 1
+        done = calls + [(method, statement, remedy.key)]
+        followed: List[Outcome] = []
+        for next_method, next_statement in FOLLOW[remedy.key](self, remedy, method, statement):
+            followed += self._follow(next_method, next_statement, done, steps - 1)
+        return followed
+
+    def _refusal(self, method: str, statement: str, calls: list) -> Any:
+        """The refusal's message, or the outcome where the call ends."""
+        ended = Outcome(calls + [(method, statement, None)])
+        try:
+            ended.answer = self.call(method, statement)
+        except ValueError as exc:
+            if str(exc).startswith(f"{method}() ") and "does not parse" not in str(exc):
+                return str(exc)
+            ended.error = exc
+        except Exception as exc:  # noqa: BLE001 - the engine's own answer ends the trail
+            ended.error = exc
+        return ended
+
+
+class ListsOnly:
+    """A parse that names the collections a statement reads (``docs``) and
+    not whether it aggregates: what a velesdb with ``read_collections()``
+    and no ``is_aggregation()`` answers, for a statement that reads
+    ``docs`` only. Under it the engine checks the statement, and only a
+    ``SELECT`` it cannot classify is refused."""
+
+    def __init__(self, parsed: Any) -> None:
+        self._parsed = parsed
+
+    def read_collections(self) -> List[str]:
+        return ["docs"]
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "is_aggregation":
+            raise AttributeError(name)
+        return getattr(self._parsed, name)
+
+
+#: The methods that answer with a plan.
+PLANS = ("explain", "explain_query")
+#: The shapes that do not parse as written: every method says so at once.
+UNPARSED = frozenset({"Mexplain"})
+#: The ``SELECT`` method that answers an aggregate with its rows converted
+#: (LangChain's ``query()``, a ``Document`` per row); LlamaIndex's
+#: ``velesql()`` refuses one and names ``aggregate()``.
+SELECTS = ("query",)
+#: The engine's own answer that ends a followed trail, by shape: the
+#: statement's error, not a remedy's. A ``GROUP BY`` that selects no
+#: aggregate; an aggregate as a ``UNION`` operand, which a binding that
+#: names the collections read hands the engine as written.
+ENGINE_ANSWERS = {
+    "Fsim-arrowlike": "execute_aggregate requires aggregation functions in SELECT",
+    "Aunion": "cannot be an operand of a compound query",
+    "Gunion": "cannot be an operand of a compound query",
+}
+
+
+def problem(shape: str, start: str, outcome: Outcome, answers_aggregates: bool, raw: Callable[[str], list]) -> Optional[str]:
+    """What is wrong with where following ``start`` on ``shape`` ended:
+    ``None``, or why it is not what was asked for. ``raw`` gives the rows
+    ``Collection.query`` returns for a statement, which a ``SELECT``
+    method converts."""
+    if outcome.error is not None:
+        return _error_problem(shape, outcome, answers_aggregates)
+    kind = SHAPES[shape][0]
+    if kind == "write":
+        final = outcome.calls[-1][0]
+        return None if final == ENGINE else f"a write ended at {final}()"
+    if start in PLANS or kind == "plan":
+        return _plan_problem(outcome)
+    return (_aggregate_problem if kind == "aggregate" else _rows_problem)(outcome, raw)
+
+
+def _plan_problem(outcome: Outcome) -> Optional[str]:
+    answer = outcome.answer
+    return None if isinstance(answer, dict) and "tree" in answer else f"{outcome.calls[-1][0]}() gave no plan: {answer!r}"
+
+
+def _aggregate_problem(outcome: Outcome, raw: Callable[[str], list]) -> Optional[str]:
+    """An aggregate's rows: from ``aggregate()``, or the rows a ``SELECT``
+    method converted (``raw``), never points. A change to an aggregate
+    handed to a ``SELECT`` method names ``aggregate()`` to run it."""
+    final, statement, _key = outcome.calls[-1]
+    kept = len(outcome.calls) > 1 and outcome.calls[-2][0] == final
+    if final != "aggregate" and (final not in SELECTS or kept):
+        return f"an aggregate answered by {final}() after {len(outcome.calls) - 1} remedies"
+    rows = outcome.answer if final == "aggregate" else raw(statement)
+    return None if all(is_aggregate_row(row) for row in rows) else f"points for an aggregate from {final}()"
+
+
+def _rows_problem(outcome: Outcome, raw: Callable[[str], list]) -> Optional[str]:
+    """Points or a ``MATCH``'s rows: never an aggregate's, and through
+    ``Database.execute_query`` those ``Collection.query`` returns."""
+    final, statement, _key = outcome.calls[-1]
+    if final == ENGINE:
+        same = sorted(map(_point_id, outcome.answer)) == sorted(map(_point_id, raw(statement)))
+        return None if same else f"Database.execute_query answered {outcome.answer!r}, not the method's rows"
+    return None if final != "aggregate" and not isinstance(outcome.answer, dict) else f"rows answered by {final}()"
+
+
+def _point_id(row: Dict[str, Any]) -> Any:
+    return row.get("id", row.get("node_id"))
+
+
+def _error_problem(shape: str, outcome: Outcome, answers_aggregates: bool) -> Optional[str]:
+    """Whether the error that ended a trail is an answer: the shape's own
+    parse error at once, a binding's refusal of an aggregate it answers
+    with points, or the engine's answer to the statement itself."""
+    error, final = str(outcome.error), outcome.calls[-1][0]
+    if "does not parse" in error:  # the statement as written, never one a remedy gave
+        allowed = shape in UNPARSED and len(outcome.calls) == 1
+    elif "answered the aggregate statement" in error:
+        allowed = final in ("aggregate",) + SELECTS and not answers_aggregates
+    else:
+        allowed = ENGINE_ANSWERS.get(shape, "\0") in error
+    return None if allowed else f"{type(outcome.error).__name__}: {error}"
+
+
+#: The shapes followed on each binding: the installed one, and the
+#: :class:`ListsOnly` double, which lists ``docs`` only, so it is not
+#: handed a JOIN, which reads another collection.
+SHAPES_ON = {
+    "installed": list(SHAPES),
+    "lists collections": [name for name, (_kind, statement) in SHAPES.items() if " JOIN " not in statement],
+}
+#: The remedies each binding gives. The installed one refuses a comment
+#: before it classifies; the double refuses only what it cannot classify (an
+#: edge arrow or a comment the lexer cannot read past, a glued ``SELECT``).
+REACHED = {
+    "installed": set(CHANGES) - {"unclassified"},
+    "lists collections": {
+        "another kind", "arrow", "explain", "explained elsewhere", "keywords run together", "not a read", "unclassified",
+    },
+}
+
+
+def follow_all(binding: str, follower: Follower, methods: Tuple[str, ...]) -> Dict[Tuple[str, str], Any]:
+    """Every shape of ``binding`` followed from every method: the outcomes,
+    or the ``AssertionError`` of a dead end, by ``(shape, method)``."""
+    outcomes: Dict[Tuple[str, str], Any] = {}
+    with ExitStack() as stack:
+        if binding == "lists collections":
+            real = statements._parse
+            stack.enter_context(mock.patch.object(statements, "_parse", lambda query_str: ListsOnly(real(query_str))))
+        for shape in SHAPES_ON[binding]:
+            for method in methods:
+                try:
+                    outcomes[shape, method] = follower.follow(method, SHAPES[shape][1])
+                except AssertionError as exc:  # a dead end: the remedy cannot be followed
+                    outcomes[shape, method] = exc
+    return outcomes
+
+
+def problems(shape: str, outcomes: Dict[Tuple[str, str], Any], methods: Tuple[str, ...], **check: Any) -> List[str]:
+    """Every way following ``shape`` from ``methods`` went wrong (``check``:
+    the other arguments of :func:`problem`)."""
+    found: List[str] = []
+    for method in methods:
+        followed = outcomes[shape, method]
+        if isinstance(followed, AssertionError):
+            found.append(f"{method}(): {followed}")
+            continue
+        found += [
+            f"{method}() via {outcome.calls}: {wrong}"
+            for outcome in followed
+            for wrong in [problem(shape, method, outcome, **check)]
+            if wrong
+        ]
+    return found

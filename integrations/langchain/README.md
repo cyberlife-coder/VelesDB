@@ -456,13 +456,12 @@ by "a collection the parse names that is not the store's"):
   anywhere inside it (`UNIONSELECT`, `DESCUNION`, `LEFTJOIN`, `selected`,
   `intersection_count`, `a.joined_at`, a `:Selection` label, a `:JOINED`
   relationship type): the grammar matches its keywords without a word
-  boundary, so the word may be one of those constructs. A column, property
-  or `AS` alias name that holds one can be backtick-quoted
-  (`` `selected` ``). VelesQL has no quoted form for a label, a
-  relationship type, a node alias, an `@collection` or a `similarity()`
-  field, so a `SELECT` of points with such a name runs through
-  `Database.execute_query` (from `query()`), and any statement on a
-  `velesdb` with `read_collections()`;
+  boundary, so the word may be one of those constructs. The refusal names
+  the one change its place calls for: a space where keywords are run
+  together (`SELECTCOUNT(*)`: put a space after `SELECT`), backticks for a
+  column, property or `AS` alias name (`` `selected` ``), and a rename for
+  a label, a relationship type, a node alias, an `@collection` or a
+  `similarity()` field, which have no quoted form;
 - a `--` or a `/*` outside a `'literal'` and a quoted name — a comment, or
   an edge arrow such as `<--` in a `MATCH`: the fallback does not read
   comments, so it refuses them where they stand. Inside a literal or a
@@ -479,13 +478,16 @@ for an aggregate (on 8.2.0 it answers one with points) or a
 `match_query()`, `aggregate()`, `explain()` or `explain_query()`. Those
 refusals say what to change in the statement: remove the `--` comment,
 write an edge arrow `<--` as `<-[]-` (in a `MATCH` and in a `WHERE MATCH`
-alike), run each `SELECT` of a `UNION`, `INTERSECT` or `EXCEPT` through the
+alike; a `<--` after a call or a parenthesised value, as in
+`HAVING COUNT(*)<-- c`, is a comment), run each `SELECT` of a `UNION`, `INTERSECT` or `EXCEPT` through the
 method on its own, drop the `JOIN`, replace the subquery with the value it
-selects, or quote the name — and name the method that runs the changed
+selects, put a space, quote or rename the name — and name the method that runs the changed
 statement when it is another one: `aggregate()` for an aggregate handed to
 `query()`, `query()` for points handed to `aggregate()`. Applied as written,
 each remedy gives the method's answer; on 8.2.0 an aggregate's is refused
-by name, since the wheel answers it with points.
+by name, since the wheel answers it with points. Every change a remedy names
+is worded from one table (`velesdb_common.statements.CHANGES`), and the
+package's tests follow each one as written, from every read method.
 
 A statement is admitted before the store's collection is looked up: on a
 store with no collection yet, a statement the method never runs is refused

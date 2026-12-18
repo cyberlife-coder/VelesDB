@@ -92,10 +92,10 @@ def test_a_fallback_refusal_names_the_change_never_the_engine(fallback, method, 
     assert "execute_query" not in message, message
 
 
-def test_a_name_without_a_quoted_form_is_sent_to_the_engine_list_for_explain(fallback):
+def test_a_name_without_a_quoted_form_is_renamed_for_explain(fallback):
     message = _refusal("explain", "MATCH (a:SELECTED) RETURN a LIMIT 5", SELECT_AND_MATCH)
 
-    assert message.endswith("so for those use a velesdb whose ParsedStatement has read_collections()"), message
+    assert ": rename the label or relationship type 'SELECTED' so that it holds no VelesQL keyword" in message, message
     assert "execute_query" not in message, message
 
 
@@ -225,20 +225,23 @@ def test_a_select_of_points_may_be_sent_to_the_engine_which_returns_the_same_row
 
 
 @pytest.mark.parametrize(
-    "statement",
-    ["MATCH (a:SELECTED) RETURN a LIMIT 5", "SELECTCOUNT(*) FROM docs"],
+    "statement, change",
+    [
+        ("MATCH (a:SELECTED) RETURN a LIMIT 5", "rename the label or relationship type 'SELECTED'"),
+        ("SELECTCOUNT(*) FROM docs", "put a space after SELECT (`SELECT COUNT`) and run it through aggregate()"),
+    ],
 )
-def test_a_glued_word_in_a_match_or_an_aggregate_never_names_the_engine(fallback, statement):
+def test_a_glued_word_in_a_match_or_an_aggregate_never_names_the_engine(fallback, statement, change):
     message = _refusal("query", statement, SELECT_AND_MATCH)
 
-    assert message.endswith("so for those use a velesdb whose ParsedStatement has read_collections()"), message
+    assert change in message.rsplit(": ", 1)[1], message
     assert "execute_query" not in message, message
 
 
 def test_a_glued_word_in_an_aggregate_handed_to_query_names_aggregate(fallback):
     message = _refusal("query", "SELECT COUNT(*) FROM docs WHERE selected = 1", SELECT_AND_MATCH)
 
-    assert "quote it with backticks (`selected`) and run it through aggregate();" in message, message
+    assert "quote it with backticks (`selected`) and run it through aggregate(), or " in message, message
 
 
 @pytest.mark.parametrize(

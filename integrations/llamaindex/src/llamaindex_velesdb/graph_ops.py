@@ -13,6 +13,7 @@ from llama_index.core.vector_stores.types import VectorStoreQueryResult
 
 from velesdb_common.statements import (
     AGGREGATE,
+    CHANGES,
     MATCH_ONLY,
     SELECT_AND_MATCH,
     admit_read_statement,
@@ -75,7 +76,7 @@ class GraphOpsMixin(GraphOpsBase):
             raise ValueError(
                 "velesql() runs SELECT and MATCH statements that return nodes, and this one is "
                 "an aggregate (COUNT, SUM, AVG, MIN, MAX or GROUP BY), whose rows are values: "
-                "run it through aggregate()"
+                + CHANGES["another kind"].format(method="aggregate")
             )
         results = self._run_admitted("velesql", statement, query_str, params)
         return self._build_query_result(

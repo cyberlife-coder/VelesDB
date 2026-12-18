@@ -18,6 +18,7 @@ from typing import Any, List, Optional, Tuple
 from velesdb_common.arguments import refuse_unknown_kwargs
 from velesdb_common.security import validate_query
 from velesdb_common.statements import (
+    CHANGES,
     READ,
     SELECT_AND_MATCH,
     SELECT_ONLY,
@@ -130,7 +131,7 @@ class GraphOpsBase:
             )
             raise ValueError(
                 "aggregate() runs SELECT statements that aggregate (COUNT, SUM, AVG, MIN, MAX "
-                f"or GROUP BY) only, and {what}: run it through {self._SELECTS_WITH}()"
+                f"or GROUP BY) only, and {what}: {CHANGES['another kind'].format(method=self._SELECTS_WITH)}"
             )
         return self._run_admitted("aggregate", statement, query_str, params)
 
