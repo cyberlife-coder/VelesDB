@@ -91,11 +91,10 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
         loop {
             let mut improved = false;
             // The guard stays per-iteration so a writer can land between
-            // hops, as before; the snapshot is loaded under it, since a
-            // reorder resets the CSR epochs under the write guard.
+            // hops. This descent only walks layers >= 1, which keep no CSR
+            // snapshot, so every hop reads through the per-node lock.
             let layers = self.inner.layers.read();
-            let csr0 = layers[layer].csr_snapshot();
-            let _ = layers[layer].with_neighbors_resolved(current, csr0.as_deref(), |neighbors| {
+            let _ = layers[layer].with_neighbors_resolved(current, None, |neighbors| {
                 for neighbor in neighbors.iter() {
                     if let Some(dist) = C::distance(quantizer, store, prepared, neighbor) {
                         if dist < current_dist {
