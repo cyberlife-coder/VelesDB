@@ -1139,6 +1139,108 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   imports pass `--continue-on-error` to restore the old shape, now with an
   explicit error summary instead of silence.
 
+- **CI: a scheduled run no longer re-tests a commit that already passed**
+  (CI, 2026-12-17). `perf-gate-e2e` and `tsan-concurrency` ran night after
+  night on an unchanged `develop`, green every time. The
+  scheduled workflows (`perf-gate-e2e`, `bench-sift1m-nightly`,
+  `tsan-concurrency`, `registry-drift`, `quality-deep`, `feature-powerset`,
+  `bench-scalability`) now start with a `schedule-gate` job
+  (`.github/workflows/schedule-gate.yml`, rule in
+  `scripts/ci_schedule_skip.py`): on a `schedule` event, every other job is
+  skipped when the commit is the head of the workflow's last completed
+  scheduled run on the same branch and that run succeeded, and the job
+  summary names the commit and links that run. A failed or cancelled last
+  run, a re-run, any other event and an unreadable API all run. `codeql`
+  keeps its weekly run on unchanged code: applying newly released queries is
+  its purpose. To test an unchanged commit anyway, use `workflow_dispatch`.
+
+- **Release: nothing publishes past a train's pre-publish gate** (CI,
+  2026-12-17). In `release-memory.yml`, npm, the release notes and the
+  daemon-archive and wizard assets of the GitHub Release published even when
+  the Upgrade Guard failed (only the crates.io job waited for it), and
+  `release-mcpb.yml` started on the tag push in parallel with the guard and
+  published to the MCP registry whatever it said. In `release.yml`, the GitHub
+  Release read every need through `always()` except `validate-all`, and
+  `docker-publish.yml` pushed images on the tag in parallel with it (and
+  pushed none for a tag created by `tag-release.yml`). Now every publishing
+  job of the memory train waits for `upgrade-guard` and every one of the
+  workspace train for `validate-all`; `release-mcpb.yml` and
+  `docker-publish.yml` are called by their train behind that gate (each keeps
+  a manual dispatch), `tag-release.yml` no longer dispatches
+  `release-mcpb.yml` itself, and `scripts/tests/test_release_publish_gates.py`
+  refuses a publishing job that can run past the gate -- directly, or through
+  a job it needs that runs past it -- and a publisher outside the trains
+  started by a tag push, a `release` event or a `workflow_run` of a release
+  workflow. Image tags now come from the version `validate` checked, passed
+  as `docker-publish.yml`'s `version` input, never from the ref: a branch
+  dispatch of the release tags its image correctly. A pre-release image gets
+  only its own pre-release tag. `release-mcpb.yml`, which shares its
+  caller's run, downloads only the `mcpb-*` bundles, not every artifact of
+  that run. Before any push, every publisher of a version runs
+  `scripts/check-release-version.py`, and every push needs it to have
+  succeeded. It ties the version to a commit: the checked-out commit must be
+  the one the version's own tag names (`vX.Y.Z`, `velesdb-memory-vX.Y.Z`,
+  annotated tags followed), and it refuses when that tag is absent, when the
+  tag list is empty or unreadable, or when the tag names another commit --
+  a manual `docker-publish.yml` dispatch could tag any tree as an
+  already-released version, `develop` right after a release included. It
+  also refuses a version that is not strict SemVer (a leading `v`, a leading
+  zero) or whose `X.Y.Z` is not the checked-out tree's, for a pre-release
+  too. A memory pre-release's GitHub Release is created as a pre-release and
+  publishes no daemon or wizard archive. The GHCR
+  `latest` tag and the GitHub Release's "latest" move only to the highest
+  final release, never to a backport, and a publish is queued, never
+  cancelled midway. The suite also reads `on:` in its scalar and list forms,
+  counts a `create` event as following a release, follows local composite
+  actions, takes a remote reusable workflow as a publisher, counts more
+  registry and release writers, and refuses a `continue-on-error` or `if:`
+  on the gate jobs and their steps. A publisher is any job holding a publish
+  credential -- a write permission on `contents`, `packages`, `id-token`,
+  `attestations`, `pages` or `deployments`, a secret other than
+  `GITHUB_TOKEN`, or an `environment:` -- with the recognised publish
+  commands as a second signal only, and every workflow must declare its
+  `permissions:`; `registry_package`, `repository_dispatch`, `deployment` and
+  `deployment_status` count as following a release. Any reference to a secret
+  counts, a workflow-level `env`, `toJSON(secrets)` and a computed
+  `secrets[...]` name included, and so does `actions: write`, which starts
+  any workflow: a job holding a credential starts no workflow but a train,
+  named by its file. The release-version check is the one producer of the
+  version every push consumes -- it writes the version, its tag, the
+  pre-release flag and `latest` on a pass only, and every push reads them --
+  so a refusal swallowed by its caller leaves nothing to push. No registry
+  takes a pre-release, and `release-mcpb.yml` refuses one on its own
+  dispatch. `docker-publish.yml` and `release-mcpb.yml` dispatched alone
+  publish only after a run of their train file for that version's own tag
+  concluded success on that commit (read-only `gh api`, the train's own
+  endpoint): an rc's success does not release its final. A failed train is
+  re-run while GitHub allows it, otherwise dispatched from the tag with only
+  the missing `publish_*` inputs on -- never bypassed. A pre-release
+  publishes nothing outside GitHub: every credential-holding job of a train
+  is final-only unless declared, with its reason, the credentials it may hold
+  and the publish commands it may carry, the jobs it calls included at any
+  depth. A publisher's YAML names no version but the check's output, which
+  runs last in a job nothing skips: each reference it makes is a literal
+  path its context allows (a status, a named output, a declared boolean
+  input, a variable the YAML defines, a `github` scalar naming no commit,
+  ref or version); any X.Y.Z in its YAML text outside `uses:` is refused,
+  tool pins, comments and heredoc bodies included (a tool is pinned by
+  `uses:` SHA or installed in a build job); every job-level `uses:` is a call
+  in the one spelling the walker follows, and a call reaching a publisher
+  reaches a workflow with its own check. `secrets.*` is judged by the
+  credential rule. Another job's or a step's output reaches a publisher
+  only from the check, from `docker/metadata-action` whose every tag rule
+  takes that output, or where it is declared with the action producing it.
+  A download in a called workflow sets only `name`, `pattern`, `path` and
+  `merge-multiple`, and names one literal artifact or its declared prefix.
+  The rules read the YAML text: a version assembled by an expression or by
+  shell expansion (command substitution, parameter and arithmetic
+  expansion, quoting), or passed through `GITHUB_ENV`/`GITHUB_OUTPUT`, is
+  not read; the authority is the check, which binds HEAD to the tag commit.
+  The Docker image is pushed with `packages:
+  write` alone: its BuildKit provenance and SBOM need no OIDC token and no
+  artifact attestation. The workflow tests read YAML strictly, refusing a
+  duplicate key and keys that differ only in case.
+
 ### Added
 
 - **`velesql::{parse_projection_item, ProjectionItem, parse_property_path}`** (#2797):
