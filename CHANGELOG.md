@@ -1405,7 +1405,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   trailing commas (Zed's `settings.json` and OpenCode's config are JSONC: Zed's,
   with its default comments, used to be refused) and the entry is spliced in
   place, in the file's own indentation, where the whole file used to be
-  re-rendered without its comments. TOML tables are found by their parsed header, however it is spelled
+  re-rendered without its comments. A comment belongs to the member whose line
+  it ends: removing a stale entry keeps every other comment (the comments
+  between it and its neighbours used to go with it), and a new entry goes
+  after the previous member's own comment instead of taking it over. TOML tables are found by their parsed header, however it is spelled
   and never inside a string: Codex's entry is its `[mcp_servers.velesdb-memory]`
   table with its sub-tables (the `.env` one `codex mcp add --env` writes used
   to be refused), and Vibe's is the server whose parsed name is

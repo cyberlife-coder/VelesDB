@@ -118,6 +118,40 @@ class JsoncRewriteTests(_Rewrites):
 
 
 
+
+class CommentOwnershipTests(unittest.TestCase):
+    """A comment belongs to the member whose line it ends, and to no other:
+    a removal takes the member and that comment, an insertion after a
+    member leaves that member's comment on its line, and every other
+    comment stays where it was."""
+
+    json = mod.wizard_entries.wizard_json
+
+    def test_removing_a_member_keeps_the_comments_around_it(self):
+        before = ('{\n  "mcp": {\n    // about a\n    "a": 1, // a\'s\n    // about ours\n'
+                  '    "velesdb-memory": {"x": 1}, // ours\n    // about b\n    "b": 2 // b\'s\n  }\n}\n')
+        after = self.json.remove_member(before, ("mcp",), "velesdb-memory")
+        self.assertEqual(after, '{\n  "mcp": {\n    // about a\n    "a": 1, // a\'s\n    // about ours\n'
+                                '    // about b\n    "b": 2 // b\'s\n  }\n}\n')
+
+    def test_removing_the_last_member_keeps_the_comments_before_it(self):
+        before = ('{\n  "mcp": {\n    "a": 1, // a\'s\n    /* about ours */\n'
+                  '    "velesdb-memory": {"x": 1} // ours\n  }\n}\n')
+        after = self.json.remove_member(before, ("mcp",), "velesdb-memory")
+        self.assertEqual(after, '{\n  "mcp": {\n    "a": 1 // a\'s\n    /* about ours */\n  }\n}\n')
+
+    def test_a_member_of_one_line_is_removed_with_its_comma(self):
+        after = self.json.remove_member('{"a": 1, "velesdb-memory": 2, /* b */ "b": 3}', (), "velesdb-memory")
+        self.assertEqual(after, '{"a": 1, /* b */ "b": 3}')
+
+    def test_an_insertion_leaves_the_previous_member_s_comment_on_its_line(self):
+        for comma in ("", ","):
+            with self.subTest(trailing_comma=bool(comma)):
+                before = f'{{\n  "mcpServers": {{\n    "a": {{"command": "x"}}{comma} // a\'s\n  }}\n}}\n'
+                after = self.json.set_member(before, ("mcpServers",), "velesdb-memory", {"url": NEW})
+                self.assertEqual(after, '{\n  "mcpServers": {\n    "a": {"command": "x"}, // a\'s\n'
+                                        '    "velesdb-memory": {\n      "url": "' + NEW + '"\n    }\n  }\n}\n')
+
 class OpenCodeFormsTests(_Rewrites):
     """OpenCode reads its servers from `mcp.<name>` (V1, read by every
     version) and from the native V2 `mcp.servers.<name>`, which wins when both
