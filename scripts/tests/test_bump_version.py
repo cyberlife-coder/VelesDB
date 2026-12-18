@@ -418,6 +418,26 @@ class MemoryTrainTests(unittest.TestCase):
                 self.assertGreater(bump.bump_file(path, fmt, self.PROBE, datetime.date(2027, 2, 3)), 0)
                 self.assertEqual(guard._READERS[fmt](path), self.PROBE)
 
+    #: The napi binding's manifest, a dependency's `version` line above its
+    #: own `[package]` table.
+    NODE_MANIFEST = '[dependencies.napi]\nversion = "2.16.0"\n\n[package]\nname = "velesdb-node"\nversion = "0.18.0"\n'
+
+    def test_the_node_manifest_is_read_and_written_at_its_package_version(self) -> None:
+        # The binding versions with the memory crate, and its manifest is read
+        # and written as the crate's is: the `version` of `[package]`, through
+        # the one manifest reader and its span. A dependency's line above the
+        # table is neither read as the binding's version nor moved.
+        fmt = dict(guard.MEMORY_TARGETS)["crates/velesdb-node/Cargo.toml"]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Cargo.toml"
+            path.write_text(self.NODE_MANIFEST, encoding="utf-8")
+            self.assertEqual(guard._READERS[fmt](path), "0.18.0")
+            self.assertEqual(bump.bump_file(path, fmt, "0.19.0", datetime.date(2027, 2, 3)), 1)
+            self.assertEqual(path.read_text(encoding="utf-8"), self.NODE_MANIFEST.replace('"0.18.0"', '"0.19.0"'))
+            path.write_text(self.NODE_MANIFEST.replace('version = "0.18.0"', "version.workspace = true"), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, r"Cargo\.toml: inherits the workspace version"):
+                guard._READERS[fmt](path)
+
     def test_every_memory_claim_the_docs_guard_reads_has_a_bump_rule(self) -> None:
         memory = {c.name for c in freshness.VERSION_CLAIMS if c.crate == "velesdb-memory"}
         self.assertEqual(memory, set(bump.MEMORY_RULE_FOR_CLAIM))
@@ -470,7 +490,7 @@ class MemoryTrainTests(unittest.TestCase):
         # Nothing else is written: a line holding any other version of the
         # train (history, a floor) comes back as it was.
         root = SCRIPTS.parent
-        current = guard._READERS["toml"](root / "crates/velesdb-memory/Cargo.toml")
+        current = guard._read_memory_crate_version(root)
         for rel, fmt in bump.memory_targets() + bump.memory_swept_targets():
             text = (root / rel).read_text(encoding="utf-8")
             written = bump._rewrite(text, fmt, bump._Bump(root / rel, self.PROBE, datetime.date(2027, 2, 3)))[0]

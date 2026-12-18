@@ -2229,14 +2229,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its next `version` line read the same way. `scripts/doc_sources.py` now
   reads each train's version as TOML, the `version` key of
   `[workspace.package]` for the workspace and of `[package]` for
-  `velesdb-memory`, for every version tool and the release check alike, and
-  both bumpers write that key where it stands (`version_span`) and no
-  dependency's `version` line, but one: in the root manifest a workspace
-  release also moves the pin of the workspace's own path dependency,
-  `velesdb-core = { path = "crates/velesdb-core", version = "X.Y.Z" }`,
-  which the sync check holds to the workspace (`cargo_dep_pin`). A manifest without its table or its version, or whose memory
-  version inherits the workspace's, is refused by its path (`cannot read
-  crates/velesdb-memory/Cargo.toml: inherits the workspace version …`).
+  `velesdb-memory` and for its napi binding (`crates/velesdb-node`), for
+  every version tool, the release check, the deferred-removal gate and the
+  promise-contract gate alike, and both bumpers write that key where it
+  stands (`version_span`) and no dependency's `version` line, but one: in
+  the root manifest a workspace release also moves the pin of the
+  workspace's own path dependency, `velesdb-core = { path =
+  "crates/velesdb-core", version = "X.Y.Z" }`, which the sync check holds
+  to the workspace (`cargo_dep_pin`). A manifest without its table or its
+  version, or whose memory version inherits the workspace's, is refused by
+  its path (`cannot read crates/velesdb-memory/Cargo.toml: inherits the
+  workspace version …`); the two gates answer it with 2, where the
+  promise-contract gate read "unknown" and passed its major check.
 - **The tracked-documents guard refuses a tree without an entry document
   by name** (tooling, 2026-12-18). `check-doc-freshness.py --guard tracked`
   on a work tree that holds none of the entry documents ended with an

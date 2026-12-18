@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 import doc_version_claims
-from doc_sources import NPM_LOCK_JSON, OPENAPI_JSON, PACKAGE_JSON, SERVER_JSON, owned_version, read_json, read_page, run as boundary
+from doc_sources import NPM_LOCK_JSON, OPENAPI_JSON, PACKAGE_JSON, SERVER_JSON, manifest_version, owned_version, read_json, read_page, run as boundary
 from utf8_console import utf8_streams
 from version_registry import memory_registry_mismatches
 
@@ -226,7 +226,9 @@ MEMORY_TARGETS: "list[tuple[str, str]]" = [
     # cut (release-memory.yml failed all five node builds on the
     # version-vs-tag check and the npm publish was skipped), and its lockfile
     # had silently drifted to 0.4.0 — neither was policed by anything before.
-    ("crates/velesdb-node/Cargo.toml", "toml"),
+    # Its manifest is read and written as the crate's is, the `version` of
+    # its `[package]` table, never a dependency's `version` line above it.
+    ("crates/velesdb-node/Cargo.toml", "memory_manifest"),
     ("crates/velesdb-node/package.json", "json"),
     ("crates/velesdb-node/package-lock.json", "json"),
     ("crates/velesdb-node/package-lock.json", "npm_lock_pkg"),
@@ -278,6 +280,13 @@ MEMORY_TARGETS: "list[tuple[str, str]]" = [
 
 def _read_memory_crate_version(root: Path) -> str:
     return owned_version(root, doc_version_claims.MEMORY)
+
+
+def _read_memory_manifest(path: Path) -> str:
+    """The memory train's version a manifest's `[package]` table declares:
+    the napi binding's, which versions with the crate, read by the one
+    manifest reader as the crate's own is."""
+    return manifest_version(read_page(path), path, doc_version_claims.MEMORY)
 
 
 def _read_mcp_server_json_versions(path: Path) -> str:
@@ -663,6 +672,7 @@ _READERS = {
     "deb_download_path": _read_deb_download_path,
     "md_version_label": _read_md_version_label,
     "mcp_server_json": _read_mcp_server_json_versions,
+    "memory_manifest": _read_memory_manifest,
     "supported_minor": _read_supported_minor,
 }
 
