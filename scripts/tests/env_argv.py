@@ -8,19 +8,24 @@ by `=` or the next argument; a split string (`-S`, `--split-string`)
 replaced by the words `env` makes of it, and read again from there, so a
 split string inside one is read too; then `-` as the first operand (an
 emptied environment), the `NAME=VALUE` operands, and the program. What
-follows the program is the program's. A prefix of `--ignore-environment`
-that a newer `env` finds ambiguous with `--ignore-signal` (`--i`,
-`--ignore`) is read as an older `env` took it: as emptying; `-0`, which
-GNU `env` refuses beside a program, is read as an `env` that ran it. An argument
-`env` refuses (an unknown option, a missing value, an unterminated quote
-in a split string) starts nothing.
+follows the program is the program's. Where `env` versions differ, the
+reading that refuses more wins: a prefix of `--ignore-environment` that a
+newer `env` finds ambiguous with `--ignore-signal` (`--i`, `--ignore`) is
+read as an older `env` took it, as emptying, and `-0`, which GNU `env`
+refuses beside a program, is read as an `env` that ran it. An argument this
+reader takes `env` to refuse (an unknown option, a missing value, an
+unterminated quote in a split string) ends the reading with no program and
+nothing emptied, unset or set: what `env` does with it is not judged.
 
 `built_argv` reads the arguments of an `env` a Rust test builds as a
-command (`cmd!` arguments, `.arg(…)`, `.args([…])`), and `shell_argvs` the
-`env` commands of the command lines a test hands a shell, in its string
-literals. A part of an argument the source does not spell out (a name, a
-`format!` placeholder, a shell expansion, a `${NAME}` of a split string)
-is `UNREAD`.
+command (`cmd!` arguments, `.arg(…)`, `.args([…])`), its string literals
+with the escapes Rust reads (`\\x69`, `\\u{69}`, a line continuation), and
+`shell_argvs` the `env` commands of the command lines a test hands a
+shell, in its string literals. A part of an argument the source does not
+spell out (a name, a `format!` placeholder, a shell expansion, a
+`${NAME}` of a split string) is `UNREAD`; one where an option can stand
+ends the reading (`unread`), and the run is refused, never taken for the
+program.
 """
 
 from __future__ import annotations
@@ -47,7 +52,8 @@ class EnvRun(NamedTuple):
     """What one `env` does: whether it empties the environment, the names it
     unsets, the `NAME=VALUE` it sets, its program (None when it runs none or
     when an option could stand where an argument is not spelled out), and
-    whether reading stopped there (`unread`): what follows is not read.
+    whether reading stopped there (`unread`): what follows is not read, and
+    the contract refuses the run.
     `attached` holds each name unset in the word of its short option
     (`-uNAME`, `-vuNAME`), where a name is not a word of its own."""
 
@@ -60,7 +66,7 @@ class EnvRun(NamedTuple):
 
 
 class _Stop(Exception):
-    """`env` refuses its arguments: it starts nothing."""
+    """This reader takes `env` to refuse its arguments: the reading ends with no program."""
 
 
 class _Unread(Exception):
@@ -237,6 +243,8 @@ def _double_escape(m: "re.Match[str]") -> str:
 RUST_TOKEN_RE = re.compile(r'r(#*)".*?"\1|"(?:\\.|[^"\\])*"|[()\[\]{}]|[^"()\[\]{}r]+|r', re.S)
 STRING_RE = re.compile(r'^(?:"(?P<plain>(?:\\.|[^"\\])*)"|r(?P<hashes>#*)"(?P<raw>.*)"(?P=hashes))$', re.S)
 RUST_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": UNREAD, "\\": "\\", '"': '"', "'": "'"}
+#: An escape of a Rust string: `\x41`, `\u{41}`, a line continuation, or one character.
+RUST_ESCAPE_RE = re.compile(r"\\(?:x(?P<byte>[0-7][0-9a-fA-F])|u\{(?P<code>[0-9a-fA-F_]{1,8})\}|(?P<continued>\n[ \t\n\r]*)|(?P<char>.))", re.S)
 ARG_CALL_RE = re.compile(r"\.(?P<many>args|arg)\s*\(")
 #: What leaves the argument it wraps as it is: a borrow, a conversion.
 WRAP_HEAD_RE = re.compile(r"^(?:(?:String|OsString)::from|OsStr::new|Path::new)\s*\(")
@@ -254,7 +262,19 @@ def rust_string(literal: str) -> "str | None":
         return None
     if m.group("raw") is not None:
         return m.group("raw")
-    return re.sub(r"\\(.)", lambda e: RUST_ESCAPES.get(e.group(1), UNREAD), m.group("plain"), flags=re.S)
+    return RUST_ESCAPE_RE.sub(_rust_escape, m.group("plain"))
+
+
+def _rust_escape(e: "re.Match[str]") -> str:
+    """The text one escape of a Rust string stands for; `UNREAD` when this reader does not know it."""
+    if e.group("byte"):
+        return chr(int(e.group("byte"), 16))
+    if e.group("code"):
+        code = int(e.group("code").replace("_", "") or "x", 16) if e.group("code").strip("_") else -1
+        return chr(code) if 0 < code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF else UNREAD
+    if e.group("continued") is not None:
+        return ""
+    return RUST_ESCAPES.get(e.group("char"), UNREAD)
 
 
 def format_template(text: str) -> str:

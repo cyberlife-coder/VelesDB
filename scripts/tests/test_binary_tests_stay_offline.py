@@ -49,7 +49,13 @@ files and in the unit tests under a crate's `src/` (a `*_tests.rs` or
   ending them; a split string (`-S`, `--split-string` or a prefix of it,
   attached or the next argument) replaced by the words `env` makes of it
   and read on from there, so a split string inside one is read too; an
-  option after the program is the program's (`env velesdb -i`);
+  option after the program is the program's (`env velesdb -i`); a string
+  literal read with the escapes Rust reads (`"-\\x69"` is `-i`);
+* starting `env` with an argument the source does not spell out where an
+  option can stand (a binding to anything but a string literal, a
+  function's result, `"$OPTS"`, a `format!` placeholder): it could be
+  `-i`, so it is refused, never taken for the program; `--` before it ends
+  the options (`env -u RUST_LOG -- bin`);
 * clearing a command's environment (`env_clear()`, duct's `full_env(…)`)
   without setting the variable off after the clear and before the next
   `spawn`, `output`, `status`, `assert`, `run`, `start`, `read` or `reader`;
@@ -73,10 +79,7 @@ binding that is not a string literal, or passed through a function; an
 environment map handed to `full_env` that holds the variable (refused,
 though it keeps it off, unless set again after); a character literal
 holding `"` confuses the comment and string reader; a shell script that
-starts a binary through another variable; an
-argument of `env` the source does not spell out where an option could
-stand (a binding to anything but a string literal, a function's result,
-`"$OPTS"`): the reading stops there and takes it for the program; the
+starts a binary through another variable; the
 arguments of `env` given in another statement than the one that starts it,
 or by `.args(list)` of a variable; a command line held other than in a
 string literal or a `format!` template (`concat!`, a concatenation), split
@@ -316,14 +319,20 @@ def _clears_not_undone(code: str, bound: "dict[str, str]") -> "list[re.Match[str
 ENV_REFUSALS = (
     (lambda run: run.empties and not _keeps_off(run), f"starts `env -i` without {VARIABLE} set off"),
     (_unsets_unread, "starts `env -u` with a variable it does not name in a plain string"),
+    (lambda run: run.unread, "starts `env` with an argument it cannot read where an option can stand; write `--` before it"),
     (_takes_variable, f"starts `env` that unsets {VARIABLE} or sets it on, and does not set it off again"),
 )
+
+
+def _env_refusal(run: EnvRun) -> "str | None":
+    """Why one `env` a test starts is refused, the first reason of `ENV_REFUSALS`: one refusal per `env`."""
+    return next((message for refuses, message in ENV_REFUSALS if refuses(run)), None)
 
 
 def _environment_violations(rel: str, code: str) -> "list[str]":
     """A child started with an emptied environment that does not get the variable back."""
     bound = bindings(code)
-    found = [f"{rel}: {message}" for run in env_runs(code, bound) for refuses, message in ENV_REFUSALS if refuses(run)]
+    found = [f"{rel}: {why}" for why in map(_env_refusal, env_runs(code, bound)) if why]
     if rel not in CLEARS_A_MEMORY_DAEMON:
         found += [f"{rel}: clears the environment without setting {VARIABLE} again before the start" for _ in _clears_not_undone(code, bound)]
     return found
@@ -474,7 +483,7 @@ class BinaryTestsStayOfflineTests(unittest.TestCase):
 
     def test_the_split_and_unset_forms_that_keep_the_variable_are_accepted(self):
         for body in (
-            'Command::new("env").args(["--unset=RUST_LOG", bin]).spawn();',
+            'Command::new("env").args(["--unset=RUST_LOG", "--", bin]).spawn();',
             'Command::new("env").args(["-S", "velesdb repl"]).spawn();',
             f'Command::new("env").args(["-S", "-i {VARIABLE}=1 velesdb repl"]).spawn();',
         ):
@@ -503,9 +512,10 @@ class BinaryTestsStayOfflineTests(unittest.TestCase):
     def test_an_option_after_the_program_is_the_programs(self):
         # (review r13 L3) The first operand is the program; what follows is its.
         for body in (
-            'Command::new("env").args([bin, "-i"]).spawn();',
+            'Command::new("env").args(["velesdb", "-i"]).spawn();',
+            'Command::new("env").args(["--", bin, "-i"]).spawn();',
             'Command::new("env").args(["RUST_LOG=debug", bin, "--ignore-environment"]).spawn();',
-            'cmd!("env", bin, "-u", NAME).run().unwrap();',
+            'cmd!("env", "--", bin, "-u", NAME).run().unwrap();',
             'Command::new("sh").args(["-c", "env velesdb -i repl"]).spawn();',
             'Command::new("env").args(["-S", "velesdb -i repl"]).spawn();',
             'Command::new("env").args(["--", "-i", bin]).spawn();',
@@ -542,6 +552,40 @@ class BinaryTestsStayOfflineTests(unittest.TestCase):
         ):
             with self.subTest(body=body):
                 self.assertEqual(contract_violations(self.tree({"crates/velesdb-cli/tests/t.rs": f"fn t() {{ {body} }}\n"})), [])
+
+    def test_an_argument_it_cannot_read_where_an_option_can_stand_is_refused(self):
+        # (review r14 nit b) `bin` could hold `-i`: fail closed, never take it
+        # for the program. `--` before it ends the options.
+        for body in (
+            'Command::new("env").args([bin, "-i"]).spawn();',
+            'Command::new("env").args(["-u", "RUST_LOG", bin]).spawn();',
+            'cmd!("env", bin, "-u", NAME).run().unwrap();',
+            'Command::new("env").arg(format!("-{opt}")).arg("velesdb").spawn();',
+            'Command::new("env").args(["-S", "${OPTS} velesdb"]).spawn();',
+            'Command::new("sh").args(["-c", "env \\"$OPTS\\" velesdb"]).spawn();',
+        ):
+            with self.subTest(body=body):
+                found = contract_violations(self.tree({"crates/velesdb-cli/tests/t.rs": f"fn t() {{ {body} }}\n"}))
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("an argument it cannot read where an option can stand", found[0])
+
+    def test_a_rust_escape_is_read_as_rust_reads_it(self):
+        # (review r14 nit b) `\x69` is `i`, `\u{69}` too, and a backslash at
+        # the end of a line continues the string past the next line's indent.
+        refused = (
+            'Command::new("env").args(["-\\x69", "velesdb"]).spawn();',
+            'Command::new("env").args(["-\\u{69}", "velesdb"]).spawn();',
+            'Command::new("env").args(["-\\\n        i", "velesdb"]).spawn();',
+            f'Command::new("env").args(["-u\\x{ord(VARIABLE[0]):x}{VARIABLE[1:]}", "velesdb"]).spawn();',
+        )
+        for body in refused:
+            with self.subTest(body=body):
+                found = contract_violations(self.tree({"crates/velesdb-cli/tests/t.rs": f"fn t() {{ {body} }}\n"}))
+                self.assertEqual(len(found), 1, found)
+                self.assertNotIn("cannot read", found[0])
+                self.assertNotIn("does not name", found[0])
+        kept = f'Command::new("env").args(["-\\x69", "{VARIABLE}=\\u{{31}}", "velesdb"]).spawn();'
+        self.assertEqual(contract_violations(self.tree({"crates/velesdb-cli/tests/t.rs": f"fn t() {{ {kept} }}\n"})), [])
 
     def test_a_name_the_shell_expands_is_not_spelled_out(self):
         for body in (
@@ -582,9 +626,9 @@ class BinaryTestsStayOfflineTests(unittest.TestCase):
 
     def test_the_env_forms_that_keep_the_variable_are_accepted(self):
         for body in (
-            'Command::new("env").args(["-u", "RUST_LOG", bin]).spawn();',
-            'Command::new("env").args(["--ignore-signal", bin]).spawn();',
-            'Command::new("env").args(["-0", bin]).spawn();',
+            'Command::new("env").args(["-u", "RUST_LOG", "--", bin]).spawn();',
+            'Command::new("env").args(["--ignore-signal", "velesdb"]).spawn();',
+            'Command::new("env").args(["-0", "--", bin]).spawn();',
             'Command::new(bin).arg("-u").arg(name).spawn();',
         ):
             with self.subTest(body=body):

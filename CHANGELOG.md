@@ -1960,8 +1960,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/tests/env_argv.py`, reads its arguments as GNU `env` does:
   options until the program wherever they stand (`-v -C /tmp -i`), a split
   string (`env -S`) as the words it makes, read on from there, a split
-  string inside one included; an option after the program is the
-  program's. It also refuses one that clears a child's
+  string inside one included, a string literal with the escapes Rust
+  reads (`"-\x69"` is `-i`); an option after the program is the
+  program's. An argument it does not spell out where an option can stand
+  (`env -u RUST_LOG bin`, `env "$OPTS" velesdb`) could be `-i`, and is
+  refused, never taken for the program: `--` before it ends the options.
+  It also refuses one that clears a child's
   environment (`env_clear`, `full_env`) without setting it again before the
   start, or turns the check on outside the two update-check wiring tests,
   which serve the endpoint they point it at on loopback; the shell scripts
