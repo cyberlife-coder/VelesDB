@@ -1415,7 +1415,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeouts, `cwd` while the entry stays stdio, `autoApprove`, ...), and a stdio
   rewire keeps the user's arguments and environment variables. Every rewrite
   is parsed back and written only when it is the intended entry with the rest
-  unchanged; one backup, the newest, is kept beside the config. TOML values
+  unchanged; one backup, the newest, is kept beside the config, as
+  `<name>.velesdb-wizard.bak.<ns>`: the wizard prunes its own backups only, never
+  the installer's `<name>.bak.<epoch>` or the user's. TOML values
   come from one renderer, which quotes a key that is not bare and escapes
   control characters. Zed gets its documented flat `command`/`args`/`env`
   entry. OpenCode's entry is read and rewritten where it lives: in its native

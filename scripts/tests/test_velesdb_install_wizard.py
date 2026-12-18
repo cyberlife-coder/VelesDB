@@ -321,7 +321,7 @@ class AuditFixRegressionTests(unittest.TestCase):
         os.chmod(cfg, 0o600)
         self.assertIn("wired", self._wire(cfg, kind="cursor-json"))
         self.assertEqual(os.stat(cfg).st_mode & 0o777, 0o600)
-        self.assertTrue(list(home.glob("mcp.json.bak.*")))
+        self.assertTrue(list(home.glob("mcp.json.velesdb-wizard.bak.*")))
 
     def test_a_rewrite_refuses_symlink_and_non_dict(self):
         home = self._home()

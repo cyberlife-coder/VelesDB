@@ -201,7 +201,7 @@ class ApplyTests(unittest.TestCase):
         data = json.loads(cfg.read_text(encoding="utf-8"))
         self.assertEqual(data["mcpServers"]["velesdb-memory"]["url"], "https://127.0.0.1:18090/mcp")
         self.assertIn("other", data["mcpServers"])  # foreign entries preserved
-        self.assertTrue(list(home.glob("mcp.json.bak.*")))  # backup kept
+        self.assertTrue(list(home.glob("mcp.json.velesdb-wizard.bak.*")))  # backup kept
 
     @unittest.skipIf(os.name == "nt", "POSIX file modes")
     def test_a_created_config_gets_the_user_s_normal_mode(self):
@@ -213,16 +213,21 @@ class ApplyTests(unittest.TestCase):
             os.umask(old)
         self.assertEqual(cfg.stat().st_mode & 0o777, 0o644)
 
-    def test_only_the_newest_backup_is_kept(self):
+    def test_only_the_wizard_s_newest_backup_is_kept_and_no_other_backup_is_touched(self):
         home = self._home()
         cfg = home / "mcp.json"
         cfg.write_text('{"mcpServers": {}}', encoding="utf-8")
+        # the installer's backup (`<config>.bak.<epoch>`) and one of the user's own
+        foreign = {home / "mcp.json.bak.1734500000": "installer", home / "mcp.json.bak.mine": "user"}
+        for path, text in foreign.items():
+            path.write_text(text, encoding="utf-8")
         for port in (18091, 18092, 18093):
             harness = {"name": "cursor", "kind": "cursor-json", "config": str(cfg), "installed": True}
             mod.wire_harness(harness, "daemon", None, port, {}, dry=False)
-        backups = list(home.glob("mcp.json.bak.*"))
+        backups = list(home.glob("mcp.json.velesdb-wizard.bak.*"))
         self.assertEqual(len(backups), 1, backups)
         self.assertIn("18092", backups[0].read_text(encoding="utf-8"))
+        self.assertEqual({path: path.read_text(encoding="utf-8") for path in foreign}, foreign)
 
     def test_wiring_refuses_malformed(self):
         home = self._home()

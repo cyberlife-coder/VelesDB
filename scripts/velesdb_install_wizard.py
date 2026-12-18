@@ -794,7 +794,7 @@ def _atomic_write(path: Path, data: bytes, dry: bool, kind: str) -> "str | None"
     if refusal or dry:
         return refusal
     path.parent.mkdir(parents=True, exist_ok=True)
-    backup = path.with_suffix(path.suffix + f".bak.{__import__('time').time_ns()}")
+    backup = path.with_name(f"{path.name}{_BACKUP}{__import__('time').time_ns()}")
     mode = _back_up(path, backup)
     failed = _replace_through_tmp(path, data, mode)
     if failed:
@@ -807,9 +807,15 @@ def _atomic_write(path: Path, data: bytes, dry: bool, kind: str) -> "str | None"
     return None
 
 
+#: What names the wizard's own backup of a config, `<name>.velesdb-wizard.bak.<ns>`:
+#: the installer's `<name>.bak.<epoch>` and the user's backups are not its own.
+_BACKUP = ".velesdb-wizard.bak."
+
+
 def _drop_older_backups(path: Path, newest: Path) -> None:
-    """Delete PATH's backups but NEWEST: one rewire, one backup to go back to."""
-    for backup in path.parent.glob(glob.escape(path.name) + ".bak.*"):
+    """Delete the wizard's backups of PATH but NEWEST: one rewire, one backup
+    to go back to. No other file is touched."""
+    for backup in path.parent.glob(glob.escape(path.name + _BACKUP) + "*"):
         if backup != newest and backup.is_file():
             backup.unlink()
 

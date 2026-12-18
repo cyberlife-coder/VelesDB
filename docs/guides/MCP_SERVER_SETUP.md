@@ -96,8 +96,9 @@ carry `VELESDB_MEMORY_EMBEDDER`/`_MODEL`; the daemon installer gets
 `--ollama-url` (or the `VELESDB_MEMORY_EMBEDDER_URL` the server reads), an
 http(s) URL with a host; anything else is refused. A
 rewired stdio entry keeps every variable the wizard does not own — an
-extractor, a TTL, a log filter — and its arguments. Every config write is backed up and
-atomic (unique tmp + rename + post-write validation, original file mode kept,
+extractor, a TTL, a log filter — and its arguments. Every config write is backed up
+(`<config>.velesdb-wizard.bak.<ns>`, the newest kept; no other backup is
+touched) and atomic (unique tmp + rename + post-write validation, original file mode kept,
 symlinks refused). See #2759.
 
 **Release assets (no Python needed to run them):** each `velesdb-memory-v*`
