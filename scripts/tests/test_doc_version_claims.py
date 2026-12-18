@@ -20,11 +20,18 @@ import doc_version_claims as claims  # noqa: E402  (a sibling module, not a pack
 WORKFLOW = ROOT / ".github" / "workflows" / "doc-contract.yml"
 
 
+def _imported(node: ast.stmt) -> "list[str]":
+    """The modules a top-level statement imports, if it is an import."""
+    if isinstance(node, ast.ImportFrom):
+        return [node.module] if node.module else []
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    return []
+
+
 def sibling_imports(path: Path) -> "set[str]":
     """The modules of scripts/ a script imports at its top level."""
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    names = {node.module for node in tree.body if isinstance(node, ast.ImportFrom) and node.module}
-    names |= {alias.name for node in tree.body if isinstance(node, ast.Import) for alias in node.names}
+    names = {name for node in ast.parse(path.read_text(encoding="utf-8")).body for name in _imported(node)}
     return {name for name in names if (SCRIPTS / f"{name}.py").is_file()}
 
 
