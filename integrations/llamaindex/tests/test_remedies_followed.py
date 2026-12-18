@@ -39,7 +39,7 @@ from typing import Dict
 import pytest
 
 from velesdb_common.statements import CHANGES, NO_PLAN
-from velesdb_common.testing_remedies import FOLLOW, REACHED, SHAPES_ON, Follower, follow_all, problems
+from velesdb_common.testing_remedies import FOLLOW, OTHER, PARAM_SHAPES, REACHED, SHAPES_ON, Follower, follow_all, problems
 
 from conftest import text_node
 
@@ -60,6 +60,13 @@ def _store(path):
     return store
 
 
+def _opener(path):
+    """Opens a store on a collection of the database at ``path``, by name."""
+    from llamaindex_velesdb import VelesDBVectorStore
+
+    return lambda name: VelesDBVectorStore(path=str(path), collection_name=name)
+
+
 @pytest.fixture(scope="module")
 def followed(tmp_path_factory):
     """Each binding's cases followed once: the outcomes by case, the keys
@@ -68,8 +75,11 @@ def followed(tmp_path_factory):
 
     def _on(binding: str) -> tuple:
         if binding not in done:
-            store = _store(tmp_path_factory.mktemp("remedies") / "db")
-            follower = Follower(store, lambda statement: _database(store).execute_query(statement, None))
+            path = tmp_path_factory.mktemp("remedies") / "db"
+            store = _store(path)
+            follower = Follower(
+                store, lambda statement: _database(store).execute_query(statement, None), open_store=_opener(path)
+            )
             outcomes = follow_all(binding, follower, METHODS)
             done[binding] = outcomes, dict(follower.reached), store._statement_collection().query
         return done[binding]
@@ -98,6 +108,25 @@ def test_every_remedy_of_the_table_is_reached_and_followed(followed, binding):
     assert set(FOLLOW) == set(CHANGES)
     assert REACHED["installed"] | REACHED["lists collections"] == set(CHANGES)
     assert set(reached) == REACHED[binding]
+
+
+def _last(outcomes) -> list:
+    """The last call of each outcome: its remedy key before it, the store it ran on, and its answer."""
+    return [(outcome.calls[-2][2], outcome.store.collection_name, outcome.answer) for outcome in outcomes]
+
+
+def test_a_collection_parameter_is_dropped_from_a_select_and_followed_to_a_store_for_a_match(followed):
+    """A SELECT reads the collection its FROM names, so its trail drops the
+    parameter and reads the store's own; a MATCH runs on the collection the
+    parameter names, so its trail opens a store there and runs it."""
+    outcomes, _reached, query = followed("installed")
+
+    [(key, where, answer)] = _last(outcomes["Pparam", "velesql"])
+    assert (key, where) == ("collection parameter", "docs")
+    assert len(answer.nodes) == len(query(PARAM_SHAPES["Pparam"][1], None)) == 2  # docs' cat 'a' rows
+    [(key, where, _answer)] = _last(outcomes["Mparam", "match_query"])
+    assert (key, where) == ("collection parameter of a MATCH", OTHER["_collection"])
+    assert outcomes["Mparam", "explain"] is None  # explain() takes no parameters
 
 
 def _ids(store) -> list:

@@ -65,14 +65,27 @@ def test_a_word_in_a_literal_or_a_quoted_name_is_not_a_clause(statement):
 @pytest.mark.parametrize("params", [{"_collection": "other"}, {"_collection": "docs", "v": 1}])
 def test_a_collection_parameter_is_refused(params):
     with pytest.raises(ValueError, match=r"match_query\(\) runs MATCH statements on this store's collection 'docs'.*'_collection'"):
-        refuse_collection_param("match_query", params, "docs", runs=MATCH_ONLY)
+        refuse_collection_param("match_query", params, "docs", runs=MATCH_ONLY, match=True)
 
 
 @pytest.mark.parametrize("params", [None, {}, {"v": [1.0, 0.0]}])
-def test_other_parameters_pass(params):
-    refuse_collection_param("match_query", params, "docs")
+@pytest.mark.parametrize("match", [True, False])
+def test_other_parameters_pass(params, match):
+    refuse_collection_param("match_query", params, "docs", match=match)
 
 
-def test_admission_reads_the_parameters_too():
-    with pytest.raises(ValueError, match="'_collection'"):
-        admit_read_statement("query", "MATCH (a) RETURN a", "docs", {"_collection": "other"}, runs=SELECT_AND_MATCH)
+@pytest.mark.parametrize(
+    "statement, remedy",
+    [
+        ("MATCH (a) RETURN a", "open a store on that collection to run it there, without the parameter"),
+        ("SELECT * FROM docs LIMIT 3", "drop the '_collection' parameter"),
+        ("SELECT COUNT(*) FROM docs", "drop the '_collection' parameter"),
+    ],
+    ids=["match", "select", "aggregate"],
+)
+def test_admission_reads_the_parameters_and_words_the_remedy_by_the_statement_kind(statement, remedy):
+    """The engine runs a MATCH on the collection ``_collection`` names, and
+    a SELECT on the one its FROM names, whatever ``_collection`` says."""
+    with pytest.raises(ValueError, match="'_collection'") as refused:
+        admit_read_statement("query", statement, "docs", {"_collection": "other"}, runs=SELECT_AND_MATCH)
+    assert str(refused.value).rsplit(": ", 1)[1] == remedy

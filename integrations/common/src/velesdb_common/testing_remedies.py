@@ -10,7 +10,11 @@ store's method, follows each refusal's remedy, step after step, to the
 answers it gives, and records every step. A refusal with no remedy ends
 the trail where it is: a statement that does not parse as written, or a
 write handed to ``explain()``/``explain_query()``, which plan reads only
-and name no remedy that would run it. Every remedy is one change, with no
+and name no remedy that would run it. A shape handed a ``_collection``
+parameter (:data:`PARAM_SHAPES`) is followed from every method that takes
+parameters: a ``SELECT``'s remedy drops it, a ``MATCH``'s opens a store on
+the collection it names (``Follower(open_store=)``) and runs it there.
+Every remedy is one change, with no
 alternative after it: :func:`read_remedy` reads exactly one key, so a
 remedy with another change after it fails. Nothing here is imported by the
 adapters at run time.
@@ -18,6 +22,7 @@ adapters at run time.
 
 from __future__ import annotations
 
+import inspect
 import re
 from contextlib import ExitStack
 from dataclasses import dataclass, field
@@ -29,7 +34,7 @@ from .aggregates import is_aggregate_row
 from .statements import CHANGES, NO_PLAN
 
 __all__ = [
-    "FOLLOW", "REACHED", "SHAPES", "SHAPES_ON", "Follower", "ListsOnly", "Outcome", "Remedy",
+    "FOLLOW", "OTHER", "PARAM_SHAPES", "REACHED", "SHAPES", "SHAPES_ON", "Follower", "ListsOnly", "Outcome", "Remedy",
     "follow_all", "problem", "problems", "read_remedy",
 ]
 
@@ -80,6 +85,17 @@ SHAPES: Dict[str, Tuple[str, str]] = {
     "Mlabel": ("match", "MATCH (a:SELECTED)-[:R]->(b) RETURN a LIMIT 5"),
     "Wdelete": ("write", "DELETE FROM docs WHERE id = 99"),
     "Cglued-let": ("aggregate", "LET x = 1 SELECTCOUNT(*) FROM docs"),
+}
+
+#: The parameters that point a statement at another collection, and the
+#: shapes handed them (from the methods that take parameters): a ``SELECT``
+#: reads the collection its ``FROM`` names and drops them; a ``MATCH`` runs
+#: on a store opened on the collection they name.
+OTHER = {statements.COLLECTION_PARAM: "other"}
+PARAM_SHAPES: Dict[str, Tuple[str, str]] = {
+    "Pparam": ("points", _P),
+    "Aparam": ("aggregate", _A),
+    "Mparam": ("match", _M),
 }
 
 #: How a placeholder of a :data:`CHANGES` template reads back.
@@ -147,6 +163,13 @@ def _without_comment(statement: str) -> str:
     return re.sub(r"[ \t]*--[^\n]*", "", statement, count=1)
 
 
+#: Where a call is made: the store, and the parameters handed it.
+Where = Tuple[Any, Optional[dict]]
+#: A call a remedy asks for: the method and the statement, and where when
+#: it is not where the refused call was made.
+Step = Tuple[Any, ...]
+
+
 def _keep(change: Callable[[str], str]) -> Callable[["Follower", Remedy, str, str], List[Tuple[str, str]]]:
     """A change made to the statement, run through the method it names."""
     return lambda follower, remedy, method, statement: [(remedy.target or method, change(statement))]
@@ -192,12 +215,24 @@ def _engine(follower: "Follower", remedy: Remedy, method: str, statement: str) -
     return [(ENGINE, statement)]
 
 
+def _dropped(follower: "Follower", remedy: Remedy, method: str, statement: str) -> List[Step]:
+    """The same call on the same store, without its parameters."""
+    return [(remedy.target or method, statement, (follower.where[0], None))]
+
+
+def _elsewhere(follower: "Follower", remedy: Remedy, method: str, statement: str) -> List[Step]:
+    """The same call, without its parameters, on a store opened on the
+    collection they named."""
+    named = follower.where[1][statements.COLLECTION_PARAM]
+    return [(remedy.target or method, statement, (follower.open_store(named), None))]
+
+
 def _unexplained(statement: str) -> str:
     return re.sub(r"^EXPLAIN\s+", "", statement)
 
 
 #: What following each :data:`CHANGES` key does: the calls it asks for.
-FOLLOW: Dict[str, Callable[["Follower", Remedy, str, str], List[Tuple[str, str]]]] = {
+FOLLOW: Dict[str, Callable[["Follower", Remedy, str, str], List[Step]]] = {
     "comment": _keep(_without_comment),
     "arrow": _keep(lambda statement: statement.replace("<--", "<-[]-")),
     "set operation": _each_select,
@@ -212,6 +247,8 @@ FOLLOW: Dict[str, Callable[["Follower", Remedy, str, str], List[Tuple[str, str]]
     "another kind": _named,
     "not a read": _engine,
     "engine": _engine,
+    "collection parameter": _dropped,
+    "collection parameter of a MATCH": _elsewhere,
 }
 
 
@@ -223,6 +260,8 @@ class Outcome:
     calls: List[Tuple[str, str, Optional[str]]] = field(default_factory=list)
     answer: Any = None
     error: Optional[BaseException] = None
+    #: The store the last call ran on.
+    store: Any = None
 
     def methods(self) -> List[str]:
         return [method for method, _statement, _key in self.calls]
@@ -232,25 +271,34 @@ class Follower:
     """Calls a store's methods and follows every refusal's remedy as written.
 
     ``engine`` runs a statement through ``Database.execute_query`` with no
-    parameters. A refusal is a ``ValueError`` that starts with the method's
+    parameters; ``open_store`` opens a store on a collection, by name. A
+    call is made on a store with parameters (``where``): those the trail
+    started with, until a remedy drops them. A refusal is a ``ValueError`` that starts with the method's
     name (``"query() runs ..."``) and is not a parse error; any other error
     ends the trail as the answer it is. ``reached`` gathers the :data:`CHANGES` keys followed.
     """
 
-    def __init__(self, store: Any, engine: Callable[[str], Any], steps: int = 5) -> None:
-        self.store, self.engine, self.steps = store, engine, steps
+    def __init__(
+        self, store: Any, engine: Callable[[str], Any], steps: int = 5, open_store: Optional[Callable[[str], Any]] = None
+    ) -> None:
+        self.store, self.engine, self.steps, self.open_store = store, engine, steps, open_store
         self.reached: Dict[str, int] = {}
+        self.where: Where = (store, None)
 
-    def call(self, method: str, statement: str) -> Any:
-        return self.engine(statement) if method == ENGINE else getattr(self.store, method)(statement)
+    def call(self, method: str, statement: str, where: "Where") -> Any:
+        store, params = where
+        if method == ENGINE:
+            return self.engine(statement)
+        return getattr(store, method)(statement, params=params) if params else getattr(store, method)(statement)
 
-    def follow(self, method: str, statement: str) -> List[Outcome]:
-        """Every outcome of calling ``method`` with ``statement`` and
-        following its refusals; a refusal past ``steps`` fails (a loop)."""
-        return self._follow(method, statement, [], self.steps)
+    def follow(self, method: str, statement: str, params: Optional[dict] = None) -> List[Outcome]:
+        """Every outcome of calling ``method`` with ``statement`` (and
+        ``params``) and following its refusals; a refusal past ``steps``
+        fails (a loop)."""
+        return self._follow(method, statement, [], self.steps, (self.store, params))
 
-    def _follow(self, method: str, statement: str, calls: list, steps: int) -> List[Outcome]:
-        message = self._refusal(method, statement, calls)
+    def _follow(self, method: str, statement: str, calls: list, steps: int, where: "Where") -> List[Outcome]:
+        message = self._refusal(method, statement, calls, where)
         if not isinstance(message, str):
             return [message]
         assert steps, f"still refused after {self.steps} steps: {calls}"
@@ -258,15 +306,17 @@ class Follower:
         self.reached[remedy.key] = self.reached.get(remedy.key, 0) + 1
         done = calls + [(method, statement, remedy.key)]
         followed: List[Outcome] = []
-        for next_method, next_statement in FOLLOW[remedy.key](self, remedy, method, statement):
-            followed += self._follow(next_method, next_statement, done, steps - 1)
+        self.where = where
+        for step in FOLLOW[remedy.key](self, remedy, method, statement):
+            next_method, next_statement, next_where = (*step, where)[:3]
+            followed += self._follow(next_method, next_statement, done, steps - 1, next_where)
         return followed
 
-    def _refusal(self, method: str, statement: str, calls: list) -> Any:
+    def _refusal(self, method: str, statement: str, calls: list, where: "Where") -> Any:
         """The refusal's message, or the outcome where the call ends."""
-        ended = Outcome(calls + [(method, statement, None)])
+        ended = Outcome(calls + [(method, statement, None)], store=where[0])
         try:
-            ended.answer = self.call(method, statement)
+            ended.answer = self.call(method, statement, where)
         except ValueError as exc:
             if str(exc).startswith(f"{method}() ") and not _terminal(str(exc)):
                 return str(exc)
@@ -328,7 +378,7 @@ def problem(shape: str, start: str, outcome: Outcome, answers_aggregates: bool, 
     method converts."""
     if outcome.error is not None:
         return _error_problem(shape, outcome, answers_aggregates)
-    kind = SHAPES[shape][0]
+    kind = _kind_of(shape)
     if kind == "write":  # run where it runs; a plan method refuses it (an error)
         final = outcome.calls[-1][0]
         ran = final == ENGINE and start not in PLANS
@@ -348,11 +398,20 @@ def _aggregate_problem(outcome: Outcome, raw: Callable[[str], list]) -> Optional
     method converted (``raw``), never points. A change to an aggregate
     handed to a ``SELECT`` method names ``aggregate()`` to run it."""
     final, statement, _key = outcome.calls[-1]
-    kept = len(outcome.calls) > 1 and outcome.calls[-2][0] == final
-    if final != "aggregate" and (final not in SELECTS or kept):
+    if final != "aggregate" and (final not in SELECTS or _rewritten_on_the_same_method(outcome)):
         return f"an aggregate answered by {final}() after {len(outcome.calls) - 1} remedies"
     rows = outcome.answer if final == "aggregate" else raw(statement)
     return None if all(is_aggregate_row(row) for row in rows) else f"points for an aggregate from {final}()"
+
+
+def _rewritten_on_the_same_method(outcome: Outcome) -> bool:
+    """Whether the last remedy changed the statement and kept the method:
+    an aggregate a change kept on a ``SELECT`` method instead of naming
+    ``aggregate()``. Dropping a parameter changes neither."""
+    if len(outcome.calls) < 2:
+        return False
+    (before, was, _), (final, statement, _) = outcome.calls[-2], outcome.calls[-1]
+    return before == final and was != statement
 
 
 def _rows_problem(outcome: Outcome, raw: Callable[[str], list]) -> Optional[str]:
@@ -389,15 +448,22 @@ def _ends_at_once(shape: str, start: str, error: str) -> bool:
     parse, or it writes and a plan method was handed it."""
     if "does not parse" in error:
         return shape in UNPARSED
-    return SHAPES[shape][0] == "write" and start in PLANS
+    return _kind_of(shape) == "write" and start in PLANS
+
+
+def _kind_of(shape: str) -> str:
+    """What ``shape`` asks for (:data:`SHAPES`, :data:`PARAM_SHAPES`)."""
+    return {**SHAPES, **PARAM_SHAPES}[shape][0]
 
 
 #: The shapes followed on each binding: the installed one, and the
 #: :class:`ListsOnly` double, which lists ``docs`` only, so it is not
-#: handed a JOIN, which reads another collection.
+#: handed a JOIN, which reads another collection, nor a MATCH whose
+#: remedy opens a store on another one.
 SHAPES_ON = {
-    "installed": list(SHAPES),
-    "lists collections": [name for name, (_kind, statement) in SHAPES.items() if " JOIN " not in statement],
+    "installed": list(SHAPES) + list(PARAM_SHAPES),
+    "lists collections": [name for name, (_kind, statement) in SHAPES.items() if " JOIN " not in statement]
+    + ["Pparam", "Aparam"],
 }
 #: The remedies each binding gives. The installed one refuses a comment
 #: before it classifies; the double refuses only what it cannot classify (an
@@ -406,6 +472,7 @@ REACHED = {
     "installed": set(CHANGES) - {"unclassified"},
     "lists collections": {
         "another kind", "arrow", "explain", "explained elsewhere", "keywords run together", "not a read", "unclassified",
+        "collection parameter",
     },
 }
 
@@ -420,11 +487,21 @@ def follow_all(binding: str, follower: Follower, methods: Tuple[str, ...]) -> Di
             stack.enter_context(mock.patch.object(statements, "_parse", lambda query_str: ListsOnly(real(query_str))))
         for shape in SHAPES_ON[binding]:
             for method in methods:
-                try:
-                    outcomes[shape, method] = follower.follow(method, SHAPES[shape][1])
-                except AssertionError as exc:  # a dead end: the remedy cannot be followed
-                    outcomes[shape, method] = exc
+                outcomes[shape, method] = _followed(follower, shape, method)
     return outcomes
+
+
+def _followed(follower: Follower, shape: str, method: str) -> Any:
+    """``shape`` followed from ``method``: the outcomes, the
+    ``AssertionError`` of a dead end, or ``None`` for a shape handed
+    parameters and a method that takes none (it is never handed them)."""
+    params = OTHER if shape in PARAM_SHAPES else None
+    if params and "params" not in inspect.signature(getattr(follower.store, method)).parameters:
+        return None
+    try:
+        return follower.follow(method, {**SHAPES, **PARAM_SHAPES}[shape][1], params)
+    except AssertionError as exc:  # a dead end: the remedy cannot be followed
+        return exc
 
 
 def problems(shape: str, outcomes: Dict[Tuple[str, str], Any], methods: Tuple[str, ...], **check: Any) -> List[str]:
@@ -433,6 +510,8 @@ def problems(shape: str, outcomes: Dict[Tuple[str, str], Any], methods: Tuple[st
     found: List[str] = []
     for method in methods:
         followed = outcomes[shape, method]
+        if followed is None:  # a method that takes no parameters is not handed them
+            continue
         if isinstance(followed, AssertionError):
             found.append(f"{method}(): {followed}")
             continue

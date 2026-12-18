@@ -397,8 +397,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to reinstall one that answers a list of names, or, for a `SELECT` of
   points handed to `query()` / `velesql()`, to run it through
   `Database.execute_query` instead. A `_collection` parameter is refused
-  naming the change that keeps what was asked: open a store on that
-  collection to run the statement there, without the parameter. A word inside a literal or a quoted name (``WHERE `union`
+  naming the change that keeps what was asked, by the statement's kind: a
+  `MATCH` runs on the collection the parameter names, so open a store on
+  that collection to run it there, without the parameter; a `SELECT` (an
+  aggregate included) reads the collection its `FROM` names and never the
+  parameter, so drop the `'_collection'` parameter. A word inside a literal or a quoted name (``WHERE `union`
   = 1``, `tag = 'union'`) is not a clause. What a refusal there tells you
   to do is worded from one table (`velesdb_common.statements.CHANGES`),
   keyed by the method, the kind of the statement and what was refused;

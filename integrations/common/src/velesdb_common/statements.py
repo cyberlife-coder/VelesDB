@@ -76,6 +76,8 @@ CHANGES = {
     "another kind": "run it through {method}()",
     "not a read": _RUN_ELSEWHERE,
     "engine": ENGINE_REMEDY,
+    "collection parameter": "drop the '_collection' parameter",
+    "collection parameter of a MATCH": "open a store on that collection to run it there, without the parameter",
 }
 #: Why a plan method refuses what is not a read, with no remedy: it plans
 #: reads only, and the call that runs the statement would run it instead
@@ -516,7 +518,7 @@ def admit_read_statement(
         statement = _statement(query_str, tokens, parsed, (method, selects_with) if classifies else None)
     except NotChecked as exc:
         raise ValueError(f"{opening}, and {exc}") from exc
-    refuse_collection_param(method, params, collection_name, runs=runs)
+    refuse_collection_param(method, params, collection_name, runs=runs, match=parsed.is_match())
     return statement
 
 
@@ -697,22 +699,28 @@ def _unchecked_construct(tokens: List[Token], parsed: Any) -> Optional[Tuple[str
 
 
 def refuse_collection_param(
-    method: str, params: Optional[dict], collection_name: str, *, runs: Optional[Tuple[str, ...]] = None
+    method: str, params: Optional[dict], collection_name: str, *, runs: Optional[Tuple[str, ...]] = None, match: bool
 ) -> None:
-    """Refuse the ``_collection`` parameter, which points a statement elsewhere,
-    naming the one change that keeps the caller's intent and works on every
-    released velesdb: a store opened on that collection, without it.
+    """Refuse the ``_collection`` parameter, naming the one change that keeps
+    the caller's intent and works on every released velesdb: a ``MATCH``
+    (``match``) runs on the collection it names, so a store opened on that
+    collection runs it there, without it; a ``SELECT`` never reads it (it
+    reads the collection its ``FROM`` names), so it is dropped.
 
     Raises:
         ValueError: ``params`` holds ``_collection``, whatever it names;
             the message opens with the method and ``runs`` when given.
     """
-    if params and COLLECTION_PARAM in params:
-        raise ValueError(
-            f"{_opening(method, runs)} on this store's collection {collection_name!r}, and the "
-            f"parameters hold {COLLECTION_PARAM!r}, which runs a statement on another "
-            "one: open a store on that collection to run it there, without the parameter"
-        )
+    if not params or COLLECTION_PARAM not in params:
+        return
+    if match:
+        why, change = "which runs a MATCH on another one", CHANGES["collection parameter of a MATCH"]
+    else:
+        why, change = "which a SELECT does not read (it reads the collection its FROM names)", CHANGES["collection parameter"]
+    raise ValueError(
+        f"{_opening(method, runs)} on this store's collection {collection_name!r}, and the "
+        f"parameters hold {COLLECTION_PARAM!r}, {why}: {change}"
+    )
 
 
 def require_own_collection(

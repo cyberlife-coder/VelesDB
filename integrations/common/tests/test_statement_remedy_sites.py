@@ -331,13 +331,21 @@ def test_no_remedy_names_a_velesdb_no_release_is(fallback, method, statement):
 
 
 @pytest.mark.parametrize("params", [{"_collection": "other"}, {"_collection": "docs"}])
-def test_the_collection_parameter_is_remedied_by_one_change_that_keeps_the_intent(params):
+@pytest.mark.parametrize(
+    "match, remedy",
+    [(True, "collection parameter of a MATCH"), (False, "collection parameter")],
+    ids=["match", "select"],
+)
+def test_the_collection_parameter_is_remedied_by_one_change_that_keeps_the_intent(params, match, remedy):
+    """A MATCH runs on the collection ``_collection`` names: a store opened
+    there runs it. A SELECT reads the one its FROM names and never reads
+    ``_collection``: it is dropped."""
     with pytest.raises(ValueError) as refused:
-        statements.refuse_collection_param("query", params, OWN, runs=RUNS["query"])
+        statements.refuse_collection_param("query", params, OWN, runs=RUNS["query"], match=match)
 
     message = str(refused.value)
-    assert message.endswith(": open a store on that collection to run it there, without the parameter"), message
-    assert ", or " not in _remedy(message) and "drop it" not in message, message
+    assert _remedy(message) == statements.CHANGES[remedy], message
+    assert ", or " not in _remedy(message), message
 
 
 @pytest.mark.parametrize(
