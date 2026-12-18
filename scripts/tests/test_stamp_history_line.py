@@ -1,5 +1,4 @@
-"""A stamp is history only by what its own line says before its version
-(review r9 M1, M2).
+"""A word beside a stamp changes nothing for any tool (review r9 M1, M2).
 
 The rules that rewrite every line in a stamp's shape left a match the docs
 freshness guard read as history or as a floor, and that guard reads the
@@ -10,27 +9,19 @@ made the stamp vanish for the stamp guard, the sync check and the bumper
 did a stale install command under a `# pin before upgrading` comment in the
 same code block.
 
-One owner, `doc_version_claims.is_historical_stamp`, now decides for every
-stamp shape. It reads the line that holds the version: a qualifier written
-on that line before the version (`(historical — v1.14.0)`, `since
-velesdb-memory-v0.8.0`), or a floor around it (`8.1.0 or later`). Prose
-claims keep the sentence-scoped reading.
+Since round 17 no word around a stamp is read at all
+(`doc_version_claims.stamp_is_current`: a floor at the version, or the
+`<!-- veles:history -->` marker; `test_stamp_shape_table.py`). These cases
+stay as the r9 probes, on their real pages.
 """
 
 from __future__ import annotations
 
-import re
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 from scripts.tests.version_stamps_fixture import ROOT, SOME_DAY, StampRepo, bump
-
-if str(ROOT / "scripts") not in sys.path:
-    sys.path.insert(0, str(ROOT / "scripts"))
-
-import doc_version_claims as claims  # noqa: E402  (a sibling module, not a package)
 
 SYNC = bump.load_version_sync()
 CHEATSHEET = "docs/reference/VELESQL_CHEATSHEET.md"
@@ -88,29 +79,6 @@ PAGE_FOR_INSTALL = "# Tutorial\n\n```bash\npip install velesdb==8.2.0\n```\n"
 
 def base_of(rel: str) -> str:
     return PAGE_FOR_INSTALL if rel == SWEPT_PAGE else real(rel)
-
-
-class OwnerTests(unittest.TestCase):
-    PATTERN = r"\*\*VelesDB version:\*\*[ \t]*(\d+\.\d+\.\d+)"
-
-    def historical(self, text: str) -> "list[bool]":
-        return [claims.is_historical_stamp(text, m) for m in re.finditer(self.PATTERN, text)]
-
-    def test_the_line_before_the_version_decides(self):
-        cases = {
-            "Historical, kept for reference: **VelesDB version:** 1.4.0\n": [True],
-            "**VelesDB version:** 8.1.0 -- legacy layout\n": [False],
-            "Removed in 7.0, see below.\n**VelesDB version:** 8.1.0\nSince then it changed.\n": [False],
-            "**VelesDB version:** 8.1.0 or later\n": [True],
-        }
-        for text, expected in cases.items():
-            with self.subTest(text=text):
-                self.assertEqual(self.historical(text), expected)
-
-    def test_a_memory_tag_named_as_history_on_its_line_stays_history(self):
-        text = "       # every run since velesdb-memory-v0.8.0.\n"
-        m = re.search(r"velesdb-memory-v(\d+\.\d+\.\d+)", text)
-        self.assertTrue(claims.is_historical_stamp(text, m))
 
 
 class ProseBesideAStampTests(unittest.TestCase):

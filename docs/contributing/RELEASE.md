@@ -54,16 +54,15 @@ the number of places it changed:
   (`scanned_doc_files` in
   [`scripts/check-doc-freshness.py`](../../scripts/check-doc-freshness.py)), so
   the two cannot disagree on the set. It asks the guard which claims are
-  current, too: a version the sentence frames as history (`since`, `fixed in`)
-  or states as a minimum (`X or later`, `at least X`, `>= X`) is true at every
-  later release, and the script leaves it as it is. A claim in a stamp's
-  shape (an install command, a `velesdb-memory-vX.Y.Z` tag) is history only
-  by its own line, before its version, never by the sentence around it. An
-  install command is read as a command, token by token
+  current, too: a version a sentence of prose frames as history (`since`,
+  `fixed in`) or states as a minimum (`X or later`, `at least X`, `>= X`) is
+  true at every later release, and the script leaves it as it is. A line in
+  a stamp's shape is read otherwise: see "Stamp shapes" below. An install
+  command in code is read as a command, token by token
   ([`scripts/doc_install_pins.py`](../../scripts/doc_install_pins.py)): every
   requirement it pins (`velesdb[all]==X`, a second package), the crate
-  version wherever `--version` stands, the tag of each image a `docker pull`
-  or `docker run` names. A minimum or a history
+  version `--version` gives a workspace crate, the tag of each declared
+  image a container pull or run names. A minimum or a history
   above the current version of its train names a release that has not run:
   the guard flags it as false. A page therefore cannot announce an upcoming
   minimum (`requires X.Y.Z or later`) or an upcoming feature (`introduced in
@@ -88,19 +87,10 @@ manifest, lockfile and README footer, the memory crate's README, their entries
 in `Cargo.lock`, `server.json`, the header of the parity matrix, the memory
 line of `ROADMAP.md` and of `ARCHITECTURE.md`, the crates.io row of the
 channel table below), and the memory claims the docs freshness guard reads as current, such
-as the `Applies to: velesdb-memory X.Y.Z` footers of the guides. A line that
-names a memory version as history (the release a change came in, the version
-a benchmark measured) or as a floor (`X or later`) is no target of either run:
-a writer that moves every occurrence on a page, the READMEs' footers and the
-`velesdb-memory-vX.Y.Z` tag among them, leaves an occurrence whose own line
-names its version as history before it, or as a floor. One locator decides
-it (`current_matches` in `scripts/check-version-sync.py`, which asks
-`is_historical_stamp` in `scripts/doc_version_claims.py`): the writers move
-those occurrences, the readers of `check-version-sync.py` read those, and a
-README with a history line before its footer is written and read alike. A
-stamp is a line, so the sentence around it is never read: a sentence written
-beside a stamp leaves it a stamp, and a stale copy in a stamp's shape is
-refused whatever its neighbours say. `server.json` moves
+as the `Applies to: velesdb-memory X.Y.Z` footers of the guides. A version
+prose names as history (the release a change came in, the version a
+benchmark measured) or as a floor (`X or later`) is no target of either run.
+`server.json` moves
 its root `version` and each `packages[*].version`, the keys
 `check-version-sync.py` reads, and no other.
 
@@ -133,6 +123,38 @@ line that rule writes is refused by name, as dropping the cheat sheet's
 entry and editing its label in the same diff would otherwise pass. Each
 table is written as a literal list of (path, format) pairs; one built at run
 time cannot be compared and is refused by name.
+
+**Stamp shapes.** One table,
+`STAMP_SHAPES` in [`scripts/doc_version_claims.py`](../../scripts/doc_version_claims.py),
+holds the shapes whose every line is a stamp: the `**VelesDB version:**`
+label, the `# Version:` header of a TOML sample, the `*Version X.Y.Z` guide
+banner, the `# Title — vX.Y.Z` H1, the `**vX.Y.Z**` banner of the TypeScript
+SDK README, the two halves of the Node addon's README footer, and the
+`velesdb-memory-vX.Y.Z` tag where a reader is told to fetch it: a `git
+checkout`, `git switch` or `git clone --branch` command, or a
+`/releases/tag/` or `/releases/download/` URL. A crate README's
+`` `<crate> vX.Y.Z` `` footer and an install command in code (a fenced block
+or an inline span) are read the same way. Each shape names its version in
+a `version` group, and the bumpers, the readers of `check-version-sync.py`,
+the docs freshness guard and the stamp guard all take that span; none keeps
+a pattern of its own. A line in one of these shapes is current, whatever
+words surround it: a qualifier before it (`Since 8.0`, `Before you start`)
+or a sentence beside it changes nothing. It is not current in two cases
+only, and the release leaves it in both:
+
+- a floor, known by the grammar right at its version: `X or later`,
+  `X or newer`, `X+`, `>= X`, `at least X`;
+- a line that carries `<!-- veles:history -->`, written by hand where a
+  page names an older release on purpose: an install command of the last
+  release before an API change, written in code on a line of prose that
+  ends with the marker.
+
+The marker is the author's word, so the stamp guard prints how many lines
+carry one, and refuses a marker on a line whose stamp is at the current
+version of its train, or on a line that holds no shape of the table. A
+`velesdb-memory-vX.Y.Z` tag named in prose (`the velesdb-memory-v0.14.0 tag
+introduced the facet split`) names a release: it is prose, no target, and
+needs no marker.
 
 **One rule for both trains: a version named in prose is prose.** Only a
 stamp's shape is owned: a footer, a label, a header, a pin, an install

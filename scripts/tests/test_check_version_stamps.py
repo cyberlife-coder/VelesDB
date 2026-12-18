@@ -117,7 +117,7 @@ SWEPT_SAMPLES = {
     "workspace_stamp": "> **Last updated:** 2026-11-09 — applies to v8.x (workspace 8.2.0).",
     "published_packages_core": "The published v8.2.0 packages carry it.",
     "prose_core_version": "The velesdb-wasm 8.2.0 package loads it.",
-    "install_command_core": "pip install velesdb==8.2.0",
+    "install_command_core": "Run `pip install velesdb==8.2.0`.",
 }
 #: Lines no rule of the release rewrites, on a page it sweeps.
 PROSE = (

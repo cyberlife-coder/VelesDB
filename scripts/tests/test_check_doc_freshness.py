@@ -52,7 +52,7 @@ velesdb-core = "4.0"
 velesdb-memory = {{ version = "{MEMORY_VERSION}" }}
 ```
 
-Tag: `velesdb-memory-v{MEMORY_VERSION}`
+Tag: `git checkout velesdb-memory-v{MEMORY_VERSION}`
 
 Applies to: velesdb-core {WORKSPACE_VERSION}
 
@@ -424,7 +424,7 @@ class VersionGuardTests(FreshnessGuardTestCase):
         for line, rule in (
             ("Feature introduced in VelesDB v4.1.0.", "says 4.1.0"),
             ("Supported since velesdb-core 9.0.0 on every platform.", "says 9.0.0"),
-            ("The tag velesdb-memory-v0.12.0 fixed it.", "says 0.12.0"),
+            ("The fix: `git checkout velesdb-memory-v0.12.0`. <!-- veles:history -->", "says 0.12.0"),
         ):
             with self.subTest(line=line):
                 self.write("docs/ALPHA.md", ALPHA_CLEAN + "\n" + line + "\n")
@@ -435,7 +435,8 @@ class VersionGuardTests(FreshnessGuardTestCase):
         self.assertGuardFails("versions", "[prose-core-version]", "says 3.12.0")
 
     def test_a_release_tag_named_as_history_is_not_a_current_claim(self) -> None:
-        # r5 M2: the tag claim follows the history rule of the prose claims.
+        # r5 M2, round 17: a tag named in prose names a release; it is prose,
+        # no claim of the guard (`memory_git_tag` reads a command or a URL).
         self.write("docs/ALPHA.md", ALPHA_CLEAN + "\nThe bug was fixed in the velesdb-memory-v0.9.0 tag.\n")
         self.assertGuardPasses("versions")
 

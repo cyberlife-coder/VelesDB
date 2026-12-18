@@ -90,10 +90,16 @@ class NodeReadmeStampTests(unittest.TestCase):
 class CurrentOccurrenceTests(unittest.TestCase):
     """r6 L2: the bumpers leave a history line and write the footer; the
     readers took the first occurrence on the page, the history line, and
-    refused a README the release had written. One locator, `current_matches`,
-    decides which occurrence is the current stamp for writers and readers."""
+    refused a README the release had written. One locator,
+    `doc_version_claims.current_stamps`, decides which occurrence is the
+    current stamp for writers and readers. A history line in a stamp's
+    shape is one marked `<!-- veles:history -->`: no word around it is read
+    (docs round 17)."""
 
-    HISTORY = "Prebuilt binaries were introduced in `velesdb-node v0.14.0` (npm `@wiscale/velesdb-memory-node@0.14.0`).\n\n---\n\n"
+    HISTORY = (
+        "Prebuilt binaries were introduced in `velesdb-node v0.14.0` (npm `@wiscale/velesdb-memory-node@0.14.0`). "
+        "<!-- veles:history -->\n\n---\n\n"
+    )
 
     def test_a_node_readme_with_a_history_line_before_its_footer_reads_the_footer(self):
         path = _readme("# velesdb-node\n\n" + self.HISTORY + FOOTER.format(crate="0.19.0", npm="0.19.0"))
@@ -104,7 +110,7 @@ class CurrentOccurrenceTests(unittest.TestCase):
         directory = Path(tempfile.mkdtemp()) / "velesdb-cli"
         directory.mkdir()
         path = directory / "README.md"
-        path.write_text("# CLI\n\n`--json` was introduced in `velesdb-cli v4.1.0`.\n\n`velesdb-cli v4.3.0` · Last updated: 2026-08-08\n", encoding="utf-8")
+        path.write_text("# CLI\n\n`--json` was introduced in `velesdb-cli v4.1.0`. <!-- veles:history -->\n\n`velesdb-cli v4.3.0` · Last updated: 2026-08-08\n", encoding="utf-8")
         self.assertEqual(cvs._read_crate_footer_stamp(path), "4.3.0")
 
     def test_two_current_footers_that_disagree_are_both_visible(self):

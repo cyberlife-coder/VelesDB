@@ -53,25 +53,42 @@ class Word(NamedTuple):
 
 
 class Pin:
-    """A pinned version, read as the claim patterns' matches are: group 1 is
-    the version, group 0 the word that holds it."""
+    """A pinned version, read as the claim patterns' matches are: the group
+    `version` (or 1) is the version, group 0 the word that holds it."""
 
     def __init__(self, text: str, word: Word, version_start: int, version: str) -> None:
         self._text = text
         self._spans = ((word.start, word.end), (version_start, version_start + len(version)))
 
-    def span(self, group: int = 0) -> "tuple[int, int]":
-        return self._spans[group]
+    def span(self, group: "int | str" = 0) -> "tuple[int, int]":
+        return self._spans[1 if group == "version" else group]
 
-    def start(self, group: int = 0) -> int:
-        return self._spans[group][0]
+    def start(self, group: "int | str" = 0) -> int:
+        return self.span(group)[0]
 
-    def end(self, group: int = 0) -> int:
-        return self._spans[group][1]
+    def end(self, group: "int | str" = 0) -> int:
+        return self.span(group)[1]
 
-    def group(self, group: int = 0) -> str:
-        start, end = self._spans[group]
+    def group(self, group: "int | str" = 0) -> str:
+        start, end = self.span(group)
         return self._text[start:end]
+
+
+#: A fenced code block, from its fence to the closing one (or the page's end).
+FENCE_RE = re.compile(r"(?ms)^[ \t]*(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t]*(?P=fence)[ \t]*$|\Z)")
+#: An inline code span on one line.
+INLINE_CODE_RE = re.compile(r"(?<!`)(?P<ticks>`+)(?!`)[^\n]+?(?<!`)(?P=ticks)(?!`)")
+
+
+def code_spans(text: str) -> "list[tuple[int, int]]":
+    """Where a page holds code: its fenced blocks, and the inline spans outside them."""
+    fenced = [m.span() for m in FENCE_RE.finditer(text)]
+    inline = [m.span() for m in INLINE_CODE_RE.finditer(text) if not any(a <= m.start() < b for a, b in fenced)]
+    return sorted(fenced + inline)
+
+
+def _in_code(spans: "list[tuple[int, int]]", position: int) -> bool:
+    return any(start <= position < end for start, end in spans)
 
 
 def _words(text: str, start: int, end: int) -> "list[Word]":
@@ -130,9 +147,12 @@ READERS = {"pip": _requirements, "crate": _crates, "image": _images}
 
 
 def install_pins(text: str) -> "list[Pin]":
-    """Every workspace version an install command of `text` pins, in order."""
+    """Every workspace version an install command in the code of `text` pins, in order."""
     pins: "list[Pin]" = []
+    spans = code_spans(text)
     for command in COMMAND_RE.finditer(text):
+        if not _in_code(spans, command.start()):
+            continue
         rest = REST_RE.match(text, command.end())
         words = _words(text, command.end(), rest.end())
         pins += READERS[command.lastgroup](text, words)

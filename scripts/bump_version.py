@@ -305,8 +305,8 @@ def claim_matches(text: str, claim) -> "list[re.Match[str]]":
     A reference the guard accepts as historical (`since VelesDB 6.0.0`,
     `fixed in velesdb-core 5.2.1`) says what it says on purpose; rewriting it
     would falsify the page. The decision is the guard's own
-    (`claim_is_historical`: by its line for a stamp shape, by its sentence
-    for prose), applied to the same match.
+    (`claim_is_historical`: a stamp shape by its history marker or a floor
+    at its version, prose by its sentence), applied to the same match.
     """
     claims = load_claims()
     return [
@@ -321,7 +321,7 @@ def _bump_guarded_claim(text: str, claim_name: str, ver: str) -> "tuple[str, int
     claim = next(c for c in load_guard().VERSION_CLAIMS if c.name == claim_name)
     out, pos, n = [], 0, 0
     for m in claim_matches(text, claim):
-        start, end = m.span(1)
+        start, end = m.span("version")
         out.append(text[pos:start])
         out.append(ver)
         pos = end
@@ -357,16 +357,12 @@ def _bump_roadmap_current(text: str, ver: str) -> "tuple[str, int]":
 
 class _Sub(NamedTuple):
     """One substitution of a rule. The pattern has one group before the
-    version and, when something follows it on the match, a second after."""
+    version and, when something follows it on the match, a second after.
+    A stamp shape is no `_Sub`: its rule is `SHAPE_RULES`."""
 
     pattern: str
     #: Every match, where a page repeats the claim; the first one otherwise.
     every: bool = False
-    #: Leave a match whose own line names its version as history or as a
-    #: floor (`introduced in`, `since`, `or later`): the occurrences
-    #: check-version-sync.py's `current_matches` locates, the ones its readers
-    #: read, so the writer, the readers and both guards share one locator.
-    current_only: bool = False
 
 
 VER = VERSION_RE
@@ -386,11 +382,6 @@ PATTERN_RULES: "dict[str, tuple[_Sub, ...]]" = {
     # ALL `"version": "X.Y.Z"` snippets — a doc often has /health + /ready +
     # /not_ready bodies; bumping only the first leaves the rest stale.
     "doc_health_snippet": (_Sub(r'("version":\s*")' + VER + r'(")', every=True),),
-    # Every line in a stamp's shape is a stamp: the five rules below rewrote
-    # the first match only, and a stale copy under the real stamp was read
-    # by no guard and left behind by every release. Each rewrites every
-    # current match (history and floors left) and is anchored to its shape.
-    "md_version_label": (_Sub(r"(\*\*VelesDB version:\*\*[ \t]*)" + VER, every=True, current_only=True),),
     # Four example-output strings that echo the current version.
     "cli_repl_version": (
         _Sub(r"(?m)^(# velesdb )" + VER, every=True),
@@ -400,16 +391,10 @@ PATTERN_RULES: "dict[str, tuple[_Sub, ...]]" = {
     ),
     "py_init_version": (_Sub(r'(__version__\s*=\s*")' + VER + r'(")'),),
     "wasm_cdn_url": (_Sub(r"(@wiscale/velesdb-wasm@)" + VER + r"(/)", every=True),),
-    "doc_toml_header": (_Sub(r"(?m)^(#[ \t]*Version:[ \t]*)" + VER, every=True, current_only=True),),
     "doc_version_badge": (_Sub(r"(version-)" + VER + r"(-blue)"),),
     # Replace EVERY `LABEL version="..."` — multi-stage Dockerfiles carry one
     # per stage and the runtime-stage label is what `docker inspect` shows.
     "dockerfile_label": (_Sub(r'(?m)^(LABEL\s+version=")[^"]+(")', every=True),),
-    "doc_guide_version_header": (_Sub(r"(?m)^(\*Version )" + VER, every=True, current_only=True),),
-    # The page's H1 title only (a BOM before it kept): a `## …(historical —
-    # vX.Y.Z)` heading further down is never the title.
-    "md_title_version": (_Sub(r"(?m)^(\ufeff?#[ \t][^\n]*?[—-][ \t]*v)" + VER, every=True, current_only=True),),
-    "ts_sdk_banner": (_Sub(r"(?m)^(\*\*v)" + VER + r"(\*\*)", every=True, current_only=True),),
     "cargo_pin": (_Sub(r"(velesdb-(?:core|server|cli)@)" + VER, every=True),),
     "cargo_lock_core": (_Sub(r'(name = "velesdb-core"\nversion = ")' + VER + r'(")'),),
     "pip_common_floor": (_Sub(r'("velesdb-common>=)' + VER + r'(")'),),
@@ -443,10 +428,6 @@ PATTERN_RULES: "dict[str, tuple[_Sub, ...]]" = {
     # (MEMORY_TARGETS) or a memory claim of the docs freshness guard, and
     # writes what that reader reads.
     "npm_lock_pkg": (_Sub(r'("":\s*\{(?:[^{}])*?"version":\s*")' + VER + r'(")'),),
-    "node_readme_stamp": (
-        _Sub(r"(`velesdb-node v)" + VER + r"(`)", every=True, current_only=True),
-        _Sub(r"(@wiscale/velesdb-memory-node@)" + VER, every=True, current_only=True),
-    ),
     "cargo_lock_memory": (_Sub(r'(name = "velesdb-memory"\nversion = ")' + VER + r'(")'),),
     "cargo_lock_node": (_Sub(r'(name = "velesdb-node"\nversion = ")' + VER + r'(")'),),
     "memory_cadence": (_Sub(r"(?m)(^\|\s*\*\*`velesdb-memory`\*\*[^\n]*?cadence \(currently )" + VER + r"(\))"),),
@@ -454,7 +435,21 @@ PATTERN_RULES: "dict[str, tuple[_Sub, ...]]" = {
     "release_memory_cadence": (_Sub(r"(?m)(^\|[^\n]*\|[ \t]*velesdb-memory \()" + VER + r"( cadence, via)"),),
     "applies_to_memory_stamp": (_Sub(r"(Applies to:\s*velesdb-memory\s+)" + VER, every=True),),
     "cargo_dep_pin_memory": (_Sub(r'(velesdb-memory\s*=\s*(?:\{[^}\n]*?version\s*=\s*)?")' + VER + r'(")', every=True),),
-    "memory_git_tag": (_Sub(r"(velesdb-memory-v)" + VER, every=True, current_only=True),),
+}
+
+#: Format -> the shapes of `doc_version_claims.STAMP_SHAPES` it writes: every
+#: current line of each (a floor and a line marked as history left), through
+#: the shape's own `version` group. Every line in a stamp's shape is a stamp:
+#: these rules once rewrote the first match only, and a stale copy under the
+#: real stamp was read by no guard and left behind by every release.
+SHAPE_RULES: "dict[str, tuple[str, ...]]" = {
+    "md_version_label": ("md_version_label",),
+    "doc_toml_header": ("doc_toml_header",),
+    "doc_guide_version_header": ("doc_guide_version_header",),
+    "md_title_version": ("md_title_version",),
+    "ts_sdk_banner": ("ts_sdk_banner",),
+    "node_readme_stamp": ("node_readme_crate", "node_readme_npm"),
+    "memory_git_tag": ("memory_git_tag",),
 }
 
 
@@ -469,12 +464,16 @@ class _Bump(NamedTuple):
 def _apply(text: str, sub: _Sub, ver: str) -> "tuple[str, int]":
     pattern = re.compile(sub.pattern)
     repl = r"\g<1>" + ver + (r"\g<2>" if pattern.groups > 1 else "")
-    if not sub.current_only:
-        return pattern.subn(repl, text, count=0 if sub.every else 1)
-    current = load_version_sync().current_matches(sub.pattern, text)
-    for m in reversed(current):
-        text = text[: m.start()] + m.expand(repl) + text[m.end() :]
-    return text, len(current)
+    return pattern.subn(repl, text, count=0 if sub.every else 1)
+
+
+def _write_shapes(text: str, shapes: "tuple", ver: str) -> "tuple[str, int]":
+    """Every current stamp of `shapes` (names in the table, or shapes) moved to `ver`."""
+    n = 0
+    for shape in shapes:
+        text, count = load_claims().write_stamps(shape, text, ver)
+        n += count
+    return text, n
 
 
 def _bump_mcp_server_json(text: str, bump: "_Bump") -> "tuple[str, int]":
@@ -498,7 +497,7 @@ def _bump_crate_footer(text: str, bump: _Bump) -> "tuple[str, int]":
     """`` `<crate> vX.Y.Z` `` where <crate> is the README's directory, as the
     guard reads it: another crate's stamp pasted into this file is left for
     the guard to flag rather than silently rewritten."""
-    return _apply(text, _Sub(r"(`" + re.escape(bump.path.parent.name) + r" v)" + VER + r"(`)", every=True, current_only=True), bump.ver)
+    return _write_shapes(text, (load_claims().crate_footer_shape(bump.path.parent.name),), bump.ver)
 
 
 def _bump_workspace_stamp(text: str, bump: _Bump) -> "tuple[str, int]":
@@ -534,6 +533,8 @@ def _rewrite(text: str, fmt: str, bump: _Bump) -> "tuple[str, int]":
     """The page after the rule of `fmt`, and how many places it moved."""
     if fmt in SPECIAL_RULES:
         return SPECIAL_RULES[fmt](text, bump)
+    if fmt in SHAPE_RULES:
+        return _write_shapes(text, SHAPE_RULES[fmt], bump.ver)
     if fmt not in PATTERN_RULES:
         raise RuntimeError(f"Unknown format '{fmt}' for {bump.path}")
     n = 0

@@ -354,7 +354,7 @@ def _read_doc_health_snippet(path: Path) -> str:
 
 def _read_md_version_label(path: Path) -> str:
     """Every current `**VelesDB version:** X.Y.Z` markdown label of the page."""
-    return _read_every(path, r"\*\*VelesDB version:\*\*[ \t]*(\d+\.\d+\.\d+)", "`**VelesDB version:** X.Y.Z` label")
+    return _read_every(path, "md_version_label")
 
 
 def _read_py_init_version(path: Path) -> str:
@@ -384,37 +384,24 @@ def _read_doc_toml_header(path: Path) -> str:
     """Every current `# Version: X.Y.Z` line of a TOML code block embedded in
     a markdown doc. Found in CONFIGURATION.md.
     """
-    return _read_every(path, r"(?m)^#[ \t]*Version:[ \t]*(\d+\.\d+\.\d+)", "`# Version: X.Y.Z` line")
+    return _read_every(path, "doc_toml_header")
 
 
-def current_matches(pattern: str, text: str) -> "list[re.Match[str]]":
-    """The occurrences of `pattern` on a page that are its current stamp.
-
-    The one locator of the current occurrence: every match whose own line
-    does not name its version as history (`introduced in` before it) or as a
-    floor (`or later`), as `doc_version_claims.is_historical_stamp` reads a
-    stamp. The bumpers write these (`current_only`), the readers below read
-    them, and the stamp guard holds what the bumpers write: a history line
-    before a footer is left by all three, and a sentence beside a stamp
-    changes none of them.
-    """
-    test = doc_version_claims.is_historical_stamp
-    return [m for m in re.finditer(pattern, text) if not test(text, m)]
-
-
-def _current_version(pattern: str, text: str) -> "str | None":
-    """The version the current occurrences of `pattern` carry; several, `/`-joined, when they disagree."""
-    found = list(dict.fromkeys(m.group(1) for m in current_matches(pattern, text)))
+def _current_version(shape: "str | doc_version_claims.StampShape", text: str) -> "str | None":
+    """The version the current stamps of a shape of `doc_version_claims.STAMP_SHAPES`
+    carry (the lines the bumpers write: a floor and a line marked as history
+    are not read); several, `/`-joined, when they disagree."""
+    found = list(dict.fromkeys(m.group("version") for m in doc_version_claims.current_stamps(shape, text)))
     return "/".join(found) if found else None
 
 
-def _read_every(path: Path, pattern: str, shape: str) -> str:
-    """The version every current occurrence of a stamp shape carries, `/`-joined
+def _read_every(path: Path, name: str) -> str:
+    """The version every current stamp of the shape `name` carries, `/`-joined
     when they disagree: every line in the shape is a stamp, the bumper writes
     each one, and a stale copy under the real stamp is read too."""
-    found = _current_version(pattern, path.read_text(encoding="utf-8"))
+    found = _current_version(name, path.read_text(encoding="utf-8"))
     if found is None:
-        raise RuntimeError(f"No {shape} in {path}")
+        raise RuntimeError(f"No {doc_version_claims.STAMP_SHAPES[name].description} in {path}")
     return found
 
 
@@ -482,8 +469,8 @@ def _read_node_readme_stamp(path: Path) -> str:
     advertise `v0.11.2` of a package it called `@0.11.1`.
     """
     text = path.read_text(encoding="utf-8")
-    crate = _current_version(r"`velesdb-node v(\d+\.\d+\.\d+)`", text)
-    npm = _current_version(r"@wiscale/velesdb-memory-node@(\d+\.\d+\.\d+)", text)
+    crate = _current_version("node_readme_crate", text)
+    npm = _current_version("node_readme_npm", text)
     if not crate or not npm:
         raise RuntimeError(
             f"No `velesdb-node vX.Y.Z` + `@wiscale/velesdb-memory-node@X.Y.Z` footer in {path}"
@@ -531,7 +518,7 @@ def _read_crate_footer_stamp(path: Path) -> str:
     """
     crate = path.parent.name
     text = path.read_text(encoding="utf-8")
-    version = _current_version(r"`" + re.escape(crate) + r" v(\d+\.\d+\.\d+)`", text)
+    version = _current_version(doc_version_claims.crate_footer_shape(crate), text)
     if not version:
         raise RuntimeError(f"No `{crate} vX.Y.Z` footer stamp in {path}")
     return version
@@ -640,7 +627,7 @@ def _read_yaml_openapi_version(path: Path) -> str:
 def _read_doc_guide_version_header(path: Path) -> str:
     """Every current `*Version X.Y.Z` markdown italic banner (the standard
     banner of `docs/guides/*.md`), whatever follows it on the line."""
-    return _read_every(path, r"(?m)^\*Version (\d+\.\d+\.\d+)", "`*Version X.Y.Z` banner")
+    return _read_every(path, "doc_guide_version_header")
 
 
 def _read_doc_last_updated_version(path: Path) -> str:
@@ -674,7 +661,7 @@ def _read_doc_last_updated_version(path: Path) -> str:
 def _read_md_title_version(path: Path) -> str:
     """The version of the page's `# Title — vX.Y.Z` H1 title: never a lower
     heading (`## …(historical — vX.Y.Z)`)."""
-    return _read_every(path, r"(?m)^\ufeff?#[ \t][^\n]*?[—-][ \t]*v(\d+\.\d+\.\d+)", "`# ... — vX.Y.Z` title")
+    return _read_every(path, "md_title_version")
 
 
 def _read_roadmap_current(path: Path) -> str:
@@ -696,7 +683,7 @@ def _read_supported_minor(path: Path) -> str:
 
 def _read_ts_sdk_banner(path: Path) -> str:
     """Every current `**vX.Y.Z**` markdown bold banner of the page."""
-    return _read_every(path, r"(?m)^\*\*v(\d+\.\d+\.\d+)\*\*", "`**vX.Y.Z**` banner")
+    return _read_every(path, "ts_sdk_banner")
 
 
 def _read_cargo_pin(path: Path) -> str:

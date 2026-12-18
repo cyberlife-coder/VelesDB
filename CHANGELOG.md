@@ -1718,16 +1718,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   workspace package (`pip install velesdb==X.Y.Z`, `docker pull
   …/velesdb:X.Y.Z`, `cargo install velesdb-cli --version X.Y.Z`) is a claim
   of the docs freshness guard (`install-command-core`) on every page it
-  sweeps, rewritten by the release. The command is read as the shell reads
-  it, token by token (`scripts/doc_install_pins.py`): a quoted requirement,
-  extras (`velesdb[server]==X.Y.Z`), flags, a second package on the line,
+  sweeps, in a fenced block or an inline code span, rewritten by the
+  release. The command is read as the shell reads it, token by token
+  (`scripts/doc_install_pins.py`): a quoted requirement, extras
+  (`velesdb[server]==X.Y.Z`), flags, a second package on the line,
   `--version` anywhere after `cargo install`, and the image of a
   `docker run` are each read, and a test holds that no page outside the
-  sweep pins an install command. A stamp is history only by what its own
-  line says (`scripts/doc_version_claims.py`, one owner for the guard, the
-  sync check and the bumpers): a sentence written beside a stamp neither
-  hides it nor excuses a stale copy of it. One locator, `current_matches`,
-  names the current occurrences for the writers and the readers.
+  sweep pins an install command.
+- **A line in a stamp's shape is current whatever words surround it**
+  (tooling, 2026-12-18). Whether such a line was history was inferred from
+  the words around it, and each reading failed somewhere: a sentence beside
+  a stamp hid it, a qualifier earlier on its line (`Since 8.0 the image
+  …`) hid a stale pin from every tool, the bumper asked about the text
+  before the version and rewrote floors (`**VelesDB version:** 8.1.0 or
+  later`), and a memory tag named as history in prose was refused and then
+  rewritten by the memory release. One table, `STAMP_SHAPES` in
+  `scripts/doc_version_claims.py`, now holds every stamp shape with a
+  named `version` group, and the stamp guard, `check-version-sync.py`, the
+  docs freshness guard and both bumpers read it; the bumper keeps no
+  pattern of its own for those shapes. A line in one is current except a
+  floor, known by the grammar at its version (`X or later`, `X+`, `>= X`,
+  `at least X`), and a line marked `<!-- veles:history -->`, which a page
+  writes where it names an older release on purpose. The stamp guard prints
+  how many lines are marked and refuses a marker on a line at the current
+  version or on one that holds no stamp shape. A `velesdb-memory-vX.Y.Z`
+  tag is a stamp only in a `git` command or a release URL; named in prose,
+  it is prose.
 - **The memory train has a bumper: `bump_version.py --memory X.Y.Z`**
   (tooling, 2026-12-18). `velesdb-memory` and its Node addon version on
   their own, and each memory release was done by hand. `scripts/bump_version.py

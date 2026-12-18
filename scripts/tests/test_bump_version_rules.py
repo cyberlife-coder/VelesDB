@@ -229,12 +229,12 @@ CASES = {
     ),
     'install_command_core': Case(
         3,
-        'pip install velesdb==1.2.3\n\ndocker pull ghcr.io/cyberlife-coder/velesdb:1.2.3\n\n'
-        'cargo install velesdb-cli --version 1.2.3\n\npip install velesdb-memory==1.2.3\n\n'
-        'Since 0.9.0, `pip install velesdb==0.9.0` works.\n',
-        'pip install velesdb==9.8.7\n\ndocker pull ghcr.io/cyberlife-coder/velesdb:9.8.7\n\n'
-        'cargo install velesdb-cli --version 9.8.7\n\npip install velesdb-memory==1.2.3\n\n'
-        'Since 0.9.0, `pip install velesdb==0.9.0` works.\n',
+        '```bash\npip install velesdb==1.2.3\n\ndocker pull ghcr.io/cyberlife-coder/velesdb:1.2.3\n\n'
+        'cargo install velesdb-cli --version 1.2.3\n\npip install velesdb-memory==1.2.3\n```\n\n'
+        'Since 0.9.0, `pip install velesdb==0.9.0` works. <!-- veles:history -->\n\npip install velesdb==1.2.3 in prose.\n',
+        '```bash\npip install velesdb==9.8.7\n\ndocker pull ghcr.io/cyberlife-coder/velesdb:9.8.7\n\n'
+        'cargo install velesdb-cli --version 9.8.7\n\npip install velesdb-memory==1.2.3\n```\n\n'
+        'Since 0.9.0, `pip install velesdb==0.9.0` works. <!-- veles:history -->\n\npip install velesdb==1.2.3 in prose.\n',
     ),
     'doc_last_updated_version': Case(
         1,
@@ -306,8 +306,10 @@ CASES = {
     ),
     'memory_git_tag': Case(
         2,
-        'git checkout velesdb-memory-v1.2.3, then velesdb-memory-v1.2.3 again; velesdb-v1.2.3 stays.\n',
-        'git checkout velesdb-memory-v9.8.7, then velesdb-memory-v9.8.7 again; velesdb-v1.2.3 stays.\n',
+        'git checkout velesdb-memory-v1.2.3, then the velesdb-memory-v1.2.3 tag in prose; velesdb-v1.2.3 stays.\n'
+        'https://github.com/cyberlife-coder/VelesDB/releases/tag/velesdb-memory-v1.2.3\n',
+        'git checkout velesdb-memory-v9.8.7, then the velesdb-memory-v1.2.3 tag in prose; velesdb-v1.2.3 stays.\n'
+        'https://github.com/cyberlife-coder/VelesDB/releases/tag/velesdb-memory-v9.8.7\n',
     ),
     'prose_memory_version': Case(
         2,

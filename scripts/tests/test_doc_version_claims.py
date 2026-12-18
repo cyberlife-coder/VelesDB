@@ -92,7 +92,7 @@ class InstallPinTests(unittest.TestCase):
     """An install command is read as a command, token by token (review r9 L-a)."""
 
     def versions(self, text: str) -> "list[str]":
-        return [m.group(1) for m in claims.claim_matches(INSTALL, text)]
+        return [m.group("version") for m in claims.claim_matches(INSTALL, text)]
 
     def test_every_pin_of_a_workspace_package_is_read(self):
         for command, expected in PINNED.items():
@@ -105,10 +105,10 @@ class InstallPinTests(unittest.TestCase):
                 self.assertEqual(self.versions(f"```bash\n{command}\n```\n"), [])
 
     def test_the_match_spans_the_version_on_its_own_line(self):
-        text = "docker run --rm \\\n  velesdb/velesdb:8.1.0\n"
+        text = "```\ndocker run --rm \\\n  velesdb/velesdb:8.1.0\n```\n"
         (m,) = claims.claim_matches(INSTALL, text)
-        self.assertEqual(text[m.start(1) : m.end(1)], "8.1.0")
-        self.assertEqual(text.count("\n", 0, m.start()), 1)
+        self.assertEqual(text[m.start("version") : m.end("version")], "8.1.0")
+        self.assertEqual(text.count("\n", 0, m.start()), 2)
 
     def test_a_release_rewrites_every_pin_of_a_command(self):
         sys.path.insert(0, str(SCRIPTS))

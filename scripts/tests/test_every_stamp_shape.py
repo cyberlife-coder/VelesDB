@@ -5,8 +5,9 @@ only: the `**VelesDB version:**` label, the `# Version:` TOML header, the
 `*Version X.Y.Z` guide banner, the `# Title — vX.Y.Z` heading and the
 `**vX.Y.Z**` SDK banner. A stale copy written under the real stamp was found
 by no locator, so no guard read it and every release left it behind. Each
-rule now rewrites every current match (history and floors left, as the
-docs freshness guard reads them), the version-sync reader reads every one,
+rule now rewrites every current match (a floor and a line marked
+`<!-- veles:history -->` left, `doc_version_claims.stamp_is_current`), the
+version-sync reader reads every one,
 and the stamp guard refuses a stale copy a diff adds. Each locator is
 anchored to its real shape: the title rule reads the page's H1 only, so a
 `## …(historical — vX.Y.Z)` heading is never one.
@@ -108,7 +109,12 @@ class InstallCommandTests(unittest.TestCase):
     def test_a_release_rewrites_every_current_install_command(self):
         for command in INSTALLS:
             with self.subTest(command=command):
-                text = f"{command}\n\nSince VelesDB 7.0.0: `pip install velesdb==7.0.0` was the first wheel.\n\n{command}\n"
+                # A command is read in code; the first wheel is history by
+                # its marker, never by the words around it (round 17).
+                text = (
+                    f"```bash\n{command}\n```\n\nSince VelesDB 7.0.0: `pip install velesdb==7.0.0` was the first wheel. "
+                    f"<!-- veles:history -->\n\n`{command}`\n"
+                )
                 rewritten = bump.release_rewrite(text, ROOT / SWEPT_PAGE, list(bump.SWEPT_FORMATS), "8.3.0", SOME_DAY)
                 self.assertEqual(rewritten, text.replace("8.2.0", "8.3.0"))
 
@@ -121,7 +127,7 @@ class InstallCommandTests(unittest.TestCase):
                 (root / "Cargo.toml").write_text('[workspace.package]\nversion = "8.2.0"\n', encoding="utf-8")
                 (root / "crates/velesdb-memory/Cargo.toml").write_text('version = "0.18.0"\n', encoding="utf-8")
                 (root / "docs").mkdir()
-                (root / "docs/page.md").write_text(f"{command.replace('8.2.0', '8.1.0')}\n", encoding="utf-8")
+                (root / "docs/page.md").write_text(f"```bash\n{command.replace('8.2.0', '8.1.0')}\n```\n", encoding="utf-8")
                 failures, _info = guard.guard_versions(root)
                 self.assertTrue(any("[install-command-core]" in failure for failure in failures), failures)
 

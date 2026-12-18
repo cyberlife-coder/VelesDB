@@ -667,6 +667,31 @@ def _dropped(root: Path, script: str, now: "dict[str, set | None]", then: "dict[
     ]
 
 
+def history_marker_violations(root: Path) -> "tuple[int, list[str]]":
+    """How many lines of the tree's pages are marked as history, and the markers refused.
+
+    A line in a stamp's shape is current whatever words surround it; one that
+    names an older release on purpose carries `<!-- veles:history -->`, and
+    the release leaves it. A marker is the author's word, so the count is
+    reported for review, and a marker is refused where it holds no stamp
+    shape or marks the current version of its train.
+    """
+    claims = BUMPER.load_claims()
+    memory = root / OWNING_MANIFESTS[MEMORY]
+    versions = {
+        claims.WORKSPACE: workspace_version(root),
+        claims.MEMORY: declared_version(memory.read_text(encoding="utf-8")) if memory.is_file() else None,
+    }
+    count, violations = 0, []
+    for rel in _tracked(root, "*.md"):
+        if VERSIONED_MD_EXCLUDE.search(rel) or not (root / rel).is_file():
+            continue
+        marked, refusals = claims.history_marks((root / rel).read_text(encoding="utf-8"), rel, versions)
+        count += marked
+        violations += [f"{rel}:{refusal}" for refusal in refusals]
+    return count, violations
+
+
 def diff_violations(root: Path, base: str) -> list[str]:
     verdict = owning_versions(root, base)
     swept = BUMPER.swept_pages(root)
@@ -691,6 +716,10 @@ def main(argv: "list[str] | None" = None) -> int:
     root = Path(args.root).resolve()
     violations = footer_violations(root, workspace_version(root))
     violations += hardcoded_assert_violations(root)
+    marked, refused = history_marker_violations(root)
+    violations += refused
+    if marked:
+        print(f"{marked} line{'' if marked == 1 else 's'} marked as history (`<!-- veles:history -->`): read them in review.")
     if args.base:
         try:
             violations += diff_violations(root, args.base)

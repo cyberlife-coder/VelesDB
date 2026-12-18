@@ -437,16 +437,18 @@ class MemoryTrainTests(unittest.TestCase):
             self.assertIn((rel, "applies_to_memory_stamp"), swept)
 
     #: r5 M2: a line naming a memory version as history, beside the current
-    #: line of the same format. Each writer moves the current one only.
+    #: line of the same format. Each writer moves the current one only. A
+    #: line in a stamp's shape is history by its marker (round 17); a tag
+    #: named in prose is no stamp at all.
     HISTORY = {
-        "crate_footer_stamp": "The `forget` tool was introduced in `velesdb-memory v0.14.1`.\n",
-        "node_readme_stamp": "The addon is published since `@wiscale/velesdb-memory-node@0.14.0`.\n",
+        "crate_footer_stamp": "The `forget` tool was introduced in `velesdb-memory v0.14.1`. <!-- veles:history -->\n",
+        "node_readme_stamp": "The addon is published since `@wiscale/velesdb-memory-node@0.14.0`. <!-- veles:history -->\n",
         "memory_git_tag": "The bug was fixed in the velesdb-memory-v0.14.1 tag.\n",
     }
     CURRENT = {
         "crate_footer_stamp": "`velesdb-memory v0.18.0` · Last updated: 2026-11-02 · [Report](x)\n",
         "node_readme_stamp": "`velesdb-node v0.18.0` (npm `@wiscale/velesdb-memory-node@0.18.0`) · Last updated: 2026-11-02\n",
-        "memory_git_tag": "Install from the velesdb-memory-v0.18.0 tag.\n",
+        "memory_git_tag": "Install from the tag: `git checkout velesdb-memory-v0.18.0`.\n",
     }
 
     def test_a_writer_leaves_a_line_that_names_a_memory_version_as_history(self) -> None:

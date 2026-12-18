@@ -203,15 +203,28 @@ class BumperLineTests(unittest.TestCase):
         # r7 L-1: a memory tag after a workspace name on the line was held to
         # the workspace ("it carries 0.19.0 where the workspace declares
         # 8.2.0"). The train is the locator's: the tag is the memory train's.
-        # The tag is named as history on its own line, before it (r9 M1).
+        # A tag is a stamp in a command or a release URL (round 17).
         rel = "docs/GPU.md"
-        line = "# GPU\n\n> Applies to: velesdb-core 8.2.0 · the loader was fixed in the velesdb-memory-v{} tag.\n"
-        for change in ({"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', rel: line.format("0.19.0")}, {rel: line.format("0.18.0")}):
+        line = "# GPU\n\n> Applies to: velesdb-core 8.2.0 · fetch the loader with `git checkout velesdb-memory-v{}`.\n"
+        release = {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', rel: line.format("0.19.0")}
+        self.assertEqual(self.verdict({rel: line.format("0.18.0")}, release), self.PASSED)
+        for change in ({rel: line.format("0.17.0")}, {rel: line.format("0.19.0")}):
             with self.subTest(change=change):
-                out = self.refused({rel: line.format("0.17.0")}, change)
+                out = self.refused({rel: line.format("0.18.0")}, change)
                 self.assertNotIn("where the workspace declares", out)
-        workspace = {"Cargo.toml": 'version = "8.3.0"\n', rel: line.format("0.17.0").replace("8.2.0", "8.3.0")}
-        self.assertEqual(self.verdict({rel: line.format("0.17.0")}, workspace), self.PASSED)
+        workspace = {"Cargo.toml": 'version = "8.3.0"\n', rel: line.format("0.18.0").replace("8.2.0", "8.3.0")}
+        self.assertEqual(self.verdict({rel: line.format("0.18.0")}, workspace), self.PASSED)
+
+    def test_a_tag_named_in_prose_after_a_workspace_name_is_prose(self):
+        # The r7 L-1 sentence as it was written: the tag names the release
+        # that fixed the loader, which is history; no rule reads it, and no
+        # wording had to be bent to keep it (round 17, review r10 M3).
+        rel = "docs/GPU.md"
+        line = "# GPU\n\n> Applies to: velesdb-core 8.2.0 · the velesdb-memory-v{} tag fixed the loader.\n"
+        release = {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n'}
+        self.assertEqual(self.verdict({rel: line.format("0.17.0")}, release), self.PASSED)
+        written = bump.release_rewrite(line.format("0.17.0"), ROOT / rel, bump.memory_page_formats((rel,), {rel}), "0.19.0", SOME_DAY)
+        self.assertEqual(written, line.format("0.17.0"))
 
     def test_prose_written_next_to_a_stamp_in_a_release_is_not_read(self):
         # r7 L-3: a release that also wrote a sentence right above the footer
