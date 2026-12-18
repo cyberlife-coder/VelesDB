@@ -64,7 +64,8 @@ from typing import NamedTuple
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from utf8_console import utf8_streams  # noqa: E402  (a sibling module, not a package)
+from git_paths import git_fields  # noqa: E402  (a sibling module, not a package)
+from utf8_console import utf8_streams  # noqa: E402
 
 #: The version is a dotted triple that is not part of a longer dotted run:
 #: `127.0.0.1` holds `127.0.0` and `0.0.1`, and an IPv4 address beside a
@@ -130,12 +131,10 @@ def _tracked(root: Path, pattern: str) -> list[str]:
     """The paths git tracks or would (untracked, not ignored: a local run reads
     a page not yet added) when root is a repo, else a filesystem walk that
     skips build/vendor dirs (the refusal-vector harness has no git)."""
-    proc = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard", "--", pattern],
-        capture_output=True, text=True, encoding="utf-8",
-    )
-    if proc.returncode == 0:
-        return [line for line in proc.stdout.splitlines() if line.strip()]
+    try:
+        return [name for name in git_fields(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", pattern) if name]
+    except subprocess.CalledProcessError:
+        pass
     suffix = pattern.lstrip("*")
     found: list[str] = []
     for path in sorted(root.rglob("*" + suffix)):
@@ -212,12 +211,6 @@ def load_pair_list(path: Path) -> set[tuple[str, str]]:
             raise ValueError(f"{path}: malformed line (want 'path literal'): {line!r}")
         entries.add((parts[0], parts[1]))
     return entries
-
-
-def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", "-C", str(root), *args], capture_output=True, text=True, encoding="utf-8", check=True
-    ).stdout
 
 
 def _version_at(root: Path, ref: str, manifest: str) -> str | None:
@@ -343,16 +336,15 @@ def _page(root: Path, names: "tuple[str, ...]", swept: "set[str]") -> Page:
 def changed_pages(root: Path, base: str) -> "list[tuple[str, ...]]":
     """The Markdown pages the diff changes, and the pages git does not track yet
     (not ignored); a renamed one comes with the name it had."""
-    listed = _git(root, "diff", "--name-status", "-z", "-M", "--diff-filter=d", base, "--", "*.md", "**/*.md")
-    fields = listed.split("\0")
+    fields = git_fields(root, "diff", "--name-status", "-z", "-M", "--diff-filter=d", base, "--", "*.md", "**/*.md")
     pages: "list[tuple[str, ...]]" = []
     at = 0
-    while at < len(fields) and fields[at]:
+    while at < len(fields):
         names = 2 if fields[at].startswith("R") else 1
         pages.append(tuple(fields[at + 1 : at + 1 + names]))
         at += 1 + names
-    untracked = _git(root, "ls-files", "-z", "--others", "--exclude-standard", "--", "*.md", "**/*.md").split("\0")
-    return pages + [(name,) for name in untracked if name]
+    untracked = git_fields(root, "ls-files", "-z", "--others", "--exclude-standard", "--", "*.md", "**/*.md")
+    return pages + [(name,) for name in untracked]
 
 
 def _base_text(root: Path, base: str, name: str) -> str:

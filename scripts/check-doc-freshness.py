@@ -66,6 +66,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 # The claim shapes, and the reading of history and floors the bumper and the
 # sync check share, live in a sibling module.
 from doc_version_claims import VERSION_CLAIMS, claim_matches, false_claim  # noqa: E402  (a sibling module, not a package)
+from git_paths import git_fields  # noqa: E402
 from utf8_console import utf8_streams  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -460,16 +461,9 @@ def tracked_files(root: Path) -> "set[str] | None":
     import subprocess
 
     try:
-        listing = subprocess.run(  # noqa: S603 - fixed argv, no shell
-            ["git", "-C", str(root), "ls-files"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=True,
-        ).stdout
+        return set(git_fields(root, "ls-files", "-z"))
     except (OSError, subprocess.CalledProcessError):
         return None
-    return {line for line in listing.splitlines() if line}
 
 
 def _is_tracked(relative: str, resolved: Path, tracked: "set[str]") -> bool:

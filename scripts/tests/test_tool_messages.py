@@ -1,4 +1,4 @@
-"""The version tools' refusals read whole, whatever the locale (review r9 nits).
+"""The version tools' refusals read whole, whatever the locale (review r9 nits, r10 N1).
 
 * Under `LC_ALL=C` with Python's UTF-8 overrides off and no
   `PYTHONIOENCODING`, a refusal holding `—` or a non-ASCII path crashed with
@@ -60,6 +60,36 @@ class OutputEncodingTests(unittest.TestCase):
         for script in TOOLS:
             with self.subTest(script=script):
                 self.assertIn("utf8_streams()", (SCRIPTS / script).read_text(encoding="utf-8"))
+
+
+class NonAsciiPathTests(unittest.TestCase):
+    """Review r10 N1: a page whose name is not ASCII, under an ASCII-only locale."""
+
+    PAGE = "docs/caf\u00e9.md"
+
+    def test_the_stamp_guard_reads_a_changed_page_with_a_non_ascii_name(self):
+        for after, code in (("Applies to: velesdb-core 8.1.0\n", 1), ("Applies to: velesdb-core 8.2.0\nMore.\n", 0)):
+            with self.subTest(after=after), tempfile.TemporaryDirectory() as directory:
+                repo = StampRepo(directory, {self.PAGE: "# Caf\n\nApplies to: velesdb-core 8.2.0\n"})
+                repo.write({self.PAGE: "# Caf\n\n" + after, "docs/na\u00efve.md": "# New\n"})
+                done = run("check-version-stamps.py", "--root", str(repo.root), "--base", "HEAD")
+                self.assertNotIn(b"Traceback", done.stderr, done.stderr.decode("utf-8", "replace"))
+                self.assertEqual(done.returncode, code, done.stdout.decode("utf-8", "replace"))
+
+    def test_both_guards_list_git_paths_through_one_helper(self):
+        for script in ("check-version-stamps.py", "check-doc-freshness.py"):
+            with self.subTest(script=script):
+                self.assertIn("from git_paths import git_fields", (SCRIPTS / script).read_text(encoding="utf-8"))
+
+    def test_the_freshness_guard_lists_a_non_ascii_name_as_the_file_system_names_it(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("check_doc_freshness_for_paths", SCRIPTS / "check-doc-freshness.py")
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        with tempfile.TemporaryDirectory() as directory:
+            repo = StampRepo(directory, {self.PAGE: "# Caf\n"})
+            self.assertIn(self.PAGE, guard.tracked_files(repo.root))
 
 
 class StaleTreeMessageTests(unittest.TestCase):

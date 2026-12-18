@@ -33,6 +33,8 @@ on:
       - 'scripts/doc_install_pins.py'
       # The output setup the guard shares with the version tools.
       - 'scripts/utf8_console.py'
+      # The git path listing it shares with the stamp guard.
+      - 'scripts/git_paths.py'
       - 'scripts/check-mcp-doc-contract.py'
       - 'scripts/tests/test_check_doc_freshness.py'
       - 'scripts/tests/test_doc_version_claims.py'

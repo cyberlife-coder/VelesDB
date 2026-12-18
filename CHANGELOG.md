@@ -1699,8 +1699,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The stamp guards decode git as UTF-8** (tooling, 2026-12-18). The stamp
   guard read `git show` and `git diff` with the locale's encoding: under the
   C locale it stopped on the `·` of a footer, and Windows' cp1252 would
-  garble it into false refusals. Every git read of the stamp guard, and the
-  file listing of the docs freshness guard, now decodes UTF-8, and the stamp
+  garble it into false refusals. Every git read of the stamp guard now
+  decodes page text as UTF-8, and both guards list paths through one helper
+  (`scripts/git_paths.py`): NUL-separated, unquoted, each name decoded as
+  the file system decodes it, so a page whose name is not ASCII is read
+  under an ASCII-only locale instead of stopping the guard. The stamp
   guard, the sync check, the docs freshness guard and the bumper print UTF-8
   through one setup (`scripts/utf8_console.py`), escaping what it cannot
   carry, so a refusal holding `—` is printed under an ASCII-only locale
