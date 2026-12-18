@@ -1538,7 +1538,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from its target. The new file is now created beside the config with its
   mode, and a symlinked config is refused by name (`refused: <path> is a
   symlink — refusing to touch it`), as the wizard refuses one; uninstall
-  leaves a symlinked config to be cleaned by hand.
+  leaves a symlinked config to be cleaned by hand. A symlinked Devin
+  `config.json` and an uninstalled config are named only when they hold a
+  velesdb-memory entry; uninstall rewrites only a config that holds one.
 - **`install-memory-daemon.sh|.ps1` sum up each client as it ended**
   (2026-12-18). The summary printed `<client>: wired` for every client not
   skipped, also one whose config was refused (not valid JSON, too deep to

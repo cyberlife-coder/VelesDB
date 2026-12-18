@@ -1293,15 +1293,15 @@ drop_stale_devin_entry() {
   local entry='.mcpServers["velesdb-memory"]'
   [ -f "$DEVIN_LEGACY_CONFIG" ] && [ -f "$DEVIN_CONFIG" ] || return 0
   jq -e "$entry" "$DEVIN_CONFIG" >/dev/null 2>&1 || return 0
-  if [ -L "$DEVIN_LEGACY_CONFIG" ]; then
-    set_outcome devin "$(outcome_of devin); stale entry left in $DEVIN_LEGACY_CONFIG — it is a symlink, refusing to touch it"
-    return 0
-  fi
   if ! jq empty "$DEVIN_LEGACY_CONFIG" >/dev/null 2>&1; then
     set_outcome devin "$(outcome_of devin); a stale velesdb-memory entry may remain in $DEVIN_LEGACY_CONFIG — it is not valid JSON; remove it by hand if it is there"
     return 0
   fi
   jq -e "$entry" "$DEVIN_LEGACY_CONFIG" >/dev/null 2>&1 || return 0
+  if [ -L "$DEVIN_LEGACY_CONFIG" ]; then
+    set_outcome devin "$(outcome_of devin); stale entry left in $DEVIN_LEGACY_CONFIG — it is a symlink, refusing to touch it"
+    return 0
+  fi
   cp "$DEVIN_LEGACY_CONFIG" "${DEVIN_LEGACY_CONFIG}.bak.$(date +%s)"
   if rewrite_json "$DEVIN_LEGACY_CONFIG" "del($entry)"; then
     set_outcome devin "$(outcome_of devin); its stale entry removed from $DEVIN_LEGACY_CONFIG"
@@ -1335,9 +1335,10 @@ do_uninstall() {
 
   if command -v jq >/dev/null 2>&1; then
     for cfg in "$DESKTOP_CONFIG" "$WINDSURF_CONFIG" "$DEVIN_CONFIG" "$DEVIN_LEGACY_CONFIG"; do
+      [ -f "$cfg" ] && jq -e '.mcpServers["velesdb-memory"]' "$cfg" >/dev/null 2>&1 || continue
       if [ -L "$cfg" ]; then
         echo -e "${YELLOW}⚠️  $cfg is a symlink — remove its velesdb-memory entry by hand${NC}"
-      elif [ -f "$cfg" ] && jq -e . "$cfg" >/dev/null 2>&1; then
+      else
         rewrite_json "$cfg" 'del(.mcpServers["velesdb-memory"])' || true
       fi
     done

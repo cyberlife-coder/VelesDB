@@ -9,11 +9,13 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import unittest
 from pathlib import Path
 from typing import Callable
 
-from scripts.tests.test_install_memory_daemon import POWERSHELL_INSTALLER, InstallerHarness
+from scripts.tests.test_install_memory_daemon import (POWERSHELL_INSTALLER, REPO_ROOT, SHELL_INSTALLER,
+                                                      InstallerHarness)
 
 
 class PowerShellUninstallTests(InstallerHarness):
@@ -269,6 +271,38 @@ class ShellJsonFileTests(InstallerHarness):
         self.assertTrue(self.windsurf.is_symlink() and (self.devin / "config.json").is_symlink())
         self.assertEqual((real / "windsurf.json").read_text(encoding="utf-8"), "{}")
         self.assertEqual(json.loads((real / "devin.json").read_text(encoding="utf-8")), self.legacy)
+
+    def link(self, path: Path, document: dict) -> Path:
+        """PATH made a symlink to a file holding DOCUMENT; that file."""
+        target = self.root / "real" / f"{path.parent.name}-{path.name}"
+        target.parent.mkdir(exist_ok=True)
+        target.write_text(json.dumps(document), encoding="utf-8")
+        path.symlink_to(target)
+        return target
+
+    def test_a_symlinked_legacy_file_without_our_entry_is_no_concern(self) -> None:
+        self.link(self.devin / "config.json", {"theme": "dark", "mcpServers": {"other": {"command": "o"}}})
+        self.windsurf.write_text("{}", encoding="utf-8")
+        result = self.run_shell(self.environment())
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("symlink", result.stdout)
+        self.assertNotIn("stale", result.stdout)
+
+    def test_the_uninstall_names_a_symlinked_config_only_when_it_holds_our_entry(self) -> None:
+        for tool in ("systemctl", "launchctl", "claude"):  # nothing of the account's own is reached
+            self._write_executable(tool, "#!/bin/sh\nexit 1\n")
+        ours = {"mcpServers": {"velesdb-memory": {"url": "https://127.0.0.1:18090/mcp"}}}
+        targets = {self.windsurf: (self.link(self.windsurf, ours), ours),
+                   self.devin / "config.json": (self.link(self.devin / "config.json", {"theme": "dark"}),
+                                                {"theme": "dark"})}
+        result = subprocess.run(["bash", str(SHELL_INSTALLER), "--uninstall"], cwd=REPO_ROOT, env=self.environment(),
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"{self.windsurf} is a symlink — remove its velesdb-memory entry by hand", result.stdout)
+        self.assertNotIn(f"{self.devin / 'config.json'} is a symlink", result.stdout)
+        for link, (target, document) in targets.items():
+            self.assertTrue(link.is_symlink(), link)
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8")), document, link)
 
 
 if __name__ == "__main__":
