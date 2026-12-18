@@ -181,7 +181,7 @@ def test_match_query_refuses_a_select_by_name_before_the_engine(store):
 
     assert str(refused.value) == (
         "match_query() runs MATCH statements only, and this one is a SELECT: "
-        "run it through query() or velesql(), whichever this store has"
+        "run it through query()"
     )
     assert store.query("SELECT * FROM docs LIMIT 5") is not None
 

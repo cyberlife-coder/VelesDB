@@ -334,104 +334,89 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **BREAKING — LangChain, LlamaIndex: a VelesQL method runs read statements
   on the store's own collection, and says so on every `velesdb`**
-  (integrations, 2026-12-14). `query()` (LangChain) and `velesql()`
-  (LlamaIndex) handed any statement to `Collection.query`. On the published
-  8.2.0 wheel that ran `DELETE`, `UPDATE` and `DROP COLLECTION` from a method
-  documented as returning documents and answered `[]`; an aggregate came
-  back as the collection's points (the tests skipped there); and on every
-  binding a `FROM other_collection` was answered from the store's own
-  collection, as was `contains_text_search("other_collection", ...)`.
+  (integrations, 2026-12-14). `query()` (LangChain), `velesql()`
+  (LlamaIndex), `match_query()` and `explain()` handed any statement to the
+  collection. On the published 8.2.0 wheel that ran `DELETE`, `UPDATE` and
+  `DROP COLLECTION` from a method documented as returning documents and
+  answered `[]`, `explain()` planned them, and an aggregate came back as the
+  collection's points; on every binding a `FROM other_collection` was
+  answered from the store's own collection, as was
+  `contains_text_search("other_collection", ...)`.
   After: the statement is parsed first, by the engine's grammar
-  (`velesdb_common.statements`, one owner for both adapters). A statement
-  that writes or changes the schema, one that is neither a `SELECT` nor a
-  `MATCH` (`SHOW`, `DESCRIBE`, `EXPLAIN`, `FLUSH`, `TRAIN`), and a
-  statement that may read another collection than the store's are refused
-  with a `ValueError` before anything runs, by every read method alike:
-  `query()` (LlamaIndex `velesql()`), `match_query()`, `aggregate()` and
-  `explain()` take one admission (review r6: `explain()` and
-  `match_query()` checked collections only, so `explain()` planned a
-  `DELETE` or a `DROP COLLECTION`), and an `EXPLAIN` is refused by name
-  (`explain()` adds its own). The admission takes the kinds each method
-  runs (`query()` / `velesql()` and `explain()`: `SELECT` and `MATCH`;
-  `match_query()`: `MATCH`; `aggregate()`: `SELECT`), and every refusal
-  names that method's own kinds; a read of another kind is refused by name
-  before the engine (review r7: every refusal said "SELECT and MATCH", and
-  `match_query("SELECT ...")` reached the engine, which answered "Query is
-  not a MATCH query"). `velesdb_common.statements.admit_read_statement` and
-  `run_read_statement` take that as a required `runs=` keyword. Where the installed `velesdb`'s
-  parse names the collections a statement reads
-  (`ParsedStatement.read_collections()`), that list is the one verdict and
-  every collection in it must be the store's own, as must the `FROM`; an
-  answer that is not a list of non-empty names, a `read_collections` that
-  is not a method, and one that raises are refused by name (review r5: a
-  `str` answer was read letter by letter, and `[]` or `[None]` admitted
-  `FROM other`). It is then the only own-collection verdict: no rule of
-  the fallback applies. An aggregate is told from a read by the binding's
-  `ParsedStatement.has_aggregation()` where it has one, validated the same
-  way (a method answering `True` or `False`), and the statement is then not
-  lexed to classify it. The lexer reads no comment, and no context-free one
-  could: `--` is a comment in one place and part of an edge arrow (`<--`)
-  inside a graph pattern in another (review r6 and r7: a quote inside a
-  comment left the lexer without tokens, and the tokenless rule took a
-  plain column `Count` for `COUNT(*)` — the parse names both `Count`; a
-  lexer that skipped `--` read `MATCH (a)<--(b)` as `MATCH (a)<`). So it
-  refuses a text holding `--` or `/*`, and serves only where comments never
-  reach it: the fallback below refuses those marks before it lexes, and
-  without `has_aggregation()` a statement that selects a column named like
-  an aggregate and cannot be lexed is refused by name ("cannot be
-  classified"), never guessed at.
-  No published wheel has it yet. Otherwise, on 8.2.0 and the binding built from this tree today, the
-  collections are read fail-closed. That fallback does not read comments: a
-  `--` or a `/*` anywhere in the text — a comment, an edge arrow such as
-  `<--`, or inside a literal or a name — is refused before anything else
-  (review r5: the grammar reads `-->` as a comment, and a quote inside one
-  hid the next line, a `JOIN` or a subquery on another collection, from a
-  check that read `-->` as an arrow). The rest is read from the statement's
-  tokens (`velesdb_common.statements.lex`: `'...'` literals with `''`,
-  `"..."` and backtick-quoted names; a `--` comment cannot reach it), never from
-  its text: a `FROM` or a `MATCH` node annotation (`(a@name)`)
-  naming another collection; every construct whose collections the parse
-  does not name on any binding, whatever they name, the store's own
-  included — a `JOIN` (also when the parse's `has_joins()` or `join_count`
-  reports one), a `UNION`, `INTERSECT` or `EXCEPT`, and a subquery
-  (any `SELECT` past the statement's own: `WHERE n < (SELECT COUNT(*) FROM
-  other ...)` read the other collection's values into the answer); and a
-  `_collection` parameter. The grammar matches its keywords without a word
-  boundary (`UNIONSELECT` is `UNION` then `SELECT`; `DESCUNION`, `trueUNION`
-  and `LEFTJOIN` end a clause and start a compound query or a join), so a
-  bare word that holds `SELECT`, `UNION`, `INTERSECT`, `EXCEPT` or `JOIN`
-  is refused too. The message names the backtick escape (`` `selected` ``)
-  for a column, property or `AS` alias name only: VelesQL has no quoted
-  form for a label, a relationship type, a node alias, an `@collection` or
-  a `similarity()` field (review r5: the message promised one, and the
-  quoted statement did not parse), so for those it names
-  `Database.execute_query`. `SELECT EDGES` is refused as not supported here,
-  read from the statement's real head (`SELECTEDGES`, `SELECT EDGESFROM`,
-  and after `LET` clauses alike)
-  (it reads edges, not points). `match_query()` and `explain()` refuse the
-  same collections. A word inside a literal or a quoted name
-  (``WHERE `union` = 1``, `tag = 'union'`) is not a clause and is
-  admitted. An aggregate returns its rows — as `Document`s from
-  LangChain's `query()`, as dicts from the new `aggregate()` of both
-  stores — and where the installed wheel answers it with points, or
-  answers an aggregate without `GROUP BY` with no row (8.2.0 does for one
-  that matches no point; it always has exactly one row, `COUNT(*)` being 0),
-  a `RuntimeError` says so instead of returning them or `[]`; LlamaIndex's
-  `velesql()` refuses an aggregate on every binding and names
-  `store.aggregate`.
+  (`velesdb_common.statements`, one owner for both adapters), and refused
+  with a `ValueError` before anything runs when it writes or changes the
+  schema, is neither a `SELECT` nor a `MATCH` (`SHOW`, `DESCRIBE`, `FLUSH`,
+  `TRAIN`), is an `EXPLAIN` (`explain()` adds its own), is a `SELECT EDGES`
+  (it reads edges, not points; read from the statement's real head:
+  `SELECTEDGES`, `SELECT EDGESFROM`, after `LET` clauses, before a trailing
+  comment), or may read another collection than the store's. Each method
+  runs its own kinds — `query()` / `velesql()` and `explain()`: `SELECT`
+  and `MATCH`; `match_query()`: `MATCH`; the new `aggregate()`: a `SELECT`
+  that aggregates — and every refusal opens with the method and those kinds
+  (`match_query() runs MATCH statements only, and this one is a SELECT: run
+  it through query()`), naming the store's own method for the other kind.
+  `velesdb_common.statements.admit_read_statement` and `run_read_statement`
+  take the kinds as a required `runs=` keyword.
+  Which collections a statement reads: where the installed `velesdb`'s
+  parse names them (`ParsedStatement.read_collections()`), that list is the
+  one verdict — every collection in it, and the `FROM`, must be the store's
+  own; an answer that is not a list of non-empty names, a
+  `read_collections` that is not a method, and one that raises are refused
+  by name. No published wheel has it yet. Otherwise (8.2.0) the collections
+  are read fail-closed, from the statement's tokens
+  (`velesdb_common.statements.lex`: `'...'` literals with `''`, `"..."` and
+  backtick-quoted names), never from its text. That fallback does not read
+  comments: `--` is a comment in one place and part of an edge arrow
+  (`<--`) inside a graph pattern in another, so a `--` or a `/*` outside a
+  literal and a quoted name is refused by name and offset before anything
+  else; inside one it is text, as the grammar reads it, and is admitted.
+  Refused there whatever they name, the store's own included: a `FROM` or a
+  `MATCH` node annotation (`(a@name)`) naming another collection, a `JOIN`
+  (also when the parse's `has_joins()` or `join_count` reports one), a
+  `UNION`, `INTERSECT` or `EXCEPT`, a subquery (any `SELECT` past the
+  statement's own: `WHERE n < (SELECT COUNT(*) FROM other ...)` read the
+  other collection's values into the answer), and a `_collection`
+  parameter. The grammar matches its keywords without a word boundary
+  (`UNIONSELECT` is `UNION` then `SELECT`; `DESCUNION` and `LEFTJOIN` end a
+  clause and start a compound query or a join), so a bare word that holds
+  `SELECT`, `UNION`, `INTERSECT`, `EXCEPT` or `JOIN` is refused too; the
+  message names the backtick escape (`` `selected` ``) for a column,
+  property or `AS` alias name, and `Database.execute_query` for a label, a
+  relationship type, a node alias, an `@collection` or a `similarity()`
+  field, which have no quoted form. A word inside a literal or a quoted
+  name (``WHERE `union` = 1``, `tag = 'union'`) is not a clause.
+  An aggregate is told from a search by the engine's verdict where the
+  parse gives one (`ParsedStatement.is_aggregation()`, validated the same
+  way: a method answering `True` or `False`). Otherwise the engine's rule
+  is applied with the parse's predicates: a `GROUP BY` on a vector search
+  (`NEAR`, `NEAR_FUSED`, `SPARSE_NEAR`) groups the search's scored points
+  and runs through `query()` / `velesql()`, one point per group; any other
+  `GROUP BY` aggregates; and a column the parser names like an aggregate
+  (`COUNT(*)` and a column `Count` are both `Count`) is read from the
+  tokens. Where a `--` keeps the tokens from telling (a `velesdb` with
+  `read_collections()` but not `is_aggregation()`), `query()` and
+  `velesql()` refuse the statement ("cannot be classified") and name
+  `aggregate()`, which runs it and returns the values the engine answers.
+  An aggregate returns its rows — as `Document`s from LangChain's
+  `query()`, as dicts from `aggregate()` of both stores — and where the
+  installed wheel answers it with points (8.2.0 does), or answers an
+  aggregate without `GROUP BY` with no row (it always has exactly one,
+  `COUNT(*)` being 0), a `RuntimeError` says so instead of returning them
+  or `[]`. LlamaIndex's `velesql()` refuses an aggregate on every binding
+  and names `aggregate()`; `aggregate()` refuses a statement that returns
+  points and names `query()` / `velesql()`.
   **What to change:** run DDL and DML, `SELECT EDGES`, a `JOIN`, a
   compound query, a subquery and a `MATCH` annotating another collection
   through `velesdb.Database.execute_query`; backtick-quote a column,
   property or `AS` alias name that holds `SELECT`, `UNION`, `INTERSECT`,
   `EXCEPT` or `JOIN`, and run a statement whose label, relationship type,
-  node alias or `similarity()` field holds one through `execute_query`; on a `velesdb`
-  without `read_collections()` (8.2.0), drop every `--` comment and run a
-  statement that needs a `--` or `/*` (a `MATCH` with `<--`, a literal
-  holding one) through `Database.execute_query`; drop a `_collection`
-  parameter; read a plan with `explain()`; put the
-  store's own collection name in `FROM` (and in
-  `contains_text_search(collection, ...)`); read a LlamaIndex aggregate with
-  `store.aggregate(query, params)` instead of `store.client.execute_query`.
+  node alias or `similarity()` field holds one through `execute_query`; on a
+  `velesdb` without `read_collections()` (8.2.0), drop every `--` comment
+  and run a `MATCH` with `<--` through `Database.execute_query`; drop a
+  `_collection` parameter; read a plan with `explain()`; put the store's
+  own collection name in `FROM` (and in `contains_text_search(collection,
+  ...)`); read a LlamaIndex aggregate with `store.aggregate(query, params)`
+  instead of `store.client.execute_query`.
 
 - **CI: each Python integration suite runs in an environment of its own, and
   `pip check` is part of the job** (tooling, 2026-12-14). The propagation

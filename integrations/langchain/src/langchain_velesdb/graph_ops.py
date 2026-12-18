@@ -50,12 +50,15 @@ class GraphOpsMixin(GraphOpsBase):
 
         Raises:
             SecurityError: If query fails validation.
-            ValueError: If the store's collection does not exist yet, if
-                the statement writes or changes the schema (``INSERT``,
-                ``UPDATE``, ``DELETE``, DDL — those run through
-                ``Database.execute_query``) or is neither a ``SELECT`` nor
-                a ``MATCH``, or if it may read another collection than the
-                store's (:func:`velesdb_common.statements.admit_collections`).
+            ValueError: If the store's collection does not exist yet, or
+                the statement does not parse, is neither a ``SELECT`` nor
+                a ``MATCH`` (a write or a schema change — those run through
+                ``Database.execute_query`` — ``SELECT EDGES``, an
+                ``EXPLAIN``), may read another collection than the store's
+                (:func:`velesdb_common.statements.admit_collections`),
+                holds a ``--`` this binding cannot read, selects a column
+                named like an aggregate that this binding cannot classify,
+                or its ``params`` hold ``_collection``.
             RuntimeError: If the statement is an aggregate and the
                 installed ``velesdb`` answers it with points (the
                 published 8.2.0 wheel does).
@@ -82,18 +85,19 @@ class GraphOpsMixin(GraphOpsBase):
         Raises:
             SecurityError: If query fails validation.
             ValueError: If the store's collection does not exist yet, or
-                the statement is refused as every read method refuses it
-                (:func:`velesdb_common.statements.admit_read_statement`: a
-                write, a schema change, neither a ``SELECT`` nor a
-                ``MATCH``, ``SELECT EDGES``, an ``EXPLAIN``, a statement
-                that may read another collection than the store's — a
-                subquery, a ``MATCH`` node annotation naming another
-                collection — or ``params`` holding ``_collection``, which
-                would run it on another collection).
+                the statement does not parse, is not a ``MATCH`` (a
+                ``SELECT`` is named with the method that runs it; a write,
+                a schema change, ``SELECT EDGES``, an ``EXPLAIN``), may
+                read another collection than the store's (a ``MATCH`` node
+                annotation naming another collection, a subquery), holds a
+                ``--`` this binding cannot read, or its ``params`` hold
+                ``_collection``, which would run it on another collection.
         """
         refuse_unknown_kwargs("match_query", kwargs, MATCH_OPTIONS)
         validate_query(query_str)
-        admit_read_statement("match_query", query_str, self.collection_name, params, runs=MATCH_ONLY)
+        admit_read_statement(
+            "match_query", query_str, self.collection_name, params, runs=MATCH_ONLY, selects_with=self._SELECTS_WITH
+        )
         collection = self._statement_collection()
         results = collection.match_query(query_str, params=params, **kwargs)
         documents: List[Document] = []

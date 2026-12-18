@@ -12,7 +12,8 @@ so ``--> '`` opened a literal for the lexer inside the engine's comment, and
 the next line (a ``UNION``, a ``JOIN``, a subquery, an ``@other``) was hidden
 from the check while the engine ran it: LangChain ``query()`` returned the
 other collection's points. The fallback no longer reads comments: a ``--``
-or ``/*`` anywhere is refused before the statement is lexed.
+or ``/*`` outside a literal or a quoted name is refused before the statement
+is lexed.
 """
 
 from __future__ import annotations
@@ -187,13 +188,11 @@ HIDDEN = [
     "MATCH (a) WHERE a.n <-- '\n 5 AND a.y = (SELECT COUNT(*) FROM other) RETURN a -- '",
     "MATCH (a)-[:R]->(b) --> '\n WHERE b.y = (SELECT COUNT(*) FROM other) RETURN a -- '",
 ]
-#: Refused too: the fallback cannot tell these from the ones above.
+#: Refused too: the fallback cannot tell these from the ones above. A mark
+#: inside a literal or a quoted name is text (test_statement_literal_marks.py).
 OVER_REFUSED = [
     ("SELECT * FROM docs LIMIT 5 -- a note", "--"),
-    ("SELECT * FROM docs WHERE t = 'a--b' LIMIT 5", "--"),
     ("MATCH (a)<--(b) RETURN a LIMIT 5", "--"),
-    ("SELECT * FROM docs WHERE t = '/* x */' LIMIT 5", "/*"),
-    ("SELECT * FROM docs WHERE `a/*b` = 1 LIMIT 5", "/*"),
 ]
 
 
@@ -208,7 +207,7 @@ def _refusal(check) -> str:
     [(statement, "--") for statement in HIDDEN] + OVER_REFUSED,
     ids=[f"hidden-{index}" for index in range(len(HIDDEN))] + [f"over-{index}" for index in range(len(OVER_REFUSED))],
 )
-def test_a_dash_dash_or_a_slash_star_anywhere_is_refused_before_lexing(statement, mark):
+def test_a_dash_dash_outside_a_literal_is_refused_before_lexing(statement, mark):
     _parses(statement)
 
     for check in (
@@ -216,8 +215,8 @@ def test_a_dash_dash_or_a_slash_star_anywhere_is_refused_before_lexing(statement
         lambda: admit_collections("match_query", statement, OWN),
     ):
         message = _refusal(check)
-        assert message.startswith("query() runs on this store's collection 'docs'") or message.startswith(
-            "match_query() runs on this store's collection 'docs'"
+        assert message.startswith("query() runs SELECT and MATCH statements on this store's collection 'docs'") or (
+            message.startswith("match_query() runs on this store's collection 'docs'")
         )
         assert f"the statement holds {mark!r} at offset {statement.index(mark)}" in message
         assert "Database.execute_query" in message and "read_collections()" in message

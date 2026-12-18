@@ -137,7 +137,7 @@ def test_a_from_that_names_another_collection_is_refused():
 
     assert collection.asked == []
     assert str(refusal.value) == (
-        "query() runs on this store's collection 'docs', and the statement "
+        "query() runs SELECT and MATCH statements on this store's collection 'docs', and the statement "
         "names 'other': open a store on that collection to read it"
     )
 

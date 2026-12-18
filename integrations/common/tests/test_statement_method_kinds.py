@@ -31,7 +31,7 @@ METHODS = [
     ("aggregate", SELECT_ONLY, "SELECT"),
 ]
 READS = {"SELECT": "SELECT * FROM docs LIMIT 5", "MATCH": "MATCH (a) RETURN a LIMIT 5"}
-ELSEWHERE = {"SELECT": "query() or velesql(), whichever this store has", "MATCH": "match_query()"}
+ELSEWHERE = {"SELECT": "query()", "MATCH": "match_query()"}
 REFUSED = [
     ("DELETE FROM docs WHERE id = 1", "this one writes"),
     ("DROP COLLECTION docs", "this one changes the schema"),

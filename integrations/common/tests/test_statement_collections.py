@@ -16,6 +16,7 @@ import pytest
 import velesdb
 
 from velesdb_common.statements import (  # noqa: E402
+    MATCH_ONLY,
     READ,
     SELECT_AND_MATCH,
     admit_read_statement,
@@ -44,7 +45,7 @@ def test_a_statement_reading_a_collection_the_parse_does_not_name_is_refused(sta
         admit_read_statement("query", statement, "docs", runs=SELECT_AND_MATCH)
 
     message = str(refusal.value)
-    assert message.startswith(f"query() runs on this store's collection 'docs', and a {word}")
+    assert message.startswith(f"query() runs SELECT and MATCH statements on this store's collection 'docs', and a {word}")
     assert "Database.execute_query" in message
 
 
@@ -63,8 +64,8 @@ def test_a_word_in_a_literal_or_a_quoted_name_is_not_a_clause(statement):
 
 @pytest.mark.parametrize("params", [{"_collection": "other"}, {"_collection": "docs", "v": 1}])
 def test_a_collection_parameter_is_refused(params):
-    with pytest.raises(ValueError, match=r"match_query\(\) runs on this store's collection 'docs'.*'_collection'"):
-        refuse_collection_param("match_query", params, "docs")
+    with pytest.raises(ValueError, match=r"match_query\(\) runs MATCH statements on this store's collection 'docs'.*'_collection'"):
+        refuse_collection_param("match_query", params, "docs", runs=MATCH_ONLY)
 
 
 @pytest.mark.parametrize("params", [None, {}, {"v": [1.0, 0.0]}])

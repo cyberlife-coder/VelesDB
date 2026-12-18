@@ -69,8 +69,13 @@ def test_an_aggregate_returns_its_rows_or_says_the_wheel_cannot(store, answers_a
 
 
 def test_aggregate_refuses_a_statement_that_returns_points(store):
-    with pytest.raises(ValueError, match="aggregate\\(\\) runs COUNT, SUM, AVG, MIN, MAX and GROUP BY"):
+    with pytest.raises(ValueError) as refused:
         store.aggregate("SELECT * FROM docs LIMIT 5")
+
+    assert str(refused.value) == (
+        "aggregate() runs SELECT statements that aggregate (COUNT, SUM, AVG, MIN, MAX "
+        "or GROUP BY) only, and this one returns points: run it through query()"
+    )
 
 
 def test_contains_text_search_refuses_another_collection_s_name(store):

@@ -30,6 +30,9 @@ class GraphOpsMixin(GraphOpsBase):
           ``None``; never creates one
     """
 
+    #: This store runs a ``SELECT`` that returns points through ``velesql()``.
+    _SELECTS_WITH = "velesql"
+
     def velesql(
         self,
         query_str: str,
@@ -51,23 +54,31 @@ class GraphOpsMixin(GraphOpsBase):
 
         Raises:
             SecurityError: If query fails validation.
-            ValueError: If the store's collection does not exist yet; if
+            ValueError: If the store's collection does not exist yet, or
                 the statement is an aggregate (``COUNT``, ``SUM``, ``AVG``,
-                ``MIN``, ``MAX`` or ``GROUP BY``), whose rows are values,
-                not nodes with a similarity — :meth:`aggregate` returns
-                them; if it writes or changes the schema (those run through
-                ``Database.execute_query``) or is neither a ``SELECT`` nor
-                a ``MATCH``; or if it may read another collection than the
-                store's (:func:`velesdb_common.statements.admit_collections`).
+                ``MIN``, ``MAX`` or ``GROUP BY`` — a ``GROUP BY`` on a
+                vector search is a grouped search, which runs here), whose
+                rows are values, not nodes with a similarity —
+                :meth:`aggregate` returns them; does not parse; is neither
+                a ``SELECT`` nor a ``MATCH`` (a write or a schema change —
+                those run through ``Database.execute_query`` — ``SELECT
+                EDGES``, an ``EXPLAIN``); may read another collection than
+                the store's
+                (:func:`velesdb_common.statements.admit_collections`);
+                holds a ``--`` this binding cannot read; selects a column
+                named like an aggregate that this binding cannot classify;
+                or its ``params`` hold ``_collection``.
         """
         refuse_unknown_kwargs("velesql", kwargs)
         validate_query(query_str)
-        statement = admit_read_statement("velesql", query_str, self.collection_name, params, runs=SELECT_AND_MATCH)
+        statement = admit_read_statement(
+            "velesql", query_str, self.collection_name, params, runs=SELECT_AND_MATCH, selects_with=self._SELECTS_WITH
+        )
         if statement.kind == AGGREGATE:
             raise ValueError(
-                "velesql() returns nodes, and an aggregate (COUNT, SUM, AVG, MIN, "
-                "MAX or GROUP BY) returns rows of values: read them with "
-                "store.aggregate(query_str, params)"
+                "velesql() runs SELECT and MATCH statements that return nodes, and this one is "
+                "an aggregate (COUNT, SUM, AVG, MIN, MAX or GROUP BY), whose rows are values: "
+                "run it through aggregate()"
             )
         _kind, results = self._run_statement("velesql", query_str, params, SELECT_AND_MATCH)
         return self._build_query_result(
@@ -95,18 +106,19 @@ class GraphOpsMixin(GraphOpsBase):
         Raises:
             SecurityError: If query fails validation.
             ValueError: If the store's collection does not exist yet, or
-                the statement is refused as every read method refuses it
-                (:func:`velesdb_common.statements.admit_read_statement`: a
-                write, a schema change, neither a ``SELECT`` nor a
-                ``MATCH``, ``SELECT EDGES``, an ``EXPLAIN``, a statement
-                that may read another collection than the store's — a
-                subquery, a ``MATCH`` node annotation naming another
-                collection — or ``params`` holding ``_collection``, which
-                would run it on another collection).
+                the statement does not parse, is not a ``MATCH`` (a
+                ``SELECT`` is named with the method that runs it; a write,
+                a schema change, ``SELECT EDGES``, an ``EXPLAIN``), may
+                read another collection than the store's (a ``MATCH`` node
+                annotation naming another collection, a subquery), holds a
+                ``--`` this binding cannot read, or its ``params`` hold
+                ``_collection``, which would run it on another collection.
         """
         refuse_unknown_kwargs("match_query", kwargs, MATCH_OPTIONS)
         validate_query(query_str)
-        admit_read_statement("match_query", query_str, self.collection_name, params, runs=MATCH_ONLY)
+        admit_read_statement(
+            "match_query", query_str, self.collection_name, params, runs=MATCH_ONLY, selects_with=self._SELECTS_WITH
+        )
         collection = self._statement_collection()
         results = collection.match_query(query_str, params=params, **kwargs)
         nodes: List[TextNode] = []

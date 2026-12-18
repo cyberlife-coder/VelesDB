@@ -225,7 +225,7 @@ def test_a_read_collections_that_is_not_a_method_is_refused_by_name(monkeypatch,
 # "unterminated literal". The engine's list is the only own-collection
 # verdict; a statement the lexer cannot read is classified from the parse.
 # (How an aggregate is told from a read, comment or not, is
-# test_statement_engine_aggregation.py: the engine's has_aggregation().)
+# test_statement_engine_aggregation.py: the engine's is_aggregation().)
 ENGINE_ADMITS = [
     ("SELECT * FROM docs LIMIT 5 --> don't", READ),
     ("SELECT * FROM docs WHERE x <-- it's\n 5", READ),
@@ -264,5 +264,5 @@ def test_without_tokens_a_column_named_like_an_aggregate_is_refused(engine_reads
             check()
         message = str(refused.value)
         assert "'Count'" in message and "cannot be classified" in message
-        assert "Database.execute_query" in message
+        assert "run it through aggregate()" in message and "Database.execute_query" not in message
     assert classify("SELECT name FROM docs").kind == READ

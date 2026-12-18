@@ -521,9 +521,10 @@ no row at all: on it `aggregate()` raises a `RuntimeError` that says so,
 because neither is the answer (such an aggregate always has exactly one
 row).
 
-`velesql()` and `aggregate()` run `SELECT` and `MATCH` statements on the
-store's own collection. A statement is parsed by the engine's grammar
-first. Which collections it reads is then decided one of two ways:
+Every statement method runs on the store's own collection: `velesql()` and
+`explain()` run `SELECT` and `MATCH` statements, `match_query()` `MATCH`
+statements only, and `aggregate()` `SELECT` statements that aggregate only.
+A statement is parsed by the engine's grammar first. Which collections it reads is then decided one of two ways:
 
 - where the installed `velesdb`'s parse names them
   (`ParsedStatement.read_collections()`), that list is the one verdict:
@@ -564,19 +565,33 @@ by "a collection the parse names that is not the store's"):
   relationship type, a node alias, an `@collection` or a `similarity()`
   field, so a statement with such a name runs through
   `Database.execute_query` (or on a `velesdb` with `read_collections()`);
-- a `--` or a `/*` anywhere in the statement — a comment, an edge arrow
-  such as `<--` in a `MATCH`, or inside a literal or a name: the fallback
-  does not read comments (a `-->` is one, and a quote inside it could hide
-  the next line from a reader that tried), so it refuses them wherever they
-  stand. Run such a statement through `Database.execute_query`, or use a
+- a `--` or a `/*` outside a `'literal'` and a quoted name — a comment, or
+  an edge arrow such as `<--` in a `MATCH`: the fallback does not read
+  comments, so it refuses them where they stand. Inside a literal or a
+  quoted name they are text, as the grammar reads them, and are admitted.
+  Run such a statement through `Database.execute_query`, or use a
   `velesdb` whose parse has `read_collections()`;
 - a `_collection` parameter.
 
-Every read method takes one admission, given the statement kinds it runs:
-`velesql()` and `explain()` run `SELECT` and `MATCH`, `match_query()` a
-`MATCH`, `aggregate()` a `SELECT`. A read of another kind is refused by
-name before the engine (`match_query()` sends a `SELECT` to `velesql()`), and
-every refusal names the method's own kinds. An `EXPLAIN` is refused by
+Every read method takes one admission, given the statement kinds it runs.
+A read of another kind is refused by name before the engine, naming the
+method that runs it (`match_query()` sends a `SELECT` to `velesql()`, `aggregate()` a
+statement that returns points to `velesql()`), and every refusal opens with
+the method and its own kinds (`match_query() runs MATCH statements only,
+and this one ...`).
+
+An aggregate is told from a search by the engine's own verdict where the
+installed `velesdb`'s parse gives one (`ParsedStatement.is_aggregation()`).
+Otherwise the engine's rule is applied with the parse's predicates: a
+`GROUP BY` on a vector search (`NEAR`, `NEAR_FUSED`, `SPARSE_NEAR`) groups
+the search's scored points, one per group, so it is a search and runs
+through `velesql()`; any other `GROUP BY` aggregates; and a column the parser
+names like an aggregate (`COUNT(*)` and a column `Count` alike) is read
+from the statement's text. On a `velesdb` whose parse has
+`read_collections()` but not `is_aggregation()`, a statement that selects
+such a column and holds a `--` cannot be classified: `velesql()` refuses it
+and names `aggregate()`, which runs it and returns the values the engine
+answers, or raises when the answer is points. An `EXPLAIN` is refused by
 name as well — `explain()` adds its own, so it takes the statement without
 one.
 

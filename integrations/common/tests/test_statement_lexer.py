@@ -62,7 +62,7 @@ def test_a_construct_that_reads_another_collection_is_refused_by_name(statement,
         admit_read_statement("query", statement, OWN, runs=SELECT_AND_MATCH)
 
     message = str(refusal.value)
-    assert message.startswith(f"query() runs on this store's collection 'docs', and {construct}")
+    assert message.startswith(f"query() runs SELECT and MATCH statements on this store's collection 'docs', and {construct}")
     assert "Database.execute_query" in message
 
 

@@ -18,7 +18,7 @@ from typing import Any, List, Optional, Tuple
 from velesdb_common.arguments import refuse_unknown_kwargs
 from velesdb_common.security import validate_query
 from velesdb_common.statements import (
-    AGGREGATE,
+    READ,
     SELECT_AND_MATCH,
     SELECT_ONLY,
     admit_read_statement,
@@ -37,6 +37,10 @@ class GraphOpsBase:
           ``None``.
         - ``self.collection_name`` — the name of the store's collection.
     """
+
+    #: The store's method that runs a ``SELECT`` that returns points, named
+    #: when a method is handed one it does not run.
+    _SELECTS_WITH = "query"
 
     def _statement_collection(self) -> Any:
         """The stored collection a VelesQL statement runs on.
@@ -59,7 +63,12 @@ class GraphOpsBase:
         return collection
 
     def _run_statement(
-        self, method: str, query_str: str, params: Optional[dict], runs: Tuple[str, ...]
+        self,
+        method: str,
+        query_str: str,
+        params: Optional[dict],
+        runs: Tuple[str, ...],
+        classifies: bool = True,
     ) -> Tuple[str, List[dict]]:
         """Run a read statement for ``method`` and return its kind and rows.
 
@@ -68,12 +77,22 @@ class GraphOpsBase:
         collection must exist, and
         :func:`velesdb_common.statements.run_read_statement` refuses a
         write, a schema change, a statement of a kind ``method`` does not
-        run (``runs``) and another collection's name.
+        run (``runs``, naming this store's method for the other kind) and
+        another collection's name.
         """
         validate_query(query_str)
         collection = self._statement_collection()
         name = self.collection_name  # type: ignore[attr-defined]
-        return run_read_statement(collection, name, query_str, params, method=method, runs=runs)
+        return run_read_statement(
+            collection,
+            name,
+            query_str,
+            params,
+            method=method,
+            runs=runs,
+            selects_with=self._SELECTS_WITH,
+            classifies=classifies,
+        )
 
     def aggregate(
         self, query_str: str, params: Optional[dict] = None, **kwargs: Any
@@ -82,7 +101,8 @@ class GraphOpsBase:
 
         Args:
             query_str: A ``SELECT`` with ``COUNT``, ``SUM``, ``AVG``,
-                ``MIN``, ``MAX`` or ``GROUP BY``.
+                ``MIN``, ``MAX`` or ``GROUP BY`` (a ``GROUP BY`` on a
+                vector search is a grouped search, which returns points).
             params: Optional dict of query parameters.
             **kwargs: None is read; any keyword is a ``TypeError``.
 
@@ -93,19 +113,27 @@ class GraphOpsBase:
         Raises:
             SecurityError: If query fails validation.
             ValueError: If the store's collection does not exist yet, or
-                the statement is not an aggregate on this collection.
-            RuntimeError: If the installed ``velesdb`` answers an
-                aggregate with points (the published 8.2.0 wheel does).
+                the statement does not parse, is not a ``SELECT`` (a
+                ``MATCH``, a write, a schema change, ``SELECT EDGES``, an
+                ``EXPLAIN``), may read another collection, holds a ``--``
+                this binding cannot read, its ``params`` hold
+                ``_collection``, or it returns points.
+            RuntimeError: If the installed ``velesdb`` answers the
+                statement with points (the published 8.2.0 wheel answers
+                every aggregate so).
         """
         refuse_unknown_kwargs("aggregate", kwargs)
         validate_query(query_str)
         name = self.collection_name  # type: ignore[attr-defined]
-        if admit_read_statement("aggregate", query_str, name, params, runs=SELECT_ONLY).kind != AGGREGATE:
+        statement = admit_read_statement(
+            "aggregate", query_str, name, params, runs=SELECT_ONLY, selects_with=self._SELECTS_WITH, classifies=False
+        )
+        if statement.kind == READ:
             raise ValueError(
-                "aggregate() runs COUNT, SUM, AVG, MIN, MAX and GROUP BY "
-                "statements, and this one returns points"
+                "aggregate() runs SELECT statements that aggregate (COUNT, SUM, AVG, MIN, MAX "
+                f"or GROUP BY) only, and this one returns points: run it through {self._SELECTS_WITH}()"
             )
-        return self._run_statement("aggregate", query_str, params, SELECT_ONLY)[1]
+        return self._run_statement("aggregate", query_str, params, SELECT_ONLY, classifies=False)[1]
 
     def explain(
         self,
@@ -115,7 +143,7 @@ class GraphOpsBase:
         """Get the query execution plan for a VelesQL query.
 
         Args:
-            query_str: VelesQL query string.
+            query_str: A ``SELECT`` or ``MATCH`` statement.
             **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
@@ -123,26 +151,28 @@ class GraphOpsBase:
 
         Raises:
             SecurityError: If query fails validation.
-            ValueError: If the store's collection does not exist yet, or the
-                statement is refused as ``query()`` and ``match_query()``
-                refuse it (:func:`velesdb_common.statements.admit_read_statement`:
-                a write, a schema change, neither a ``SELECT`` nor a
-                ``MATCH``, ``SELECT EDGES``, another collection), or is
-                itself an ``EXPLAIN``.
+            ValueError: If the store's collection does not exist yet, or
+                the statement does not parse, is neither a ``SELECT`` nor
+                a ``MATCH`` (a write, a schema change, ``SELECT EDGES``),
+                is itself an ``EXPLAIN``, may read another collection, or
+                holds a ``--`` this binding cannot read.
         """
         refuse_unknown_kwargs("explain", kwargs)
         validate_query(query_str)
         name = self.collection_name  # type: ignore[attr-defined]
-        admit_read_statement("explain", query_str, name, runs=SELECT_AND_MATCH)
+        admit_read_statement(
+            "explain", query_str, name, runs=SELECT_AND_MATCH, selects_with=self._SELECTS_WITH, classifies=False
+        )
         return self._statement_collection().explain(query_str)
 
     def explain_query(self, query_str: str, **kwargs: Any) -> dict:
         """Get the query execution plan for a VelesQL query.
 
-        Alias for ``explain()`` with a more discoverable name.
+        Alias for ``explain()`` with a more discoverable name; its
+        statement, plan and refusals are ``explain()``'s.
 
         Args:
-            query_str: VelesQL query string.
+            query_str: A ``SELECT`` or ``MATCH`` statement.
             **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
@@ -150,12 +180,11 @@ class GraphOpsBase:
 
         Raises:
             SecurityError: If query fails validation.
-            ValueError: If the store's collection does not exist yet, or the
-                statement is refused as ``query()`` and ``match_query()``
-                refuse it (:func:`velesdb_common.statements.admit_read_statement`:
-                a write, a schema change, neither a ``SELECT`` nor a
-                ``MATCH``, ``SELECT EDGES``, another collection), or is
-                itself an ``EXPLAIN``.
+            ValueError: If the store's collection does not exist yet, or
+                the statement does not parse, is neither a ``SELECT`` nor
+                a ``MATCH`` (a write, a schema change, ``SELECT EDGES``),
+                is itself an ``EXPLAIN``, may read another collection, or
+                holds a ``--`` this binding cannot read.
         """
         refuse_unknown_kwargs("explain_query", kwargs)
         return self.explain(query_str)
