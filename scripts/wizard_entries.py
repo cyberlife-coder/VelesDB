@@ -22,7 +22,8 @@ the plan runs it dry, so the plan shows what apply will meet.
 
 from __future__ import annotations
 
-import urllib.parse
+import ipaddress
+import re
 from pathlib import Path
 from typing import Callable, NamedTuple
 
@@ -186,13 +187,45 @@ def same_origin(url: "str | None", other: "str | None") -> bool:
     return first is not None and first == second
 
 
+#: `scheme://host[:port]` and then the path, query, fragment or the end:
+#: no userinfo, no percent-encoding, nothing a WHATWG parser (Node, Electron,
+#: Zed) could read as another authority than urlsplit does.
+_AUTHORITY = re.compile(r"(?P<scheme>https?)://(?P<host>\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::(?P<port>[0-9]{1,5}))?"
+                        r"(?=[/?#]|\Z)", re.IGNORECASE | re.ASCII)
+_DOUBT = re.compile(r"[\\\s\x00-\x1f\x7f]")  # a backslash, whitespace or a control character
+_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\Z", re.IGNORECASE | re.ASCII)
+_NUMERIC = re.compile(r"([0-9]+|0x[0-9a-f]*)\Z", re.IGNORECASE | re.ASCII)
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
 def _origin(url: "str | None") -> "tuple | None":
-    try:
-        parts = urllib.parse.urlsplit((url or "").strip())
-        port = parts.port or {"http": 80, "https": 443}.get(parts.scheme.lower())
-    except ValueError:  # a port that is no number
+    """URL's scheme, host and port, or None at the least doubt: a strict
+    parse, so where it and a WHATWG parser disagree the URL has no origin
+    and a rewire drops its credentials rather than keeps them."""
+    found = _AUTHORITY.match(url) if isinstance(url, str) and not _DOUBT.search(url) else None
+    if not found:
         return None
-    return (parts.scheme.lower(), parts.hostname, port) if parts.hostname else None
+    scheme, host = found["scheme"].lower(), found["host"].lower()
+    port = int(found["port"]) if found["port"] else _DEFAULT_PORTS[scheme]
+    return (scheme, host, port) if _valid_host(host) and 0 < port < 65536 else None
+
+
+def _valid_host(host: str) -> bool:
+    """A bracketed IPv6 address, a dotted-decimal IPv4 address, or DNS labels
+    whose last is no number (WHATWG would read that host as an IPv4 address)."""
+    if host.startswith("["):
+        return _parses(ipaddress.IPv6Address, host[1:-1])
+    if _NUMERIC.match(host.rsplit(".", 1)[-1]):
+        return _parses(ipaddress.IPv4Address, host)
+    return all(_LABEL.match(label) for label in host.split("."))
+
+
+def _parses(address: Callable[[str], object], text: str) -> bool:
+    try:
+        address(text)
+    except ValueError:
+        return False
+    return True
 
 
 def entry_for(kind: str, target: Target, old: object) -> dict:

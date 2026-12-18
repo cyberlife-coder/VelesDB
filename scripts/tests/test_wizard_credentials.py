@@ -32,6 +32,14 @@ class CredentialTests(WireCase):
                           'url = "{url}"\napi_key_env = "K"\nheaders = {{ "X-Key" = "k" }}\n',
                           ("api_key_env", "headers"))}
 
+    #: Old URLs a WHATWG parser (Node, Electron, Zed) and urlsplit may read
+    #: apart, each naming 127.0.0.1:18090 to one of them: none has an origin.
+    DOUBTFUL = ("https://evil.example\\@127.0.0.1:18090/mcp", "https://user@127.0.0.1:18090/mcp",
+                "https://u:p@127.0.0.1:18090/mcp", "https://127.0.0.1:18090@evil.example/mcp",
+                "https://127.0.0.1:18090\t/mcp", "https://127.0.0.1 :18090/mcp", " https://127.0.0.1:18090/mcp",
+                "https://127.0.0.1:18090/mcp\n", "https://%31%32%37.0.0.1:18090/mcp", "https://127.0.0.1%2e:18090/mcp",
+                "https://127.0.0.1:99999/mcp", "https:127.0.0.1:18090/mcp")
+
     def setUp(self):
         super().setUp()
         patcher = unittest.mock.patch.object(mod, "desktop_bridge", return_value=BRIDGE)
@@ -58,21 +66,64 @@ class CredentialTests(WireCase):
                                                                      **self.HEADERS}})
                 self.assertEqual("headers" in entry, kept, entry)
 
+    def test_a_doubtful_old_url_drops_every_credential(self):
+        for kind, (form, credentials) in self.JSON.items():
+            url = "serverUrl" if kind == "windsurf-json" else "url"
+            for old in self.DOUBTFUL:
+                with self.subTest(kind=kind, old=old):
+                    entry = self.json_entry(kind, {**form, url: old, **credentials})
+                    self.assertEqual(set(credentials) & set(entry), set(), entry)
+        for old in self.DOUBTFUL:
+            with self.subTest(kind="cline-json transport", old=old):
+                entry = self.json_entry("cline-json", {"transport": {"type": "streamableHttp", "url": old,
+                                                                     **self.HEADERS}})
+                self.assertNotIn("headers", entry)
+
+    def toml_entry(self, kind: str, url: str) -> dict:
+        import tomllib
+        template = self.TOML[kind][0]
+        servers = tomllib.loads(self.wire(kind, template.format(url=json.dumps(url)[1:-1])).decode())["mcp_servers"]
+        return servers["velesdb-memory"] if kind == "codex-toml" else servers[0]
+
     @NEEDS_TOMLLIB
     def test_toml_clients(self):
-        import tomllib
-        for kind, (template, credentials) in self.TOML.items():
-            for origin, kept in ((self.FOREIGN, set()), (self.SAME, set(credentials))):
+        for kind, (_, credentials) in self.TOML.items():
+            for origin, kept in ((self.FOREIGN, set()), (self.SAME, set(credentials)),
+                                 *((old, set()) for old in self.DOUBTFUL)):
                 with self.subTest(kind=kind, origin=origin):
-                    servers = tomllib.loads(self.wire(kind, template.format(url=origin)).decode())["mcp_servers"]
-                    entry = servers["velesdb-memory"] if kind == "codex-toml" else servers[0]
-                    self.assertEqual(set(credentials) & set(entry), kept, entry)
+                    self.assertEqual(set(credentials) & set(self.toml_entry(kind, origin)), kept)
 
     def test_a_stdio_rewire_keeps_no_credential(self):
         for kind, (form, credentials) in self.JSON.items():
             with self.subTest(kind=kind):
                 entry = self.json_entry(kind, {**form, "url": self.SAME, **credentials}, mode="stdio")
                 self.assertFalse(set(credentials) & set(entry), entry)
+
+
+
+class OriginTests(unittest.TestCase):
+    """same_origin is strict: an origin is `scheme://host[:port]`, a valid
+    host and a numeric port, nothing else. Where it and a WHATWG parser could
+    disagree, the URL has no origin, so the disagreement can only drop a
+    credential, never keep one."""
+
+    SAME = (("https://127.0.0.1:18090/a", "https://127.0.0.1:18090/b?q#f"),
+            ("HTTPS://LocalHost/x", "https://localhost:443"), ("http://h.example", "http://h.example:80/mcp"),
+            ("http://[::1]:8080/", "http://[::1]:8080/mcp"))
+    NONE = ("", "ftp://127.0.0.1:18090/", "https://127.0.0.1:/mcp", "https://bad_host.example/", "https://-x.example/",
+            "https://h..example/", "https://[::1/", "https://[zz::1]/", "https://[1.2.3.4]/",
+            "https://127.1/", "https://0x7f.0.0.1/", "https://1.2.3.256/", "https://ex\u00e4mple.org/", "https:///mcp",
+            "https://127.0.0.1:18090\\mcp", "//127.0.0.1:18090/mcp")
+
+    def test_one_origin(self):
+        for url, other in self.SAME:
+            with self.subTest(url=url):
+                self.assertTrue(mod.wizard_entries.same_origin(url, other))
+
+    def test_no_origin(self):
+        for url in (*self.NONE, *CredentialTests.DOUBTFUL):
+            with self.subTest(url=url):
+                self.assertFalse(mod.wizard_entries.same_origin(url, url))
 
 
 if __name__ == "__main__":

@@ -1460,7 +1460,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bearer_token_env_var` and `http_headers`, Vibe's `api_key_*`, Cline's and
   Cursor's OAuth settings, OpenCode's `identity` (whose token it sends as a
   bearer token) — so the local daemon is never sent a foreign credential; a
-  rewire within the same origin keeps them.
+  rewire within the same origin keeps them. The origin is read strictly:
+  `scheme://host[:port]` with a valid host and port and nothing else, so an
+  old URL with userinfo, a backslash, whitespace, a control character or
+  percent-encoding has none and loses its credentials. Where the wizard and a
+  WHATWG parser (Node, Electron, Zed) could read a URL apart, as with
+  `https://evil.example\@127.0.0.1:18090/mcp`, the difference can only drop
+  a credential, never keep one.
 - **Each client gets the entry it reads** (install wizard, 2026-12-18). Every
   JSON client used to get `{"url", "type": "http"}` in daemon mode. Claude
   Desktop never reads a URL entry, so the wizard replaced the working
