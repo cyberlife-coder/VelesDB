@@ -390,8 +390,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SELECT (`SELECT COUNT`)"), the backtick escape (`` `selected` ``) for a
   column, property or `AS` alias name, and a rename for a label, a
   relationship type, a node alias, an `@collection` or a `similarity()`
-  field, which have no quoted form. No remedy names a feature no released
-  `velesdb` has. A word inside a literal or a quoted name (``WHERE `union`
+  field, which have no quoted form. The change a remedy names works on
+  every released `velesdb`; a `velesdb` with `read_collections()` is
+  named only as the alternative after it. A word inside a literal or a quoted name (``WHERE `union`
   = 1``, `tag = 'union'`) is not a clause. What a refusal there tells you
   to do is worded from one table (`velesdb_common.statements.CHANGES`),
   keyed by the method, the kind of the statement and what was refused;

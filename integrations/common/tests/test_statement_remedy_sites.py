@@ -8,7 +8,8 @@
   (``SELECTCOUNT(*)``) is fixed by a space, not by backticks; backticks are
   named only where the word is a quotable name (a column, a property, an
   ``AS`` alias), and a word in a place without a quoted form is renamed.
-  No remedy is a feature no released velesdb has.
+  The change a remedy names works on every released velesdb; one with
+  ``read_collections()`` is named only as the alternative after it.
 * What cannot be classified says why: a ``--`` the lexer cannot read (an
   edge arrow ``<--`` is remedied as one, never removed as a comment), or a
   ``SELECT`` run together with the word after it.
