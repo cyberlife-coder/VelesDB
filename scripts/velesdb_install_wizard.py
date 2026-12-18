@@ -91,7 +91,9 @@ HARNESSES: list[dict] = [
     {
         "name": "claude-code",
         "cli": "claude",
-        "configs": [],  # managed via `claude mcp add/list`, no file
+        # wired through the `claude` CLI; its entry is read from .claude.json
+        # (claude_json_path), which is no config the wizard writes itself
+        "configs": [],
         "kind": "claude-cli",
         "skills": "~/.claude/skills",
     },
@@ -256,7 +258,18 @@ def _claude_json(harness: dict, home: Path) -> "Path | None":
     Claude Code is wired through its CLI, but that entry is read from HOME's
     file: asking the CLI would answer for the account running it, whatever HOME
     was given, and run a program."""
-    return _expand("~/.claude.json", home) if harness["kind"] == "claude-cli" else None
+    return claude_json_path(home) if harness["kind"] == "claude-cli" else None
+
+
+def claude_json_path(home: Path) -> Path:
+    """Claude Code's `.claude.json` for HOME. Claude Code reads it from inside
+    CLAUDE_CONFIG_DIR when that is set (its own documentation), which only
+    describes the account running the wizard: an explicit other HOME keeps
+    `<home>/.claude.json`."""
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    if config_dir and home.resolve() == Path.home().resolve():
+        return Path(config_dir).expanduser() / ".claude.json"
+    return home / ".claude.json"
 
 
 def detect_lock(store: Path) -> dict:
@@ -794,9 +807,10 @@ def _opencode_stdio_entry(bin_path: str, env: "dict[str, str]", old: object = No
 
 
 def _claude_stdio_entry(harness: dict) -> dict:
-    """The user-scope stdio entry `claude mcp add` wrote, from ~/.claude.json.
-    Raises wizard_mcp_config.Unreadable."""
-    claude_json = Path(harness.get("claude_json") or Path.home() / ".claude.json")
+    """The user-scope stdio entry `claude mcp add` wrote, from the
+    `.claude.json` detection read (claude_json_path). Raises
+    wizard_mcp_config.Unreadable."""
+    claude_json = Path(harness.get("claude_json") or claude_json_path(Path.home()))
     servers = wizard_mcp_config.json_config(claude_json, "mcpServers").get("mcpServers", {})
     return _stdio_part(servers.get(wizard_mcp_config.SERVER))
 

@@ -1358,7 +1358,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `<home>/.claude.json`'s top-level `mcpServers`, the user scope
   `claude mcp add --scope user` writes and the same file the stdio rewire
   already merges from; a project's own servers (under `projects`) are not
-  the user scope. Detection runs no program. What changes for a Claude Code
+  the user scope. When `--home` is the home of the account running the
+  wizard and `CLAUDE_CONFIG_DIR` is set, `.claude.json` is read from inside
+  that directory, where Claude Code keeps it; an explicit other `--home`
+  ignores the variable. Detection runs no program. What changes for a Claude Code
   user: the plan shows the entry Claude Code really has, and in daemon mode
   an `http` entry already wired to this daemon is left untouched instead of
   being removed and re-added. "Already wired" now means wired to this

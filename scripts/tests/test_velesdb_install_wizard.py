@@ -327,6 +327,46 @@ class ConfigReaderTests(unittest.TestCase):
         self.assertIn("is not UTF-8", status)
 
 
+class ClaudeConfigDirTests(unittest.TestCase):
+    """Claude Code reads `.claude.json` from inside CLAUDE_CONFIG_DIR when it
+    is set: that holds for the account running the wizard, never for an
+    explicit other --home."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name) / "home"
+        self.config_dir = Path(tmp.name) / "claude-work"
+        for d in (self.home, self.config_dir):
+            d.mkdir()
+        entry = {"mcpServers": {"velesdb-memory": {"command": "/from/config-dir", "env": {"KEEP": "1"}}}}
+        (self.config_dir / ".claude.json").write_text(json.dumps(entry), encoding="utf-8")
+        environment = {"HOME": str(self.home), "USERPROFILE": str(self.home), "CLAUDE_CONFIG_DIR": str(self.config_dir)}
+        patcher = unittest.mock.patch.dict(os.environ, environment)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _claude(self, home: Path) -> dict:
+        found = {h["name"]: h for h in mod.detect_harnesses(home, "linux", scan_cli=False)}
+        return found["claude-code"]
+
+    def test_the_real_home_reads_claude_json_inside_claude_config_dir(self):
+        claude = self._claude(self.home)
+        self.assertEqual(claude["claude_json"], str(self.config_dir / ".claude.json"))
+        self.assertEqual(claude["velesdb_memory_entry"], "stdio")
+
+    def test_an_explicit_other_home_ignores_the_environment(self):
+        other = self.home.parent / "other"
+        other.mkdir()
+        claude = self._claude(other)
+        self.assertEqual(claude["claude_json"], str(other / ".claude.json"))
+        self.assertIsNone(claude["velesdb_memory_entry"])
+
+    def test_the_stdio_merge_reads_the_same_file_as_detection(self):
+        self.assertEqual(mod._claude_stdio_entry({})["env"], {"KEEP": "1"})
+        self.assertEqual(mod._claude_stdio_entry(self._claude(self.home))["command"], "/from/config-dir")
+
+
 class WiredToThisDaemonTests(unittest.TestCase):
     """An http entry counts as wired only when it points at this daemon's
     `https://127.0.0.1:<port>/mcp`: a port change rewires every harness."""
