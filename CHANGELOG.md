@@ -1366,7 +1366,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs the CLI by the path `PATH` resolves it to (`claude.cmd` on Windows); a
   failed `claude mcp add` after the `remove` puts the previous entry back with
   `claude mcp add-json`, and a CLI that times out or vanished fails Claude Code
-  only, where it used to crash the apply.
+  only, where it used to crash the apply. Likewise an error writing a config file (its
+  folder, the backup, the temporary file, the replace) fails that harness only,
+  with the error, and the others are still wired.
 - **"Already wired" means wired to this daemon** (install wizard, 2026-12-18).
   An `http` entry counts as wired only when it points at this daemon's
   `https://127.0.0.1:<port>/mcp`; one pointing anywhere else, such as the

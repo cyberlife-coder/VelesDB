@@ -229,6 +229,46 @@ class ApplyTests(unittest.TestCase):
         self.assertIn("18092", backups[0].read_text(encoding="utf-8"))
         self.assertEqual({path: path.read_text(encoding="utf-8") for path in foreign}, foreign)
 
+    def test_every_write_error_fails_its_harness_only(self):
+        """mkdir, the backup copy, the temporary file, the replace: an OSError
+        in any of them fails that harness, with the error, and nothing raises."""
+        home = self._home()
+        cfg = home / "mcp.json"
+        boom = PermissionError(13, "Permission denied")
+        failures = {"backup copy": unittest.mock.patch.object(mod.shutil, "copy2", side_effect=boom),
+                    "temporary file": unittest.mock.patch.object(mod.tempfile, "mkstemp", side_effect=boom),
+                    "replace": unittest.mock.patch.object(mod.os, "replace", side_effect=boom)}
+        for step, failure in failures.items():
+            with self.subTest(step=step), failure:
+                cfg.write_text("{}", encoding="utf-8")
+                self.assertEqual(self._wire(cfg), f"cursor-json: FAILED — writing {cfg}: Permission denied")
+                self.assertEqual(cfg.read_text(encoding="utf-8"), "{}")
+                left = [p.name for p in home.iterdir() if ".velesdb-wizard.bak." not in p.name]
+                self.assertEqual(left, ["mcp.json"])  # no temporary file left behind
+        blocked = home / "file" / "mcp.json"
+        (home / "file").write_text("", encoding="utf-8")  # its folder is a file: mkdir fails
+        self.assertIn(f"cursor-json: FAILED — writing {blocked}: ", self._wire(blocked))
+
+    def test_a_harness_that_fails_to_write_leaves_the_others_wired(self):
+        home = self._home()
+        for rel in (".cursor/mcp.json", ".codeium/windsurf/mcp_config.json"):
+            (home / rel).parent.mkdir(parents=True)
+            (home / rel).write_text("{}", encoding="utf-8")
+        plan = mod.build_plan(home, home / "store", "daemon", 18090, scan_cli=False)
+        real = mod.tempfile.mkstemp
+        def mkstemp(**kwargs):
+            if kwargs["dir"] == home / ".cursor":
+                raise OSError(28, "No space left on device")
+            return real(**kwargs)
+        with unittest.mock.patch.object(mod, "run_daemon_installer", return_value=(True, "/health: HTTP 200")), \
+             unittest.mock.patch.object(mod, "install_skills", return_value=[]), \
+             unittest.mock.patch.object(mod, "install_hooks", return_value=[]), \
+             unittest.mock.patch.object(mod.tempfile, "mkstemp", side_effect=mkstemp):
+            statuses = mod.apply_plan(plan, dry=False)
+        self.assertIn(f"cursor: FAILED — writing {home / '.cursor' / 'mcp.json'}: No space left on device", statuses)
+        self.assertIn(f"windsurf: wired http ({home / '.codeium' / 'windsurf' / 'mcp_config.json'})", statuses)
+        self.assertTrue(mod._statuses_failed(statuses))
+
     def test_wiring_refuses_malformed(self):
         home = self._home()
         cfg = home / "mcp.json"

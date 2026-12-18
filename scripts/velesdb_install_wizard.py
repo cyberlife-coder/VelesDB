@@ -789,16 +789,14 @@ def _atomic_write(path: Path, data: bytes, dry: bool, kind: str) -> "str | None"
     post-write re-read through the reader. Preserves the original file mode
     (a created config gets the user's normal one) and keeps only the newest
     backup; refuses what config_write_refusal refuses. Returns an error
-    string, or None on success."""
+    string, or None on success; raises the OSError of any step (mkdir, the
+    backup copy, the temporary file, the replace), PATH as it was."""
     refusal = config_write_refusal(path)
     if refusal or dry:
         return refusal
     path.parent.mkdir(parents=True, exist_ok=True)
     backup = path.with_name(f"{path.name}{_BACKUP}{__import__('time').time_ns()}")
-    mode = _back_up(path, backup)
-    failed = _replace_through_tmp(path, data, mode)
-    if failed:
-        return failed
+    _replace_through_tmp(path, data, _back_up(path, backup))
     # post-write validation: what landed on disk reads as the harness reads it
     err = _validate_written(path, kind)
     if err:
@@ -817,7 +815,8 @@ def _drop_older_backups(path: Path, newest: Path) -> None:
     to go back to. No other file is touched."""
     for backup in path.parent.glob(glob.escape(path.name + _BACKUP) + "*"):
         if backup != newest and backup.is_file():
-            backup.unlink()
+            with contextlib.suppress(OSError):  # a backup left over is no failure of the write
+                backup.unlink()
 
 
 def _back_up(path: Path, backup: Path) -> int:
@@ -832,9 +831,10 @@ def _back_up(path: Path, backup: Path) -> int:
     return _stat.S_IMODE(path.stat().st_mode)
 
 
-def _replace_through_tmp(path: Path, data: bytes, mode: int) -> "str | None":
+def _replace_through_tmp(path: Path, data: bytes, mode: int) -> None:
     """Write DATA to a unique temporary file beside PATH, fsync it, give it
-    MODE and swap it in with os.replace. The error, or None."""
+    MODE and swap it in with os.replace. Raises the OSError, the temporary
+    file removed."""
     fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as f:
@@ -843,13 +843,10 @@ def _replace_through_tmp(path: Path, data: bytes, mode: int) -> "str | None":
             os.fsync(f.fileno())
         os.chmod(tmp_name, mode)
         os.replace(tmp_name, path)
-    except OSError as e:
-        try:
+    except OSError:
+        with contextlib.suppress(OSError):
             os.unlink(tmp_name)
-        except OSError:
-            pass
-        return f"write failed: {e}"
-    return None
+        raise
 
 
 def _restore_backup(path: Path, backup: Path, err: str) -> str:
@@ -980,7 +977,10 @@ def _wire_file(harness: dict, target: "wizard_entries.Target", dry: bool) -> str
     data = wizard_entries.rewrite(harness["kind"], path, target)
     if dry:
         return f"{name}: would {'update' if path.exists() else 'create'} {path} ({target.transport})"
-    err = _atomic_write(path, data, dry=False, kind=harness["kind"])
+    try:
+        err = _atomic_write(path, data, dry=False, kind=harness["kind"])
+    except OSError as e:  # this harness fails; the others are still wired
+        return f"{name}: FAILED — writing {path}: {e.strerror or e}"
     return f"{name}: REFUSED — {err} — config untouched" if err else f"{name}: wired {target.transport} ({path})"
 
 
