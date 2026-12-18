@@ -1471,7 +1471,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nothing. Each client now has its paths per OS, from its documentation,
   variables included; an empty variable is unset. The variables describe the
   account running the wizard: with an explicit other `--home`, every path,
-  `%APPDATA%` included, derives from that home.
+  `%APPDATA%` included, derives from that home. The Cline CLI's
+  `~/.cline/data/settings/cline_mcp_settings.json` (`CLINE_DIR`,
+  `CLINE_MCP_SETTINGS_PATH`) is read when the VS Code extension has no settings
+  file; a missing one is still created where the extension reads it.
 - **Devin's entry is written to `mcp_config.json`** (install wizard and
   `install-memory-daemon.sh|.ps1`, 2026-12-18). Since v3000.3 Devin reads its
   MCP servers from `~/.config/devin/mcp_config.json`

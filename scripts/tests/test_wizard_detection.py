@@ -283,6 +283,25 @@ class DefaultConfigTests(unittest.TestCase):
             self.assertEqual(self.default("zed"), self.home / ".config" / "zed" / "settings.json")
             self.assertEqual(self.default("codex"), self.home / ".codex" / "config.toml")
 
+    def test_cline_s_cli_settings_are_a_candidate_after_the_extension_s(self):
+        """The Cline CLI's settings (~/.cline/data/settings, CLINE_DIR, or the
+        file CLINE_MCP_SETTINGS_PATH names) are read when the extension has
+        none; a missing config is still created where the extension reads it."""
+        cli = self.home / ".cline" / "data" / "settings" / "cline_mcp_settings.json"
+        self.assertEqual(self.default("cline"), self.home / ".config" / "Code" / "User" / "globalStorage" /
+                         "saoudrizwan.claude-dev" / "settings" / "cline_mcp_settings.json")
+        for path, env in ((cli, {}), (self.home / "cd" / "data" / "settings" / "cline_mcp_settings.json",
+                                      {"CLINE_DIR": str(self.home / "cd")}),
+                          (self.home / "mine.json", {"CLINE_MCP_SETTINGS_PATH": str(self.home / "mine.json")})):
+            with self.subTest(env=env):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('{"mcpServers": {"velesdb-memory": {"command": "/x"}}}', encoding="utf-8")
+                with self.account(**env):
+                    found = {h["name"]: h for h in mod.detect_harnesses(self.home, "linux", scan_cli=False)}
+                self.assertEqual(found["cline"]["config"], str(path))
+                self.assertEqual(found["cline"]["velesdb_memory_entry"], "stdio")
+                path.unlink()
+
     def test_an_existing_jsonc_config_is_the_one_detected_and_written(self):
         jsonc = self.home / ".config" / "opencode" / "opencode.jsonc"
         jsonc.parent.mkdir(parents=True)
