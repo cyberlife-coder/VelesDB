@@ -1710,8 +1710,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of crashing.
 - **Every script parses on the oldest Python the workflows set up**
   (tooling, 2026-12-18). `scripts/tests/test_tooling_python_floor.py`
-  reads the oldest `python-version` of `.github/workflows/` (3.11: the
-  propagation guard runs the docs contract on it) and parses every tracked
+  reads the oldest `python-version` of a job of `.github/workflows/` that
+  runs a script of `scripts/` (a scalar, a block scalar or a flow list;
+  3.11: the propagation guard runs the docs contract on it; the 3.10 of
+  the wheel job, which runs no script, is no floor) and parses every tracked
   `scripts/**/*.py` with a real interpreter of that version
   (`VELES_TOOLING_PYTHON`, the `PATH`, the runner's tool cache, or one `uv`
   already has; skipped, saying so, when there is none): `ast.parse` on a
