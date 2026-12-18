@@ -34,7 +34,7 @@ import { VelesDBError } from './types';
 
 /**
  * Base class for every server-originated VelesDB error carrying a
- * `VELES-XXX` code. All 39 typed sub-classes extend this.
+ * `VELES-XXX` code. All 40 typed sub-classes extend this.
  *
  * Also a direct sub-class of `VelesDBError` so that legacy handlers
  * that catch `VelesDBError` continue to receive typed errors too.
@@ -47,7 +47,7 @@ export class VelesError extends VelesDBError {
 }
 
 // ============================================================================
-// The 39 typed sub-classes — one per VELES-XXX variant in velesdb-core
+// The 40 typed sub-classes — one per VELES-XXX variant in velesdb-core
 // ============================================================================
 
 /** Collection already exists (VELES-001). */
@@ -385,6 +385,19 @@ export class CollectionUnopenableError extends VelesError {
   }
 }
 
+/**
+ * A write through a handle whose collection was dropped since the handle
+ * was opened (VELES-040): the collection was deleted, or deleted and
+ * created again, and nothing was written. REST answers `409 Conflict`;
+ * get the collection again.
+ */
+export class CollectionDroppedError extends VelesError {
+  constructor(message: string) {
+    super(message, 'VELES-040');
+    this.name = 'CollectionDroppedError';
+  }
+}
+
 // ============================================================================
 // Code registry + factory discriminator
 // ============================================================================
@@ -392,7 +405,7 @@ export class CollectionUnopenableError extends VelesError {
 /**
  * Every VELES code known to this SDK version, in ascending order.
  *
- * Used by tests to verify the 39-code contract and by tooling to emit
+ * Used by tests to verify the 40-code contract and by tooling to emit
  * doc/type metadata.
  */
 export const VELES_ERROR_CODES = [
@@ -403,7 +416,7 @@ export const VELES_ERROR_CODES = [
   'VELES-021', 'VELES-022', 'VELES-023', 'VELES-024', 'VELES-025',
   'VELES-026', 'VELES-027', 'VELES-028', 'VELES-029', 'VELES-030',
   'VELES-031', 'VELES-032', 'VELES-033', 'VELES-034', 'VELES-035',
-  'VELES-036', 'VELES-037', 'VELES-038', 'VELES-039',
+  'VELES-036', 'VELES-037', 'VELES-038', 'VELES-039', 'VELES-040',
 ] as const;
 
 /** Union type of every known VELES code. */
@@ -412,7 +425,7 @@ export type VelesErrorCode = (typeof VELES_ERROR_CODES)[number];
 /**
  * Internal mapping from code → constructor. Kept in one place so that
  * `parseVelesError` dispatch is a single object lookup instead of a
- * 39-arm switch (lower cyclomatic complexity).
+ * 40-arm switch (lower cyclomatic complexity).
  */
 const CODE_TO_CLASS = new Map<string, new (message: string, code: string) => VelesError>([
   ['VELES-001', CollectionExistsError],
@@ -454,6 +467,7 @@ const CODE_TO_CLASS = new Map<string, new (message: string, code: string) => Vel
   ['VELES-037', AccessDeniedError],
   ['VELES-038', QueryParameterError],
   ['VELES-039', CollectionUnopenableError],
+  ['VELES-040', CollectionDroppedError],
   // Not a VELES code: the REST VelesQL endpoints' name for VELES-038. The
   // error keeps it as its `code`, verbatim.
   [VELESQL_PARAMETER_ERROR, QueryParameterError],
@@ -463,7 +477,7 @@ const CODE_TO_CLASS = new Map<string, new (message: string, code: string) => Vel
  * Instantiate the correct typed error class from a server-provided
  * VELES code and message.
  *
- * - If `code` matches one of the 39 known VELES-XXX codes, returns
+ * - If `code` matches one of the 40 known VELES-XXX codes, returns
  *   the matching typed sub-class; `VELESQL_PARAMETER_ERROR` returns a
  *   `QueryParameterError` keeping that code.
  * - If `code` is an unknown VELES code (e.g. `VELES-999` from a

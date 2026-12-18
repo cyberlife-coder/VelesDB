@@ -13,7 +13,8 @@
 //!     ├── CollectionNotFoundError   (VELES-002)
 //!     ├── CollectionExistsError     (VELES-001)
 //!     ├── EdgeExistsError           (VELES-019)
-//!     └── DatabaseLockedError       (VELES-031)
+//!     ├── DatabaseLockedError       (VELES-031)
+//!     └── CollectionDroppedError    (VELES-040)
 //! ```
 //!
 //! Every subclass inherits from [`VelesDBError`], so Python callers that
@@ -59,6 +60,10 @@ pyo3::create_exception!(velesdb, EdgeExistsError, VelesDBError);
 // Raised when the database directory is held by another process (file lock).
 pyo3::create_exception!(velesdb, DatabaseLockedError, VelesDBError);
 
+// Raised on a write through a collection handle whose collection was deleted
+// since the handle was got: get the collection from the database again.
+pyo3::create_exception!(velesdb, CollectionDroppedError, VelesDBError);
+
 /// Register all VelesDB exception types with the Python module.
 ///
 /// Must be called from `lib.rs::velesdb()` module initializer. Every
@@ -86,6 +91,10 @@ pub fn register_exceptions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
         "DatabaseLockedError",
         m.py().get_type::<DatabaseLockedError>(),
+    )?;
+    m.add(
+        "CollectionDroppedError",
+        m.py().get_type::<CollectionDroppedError>(),
     )?;
     Ok(())
 }

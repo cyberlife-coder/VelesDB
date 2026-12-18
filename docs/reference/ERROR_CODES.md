@@ -399,6 +399,15 @@ version incompatibility, or internal bugs:
 - **Surfaces**: REST `409 Conflict` on `POST /collections` and `DELETE /collections/{name}`; Python `VelesDBError`; TypeScript SDK `CollectionUnopenableError`; Node, mobile (`VelesError.Database`) and Tauri (`CommandError.code`) carry `VELES-039`; the CLI prints the message.
 - **Recoverable**: Yes -- a conflict with what is on disk; it never counts toward a circuit breaker.
 
+### VELES-040: CollectionDropped
+
+- **Variant**: `CollectionDropped(String)` -- the collection's name
+- **Message**: `Collection '{name}' was dropped since this handle was opened: it was deleted, or deleted and created again, and the handle takes no write; get the collection again`
+- **Cause**: A write through a collection handle — a `Collection`, `VectorCollection`, `GraphCollection` or `MetadataCollection`, or a binding's collection object, which holds one — kept across a `Database::delete_collection` (`DROP COLLECTION`) of its collection, and maybe a create of the same name since. The directory is not that collection's any more: the handle writes nothing to it, and the write is refused whole, before anything is written.
+- **Resolution**: Get the collection from the database again (`Database::get_*_collection`, or the binding's getter) and write through the new handle.
+- **Surfaces**: REST `409 Conflict` (a request that raced the delete of its collection); Python `CollectionDroppedError`, a `VelesDBError` subclass; TypeScript SDK `CollectionDroppedError`; Node, mobile (`VelesError.Database`) and Tauri (`CommandError.code`) carry `VELES-040`; the CLI prints the message.
+- **Recoverable**: Yes -- a caller error; it never counts toward a circuit breaker.
+
 ---
 
 ## Programmatic Usage
@@ -491,6 +500,7 @@ try {
 | VELES-037 | `AccessDenied` | Yes | Access |
 | VELES-038 | `QueryParameter` | Yes | VelesQL |
 | VELES-039 | `CollectionUnopenable` | Yes | Database |
+| VELES-040 | `CollectionDropped` | Yes | Database |
 
 ## Python SDK Exception Hierarchy
 
@@ -501,6 +511,7 @@ VelesDB Python SDK maps core error codes to typed Python exceptions:
 | `VelesDBError` | `Exception` | — | Base for all VelesDB exceptions |
 | `DimensionMismatchError` | `VelesDBError` | VELES-004 | Vector dimension != collection dimension |
 | `CollectionNotFoundError` | `VelesDBError` | VELES-002 | Collection name not found |
+| `CollectionDroppedError` | `VelesDBError` | VELES-040 | A write through a collection object whose collection was deleted since it was got |
 | `PermissionError` (built-in) | `Exception` | VELES-037 | The observer denied a read or vetoed a DDL/DML statement |
 | `VelesQLSyntaxError` | `Exception` | — | VelesQL parse error |
 | `VelesQLParameterError` | `ValueError` | VELES-038 | A `$name` parameter unbound, or bound to a value its position cannot take |

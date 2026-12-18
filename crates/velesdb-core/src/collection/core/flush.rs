@@ -43,7 +43,7 @@ impl Collection {
     /// Returns the first error a step returned: a storage write, a link the
     /// async index builder could not make, an index save. Through a handle
     /// whose collection was dropped since it was opened, nothing is
-    /// written: [`Error::Index`] says so.
+    /// written: [`Error::CollectionDropped`] says so.
     pub fn flush(&self) -> Result<()> {
         self.refuse_if_dropped()?;
         let mut steps = RunToEnd::new(FLUSH);
@@ -90,9 +90,9 @@ impl Collection {
     ///
     /// # Errors
     ///
-    /// Returns the first error a step returned; [`Error::Index`], with
-    /// nothing written, through a handle whose collection was dropped since
-    /// it was opened.
+    /// Returns the first error a step returned;
+    /// [`Error::CollectionDropped`], with nothing written, through a handle
+    /// whose collection was dropped since it was opened.
     pub fn flush_full(&self) -> Result<()> {
         self.refuse_if_dropped()?;
         let mut steps = RunToEnd::new(FLUSH);

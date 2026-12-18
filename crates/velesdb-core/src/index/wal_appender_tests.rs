@@ -8,8 +8,6 @@ use std::sync::Arc;
 
 use super::{appender_for, forget_dir, registered, WalKind};
 
-const CTX: &str = "Edge WAL";
-
 /// `path`, absolute, spelled relative to the working directory.
 fn relative(path: &Path) -> PathBuf {
     let cwd = std::env::current_dir().expect("test: cwd");
@@ -47,24 +45,16 @@ fn a_directory_forgotten_by_any_name_drops_its_appenders() {
     std::os::unix::fs::symlink(dir.path(), &link).expect("test: link");
     let wal = dir.path().join("edges.wal");
     let old = appender_for(dir.path(), WalKind::Edge);
-    old.lock()
-        .refuse_if_dropped(&wal, CTX)
-        .expect("test: in use");
+    old.lock().refuse_if_dropped(&wal).expect("test: in use");
 
     forget_dir(&link);
 
-    let refused = old
-        .lock()
-        .refuse_if_dropped(&wal, CTX)
-        .expect_err("dropped");
-    assert!(
-        refused.to_string().contains("collection dropped"),
-        "{refused}"
-    );
+    let refused = old.lock().refuse_if_dropped(&wal).expect_err("dropped");
+    assert_eq!(refused.code(), "VELES-040", "{refused}");
     let new = appender_for(&relative(dir.path()), WalKind::Edge);
     assert!(!Arc::ptr_eq(&old, &new), "the next writer gets a new one");
     new.lock()
-        .refuse_if_dropped(&wal, CTX)
+        .refuse_if_dropped(&wal)
         .expect("which takes writes");
 }
 

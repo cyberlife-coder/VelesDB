@@ -10,8 +10,8 @@ use pyo3::types::{PyDict, PyString};
 use std::collections::{BTreeMap, HashMap};
 
 use crate::exceptions::{
-    CollectionExistsError, CollectionNotFoundError, DatabaseLockedError, DimensionMismatchError,
-    EdgeExistsError,
+    CollectionDroppedError, CollectionExistsError, CollectionNotFoundError, DatabaseLockedError,
+    DimensionMismatchError, EdgeExistsError,
 };
 use crate::utils::{extract_vector, json_to_python, python_to_json_within};
 use velesdb_core::sparse_index::SparseVector;
@@ -67,6 +67,7 @@ use velesdb_core::{Filter, Point, SearchResult};
 /// | VELES-037  | `AccessDenied`            | `PermissionError`             |
 /// | VELES-038  | `QueryParameter`          | `VelesQLParameterError` (a `ValueError`) |
 /// | VELES-039  | `CollectionUnopenable`    | `VelesDBError`                |
+/// | VELES-040  | `CollectionDropped`       | `CollectionDroppedError`      |
 ///
 /// The class comes from the error's code, through [`PYTHON_CLASSES`]; a
 /// code the table does not list — a future variant added under the
@@ -91,6 +92,7 @@ pub(crate) const PYTHON_CLASSES: &[(&str, PyErrClass)] = &[
     ("VELES-002", |m| CollectionNotFoundError::new_err(m)),
     ("VELES-019", |m| EdgeExistsError::new_err(m)),
     ("VELES-031", |m| DatabaseLockedError::new_err(m)),
+    ("VELES-040", |m| CollectionDroppedError::new_err(m)),
     // Lookup misses — Python's canonical KeyError
     ("VELES-003", |m| PyKeyError::new_err(m)),
     ("VELES-020", |m| PyKeyError::new_err(m)),

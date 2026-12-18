@@ -162,12 +162,12 @@ impl Collection {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Index`](crate::Error::Index) naming the directory,
-    /// once dropped.
+    /// Returns [`Error::CollectionDropped`](crate::Error::CollectionDropped)
+    /// naming the collection, once dropped.
     pub(super) fn refuse_if_dropped(&self) -> Result<()> {
         self.graph
             .edge_wal_lock
-            .refuse_if_dropped(&self.storage.path, "collection")
+            .refuse_if_dropped(&self.storage.path)
     }
 
     /// Builds the storage/cache half of a `Collection` from its persisted

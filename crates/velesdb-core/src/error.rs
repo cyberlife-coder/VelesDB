@@ -288,6 +288,22 @@ pub enum Error {
         /// What was refused, and what the caller does about it.
         refused: String,
     },
+
+    /// A write through a handle whose collection was dropped since the
+    /// handle was opened (VELES-040).
+    ///
+    /// The collection was deleted, or deleted and another created under
+    /// its name: its directory is not that collection's any more, and the
+    /// handle writes nothing to it. The write is refused whole, with
+    /// nothing written; get the collection from the database again. A
+    /// caller error, not an engine failure: REST answers `409 Conflict`,
+    /// and it never counts toward a circuit breaker.
+    #[error(
+        "[VELES-040] Collection '{0}' was dropped since this handle was opened: it was \
+         deleted, or deleted and created again, and the handle takes no write; get the \
+         collection again"
+    )]
+    CollectionDropped(String),
 }
 
 impl Error {
@@ -458,6 +474,7 @@ impl Error {
             Self::AccessDenied(_) => "VELES-037",
             Self::QueryParameter { .. } => "VELES-038",
             Self::CollectionUnopenable { .. } => "VELES-039",
+            Self::CollectionDropped(_) => "VELES-040",
         }
     }
 
@@ -522,7 +539,8 @@ impl Error {
             | Self::InvalidCollectionName { .. }
             | Self::AccessDenied(_)
             | Self::QueryParameter { .. }
-            | Self::CollectionUnopenable { .. } => true,
+            | Self::CollectionUnopenable { .. }
+            | Self::CollectionDropped(_) => true,
             Self::GuardRail { kind, .. } => kind.is_caller_error(),
             Self::Storage(_)
             | Self::Index(_)

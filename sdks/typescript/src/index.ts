@@ -93,6 +93,7 @@ export {
   AccessDeniedError,
   QueryParameterError,
   CollectionUnopenableError,
+  CollectionDroppedError,
   VELESQL_PARAMETER_ERROR,
   parseVelesError,
   VELES_ERROR_CODES,

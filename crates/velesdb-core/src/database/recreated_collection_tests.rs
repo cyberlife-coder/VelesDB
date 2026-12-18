@@ -80,15 +80,14 @@ fn a_handle_kept_across_a_delete_and_a_create_writes_nothing() {
     let refused = old
         .add_edge(edge(2))
         .expect_err("the handle's collection is gone");
+    assert_eq!(refused.code(), "VELES-040", "{refused}");
     assert!(
-        refused.to_string().contains("collection dropped"),
+        refused.to_string().contains("'kg' was dropped"),
         "{refused}"
     );
+    assert!(refused.is_caller_error(), "a stale handle is the caller's");
     let refused = old.flush().expect_err("its flush too");
-    assert!(
-        refused.to_string().contains("collection dropped"),
-        "{refused}"
-    );
+    assert_eq!(refused.code(), "VELES-040", "{refused}");
 
     assert_eq!(
         bytes(&wal),

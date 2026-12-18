@@ -160,10 +160,11 @@ const STATUS_BY_CODE: &[(&str, StatusCode)] = &[
     ("VELES-020", StatusCode::NOT_FOUND),
     ("VELES-022", StatusCode::NOT_FOUND),
     // 409 Conflict: a collection or an edge that exists, a collection that
-    // cannot be opened
+    // cannot be opened, a handle whose collection was dropped
     ("VELES-001", StatusCode::CONFLICT),
     ("VELES-019", StatusCode::CONFLICT),
     ("VELES-039", StatusCode::CONFLICT),
+    ("VELES-040", StatusCode::CONFLICT),
     // 403 Forbidden: the database's observer policy turned the request down
     ("VELES-037", StatusCode::FORBIDDEN),
 ];

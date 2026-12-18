@@ -48,18 +48,19 @@ import {
   AccessDeniedError,
   QueryParameterError,
   CollectionUnopenableError,
+  CollectionDroppedError,
   parseVelesError,
   VELES_ERROR_CODES,
 } from '../src/errors';
 import { VelesDBError } from '../src/types';
 
 // ============================================================================
-// Structural contract: 39 codes, 39 classes, all extend VelesError
+// Structural contract: 40 codes, 40 classes, all extend VelesError
 // ============================================================================
 
 describe('VELES error codes — structural contract', () => {
-  it('exports exactly 39 codes (VELES-001 to VELES-039)', () => {
-    expect(VELES_ERROR_CODES).toHaveLength(39);
+  it('exports exactly 40 codes (VELES-001 to VELES-040)', () => {
+    expect(VELES_ERROR_CODES).toHaveLength(40);
     expect(VELES_ERROR_CODES[0]).toBe('VELES-001');
     expect(VELES_ERROR_CODES[38]).toBe('VELES-039');
   });
@@ -130,6 +131,7 @@ describe('VELES typed classes — verbatim code preservation', () => {
     [AccessDeniedError, 'VELES-037', 'AccessDeniedError'],
     [QueryParameterError, 'VELES-038', 'QueryParameterError'],
     [CollectionUnopenableError, 'VELES-039', 'CollectionUnopenableError'],
+    [CollectionDroppedError, 'VELES-040', 'CollectionDroppedError'],
   ];
 
   it.each(cases)('%s preserves code %s and name %s', (Cls, expectedCode, expectedName) => {
@@ -170,6 +172,12 @@ describe('parseVelesError — code → typed class routing', () => {
   it('routes VELES-037 to AccessDeniedError', () => {
     const err = parseVelesError('VELES-037', 'read denied by policy');
     expect(err).toBeInstanceOf(AccessDeniedError);
+  });
+
+  it('routes VELES-040 to CollectionDroppedError', () => {
+    const err = parseVelesError('VELES-040', "[VELES-040] Collection 'c' was dropped since this handle was opened");
+    expect(err).toBeInstanceOf(CollectionDroppedError);
+    expect(err.code).toBe('VELES-040');
   });
 
   it('routes VELES-039 to CollectionUnopenableError', () => {

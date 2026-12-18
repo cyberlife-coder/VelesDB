@@ -71,6 +71,7 @@ fn every_variant() -> Vec<Error> {
             reason: "why".into(),
             refused: "the create is refused".into(),
         },
+        Error::CollectionDropped("c".into()),
     ]
 }
 
@@ -119,6 +120,7 @@ fn variant_index(err: &Error) -> usize {
         Error::AccessDenied(_) => 36,
         Error::QueryParameter { .. } => 37,
         Error::CollectionUnopenable { .. } => 38,
+        Error::CollectionDropped(_) => 39,
     }
 }
 
@@ -130,7 +132,7 @@ fn test_every_variant_is_listed() {
         indices, expected,
         "every_variant lists each variant once, in order"
     );
-    assert_eq!(indices.len(), 39, "a variant is missing from every_variant");
+    assert_eq!(indices.len(), 40, "a variant is missing from every_variant");
 }
 
 #[test]
@@ -406,6 +408,24 @@ fn test_access_denied_is_its_own_caller_error() {
     assert!(err.is_caller_error());
     assert!(err.is_recoverable());
     assert!(err.to_string().starts_with("[VELES-037] Access denied"));
+}
+
+#[test]
+fn test_collection_dropped_is_its_own_caller_error() {
+    // A write through a handle kept across its collection's delete is the
+    // caller's to redo with a handle got again, not an engine failure
+    // (VELES-007, which it was): its own code, a caller error that never
+    // counts toward a circuit breaker.
+    let err = Error::CollectionDropped("docs".into());
+    assert_eq!(err.code(), "VELES-040");
+    assert!(err.is_caller_error());
+    assert!(err.is_recoverable());
+    let message = err.to_string();
+    assert!(
+        message.starts_with("[VELES-040] Collection 'docs' was dropped since this handle"),
+        "{message}"
+    );
+    assert!(message.ends_with("get the collection again"), "{message}");
 }
 
 #[test]

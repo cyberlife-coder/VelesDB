@@ -1788,6 +1788,13 @@ class DatabaseLockedError(VelesDBError):
     ...
 
 
+class CollectionDroppedError(VelesDBError):
+    """Raised on a write through a collection handle whose collection was
+    deleted (or deleted and created again) since the handle was got
+    (``[VELES-040]``): nothing was written; get the collection again."""
+    ...
+
+
 # =============================================================================
 # VelesQL Classes
 # =============================================================================

@@ -179,14 +179,15 @@ impl WalAppender {
     }
 
     /// [`WalTail::refuse_if_dropped`] without the lock: for a writer of
-    /// the directory `path` that writes no file of this appender's, and
-    /// writes nothing once the collection was dropped.
+    /// the collection directory `dir` that writes no file of this
+    /// appender's, and writes nothing once the collection was dropped.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Index`] naming `path` and why, once dropped.
-    pub(crate) fn refuse_if_dropped(&self, path: &Path, context: &str) -> Result<()> {
-        refuse_if(&self.dropped, path, context)
+    /// Returns [`Error::CollectionDropped`] naming the collection, once
+    /// dropped.
+    pub(crate) fn refuse_if_dropped(&self, dir: &Path) -> Result<()> {
+        refuse_if(&self.dropped, dir)
     }
 
     /// Whether no file of this appender has anything to settle. Asked by
@@ -239,24 +240,25 @@ impl WalTail<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Index`] naming the file and why, once dropped.
-    pub(crate) fn refuse_if_dropped(&self, wal_path: &Path, context: &str) -> Result<()> {
-        refuse_if(self.dropped, wal_path, context)
+    /// Returns [`Error::CollectionDropped`] naming the collection of the
+    /// file's directory, once dropped.
+    pub(crate) fn refuse_if_dropped(&self, wal_path: &Path) -> Result<()> {
+        refuse_if(self.dropped, wal_path.parent().unwrap_or(wal_path))
     }
 }
 
-/// The refusal of a write to `path` through an appender `dropped` says
-/// was forgotten ([`WalTail::refuse_if_dropped`]).
-fn refuse_if(dropped: &AtomicBool, path: &Path, context: &str) -> Result<()> {
+/// The refusal of a write to the collection directory `dir` through an
+/// appender `dropped` says was forgotten ([`WalTail::refuse_if_dropped`]):
+/// [`Error::CollectionDropped`], naming the collection by its directory.
+fn refuse_if(dropped: &AtomicBool, dir: &Path) -> Result<()> {
     if !dropped.load(Ordering::Acquire) {
         return Ok(());
     }
-    Err(Error::Index(format!(
-        "{context} {}: collection dropped — the collection this handle was opened for \
-         was deleted, or another created in its directory; it takes no write. Get the \
-         collection again",
-        path.display()
-    )))
+    let name = dir.file_name().map_or_else(
+        || dir.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    Err(Error::CollectionDropped(name))
 }
 
 #[cfg(test)]

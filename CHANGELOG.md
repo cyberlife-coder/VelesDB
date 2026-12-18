@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri, TypeScript
+  SDK): a write through a handle kept across its collection's delete is
+  refused with `Error::CollectionDropped` (`VELES-040`)** (core, REST
+  server, CLI, Python, Node, mobile, Tauri, TypeScript SDK, 2026-12-18).
+  Before: a collection handle — a `Collection`, `VectorCollection`,
+  `GraphCollection` or `MetadataCollection`, and every binding's collection
+  object, which holds one — kept while its collection was deleted, and the
+  name maybe created again, went on writing into the directory, which was
+  the new collection's: an edge appended to the new collection's
+  `edges.wal` came back after a restart. After: its appends to the edge,
+  BM25 and sparse WALs and its `flush` / `flush_full` are refused with a
+  new variant of the `#[non_exhaustive]` enum,
+  `Error::CollectionDropped(name)` (`VELES-040`), a caller error that never
+  counts toward a circuit breaker, with nothing written; the message says
+  to get the collection again. Per
+  surface: REST answers 409; Python raises the new `CollectionDroppedError`,
+  a `VelesDBError` subclass; the TypeScript SDK maps the code to the new
+  `CollectionDroppedError`; mobile throws `VelesError.Database` with `code`
+  `VELES-040`; Tauri's `CommandError.code` is `VELES-040`; the CLI prints
+  the message. Migration: a caller that keeps a collection handle across a
+  delete gets it again from the database before writing.
+
 - **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): a
   create that did not finish is moved aside, and a directory that is no
   collection is left alone and its name refused** (core, REST server, CLI,

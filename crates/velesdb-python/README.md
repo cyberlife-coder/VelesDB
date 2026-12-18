@@ -222,7 +222,9 @@ wheel covers Python 3.9 and later):
 | `FileNotFoundError` from `VelesConfigOptions.from_toml_path(...)` | config loading is fail-fast by design | check the path; malformed TOML or invalid values raise `ValueError` instead |
 
 The typed collection exceptions (`DimensionMismatchError`, `CollectionNotFoundError`,
-`CollectionExistsError`, `EdgeExistsError`, `DatabaseLockedError`) derive from
+`CollectionExistsError`, `EdgeExistsError`, `DatabaseLockedError`,
+`CollectionDroppedError` — a write through a collection object whose
+collection was deleted since it was got, `[VELES-040]`) derive from
 `velesdb.VelesDBError`. The VelesQL exceptions do not: `VelesQLSyntaxError`
 derives from `Exception` directly, and `VelesQLParameterError` — raised for a
 `$name` parameter that is unbound or bound to a value its position cannot take
