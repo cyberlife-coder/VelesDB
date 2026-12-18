@@ -25,6 +25,7 @@ pub(crate) type StrategyProbeSlot = std::sync::Arc<crate::guardrails::ExecutedSt
 
 mod admin_executor;
 mod collection_ops;
+mod create_marker;
 mod ddl_executor;
 mod dml_executor;
 mod gated_search;

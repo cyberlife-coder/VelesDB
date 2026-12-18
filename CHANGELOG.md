@@ -10,28 +10,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): a
-  collection directory without `config.json` is a create that did not
-  finish, moved aside** (core, REST server, CLI, Python, Node, mobile,
-  Tauri, 2026-12-14). Before: a create stopped before it wrote
-  `config.json` — its last file — left a directory that no open loaded
-  and that held the name for good: a create of the name was refused
+  create that did not finish is moved aside, and a directory that is no
+  collection is left alone and its name refused** (core, REST server, CLI,
+  Python, Node, mobile, Tauri, 2026-12-14). Before: a create stopped before
+  it wrote `config.json` — its last file — left a directory that no open
+  loaded and that held the name for good: a create of the name was refused
   `CollectionExists` (`VELES-001`) and a delete of it `CollectionNotFound`
   (`VELES-002`); a create that failed removed its directory only if it had
-  written nothing in it. After: the database's open, a create of the name
-  and a delete of it move such a directory, whole, to
-  `<name>.unreadable-<unix ms>` in the data directory, log it, and free the
-  name — the create then proceeds, the delete succeeds; a create that fails
-  removes its directory and what it wrote. Migration: a directory under the
-  data directory whose name is a valid collection name and that holds no
-  `config.json` is renamed by the next open; keep files that are no
-  collection outside the data directory. Per surface: REST `POST
-  /collections` creates (201) where it answered 409 `VELES-001`, and
-  `DELETE /collections/{name}` succeeds (200) where it answered 404; Python,
-  mobile, Tauri, the CLI and Node (through `velesdb-memory`) create and
-  delete where they raised, threw, printed or rejected with
-  `CollectionExists` and `CollectionNotFound`. A caller that took those
-  refusals for the name's state retries nothing: the create or delete it
-  sent now does what it asked.
+  written nothing in it. After: a create writes a marker,
+  `.create-pending`, in its directory first and removes it once its
+  `config.json` is durable. A directory holding the marker and no
+  `config.json` is a create that did not finish: the database's open, a
+  create of the name and a delete of it move it, whole, to
+  `<name>.unreadable-<unix ms>` in the data directory, log it, and free
+  the name — the create then proceeds, the delete succeeds. A create that
+  fails removes its directory and what it wrote. Any other directory of
+  the data directory without `config.json` — another program's state kept
+  there, or a create of an earlier build, which wrote no marker — is no
+  collection and not the database's: no open lists, moves or changes it,
+  and a create or a delete of its name is refused with
+  `Error::CollectionUnopenable` (`VELES-039`), the message naming the
+  directory, where they answered `VELES-001` and `VELES-002`. Migration:
+  nothing to do for state kept in the data directory; to use the name of
+  such a directory, move it out of the data directory first. Per surface:
+  REST `POST /collections` creates (201) over a create that did not
+  finish, and answers 409 `VELES-039` where it answered 409 `VELES-001`
+  for a directory that is no collection; `DELETE /collections/{name}`
+  succeeds (200) for a create that did not finish, and answers 409
+  `VELES-039` where it answered 404 for a directory that is no collection.
+  Python raises `VelesDBError` with `VELES-039` in its message where it
+  raised `CollectionExistsError` or `CollectionNotFoundError`; mobile
+  throws `VelesError.Database` with `code` `VELES-039` where it threw
+  `VelesError.Collection`; Tauri's `CommandError.code` is `VELES-039`; the
+  CLI prints the new error and exits 1 (a `DROP COLLECTION` exited 3);
+  Node, through `velesdb-memory`, rejects with it. A caller that took
+  `VELES-001` for "the collection exists, open it" now gets `VELES-039`
+  for a directory that holds none.
 
 - **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): an
   open cuts the torn tail of a graph, BM25 or sparse WAL, fails when it can
@@ -131,7 +145,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holding `config.json` that no open was ever tried on — copied in while
   the database runs and never asked for — is not touched by a delete,
   which answers `CollectionNotFound` (one without `config.json` is a
-  create that did not finish, moved aside: see the entry above).
+  create that did not finish, moved aside, or not the database's, and
+  the delete is refused naming it: see the entry above).
   Migration: a client that took 404 on the delete of such a name for the
   final answer now gets 200 (409, `VELES-039`, for a link), and the
   create's 409 carries `VELES-039` where it carried `VELES-001`; to use

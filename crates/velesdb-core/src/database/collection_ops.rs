@@ -59,10 +59,11 @@ impl Database {
     /// # Errors
     ///
     /// `Error::InvalidCollectionName`; `Error::CollectionExists` when a
-    /// registry holds the name or something is at its directory's path;
-    /// `Error::Storage` when that directory holds a collection that could
-    /// not be opened (`Database::taken_on_disk_error`); `Error::GuardRail`
-    /// at the cap.
+    /// registry holds the name or a collection is at its directory's path;
+    /// `Error::CollectionUnopenable` when that directory holds a collection
+    /// that could not be opened (`Database::taken_on_disk_error`), or is
+    /// not the database's — no `config.json`, no create's marker
+    /// (`Database::settle_unconfigured`); `Error::GuardRail` at the cap.
     pub(super) fn reserve_collection_name<'a>(&'a self, name: &'a str) -> Result<Reservation<'a>> {
         crate::validation::validate_collection_name(name)?;
         let lock = self.names.lock(name);
@@ -72,8 +73,8 @@ impl Database {
         }
 
         let collection_path = self.collection_dir(name)?;
-        if collection_path.exists() && !self.free_interrupted_create(name, &collection_path)? {
-            return Err(self.taken_on_disk_error(name));
+        if collection_path.exists() {
+            self.free_for_create(name, &collection_path)?;
         }
 
         let reserved = self.count_under_the_cap(lock)?;

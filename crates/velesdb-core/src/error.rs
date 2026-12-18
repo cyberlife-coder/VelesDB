@@ -273,9 +273,12 @@ pub enum Error {
     /// link, which the database does not rename. That open may have done
     /// what any open does — cut a torn WAL tail, kept beside the WAL, or
     /// moved a sparse index that does not decode aside — and nothing else
-    /// was changed. A conflict with what is on disk, not a malformed
-    /// request: REST answers `409 Conflict`, and it never counts toward a
-    /// circuit breaker.
+    /// was changed. Also the refusal of a create or a delete of a name
+    /// whose directory holds no `config.json` and no create's marker: it
+    /// is no collection and not the database's, which leaves it as it is.
+    /// A conflict with what is on disk, not a malformed request: REST
+    /// answers `409 Conflict`, and it never counts toward a circuit
+    /// breaker.
     #[error("[VELES-039] Collection '{name}' could not be opened ({reason}); {refused}")]
     CollectionUnopenable {
         /// The collection's name.
@@ -372,6 +375,44 @@ impl Error {
                       directory the link leads to, or remove the link"
                 .to_string(),
         }
+    }
+
+    /// [`Error::CollectionUnopenable`] for a create of `name`, whose
+    /// directory `dir` holds no collection and is not the database's.
+    #[must_use]
+    #[cfg(feature = "persistence")]
+    pub(crate) fn create_over_foreign(name: &str, dir: &std::path::Path) -> Self {
+        Self::CollectionUnopenable {
+            name: name.to_string(),
+            reason: Self::foreign_reason(dir),
+            refused: "the create is refused, and nothing was changed: the database does not \
+                      move or remove a directory it did not make. Move it out of the data \
+                      directory, or choose another name"
+                .to_string(),
+        }
+    }
+
+    /// [`Error::CollectionUnopenable`] for a delete of `name`, whose
+    /// directory `dir` holds no collection and is not the database's.
+    #[must_use]
+    #[cfg(feature = "persistence")]
+    pub(crate) fn delete_of_foreign(name: &str, dir: &std::path::Path) -> Self {
+        Self::CollectionUnopenable {
+            name: name.to_string(),
+            reason: Self::foreign_reason(dir),
+            refused: "the delete is refused, and nothing was changed: there is no collection \
+                      of that name, and the database does not move or remove a directory it \
+                      did not make. Move it out of the data directory by hand"
+                .to_string(),
+        }
+    }
+
+    #[cfg(feature = "persistence")]
+    fn foreign_reason(dir: &std::path::Path) -> String {
+        format!(
+            "`{}` exists and is no collection: it holds no config.json and no create's marker",
+            dir.display()
+        )
     }
 
     /// Returns the error code (e.g., "VELES-001").

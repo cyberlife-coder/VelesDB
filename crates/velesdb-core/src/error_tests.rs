@@ -426,6 +426,31 @@ fn test_query_parameter_is_its_own_caller_error() {
 
 #[test]
 #[cfg(feature = "persistence")]
+fn test_a_directory_that_is_no_collection_is_refused_naming_it() {
+    let dir = std::path::Path::new("/data/_state");
+    for (err, refused) in [
+        (
+            Error::create_over_foreign("c", dir),
+            "the create is refused",
+        ),
+        (Error::delete_of_foreign("c", dir), "the delete is refused"),
+    ] {
+        assert_eq!(err.code(), "VELES-039");
+        assert!(err.is_caller_error());
+        let message = err.to_string();
+        assert!(
+            message.starts_with(
+                "[VELES-039] Collection 'c' could not be opened (`/data/_state` exists and is \
+                 no collection"
+            ),
+            "{message}"
+        );
+        assert!(message.contains(refused), "{message}");
+    }
+}
+
+#[test]
+#[cfg(feature = "persistence")]
 fn test_collection_unopenable_is_its_own_conflict() {
     // A create of a name whose collection cannot be opened, and the delete
     // of such a collection behind a link, are refused by what is on disk,
