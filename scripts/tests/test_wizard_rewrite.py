@@ -296,6 +296,16 @@ class ByteRewriteTests(_Rewrites):
                 after = self.wire("codex-toml", before, name="codex.toml").decode("utf-8")
                 self.assertOnlyReplaced(before, after, "[mcp_servers.velesdb-memory]\n", tail)
 
+    @NEEDS_TOMLLIB
+    def test_a_string_line_that_looks_like_a_comment_is_no_stray_comment(self):
+        """A line of a multi-line string that starts with `#` is the
+        string's: it never stays after the entry as a comment."""
+        tail = "\n# the fetcher\n[mcp_servers.fetch]\ncommand = \"uvx\"\n"
+        before = '[mcp_servers.velesdb-memory]\ncommand = "/old"\nnote = """\n# kept as text"""\n' + tail
+        after = self.wire("codex-toml", before, name="codex.toml").decode("utf-8")
+        self.assertNotIn('text"""', after)
+        self.assertTrue(after.endswith(tail), after)
+
     def test_an_entry_that_cannot_be_written_as_utf8_refuses_its_harness_by_name(self):
         """A variable or path that is not UTF-8 (a lone surrogate, as Python
         reads undecodable bytes) refuses that harness, its config untouched."""

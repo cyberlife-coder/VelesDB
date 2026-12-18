@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Callable, NamedTuple
+from typing import Callable, Iterator, NamedTuple
 
 from wizard_mcp_config import SERVER, NoTomlParser, Unreadable, Unrewritable, is_server, load_toml
 
@@ -119,11 +119,19 @@ def _with_body(text: str, header: "_Header", end: int, entry: dict) -> str:
 
 
 def _trivia_start(text: str, start: int, end: int) -> int:
-    """Where the blank and comment-only lines that end TEXT[START:END] begin."""
+    """Where the blank and comment-only lines that end TEXT[START:END] begin:
+    a line of a multi-line string is the string's, whatever it starts with."""
+    comments = {i for i, kind in _scan(text, start, end) if kind == "comment"}
     lines = _LINES.findall(text, start, end)[:-1]
-    while lines and (not lines[-1].strip() or lines[-1].lstrip().startswith("#")):
+    while lines and _is_trivia(lines[-1], end - len(lines[-1]), comments):
         end -= len(lines.pop())
     return max(end, start)
+
+
+def _is_trivia(line: str, at: int, comments: "set[int]") -> bool:
+    """Whether LINE, at offset AT, is blank or a comment of COMMENTS alone."""
+    content = line.lstrip()
+    return not content.strip() or at + len(line) - len(content) in comments
 
 
 def rewrite_vibe(text: str, table: dict, entry: dict, created: bool) -> str:
@@ -223,19 +231,27 @@ def _parts(table: dict) -> "tuple[list, list, dict]":
     return ours, [s for s in servers if not is_server(s)], {key: value for key, value in table.items() if key != "mcp_servers"}
 
 
-def _code(text: str, start: int = 0, end: "int | None" = None):
+def _code(text: str, start: int = 0, end: "int | None" = None) -> "Iterator[tuple[int, str]]":
     """(index, character) of TEXT[START:END] outside strings and comments."""
+    return ((i, text[i]) for i, kind in _scan(text, start, end) if kind == "code")
+
+
+def _scan(text: str, start: int = 0, end: "int | None" = None) -> "Iterator[tuple[int, str]]":
+    """(index, kind) of what TEXT[START:END] holds: a `comment` or a `string`
+    at its first character, else each `code` character."""
     end = len(text) if end is None else end
     i = start
     while i < end:
         ch = text[i]
         if ch == "#":
+            yield i, "comment"
             i = _line_end(text, i)
         elif ch in "\"'":
+            yield i, "string"
             match = _STRING.match(text, i)
             i = match.end() if match else end
         else:
-            yield i, ch
+            yield i, "code"
             i += 1
 
 
