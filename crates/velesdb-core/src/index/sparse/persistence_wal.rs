@@ -453,6 +453,28 @@ pub(super) fn wal_replay_for_generation(
         return Ok(0);
     };
     let header = read_wal_header(&data)?;
+    match replay_start(header, expected_generation, base, data.len())? {
+        Some(start) => replay_and_cut(tail, wal_path, &data, start, index),
+        None => Ok(0),
+    }
+}
+
+/// Where the replay of a WAL of `len` bytes whose header is `header`
+/// starts, over the snapshot of `expected_generation` (`None`: no
+/// snapshot) that holds the entries up to `base`
+/// ([`wal_replay_for_generation`]); `None` when the snapshot holds every
+/// entry the WAL has.
+///
+/// # Errors
+///
+/// [`LoadFault::Missing`] when the WAL has a header and there is no
+/// snapshot: it was written beside a manifest that is not there.
+fn replay_start(
+    header: Option<(u64, usize)>,
+    expected_generation: Option<u64>,
+    base: Option<WalBase>,
+    len: usize,
+) -> std::result::Result<Option<usize>, LoadFault> {
     let Some(expected) = expected_generation else {
         if header.is_some() {
             // The WAL was written beside a snapshot whose manifest is not
@@ -461,18 +483,15 @@ pub(super) fn wal_replay_for_generation(
                 "sparse WAL has a generation header but no snapshot manifest".to_string(),
             )));
         }
-        return replay_and_cut(tail, wal_path, &data, 0, index);
+        return Ok(Some(0));
     };
-    match (header, base) {
-        (Some((generation, offset)), _) if generation == expected => {
-            replay_and_cut(tail, wal_path, &data, offset, index)
-        }
+    Ok(match (header, base) {
+        (Some((generation, offset)), _) if generation == expected => Some(offset),
         (header, Some(base)) if base.generation == header.map(|(generation, _)| generation) => {
-            let start = usize::try_from(base.offset).map_or(data.len(), |o| o.min(data.len()));
-            replay_and_cut(tail, wal_path, &data, start, index)
+            Some(usize::try_from(base.offset).map_or(len, |o| o.min(len)))
         }
-        _ => Ok(0),
-    }
+        _ => None,
+    })
 }
 
 /// Replays `data`, the bytes of the WAL at `wal_path`, from `start`, and

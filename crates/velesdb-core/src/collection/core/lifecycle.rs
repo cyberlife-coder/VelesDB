@@ -115,19 +115,7 @@ impl Collection {
                 },
                 edge_wal_lock,
             ),
-            query: crate::collection::types::QueryState {
-                sparse_indexes: Arc::new(RwLock::new(parts.sparse_indexes)),
-                sparse_wal,
-                sparse_snapshot: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                secondary_indexes: Arc::new(RwLock::new(HashMap::new())),
-                order_by_advisor: Arc::new(RwLock::new(
-                    crate::collection::order_by_advisor::OrderByIndexAdvisor::default(),
-                )),
-                query_planner: Arc::new(QueryPlanner::new()),
-                query_cache: Arc::new(QueryCache::new(256)),
-                cached_stats: Arc::new(Mutex::new(None)),
-                stats_io_mutex: Arc::new(Mutex::new(())),
-            },
+            query: Self::build_query_state(parts.sparse_indexes, sparse_wal),
             generations: crate::collection::types::GenerationCounters {
                 write_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 analyze_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -142,6 +130,28 @@ impl Collection {
                 auto_reindex: Arc::new(RwLock::new(None)),
             },
             runtime: crate::collection::types::RuntimeGuards::default(),
+        }
+    }
+
+    /// Builds the query half of a `Collection`: its sparse indexes and the
+    /// append lock of their WALs; every planner, cache and secondary index
+    /// starts empty.
+    fn build_query_state(
+        sparse_indexes: BTreeMap<String, crate::index::sparse::SparseInvertedIndex>,
+        sparse_wal: Arc<crate::index::wal_appender::WalAppender>,
+    ) -> crate::collection::types::QueryState {
+        crate::collection::types::QueryState {
+            sparse_indexes: Arc::new(RwLock::new(sparse_indexes)),
+            sparse_wal,
+            sparse_snapshot: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            secondary_indexes: Arc::new(RwLock::new(HashMap::new())),
+            order_by_advisor: Arc::new(RwLock::new(
+                crate::collection::order_by_advisor::OrderByIndexAdvisor::default(),
+            )),
+            query_planner: Arc::new(QueryPlanner::new()),
+            query_cache: Arc::new(QueryCache::new(256)),
+            cached_stats: Arc::new(Mutex::new(None)),
+            stats_io_mutex: Arc::new(Mutex::new(())),
         }
     }
 
