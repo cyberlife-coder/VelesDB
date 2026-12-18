@@ -32,7 +32,7 @@ const CORE_OPERATIONS: &[&str] = &[
 
 fn rows_json(db: &DatabaseInner, sql: &str) -> Vec<serde_json::Value> {
     let q = Parser::parse(sql).expect("test: parse");
-    explain(db, &q)
+    explain(db, &q, &Params::new())
         .expect("test: explain")
         .iter()
         .map(|r| serde_json::from_str(r.data_json_ref()).expect("test: row json"))
@@ -152,7 +152,7 @@ fn a_write_is_refused_by_cores_contract() {
         "DELETE FROM docs WHERE id = 1",
     ] {
         let q = Parser::parse(sql).expect("test: parse");
-        let err = explain(&db, &q).expect_err(sql);
+        let err = explain(&db, &q, &Params::new()).expect_err(sql);
         assert!(
             format!("{err:?}").contains("EXPLAIN plans a read"),
             "{sql}: {err:?}"
@@ -185,11 +185,34 @@ fn compound_operands_are_planned() {
 /// `SELECT EDGES` is a read: planned as a scan of the collection's edges.
 #[test]
 fn select_edges_is_planned() {
-    let db = DatabaseInner::new();
+    let mut db = DatabaseInner::new();
+    db.create_metadata_collection("kg").expect("test: kg");
     let rows = rows_json(&db, "SELECT EDGES FROM kg WHERE source = 1 LIMIT 2");
     let ops: Vec<&str> = rows
         .iter()
         .map(|r| r["operation"].as_str().unwrap())
         .collect();
     assert_eq!(ops, ["FullScan", "Filter", "Limit"], "{rows:?}");
+}
+
+/// The collection a read names and that does not exist is core's
+/// `CollectionNotFound` (`VELES-002`), as the read itself answers: a
+/// MATCH's `_collection` or `@collection`, a `SELECT EDGES` collection.
+#[test]
+fn a_read_naming_a_missing_collection_is_not_found() {
+    let mut db = DatabaseInner::new();
+    db.create_metadata_collection("kg").expect("test: kg");
+    let nowhere = Params::from([("_collection".to_string(), serde_json::json!("nowhere"))]);
+    for (sql, params) in [
+        ("MATCH (a)-[:R]->(b) RETURN a LIMIT 2", &nowhere),
+        (
+            "MATCH (a)-[:R]->(b@nowhere) RETURN a LIMIT 2",
+            &Params::new(),
+        ),
+        ("SELECT EDGES FROM nowhere", &Params::new()),
+    ] {
+        let q = Parser::parse(sql).expect("test: parse");
+        let err = explain(&db, &q, params).expect_err(sql);
+        assert_eq!(err.code(), Some("VELES-002"), "{sql}: {err:?}");
+    }
 }

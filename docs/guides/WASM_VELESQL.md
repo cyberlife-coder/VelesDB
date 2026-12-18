@@ -68,7 +68,9 @@ to a server plan, and it follows core's EXPLAIN contract
 every operand of a compound query, a MATCH, a SELECT EDGES — and the grammar
 admits nothing else after `EXPLAIN`. It answers as the read it explains would:
 a registered observer that refuses the read refuses its plan, and a collection
-the read names that does not exist is `Collection '…' not found`, not a plan:
+the read names that does not exist — a `FROM` or a `JOIN`'s, a MATCH's
+`_collection` or `@collection`, a `SELECT EDGES` collection — is `Collection
+'…' not found` (`VELES-002`), not a plan:
 
 ```javascript
 const plan = db.executeQuery('EXPLAIN SELECT title FROM docs WHERE views > 10', null);

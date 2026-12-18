@@ -2688,6 +2688,7 @@ on each surface runs it.
 | `EXPLAIN <read>` given to the API | the read it carries is planned (one level is unwrapped) | runs that read | syntax error (`EXPLAIN EXPLAIN`) |
 | INSERT, UPSERT, UPDATE, DELETE, INSERT/DELETE EDGE, CREATE, DROP, TRUNCATE, ALTER, CREATE/DROP INDEX, ANALYZE, FLUSH, TRAIN | refused: `EXPLAIN plans a read` | refused, nothing runs | syntax error |
 | DESCRIBE, SHOW | refused: `nothing to plan` | refused | syntax error |
+| A read naming a collection that does not exist (its `FROM`, a JOIN's, a MATCH's `_collection` or `@collection`, a SELECT EDGES collection) | refused: collection not found (`VELES-002`; REST answers 404 `VELESQL_COLLECTION_NOT_FOUND`) | refused, the same way | refused, the same way |
 
 Why writes are refused rather than planned: a write has no read plan, so a
 plan of it would describe nothing that runs, and EXPLAIN ANALYZE runs the

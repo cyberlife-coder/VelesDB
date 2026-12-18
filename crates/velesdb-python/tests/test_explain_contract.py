@@ -68,6 +68,8 @@ def _class(call):
     try:
         call()
     except Exception as error:  # noqa: BLE001 - the class is what is under test
+        if type(error).__name__ == "CollectionNotFoundError":
+            return "missing"
         message = str(error)
         for needle, name in (
             ("parse error", "syntax"),

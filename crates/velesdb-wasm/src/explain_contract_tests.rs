@@ -5,6 +5,7 @@
 //! same read, every compound operand included.
 
 use crate::database::DatabaseInner;
+use crate::exec_error::ExecError;
 use crate::velesql_exec::execute;
 
 fn table() -> serde_json::Value {
@@ -33,6 +34,17 @@ fn fixture() -> DatabaseInner {
     db
 }
 
+/// The class of what the executor answered `text`, as the table names it.
+fn class(outcome: &Result<crate::velesql_result::QueryResult, ExecError>, text: &str) -> String {
+    match outcome {
+        Ok(_) => "ok".to_string(),
+        Err(ExecError::Core(velesdb_core::Error::CollectionNotFound(_))) => "missing".to_string(),
+        // The grammar refuses it: the parse error is what the executor answered.
+        Err(_) if velesdb_core::velesql::Parser::parse(text).is_err() => "syntax".to_string(),
+        Err(other) => format!("unexpected: {other:?}"),
+    }
+}
+
 #[test]
 fn the_statement_form_answers_the_table() {
     let table = table();
@@ -43,12 +55,7 @@ fn the_statement_form_answers_the_table() {
         let params = case.get("params").unwrap_or(&table["default_params"]);
         let text = format!("EXPLAIN {sql}");
         let outcome = execute(&mut db, &text, Some(&params.to_string()));
-        let got = match &outcome {
-            Ok(_) => "ok".to_string(),
-            // The grammar refuses it: the parse error is what the executor answered.
-            Err(_) if velesdb_core::velesql::Parser::parse(&text).is_err() => "syntax".to_string(),
-            Err(other) => format!("unexpected: {other:?}"),
-        };
+        let got = class(&outcome, &text);
         if got != case["text"] {
             wrong.push(format!(
                 "{}: {got}, table says {}",

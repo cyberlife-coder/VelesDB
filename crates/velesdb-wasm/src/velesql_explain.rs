@@ -12,8 +12,10 @@
 //!
 //! `EXPLAIN` answers as the read it explains would: the statement has passed
 //! that read's gate (`velesql_exec::execute`, core's walk), and a collection
-//! the read names that does not exist is core's `CollectionNotFound`, as in
-//! core's `Database::explain_query` ([`check_read`]).
+//! the read names that does not exist — a `FROM` or a JOIN's, a MATCH's
+//! `_collection` or `@collection`, a `SELECT EDGES` collection — is core's
+//! `CollectionNotFound`, as in core's `Database::explain_query`
+//! ([`check_read`]).
 //!
 //! What `EXPLAIN` plans is core's contract
 //! ([`velesdb_core::velesql::ensure_plannable`]): a read — a SELECT, each
@@ -26,19 +28,24 @@
 //! - the **NEAR description** — WASM searches brute-force, not via an HNSW
 //!   index, so the core wording would overstate the execution.
 
-use velesdb_core::velesql::{PlanStep, Query, QueryPlan};
+use velesdb_core::velesql::{DmlStatement, PlanStep, Query, QueryPlan};
 
 use crate::database::DatabaseInner;
 use crate::exec_error::ExecError;
 use crate::velesql_result::QueryResultRow;
+use crate::velesql_value::Params;
 
 /// Builds an EXPLAIN plan as a sequence of synthetic rows (one per step).
 ///
 /// # Errors
 ///
 /// What the explained read answers before it reads a row ([`check_read`]).
-pub(crate) fn explain(db: &DatabaseInner, query: &Query) -> Result<Vec<QueryResultRow>, ExecError> {
-    step_rows(db, query)?
+pub(crate) fn explain(
+    db: &DatabaseInner,
+    query: &Query,
+    params: &Params,
+) -> Result<Vec<QueryResultRow>, ExecError> {
+    step_rows(db, query, params)?
         .into_iter()
         .enumerate()
         .map(|(i, row)| QueryResultRow::synthetic(row.to_json(i + 1)))
@@ -92,9 +99,14 @@ impl StepRow {
     }
 }
 
-fn step_rows(db: &DatabaseInner, query: &Query) -> Result<Vec<StepRow>, ExecError> {
+fn step_rows(
+    db: &DatabaseInner,
+    query: &Query,
+    params: &Params,
+) -> Result<Vec<StepRow>, ExecError> {
     // Core's contract: a read is planned, nothing else (`ensure_plannable`).
     velesdb_core::velesql::ensure_plannable(query)?;
+    check_read(db, query, params)?;
     let plan = QueryPlan::from_query(query);
     let mut rows: Vec<StepRow> = plan
         .to_plan_steps()
@@ -104,7 +116,6 @@ fn step_rows(db: &DatabaseInner, query: &Query) -> Result<Vec<StepRow>, ExecErro
     // A MATCH and SELECT EDGES read a graph, not a collection's rows: no
     // collection scan to count.
     if query.match_clause.is_none() && !query.is_select_edges_query() {
-        check_read(db, query)?;
         enrich_leading_scan(&mut rows, db, &query.select.from)?;
     }
     Ok(rows)
@@ -112,10 +123,17 @@ fn step_rows(db: &DatabaseInner, query: &Query) -> Result<Vec<StepRow>, ExecErro
 
 /// What the read `query` states answers before it reads a row: core's
 /// `CollectionNotFound` (`VELES-002`) for a collection it names that does
-/// not exist. The read gate has been asked about every one of them first
-/// (`velesql_exec::execute`), so a refused caller learns nothing about which
-/// collections exist.
-fn check_read(db: &DatabaseInner, query: &Query) -> Result<(), ExecError> {
+/// not exist — resolved as the read resolves it, a MATCH's by
+/// [`crate::velesql_match::resolve_match_reads`]. The read gate has been
+/// asked about every one of them first (`velesql_exec::execute`), so a
+/// refused caller learns nothing about which collections exist.
+fn check_read(db: &DatabaseInner, query: &Query, params: &Params) -> Result<(), ExecError> {
+    if query.is_match_query() {
+        return crate::velesql_match::resolve_match_reads(db, query, params);
+    }
+    if let Some(DmlStatement::SelectEdges(edges)) = &query.dml {
+        return Ok(db.existing_graph_store(&edges.collection).map(drop)?);
+    }
     for select in crate::velesql_setops::selects(query) {
         db.get_shared_store(&select.from)?;
         for join in &select.joins {

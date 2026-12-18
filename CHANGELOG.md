@@ -1899,6 +1899,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   differ in them alone. A column the statement qualifies with such a name
   stays in its text, and in its key.
 
+- **WASM: `EXPLAIN` of a MATCH or `SELECT EDGES` on a missing collection is
+  `VELES-002`** (WASM, 2026-12-18). WASM checked the collections of a
+  SELECT before planning it, and none for a MATCH or a `SELECT EDGES`:
+  `EXPLAIN MATCH …` with `{"_collection": "nowhere"}`, a MATCH whose pattern
+  names `@nowhere`, and `EXPLAIN SELECT EDGES FROM nowhere` returned a
+  plan, where core and REST refuse them. After: `EXPLAIN` resolves what the
+  read resolves before its first row — a MATCH's `@collection`s and
+  `_collection`, as `executeMatch` resolves them, a `SELECT EDGES`
+  collection — and answers `VELES-002` for one that does not exist. A MATCH
+  that names no collection is still planned, as core plans it. The EXPLAIN
+  contract table (`conformance/explain_contract_cases.json`) gains four
+  rows — a missing `FROM`, MATCH `_collection`, `@collection` and `SELECT
+  EDGES` collection — that core, REST, Python and WASM each run.
+
 - **VelesQL: a subquery in a `UNION` / `INTERSECT` / `EXCEPT` operand is
   resolved and gated** (core, 2026-12-18). The subquery resolver walked the
   first `SELECT` alone, so `SELECT … FROM a UNION SELECT … FROM b WHERE x <

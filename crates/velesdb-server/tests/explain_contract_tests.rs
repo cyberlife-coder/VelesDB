@@ -75,6 +75,8 @@ fn class(status: StatusCode, body: &Value) -> String {
         "ok"
     } else if text.contains("VELESQL_PARAMETER_ERROR") {
         "unbound"
+    } else if status == StatusCode::NOT_FOUND && text.contains("VELESQL_COLLECTION_NOT_FOUND") {
+        "missing"
     } else if text.contains("EXPLAIN plans a read") {
         "write"
     } else if text.contains("nothing to plan") {

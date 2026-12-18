@@ -62,6 +62,7 @@ fn class<T>(outcome: &velesdb_core::Result<T>) -> String {
     let error = match outcome {
         Ok(_) => return "ok".to_string(),
         Err(Error::QueryParameter { .. }) => return "unbound".to_string(),
+        Err(Error::CollectionNotFound(_)) => return "missing".to_string(),
         Err(error) => error,
     };
     let message = error.to_string();

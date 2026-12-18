@@ -112,7 +112,7 @@ fn dispatch(
         return velesql_ddl::execute(db, ddl).map(DispatchOutcome::Rows);
     }
     if let Some(intro) = &query.introspection {
-        return velesql_introspection::execute(db, intro).map(DispatchOutcome::Rows);
+        return velesql_introspection::execute(db, intro, params).map(DispatchOutcome::Rows);
     }
     if let Some(admin) = &query.admin {
         velesql_admin::execute(db, admin)?;
