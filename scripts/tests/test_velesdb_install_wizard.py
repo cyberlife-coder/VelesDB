@@ -226,6 +226,7 @@ class AuditFixRegressionTests(unittest.TestCase):
         self.assertEqual(mod.wizard_mcp_config.read_entry("mcp-json", cfg).mode, "http")
 
     # -- url vs command for toml/json kinds (xplat S7 / apply S8 / uxdocs S4)
+    @NEEDS_TOMLLIB
     def test_codex_toml_url_detected_as_http(self):
         home = self._home()
         cfg = home / ".codex" / "config.toml"
@@ -256,6 +257,7 @@ class AuditFixRegressionTests(unittest.TestCase):
             mod.wizard_mcp_config.read_entry("mcp-json", cfg)
 
     # -- vibe config.toml detection + wiring (xplat S4)
+    @NEEDS_TOMLLIB
     def test_vibe_toml_detection_and_wiring(self):
         home = self._home()
         cfg = home / ".vibe" / "config.toml"

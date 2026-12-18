@@ -12,7 +12,7 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from scripts.tests.wizard_test_support import mod
+from scripts.tests.wizard_test_support import mod, NEEDS_TOMLLIB
 
 
 class WiredToThisDaemonTests(unittest.TestCase):
@@ -48,6 +48,7 @@ class WiredToThisDaemonTests(unittest.TestCase):
         with unittest.mock.patch.object(mod.shutil, "which", side_effect=claude_only):
             return mod.build_plan(self.home, self.home / "store", "daemon", port)
 
+    @NEEDS_TOMLLIB
     def test_the_reader_returns_the_entry_url_for_every_layout(self):
         self._every_harness_on(self.OLD)
         plan = self._plan(18090)
@@ -55,12 +56,14 @@ class WiredToThisDaemonTests(unittest.TestCase):
         self.assertEqual(set(urls.values()), {self.OLD}, urls)
         self.assertEqual(len(urls), 8)
 
+    @NEEDS_TOMLLIB
     def test_a_port_change_rewires_every_harness_and_the_same_port_touches_none(self):
         self._every_harness_on(self.OLD)
         wires = [a["harness"] for a in self._plan(18091)["actions"] if a["step"] == "wire"]
         self.assertEqual(len(wires), 8, wires)
         self.assertEqual([a for a in self._plan(18090)["actions"] if a["step"] == "wire"], [])
 
+    @NEEDS_TOMLLIB
     def test_a_rewire_shows_the_url_it_leaves_and_the_one_it_wires(self):
         self._every_harness_on(self.OLD)
         self._write(".cursor/mcp.json", json.dumps({"mcpServers": {"velesdb-memory": {"command": "/bin/vm"}}}))
@@ -371,6 +374,7 @@ class PlannedCreateTests(unittest.TestCase):
         with unittest.mock.patch.object(mod.shutil, "which", side_effect=on_path):
             return mod.build_plan(self.home, self.home / "store", "daemon", 18090)
 
+    @NEEDS_TOMLLIB
     def test_detect_plan_apply_creates_each_default_config(self):
         plan = self._plan()
         creates = {a["harness"]: a for a in plan["actions"] if a["step"] == "create"}

@@ -11,7 +11,7 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from scripts.tests.wizard_test_support import mod, _make_store
+from scripts.tests.wizard_test_support import mod, _make_store, NEEDS_TOMLLIB
 
 
 class EmbedderStepTests(unittest.TestCase):
@@ -249,6 +249,7 @@ class ApplyTests(unittest.TestCase):
         entry = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]["velesdb-memory"]
         self.assertEqual(entry["url"], "https://127.0.0.1:18090/mcp")
 
+    @NEEDS_TOMLLIB
     def test_wire_codex_toml_http(self):
         home = self._home()
         cfg = home / ".codex" / "config.toml"

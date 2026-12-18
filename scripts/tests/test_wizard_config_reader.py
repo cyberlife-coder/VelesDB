@@ -72,6 +72,7 @@ class ConfigReaderTests(unittest.TestCase):
                     self.assertIsNone(mod.wizard_mcp_config.read_entry(kind, self.root / f"{kind}.cfg").mode)
         self.assertIsNone(mod.wizard_mcp_config.read_entry("mcp-json", self.root / "missing.json").mode)
 
+    @NEEDS_TOMLLIB
     def test_a_toml_config_that_is_not_utf8_is_unreadable(self):
         self.assertIn("is not UTF-8", self.reason("codex-toml", b'[mcp_servers.velesdb-memory]\ncommand = "caf\xe9"\n'))
         self.assertIn("is not UTF-8", self.reason("vibe-toml", b'mcp_servers = [ { name = "velesdb-memory", '
