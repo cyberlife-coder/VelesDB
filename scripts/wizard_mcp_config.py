@@ -163,6 +163,23 @@ def read_entry(kind: str, path: "Path | None") -> Entry:
     return Entry()
 
 
+def claude_local_projects(path: Path) -> "list[str]":
+    """The projects whose Claude Code local scope (`projects.<path>.mcpServers`
+    of `.claude.json`, what `claude mcp add` writes without --scope) holds a
+    velesdb-memory entry. Raises Unreadable as read_entry does; a `projects`
+    table of another shape names no project, since these are only reported,
+    never written."""
+    projects = json_config(path, JSON_LAYOUTS["claude-cli"].section).get("projects")
+    if not isinstance(projects, dict):
+        return []
+    return [name for name, project in projects.items() if _holds_server(project)]
+
+
+def _holds_server(project: object) -> bool:
+    servers = project.get("mcpServers") if isinstance(project, dict) else None
+    return isinstance(servers, dict) and SERVER in servers
+
+
 def _json_entry(layout: JsonLayout, path: Path) -> Entry:
     entry = json_config(path, layout.section).get(layout.section, {}).get(SERVER)
     if not isinstance(entry, dict):

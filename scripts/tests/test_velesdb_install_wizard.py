@@ -367,6 +367,47 @@ class ClaudeConfigDirTests(unittest.TestCase):
         self.assertEqual(mod._claude_stdio_entry(self._claude(self.home))["command"], "/from/config-dir")
 
 
+class ClaudeLocalScopeTests(unittest.TestCase):
+    """`claude mcp add` without --scope writes a local-scope entry under
+    `projects.<path>` of .claude.json; it takes precedence in that project and
+    the wizard does not edit it, so the plan says so, naming the projects."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        mine = {"mcpServers": {"velesdb-memory": {"command": "/bin/vm"}}}
+        (self.home / ".claude.json").write_text(json.dumps({"mcpServers": {}, "projects": {
+            "/work/a": mine, "/work/b": {"mcpServers": {"other": {}}}, "/work/c": {"mcpServers": ["x"]},
+            "/work/d": "not an object", "/work/e": mine}}), encoding="utf-8")
+
+    def _plan(self) -> dict:
+        claude_only = lambda cli: "/usr/bin/claude" if cli == "claude" else None  # noqa: E731
+        with unittest.mock.patch.object(mod.shutil, "which", side_effect=claude_only):
+            return mod.build_plan(self.home, self.home / "store", "stdio", 18090)
+
+    def test_detection_names_the_projects_with_a_local_scope_entry(self):
+        claude = next(h for h in self._plan()["harnesses"] if h["name"] == "claude-code")
+        self.assertEqual(claude["local_scope_projects"], ["/work/a", "/work/e"])
+        self.assertIsNone(claude["velesdb_memory_entry"])
+
+    def test_the_plan_warns_that_the_wizard_leaves_them(self):
+        plan = self._plan()
+        self.assertEqual(len(plan["warnings"]), 1)
+        self.assertIn("/work/a, /work/e", plan["warnings"][0])
+        self.assertIn("local-scope", plan["warnings"][0])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            mod.print_plan(plan)
+            mod.print_plan_pretty(plan)
+        for project in ("/work/a", "/work/e"):  # the boxed rendering may wrap between them
+            self.assertEqual(out.getvalue().count(project), 2, out.getvalue())
+
+    def test_no_local_scope_entry_no_warning(self):
+        (self.home / ".claude.json").write_text('{"mcpServers": {}}', encoding="utf-8")
+        self.assertEqual(self._plan()["warnings"], [])
+
+
 class WiredToThisDaemonTests(unittest.TestCase):
     """An http entry counts as wired only when it points at this daemon's
     `https://127.0.0.1:<port>/mcp`: a port change rewires every harness."""

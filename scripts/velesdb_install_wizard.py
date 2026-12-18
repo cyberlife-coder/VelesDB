@@ -235,7 +235,17 @@ def _detected_harness(harness: dict, home: Path, scan_cli: bool) -> "dict | None
     }
     if claude_json is not None:
         entry["claude_json"] = str(claude_json)
+        entry["local_scope_projects"] = _local_scope_projects(claude_json)
     return entry
+
+
+def _local_scope_projects(claude_json: Path) -> "list[str]":
+    """Claude Code projects with their own velesdb-memory entry; none when the
+    file is unreadable, which `config_error` already reports."""
+    try:
+        return wizard_mcp_config.claude_local_projects(claude_json)
+    except wizard_mcp_config.Unreadable:
+        return []
 
 
 def _entry_fields(kind: str, config_path: "Path | None") -> dict:
@@ -434,7 +444,18 @@ def build_plan(home: Path, store: Path, mode: str | None, port: int, scan_cli: b
         "proposed_mode": proposed,
         "embedder": chosen,
         "actions": actions,
+        "warnings": _plan_warnings(harnesses),
     }
+
+
+def _plan_warnings(harnesses: "list[dict]") -> "list[str]":
+    """What the plan leaves as it is and the user should know about: a Claude
+    Code local-scope entry takes precedence over the user scope in its
+    project, and the wizard edits only the user scope."""
+    return [f"{h['name']}: a local-scope velesdb-memory entry in {', '.join(h['local_scope_projects'])} "
+            f"takes precedence there over the one the wizard writes (user scope), and the wizard does not "
+            f"edit project scopes — check with `claude mcp list` in that project"
+            for h in harnesses if h["installed"] and h.get("local_scope_projects")]
 
 
 def _harness_actions(harnesses: "list[dict]", mode: str, port: int) -> "list[dict]":
@@ -540,6 +561,8 @@ def print_plan(plan: dict) -> None:
         print(f"  - {_action_line(a)}")
     if not plan["actions"]:
         print("  (aucune — déjà à jour)")
+    for warning in plan.get("warnings", []):
+        print(f"Attention: {warning}")
 
 
 
@@ -1332,15 +1355,17 @@ def _box(title: str, lines: list[str], color: bool, enc: "str | None" = None, ma
     return "\n".join(out)
 
 
+def _pretty_lock_line(lock: dict, color: bool) -> str:
+    if lock["locked"]:
+        return _paint(f"VERROUILLÉ par {_lock_holder_label(lock, 'pid inconnu')} (VELES-031)", "31", color)
+    return _paint("libre", "32", color)
+
+
 def print_plan_pretty(plan: dict) -> None:
     """Boxed rendering of the plan for interactive terminals."""
     color = _ui_color()
     p = plan["platform"]
-    lock = plan["lock"]
-    if lock["locked"]:
-        lock_line = _paint(f"VERROUILLÉ par {_lock_holder_label(lock, 'pid inconnu')} (VELES-031)", "31", color)
-    else:
-        lock_line = _paint("libre", "32", color)
+    lock_line = _pretty_lock_line(plan["lock"], color)
     lines = [
         f"Plateforme : {p['os']}/{p['arch']}",
         f"Store      : {plan['store']}",
@@ -1360,6 +1385,7 @@ def print_plan_pretty(plan: dict) -> None:
         lines.append(f"  • {_action_line(a)}")
     if not plan["actions"]:
         lines.append("  (aucune — déjà à jour)")
+    lines += [f"Attention : {warning}" for warning in plan.get("warnings", [])]
     print(_box("velesdb-memory — assistant d'installation", lines, color))
 
 

@@ -1361,7 +1361,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the user scope. When `--home` is the home of the account running the
   wizard and `CLAUDE_CONFIG_DIR` is set, `.claude.json` is read from inside
   that directory, where Claude Code keeps it; an explicit other `--home`
-  ignores the variable. Detection runs no program. What changes for a Claude Code
+  ignores the variable. A local-scope entry (`projects.<path>.mcpServers`,
+  what `claude mcp add` writes without `--scope`) takes precedence in its
+  project and is left as it is: the plan now warns about it, naming the
+  projects. Detection runs no program. What changes for a Claude Code
   user: the plan shows the entry Claude Code really has, and in daemon mode
   an `http` entry already wired to this daemon is left untouched instead of
   being removed and re-added. "Already wired" now means wired to this
