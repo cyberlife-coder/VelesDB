@@ -243,8 +243,8 @@ def _entry_fields(kind: str, config_path: "Path | None") -> dict:
     try:
         entry = wizard_mcp_config.read_entry(kind, config_path)
     except wizard_mcp_config.Unreadable as e:
-        return {"velesdb_memory_entry": None, "config_error": str(e)}
-    return {"velesdb_memory_entry": entry.mode, "config_error": None}
+        return {"velesdb_memory_entry": None, "velesdb_memory_url": None, "config_error": str(e)}
+    return {"velesdb_memory_entry": entry.mode, "velesdb_memory_url": entry.url, "config_error": None}
 
 
 def _cli_on_path(harness: dict) -> bool:
@@ -411,7 +411,7 @@ def build_plan(home: Path, store: Path, mode: str | None, port: int, scan_cli: b
     profile = wizard_embedder.read_store(store)
     chosen = wizard_embedder.describe(wizard_embedder.select_embedder(*embedder, profile, url=ollama_url), profile)
     actions += _embedder_actions(chosen)
-    actions += _harness_actions(harnesses, "http" if proposed == "daemon" else "stdio")
+    actions += _harness_actions(harnesses, proposed, port)
     return {
         "platform": plat,
         "store": str(store),
@@ -424,19 +424,34 @@ def build_plan(home: Path, store: Path, mode: str | None, port: int, scan_cli: b
     }
 
 
-def _harness_actions(harnesses: "list[dict]", target: str) -> "list[dict]":
-    """A wire action per installed harness that needs one, and a refusal for
-    each whose config is unreadable: apply then changes nothing at all."""
+def _harness_actions(harnesses: "list[dict]", mode: str, port: int) -> "list[dict]":
+    """A wire action per installed harness not yet wired to this target, and
+    a refusal for each whose config is unreadable: apply then changes nothing
+    at all."""
+    target, url = ("http", daemon_url(port)) if mode == "daemon" else ("stdio", None)
     actions = []
     for h in (h for h in harnesses if h["installed"]):
-        current = h["velesdb_memory_entry"]
         if h.get("config_error"):
             actions.append({"step": "refuse", "harness": h["name"],
                             "detail": f"{h['config_error']} — nothing is applied until it is fixed"})
-        # a stdio entry carries the embedder in its env, so it is rewritten too
-        elif current != target or target == "stdio":
-            actions.append({"step": "wire", "harness": h["name"], "from": current or "absent", "to": target})
+        elif not is_wired_to(h, url):
+            actions.append({"step": "wire", "harness": h["name"],
+                            "from": h["velesdb_memory_entry"] or "absent", "to": target})
     return actions
+
+
+def daemon_url(port: int) -> str:
+    """The MCP endpoint of the shared daemon on PORT: what every http entry
+    the wizard writes points at."""
+    return f"https://127.0.0.1:{port}/mcp"
+
+
+def is_wired_to(harness: dict, target: "str | None") -> bool:
+    """Whether HARNESS's entry already points at TARGET, the daemon URL (None
+    in stdio mode). An http entry on another port or path is rewired, and a
+    stdio entry always is: it carries the embedder in its environment."""
+    return target is not None and harness["velesdb_memory_entry"] == "http" \
+        and harness.get("velesdb_memory_url") == target
 
 
 def _embedder_actions(chosen: dict) -> list[dict]:
@@ -803,7 +818,7 @@ def _toml_array(items: "list[str]") -> str:
 
 
 def _http_entry(port: int) -> dict:
-    return {"url": f"https://127.0.0.1:{port}/mcp", "type": "http"}
+    return {"url": daemon_url(port), "type": "http"}
 
 
 def _run_cli(cmd: "list[str]") -> "subprocess.CompletedProcess":
@@ -858,7 +873,7 @@ def _wire_claude(harness: dict, target: str, bin_path: str, port: int, env: "dic
     _run_cli(["claude", "mcp", "remove", "velesdb-memory", "-s", "user"])
     cmd = ["claude", "mcp", "add", "--scope", "user", "velesdb-memory"]
     if target == "http":
-        cmd += ["--transport", "http", f"https://127.0.0.1:{port}/mcp"]
+        cmd += ["--transport", "http", daemon_url(port)]
     else:
         cmd += _claude_stdio_args(old, bin_path, env)
     r = _run_cli(cmd)
@@ -877,8 +892,8 @@ def _claude_stdio_args(old: dict, bin_path: str, env: "dict[str, str]") -> "list
 _JSON_HTTP_ENTRY: "dict[str, Callable[[int], dict]]" = {
     "mcp-json": _http_entry,
     "devin-envelope": _http_entry,
-    "zed-context-servers": lambda port: {"url": f"https://127.0.0.1:{port}/mcp"},
-    "opencode-mcp": lambda port: {"type": "remote", "url": f"https://127.0.0.1:{port}/mcp"},
+    "zed-context-servers": lambda port: {"url": daemon_url(port)},
+    "opencode-mcp": lambda port: {"type": "remote", "url": daemon_url(port)},
 }
 _JSON_STDIO_ENTRY: "dict[str, Callable[..., dict]]" = {
     "mcp-json": _stdio_entry,
@@ -949,7 +964,7 @@ def wire_codex_toml(path: Path, target: str, bin_path: str, port: int, env: "dic
     """Raises wizard_mcp_config.Unreadable (wire_harness reports it)."""
     text = wizard_mcp_config.toml_text(path, "codex-toml")
     if target == "http":
-        body = [f'url = "https://127.0.0.1:{port}/mcp"']
+        body = [f'url = "{daemon_url(port)}"']
     else:
         section = wizard_mcp_config.toml_section(text, wizard_mcp_config.CODEX_HEADER) or []
         old = _stdio_part(_toml_table("\n".join(section)))
@@ -979,8 +994,7 @@ def wire_vibe_toml(path: Path, target: str, bin_path: str, port: int, env: "dict
     Raises wizard_mcp_config.Unreadable (wire_harness reports it)."""
     text = wizard_mcp_config.toml_text(path, "vibe-toml") if path.exists() else "mcp_servers = []\n"
     if target == "http":
-        obj = (f'{{ name = "velesdb-memory", url = "https://127.0.0.1:{port}/mcp", '
-               f'transport = "streamable-http" }}')
+        obj = f'{{ name = "velesdb-memory", url = "{daemon_url(port)}", transport = "streamable-http" }}'
     else:
         obj = _vibe_stdio_obj(text, bin_path, env)
     new = _replace_vibe_mcp_entry(text, obj)
@@ -1202,14 +1216,14 @@ def _prepare_server(plan: dict, embedder: "wizard_embedder.Embedder",
 
 def _wire_planned(plan: dict, bin_path: "str | None", env: "dict[str, str]", dry: bool) -> "list[str]":
     """Wire every installed harness to the plan's mode."""
-    mode = plan["proposed_mode"]
-    target = "http" if mode == "daemon" else "stdio"
+    mode, port = plan["proposed_mode"], plan.get("port", 18090)
+    url = daemon_url(port) if mode == "daemon" else None
     statuses = []
     for h in (h for h in plan["harnesses"] if h["installed"]):
-        if target == "http" and h["velesdb_memory_entry"] == target:
-            statuses.append(f"{h['name']}: already {target} — untouched")
+        if is_wired_to(h, url):
+            statuses.append(f"{h['name']}: already wired to {url} — untouched")
         else:
-            statuses.append(wire_harness(h, mode, bin_path, plan.get("port", 18090), env, dry=dry))
+            statuses.append(wire_harness(h, mode, bin_path, port, env, dry=dry))
     return statuses
 
 

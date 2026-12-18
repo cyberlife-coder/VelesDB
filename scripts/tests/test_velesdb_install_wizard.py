@@ -327,6 +327,75 @@ class ConfigReaderTests(unittest.TestCase):
         self.assertIn("is not UTF-8", status)
 
 
+class WiredToThisDaemonTests(unittest.TestCase):
+    """An http entry counts as wired only when it points at this daemon's
+    `https://127.0.0.1:<port>/mcp`: a port change rewires every harness."""
+
+    OLD, NEW = "https://127.0.0.1:18090/mcp", "https://127.0.0.1:18091/mcp"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+
+    def _write(self, rel: str, text: str) -> Path:
+        path = self.home / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def _every_harness_on(self, url: str) -> None:
+        http = {"mcpServers": {"velesdb-memory": {"type": "http", "url": url}}}
+        for rel in (".cursor/mcp.json", ".codeium/windsurf/mcp_config.json", ".config/devin/config.json",
+                    ".claude.json"):
+            self._write(rel, json.dumps(http))
+        self._write(".config/zed/settings.json", json.dumps({"context_servers": {"velesdb-memory": {"url": url}}}))
+        self._write(".config/opencode/opencode.json",
+                    json.dumps({"mcp": {"velesdb-memory": {"type": "remote", "url": url}}}))
+        self._write(".codex/config.toml", f'[mcp_servers.velesdb-memory]\nurl = "{url}"\n')
+        self._write(".vibe/config.toml", f'mcp_servers = [ {{ name = "velesdb-memory", url = "{url}" }} ]\n')
+
+    def _plan(self, port: int) -> dict:
+        claude_only = lambda cli: "/usr/bin/claude" if cli == "claude" else None  # noqa: E731
+        with unittest.mock.patch.object(mod.shutil, "which", side_effect=claude_only):
+            return mod.build_plan(self.home, self.home / "store", "daemon", port)
+
+    def test_the_reader_returns_the_entry_url_for_every_layout(self):
+        self._every_harness_on(self.OLD)
+        plan = self._plan(18090)
+        urls = {h["name"]: h["velesdb_memory_url"] for h in plan["harnesses"] if h["installed"]}
+        self.assertEqual(set(urls.values()), {self.OLD}, urls)
+        self.assertEqual(len(urls), 8)
+
+    def test_a_port_change_rewires_every_harness_and_the_same_port_touches_none(self):
+        self._every_harness_on(self.OLD)
+        wires = [a["harness"] for a in self._plan(18091)["actions"] if a["step"] == "wire"]
+        self.assertEqual(len(wires), 8, wires)
+        self.assertEqual([a for a in self._plan(18090)["actions"] if a["step"] == "wire"], [])
+
+    def test_an_sse_entry_is_judged_by_its_url(self):
+        cfg = self._write(".cursor/mcp.json", "{}")
+        for url, rewired in ((self.NEW.replace("/mcp", "/sse"), True), (self.NEW, False)):
+            cfg.write_text(json.dumps({"mcpServers": {"velesdb-memory": {"type": "sse", "url": url}}}), encoding="utf-8")
+            wires = [a for a in self._plan(18091)["actions"] if a.get("harness") == "cursor"]
+            self.assertEqual(bool(wires), rewired, url)
+
+    def test_apply_rewires_the_entry_on_another_port_and_leaves_this_one(self):
+        old = self._write(".cursor/mcp.json", json.dumps({"mcpServers": {"velesdb-memory": {"url": self.OLD}}}))
+        same = self._write(".codeium/windsurf/mcp_config.json",
+                           json.dumps({"mcpServers": {"velesdb-memory": {"url": self.NEW}}}))
+        before = same.read_bytes()
+        plan = mod.build_plan(self.home, self.home / "store", "daemon", 18091, scan_cli=False)
+        with unittest.mock.patch.object(mod, "run_daemon_installer", return_value=(True, "/health: HTTP 200")), \
+             unittest.mock.patch.object(mod, "install_skills", return_value=[]), \
+             unittest.mock.patch.object(mod, "install_hooks", return_value=[]):
+            statuses = mod.apply_plan(plan, dry=False)
+        self.assertFalse(mod._statuses_failed(statuses), statuses)
+        self.assertEqual(json.loads(old.read_text(encoding="utf-8"))["mcpServers"]["velesdb-memory"]["url"], self.NEW)
+        self.assertEqual(same.read_bytes(), before)
+        self.assertIn(f"windsurf: already wired to {self.NEW} — untouched", statuses)
+
+
 class LockTests(unittest.TestCase):
     def test_free_lock(self):
         with tempfile.TemporaryDirectory() as d:

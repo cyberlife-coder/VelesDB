@@ -1360,8 +1360,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   already merges from; a project's own servers (under `projects`) are not
   the user scope. Detection runs no program. What changes for a Claude Code
   user: the plan shows the entry Claude Code really has, and in daemon mode
-  an `http` entry already there is left untouched instead of being removed
-  and re-added. A harness config the wizard cannot read — not UTF-8, not
+  an `http` entry already wired to this daemon is left untouched instead of
+  being removed and re-added. "Already wired" now means wired to this
+  daemon's `https://127.0.0.1:<port>/mcp`, for every harness: an `http` or
+  `sse` entry pointing anywhere else, such as the previous port after
+  `--port` changed, is rewired, where any `http` entry used to count as
+  wired whatever its URL. A harness config the wizard cannot read — not UTF-8, not
   valid JSON or TOML, or whose root or server table has the wrong type (a
   list in a hand-edited Zed or OpenCode config) — is shown in the plan as
   refused, with the reason, and `--apply` then refuses the whole plan before

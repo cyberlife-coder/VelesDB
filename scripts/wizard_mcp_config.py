@@ -18,12 +18,14 @@ checked, as the writers' own validation does.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Callable, NamedTuple
 
 SERVER = "velesdb-memory"
 CODEX_HEADER = f"[mcp_servers.{SERVER}]"
 _VIBE_NAME = f'name = "{SERVER}"'
+_TOML_URL_RE = re.compile(r'\burl\s*=\s*"([^"]*)"')
 
 
 class Unreadable(ValueError):
@@ -32,9 +34,10 @@ class Unreadable(ValueError):
 
 class Entry(NamedTuple):
     """The velesdb-memory entry: `mode` is 'stdio', 'http' or None (no entry,
-    or one with neither a command nor a URL)."""
+    or one with neither a command nor a URL); `url` is its URL, if any."""
 
     mode: "str | None" = None
+    url: "str | None" = None
 
 
 def _url_or_command(entry: dict) -> "str | None":
@@ -162,7 +165,9 @@ def read_entry(kind: str, path: "Path | None") -> Entry:
 
 def _json_entry(layout: JsonLayout, path: Path) -> Entry:
     entry = json_config(path, layout.section).get(layout.section, {}).get(SERVER)
-    return Entry(layout.mode(entry)) if isinstance(entry, dict) else Entry()
+    if not isinstance(entry, dict):
+        return Entry()
+    return Entry(layout.mode(entry), entry["url"] if isinstance(entry.get("url"), str) else None)
 
 
 def _codex_entry(text: str) -> Entry:
@@ -172,7 +177,7 @@ def _codex_entry(text: str) -> Entry:
     keys = [line.strip() for line in body]
     mode = "http" if any(k.startswith("url") for k in keys) else \
         "stdio" if any(k.startswith("command") for k in keys) else None
-    return Entry(mode)
+    return Entry(mode, _toml_url("\n".join(body)))
 
 
 def _vibe_entry(text: str) -> Entry:
@@ -183,4 +188,9 @@ def _vibe_entry(text: str) -> Entry:
     if start == -1 or end == -1:
         return Entry()
     obj = text[start:end]
-    return Entry("http" if "url" in obj else "stdio" if "command" in obj else None)
+    return Entry("http" if "url" in obj else "stdio" if "command" in obj else None, _toml_url(obj))
+
+
+def _toml_url(text: str) -> "str | None":
+    match = _TOML_URL_RE.search(text)
+    return match.group(1) if match else None
