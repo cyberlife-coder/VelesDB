@@ -159,7 +159,7 @@ def _tracked(root: Path, pattern: str) -> list[str]:
     skips build/vendor dirs (the refusal-vector harness has no git)."""
     proc = subprocess.run(
         ["git", "-C", str(root), "ls-files", "--", pattern],
-        capture_output=True, text=True,
+        capture_output=True, text=True, encoding="utf-8",
     )
     if proc.returncode == 0:
         return [line for line in proc.stdout.splitlines() if line.strip()]
@@ -243,14 +243,14 @@ def load_pair_list(path: Path) -> set[tuple[str, str]]:
 
 def _git(root: Path, *args: str) -> str:
     return subprocess.run(
-        ["git", "-C", str(root), *args], capture_output=True, text=True, check=True
+        ["git", "-C", str(root), *args], capture_output=True, text=True, encoding="utf-8", check=True
     ).stdout
 
 
 def _version_at(root: Path, ref: str, manifest: str) -> str | None:
     """The version a manifest declared at `ref`, or None when it was not there."""
     shown = subprocess.run(
-        ["git", "-C", str(root), "show", f"{ref}:{manifest}"], capture_output=True, text=True
+        ["git", "-C", str(root), "show", f"{ref}:{manifest}"], capture_output=True, text=True, encoding="utf-8"
     )
     return declared_version(shown.stdout) if shown.returncode == 0 else None
 
@@ -391,7 +391,7 @@ def changed_pages(root: Path, base: str) -> "list[tuple[str, ...]]":
 
 
 def _base_text(root: Path, base: str, name: str) -> str:
-    shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{name}"], capture_output=True, text=True)
+    shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{name}"], capture_output=True, text=True, encoding="utf-8")
     return shown.stdout if shown.returncode == 0 else ""
 
 

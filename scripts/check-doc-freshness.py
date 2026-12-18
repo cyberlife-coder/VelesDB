@@ -651,6 +651,7 @@ def tracked_files(root: Path) -> "set[str] | None":
             ["git", "-C", str(root), "ls-files"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=True,
         ).stdout
     except (OSError, subprocess.CalledProcessError):
