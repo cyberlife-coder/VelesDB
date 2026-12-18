@@ -51,14 +51,16 @@ fn stale_nodes(hnsw: &NativeHnsw<CpuDistance>) -> Vec<NodeId> {
     let layers = hnsw.layers.read();
     let base = &layers[0];
     let snapshot = base.csr_snapshot();
-    (0..hnsw.len())
+    let stale = (0..hnsw.len())
         .filter(|&node| {
             let served: Vec<NodeId> = base
                 .with_neighbors_resolved(node, snapshot.as_deref(), |n| n.iter().collect())
                 .unwrap_or_default();
             served != base.get_neighbors(node)
         })
-        .collect()
+        .collect();
+    drop(layers);
+    stale
 }
 
 #[test]

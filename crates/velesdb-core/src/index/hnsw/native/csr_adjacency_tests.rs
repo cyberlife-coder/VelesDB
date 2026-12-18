@@ -17,6 +17,7 @@ fn write(lists: &[RwLock<Vec<NodeId>>], state: &CsrState, node: NodeId, push: No
     let mut list = lists[node].write();
     list.push(push);
     state.mark_written(node);
+    drop(list);
 }
 
 fn served(state: &CsrState, node: NodeId) -> Option<Vec<u32>> {
