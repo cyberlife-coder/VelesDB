@@ -56,6 +56,7 @@
 #   -Ttl <seconds>            Default TTL for new facts (default: prompted, empty = permanent)
 #   -Yes                      Assume yes to interactive prompts (e.g. `ollama pull`)
 #   -SkipClient <name>        Skip wiring a client (repeatable): claude-code|codex|claude-desktop|windsurf|devin
+#   -NoWire                   Wire no client at all (the install wizard wires them itself)
 #   -SkipCaTrust              Skip trusting the local CA in the CurrentUser\Root store
 #   -WireOnly                 Skip build/daemon setup: only (re-)verify CA trust and re-wire the
 #                             clients against an already-installed daemon (no prompts, fast)
@@ -105,6 +106,8 @@ param(
     [switch]$Yes,
 
     [string[]]$SkipClient = @(),
+
+    [switch]$NoWire,
 
     [switch]$SkipCaTrust,
 
@@ -170,7 +173,7 @@ function Write-ErrorMsg { param([string]$Message) Write-Host $Message -Foregroun
 function Show-Usage {
     # Reprint the flag block from this file's own header — keeps `-Help`
     # honest (it can never drift from the comment a reader actually sees).
-    $lines = Get-Content -Path $PSCommandPath -TotalCount 74
+    $lines = Get-Content -Path $PSCommandPath -TotalCount 75
     ($lines | Select-Object -Skip 1) | ForEach-Object {
         if ($_ -match '^# ?(.*)$') { Write-Host $Matches[1] } else { Write-Host '' }
     }
@@ -192,8 +195,11 @@ $script:SkipSet = [System.Collections.Generic.HashSet[string]]::new([string[]]$S
 
 function Test-ShouldSkip {
     param([string]$Name)
-    $script:SkipSet.Contains($Name)
+    $NoWire -or $script:SkipSet.Contains($Name)
 }
+
+# The flag that made Test-ShouldSkip skip a client, for its messages.
+$script:SkipFlag = if ($NoWire) { '-NoWire' } else { '-SkipClient' }
 
 # ---- 1. Preflight -----------------------------------------------------------
 function Invoke-Preflight {
@@ -638,7 +644,7 @@ function Enable-LocalCaTrust {
 # ---- 6. Client wiring ---------------------------------------------------------
 function Set-ClaudeCodeClient {
     if (Test-ShouldSkip 'claude-code') {
-        Write-Warn 'Skipping Claude Code (-SkipClient).'
+        Write-Warn "Skipping Claude Code ($script:SkipFlag)."
         return
     }
     if (-not (Get-Command claude -ErrorAction SilentlyContinue)) {
@@ -677,8 +683,8 @@ function Set-ClaudeCodeClient {
 # instead of being swallowed by a stdio bridge.
 function Set-CodexClient {
     if (Test-ShouldSkip 'codex') {
-        $script:CodexWiringStatus = 'skipped (-SkipClient)'
-        Write-Warn 'Skipping Codex (-SkipClient).'
+        $script:CodexWiringStatus = "skipped ($script:SkipFlag)"
+        Write-Warn "Skipping Codex ($script:SkipFlag)."
         return
     }
     if (-not (Get-Command codex -ErrorAction SilentlyContinue)) {
@@ -753,7 +759,7 @@ function Set-CodexClient {
 # `.ps1` shim would fail to launch.
 function Set-ClaudeDesktopClient {
     if (Test-ShouldSkip 'claude-desktop') {
-        Write-Warn 'Skipping Claude Desktop (-SkipClient).'
+        Write-Warn "Skipping Claude Desktop ($script:SkipFlag)."
         return
     }
 
@@ -881,7 +887,7 @@ function Set-JsonClient {
         [bool]$RequireExistingDir
     )
     if (Test-ShouldSkip $Name) {
-        Write-Warn "Skipping $Name (-SkipClient)."
+        Write-Warn "Skipping $Name ($script:SkipFlag)."
         return
     }
 
@@ -1051,7 +1057,7 @@ function Show-Summary {
             continue
         }
         if (Test-ShouldSkip $client) {
-            Write-Host "  $client`: skipped (-SkipClient)"
+            Write-Host "  $client`: skipped ($script:SkipFlag)"
         } else {
             Write-Host "  $client`: wired (see log above for details/warnings)"
         }

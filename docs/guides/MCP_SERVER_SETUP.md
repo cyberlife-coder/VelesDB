@@ -66,9 +66,9 @@ latest `velesdb-memory-v*` release archive (sha256-verified against its
 sidecar, `cargo install velesdb-memory` as fallback) before any harness is
 wired. In daemon mode `--apply` runs `scripts/install-memory-daemon.sh|.ps1`
 (launchd on macOS, a systemd user unit on Linux, a Scheduled Task on
-Windows) and only rewires the
-harnesses once `https://127.0.0.1:18090/health` answers. It then installs the
-skills and the [agent hooks](../../integrations/agent-hooks/README.md) —
+Windows) with `--no-wire` (`-NoWire`), so the wizard stays the only writer of
+the harness configs, and only rewires the harnesses once
+`https://127.0.0.1:18090/health` answers. It then installs the skills and the [agent hooks](../../integrations/agent-hooks/README.md) —
 working-context load/save, recall-before-edit and the context compiler — for
 every installed harness that has them (Claude Code, Codex, Windsurf, Devin),
 after checking `bash` and `jq`: without them it installs no hook and says
@@ -667,8 +667,8 @@ trusting the local CA (macOS login keychain; on Linux it prints the commands,
 which need root), and wiring Claude Code / Codex CLI / Claude Desktop /
 Windsurf / Devin CLI. See
 `--help` for the flags (`--embedder`, `--port`, `--store`, `--tls-dir`,
-`--ttl`, `--skip-client`, `--skip-ca-trust`, `--wire-only`, `--from-release`,
-`--uninstall`, …). On Linux the unit is
+`--ttl`, `--skip-client`, `--no-wire`, `--skip-ca-trust`, `--wire-only`,
+`--from-release`, `--uninstall`, …). On Linux the unit is
 `~/.config/systemd/user/velesdb-memory.service` (`systemctl --user status
 velesdb-memory`); it runs while you are logged in, and `loginctl enable-linger
 "$USER"` keeps it running after logout. A Linux host without a systemd user
@@ -773,7 +773,7 @@ exists to avoid. This gives Desktop its own separate memory.
 [`scripts/install-memory-daemon.ps1`](../../scripts/install-memory-daemon.ps1)
 (`pwsh -File scripts/install-memory-daemon.ps1`, PowerShell 7+ on Windows
 10/11) is the same automation with the same flags, PowerShell-cased
-(`-Embedder`, `-Port`, `-Store`, `-TlsDir`, `-Ttl`, `-SkipClient`,
+(`-Embedder`, `-Port`, `-Store`, `-TlsDir`, `-Ttl`, `-SkipClient`, `-NoWire`,
 `-SkipCaTrust`, `-WireOnly`, `-FromRelease`, `-Uninstall`, …), adapted in three
 places:
 

@@ -44,6 +44,7 @@
 #   --ttl=SECONDS            Default TTL for new facts (default: prompted, empty = permanent)
 #   --yes                    Assume yes to interactive prompts (e.g. `ollama pull`)
 #   --skip-client=NAME       Skip wiring a client (repeatable): claude-code|codex|claude-desktop|windsurf|devin
+#   --no-wire                Wire no client at all (the install wizard wires them itself)
 #   --skip-ca-trust          Skip trusting the local CA in the login keychain
 #   --wire-only              Skip build/daemon setup: only (re-)verify CA trust and re-wire the
 #                            clients against an already-installed daemon (no prompts, fast)
@@ -105,6 +106,7 @@ ASSUME_YES=0
 FORCE_RESTART=0
 UNINSTALL=0
 SKIP_CLIENTS=""
+NO_WIRE=0
 SKIP_CA_TRUST=0
 WIRE_ONLY=0
 FROM_RELEASE=0
@@ -127,7 +129,7 @@ DEVIN_CONFIG="$HOME/.config/devin/config.json"
 RELEASE_REPO="cyberlife-coder/VelesDB"
 
 print_usage() {
-  sed -n '2,58p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,59p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 # ---- 0. Parse flags ---------------------------------------------------
@@ -143,6 +145,7 @@ for arg in "$@"; do
     --ttl=*) TTL="${arg#*=}"; TTL_SET=1 ;;
     --yes) ASSUME_YES=1 ;;
     --skip-client=*) SKIP_CLIENTS="$SKIP_CLIENTS ${arg#*=}" ;;
+    --no-wire) NO_WIRE=1 ;;
     --skip-ca-trust) SKIP_CA_TRUST=1 ;;
     --wire-only) WIRE_ONLY=1 ;;
     --force-restart) FORCE_RESTART=1 ;;
@@ -160,10 +163,16 @@ for arg in "$@"; do
 done
 
 should_skip() {
+  [ "$NO_WIRE" = "1" ] && return 0
   case " $SKIP_CLIENTS " in
     *" $1 "*) return 0 ;;
     *) return 1 ;;
   esac
+}
+
+# The flag that made should_skip skip a client, for its messages.
+skip_flag() {
+  if [ "$NO_WIRE" = "1" ]; then echo "--no-wire"; else echo "--skip-client"; fi
 }
 
 # ---- 1. Preflight -------------------------------------------------------
@@ -967,7 +976,7 @@ trust_local_ca() {
 # ---- 6. Client wiring -------------------------------------------------
 wire_claude_code() {
   if should_skip "claude-code"; then
-    echo -e "${YELLOW}⏭  Skipping Claude Code (--skip-client).${NC}"
+    echo -e "${YELLOW}⏭  Skipping Claude Code ($(skip_flag)).${NC}"
     return 0
   fi
   if ! command -v claude >/dev/null 2>&1; then
@@ -993,8 +1002,8 @@ wire_claude_code() {
 # expired-session handling this installer is meant to avoid.
 wire_codex() {
   if should_skip "codex"; then
-    CODEX_WIRING_STATUS="skipped (--skip-client)"
-    echo -e "${YELLOW}⏭  Skipping Codex (--skip-client).${NC}"
+    CODEX_WIRING_STATUS="skipped ($(skip_flag))"
+    echo -e "${YELLOW}⏭  Skipping Codex ($(skip_flag)).${NC}"
     return 0
   fi
   if ! command -v codex >/dev/null 2>&1; then
@@ -1052,7 +1061,7 @@ wire_json_client() {
   local name="$1" config_path="$2" jq_filter="$3" require_existing_dir="$4"
   shift 4
   if should_skip "$name"; then
-    echo -e "${YELLOW}⏭  Skipping $name (--skip-client).${NC}"
+    echo -e "${YELLOW}⏭  Skipping $name ($(skip_flag)).${NC}"
     return 0
   fi
 
@@ -1102,7 +1111,7 @@ wire_json_client() {
 # the store itself, so there is no flock conflict.
 wire_claude_desktop() {
   if should_skip "claude-desktop"; then
-    echo -e "${YELLOW}⏭  Skipping Claude Desktop (--skip-client).${NC}"
+    echo -e "${YELLOW}⏭  Skipping Claude Desktop ($(skip_flag)).${NC}"
     return 0
   fi
 
@@ -1293,7 +1302,7 @@ print_summary() {
       continue
     fi
     if should_skip "$client"; then
-      echo "  $client: skipped (--skip-client)"
+      echo "  $client: skipped ($(skip_flag))"
     else
       echo "  $client: wired (see log above for details/warnings)"
     fi

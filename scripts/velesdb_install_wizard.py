@@ -777,6 +777,8 @@ def is_source_checkout() -> bool:
 
 def daemon_installer_cmd(plat: dict, port: int, store: Path, yes: bool, from_release: bool,
                          embedder: "wizard_embedder.Embedder" = wizard_embedder.HASH) -> "list[str] | None":
+    """The daemon installer's command line. It is told to wire no client
+    (--no-wire, -NoWire): the wizard is the only writer of client configs."""
     script = daemon_installer_script(plat["os"])
     flags = wizard_embedder.daemon_flags(embedder, plat["os"])
     if plat["os"] == "windows":
@@ -784,9 +786,9 @@ def daemon_installer_cmd(plat: dict, port: int, store: Path, yes: bool, from_rel
         if ps is None:
             return None
         cmd = [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
-               "-Port", str(port), "-Store", str(store), *flags]
+               "-Port", str(port), "-Store", str(store), "-NoWire", *flags]
         return cmd + (["-Yes"] if yes else []) + (["-FromRelease"] if from_release else [])
-    cmd = ["bash", str(script), f"--port={port}", f"--store={store}", *flags]
+    cmd = ["bash", str(script), f"--port={port}", f"--store={store}", "--no-wire", *flags]
     return cmd + (["--yes"] if yes else []) + (["--from-release"] if from_release else [])
 
 
