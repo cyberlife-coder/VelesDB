@@ -477,7 +477,7 @@ class RunTests(unittest.TestCase):
             },
         )
 
-    def test_a_target_whose_pattern_matches_nothing_fails_the_run_after_the_others(self) -> None:
+    def test_a_target_whose_pattern_matches_nothing_refuses_the_run_before_any_write(self) -> None:
         files = {**self.FILES, "a/pyproject.toml": 'name = "x"\n'}
         code, out, err, after = self.run_main(
             ["9.8.7"], files, targets=[("a/pyproject.toml", "toml")], swept=[("docs/G.md", "applies_to_stamp")]
@@ -488,12 +488,10 @@ class RunTests(unittest.TestCase):
             "  Cargo.toml [workspace.package] + dep pins: 2 change(s)\n"
             "  MISS a/pyproject.toml [toml]: 0\n"
             "  OK   docs/G.md [applies_to_stamp]: 1\n"
-            "\nBumped 3 location(s) to 9.8.7.\n"
-            "\nFAIL: pattern matched nothing in existing file(s) — likely format drift:\n"
+            "\nFAIL: pattern matched nothing in existing file(s) — likely format drift; nothing written:\n"
             "  - a/pyproject.toml [toml]\n",
         )
-        self.assertEqual(after["docs/G.md"], "Applies to: velesdb-core 9.8.7\n")
-        self.assertEqual(after["a/pyproject.toml"], 'name = "x"\n')
+        self.assertEqual(after, files, "a refused release writes nothing")
 
 
 if __name__ == "__main__":

@@ -1855,8 +1855,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   finding. A usage error and a missing
   precondition (the docs index, `docs/decisions/`, a base the stamp guard
   cannot diff against) still answer 2. A release reads its train's manifest
-  and every file it writes before its first write, so a refused release
-  writes nothing.
+  and every file it writes, and matches every target, before its first
+  write, so a refused release writes nothing: a target whose pattern
+  matches nothing (`MISS`) exits 1 with the tree as it was, where it
+  exited 1 after writing every other target.
 - **History has one owner, the marker; no version above the current one
   ships on any page** (tooling, 2026-12-18). History was still decided by
   file-name lists: the docs freshness guard skipped `MIGRATION_v*` pages,

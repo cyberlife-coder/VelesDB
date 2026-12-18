@@ -179,6 +179,25 @@ class MessageTests(unittest.TestCase):
                     self.assertNotRegex(done.stderr, r"cannot read (No|Could|Missing|Unknown)")
 
 
+class MissTests(unittest.TestCase):
+    """A target whose pattern matches nothing (MISS) refuses the release
+    before its first write: a refused release writes nothing (review r14
+    nit e; docs round 21 item 46)."""
+
+    def test_a_miss_writes_nothing(self):
+        for tool, rel in (("bumper", "ROADMAP.md"), ("memory bumper", "crates/velesdb-memory/README.md")):
+            with tempfile.TemporaryDirectory() as directory:
+                root = tree(directory)
+                (root / rel).write_text("# A page that names no version\n", encoding="utf-8")
+                done = run(root, tool)
+                with self.subTest(tool=tool):
+                    self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                    self.assertIn(f"MISS {rel}", done.stdout)
+                    self.assertIn("nothing written", done.stdout)
+                    status = subprocess.run(["git", "-C", str(root), "status", "--porcelain"], capture_output=True, text=True, check=True).stdout
+                    self.assertEqual(status.split(), ["??", rel], status)
+
+
 class ShapeTests(unittest.TestCase):
     """A JSON document in another shape: refused by its path and key where it is parsed, never a traceback."""
 

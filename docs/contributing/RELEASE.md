@@ -85,8 +85,8 @@ the number of places it changed:
   X.Y.Z`) before that release: write it in the release's own change, once
   its manifest declares the version.
 
-An existing file whose pattern matches nothing is printed as `MISS` and the
-script exits 1. A release reads its train's manifest and every file it
+An existing file whose pattern matches nothing is printed as `MISS`, and the
+script exits 1 having written nothing. A release reads its train's manifest and every file it
 writes before its first write: a file it cannot read (a page that is not
 UTF-8, a `server.json` that is not JSON or holds a list where an object
 is expected, a root manifest without its `[workspace.package]` section,

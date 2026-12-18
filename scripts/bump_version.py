@@ -780,8 +780,8 @@ def main() -> int:
 
 def release() -> int:
     """The run `main` bounds: the train's manifest read first, every file
-    rewritten in memory, then written, so a file the release cannot read
-    stops it before its first write."""
+    rewritten in memory, then written, so a file the release cannot read,
+    or a target that matches nothing, stops it before its first write."""
     memory = sys.argv[1:2] == ["--memory"]
     try:
         ver, date = _arguments([sys.argv[0], *sys.argv[2:]] if memory else sys.argv)
@@ -794,24 +794,24 @@ def release() -> int:
     if memory:
         texts: "dict[Path, str]" = {}
         moved, misses = _bump_targets(memory_targets() + memory_swept_targets(), ver, date, texts)
-        _write(texts)
-        return _report(moved, misses, ver, "Next: run check-version-sync.py.")
+        return _finish(texts, moved, misses, ver, "Next: run check-version-sync.py.")
     targets: "dict[Path, str]" = {}
     total = bump_cargo_workspace(ver, targets)
     print(f"  Cargo.toml [workspace.package] + dep pins: {total} change(s)")
     moved, misses = _bump_targets(TARGETS + swept_stamp_targets(), ver, date, targets)
-    _write(targets)
-    return _report(total + moved, misses, ver, "Next: regenerate OpenAPI, refresh Cargo.lock, then run check-version-sync.py.")
+    return _finish(targets, moved + total, misses, ver, "Next: regenerate OpenAPI, refresh Cargo.lock, then run check-version-sync.py.")
 
 
-def _report(moved: int, misses: "list[str]", ver: str, next_step: str) -> int:
-    """Print what a run moved; 1 when a target matched nothing."""
-    print(f"\nBumped {moved} location(s) to {ver}.")
+def _finish(texts: "dict[Path, str]", moved: int, misses: "list[str]", ver: str, next_step: str) -> int:
+    """Write what a run moved and print it; a target that matched nothing
+    refuses the release before its first write: nothing written, exit 1."""
     if misses:
-        print("\nFAIL: pattern matched nothing in existing file(s) — likely format drift:")
+        print("\nFAIL: pattern matched nothing in existing file(s) — likely format drift; nothing written:")
         for m in misses:
             print(f"  - {m}")
         return 1
+    _write(texts)
+    print(f"\nBumped {moved} location(s) to {ver}.")
     print(next_step)
     return 0
 
