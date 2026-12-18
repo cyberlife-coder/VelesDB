@@ -302,12 +302,16 @@ CASES = {
         'velesdb-memory = "1.2.3"\nvelesdb-memory = { version = "1.2.3", default-features = false }\nvelesdb-core = "1.2.3"\n',
         'velesdb-memory = "9.8.7"\nvelesdb-memory = { version = "9.8.7", default-features = false }\nvelesdb-core = "1.2.3"\n',
     ),
+    # A tag in code where a reader is told to fetch it; in prose, or a bare
+    # URL outside code, it names a release and is left.
     'memory_git_tag': Case(
         2,
-        'git checkout velesdb-memory-v1.2.3, then the velesdb-memory-v1.2.3 tag in prose; velesdb-v1.2.3 stays.\n'
-        'https://github.com/cyberlife-coder/VelesDB/releases/tag/velesdb-memory-v1.2.3\n',
-        'git checkout velesdb-memory-v9.8.7, then the velesdb-memory-v1.2.3 tag in prose; velesdb-v1.2.3 stays.\n'
-        'https://github.com/cyberlife-coder/VelesDB/releases/tag/velesdb-memory-v9.8.7\n',
+        '`git checkout velesdb-memory-v1.2.3`, then the velesdb-memory-v1.2.3 tag in prose; `velesdb-v1.2.3` stays.\n'
+        '`https://github.com/cyberlife-coder/VelesDB/releases/tag/velesdb-memory-v1.2.3`\n'
+        'git checkout velesdb-memory-v1.2.3 in prose\n',
+        '`git checkout velesdb-memory-v9.8.7`, then the velesdb-memory-v1.2.3 tag in prose; `velesdb-v1.2.3` stays.\n'
+        '`https://github.com/cyberlife-coder/VelesDB/releases/tag/velesdb-memory-v9.8.7`\n'
+        'git checkout velesdb-memory-v1.2.3 in prose\n',
     ),
     # The sweep's rule of the swept shapes of each train: the shapes a prose
     # claim could match, on every page the docs freshness guard sweeps.

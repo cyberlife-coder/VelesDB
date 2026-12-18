@@ -135,9 +135,12 @@ sample, the `*Version X.Y.Z` guide banner, the `# Title — vX.Y.Z` H1, the
 addon's README footer, the `"version": "X.Y.Z"` response bodies, the
 wasm CDN URL, the `.deb` asset and its release URL, the `covers vX.Y.Z
 (current)` header of `ROADMAP.md`, the memory train's cadence lines, and the
-`velesdb-memory-vX.Y.Z` tag where a reader is told to fetch it: a `git
-checkout`, `git switch` or `git clone --branch` command, or a
-`/releases/tag/` or `/releases/download/` URL. A crate README's
+`velesdb-memory-vX.Y.Z` tag where a reader is told to fetch it, in code
+only (a fenced block or an inline span): a `git` command that checks the
+tag out, switches to it, clones, fetches it or adds a worktree on it
+(options, `-C <dir>`, `tags/` and a `\` continuation between), `gh release
+download`, `cargo install --git … --tag`, or a `/releases/tag/`,
+`/releases/download/`, `/archive/refs/tags/` or `/tree/` URL. A crate README's
 `` `<crate> vX.Y.Z` `` footer is one more on that README. An install command
 in code (a fenced block or an inline span; a script throughout) has its own
 reader, [`scripts/doc_install_pins.py`](../../scripts/doc_install_pins.py),
@@ -159,16 +162,18 @@ current in two cases only, and the release leaves it in both:
 - a line that carries `<!-- veles:history -->`, written by hand where a
   page names an older release on purpose: an install command of the last
   release before an API change, written in code on a line of prose that
-  ends with the marker.
+  ends with the marker. The marker stands outside code: inside a code span
+  or a fence it is text a reader copies and marks nothing.
 
-The marker is the author's word, so the stamp guard prints how many lines
-carry one, and refuses a marker on a line whose stamp is at the current
-version of its train, or on a line that holds no shape of the table. It
+The marker is the author's word, so the stamp guard prints each marked line
+(`path:line`), and refuses a marker on a line whose stamp is at the current
+version of its train, on a line that holds no shape of the table, and a
+marker inside code on a line that holds a stamp. It
 refuses a floor or a marked line above the current version of its train
 too, on every shape and pin: it names a release that has not run. A
-`velesdb-memory-vX.Y.Z` tag named in prose (`the velesdb-memory-v0.14.0 tag
-introduced the facet split`) names a release: it is prose, no target, and
-needs no marker.
+`velesdb-memory-vX.Y.Z` tag outside code (`the velesdb-memory-v0.14.0 tag
+introduced the facet split`, a bare URL) names a release: it is prose, no
+target, and needs no marker.
 
 **One rule for both trains: a version named in prose is prose.** Only a
 stamp's shape is owned: a footer, a label, a header, a pin, an install

@@ -37,9 +37,10 @@ outside code, and an image under another name (a local build tagged
 
 from __future__ import annotations
 
+import functools
 import re
 import shlex
-from typing import Iterator, NamedTuple
+from typing import Iterator, NamedTuple, Sequence
 
 #: The trains: the manifest each one's version is read from.
 WORKSPACE, MEMORY = "velesdb-core", "velesdb-memory"
@@ -118,14 +119,20 @@ FENCE_RE = re.compile(r"(?ms)^[ \t]*(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t]*(
 INLINE_CODE_RE = re.compile(r"(?<!`)(?P<ticks>`+)(?!`)[^\n]+?(?<!`)(?P=ticks)(?!`)")
 
 
-def code_spans(text: str) -> "list[tuple[int, int]]":
+@functools.lru_cache(maxsize=16)
+def code_spans(text: str) -> "tuple[tuple[int, int], ...]":
     """Where a page holds code: its fenced blocks, and the inline spans outside them."""
     fenced = [m.span() for m in FENCE_RE.finditer(text)]
     inline = [m.span() for m in INLINE_CODE_RE.finditer(text) if not any(a <= m.start() < b for a, b in fenced)]
-    return sorted(fenced + inline)
+    return tuple(sorted(fenced + inline))
 
 
-def _in_code(spans: "list[tuple[int, int]]", position: int) -> bool:
+def in_code(text: str, position: int) -> bool:
+    """Whether `position` of a page stands in code."""
+    return _in_code(code_spans(text), position)
+
+
+def _in_code(spans: "Sequence[tuple[int, int]]", position: int) -> bool:
     return any(start <= position < end for start, end in spans)
 
 
@@ -214,7 +221,7 @@ def install_pins(text: str, script: bool = False) -> "list[Pin]":
     """Every version an install command in the code of `text` pins, in order;
     all of `text` is code when it is a `script`."""
     pins: "list[Pin]" = []
-    spans = [(0, len(text))] if script else code_spans(text)
+    spans = ((0, len(text)),) if script else code_spans(text)
     for command in COMMAND_RE.finditer(text):
         if not _in_code(spans, command.start()):
             continue

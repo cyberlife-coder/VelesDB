@@ -23,9 +23,9 @@ from __future__ import annotations
 
 import functools
 import re
-from typing import Callable, NamedTuple
+from typing import Callable, Iterator, NamedTuple
 
-from doc_install_pins import COMMAND_RE, MEMORY, WORKSPACE, install_pins
+from doc_install_pins import COMMAND_RE, MEMORY, WORKSPACE, in_code, install_pins
 
 
 class VersionClaim(NamedTuple):
@@ -87,12 +87,14 @@ PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t]*\n")
 VERSION = r"\d+\.\d+\.\d+"
 #: Written on a line in a stamp's shape that names an older release on
 #: purpose (a migration note, the last release before an API): the line is
-#: history, left by the release and read by no reader. The stamp guard
-#: counts these lines and refuses one on a line that holds the current
-#: version, or on one that holds no shape of the table.
+#: history, left by the release and read by no reader. It marks from outside
+#: code: inside a code span or a fence it is text a reader copies, so it
+#: marks nothing, is refused on a line that holds a stamp, and is a mention
+#: on any other. The stamp guard lists the marked lines and refuses a marker
+#: on a line that holds the current version, or on one that holds no shape
+#: of the table.
 HISTORY_MARKER = "<!-- veles:history -->"
-#: The marker, not a page's mention of it in an inline code span.
-HISTORY_MARKER_RE = re.compile(r"(?<!`)" + re.escape(HISTORY_MARKER) + r"(?!`)")
+HISTORY_MARKER_RE = re.compile(re.escape(HISTORY_MARKER))
 
 
 class StampShape(NamedTuple):
@@ -109,11 +111,14 @@ class StampShape(NamedTuple):
     #: name. A shape a prose claim could match is swept, so the span the
     #: shape takes from prose keeps a reader on every page.
     swept: bool = False
+    #: A stamp only in code (a fenced block, an inline code span): the scope
+    #: of the install pins.
+    in_code: bool = False
 
 
-def stamp_shape(name: str, train: str, regex: str, description: str, example: str, swept: bool = False) -> StampShape:
+def stamp_shape(name: str, train: str, regex: str, description: str, example: str, swept: bool = False, code: bool = False) -> StampShape:
     """A shape from a pattern where `{V}` stands for the version."""
-    return StampShape(name, train, re.compile(regex.replace("{V}", f"(?P<version>{VERSION})")), description, example, swept)
+    return StampShape(name, train, re.compile(regex.replace("{V}", f"(?P<version>{VERSION})")), description, example, swept, code)
 
 
 def crate_footer_shape(crate: str, train: str = WORKSPACE) -> StampShape:
@@ -149,15 +154,22 @@ STAMP_SHAPES: "dict[str, StampShape]" = {
         stamp_shape("applies_to_memory", MEMORY, r"Applies to:[ \t]*velesdb-memory[ \t]+{V}", "`Applies to: velesdb-memory X.Y.Z` footer", "Applies to: velesdb-memory {V}", swept=True),
         stamp_shape("node_readme_crate", MEMORY, r"`velesdb-node v{V}`", "`velesdb-node vX.Y.Z` footer", "`velesdb-node v{V}`", swept=True),
         stamp_shape("node_readme_npm", MEMORY, r"npm `@wiscale/velesdb-memory-node@{V}`", "(npm `@wiscale/velesdb-memory-node@X.Y.Z`) footer", "(npm `@wiscale/velesdb-memory-node@{V}`)", swept=True),
+        # In code, where a reader is told to fetch the tag: a `git` command
+        # that checks it out, switches to it, clones, fetches it or adds a
+        # worktree on it (options, `-C dir` and a `\\` continuation between),
+        # `gh release download`, `cargo install --git … --tag`, a release,
+        # archive or tree URL.
         stamp_shape(
             "memory_git_tag",
             MEMORY,
-            r"(?:\bgit[ \t]+(?:checkout|switch)[ \t]+(?:--detach[ \t]+)?"
-            r"|\bgit[ \t]+clone\b[^\n`]*?(?:--branch|-b)(?:[ \t]+|=)"
-            r"|/releases/(?:tag|download)/)velesdb-memory-v{V}\b",
-            "`velesdb-memory-vX.Y.Z` tag in a git command or a release URL",
+            r"(?:(?:\bgit\b[^\n`;&|]*?[ \t](?:checkout|switch|clone|fetch|worktree[ \t]+add)\b"
+            r"|\bgh[ \t]+release[ \t]+download\b|\bcargo[ \t]+install\b(?=[^\n`;&|]*--tag))"
+            r"(?:[^\n`;&|]|\\\r?\n)*?[ \t=/]"
+            r"|/(?:releases/(?:tag|download)|archive/refs/tags|tree)/)velesdb-memory-v{V}\b",
+            "`velesdb-memory-vX.Y.Z` tag in a fetch command or a release URL, in code",
             "`git checkout velesdb-memory-v{V}`",
             swept=True,
+            code=True,
         ),
         stamp_shape(
             "memory_cadence", MEMORY, r"(?m)^\|\s*\*\*`velesdb-memory`\*\*[^\n]*?cadence \(currently {V}\)",
@@ -188,10 +200,16 @@ def is_floor(text: str, start: int, end: int) -> bool:
     return MINIMUM_VERSION_RE.search(f"{before}\0{after}") is not None
 
 
+def _markers(text: str, position: int) -> "list[int]":
+    """Where the markers of the line holding `position` stand."""
+    line_start = text.rfind("\n", 0, position) + 1
+    line_end = text.find("\n", position)
+    return [m.start() for m in HISTORY_MARKER_RE.finditer(text, line_start, line_end if line_end != -1 else len(text))]
+
+
 def is_marked_history(text: str, position: int) -> bool:
-    """Whether the line holding `position` carries the history marker."""
-    before, after = _line_of_span(text, position, position)
-    return HISTORY_MARKER_RE.search(before + after) is not None
+    """Whether the line holding `position` carries the history marker, outside code."""
+    return any(not in_code(text, at) for at in _markers(text, position))
 
 
 def stamp_is_current(text: str, match) -> bool:
@@ -205,8 +223,10 @@ def _pattern(shape: "str | StampShape") -> "re.Pattern[str]":
 
 
 def shape_matches(shape: "str | StampShape", text: str) -> "list[re.Match[str]]":
-    """Every match of a shape on a page, current or not."""
-    return list(_pattern(shape).finditer(text))
+    """Every match of a shape on a page, current or not; in code only, for a shape that is a stamp in code."""
+    shape = STAMP_SHAPES[shape] if isinstance(shape, str) else shape
+    found = shape.pattern.finditer(text)
+    return [m for m in found if in_code(text, m.start("version"))] if shape.in_code else list(found)
 
 
 def current_stamps(shape: "str | StampShape", text: str) -> "list[re.Match[str]]":
@@ -481,19 +501,36 @@ def _marker_refusals(number: int, held: "list[tuple[str, str]]", versions: "dict
     ]
 
 
+def _code_marker_refusals(number: int, held: "list[tuple[str, str]]") -> "list[str]":
+    """The refusal of a marker that stands in code on a line holding a stamp: a reader would copy it."""
+    return [f"{number}: the history marker stands inside code, where a reader copies it; write it after the code"] if held else []
+
+
+def _marked_lines(text: str) -> "Iterator[tuple[int, int, int, bool]]":
+    """Each line carrying the marker: its number, span, and whether a marker on it stands outside code."""
+    start = 0
+    for number, line in enumerate(text.split("\n"), start=1):
+        markers = [start + m.start() for m in HISTORY_MARKER_RE.finditer(line)]
+        if markers:
+            yield number, start, start + len(line), any(not in_code(text, where) for where in markers)
+        start += len(line) + 1
+
+
 def history_marks(text: str, rel: str, versions: "dict[str, str | None]") -> "tuple[list[int], list[str]]":
-    """The lines of a page that carry `HISTORY_MARKER`, and a refusal
-    (`<line>: <why>`) for each marker that holds no stamp shape or marks a
-    stamp at the current version of its train as history, and for each
-    floor or history above the current version of its train."""
+    """The lines of a page that carry `HISTORY_MARKER` outside code, and a
+    refusal (`<line>: <why>`) for each marker that holds no stamp shape,
+    marks a stamp at the current version of its train as history, or stands
+    in code on a line that holds a stamp, and for each floor or history
+    above the current version of its train."""
     stamps = _stamps(text, rel)
     at = [(train, m.start("version"), m.group("version")) for train, m in stamps]
-    marked, refusals, start = [], [], 0
-    for number, line in enumerate(text.split("\n"), start=1):
-        end = start + len(line)
-        if HISTORY_MARKER_RE.search(line):
+    marked, refusals = [], []
+    for number, start, end, outside in _marked_lines(text):
+        held = [(train, version) for train, where, version in at if start <= where <= end]
+        if outside:
             marked.append(number)
-            refusals += _marker_refusals(number, [(train, version) for train, where, version in at if start <= where <= end], versions)
-        start = end + 1
+            refusals += _marker_refusals(number, held, versions)
+        else:
+            refusals += _code_marker_refusals(number, held)
     refusals += [f"{number}: {why}" for number, why in sorted(_above_refusals(text, stamps, versions))]
     return marked, refusals

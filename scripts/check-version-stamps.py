@@ -660,14 +660,15 @@ def _dropped(root: Path, script: str, now: "dict[str, set | None]", then: "dict[
     ]
 
 
-def history_marker_violations(root: Path) -> "tuple[int, list[str]]":
-    """How many lines of the tree's pages are marked as history, and the markers refused.
+def history_marker_violations(root: Path) -> "tuple[list[str], list[str]]":
+    """The lines (`path:line`) of the tree's pages marked as history, and the markers refused.
 
     A line in a stamp's shape is current whatever words surround it; one that
     names an older release on purpose carries `<!-- veles:history -->`, and
     the release leaves it. A marker is the author's word, so the count is
-    reported for review, and a marker is refused where it holds no stamp
-    shape or marks the current version of its train. A floor or a history
+    reported line by line for review, and a marker is refused where it holds
+    no stamp shape, marks the current version of its train, or stands inside
+    code on a line that holds a stamp. A floor or a history
     above the current version of its train is refused too: it names a
     release that has not run.
     """
@@ -684,7 +685,7 @@ def history_marker_violations(root: Path) -> "tuple[int, list[str]]":
         lines, refusals = claims.history_marks((root / rel).read_text(encoding="utf-8"), rel, versions)
         marked += [f"{rel}:{number}" for number in lines]
         violations += [f"{rel}:{refusal}" for refusal in refusals]
-    return len(marked), violations
+    return marked, violations
 
 
 def diff_violations(root: Path, base: str) -> list[str]:
@@ -714,7 +715,9 @@ def main(argv: "list[str] | None" = None) -> int:
     marked, refused = history_marker_violations(root)
     violations += refused
     if marked:
-        print(f"{marked} line{'' if marked == 1 else 's'} marked as history (`<!-- veles:history -->`): read them in review.")
+        print(f"{len(marked)} line{'' if len(marked) == 1 else 's'} marked as history (`<!-- veles:history -->`): read them in review.")
+        for line in marked:
+            print(f"  - {line}")
     if args.base:
         try:
             violations += diff_violations(root, args.base)

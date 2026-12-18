@@ -225,20 +225,76 @@ class MarkerTests(unittest.TestCase):
 
 
 class MemoryTagShapeTests(unittest.TestCase):
-    """A memory tag is a stamp where a reader is told to fetch it."""
+    """A memory tag is a stamp where a reader is told to fetch it, in code
+    (review r11 N1, docs round 18 item 27): the scope of the install pins."""
 
+    REPO = "https://github.com/cyberlife-coder/VelesDB"
     COMMANDS = (
         "`git checkout velesdb-memory-v0.17.0`",
-        "`git clone --branch velesdb-memory-v0.17.0 https://github.com/cyberlife-coder/VelesDB`",
-        "https://github.com/cyberlife-coder/VelesDB/releases/tag/velesdb-memory-v0.17.0",
-        "https://github.com/cyberlife-coder/VelesDB/releases/download/velesdb-memory-v0.17.0/bundle.mcpb",
+        "`git checkout -q velesdb-memory-v0.17.0`",
+        "`git checkout tags/velesdb-memory-v0.17.0`",
+        "`git -C VelesDB checkout velesdb-memory-v0.17.0`",
+        "`git switch -d velesdb-memory-v0.17.0`",
+        f"`git clone --branch velesdb-memory-v0.17.0 {REPO}`",
+        f"```bash\ngit clone \\\n  --branch velesdb-memory-v0.17.0 {REPO}\n```",
+        "`git fetch origin tag velesdb-memory-v0.17.0`",
+        "`git worktree add ../memory velesdb-memory-v0.17.0`",
+        "`gh release download velesdb-memory-v0.17.0 --pattern '*.mcpb'`",
+        f"`cargo install --git {REPO} --tag velesdb-memory-v0.17.0 velesdb-memory`",
+        f"`{REPO}/releases/tag/velesdb-memory-v0.17.0`",
+        f"`{REPO}/releases/download/velesdb-memory-v0.17.0/bundle.mcpb`",
+        f"`{REPO}/archive/refs/tags/velesdb-memory-v0.17.0.tar.gz`",
+        f"`{REPO}/tree/velesdb-memory-v0.17.0`",
+    )
+    PROSE = (
+        "The git checkout velesdb-memory-v0.14.0 step is gone.",
+        f"See {REPO}/releases/tag/velesdb-memory-v0.14.0 for the notes.",
+        "The `velesdb-memory-v0.14.0` tag fixed the loader.",
     )
 
-    def test_each_command_or_url_is_a_stamp(self):
+    def test_each_command_or_url_in_code_is_a_stamp(self):
         for line in self.COMMANDS:
             with self.subTest(line=line):
                 self.assertEqual(len(freshness({MEMORY_PAGE: MEMORY_BASE + line + "\n"})), 1)
                 self.assertIn("velesdb-memory-v0.19.0", memory_release(MEMORY_BASE + line + "\n"))
+
+    def test_a_tag_outside_code_is_prose_to_every_tool(self):
+        for line in self.PROSE:
+            with self.subTest(line=line):
+                page = MEMORY_BASE + line + "\n"
+                self.assertEqual(freshness({MEMORY_PAGE: page}), [])
+                self.assertEqual(memory_release(page), page.replace("velesdb-memory 0.18.0", "velesdb-memory 0.19.0"))
+                code, out = stamp_guard({MEMORY_PAGE: MEMORY_BASE}, {MEMORY_PAGE: page})
+                self.assertEqual(code, 0, out)
+
+
+class MarkerScopeTests(unittest.TestCase):
+    """A marker marks from outside code: inside it, a reader copies it (review r11 N3)."""
+
+    def test_a_marker_inside_code_on_a_stamp_line_is_refused_and_not_honoured(self):
+        for line in (
+            f"`pip install velesdb==7.4.0 {MARK}`\n",
+            f"```bash\npip install velesdb==7.4.0  # {MARK}\n```\n",
+        ):
+            with self.subTest(line=line):
+                code, out = stamp_guard({SWEPT: PAGE}, {SWEPT: PAGE + line})
+                self.assertEqual(code, 1, out)
+                self.assertIn("inside code", out)
+                self.assertEqual(len(freshness({SWEPT: PAGE + line})), 1)
+                self.assertIn("velesdb==8.3.0", workspace_release(PAGE + line))
+
+    def test_a_marker_named_in_code_on_a_line_without_a_stamp_is_a_mention(self):
+        for line in (f"Write `x {MARK} y` after the code.\n", f"```html\n{MARK}\n```\n"):
+            with self.subTest(line=line):
+                code, out = stamp_guard({SWEPT: PAGE}, {SWEPT: PAGE + line})
+                self.assertEqual(code, 0, out)
+                self.assertNotIn("marked as history", out)
+
+    def test_the_guard_prints_each_marked_line(self):
+        line = f"`pip install velesdb==7.4.0` was the last 7.x release. {MARK}\n"
+        code, out = stamp_guard({SWEPT: PAGE}, {SWEPT: PAGE + line})
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"{SWEPT}:4", out)
 
 
 if __name__ == "__main__":

@@ -1753,11 +1753,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pattern of its own for those shapes. A line in one is current except a
   floor, known by the grammar at its version (`X or later`, `X+`, `>= X`,
   `at least X`), and a line marked `<!-- veles:history -->`, which a page
-  writes where it names an older release on purpose. The stamp guard prints
-  how many lines are marked and refuses a marker on a line at the current
-  version or on one that holds no stamp shape. A `velesdb-memory-vX.Y.Z`
-  tag is a stamp only in a `git` command or a release URL; named in prose,
-  it is prose.
+  writes outside code where it names an older release on purpose. The
+  stamp guard prints each marked line (`path:line`) and refuses a marker on
+  a line at the current version, on one that holds no stamp shape, and a
+  marker inside code on a line that holds a stamp (a reader would copy it).
+  A `velesdb-memory-vX.Y.Z` tag is a stamp only in code: a `git` command
+  that checks it out, switches to it, clones, fetches it or adds a worktree
+  on it (options, `-C`, `tags/` and a continuation included), `gh release
+  download`, `cargo install --git … --tag`, or a release, archive or tree
+  URL; outside code it is prose.
 - **A version span has one owner** (tooling, 2026-12-18). The prose claims
   of the docs freshness guard also matched inside a crate README footer
   (`` `velesdb-cli v8.1.0` ``), the Node addon's footer and an install
