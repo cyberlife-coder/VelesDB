@@ -1186,8 +1186,8 @@ rebuild clears the dirty flag and resets the counter to 0.
 **Thread safety** (ConcurrentEdgeStore): The read snapshot is **not** stored
 under the shard `RwLock`s. It lives in a lock-free `ArcSwap<CsrSnapshot>`
 (`csr_snapshot`) paired with an `AtomicBool` dirty flag (`csr_dirty`), an
-`AtomicU64` write counter (`pending_writes`), a count of the rebuilds in
-progress (`csr_rebuilding`) and the mutex a rebuild holds from its read of
+`AtomicU64` write counter (`pending_writes`), the counts of the rebuilds
+started and ended (`csr_rebuilds`) and the mutex a rebuild holds from its read of
 the shards to its install (`csr_build`). Readers `load()` the current
 `Arc<CsrSnapshot>` with zero contention. Every mutation (`add_edge`,
 `remove_edge`, `remove_node_edges`) sets `csr_dirty` and bumps `pending_writes`;
@@ -1198,10 +1198,16 @@ the `ArcSwap`.
 that the snapshot is current: a rebuild clears it *before* it reads the
 shards, so that a write landing during the read sets it again. Between
 that clear and the install the flag is clear and the installed snapshot is
-the old one. A rebuild therefore counts itself in `csr_rebuilding` before
-it clears the flag, and the snapshot is authoritative only when **the flag
-is clear and no rebuild is counted**, the flag read first
-(`csr_is_authoritative`, `authoritative_csr`). The collection's BFS asks
+the old one; and a rebuild that fails sets it again only as it ends. A
+rebuild therefore counts itself started before it clears the flag, and
+ended after it set it again, and the snapshot is authoritative only when
+**as many rebuilds ended as started, then the flag is clear, then none
+started since** — read in that order (`csr_is_authoritative`,
+`authoritative_csr`; a loom model checks it,
+`loom_csr_authoritative_snapshot_holds_every_completed_write`). Read the
+other way — the flag, then a count of rebuilds in progress — a reader could
+read the flag a failing rebuild had cleared, and the count once it had
+ended, and take the old snapshot for a current one. The collection's BFS asks
 `authoritative_csr()` and reads the shards when it answers `None`.
 `get_csr_snapshot`, `traverse_bfs_csr`, `traverse_bfs_filtered` and
 `label_count` rebuild a due snapshot first but can still return the one a
@@ -1218,8 +1224,8 @@ write) — follow one protocol, carried by an RAII guard (`Rebuilding`):
 3. subtract only the observed count (`fetch_update` with
    `saturating_sub`): a concurrent `fetch_add` landing during the rebuild
    is preserved, so the next reader still sees the snapshot as due;
-4. on the way out — returned, failed or panicked — uncount the rebuild,
-   and **set the dirty flag again unless a snapshot was installed**. A
+4. on the way out — returned, failed or panicked — **set the dirty flag
+   again unless a snapshot was installed**, then count the rebuild ended. A
    rebuild that fails or panics never leaves a stale snapshot looking
    current; the next reader retries it.
 

@@ -343,7 +343,7 @@ impl ConcurrentEdgeStore {
         if !self.csr_dirty.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
-        let mut rebuilding = Rebuilding::enter(&self.csr_rebuilding, &self.csr_dirty);
+        let mut rebuilding = Rebuilding::enter(&self.csr_rebuilds, &self.csr_dirty);
         if rebuilding.clear_stale_flag() {
             self.rebuild_csr_for(&mut rebuilding);
         }
@@ -355,10 +355,14 @@ impl ConcurrentEdgeStore {
     ///
     /// A rebuild clears the dirty flag before it reads the shards, so the
     /// flag alone is clear for as long as the rebuild runs while the
-    /// snapshot is still the old one. The flag is read first and the count
-    /// of rebuilds second: a rebuild counts itself before it clears the
-    /// flag, so a clear flag read here belongs either to a snapshot that
-    /// is installed or to a rebuild the count still shows.
+    /// snapshot is still the old one; and one that fails sets it again
+    /// only as it ends. So the rebuilds are read around the flag: as many
+    /// ended as started, then the flag clear, then none started since. A
+    /// rebuild counts itself started before it clears the flag and ended
+    /// after it set it again: a clear flag read here belongs to a snapshot
+    /// that is installed, or to a rebuild that started after the first
+    /// read, which the last one sees (`loom_tests`,
+    /// `loom_csr_authoritative_snapshot_holds_every_completed_write`).
     ///
     /// When the snapshot is not authoritative this returns `false`
     /// **without** triggering a rebuild, so callers with an authoritative
@@ -368,7 +372,9 @@ impl ConcurrentEdgeStore {
     #[must_use]
     pub(crate) fn csr_is_authoritative(&self) -> bool {
         use std::sync::atomic::Ordering;
-        !self.csr_dirty.load(Ordering::Acquire) && self.csr_rebuilding.load(Ordering::Acquire) == 0
+        self.csr_rebuilds.none_running().is_some_and(|started| {
+            !self.csr_dirty.load(Ordering::Acquire) && self.csr_rebuilds.none_since(started)
+        })
     }
 
     /// The CSR snapshot, if it reflects every committed write; `None` when

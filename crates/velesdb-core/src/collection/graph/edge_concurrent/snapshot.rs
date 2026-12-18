@@ -197,7 +197,7 @@ impl ConcurrentEdgeStore {
         // while they are read sets it again, and the next reader rebuilds.
         // Cleared afterwards, the flag would call a snapshot current that
         // lacks that edge.
-        let mut rebuilding = Rebuilding::enter(&self.csr_rebuilding, &self.csr_dirty);
+        let mut rebuilding = Rebuilding::enter(&self.csr_rebuilds, &self.csr_dirty);
         rebuilding.clear_stale_flag_for_a_full_rebuild();
         self.rebuild_csr_for(&mut rebuilding);
     }
@@ -209,23 +209,57 @@ impl ConcurrentEdgeStore {
     }
 }
 
-/// A CSR rebuild in progress: counted in `csr_rebuilding` from before it
-/// clears the dirty flag until it is dropped, so that a reader never takes
-/// a clear flag for a current snapshot while the snapshot is being
-/// replaced.
+/// The CSR rebuilds that started and that ended: a reader that finds as
+/// many of each, and none started after it read the dirty flag, read a
+/// flag no rebuild had cleared without installing its snapshot
+/// (`ConcurrentEdgeStore::csr_is_authoritative`).
+#[derive(Debug, Default)]
+pub(super) struct Rebuilds {
+    started: AtomicU64,
+    ended: AtomicU64,
+}
+
+impl Rebuilds {
+    pub(super) const fn new() -> Self {
+        Self {
+            started: AtomicU64::new(0),
+            ended: AtomicU64::new(0),
+        }
+    }
+
+    /// The count of rebuilds started, when every one of them has ended:
+    /// the ended ones read first, so a rebuild that ends in between is
+    /// not taken for one that never started.
+    pub(super) fn none_running(&self) -> Option<u64> {
+        let ended = self.ended.load(Ordering::Acquire);
+        let started = self.started.load(Ordering::Acquire);
+        (started == ended).then_some(started)
+    }
+
+    /// Whether no rebuild started since [`Self::none_running`] answered
+    /// `started`.
+    pub(super) fn none_since(&self, started: u64) -> bool {
+        self.started.load(Ordering::Acquire) == started
+    }
+}
+
+/// A CSR rebuild in progress: counted started before it clears the dirty
+/// flag, and ended when it is dropped, so that a reader never takes a
+/// clear flag for a current snapshot while the snapshot is being replaced.
 ///
 /// Dropped without having [`installed`](Self::installed) a snapshot — the
-/// rebuild failed, or panicked — it sets the flag it cleared again: the
-/// snapshot is still stale, and the next reader rebuilds.
+/// rebuild failed, or panicked — it sets the flag it cleared again, before
+/// it counts itself ended: the snapshot is still stale, and the next
+/// reader rebuilds.
 pub(super) struct Rebuilding<'a> {
-    count: &'a AtomicU64,
+    count: &'a Rebuilds,
     stale: &'a AtomicBool,
     owes_a_csr: bool,
 }
 
 impl<'a> Rebuilding<'a> {
-    pub(super) fn enter(count: &'a AtomicU64, stale: &'a AtomicBool) -> Self {
-        count.fetch_add(1, Ordering::AcqRel);
+    pub(super) fn enter(count: &'a Rebuilds, stale: &'a AtomicBool) -> Self {
+        count.started.fetch_add(1, Ordering::AcqRel);
         Self {
             count,
             stale,
@@ -261,6 +295,6 @@ impl Drop for Rebuilding<'_> {
         if self.owes_a_csr {
             self.stale.store(true, Ordering::Release);
         }
-        self.count.fetch_sub(1, Ordering::AcqRel);
+        self.count.ended.fetch_add(1, Ordering::AcqRel);
     }
 }

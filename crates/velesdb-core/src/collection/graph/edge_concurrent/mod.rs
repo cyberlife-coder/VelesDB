@@ -98,13 +98,13 @@ pub struct ConcurrentEdgeStore {
     /// mutation that arrives while it reads sets the flag again and is
     /// not lost. The flag alone therefore does not say the snapshot is
     /// current: while a rebuild runs the flag is clear and the snapshot is
-    /// still the one being replaced (`csr_rebuilding`).
+    /// still the one being replaced (`csr_rebuilds`).
     csr_dirty: AtomicBool,
-    /// The number of CSR rebuilds that cleared `csr_dirty` and have not
-    /// installed their snapshot yet. The snapshot is authoritative only
-    /// when the flag is clear **and** this is zero
+    /// The CSR rebuilds that started — before they clear `csr_dirty` — and
+    /// that ended. The snapshot is authoritative only when none runs, the
+    /// flag is clear, and none started meanwhile
     /// ([`Self::csr_is_authoritative`]).
-    csr_rebuilding: AtomicU64,
+    csr_rebuilds: snapshot::Rebuilds,
     /// Held by a rebuild from before it reads the shards until its
     /// snapshot is installed: rebuilds install in the order they read, so
     /// one that read earlier never replaces the snapshot of one that read
@@ -161,7 +161,7 @@ impl ConcurrentEdgeStore {
             clustered_snapshot: RwLock::new(None),
             csr_snapshot: ArcSwap::from_pointee(SnapshotBuilder::empty()),
             csr_dirty: AtomicBool::new(false),
-            csr_rebuilding: AtomicU64::new(0),
+            csr_rebuilds: snapshot::Rebuilds::new(),
             csr_build: parking_lot::Mutex::new(()),
             pending_writes: AtomicU64::new(0),
             metrics: GraphMetrics::new(),

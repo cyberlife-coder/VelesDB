@@ -1735,9 +1735,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the store (after a flush or a bulk write) was in no snapshot and no
   longer pending; two rebuilds could install in the wrong order; and a
   rebuild that failed or panicked left the old snapshot marked current.
-  After: the snapshot is read only when it is not marked stale and no
-  rebuild is in progress — the traversal reads the store otherwise — and
-  a rebuild that ends without installing a snapshot marks it stale again.
+  After: the snapshot is read only when no rebuild ran across the
+  traversal's read of its stale mark and the mark is clear — the traversal
+  reads the store otherwise — and a rebuild that ends without installing a
+  snapshot marks it stale again before it counts itself ended, so a
+  traversal never takes the mark a failed rebuild cleared for a current
+  snapshot.
 
 - **A flush rewrites a sparse index's snapshot only when the index
   changed** (core, 2026-12-14). Since a sparse WAL carries the generation
