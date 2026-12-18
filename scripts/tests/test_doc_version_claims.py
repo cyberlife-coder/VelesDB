@@ -75,6 +75,14 @@ PINNED = {
     "cargo install --locked velesdb-cli --version=8.1.0": ["8.1.0"],
     "cargo install velesdb-cli@8.1.0 velesdb-server@8.1.0": ["8.1.0", "8.1.0"],
     "docker run --rm \\\n  -v data:/data \\\n  velesdb/velesdb:8.1.0": ["8.1.0"],
+    # Review r10 L2: the installers and runtimes the reader did not know.
+    "pipx install velesdb==8.1.0": ["8.1.0"],
+    "uv add velesdb==8.1.0": ["8.1.0"],
+    "uv tool install 'velesdb[all]==8.1.0'": ["8.1.0"],
+    "docker container run -d velesdb/velesdb:8.1.0": ["8.1.0"],
+    "docker image pull ghcr.io/cyberlife-coder/velesdb:8.1.0": ["8.1.0"],
+    "podman run -d ghcr.io/cyberlife-coder/velesdb:8.1.0": ["8.1.0"],
+    "podman pull docker.io/velesdb/velesdb:8.1.0": ["8.1.0"],
 }
 #: Commands that pin no workspace version.
 UNPINNED = (
@@ -85,6 +93,15 @@ UNPINNED = (
     "docker run -v velesdb:/data alpine:3.20.1",
     "pip install langchain==0.3.1 && echo velesdb==8.1.0",
     "pip install foo  # velesdb==8.1.0 is pinned elsewhere",
+    # Review r10 L2: a floor is no pin, `--version` of another crate is not
+    # the workspace's, and an image is read by its exact name.
+    "pip install velesdb~=8.1.0",
+    "uv add 'velesdb>=8.1.0'",
+    "cargo install sqlx-cli --version 0.7.4 --features velesdb-core",
+    "cargo install --features velesdb-cli sqlx-cli --version 0.7.4",
+    "docker run myorg/velesdb-proxy:1.0.0",
+    "podman run ghcr.io/someone/velesdb:1.0.0",
+    "docker run velesdb:8.1.0",
 )
 
 

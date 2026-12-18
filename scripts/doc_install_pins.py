@@ -2,22 +2,31 @@
 
 The one reader of "a pinned VelesDB version in an install command", for the
 docs freshness guard's `install-command-core` claim and the release bumper
-that rewrites it. A command is read as a command, token by token, with the
-quoting `shlex` applies, not by one pattern over its text:
+that rewrites it. A command is read in code only (a fenced block, or an
+inline code span), as a command, token by token, with the quoting `shlex`
+applies, not by one pattern over its text. What it reads, exactly:
 
-* a Python install (`pip`, `pip3`, `python -m pip`, `uv pip`) pins every
-  requirement `<package>[extras]==X` it names, whatever its position and
-  whatever options stand before it;
-* a crate install pins `<crate>@X` for each crate it names, and `--version X`
-  (or `--version=X`) anywhere in the command once it names a workspace crate;
-* a container pull or run pins the tag of every image it names.
+* a Python install: `pip install`, `pip3 install`, `python -m pip install`
+  (`python3`, `python3.X`), `uv pip install`, `pipx install`, `uv add` and
+  `uv tool install`. Each requirement `<package>[extras]==X` (or `===X`) it
+  names is a pin, whatever its position and whatever options stand before
+  it. `~=X`, `>=X` and any other specifier is a floor or a range, not a pin,
+  and is not read;
+* a crate install, `cargo install`: `<crate>@X` for each workspace crate it
+  installs, and `--version X` (or `--version=X`, `--vers`) only when every
+  crate it installs is a workspace crate. The crates are its words less
+  its options and their values (`--features velesdb-core` names no crate);
+* a container pull or run (`docker` or `podman`, `pull` or `run`, with
+  `container` or `image` before it): the tag of each image of `IMAGES` it
+  names, matched by its exact name.
 
-A package is a workspace package by its name: `velesdb` and the packages
-whose name contains it, the memory train's excepted (it has its own
-version). A command runs to the end of its line, across a trailing `\\`, and
-stops at `;`, `&`, `|`, a backtick or a `#` comment. What this does not read
-is stated here: a requirement split around its `==` (`velesdb == X`), a
-command built from variables, and a requirements file.
+A package or a crate is a workspace one by its name: `velesdb` and the
+names that contain it, the memory train's excepted (it has its own
+version). A command runs to the end of its line, across a trailing `\\`,
+and stops at `;`, `&`, `|`, a backtick or a `#` comment. Not read: a
+requirement split around its `==` (`velesdb == X`), a command built from
+variables, a requirements file, an install command outside code, and an
+image under another name (a local build tagged `velesdb:X`, a mirror).
 """
 
 from __future__ import annotations
@@ -28,9 +37,9 @@ from typing import Iterator, NamedTuple
 
 COMMAND_RE = re.compile(
     r"(?<![\w./-])(?:"
-    r"(?P<pip>(?:python(?:3(?:\.\d+)?)?\s+-m\s+|uv\s+)?pip3?\s+install)"
+    r"(?P<pip>(?:python(?:3(?:\.\d+)?)?\s+-m\s+|uv\s+)?pip3?\s+install|pipx\s+install|uv\s+(?:add|tool\s+install))"
     r"|(?P<crate>cargo\s+install)"
-    r"|(?P<image>docker\s+(?:pull|run))"
+    r"|(?P<image>(?:docker|podman)\s+(?:(?:container|image)\s+)?(?:pull|run))"
     r")(?![\w-])"
 )
 #: The rest of a command: up to the end of its line (a `\` continues it), a
@@ -43,7 +52,15 @@ PACKAGE = r"[\w.-]*velesdb(?![\w.-]*memory)[\w.-]*"
 REQUIREMENT_RE = re.compile(r"(?i)" + PACKAGE + r"(?:\[[^\]]*\])?===?" + VERSION)
 CRATE_RE = re.compile(r"(?:velesdb-(?!memory)[\w-]+|tauri-plugin-velesdb)(?:@" + VERSION + r")?")
 VERSION_OPTION_RE = re.compile(r"--vers(?:ion)?(?:=" + VERSION + r")?")
-IMAGE_RE = re.compile(r"(?:[\w.-]+(?::\d+)?/)*velesdb(?!-memory)[\w-]*:" + VERSION)
+#: The images the workspace publishes or is pulled as, by their exact name.
+IMAGES = ("ghcr.io/cyberlife-coder/velesdb", "velesdb/velesdb", "docker.io/velesdb/velesdb")
+IMAGE_RE = re.compile("(?:" + "|".join(re.escape(image) for image in IMAGES) + "):" + VERSION)
+#: The options of `cargo install` that take the next word as their value.
+CARGO_VALUE_OPTIONS = frozenset(
+    {"--version", "--vers", "--features", "-F", "--git", "--branch", "--tag", "--rev", "--path", "--root",
+     "--registry", "--index", "--target", "--target-dir", "--profile", "-j", "--jobs", "--bin", "--example",
+     "--config", "-Z", "--color"}
+)
 
 
 class Word(NamedTuple):
@@ -127,13 +144,25 @@ def _crate_option(text: str, words: "list[Word]") -> "Iterator[Pin]":
             yield _pin(text, words[index + 1], words[index + 1].value)
 
 
+def _positional(words: "list[Word]") -> "list[Word]":
+    """The crates `cargo install` is given: its words less the options and their values."""
+    crates, skip = [], False
+    for word in words:
+        if skip:
+            skip = False
+        elif word.value.startswith("-"):
+            skip = word.value in CARGO_VALUE_OPTIONS
+        else:
+            crates.append(word)
+    return crates
+
+
 def _crates(text: str, words: "list[Word]") -> "Iterator[Pin]":
-    named = [(word, CRATE_RE.fullmatch(word.value)) for word in words]
-    named = [(word, m) for word, m in named if m]
-    if not named:
-        return
-    yield from (_pin(text, word, m.group(1)) for word, m in named if m.group(1))
-    yield from _crate_option(text, words)
+    """`<crate>@X` of each workspace crate, and `--version X` when every crate the command installs is one."""
+    named = [(word, CRATE_RE.fullmatch(word.value)) for word in _positional(words)]
+    yield from (_pin(text, word, m.group(1)) for word, m in named if m and m.group(1))
+    if named and all(m for _word, m in named):
+        yield from _crate_option(text, words)
 
 
 def _images(text: str, words: "list[Word]") -> "Iterator[Pin]":

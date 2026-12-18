@@ -1720,10 +1720,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the docs freshness guard (`install-command-core`) on every page it
   sweeps, in a fenced block or an inline code span, rewritten by the
   release. The command is read as the shell reads it, token by token
-  (`scripts/doc_install_pins.py`): a quoted requirement, extras
-  (`velesdb[server]==X.Y.Z`), flags, a second package on the line,
-  `--version` anywhere after `cargo install`, and the image of a
-  `docker run` are each read, and a test holds that no page outside the
+  (`scripts/doc_install_pins.py`): `pip`, `python -m pip`, `uv pip`,
+  `pipx`, `uv add` and `uv tool install` with a quoted requirement, extras
+  (`velesdb[server]==X.Y.Z`), flags or a second package; `cargo install`
+  with `crate@X.Y.Z`, or `--version` anywhere when every crate it installs
+  is a workspace crate; `docker` or `podman` `pull`/`run` (`container run`
+  too) of a declared image, matched by its exact name. A `~=` or `>=`
+  specifier is a floor, not a pin. A test holds that no page outside the
   sweep pins an install command.
 - **A line in a stamp's shape is current whatever words surround it**
   (tooling, 2026-12-18). Whether such a line was history was inferred from
