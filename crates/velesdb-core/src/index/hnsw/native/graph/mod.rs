@@ -604,27 +604,26 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// and a few loads. An insert's own traversal never calls it.
     #[inline]
     pub(in crate::index::hnsw) fn refresh_base_csr(&self) {
-        if let Some(base) = self.layers.read().first() {
-            base.refresh_csr();
-        }
+        self.with_layers_read(|layers| {
+            if let Some(base) = layers.first() {
+                base.refresh_csr();
+            }
+        });
     }
 
     /// Base-layer CSR accounting (tests).
     #[cfg(test)]
     pub(in crate::index::hnsw) fn base_csr_stats(&self) -> super::CsrStats {
-        self.layers.read()[0].csr_stats()
+        self.with_layers_read(|layers| layers[0].csr_stats())
     }
 
     /// The base layer's CSR state as a test reads it (tests).
     #[cfg(test)]
     pub(in crate::index::hnsw) fn base_csr_probe(&self) -> super::CsrProbe {
-        self.layers.read()[0].csr_probe()
+        self.with_layers_read(|layers| layers[0].csr_probe())
     }
 
     /// Executes a closure with a layers read snapshot and tracked lock rank.
-    // Its callers are crash recovery's `unlinked_nodes` (`persistence`) and the
-    // GPU search (`gpu`); a build with neither has none.
-    #[cfg_attr(not(any(feature = "persistence", feature = "gpu")), allow(dead_code))]
     #[inline]
     pub(in crate::index::hnsw::native) fn with_layers_read<R>(
         &self,
