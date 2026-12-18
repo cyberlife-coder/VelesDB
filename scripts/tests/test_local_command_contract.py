@@ -125,7 +125,7 @@ def table_jobs() -> "list[str]":
     return [job for row in rows for job in FIRST_CELL_JOB.findall(row.split("|")[1])]
 
 
-def test_commands(page: str) -> "list[str]":
+def printed_test_commands(page: str) -> "list[str]":
     """Every `cargo test` command a page prints, continuation lines joined.
 
     A command has arguments: `cargo test` alone in a sentence names the tool.
@@ -264,11 +264,11 @@ class SingleThreadedTests(unittest.TestCase):
         self.assertIn("--test-threads=1", job_source("test"))
 
     def test_the_pages_print_test_commands(self) -> None:
-        self.assertTrue(test_commands("CONTRIBUTING.md"))
+        self.assertTrue(printed_test_commands("CONTRIBUTING.md"))
 
     def test_every_local_test_command_passes_the_flag(self) -> None:
         for page in CONTRACT_PAGES:
-            for command in test_commands(page):
+            for command in printed_test_commands(page):
                 if "--doc" in command:
                     continue  # doctests: CI runs them without the flag too
                 with self.subTest(page=page, command=command):
@@ -277,7 +277,7 @@ class SingleThreadedTests(unittest.TestCase):
     def test_every_hook_test_command_passes_the_flag(self) -> None:
         found = 0
         for hook in HOOKS:
-            for command in test_commands(hook):
+            for command in printed_test_commands(hook):
                 found += 1
                 with self.subTest(hook=hook, command=command):
                     self.assertIn("--test-threads=1", command)
