@@ -4043,58 +4043,92 @@ fn a_write_in_the_save_window_never_names_a_slot_the_graph_lacks() {
 /// one read guard, so it persists the old numbering or the new, never the one
 /// beside the other. Each round races one vacuum, which renumbers every id of
 /// a fresh index, against saves in a loop, each into its own directory, so a
-/// swap waiting on a save lands right after it; every save is reloaded once
-/// the rounds are over.
+/// swap waiting on a save lands right after it.
+///
+/// A checker thread reloads each save as it comes and deletes it: the saves
+/// reach it through a channel of `BACKLOG` slots, which blocks the saving loop
+/// when the checker falls behind, so the saves on disk stay bounded however
+/// long a vacuum runs on a slow runner.
 #[test]
 fn a_save_racing_a_vacuum_reloads_consistent() {
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::sync_channel;
 
     const IDS: u64 = 1_000;
     const ROUNDS: usize = 10;
+    const BACKLOG: usize = 8;
     let dir = tempfile::tempdir().unwrap();
-    let mut saves = Vec::new();
-    for round in 0..ROUNDS {
-        let index = HnswIndex::new(4, DistanceMetric::Euclidean).unwrap();
-        for id in 0..IDS {
-            index.insert(id, &racing_vector(id, 0));
-        }
-        let vacuumed = AtomicBool::new(false);
-        let vacuum = std::thread::scope(|scope| {
-            let vacuum = scope.spawn(|| {
-                let result = index.vacuum();
-                vacuumed.store(true, Ordering::Release);
-                result
-            });
-            // Recorded, not asserted, like every check made while the vacuum
-            // runs.
-            while !vacuumed.load(Ordering::Acquire) {
-                let path = dir.path().join(saves.len().to_string());
-                let saved = index.save(&path);
-                saves.push((round, path, saved));
+    // The most save directories ever on disk at once, counted on disk.
+    let mut peak = 0_usize;
+    let (made, inconsistent) = std::thread::scope(|outer| {
+        let (saves, received) =
+            sync_channel::<(usize, std::path::PathBuf, std::io::Result<()>)>(BACKLOG);
+        let checker = outer.spawn(move || {
+            let mut made = 0_usize;
+            let mut inconsistent = Vec::new();
+            for (round, path, saved) in received {
+                made += 1;
+                let own =
+                    |id, stored: Option<&[f32]>| stored == Some(racing_vector(id, 0).as_slice());
+                match saved.and_then(|()| check_reload(&path, 0..IDS, own)) {
+                    Ok((ids, (count, dead))) if ids.is_empty() && count == dead => {}
+                    outcome => {
+                        inconsistent.push((round, outcome.map(|(ids, counts)| (ids.len(), counts))))
+                    }
+                }
+                std::fs::remove_dir_all(&path).expect("test: remove a checked save");
             }
-            vacuum.join()
+            (made, inconsistent)
         });
-        let vacuum = vacuum.expect("test: the vacuuming thread panicked");
-        assert_eq!(vacuum, Ok(IDS as usize), "round {round}");
-        // The positive control: a fresh index maps id `n` to slot `n`, so a
-        // vacuum that left every id there would give the race nothing to show.
-        assert!(
-            (0..IDS).any(|id| index.mappings.get_idx(id) != Some(id as usize)),
-            "round {round}: the vacuum renumbered nothing"
-        );
-    }
-    let made = saves.len();
-    assert!(made >= ROUNDS, "{made} saves overlapped a vacuum");
-    let inconsistent: Vec<_> = saves
-        .into_iter()
-        .filter_map(|(round, path, saved)| {
-            let own = |id, stored: Option<&[f32]>| stored == Some(racing_vector(id, 0).as_slice());
-            match saved.and_then(|()| check_reload(&path, 0..IDS, own)) {
-                Ok((ids, (count, dead))) if ids.is_empty() && count == dead => None,
-                outcome => Some((round, outcome.map(|(ids, counts)| (ids.len(), counts)))),
+        let mut next = 0_usize;
+        for round in 0..ROUNDS {
+            let index = HnswIndex::new(4, DistanceMetric::Euclidean).unwrap();
+            for id in 0..IDS {
+                index.insert(id, &racing_vector(id, 0));
             }
-        })
-        .collect();
+            let vacuumed = AtomicBool::new(false);
+            let vacuum = std::thread::scope(|scope| {
+                let vacuum = scope.spawn(|| {
+                    let result = index.vacuum();
+                    vacuumed.store(true, Ordering::Release);
+                    result
+                });
+                // Recorded, not asserted, like every check made while the
+                // vacuum runs.
+                while !vacuumed.load(Ordering::Acquire) {
+                    let path = dir.path().join(next.to_string());
+                    next += 1;
+                    let saved = index.save(&path);
+                    let on_disk = std::fs::read_dir(dir.path())
+                        .expect("test: list saves")
+                        .count();
+                    peak = peak.max(on_disk);
+                    saves
+                        .send((round, path, saved))
+                        .expect("test: the checker hung up");
+                }
+                vacuum.join()
+            });
+            let vacuum = vacuum.expect("test: the vacuuming thread panicked");
+            assert_eq!(vacuum, Ok(IDS as usize), "round {round}");
+            // The positive control: a fresh index maps id `n` to slot `n`, so
+            // a vacuum that left every id there would give the race nothing
+            // to show.
+            assert!(
+                (0..IDS).any(|id| index.mappings.get_idx(id) != Some(id as usize)),
+                "round {round}: the vacuum renumbered nothing"
+            );
+        }
+        drop(saves);
+        checker.join().expect("test: the checker panicked")
+    });
+    assert!(made >= ROUNDS, "{made} saves overlapped a vacuum");
+    // `BACKLOG` queued, one being checked, one just written.
+    assert!(
+        peak <= BACKLOG + 2,
+        "{peak} saves were on disk at once, over the bound of {}",
+        BACKLOG + 2
+    );
     assert!(
         inconsistent.is_empty(),
         "{} of the {made} saves made during a vacuum reloaded inconsistent \
