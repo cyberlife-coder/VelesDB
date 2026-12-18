@@ -24,14 +24,9 @@ from pathlib import Path
 from unittest import mock
 
 from scripts.tests.fresh_executable import write_warm_executable
-from scripts.tests.harness_cli_guard import HarnessCliGuard
+from scripts.tests import GUARD
 
 
-#: Every harness CLI first on PATH as a shim: an installer step a test did not
-#: fake would otherwise rewire the developer's own clients (harness_cli_guard).
-GUARD = HarnessCliGuard()
-setUpModule = GUARD.install
-tearDownModule = GUARD.tear_down
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

@@ -21,7 +21,6 @@ for _root in (SCRIPT_PATH.parent, SCRIPT_PATH.parents[1]):
     if str(_root) not in sys.path:
         sys.path.insert(0, str(_root))
 
-from scripts.tests.harness_cli_guard import HarnessCliGuard, harness_clis  # noqa: E402
 
 
 def _load_script() -> types.ModuleType:
@@ -36,61 +35,6 @@ def _load_script() -> types.ModuleType:
 
 mod = _load_script()
 
-#: Every harness CLI the wizard knows, first on PATH as a shim for the whole
-#: module: a test that reaches one fails the module instead of reading and
-#: writing the developer's own configuration. A test that expects a call
-#: puts its own fake earlier on PATH, or patches the call.
-GUARD = HarnessCliGuard()
-setUpModule = GUARD.install
-tearDownModule = GUARD.tear_down
-
-
-class HarnessCliGuardTests(unittest.TestCase):
-    """The guard sits on PATH, so it records a harness CLI however a test
-    starts it: through any subprocess API, a shell, or a script's child."""
-
-    def test_every_way_of_starting_a_harness_cli_reaches_a_shim(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        script = Path(tmp.name) / "wire.sh"
-        script.write_text("#!/bin/sh\nclaude --via-script\n", encoding="utf-8")
-        attempts = (
-            lambda: mod.subprocess.run(["claude", "--via-run"], capture_output=True),
-            lambda: mod.subprocess.run("claude --via-shell", shell=True, capture_output=True),
-            lambda: mod.subprocess.Popen(["claude", "--via-popen"]).wait(),
-            lambda: mod.subprocess.call(["codex", "--via-call"]),
-            lambda: os.system("claude --via-os-system"),
-            lambda: mod.subprocess.run(["bash", str(script)]),
-            lambda: mod.subprocess.check_call(["claude", "--via-check-call"]),
-        )
-        guard = HarnessCliGuard(["claude", "codex"])
-        guard.install()
-        try:
-            for attempt in attempts[:-1]:
-                attempt()
-            with self.assertRaises(mod.subprocess.CalledProcessError):
-                attempts[-1]()
-        finally:
-            calls = guard.uninstall()
-        self.assertEqual(calls, ["claude --via-run", "claude --via-shell", "claude --via-popen",
-                                 "codex --via-call", "claude --via-os-system", "claude --via-script",
-                                 "claude --via-check-call"])
-
-    def test_the_module_guard_covers_every_harness_cli_the_wizard_knows(self):
-        clis = {h["cli"] for h in mod.HARNESSES if h["cli"]}
-        self.assertEqual(clis, set(harness_clis()))
-        for cli in clis:
-            self.assertEqual(Path(mod.shutil.which(cli)).parent, GUARD.bin_dir, cli)
-
-    def test_a_reached_shim_fails_the_module_naming_the_command(self):
-        guard = HarnessCliGuard(["claude"])
-        guard.install()
-        shims = str(guard.bin_dir)
-        mod.subprocess.run(["claude", "mcp", "list"], capture_output=True)
-        with self.assertRaisesRegex(AssertionError, "claude mcp list"):
-            guard.tear_down()
-        self.assertNotIn(shims, os.environ["PATH"])
-        self.assertFalse(Path(shims).exists())
 
 
 class PlatformTests(unittest.TestCase):

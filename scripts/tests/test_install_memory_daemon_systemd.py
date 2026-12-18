@@ -17,7 +17,6 @@ import textwrap
 import unittest
 from pathlib import Path
 
-from scripts.tests.harness_cli_guard import HarnessCliGuard
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SHELL_INSTALLER = REPO_ROOT / "scripts" / "install-memory-daemon.sh"
@@ -25,11 +24,6 @@ INCIDENT_PRESET = ("info,rmcp::service=error,rmcp::transport::worker=debug,"
                    "rmcp::transport::streamable_http_server=debug")
 
 
-#: Every harness CLI first on PATH as a shim: an installer step a test did not
-#: fake would otherwise rewire the developer's own clients (harness_cli_guard).
-GUARD = HarnessCliGuard()
-setUpModule = GUARD.install
-tearDownModule = GUARD.tear_down
 
 FAKE_SYSTEMCTL = r"""#!/bin/sh
 # Logs every call; `--user show-environment` answers when a user bus exists,

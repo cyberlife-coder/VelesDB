@@ -5,14 +5,11 @@ configuration, so a test must never reach them. Patching `subprocess.run`
 caught that one API and nothing else: `Popen`, `check_call`, `os.system`, a
 shell, or a script the test runs all went past it. A guard on PATH catches
 every one of them, grandchildren included: a directory holding one shim per
-harness CLI goes first on PATH for the whole module; a shim records its
-command line and exits non-zero, and the module fails at tear-down naming
-every command that reached one. A test that expects a call puts its own fake
-earlier on PATH; a test that builds a PATH from scratch adds `bin_dir` to it.
-
-    GUARD = HarnessCliGuard()
-    setUpModule = GUARD.install
-    tearDownModule = GUARD.tear_down
+harness CLI goes first on PATH; a shim records its command line and exits
+non-zero, and tear_down fails naming every command that reached one. The
+scripts.tests package installs one for all its modules (its __init__); a test
+that expects a call puts its own fake earlier on PATH, and a test that builds a
+PATH from scratch adds `bin_dir` to it.
 """
 
 from __future__ import annotations
