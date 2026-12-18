@@ -16,7 +16,6 @@ from importlib.metadata import version as installed_version
 
 import pytest
 
-pytest.importorskip("haystack.components", reason="needs the real haystack-ai")
 
 from haystack.dataclasses import Document  # noqa: E402
 from haystack.errors import FilterError  # noqa: E402

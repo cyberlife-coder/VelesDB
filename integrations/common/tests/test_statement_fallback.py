@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-velesdb = pytest.importorskip("velesdb")
+import velesdb
 
 from velesdb_common import statements  # noqa: E402
 from velesdb_common.statements import (  # noqa: E402

@@ -12,18 +12,20 @@ from typing import Any, List, Tuple
 
 import pytest
 
-try:
-    import velesdb
-    from langchain_velesdb import VelesDBVectorStore
-    from langchain_velesdb.graph_retriever import GraphRetriever
-    from langchain_velesdb.memory import (
-        VelesDBChatMemory,
-        VelesDBProceduralMemory,
-        VelesDBSemanticMemory,
-    )
-    from langchain_core.embeddings import Embeddings
-except ImportError:
-    pytest.skip("Dependencies not installed", allow_module_level=True)
+import velesdb
+from velesdb_common.testing import require_extra
+
+# The memory classes need classic LangChain, which the dev extra brings.
+require_extra("langchain", "dev")
+
+from langchain_velesdb import VelesDBVectorStore  # noqa: E402
+from langchain_velesdb.graph_retriever import GraphRetriever  # noqa: E402
+from langchain_velesdb.memory import (  # noqa: E402
+    VelesDBChatMemory,
+    VelesDBProceduralMemory,
+    VelesDBSemanticMemory,
+)
+from langchain_core.embeddings import Embeddings  # noqa: E402
 
 
 class FakeEmbeddings(Embeddings):

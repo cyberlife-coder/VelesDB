@@ -15,7 +15,7 @@ import weakref
 
 import pytest
 
-velesdb = pytest.importorskip("velesdb")
+import velesdb
 
 from velesdb_common.database import open_database, open_memory_service  # noqa: E402
 from velesdb_common.graph import open_native_graph  # noqa: E402

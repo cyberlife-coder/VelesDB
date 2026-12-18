@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-velesdb = pytest.importorskip("velesdb")
+import velesdb
 
 from velesdb_common.statements import READ, SELECT_AND_MATCH, admit_read_statement  # noqa: E402
 

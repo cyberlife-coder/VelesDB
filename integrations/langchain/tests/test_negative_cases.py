@@ -14,26 +14,23 @@ from typing import List
 
 import pytest
 
-try:
-    from langchain_velesdb import VelesDBVectorStore
-    from langchain_core.embeddings import Embeddings
-    from langchain_velesdb.security import (
-        SecurityError,
-        validate_k,
-        validate_text,
-        validate_metric,
-        validate_storage_mode,
-        validate_collection_name,
-        validate_batch_size,
-        validate_weight,
-        validate_sparse_vector,
-        validate_path,
-        MAX_K_VALUE,
-        MAX_TEXT_LENGTH,
-        MAX_BATCH_SIZE,
-    )
-except ImportError:
-    pytest.skip("Dependencies not installed", allow_module_level=True)
+from langchain_velesdb import VelesDBVectorStore
+from langchain_core.embeddings import Embeddings
+from langchain_velesdb.security import (
+    SecurityError,
+    validate_k,
+    validate_text,
+    validate_metric,
+    validate_storage_mode,
+    validate_collection_name,
+    validate_batch_size,
+    validate_weight,
+    validate_sparse_vector,
+    validate_path,
+    MAX_K_VALUE,
+    MAX_TEXT_LENGTH,
+    MAX_BATCH_SIZE,
+)
 
 
 # ---------------------------------------------------------------------------

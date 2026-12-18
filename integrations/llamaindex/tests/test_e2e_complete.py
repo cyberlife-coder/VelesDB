@@ -13,21 +13,9 @@ import tempfile
 import shutil
 import numpy as np
 
-try:
-    from llamaindex_velesdb import VelesDBVectorStore
-    from llama_index.core.schema import TextNode
-    from llama_index.core.vector_stores.types import VectorStoreQuery
-    LLAMAINDEX_AVAILABLE = True
-except ImportError:
-    LLAMAINDEX_AVAILABLE = False
-    VelesDBVectorStore = None
-    TextNode = None
-
-
-pytestmark = pytest.mark.skipif(
-    not LLAMAINDEX_AVAILABLE,
-    reason="LlamaIndex VelesDB integration not installed"
-)
+from llamaindex_velesdb import VelesDBVectorStore
+from llama_index.core.schema import TextNode
+from llama_index.core.vector_stores.types import VectorStoreQuery
 
 
 def generate_embedding(seed: int, dim: int = 128) -> list[float]:

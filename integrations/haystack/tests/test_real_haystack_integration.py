@@ -6,10 +6,10 @@ and the actual Haystack 2.x runtime — e.g., a missing ``@component``
 decorator, a renamed pipeline socket, or a filter format change. This
 file fills that gap.
 
-The whole module is skipped when ``haystack`` (or any of its required
-sub-packages) cannot be imported, so the suite still runs locally without
-the heavy ``haystack-ai`` install. CI installs ``haystack-ai`` in a
-dedicated job and exercises this file end-to-end.
+``haystack-ai`` is a dependency of the connector, so a missing or broken
+install fails this module; it is never skipped. CI also runs every
+``test_real_haystack_*.py`` file alone on a minimal install of the
+published ``velesdb`` floor.
 
 Each test creates its own ``VelesDBDocumentStore`` against a tmp dir, so
 the suite is self-contained and parallelizable.
@@ -24,11 +24,6 @@ import pytest
 # The whole file needs the real haystack-ai; the stubbed unit tests in
 # ``test_document_store.py`` leave nothing of theirs in ``sys.modules``, so a
 # plain import here is the real package whatever was collected first.
-pytest.importorskip(
-    "haystack.components",
-    reason="haystack-ai not installed; install it to exercise the real integration tests",
-)
-
 from haystack import Pipeline, component  # noqa: E402
 from haystack.dataclasses import Document  # noqa: E402
 from haystack.document_stores.types import DuplicatePolicy  # noqa: E402

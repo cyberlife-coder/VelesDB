@@ -10,14 +10,10 @@ from typing import List
 
 import pytest
 
-# Skip if dependencies not available
-try:
-    from langchain_velesdb import VelesDBVectorStore
-    from langchain_core.documents import Document
-    from langchain_core.embeddings import Embeddings
-    from velesdb_common.ids import stable_hash_id as _stable_hash_id
-except ImportError:
-    pytest.skip("Dependencies not installed", allow_module_level=True)
+from langchain_velesdb import VelesDBVectorStore
+from langchain_core.documents import Document
+from langchain_core.embeddings import Embeddings
+from velesdb_common.ids import stable_hash_id as _stable_hash_id
 
 
 class FakeEmbeddings(Embeddings):

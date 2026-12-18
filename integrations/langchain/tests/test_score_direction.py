@@ -22,9 +22,6 @@ from typing import Dict, List
 
 import pytest
 
-velesdb = pytest.importorskip("velesdb", reason="velesdb not installed")
-pytest.importorskip("langchain_core", reason="langchain_core not installed")
-
 from langchain_core.embeddings import Embeddings  # noqa: E402
 
 from langchain_velesdb import VelesDBVectorStore  # noqa: E402

@@ -23,24 +23,13 @@ import tempfile
 import numpy as np
 import pytest
 
-try:
-    from llamaindex_velesdb import VelesDBVectorStore
-    from llama_index.core.schema import TextNode
-    from llama_index.core.vector_stores.types import (
-        MetadataFilter,
-        MetadataFilters,
-        VectorStoreQuery,
-        VectorStoreQueryResult,
-    )
-
-    VELESDB_LLAMAINDEX_AVAILABLE = True
-except ImportError:
-    VELESDB_LLAMAINDEX_AVAILABLE = False
-
-
-pytestmark = pytest.mark.skipif(
-    not VELESDB_LLAMAINDEX_AVAILABLE,
-    reason="llama-index-vector-stores-velesdb not installed",
+from llamaindex_velesdb import VelesDBVectorStore
+from llama_index.core.schema import TextNode
+from llama_index.core.vector_stores.types import (
+    MetadataFilter,
+    MetadataFilters,
+    VectorStoreQuery,
+    VectorStoreQueryResult,
 )
 
 _DIM = 64

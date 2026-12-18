@@ -15,7 +15,7 @@ from typing import List
 
 import pytest
 
-velesdb = pytest.importorskip("velesdb")
+import velesdb
 
 from .conftest import HashEmbeddings  # noqa: E402
 

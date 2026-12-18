@@ -17,7 +17,7 @@ import weakref
 
 import pytest
 
-velesdb = pytest.importorskip("velesdb")
+import velesdb
 
 from velesdb_common.database import open_agent_memory  # noqa: E402
 

@@ -15,7 +15,7 @@ import tempfile
 
 import pytest
 
-velesdb = pytest.importorskip("velesdb")
+import velesdb
 
 _DIM = 6
 

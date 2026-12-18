@@ -68,7 +68,7 @@ class _RecordingDatabase:
 @pytest.fixture
 def recording_db(monkeypatch):
     """Patch velesdb.Database with a recording fake and reset its call log."""
-    velesdb = pytest.importorskip("velesdb")
+    import velesdb
     _RecordingDatabase.calls = []
     monkeypatch.setattr(velesdb, "Database", _RecordingDatabase)
     return _RecordingDatabase

@@ -9,7 +9,7 @@ import tempfile
 
 import pytest
 
-pytest.importorskip("velesdb")
+import velesdb  # noqa: F401
 
 
 @pytest.fixture

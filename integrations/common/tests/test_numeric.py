@@ -15,7 +15,7 @@ from __future__ import annotations
 import pytest
 
 np = pytest.importorskip("numpy")
-pytest.importorskip("velesdb")
+import velesdb  # noqa: F401
 
 from velesdb_common.arguments import require_count, validate_score_threshold  # noqa: E402
 from velesdb_common.fusion import build_fusion_strategy  # noqa: E402

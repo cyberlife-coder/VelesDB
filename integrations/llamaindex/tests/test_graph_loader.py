@@ -279,7 +279,6 @@ class TestGraphLoaderEmptyVector:
     def test_an_empty_vector_without_a_graph_collection_goes_to_the_companion(
         self, tmp_path
     ):
-        pytest.importorskip("velesdb")
         from llamaindex_velesdb import GraphLoader, VelesDBVectorStore
         from llamaindex_velesdb.graph_loader import node_collection_name
 
@@ -296,7 +295,6 @@ class TestGraphLoaderEmptyVector:
     def test_an_empty_vector_on_a_graph_with_embeddings_stores_a_node_without_one(
         self, tmp_path
     ):
-        pytest.importorskip("velesdb")
         from llamaindex_velesdb import GraphLoader, VelesDBVectorStore
 
         store = VelesDBVectorStore(path=str(tmp_path), collection_name="docs")
@@ -501,7 +499,6 @@ def _refuses_a_payload_without_a_vector(vector_collection) -> bool:
 @pytest.fixture
 def native_store(tmp_path):
     """A real vector store whose database holds a graph collection ``kg``."""
-    pytest.importorskip("velesdb")
     from llamaindex_velesdb import VelesDBVectorStore
 
     store = VelesDBVectorStore(path=str(tmp_path), collection_name="docs")
@@ -630,7 +627,6 @@ class TestLoadFromNodesExtractRelations:
     def test_given_persisted_relations_when_reloaded_after_reopen_then_same_edge_ids(
         self, tmp_path
     ):
-        pytest.importorskip("velesdb")
         import gc
 
         from llamaindex_velesdb import GraphLoader, VelesDBVectorStore

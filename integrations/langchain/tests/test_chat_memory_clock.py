@@ -14,7 +14,7 @@ import warnings
 import pytest
 from velesdb_common.testing import require_extra
 
-velesdb = pytest.importorskip("velesdb")
+import velesdb
 require_extra("langchain", "dev")
 
 from langchain_velesdb import VelesDBChatMemory  # noqa: E402

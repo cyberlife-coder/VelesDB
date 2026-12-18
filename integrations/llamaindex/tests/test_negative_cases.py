@@ -14,24 +14,21 @@ from typing import List, Optional
 
 import pytest
 
-try:
-    from llamaindex_velesdb import VelesDBVectorStore
-    from llamaindex_velesdb.security import (
-        SecurityError,
-        validate_k,
-        validate_metric,
-        validate_storage_mode,
-        validate_collection_name,
-        validate_batch_size,
-        validate_sparse_vector,
-        validate_path,
-        MAX_K_VALUE,
-        MAX_BATCH_SIZE,
-    )
-    from llama_index.core.schema import TextNode
-    from llama_index.core.vector_stores.types import VectorStoreQuery
-except ImportError:
-    pytest.skip("Dependencies not installed", allow_module_level=True)
+from llamaindex_velesdb import VelesDBVectorStore
+from llamaindex_velesdb.security import (
+    SecurityError,
+    validate_k,
+    validate_metric,
+    validate_storage_mode,
+    validate_collection_name,
+    validate_batch_size,
+    validate_sparse_vector,
+    validate_path,
+    MAX_K_VALUE,
+    MAX_BATCH_SIZE,
+)
+from llama_index.core.schema import TextNode
+from llama_index.core.vector_stores.types import VectorStoreQuery
 
 
 # ---------------------------------------------------------------------------

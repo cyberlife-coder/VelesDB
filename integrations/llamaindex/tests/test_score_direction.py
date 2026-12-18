@@ -21,11 +21,8 @@ import pytest
 from llama_index.core.schema import TextNode
 from llama_index.core.vector_stores.types import VectorStoreQuery
 
-try:
-    import velesdb
-    from llamaindex_velesdb import VelesDBVectorStore
-except ImportError:
-    pytest.skip("Dependencies not installed", allow_module_level=True)
+import velesdb
+from llamaindex_velesdb import VelesDBVectorStore
 
 QUERY = [0.1, 0.0, 0.0, 0.0]
 REFORMULATION = [0.2, 0.0, 0.0, 0.0]

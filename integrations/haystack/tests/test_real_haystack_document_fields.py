@@ -16,7 +16,6 @@ import dataclasses
 
 import pytest
 
-pytest.importorskip("haystack.components", reason="needs the real haystack-ai")
 
 from haystack.dataclasses import ByteStream, Document  # noqa: E402
 

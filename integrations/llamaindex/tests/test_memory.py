@@ -11,8 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-pytest.importorskip("velesdb")
-pytest.importorskip("llama_index")
+import velesdb  # noqa: F401
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -573,7 +572,6 @@ class TestChatMemory:
 
     def test_load_history_returns_chat_messages(self, tmp_db):
         """load_history yields LlamaIndex ChatMessage objects in order."""
-        pytest.importorskip("llama_index.core")
         from llama_index.core.base.llms.types import MessageRole
         from llamaindex_velesdb.memory import VelesDBChatMemory
 

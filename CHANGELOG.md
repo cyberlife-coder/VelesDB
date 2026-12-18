@@ -469,7 +469,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without it, so a CI leg that lost it would have passed with them unrun;
   a memory count capped at 10 000 again fails both the plain and the
   `--lowest` leg) and the `velesdb-common` REST answer tests (`requests`,
-  its `rest` extra; review r6: they still skipped there).
+  its `rest` extra; review r6: they still skipped there). A package's
+  required dependencies are imported plainly, so a missing or broken one
+  fails its suite: 118 `pytest.importorskip` calls and `try: import ...
+  except ImportError: pytest.skip` blocks across the five suites (the
+  connector itself, `velesdb`, `haystack-ai`, `langchain-core`,
+  `llama-index-core`) turned a broken install into a green run with the
+  module unrun (review r7), and a test reads every suite for them. The
+  LangChain config pass-through tests, which import the memory classes,
+  now take the `dev` extra through `require_extra` like the other memory
+  tests.
 
 - **BREAKING — Haystack: `scale_score=True` scales an inner product to
   [0, 1]** (integrations, 2026-12-14). Haystack defines the option as "a

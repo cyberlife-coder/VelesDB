@@ -11,7 +11,7 @@ import tempfile
 import pytest
 from velesdb_common.testing import require_extra
 
-pytest.importorskip("velesdb")
+import velesdb  # noqa: F401
 require_extra("langchain.memory.chat_memory", "dev")
 
 VECTOR = [1.0, 0.0, 0.0, 0.0]

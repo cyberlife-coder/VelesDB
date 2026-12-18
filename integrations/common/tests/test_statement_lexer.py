@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import pytest
 
-velesdb = pytest.importorskip("velesdb")
+import velesdb
 
 from velesdb_common.statements import (  # noqa: E402
     AGGREGATE,

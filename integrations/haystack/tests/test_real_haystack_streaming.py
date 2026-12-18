@@ -12,7 +12,6 @@ import time
 
 import pytest
 
-pytest.importorskip("haystack.components", reason="needs the real haystack-ai")
 
 import velesdb  # noqa: E402
 from haystack.dataclasses import Document  # noqa: E402

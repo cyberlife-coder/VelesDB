@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-pytest.importorskip("haystack.components", reason="needs the real haystack-ai")
+import haystack.components  # noqa: F401
 
 NOT_AN_INTEGER = [True, 2.0, "2"]
 

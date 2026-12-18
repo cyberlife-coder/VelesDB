@@ -9,12 +9,9 @@ from typing import List
 
 import pytest
 
-try:
-    from langchain_velesdb import VelesDBVectorStore
-    from langchain_velesdb.mmr import cosine_similarity, mmr_select
-    from langchain_core.embeddings import Embeddings
-except ImportError:
-    pytest.skip("Dependencies not installed", allow_module_level=True)
+from langchain_velesdb import VelesDBVectorStore
+from langchain_velesdb.mmr import cosine_similarity, mmr_select
+from langchain_core.embeddings import Embeddings
 
 
 # Two near-duplicate vectors plus one orthogonal vector, so relevance

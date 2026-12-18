@@ -11,10 +11,6 @@ from __future__ import annotations
 
 import inspect
 
-import pytest
-
-pytest.importorskip("haystack.components", reason="needs the real haystack-ai")
-
 from haystack import Document, Pipeline  # noqa: E402
 from haystack.components.writers import DocumentWriter  # noqa: E402
 

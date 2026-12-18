@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import pytest
 
-pytest.importorskip("haystack.components", reason="needs the real haystack-ai")
 
 from haystack.dataclasses import Document  # noqa: E402
 from haystack.document_stores.errors import DuplicateDocumentError  # noqa: E402

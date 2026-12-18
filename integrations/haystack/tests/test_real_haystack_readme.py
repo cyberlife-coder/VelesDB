@@ -15,7 +15,7 @@ from typing import Any, Dict, List, NamedTuple, Optional
 
 import pytest
 
-pytest.importorskip("haystack.components", reason="needs the real haystack-ai")
+import haystack.components  # noqa: F401
 
 README = Path(__file__).resolve().parents[1] / "README.md"
 BLOCK = re.compile(

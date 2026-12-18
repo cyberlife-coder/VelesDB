@@ -21,12 +21,6 @@ from typing import List
 
 import pytest
 
-# Skip entire module if required packages are absent — no failure,
-# just a clean skip for runners without the compiled extension.
-velesdb = pytest.importorskip("velesdb", reason="velesdb not installed")
-pytest.importorskip("langchain_core", reason="langchain_core not installed")
-pytest.importorskip("langchain_velesdb", reason="langchain_velesdb not installed")
-
 from langchain_velesdb import VelesDBVectorStore  # noqa: E402
 from langchain_velesdb.graph_retriever import GraphRetriever  # noqa: E402
 from velesdb_common.ids import point_id  # noqa: E402

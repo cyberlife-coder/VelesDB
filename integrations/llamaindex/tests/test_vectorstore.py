@@ -12,11 +12,8 @@ from llama_index.core.vector_stores.types import (
     VectorStoreQuery,
 )
 
-try:
-    from llamaindex_velesdb import VelesDBVectorStore
-    from llamaindex_velesdb._common import point_id
-except ImportError:
-    pytest.skip("Dependencies not installed", allow_module_level=True)
+from llamaindex_velesdb import VelesDBVectorStore
+from llamaindex_velesdb._common import point_id
 
 
 class TestVelesDBVectorStore:

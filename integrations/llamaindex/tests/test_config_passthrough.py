@@ -12,19 +12,16 @@ from typing import Any, List, Tuple
 
 import pytest
 
-try:
-    import velesdb
-    from llamaindex_velesdb import VelesDBVectorStore
-    from llamaindex_velesdb.graph_loader import GraphLoader
-    from llamaindex_velesdb.graph_retriever import GraphRetriever
-    from llamaindex_velesdb.memory import (
-        VelesDBChatMemory,
-        VelesDBEpisodicMemory,
-        VelesDBProceduralMemory,
-        VelesDBSemanticMemory,
-    )
-except ImportError:
-    pytest.skip("Dependencies not installed", allow_module_level=True)
+import velesdb
+from llamaindex_velesdb import VelesDBVectorStore
+from llamaindex_velesdb.graph_loader import GraphLoader
+from llamaindex_velesdb.graph_retriever import GraphRetriever
+from llamaindex_velesdb.memory import (
+    VelesDBChatMemory,
+    VelesDBEpisodicMemory,
+    VelesDBProceduralMemory,
+    VelesDBSemanticMemory,
+)
 
 
 class _EmptyEpisodicStore:

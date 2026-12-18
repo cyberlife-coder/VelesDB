@@ -120,7 +120,7 @@ def test_allowed_metrics_exact_set():
 # ---------------------------------------------------------------------------
 
 def test_allowed_metrics_equals_binding_exactly():
-    velesdb = pytest.importorskip("velesdb")
+    import velesdb
     binding = frozenset(velesdb.DISTANCE_METRICS)
     if ALLOWED_METRICS != binding:
         raise AssertionError(
@@ -129,7 +129,7 @@ def test_allowed_metrics_equals_binding_exactly():
 
 
 def test_allowed_storage_modes_equals_binding_exactly():
-    velesdb = pytest.importorskip("velesdb")
+    import velesdb
     binding = frozenset(velesdb.STORAGE_MODES)
     if ALLOWED_STORAGE_MODES != binding:
         raise AssertionError(
@@ -151,7 +151,7 @@ def test_allowed_condition_types_exact_set():
 
 
 def test_allowed_condition_types_equals_binding_exactly():
-    velesdb = pytest.importorskip("velesdb")
+    import velesdb
     binding = frozenset(velesdb.CONDITION_TYPES)
     if ALLOWED_CONDITION_TYPES != binding:
         raise AssertionError(

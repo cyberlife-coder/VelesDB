@@ -13,7 +13,6 @@ import math
 
 import pytest
 
-pytest.importorskip("haystack.components", reason="needs the real haystack-ai")
 
 from haystack import Pipeline  # noqa: E402
 from haystack.dataclasses import Document, SparseEmbedding  # noqa: E402
