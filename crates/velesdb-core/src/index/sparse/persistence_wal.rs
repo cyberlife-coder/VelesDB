@@ -114,8 +114,7 @@ fn write_upsert_entry(
     point_id: u64,
     vector: &SparseVector,
 ) -> Result<()> {
-    #[allow(clippy::cast_possible_truncation)] // nnz bounded by sparse vector dimension count
-    let nnz = vector.nnz() as u32;
+    let nnz = upsert_nnz(vector.nnz())?;
     let total_len = compute_upsert_entry_len(nnz)?;
     write_upsert_header(w, total_len, point_id, nnz)?;
     write_term_value_pairs(w, &vector.indices, &vector.values)
@@ -318,6 +317,17 @@ fn sparse_error(error: Error) -> Error {
     }
 }
 
+/// The count of pairs an upsert entry declares, `nnz` of them: a `u32`.
+///
+/// # Errors
+///
+/// [`Error::SparseIndexError`] naming the count when no `u32` holds it:
+/// cast, it would wrap, and the entry would declare fewer pairs than it
+/// writes.
+fn upsert_nnz(nnz: usize) -> Result<u32> {
+    u32::try_from(nnz).map_err(|_| entry_too_large(nnz))
+}
+
 /// Computes the total byte length of an upsert WAL entry using checked arithmetic.
 fn compute_upsert_entry_len(nnz: u32) -> Result<u32> {
     nnz.checked_mul(8)
@@ -326,11 +336,15 @@ fn compute_upsert_entry_len(nnz: u32) -> Result<u32> {
                 .and_then(|h| h.checked_add(4))
                 .and_then(|h| h.checked_add(pairs_len))
         })
-        .ok_or_else(|| {
-            Error::SparseIndexError(format!(
-                "WAL entry too large: nnz={nnz} would overflow u32 length prefix"
-            ))
-        })
+        .ok_or_else(|| entry_too_large(nnz))
+}
+
+/// The refusal of an upsert entry of `nnz` pairs whose length no `u32`
+/// length prefix holds.
+fn entry_too_large(nnz: impl std::fmt::Display) -> Error {
+    Error::SparseIndexError(format!(
+        "WAL entry too large: nnz={nnz} would overflow u32 length prefix"
+    ))
 }
 
 /// Opens a WAL file for appending with buffered I/O. A file this creates
@@ -674,3 +688,7 @@ fn decode_upsert(rest: &[u8]) -> std::result::Result<(u64, SparseVector), String
         .collect();
     Ok((u64::from_le_bytes(*id), SparseVector::new(pairs)))
 }
+
+#[cfg(test)]
+#[path = "persistence_wal_tests.rs"]
+mod persistence_wal_tests;
