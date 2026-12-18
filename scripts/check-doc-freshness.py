@@ -52,7 +52,9 @@ and reports what this guard's version sweep refuses. This one is the reader
 of every page, so a version claim on a page nobody thought to name is read.
 
 Exit codes: 0 = all selected guards passed (or ran in ``--mode warn``),
-1 = at least one guard failed in strict mode, 2 = usage/IO error.
+1 = at least one guard failed in strict mode, or a file a guard reads
+cannot be read (named, with its path), 2 = a usage error or a missing
+precondition (the docs index, ``docs/decisions/``).
 """
 
 from __future__ import annotations
@@ -68,7 +70,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 
 # The claim shapes, and the reading of history and floors the bumper and the
 # sync check share, live in a sibling module.
-from doc_sources import read_page, train_versions  # noqa: E402  (a sibling module, not a package)
+from doc_sources import read_page, run as boundary, train_versions  # noqa: E402  (a sibling module, not a package)
 from doc_version_claims import VERSION_CLAIMS, claim_matches, false_claim, page_claims  # noqa: E402,F401  (VERSION_CLAIMS: the guard's claim list, read by the bumper)
 from git_paths import git_fields  # noqa: E402
 from utf8_console import utf8_streams  # noqa: E402
@@ -175,7 +177,7 @@ def index_links(index: Path) -> "list[tuple[str, Path, int]]":
     returned. Asking whether a row points at NOTHING needs the raw text to
     quote back and the line to point at, and a set of paths carries neither.
     """
-    text = index.read_text(encoding="utf-8")
+    text = read_page(index)
     out: "list[tuple[str, Path, int]]" = []
     for match in list(MD_INLINE_LINK_RE.finditer(text)) + list(MD_REF_LINK_RE.finditer(text)):
         raw = match.group(1).strip()
@@ -219,7 +221,7 @@ def guard_stamp(root: Path) -> "tuple[list[str], list[str]]":
     info: "list[str]" = []
     docs = root_docs(root)
     for path in docs:
-        text = path.read_text(encoding="utf-8")
+        text = read_page(path)
         match = STAMP_RE.search(text)
         name = rel(root, path)
         if not match:
@@ -537,11 +539,9 @@ def main(argv: "list[str] | None" = None) -> int:
     if "decisions" in names and not decisions_index.is_file():
         print(f"ERROR: {decisions_index} not found", file=sys.stderr)
         return 2
-    try:
-        return run(root, names, args.mode, args.verbose)
-    except (OSError, RuntimeError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 2
+    # A file a guard cannot read is one refusal named by its path, exit 1,
+    # never a traceback: `doc_sources.run`, the boundary of every version tool.
+    return boundary("check-doc-freshness", lambda: run(root, names, args.mode, args.verbose))
 
 
 if __name__ == "__main__":

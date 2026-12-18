@@ -72,7 +72,8 @@ from typing import NamedTuple
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from doc_sources import read_page, train_versions  # noqa: E402  (a sibling module, not a package)
+from doc_sources import MANIFESTS, declared_version, decode, read_page, run as boundary, train_versions  # noqa: E402  (a sibling module, not a package)
+from doc_version_claims import MEMORY as SOURCE_MEMORY, WORKSPACE as SOURCE_WORKSPACE  # noqa: E402
 from git_paths import git_fields, tracked_paths  # noqa: E402
 from utf8_console import utf8_streams  # noqa: E402
 
@@ -83,12 +84,13 @@ _TRIPLE = r"\d+\.\d+\.\d+\b(?!\.\d)"
 
 #: The two trains that own a version.
 WORKSPACE, MEMORY = "workspace", "memory"
+#: Each train of this guard, by the name `doc_sources` reads its manifest under.
+SOURCE_TRAIN = {WORKSPACE: SOURCE_WORKSPACE, MEMORY: SOURCE_MEMORY}
 #: Any dotted triple of a line, `v` prefix or not: how a line is asked whether
 #: it carries the version a release moved to.
 ANY_TRIPLE_RE = re.compile(r"(?<![\d.])" + _TRIPLE)
 #: Where each owning version is declared: the workspace's, and the one the
 #: `velesdb-memory` train (the crate and its node binding) carries on its own.
-OWNING_MANIFESTS = {WORKSPACE: "Cargo.toml", MEMORY: "crates/velesdb-memory/Cargo.toml"}
 TRAIN = {WORKSPACE: "the workspace", MEMORY: "the memory train"}
 
 
@@ -112,19 +114,11 @@ PROBES = (("0.0.0", datetime.date(1970, 1, 1)), ("1.1.1", datetime.date(2000, 2,
 #: Where a line's date is set before two lines are compared: a release dates
 #: the lines it writes with the day it runs, which no diff can know.
 SOME_DAY = datetime.date(2000, 1, 1)
-MANIFEST_VERSION_RE = re.compile(r'^version\s*=\s*"([^"]+)"', re.M)
 HARDCODED_VERSION_ASSERT_RE = re.compile(r'\.contains\(\s*"(\d+\.\d+\.\d+)"\s*\)')
-def declared_version(manifest: str) -> str | None:
-    """The first `version = "…"` of a manifest's text."""
-    m = MANIFEST_VERSION_RE.search(manifest)
-    return m.group(1) if m else None
 
 
 def workspace_version(root: Path) -> str | None:
-    cargo = root / "Cargo.toml"
-    if not cargo.exists():
-        return None
-    return declared_version(cargo.read_text(encoding="utf-8"))
+    return train_versions(root)[SOURCE_WORKSPACE]
 
 
 def _tracked(root: Path, pattern: str) -> list[str]:
@@ -180,10 +174,11 @@ def load_pair_list(path: Path) -> set[tuple[str, str]]:
 
 def _version_at(root: Path, ref: str, manifest: str) -> str | None:
     """The version a manifest declared at `ref`, or None when it was not there."""
-    shown = subprocess.run(
-        ["git", "-C", str(root), "show", f"{ref}:{manifest}"], capture_output=True, text=True, encoding="utf-8"
-    )
-    return declared_version(shown.stdout) if shown.returncode == 0 else None
+    shown = subprocess.run(["git", "-C", str(root), "show", f"{ref}:{manifest}"], capture_output=True)
+    if shown.returncode != 0:
+        return None
+    where = f"{ref}:{manifest}"
+    return declared_version(decode(shown.stdout, where), where, next(train for train, rel in MANIFESTS.items() if rel == manifest))
 
 
 def _moved_forward(before: "str | None", now: str) -> bool:
@@ -217,9 +212,9 @@ def owning_versions(root: Path, base: str) -> Verdict:
     version, and no line is derived from the move.
     """
     verdict = Verdict({}, {}, {}, {})
-    for owner, manifest in OWNING_MANIFESTS.items():
-        path = root / manifest
-        now = declared_version(path.read_text(encoding="utf-8")) if path.exists() else None
+    versions = train_versions(root)
+    for owner, train in SOURCE_TRAIN.items():
+        manifest, now = MANIFESTS[train], versions[train]
         if now is not None:
             _read_train(verdict, owner, _version_at(root, base, manifest), now)
     return verdict
@@ -311,8 +306,8 @@ def changed_pages(root: Path, base: str) -> "list[tuple[str, ...]]":
 
 
 def _base_text(root: Path, base: str, name: str) -> str:
-    shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{name}"], capture_output=True, text=True, encoding="utf-8")
-    return shown.stdout if shown.returncode == 0 else ""
+    shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{name}"], capture_output=True)
+    return decode(shown.stdout, f"{base}:{name}").replace("\r\n", "\n") if shown.returncode == 0 else ""
 
 
 class Sides(NamedTuple):
@@ -543,7 +538,7 @@ def stale_violations(root: Path, verdict: Verdict, swept: "set[str]") -> "list[s
     """Every line of the head tree's pages that both bumpers, run at the tree's own versions, would rewrite."""
     violations: "list[str]" = []
     for rel in BUMPER.stamp_pages(root):
-        text = (root / rel).read_text(encoding="utf-8")
+        text = read_page(root / rel)
         violations += [
             f"{rel}:{n}: stale version stamp {old.strip()!r}: the bumpers at the tree's versions write {new.strip()!r}; "
             "run " + " and ".join(f"`{bump_command(train, verdict.current[train])}`" for train in trains)
@@ -599,7 +594,7 @@ def _carries(root: Path, rel: str, fmt: str) -> bool:
     if not path.is_file():
         return False
     try:
-        return bool(Page(path, {}).rule_lines(path.read_text(encoding="utf-8"), fmt))
+        return bool(Page(path, {}).rule_lines(read_page(path), fmt))
     except RuntimeError:
         return True
 
@@ -613,7 +608,7 @@ def target_violations(root: Path, base: str) -> "list[str]":
     """
     violations: "list[str]" = []
     for script in TARGET_TABLES:
-        head = (root / script).read_text(encoding="utf-8") if (root / script).is_file() else ""
+        head = read_page(root / script) if (root / script).is_file() else ""
         now, then = target_tables(head), target_tables(_base_text(root, base, script))
         violations += _unreadable(script, "the head", now) + _unreadable(script, f"the base {base}", then)
         violations += _dropped(root, script, now, then)
@@ -675,8 +670,13 @@ def main(argv: "list[str] | None" = None) -> int:
         help="Git ref to diff against; a stamp line may change only with its owning version",
     )
     args = parser.parse_args(argv)
+    # A file the guard cannot read is one refusal named by its path, exit 1,
+    # never a traceback: `doc_sources.run`, the boundary of every version tool.
+    return boundary("check-version-stamps", lambda: verdict(Path(args.root).resolve(), args.base))
 
-    root = Path(args.root).resolve()
+
+def verdict(root: Path, base: "str | None") -> int:
+    """The guard's run over `root`, diffed against `base` when one is given."""
     violations = registry_violations(root)
     violations += hardcoded_assert_violations(root)
     marked, refused = history_marker_violations(root)
@@ -685,11 +685,11 @@ def main(argv: "list[str] | None" = None) -> int:
         print(f"{len(marked)} line{'' if len(marked) == 1 else 's'} marked as history (`<!-- veles:history -->`): read them in review.")
         for line in marked:
             print(f"  - {line}")
-    if args.base:
+    if base:
         try:
-            violations += diff_violations(root, args.base)
+            violations += diff_violations(root, base)
         except subprocess.CalledProcessError as exc:
-            print(f"FAILED: cannot diff against base {args.base}: {exc}", file=sys.stderr)
+            print(f"FAILED: cannot diff against base {base}: {exc}", file=sys.stderr)
             return 2
 
     if violations:

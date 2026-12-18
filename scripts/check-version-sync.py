@@ -2,12 +2,12 @@
 """Verify that all package manifests share the same version as the Cargo workspace."""
 
 import argparse
-import json
 import re
 import sys
 from pathlib import Path
 
 import doc_version_claims
+from doc_sources import owned_version, read_json, read_page, run as boundary
 from utf8_console import utf8_streams
 from version_registry import memory_registry_mismatches
 
@@ -277,11 +277,7 @@ MEMORY_TARGETS: "list[tuple[str, str]]" = [
 
 
 def _read_memory_crate_version(root: Path) -> str:
-    cargo_toml = (root / "crates/velesdb-memory/Cargo.toml").read_text(encoding="utf-8")
-    match = re.search(r"^version\s*=\s*\"([^\"]+)\"", cargo_toml, re.MULTILINE)
-    if not match:
-        raise RuntimeError("Could not find version field in crates/velesdb-memory/Cargo.toml")
-    return match.group(1)
+    return owned_version(root, doc_version_claims.MEMORY)
 
 
 def _read_mcp_server_json_versions(path: Path) -> str:
@@ -289,7 +285,7 @@ def _read_mcp_server_json_versions(path: Path) -> str:
     `.version` and each `packages[*].version` (the pin the cargo registry
     installs from). They must all agree — return them joined if they don't
     so the caller reports the mismatch verbatim."""
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = read_json(path)
     versions = [str(data.get("version"))]
     versions += [str(pkg.get("version")) for pkg in data.get("packages", [])]
     if any(v == "None" for v in versions):
@@ -299,20 +295,11 @@ def _read_mcp_server_json_versions(path: Path) -> str:
 
 
 def _read_cargo_version(root: Path) -> str:
-    cargo_toml = (root / "Cargo.toml").read_text(encoding="utf-8")
-    section_idx = cargo_toml.find("[workspace.package]")
-    if section_idx == -1:
-        raise RuntimeError("Could not find [workspace.package] section in Cargo.toml")
-    # Search for `version = "..."` anchored at the start of a line within the section.
-    section = cargo_toml[section_idx:]
-    match = re.search(r"^version\s*=\s*\"([^\"]+)\"", section, re.MULTILINE)
-    if not match:
-        raise RuntimeError("Could not find version field in [workspace.package]")
-    return match.group(1)
+    return owned_version(root, doc_version_claims.WORKSPACE)
 
 
 def _read_toml_version(path: Path) -> str:
-    text = path.read_text(encoding="utf-8")
+    text = read_page(path)
     match = re.search(r"^\s*version\s*=\s*\"([^\"]+)\"", text, re.MULTILINE)
     if not match:
         raise RuntimeError(f"Could not find version field in {path}")
@@ -320,7 +307,7 @@ def _read_toml_version(path: Path) -> str:
 
 
 def _read_json_version(path: Path) -> str:
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = read_json(path)
     version = data.get("version")
     if version is None:
         raise RuntimeError(f"No 'version' key in {path}")
@@ -329,7 +316,7 @@ def _read_json_version(path: Path) -> str:
 
 def _read_openapi_version(path: Path) -> str:
     """OpenAPI specs put the version under .info.version, not at the root."""
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = read_json(path)
     info = data.get("info") or {}
     version = info.get("version")
     if version is None:
@@ -355,7 +342,7 @@ def _read_py_init_version(path: Path) -> str:
     `__init__.py`. These constants are the ones users see at runtime via
     `package.__version__` and must track pyproject.toml.
     """
-    text = path.read_text(encoding="utf-8")
+    text = read_page(path)
     match = re.search(r'__version__\s*=\s*"(\d+\.\d+\.\d+)"', text)
     if not match:
         raise RuntimeError(f'No `__version__ = "..."` line in {path}')
@@ -388,7 +375,7 @@ def _read_pins(path: Path, kind: str, script: bool = False) -> str:
     carries (`doc_install_pins`), `/`-joined when they disagree. A tag of a
     release line (`:8.2`) names no release: the docs freshness guard reads it
     as a prefix, and the bumper writes it at its precision."""
-    text = path.read_text(encoding="utf-8")
+    text = read_page(path)
     found = list(dict.fromkeys(
         pin.group("version")
         for pin in doc_version_claims.install_pins(text, script)
@@ -403,7 +390,7 @@ def _read_every(path: Path, name: str) -> str:
     """The version every current stamp of the shape `name` carries, `/`-joined
     when they disagree: every line in the shape is a stamp, the bumper writes
     each one, and a stale copy under the real stamp is read too."""
-    found = _current_version(name, path.read_text(encoding="utf-8"), path)
+    found = _current_version(name, read_page(path), path)
     if found is None:
         raise RuntimeError(f"No {doc_version_claims.STAMP_SHAPES[name].description} in {path}")
     return found
@@ -442,7 +429,7 @@ def _read_node_readme_stamp(path: Path) -> str:
     would let the other drift unseen — which is exactly how the footer came to
     advertise `v0.11.2` of a package it called `@0.11.1`.
     """
-    text = path.read_text(encoding="utf-8")
+    text = read_page(path)
     crate = _current_version("node_readme_crate", text, path)
     npm = _current_version("node_readme_npm", text, path)
     if not crate or not npm:
@@ -479,7 +466,7 @@ def _read_crate_footer_stamp(path: Path) -> str:
     copy-pasted footer naming the wrong crate fails as loudly as a stale
     version.
     """
-    version = _current_version(doc_version_claims.crate_footer_of(path.parent.name), path.read_text(encoding="utf-8"), path)
+    version = _current_version(doc_version_claims.crate_footer_of(path.parent.name), read_page(path), path)
     if not version:
         raise RuntimeError(f"No `{path.parent.name} vX.Y.Z` footer stamp in {path}")
     return version
@@ -492,7 +479,7 @@ def _read_dockerfile_label(path: Path) -> str:
     left the second-stage label stale because only the first was matched. If the
     labels disagree, return them joined so the caller reports a mismatch.
     """
-    text = path.read_text(encoding="utf-8")
+    text = read_page(path)
     matches = re.findall(r'^LABEL\s+version="([^"]+)"', text, re.MULTILINE)
     if not matches:
         raise RuntimeError(f"No `LABEL version=\"...\"` line in {path}")
@@ -503,7 +490,7 @@ def _read_dockerfile_label(path: Path) -> str:
 def _read_npm_lock_pkg_version(path: Path) -> str:
     """Read `packages[""].version` from an npm lockfile (the copy `npm ci`
     validates against `package.json`)."""
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = read_json(path)
     root_pkg = (data.get("packages") or {}).get("")
     if not root_pkg or "version" not in root_pkg:
         raise RuntimeError(f'No `packages[""].version` in {path}')
@@ -512,7 +499,7 @@ def _read_npm_lock_pkg_version(path: Path) -> str:
 
 def _read_cargo_lock_pkg(path: Path, package: str) -> str:
     """Read one package's version recorded in a lockfile."""
-    text = path.read_text(encoding="utf-8")
+    text = read_page(path)
     match = re.search(rf'name = "{re.escape(package)}"\nversion = "(\d+\.\d+\.\d+)"', text)
     if not match:
         raise RuntimeError(f"No {package} package in {path}")
@@ -537,7 +524,7 @@ def _read_cargo_lock_node(path: Path) -> str:
 def _read_cargo_dep_pin(path: Path) -> str:
     """Read the intra-workspace `velesdb-core = { path = ..., version = "X" }`
     dependency pin from the root Cargo.toml."""
-    text = path.read_text(encoding="utf-8")
+    text = read_page(path)
     match = re.search(r'path = "crates/velesdb-core", version = "(\d+\.\d+\.\d+)"', text)
     if not match:
         raise RuntimeError(f"No velesdb-core path-dep version pin in {path}")
@@ -546,7 +533,7 @@ def _read_cargo_dep_pin(path: Path) -> str:
 
 def _read_pip_common_floor(path: Path) -> str:
     """Read the `velesdb-common>=X.Y.Z` floor an integration pyproject declares."""
-    text = path.read_text(encoding="utf-8")
+    text = read_page(path)
     match = re.search(r'"velesdb-common>=(\d+\.\d+\.\d+)"', text)
     if not match:
         raise RuntimeError(f"No velesdb-common floor in {path}")
@@ -563,7 +550,7 @@ def _read_yaml_openapi_version(path: Path) -> str:
     `info:`. Anchored on the 2-space indent unique to that key in our spec to
     avoid false positives if the file ever grows other `version:` keys.
     """
-    text = path.read_text(encoding="utf-8")
+    text = read_page(path)
     match = re.search(r"^  version:\s*(\d+\.\d+\.\d+)\s*$", text, re.MULTILINE)
     if not match:
         raise RuntimeError(f"No `  version: X.Y.Z` line in {path}")
@@ -597,7 +584,7 @@ def _read_roadmap_current(path: Path) -> str:
 
 def _read_supported_minor(path: Path) -> str:
     """The first `X.Y.x` row of the supported-versions table of SECURITY.md."""
-    match = re.search(r"(?m)^\|\s*(\d+\.\d+)\.x\s*\|", path.read_text(encoding="utf-8"))
+    match = re.search(r"(?m)^\|\s*(\d+\.\d+)\.x\s*\|", read_page(path))
     if not match:
         raise RuntimeError(f"No `X.Y.x` row in the supported-versions table of {path}")
     return match.group(1)
@@ -627,7 +614,7 @@ def _read_fastapi_app_version(path: Path) -> str:
     app version surfaced in the demo's generated OpenAPI `/openapi.json`. The
     `\b` guard avoids matching the adjacent `__version__ = "..."` constant.
     """
-    text = path.read_text(encoding="utf-8")
+    text = read_page(path)
     match = re.search(r'\bversion\s*=\s*"(\d+\.\d+\.\d+)"', text)
     if not match:
         raise RuntimeError(f'No `version="X.Y.Z"` kwarg in {path}')
@@ -773,15 +760,11 @@ def main(argv: "list[str] | None" = None) -> int:
         help="also require the public memory crate and npm packages to match",
     )
     args = parser.parse_args(argv)
-    # A tree this guard cannot read answers 2, never 1. Both anchor files are
-    # read unguarded (`Cargo.toml`, the memory crate manifest), and a missing
-    # one used to surface as a FileNotFoundError traceback — which also exits 1
-    # and would have passed for a refusal it never made.
-    try:
-        return run(Path(args.root).resolve(), args.check_memory_registries)
-    except (OSError, RuntimeError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 2
+    # A file this check cannot read (a missing or unreadable manifest, a page
+    # that is not UTF-8, a document that is not JSON) is one refusal named by
+    # its path, exit 1, never a traceback: `doc_sources.run`, the boundary of
+    # every version tool.
+    return boundary("check-version-sync", lambda: run(Path(args.root).resolve(), args.check_memory_registries))
 
 
 if __name__ == "__main__":

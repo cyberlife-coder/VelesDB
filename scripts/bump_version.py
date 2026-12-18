@@ -279,6 +279,15 @@ def load_guard():
     return _GUARD
 
 
+def load_sources():
+    """`doc_sources.py`, the sibling module that reads every file the version
+    tools read, and their one error boundary."""
+    load_guard()  # puts this script's directory on sys.path
+    import doc_sources
+
+    return doc_sources
+
+
 def load_claims():
     """`doc_version_claims.py`, the sibling module that owns the claim shapes
     and the reading of history and floors the guard applies."""
@@ -457,7 +466,7 @@ def _bump_mcp_server_json(text: str, bump: "_Bump") -> "tuple[str, int]":
     (two-space indent, ASCII escapes); one in another form is refused rather
     than reformatted.
     """
-    data = json.loads(text)
+    data = load_sources().parse_json(text, bump.path)
     if json.dumps(data, indent=2) + "\n" != text:
         raise RuntimeError(f"{bump.path}: not in the form json.dumps(indent=2) writes; the bumper would reformat it")
     owners = [owner for owner in (data, *data.get("packages", [])) if "version" in owner]
@@ -635,17 +644,19 @@ def release_rewrite(text: str, path: Path, formats: "list[str]", ver: str, date:
 
 def bump_file(path: Path, fmt: str, ver: str, date: "datetime.date") -> int:
     """Apply the format-specific rewrite. Returns number of replacements."""
-    text0 = path.read_text(encoding="utf-8")
+    text0 = load_sources().read_page(path)
     text, n = _rewrite(text0, fmt, _Bump(path, ver, date))
     if text != text0:
         path.write_text(text, encoding="utf-8")
     return n
 
 
-def bump_cargo_workspace(ver: str) -> int:
-    """Bump `version` inside the [workspace.package] section of root Cargo.toml."""
+def bump_cargo_workspace(ver: str, texts: "dict[Path, str]") -> int:
+    """The root Cargo.toml with `version` bumped inside its [workspace.package]
+    section, from the text `texts` holds for it (updated in place, unwritten),
+    and how many places moved."""
     path = REPO_ROOT / "Cargo.toml"
-    text = path.read_text(encoding="utf-8")
+    text = texts[path] if path in texts else load_sources().read_page(path)
     idx = text.find("[workspace.package]")
     if idx == -1:
         raise RuntimeError("No [workspace.package] section in Cargo.toml")
@@ -659,8 +670,7 @@ def bump_cargo_workspace(ver: str) -> int:
         r'(path = "crates/[^"]+", version = ")' + VERSION_RE + r'(")',
         r"\g<1>" + ver + r"\g<2>", full,
     )
-    if n or m:
-        path.write_text(full, encoding="utf-8")
+    texts[path] = full
     return n + m
 
 
@@ -701,7 +711,7 @@ def _swept(rule_for_claim: "dict[str, str]", enumerated: "set[tuple[str, str]]")
     claims = load_claims()
     swept = []
     for rel, kind in stamp_pages(REPO_ROOT).items():
-        text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        text = load_sources().read_page(REPO_ROOT / rel)
         for claim in claims.page_claims(kind):
             rule = rule_for_claim.get(claim.name)
             # Only a file with a CURRENT claim is a target: one holding nothing
@@ -738,15 +748,18 @@ def _arguments(argv: "list[str]") -> "tuple[str, datetime.date]":
     return argv[1], date
 
 
-def _bump_targets(targets: "list[tuple[str, str]]", ver: str, date: "datetime.date") -> "tuple[int, list[str]]":
-    """Rewrite every target; the places moved, and the targets that matched nothing."""
+def _bump_targets(targets: "list[tuple[str, str]]", ver: str, date: "datetime.date", texts: "dict[Path, str]") -> "tuple[int, list[str]]":
+    """Every target rewritten in memory, from the text `texts` holds for a
+    file (updated in place): the places moved, and the targets that matched
+    nothing. Nothing is written: a file a rule cannot read stops the release
+    before its first write."""
     total, misses = 0, []
     for rel, fmt in targets:
         path = REPO_ROOT / rel
         if not path.exists():
             print(f"  SKIP {rel} (missing)")
             continue
-        n = bump_file(path, fmt, ver, date)
+        texts[path], n = _rewrite(texts[path] if path in texts else load_sources().read_page(path), fmt, _Bump(path, ver, date))
         total += n
         flag = "OK  " if n else "MISS"  # MISS = pattern matched nothing; investigate
         print(f"  {flag} {rel} [{fmt}]: {n}")
@@ -755,8 +768,22 @@ def _bump_targets(targets: "list[tuple[str, str]]", ver: str, date: "datetime.da
     return total, misses
 
 
+def _write(texts: "dict[Path, str]") -> None:
+    """Each file whose text a release changed."""
+    for path, text in texts.items():
+        if text != load_sources().read_page(path):
+            path.write_text(text, encoding="utf-8")
+
+
 def main() -> int:
     utf8_streams()
+    return load_sources().run("bump_version", release)
+
+
+def release() -> int:
+    """The run `main` bounds: the train's manifest read first, every file
+    rewritten in memory, then written, so a file the release cannot read
+    stops it before its first write."""
     memory = sys.argv[1:2] == ["--memory"]
     try:
         ver, date = _arguments([sys.argv[0], *sys.argv[2:]] if memory else sys.argv)
@@ -764,12 +791,18 @@ def main() -> int:
         print(usage, file=sys.stderr)
         return 2
 
+    claims = load_claims()
+    load_sources().owned_version(REPO_ROOT, claims.MEMORY if memory else claims.WORKSPACE)
     if memory:
-        moved, misses = _bump_targets(memory_targets() + memory_swept_targets(), ver, date)
+        texts: "dict[Path, str]" = {}
+        moved, misses = _bump_targets(memory_targets() + memory_swept_targets(), ver, date, texts)
+        _write(texts)
         return _report(moved, misses, ver, "Next: run check-version-sync.py.")
-    total = bump_cargo_workspace(ver)
+    targets: "dict[Path, str]" = {}
+    total = bump_cargo_workspace(ver, targets)
     print(f"  Cargo.toml [workspace.package] + dep pins: {total} change(s)")
-    moved, misses = _bump_targets(TARGETS + swept_stamp_targets(), ver, date)
+    moved, misses = _bump_targets(TARGETS + swept_stamp_targets(), ver, date, targets)
+    _write(targets)
     return _report(total + moved, misses, ver, "Next: regenerate OpenAPI, refresh Cargo.lock, then run check-version-sync.py.")
 
 

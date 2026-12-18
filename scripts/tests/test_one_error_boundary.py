@@ -1,0 +1,126 @@
+"""One error boundary per version tool (review r13 L2; docs round 20 item 38).
+
+A page that is not UTF-8, a `server.json` that is not JSON and a manifest
+whose version is no version (`"banana"`) ended the stamp guard, the sync
+check, the docs freshness guard and both release bumpers with a traceback,
+some of them since before this branch: an exit 1 a reader cannot tell from
+a refusal, and no path to fix. Each tool's entry point now goes through
+`doc_sources.run`, so a file it cannot read is one named refusal, with its
+path, and exit 1.
+
+Each tool runs as a process, from a copy of `scripts/` inside a small
+repository: the bumpers write the tree their script sits in.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent.parent
+
+MEMORY_MANIFEST = "crates/velesdb-memory/Cargo.toml"
+TREE = {
+    "Cargo.toml": '[workspace.package]\nversion = "8.2.0"\n\n[workspace.dependencies]\n'
+    'velesdb-core = { path = "crates/velesdb-core", version = "8.2.0" }\n',
+    MEMORY_MANIFEST: '[package]\nname = "velesdb-memory"\nversion = "0.18.0"\n',
+    "server.json": json.dumps({"name": "velesdb-memory", "version": "0.18.0", "packages": [{"version": "0.18.0"}]}, indent=2) + "\n",
+    "docs/GUIDE.md": "# Guide\n\nLast updated: 2026-12-01 · Applies to: velesdb-core 8.2.0\n",
+}
+
+#: tool -> its command line, run from the root of the tree.
+TOOLS = {
+    "stamps": ["scripts/check-version-stamps.py", "--root", "."],
+    "stamps --base": ["scripts/check-version-stamps.py", "--root", ".", "--base", "HEAD"],
+    "sync": ["scripts/check-version-sync.py", "--root", "."],
+    "freshness": ["scripts/check-doc-freshness.py", "--guard", "versions", "--root", "."],
+    "bumper": ["scripts/bump_version.py", "8.3.0", "2026-12-18"],
+    "memory bumper": ["scripts/bump_version.py", "--memory", "0.19.0", "2026-12-18"],
+}
+
+#: case -> (the file it breaks, its bytes, the tools that read that file). A
+#: bumper reads its own train's manifest only; every other tool exits 0 on
+#: a case it does not read, and no tool prints a traceback.
+CASES = {
+    "a tracked page that is not UTF-8": (
+        "docs/BAD.md",
+        b"# Bad\n\n\xff\xfe Applies to: velesdb-core 8.2.0\n",
+        set(TOOLS),
+    ),
+    "a server.json that is not JSON": (
+        "server.json",
+        b"{ not json\n",
+        {"stamps --base", "sync", "memory bumper"},
+    ),
+    "a workspace manifest whose version is banana": (
+        "Cargo.toml",
+        TREE["Cargo.toml"].replace('version = "8.2.0"\n\n', 'version = "banana"\n\n', 1).encode(),
+        set(TOOLS) - {"memory bumper"},
+    ),
+    "a memory manifest whose version is banana": (
+        MEMORY_MANIFEST,
+        TREE[MEMORY_MANIFEST].replace("0.18.0", "banana").encode(),
+        set(TOOLS) - {"bumper"},
+    ),
+}
+
+
+def tree(directory: str) -> Path:
+    """A repository holding `TREE`, one commit, and a copy of the version tools."""
+    root = Path(directory)
+    shutil.copytree(SCRIPTS, root / "scripts", ignore=shutil.ignore_patterns("tests", "__pycache__", "*.pyc"))
+    for rel, text in TREE.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "base"]):
+        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+    return root
+
+
+def run(root: Path, tool: str) -> "subprocess.CompletedProcess[str]":
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    return subprocess.run([sys.executable, *TOOLS[tool]], cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=300)
+
+
+class BaselineTests(unittest.TestCase):
+    def test_every_tool_reads_the_sound_tree(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = tree(directory)
+            for tool in ("stamps", "stamps --base", "sync", "freshness"):
+                with self.subTest(tool=tool):
+                    done = run(root, tool)
+                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+
+class OneBoundaryTests(unittest.TestCase):
+    """Every case, through every tool: a named refusal where the tool reads the file, never a traceback."""
+
+    def test_each_case_through_each_tool(self):
+        for case, (rel, data, readers) in CASES.items():
+            with tempfile.TemporaryDirectory() as directory:
+                root = tree(directory)
+                for tool in TOOLS:
+                    subprocess.run(["git", "-C", str(root), "checkout", "-q", "--", "."], check=True)
+                    (root / rel).write_bytes(data)
+                    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+                    done = run(root, tool)
+                    with self.subTest(case=case, tool=tool):
+                        self.assertNotIn("Traceback", done.stderr)
+                        if tool in readers:
+                            self.assertEqual(done.returncode, 1, done.stderr)
+                            self.assertIn("cannot read", done.stderr)
+                            self.assertIn(rel, done.stderr)
+                            written = subprocess.run(["git", "-C", str(root), "diff", "--name-only"], capture_output=True, text=True, check=True).stdout
+                            self.assertEqual(written, "", "a refused release writes nothing")
+                        else:
+                            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

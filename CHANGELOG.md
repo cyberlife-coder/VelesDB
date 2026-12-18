@@ -1822,6 +1822,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   against the memory crate (`install-command-memory`), and `cargo add` and
   `npm install` besides. A floor or a marked line above the current version
   of its train is refused by the stamp guard on every shape and pin.
+- **The version tools refuse a file they cannot read by its path, never
+  with a traceback** (tooling, 2026-12-18). A page that is not UTF-8, a
+  `server.json` that is not JSON and a manifest whose version is no version
+  (`version = "banana"`) ended the stamp guard (both modes), the sync check,
+  the docs freshness guard and both bumpers with a traceback, some of them
+  for many releases; a bumper had written part of the tree by then. One
+  reader, `scripts/doc_sources.py`, now reads every page, JSON document and
+  owning manifest these tools read, and one boundary wraps each entry point:
+  `<tool>: cannot read <path>: <reason>`, exit 1. A rule that cannot apply
+  to a file it reads (a `server.json` in another form, a supported-versions
+  table without its row) is refused the same way, where the sync check and
+  the docs freshness guard answered 2; a usage error and a missing
+  precondition (the docs index, `docs/decisions/`, a base the stamp guard
+  cannot diff against) still answer 2. A release reads its train's manifest
+  and every file it writes before its first write, so a refused release
+  writes nothing.
 - **History has one owner, the marker; no version above the current one
   ships on any page** (tooling, 2026-12-18). History was still decided by
   file-name lists: the docs freshness guard skipped `MIGRATION_v*` pages,

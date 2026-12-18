@@ -529,7 +529,10 @@ class SupportedVersionsTableTests(unittest.TestCase):
             (root / "SECURITY.md").write_text("| latest | Yes |\n| < 8.0 | No |\n", encoding="utf-8")
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
                 code = cvs.main(["--root", str(root)])
-        self.assertEqual(code, 2, out.getvalue())
+        # One refusal named by the page, exit 1, never a traceback: the
+        # boundary of every version tool (docs round 20 item 38).
+        self.assertEqual(code, 1, out.getvalue())
+        self.assertIn("check-version-sync: cannot read", out.getvalue())
         self.assertIn("No `X.Y.x` row in the supported-versions table", out.getvalue())
 
     def test_the_row_read_is_the_first_one(self) -> None:
