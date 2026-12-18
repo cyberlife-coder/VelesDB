@@ -275,7 +275,7 @@ def _local_scope_projects(claude_json: Path) -> "list[str]":
 
 
 def _entry_fields(kind: str, config_path: "Path | None") -> dict:
-    """The existing velesdb-memory entry ('stdio' | 'http' | None), or the
+    """The existing velesdb-memory entry ('stdio' | 'http' | 'sse' | None), or the
     reason the config is unreadable: such a harness is refused, never planned
     as absent; or the reason it is skipped, a TOML config this Python cannot
     parse. _config_fields adds the writers' own refusals."""

@@ -744,12 +744,17 @@ class WiredToThisDaemonTests(unittest.TestCase):
             mod.print_plan(plan)
         self.assertIn(f"codex http ({self.OLD})->http ({self.NEW})", out.getvalue())
 
-    def test_an_sse_entry_is_judged_by_its_url(self):
+    def test_an_sse_entry_is_rewired_to_streamable_http_whatever_its_url(self):
         cfg = self._write(".cursor/mcp.json", "{}")
-        for url, rewired in ((self.NEW.replace("/mcp", "/sse"), True), (self.NEW, False)):
-            cfg.write_text(json.dumps({"mcpServers": {"velesdb-memory": {"type": "sse", "url": url}}}), encoding="utf-8")
-            wires = [a for a in self._plan(18091)["actions"] if a.get("harness") == "cursor"]
-            self.assertEqual(bool(wires), rewired, url)
+        for url in (self.NEW, self.NEW.replace("/mcp", "/sse")):
+            with self.subTest(url):
+                cfg.write_text(json.dumps({"mcpServers": {"velesdb-memory": {"type": "sse", "url": url}}}),
+                               encoding="utf-8")
+                plan = self._plan(18091)
+                cursor = next(h for h in plan["harnesses"] if h["name"] == "cursor")
+                wire = next(a for a in plan["actions"] if a.get("harness") == "cursor")
+                self.assertEqual((cursor["velesdb_memory_entry"], wire["from"], wire["to"]), ("sse", "sse", "http"))
+                self.assertEqual(mod._action_line(wire), f"wire: cursor sse ({url})->http ({self.NEW})")
 
     def test_apply_rewires_the_entry_on_another_port_and_leaves_this_one(self):
         old = self._write(".cursor/mcp.json", json.dumps({"mcpServers": {"velesdb-memory": {"url": self.OLD}}}))

@@ -36,7 +36,7 @@ class NoTomlParser(Exception):
 
 
 class Entry(NamedTuple):
-    """The velesdb-memory entry: `mode` is 'stdio', 'http' or None (no entry,
+    """The velesdb-memory entry: `mode` is 'stdio', 'http', 'sse' or None (no entry,
     or one with neither a command nor a URL); `url` is its URL, if any."""
 
     mode: "str | None" = None
@@ -44,7 +44,11 @@ class Entry(NamedTuple):
 
 
 def _url_or_command(entry: dict) -> "str | None":
-    return "http" if "url" in entry else "stdio" if "command" in entry else None
+    """'sse' for a URL entry of type sse: the daemon speaks streamable HTTP,
+    so such an entry is rewired to http whatever its URL."""
+    if "url" in entry:
+        return "sse" if entry.get("type") == "sse" else "http"
+    return "stdio" if "command" in entry else None
 
 
 def _zed_mode(entry: dict) -> "str | None":
