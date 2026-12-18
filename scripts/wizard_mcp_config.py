@@ -49,8 +49,9 @@ class NoTomlParser(Unrewritable):
 
 
 class Entry(NamedTuple):
-    """The velesdb-memory entry: `mode` is 'stdio', 'http', 'sse' or None (no entry,
-    or one with neither a command nor a URL); `url` is its URL, if any."""
+    """The velesdb-memory entry: `mode` is 'stdio', 'http', 'sse', 'http+oauth'
+    or None (no entry, or one with neither a command nor a URL); `url` is its
+    URL, if any."""
 
     mode: "str | None" = None
     url: "str | None" = None
@@ -69,8 +70,10 @@ def _zed_mode(entry: dict) -> "str | None":
 
 
 def _opencode_mode(entry: dict) -> "str | None":
+    """'http+oauth' for a remote entry with OpenCode's default OAuth on: the
+    daemon has no OAuth, so such an entry is rewired with `oauth: false`."""
     if entry.get("type") == "remote" or "url" in entry:
-        return "http"
+        return "http" if entry.get("oauth") is False else "http+oauth"
     return "stdio" if entry.get("type") == "local" or "command" in entry else None
 
 

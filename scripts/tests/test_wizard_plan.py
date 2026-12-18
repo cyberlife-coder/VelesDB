@@ -39,7 +39,7 @@ class WiredToThisDaemonTests(unittest.TestCase):
             self._write(rel, json.dumps(http))
         self._write(".config/zed/settings.json", json.dumps({"context_servers": {"velesdb-memory": {"url": url}}}))
         self._write(".config/opencode/opencode.json",
-                    json.dumps({"mcp": {"velesdb-memory": {"type": "remote", "url": url}}}))
+                    json.dumps({"mcp": {"velesdb-memory": {"type": "remote", "url": url, "oauth": False}}}))
         self._write(".codex/config.toml", f'[mcp_servers.velesdb-memory]\nurl = "{url}"\n')
         self._write(".vibe/config.toml", f'mcp_servers = [ {{ name = "velesdb-memory", url = "{url}" }} ]\n')
 

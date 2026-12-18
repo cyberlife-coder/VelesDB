@@ -244,7 +244,8 @@ class AuditFixRegressionTests(unittest.TestCase):
         self.assertEqual(mod.wizard_mcp_config.read_entry("zed-context-servers", zed).mode, "http")
         oc = home / ".config" / "opencode" / "opencode.json"
         oc.parent.mkdir(parents=True)
-        oc.write_text(json.dumps({"mcp": {"velesdb-memory": {"type": "remote", "url": "https://x/mcp"}}}), encoding="utf-8")
+        oc.write_text(json.dumps({"mcp": {"velesdb-memory": {"type": "remote", "url": "https://x/mcp",
+                                                         "oauth": False}}}), encoding="utf-8")
         self.assertEqual(mod.wizard_mcp_config.read_entry("opencode-mcp", oc).mode, "http")
 
     # -- non-dict JSON root never crashes (sec S10 / xplat S16)

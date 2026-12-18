@@ -97,7 +97,7 @@ class JsoncRewriteTests(_Rewrites):
         after = self.wire("opencode-mcp", before).decode("utf-8")
         self.assertOnlyReplaced(before, after, head, tail)
         self.assertEqual(mod.wizard_entries.wizard_json.loads(after)["mcp"]["velesdb-memory"],
-                         {"enabled": False, "type": "remote", "url": NEW})
+                         {"enabled": False, "type": "remote", "url": NEW, "oauth": False})
 
     def test_cursor_still_wired_in_its_own_indentation(self):
         before = '{\n    "mcpServers": {\n        "fetch": {\n            "command": "uvx"\n        }\n    }\n}\n'
@@ -114,6 +114,35 @@ class JsoncRewriteTests(_Rewrites):
         self.assertIn("cursor: skipped — ", status)
         self.assertIn("written 2 times", status)
         self.assertEqual(cfg.read_text(encoding="utf-8"), before)
+
+
+
+class OpenCodeFormsTests(_Rewrites):
+    """OpenCode reads its servers from `mcp.<name>` (V1, read by every
+    version) and from the native V2 `mcp.servers.<name>`, which wins when both
+    name the same server. Our entry is read and rewritten where it lives; a
+    new one is V1; the remote one turns OpenCode's default OAuth off."""
+
+    V2_OURS = {"type": "local", "command": ["/old", "-q"], "environment": {"K": "1"}, "disabled": False,
+               "timeout": {"catalog": 9000, "execution": 9000}}
+
+    def read(self, data: dict) -> "tuple[str | None, str | None]":
+        cfg = self.root / "read.json"
+        cfg.write_text(json.dumps(data), encoding="utf-8")
+        entry = mod.wizard_mcp_config.read_entry("opencode-mcp", cfg)
+        return entry.mode, entry.url
+
+    def test_a_new_entry_is_v1_even_beside_v2_servers(self):
+        before = json.dumps({"mcp": {"servers": {"fetch": {"type": "local", "command": ["uvx"]}}}})
+        after = json.loads(self.wire("opencode-mcp", before))
+        self.assertEqual(after["mcp"]["velesdb-memory"], {"type": "remote", "url": NEW, "oauth": False})
+        self.assertEqual(after["mcp"]["servers"], {"fetch": {"type": "local", "command": ["uvx"]}})
+
+    def test_a_remote_entry_with_oauth_on_is_not_wired_and_is_rewired(self):
+        self.assertEqual(self.read({"mcp": {"velesdb-memory": {"type": "remote", "url": NEW}}}),
+                         ("http+oauth", NEW))
+        harness = {"name": "opencode", "velesdb_memory_entry": "http+oauth", "velesdb_memory_url": NEW}
+        self.assertFalse(mod.is_wired_to(harness, NEW))
 
 
 class ByteRewriteTests(_Rewrites):

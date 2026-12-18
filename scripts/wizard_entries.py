@@ -110,7 +110,7 @@ _HTTP: "dict[str, Callable[[str], dict]]" = {
     "devin-envelope": lambda url: {"url": url, "type": "http"},
     "codex-toml": lambda url: {"url": url},
     "zed-context-servers": lambda url: {"url": url},
-    "opencode-mcp": lambda url: {"type": "remote", "url": url},
+    "opencode-mcp": lambda url: {"type": "remote", "url": url, "oauth": False},
     "vibe-toml": lambda url: {"name": SERVER, "transport": "streamable-http", "url": url},
 }
 
