@@ -416,21 +416,19 @@ def guard_tracked(root: Path) -> "tuple[list[str], list[str]]":
 
     A contract only its author can read is not a contract.
     """
-    failures: "list[str]" = []
-    info: "list[str]" = []
     tracked = tracked_files(root)
     if tracked is None:
-        info.append("  (skipped -- not a git work tree)")
-        return failures, info
+        return [], ["  (skipped -- not a git work tree)"]
 
     present = [name for name in ENTRY_DOCUMENTS if (root / name).is_file()]
     if not present:
-        failures.append(
+        return [
             "no entry document found at the root: this guard would sweep "
             f"nothing. Expected one of {', '.join(ENTRY_DOCUMENTS)}."
-        )
-        return failures, info
+        ], []
 
+    failures: "list[str]" = []
+    info: "list[str]" = []
     for name in present:
         if name not in tracked:
             failures.append(
@@ -438,23 +436,34 @@ def guard_tracked(root: Path) -> "tuple[list[str], list[str]]":
                 "is told to start here, and no clone has it."
             )
             continue
-        text = (root / name).read_text(encoding="utf-8", errors="replace")
-        targets = sorted({match.group(1) for match in ENTRY_LINK_RE.finditer(text)})
-        for target in targets:
-            resolved = (root / name).parent / target
-            try:
-                relative = resolved.resolve().relative_to(root.resolve()).as_posix()
-            except ValueError:
-                continue  # Escapes the tree; another repository's business.
-            if not resolved.exists():
-                failures.append(f"{name}: links `{target}`, which does not exist.")
-            elif not _is_tracked(relative, resolved, tracked):
-                failures.append(
-                    f"{name}: links `{target}`, which exists but is NOT tracked "
-                    "— absent from every clone, every CI run and every worktree."
-                )
-        info.append(f"  ok  {name} ({len(targets)} relative link(s))")
+        found, links = _entry_link_failures(root, name, tracked)
+        failures += found
+        info.append(f"  ok  {name} ({links} relative link(s))")
     return failures, info
+
+
+def _entry_link_failures(root: Path, name: str, tracked: "set[str]") -> "tuple[list[str], int]":
+    """Why each relative link of the entry document `name` fails, and how many it has."""
+    text = (root / name).read_text(encoding="utf-8", errors="replace")
+    targets = sorted({match.group(1) for match in ENTRY_LINK_RE.finditer(text)})
+    return [failure for target in targets for failure in _link_failure(root, name, target, tracked)], len(targets)
+
+
+def _link_failure(root: Path, name: str, target: str, tracked: "set[str]") -> "list[str]":
+    """Why the link `target` of `name` fails: it does not exist, or it exists untracked."""
+    resolved = (root / name).parent / target
+    try:
+        relative = resolved.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return []  # Escapes the tree; another repository's business.
+    if not resolved.exists():
+        return [f"{name}: links `{target}`, which does not exist."]
+    if not _is_tracked(relative, resolved, tracked):
+        return [
+            f"{name}: links `{target}`, which exists but is NOT tracked "
+            "— absent from every clone, every CI run and every worktree."
+        ]
+    return []
 
 
 GUARDS = {
@@ -475,29 +484,28 @@ def run(root: Path, names: "list[str]", mode: str, verbose: bool) -> int:
         func, blurb = GUARDS[name]
         print(f"== guard '{name}': {blurb}")
         failures, info = func(root)
-        if verbose:
-            for line in info:
-                print(f"   {line}")
-        else:
-            print(f"   {info[0]}")
-        if not failures:
-            print(f"   PASS ({name})\n")
-            continue
-        label = "FAIL" if mode == "strict" else "WARN"
-        annotation = "error" if mode == "strict" else "warning"
-        print(f"   {label} ({name}): {len(failures)} problem(s)")
-        for line in failures:
-            print(f"     - {line}")
-            file_part = line.split(":", 1)[0]
-            print(f"::{annotation} file={file_part}::{line}")
-        print()
-        if mode == "strict":
-            failed_strict = True
+        for line in info if verbose else [info[0]]:
+            print(f"   {line}")
+        failed_strict |= _report_failures(name, failures, mode)
     if failed_strict:
         print("Doc freshness guards FAILED.")
         return 1
     print("Doc freshness guards passed.")
     return 0
+
+
+def _report_failures(name: str, failures: "list[str]", mode: str) -> bool:
+    """Print the verdict of guard `name`; whether it fails the run (strict mode)."""
+    if not failures:
+        print(f"   PASS ({name})\n")
+        return False
+    label, annotation = ("FAIL", "error") if mode == "strict" else ("WARN", "warning")
+    print(f"   {label} ({name}): {len(failures)} problem(s)")
+    for line in failures:
+        print(f"     - {line}")
+        print(f"::{annotation} file={line.split(':', 1)[0]}::{line}")
+    print()
+    return mode == "strict"
 
 
 def main(argv: "list[str] | None" = None) -> int:
