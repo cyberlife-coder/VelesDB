@@ -1374,7 +1374,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the binary path apply may install, the user's own variables and arguments)
   refuses Claude Code by name in the plan, so apply changes nothing, with the
   remedy (remove it, or put the native `claude.exe` first on `PATH`): no cmd.exe
-  quoting keeps them literal, and they used to be passed mangled. A previous entry holding one is shown to re-add by hand instead of
+  quoting keeps them literal. A previous entry holding one is shown to re-add by hand instead of
   being restored through the shim. The plan shows the exact `claude mcp add`
   command apply runs, variables and arguments included, where it used to show a
   generic one.
@@ -1399,7 +1399,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     written came.
   - `skip`, with the reason: a config the wizard reads but cannot rewrite in
     place (a JSON key written twice, two velesdb-memory servers in Vibe's config,
-    which used to refuse the whole plan, a Codex server written as an inline table),
+    a Codex server written as an inline table),
     found by building the rewrite in memory when the plan is made; a TOML
     config where Python has no TOML parser (before 3.11; the packaged wizard
     has one), with the remedy; a missing `claude` CLI. The other harnesses are
@@ -1420,9 +1420,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default comments, used to be refused) and the entry is spliced in place, in
   the file's own indentation, where the whole file used to be re-rendered
   without its comments. A comment belongs to the member whose line it ends:
-  removing a stale entry keeps every other comment (the comments between it and
-  its neighbours used to go with it), and a new entry goes after the previous
-  member's own comment instead of taking it over. An empty JSON config, or one
+  removing a stale entry keeps every other comment and every byte outside the
+  entry (the user's trailing comma, a one-line object's spacing), and a new
+  entry goes after the previous member's own comment. An empty JSON config, or one
   of comments only, is an empty document: read as holding no entry (it used to
   be refused) and written with its comments kept. An entry that cannot be
   written as UTF-8 (a variable or path of undecodable bytes) refuses its harness
@@ -1432,15 +1432,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (the `.env` one `codex mcp add --env` writes used to be refused), and Vibe's
   is the server whose parsed name is `velesdb-memory`, in `[[mcp_servers]]`
   tables or an inline array. A UTF-8 BOM, CRLF line endings and the comments and
-  blank lines around the entry are kept, a TOML comment holding U+2028 or U+0085
-  included (only `\n` ends a TOML line; such a comment used to be dropped). The
+  blank lines around the entry are kept, where a TOML rewrite dropped the
+  comments and blank lines between the entry and the next table: a comment
+  holding U+2028 or U+0085 included (only `\n` ends a TOML line), and never a
+  line of a multi-line string that starts with `#`. The
   wizard owns the entry's transport fields only: a rewire drops the fields of
   the transport it leaves and keeps the user's own (`enabled`, timeouts, `cwd`
   while the entry stays stdio, `autoApprove`, ...), and a stdio rewire keeps the
   user's arguments and environment variables. Every rewrite is parsed back and
-  written only when it is the intended entry with the rest unchanged (a TOML
-  `nan` elsewhere in the config counts as unchanged: it used to skip the
-  harness); one backup, the newest, is kept beside the config, as
+  written only when it is the intended entry with the rest unchanged (a `NaN`
+  or TOML `nan` elsewhere in the config counts as unchanged); one backup, the newest, is kept beside the config, as
   `<name>.velesdb-wizard.bak.<ns>`: the wizard prunes its own backups only,
   never the installer's `<name>.bak.<epoch>` or the user's. TOML values come
   from one renderer, which quotes a key that is not bare and escapes control
@@ -1450,7 +1451,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is removed in the same write), else in the V1 `mcp.<name>` form every OpenCode
   version reads, where a new entry goes too. OpenCode's remote entry says
   `oauth: false`: OpenCode turns OAuth on for remote servers by default and the
-  daemon has none, so an entry with OAuth on is rewired (`http+oauth->http`).
+  daemon has none, so an entry with OAuth on is rewired (`http+oauth->http`),
+  and an `identity` (whose token OpenCode sends as a bearer token) is dropped:
+  the local daemon is never sent it.
 - **Each client gets the entry it reads** (install wizard, 2026-12-18). Every
   JSON client used to get `{"url", "type": "http"}` in daemon mode. Claude
   Desktop never reads a URL entry, so the wizard replaced the working
@@ -1474,22 +1477,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `opencode.jsonc` was not found, so a second `opencode.json` was created beside
   it, and OpenCode on Windows was looked for under `%APPDATA%`, where it keeps
   nothing. Each client now has its paths per OS, from its documentation,
-  variables included; an empty variable is unset. The variables describe the
+  variables included; a variable's value is trimmed, and an empty or
+  whitespace-only one is unset. The variables describe the
   account running the wizard: with an explicit other `--home`, every path,
   `%APPDATA%` included, derives from that home.
 - **Devin's entry is written to `mcp_config.json`** (install wizard and
   `install-memory-daemon.sh|.ps1`, 2026-12-18). Since v3000.3 Devin reads its
   MCP servers from `~/.config/devin/mcp_config.json`
   (`%APPDATA%\devin\mcp_config.json`) and moves the `mcpServers` it finds in
-  `config.json` there at startup; both writers still wrote `config.json`. They
+  `config.json` there at startup; both writers wrote `config.json`. They
   now write `mcp_config.json`, without `config.json`'s `version` envelope, and
   remove a velesdb-memory entry left in `config.json`, the rest of that file
   (its version, hooks and other servers) kept, so Devin does not move the stale
   copy back; uninstall removes it from both. The wizard reads both files: an
   entry left only in `config.json` is the one it rewires, its user fields kept,
   the plan names the stale entry it removes, and an unreadable `config.json`
-  refuses Devin. A JSON entry that is the only member of its object is now
-  removed in place, where it used to be skipped.
+  refuses Devin. Devin before v3000.3 reads only `config.json` and is not
+  supported: upgrade it before running the wizard or the installers.
 - **`install-memory-daemon.ps1` writes a JSON config whole** (2026-12-18).
   Every JSON config it edits (Claude Desktop's, Windsurf's, Devin's, and on
   uninstall) goes through one writer: `ConvertTo-Json -Depth 100`, where
@@ -1499,7 +1503,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   PowerShell 5.1's `Set-Content` wrote the ANSI code page), and a missing
   config is no longer created before it is known to be writable. Both
   installers report a Devin `config.json` they cannot parse by name (`devin:
-  stale entry left in …`), where they left it silently.
+  stale entry left in …`).
 - **Cline's entry is written to its shared settings file** (install wizard,
   2026-12-18). Cline v4.0.0 reads its MCP servers only from its shared
   `cline_mcp_settings.json`, found in Cline's own order: the file
@@ -1509,7 +1513,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer reads it. The wizard writes the shared file, created if missing,
   and removes a velesdb-memory entry left in the extension's file, the rest of
   that file kept; an entry left only there is the one it rewires. Cline before
-  v4.0.0 is not supported: upgrade it before running the wizard.
+  v4.0.0 reads only the extension's file and is not supported: upgrade it
+  before running the wizard.
 - **A home directory whose path contains `%` or `$` is scanned as it is**
   (install wizard, 2026-12-18): every config under it used to be skipped as an
   unresolved variable, or had the `$NAME` in its path replaced by that

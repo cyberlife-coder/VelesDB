@@ -257,10 +257,10 @@ opencode turns OAuth on for a remote server by default, and the daemon has none.
 **Vibe** — `~/.vibe/config.toml` (`mcp_servers = [ { name = "velesdb-memory", url|command, … } ]`, Windows: `%USERPROFILE%\.vibe\config.toml`)
 
 **Devin CLI** — `~/.config/devin/mcp_config.json` (`%APPDATA%\devin\mcp_config.json`
-on Windows), where Devin reads its servers since v3000.3; older versions kept
-them in `config.json`, and newer ones move those there at startup. The
-installers and the wizard write `mcp_config.json` and remove a velesdb-memory
-entry left in `config.json`:
+on Windows), where Devin reads its servers since v3000.3, moving those it finds
+in `config.json` there at startup. The installers and the wizard write
+`mcp_config.json` and remove a velesdb-memory entry left in `config.json`.
+Upgrade a Devin older than v3000.3 first: it reads only `config.json`.
 
 ```json
 { "mcpServers": { "velesdb-memory": {
