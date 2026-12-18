@@ -219,6 +219,15 @@ class MarkerTests(unittest.TestCase):
                 self.assertEqual(code, 1, out)
                 self.assertIn(f"marks {label}, the release of the current version 8.2.0, as history", out)
 
+    def test_a_marker_on_a_pre_release_of_the_current_version_is_history(self):
+        """A pre-release sorts below its release (full release ordering), so
+        `8.2.0-rc.1`, `8.2.0rc1` and `8.2.0.dev1` came before the current
+        8.2.0: a line that names one on purpose is history (review r15 nit)."""
+        for line in ("`cargo add velesdb-core@8.2.0-rc.1`", "`pip install velesdb==8.2.0rc1`", "`pip install velesdb==8.2.0.dev1`"):
+            code, out = stamp_guard({SWEPT: PAGE}, {SWEPT: PAGE + f"{line} {MARK}\n"})
+            with self.subTest(line=line):
+                self.assertEqual(code, 0, out)
+
     def test_a_marker_on_a_line_without_a_stamp_shape_is_refused(self):
         line = f"This line names no release. {MARK}\n"
         code, out = stamp_guard({SWEPT: PAGE}, {SWEPT: PAGE + line})

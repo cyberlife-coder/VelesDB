@@ -254,7 +254,9 @@ current, and a marker there is refused by name. A stale CDN fallback or
 
 On a Markdown page the marker is the author's word, so the stamp guard
 prints each marked line (`path:line`), and refuses a marker on a line whose
-stamp is at the current version of its train, on a line that holds no shape
+stamp is at the current version of its train (under a `.postN` or `+local`
+label too; a pre-release of it, `X.Y.Z-rc.1`, `X.Y.ZrcN` or `X.Y.Z.devN`,
+sorts below it and is history), on a line that holds no shape
 of the table, pin or version claim, and a marker inside code on a line that
 holds a stamp. A marked line of prose, a sentence that names an older
 release, is history to every reader, a dependency pin's line too. It

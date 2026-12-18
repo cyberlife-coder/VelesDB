@@ -98,7 +98,8 @@ VERSION = r"\d+\.\d+\.\d+"
 #: code: inside a code span or a fence it is text a reader copies, so it
 #: marks nothing, is refused on a line that holds a stamp, and is a mention
 #: on any other. The stamp guard lists the marked lines and refuses a marker
-#: on a line that holds the current version, or on one that holds no shape
+#: on a line that holds the current version (under a label too, but not a
+#: pre-release of it, which came before it), or on one that holds no shape
 #: of the table.
 HISTORY_MARKER = "<!-- veles:history -->"
 HISTORY_MARKER_RE = re.compile(re.escape(HISTORY_MARKER))
@@ -477,6 +478,12 @@ RELEASE_RE = re.compile(
 )
 
 
+#: A label that makes a version a pre-release of its release parts, which
+#: sorts below them: a PEP 440 `aN`, `bN` or `rcN`, a `.devN` before any
+#: `.postN`, or a semver `-…` (`8.2.0rc1`, `8.2.0.dev1`, `8.2.0-rc.1`).
+PRE_RELEASE_RE = re.compile(r"(?i)(?:-|\.?(?:a|b|rc|dev)\d)")
+
+
 class UnreadableVersion(ValueError):
     """A value a reader took that has no release parts: refused by name."""
 
@@ -485,6 +492,16 @@ def release_parts(version: str) -> "tuple[int, ...] | None":
     """The release parts of a version (`8.1.0.post1` -> (8, 1, 0)), or None when it has none."""
     m = RELEASE_RE.fullmatch(version)
     return tuple(int(part) for part in m.group("release").split(".")) if m else None
+
+
+def release_order(version: str) -> "tuple[tuple[int, ...], int]":
+    """Where `version` sorts among the releases: its release parts, then 0
+    for a pre-release of them (below the release) and 1 for the release
+    itself under any other label (`.postN`, `+local`). Two pre-releases of
+    one release are not ordered between themselves."""
+    m = RELEASE_RE.fullmatch(version)
+    pre = m is not None and PRE_RELEASE_RE.match(version, m.end("release")) is not None
+    return _parts(version), 0 if pre else 1
 
 
 def _parts(version: str) -> "tuple[int, ...]":
@@ -624,9 +641,13 @@ def _marker_refusals(number: int, held: "list[tuple[str, str]]", versions: "dict
 
 
 def _is_current(version: str, current: "str | None") -> bool:
-    """Whether `version` is the current release, under any label (`8.2.0.post1`
-    and `8.2.0+cpu` are 8.2.0): the release parts compared, as `above` does."""
-    return current is not None and release_parts(version) is not None and release_parts(version) == release_parts(current)
+    """Whether `version` is the current release under a label (`8.2.0.post1`
+    and `8.2.0+cpu` are 8.2.0), not a pre-release of it, which sorts below it
+    and is history (`8.2.0-rc.1`, `8.2.0rc1`, `8.2.0.dev1`): full release
+    ordering, `release_order`."""
+    if current is None or release_parts(version) is None or release_parts(version) != release_parts(current):
+        return False
+    return release_order(version) >= release_order(current)
 
 
 def _as_current(version: str, current: str) -> str:
