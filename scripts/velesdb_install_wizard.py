@@ -195,10 +195,15 @@ def _expand(path: str, home: Path) -> Path:
     `%` or `$` they contain. A template whose variable is unset names no path
     and is skipped by the caller — that is what makes one table serve every
     OS."""
+    return _resolved(path, home) or home / ".nonexistent-candidate"  # unresolved variable -> never exists
+
+
+def _resolved(path: str, home: Path) -> "Path | None":
+    """_expand's path, or None when a variable of the template is unset."""
     base, template = (str(home), path[1:]) if path.startswith("~") else ("", path)
     names = [_variable_name(m) for m in _TEMPLATE_VAR_RE.finditer(template)]
     if any(name not in os.environ for name in names):
-        return home / ".nonexistent-candidate"  # unresolved variable -> never exists
+        return None
     return Path(base + _TEMPLATE_VAR_RE.sub(lambda m: os.environ[_variable_name(m)], template))
 
 
@@ -209,10 +214,11 @@ def _variable_name(match: "re.Match[str]") -> str:
 def detect_harnesses(home: Path, os_name: str, scan_cli: bool = True) -> list[dict]:
     """One entry per harness: installed (cli or config dir), config path if
     any, and whether velesdb-memory is already present in its MCP config.
-    `os_name` is advisory only: candidate paths are OS-agnostic, so detection
-    works identically on macOS, Linux and Windows. Detection runs no program:
+    Candidate paths are OS-agnostic, so detection works identically on
+    macOS, Linux and Windows; `os_name` only picks where a missing config is
+    created (default_config). Detection runs no program:
     `scan_cli` only looks the harness CLIs up on PATH."""
-    found = (_detected_harness(h, home, scan_cli) for h in HARNESSES)
+    found = (_detected_harness(h, home, os_name, scan_cli) for h in HARNESSES)
     return [entry for entry in found if entry is not None]
 
 
@@ -235,15 +241,26 @@ def _harness_config(harness: dict, home: Path) -> "Path | None":
     return None
 
 
-def _detected_harness(harness: dict, home: Path, scan_cli: bool) -> "dict | None":
+def default_config(harness: dict, home: Path, os_name: str) -> "Path | None":
+    """Where the config of a harness that has none is created: its first
+    candidate for OS_NAME (a %VAR% one on Windows, another elsewhere) whose
+    variables are set. The one owner of default config paths."""
+    native = [c for c in harness["configs"] if c.startswith("%") == (os_name == "windows")]
+    found = (_resolved(candidate, home) for candidate in native or harness["configs"])
+    return next((path for path in found if path is not None), None)
+
+
+def _detected_harness(harness: dict, home: Path, os_name: str, scan_cli: bool) -> "dict | None":
     """HARNESS as detected under HOME, or None when it has no CLI and no config
-    file: nothing to wire."""
-    config_path = _harness_config(harness, home)
+    file: nothing to wire. An installed harness without a config file gets
+    the path apply creates it at."""
+    existing = _harness_config(harness, home)
     claude_json = _claude_json(harness, home)
-    read_path = claude_json or config_path
-    installed = (read_path is not None and read_path.exists()) or (scan_cli and _cli_on_path(harness))
+    read_path = claude_json or existing
+    installed = _is_installed(harness, read_path, scan_cli)
     if not installed and harness["cli"] is None:
         return None
+    config_path = existing or (default_config(harness, home, os_name) if installed else None)
     return {
         "name": harness["name"],
         "kind": harness["kind"],
@@ -253,6 +270,10 @@ def _detected_harness(harness: dict, home: Path, scan_cli: bool) -> "dict | None
         **_config_fields(harness["kind"], read_path, config_path),
         **_claude_fields(claude_json),
     }
+
+
+def _is_installed(harness: dict, read_path: "Path | None", scan_cli: bool) -> bool:
+    return (read_path is not None and read_path.exists()) or (scan_cli and _cli_on_path(harness))
 
 
 def _claude_fields(claude_json: "Path | None") -> dict:
@@ -298,11 +319,16 @@ def _cli_on_path(harness: dict) -> bool:
 
 #: Why Claude Code is not wired: the plan's words and apply's.
 NO_CLAUDE_CLI = "the claude CLI is not on PATH, and Claude Code is wired through it — install it, then re-run"
+#: Why a harness found by its CLI is not wired: no config path for this OS.
+NO_CONFIG_PATH = "no config file, and none of its config paths applies to this OS"
 
 
 def skip_reason(harness: dict) -> "str | None":
-    """Why apply leaves an installed HARNESS as it is, or None: a TOML config
-    this Python cannot parse, or a missing claude CLI."""
+    """Why apply leaves an installed HARNESS as it is, or None: a config the
+    writer cannot rewrite (a TOML one this Python cannot parse, among
+    others), a missing claude CLI, or no config path on this OS."""
+    if harness.get("kind") not in (None, "claude-cli") and not harness.get("config"):
+        return NO_CONFIG_PATH
     return harness.get("config_skipped") or (NO_CLAUDE_CLI if harness.get("cli_missing") else None)
 
 
@@ -553,8 +579,11 @@ def _harness_action(h: dict, target: str, url: "str | None") -> "dict | None":
     reason = skip_reason(h)
     if reason:
         return {"step": "skip", "harness": h["name"], "detail": reason}
-    return {"step": "wire", "harness": h["name"], "from": h["velesdb_memory_entry"] or "absent", "to": target,
-            "from_url": h.get("velesdb_memory_url"), "to_url": url}
+    action = {"step": "wire", "harness": h["name"], "from": h["velesdb_memory_entry"] or "absent", "to": target,
+              "from_url": h.get("velesdb_memory_url"), "to_url": url}
+    if h.get("config") and not Path(h["config"]).exists():
+        return {**action, "step": "create", "path": h["config"]}
+    return action
 
 
 def daemon_url(port: int) -> str:
@@ -615,6 +644,7 @@ def _action_line(action: dict) -> str:
     line = f"{action['step']}: {action.get('harness', action.get('detail', ''))}"
     if action.get("from"):
         line += f" {_endpoint(action['from'], action.get('from_url'))}->{_endpoint(action['to'], action.get('to_url'))}"
+        line += f" — {action['path']}" if action.get("path") else ""
     elif action.get("harness") and action.get("detail"):
         line += f" — {action['detail']}"
     return line.strip()
@@ -815,8 +845,9 @@ def config_write_refusal(path: Path) -> "str | None":
         return f"{path} is a symlink — refusing to touch it"
     if path.exists() and not os.access(path, os.W_OK):
         return f"{path} is not writable"
-    if not os.access(path.parent, os.W_OK):
-        return f"{path.parent} is not writable (the config is replaced through a file written beside it)"
+    folder = next(parent for parent in path.parents if parent.exists())
+    if not os.access(folder, os.W_OK):
+        return f"{folder} is not writable (the config is written through a file created beside it)"
     return None
 
 
@@ -828,6 +859,7 @@ def _atomic_write(path: Path, data: bytes, dry: bool, kind: str) -> "str | None"
     refusal = config_write_refusal(path)
     if refusal or dry:
         return refusal
+    path.parent.mkdir(parents=True, exist_ok=True)
     backup = path.with_suffix(path.suffix + f".bak.{__import__('time').time_ns()}")
     mode = _back_up(path, backup)
     failed = _replace_through_tmp(path, data, mode)
@@ -923,9 +955,6 @@ def _wire_harness(harness: dict, mode: str, bin_path: "str | None", port: int, e
         return f"{name}: REFUSED — no velesdb-memory binary on disk (the binary step failed)"
     if kind == "claude-cli":
         return _wire_claude(harness, target, str(bin_path), port, env, dry)
-    config = harness.get("config")
-    if not config:
-        return f"{name}: no config file found — skipped"
     url = daemon_url(port) if target == "http" else None
     return _wire_file(harness, wizard_entries.Target(target, url, str(bin_path), env), dry)
 

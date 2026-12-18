@@ -352,5 +352,49 @@ class PlanTimeRewriteTests(unittest.TestCase):
         self.assertEqual(self.zed.read_text(encoding="utf-8"), self.zed_text)
 
 
+
+class PlannedCreateTests(unittest.TestCase):
+    """A harness found by its CLI, with no config file yet: the plan says
+    where its config is created, and apply creates it there, in every
+    format. Plan and apply agree end to end: a re-plan finds them wired."""
+
+    CLIS = ("codex", "cursor", "zed", "opencode", "devin", "vibe")
+    URL = "https://127.0.0.1:18090/mcp"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+
+    def _plan(self) -> dict:
+        on_path = lambda cli: f"/usr/bin/{cli}" if cli in self.CLIS else None  # noqa: E731
+        with unittest.mock.patch.object(mod.shutil, "which", side_effect=on_path):
+            return mod.build_plan(self.home, self.home / "store", "daemon", 18090)
+
+    def test_detect_plan_apply_creates_each_default_config(self):
+        plan = self._plan()
+        creates = {a["harness"]: a for a in plan["actions"] if a["step"] == "create"}
+        self.assertEqual(set(creates), set(self.CLIS))
+        self.assertEqual(Path(creates["zed"]["path"]), self.home / ".config" / "zed" / "settings.json")
+        self.assertIn("create: zed absent->http", mod._action_line(creates["zed"]))
+        with unittest.mock.patch.object(mod, "run_daemon_installer", return_value=(True, "/health: HTTP 200")), \
+             unittest.mock.patch.object(mod, "install_skills", return_value=[]), \
+             unittest.mock.patch.object(mod, "install_hooks", return_value=[]):
+            statuses = mod.apply_plan(plan, dry=False)
+        self.assertFalse(mod._statuses_failed(statuses), statuses)
+        for name, action in creates.items():
+            with self.subTest(harness=name):
+                self.assertIn(f"{name}: wired http ({action['path']})", statuses)
+                self.assertTrue(Path(action["path"]).is_file())
+        replanned = [a for a in self._plan()["actions"] if a.get("harness")]
+        self.assertEqual(replanned, [])
+
+    def test_the_default_config_path_follows_the_os(self):
+        zed = next(h for h in mod.HARNESSES if h["name"] == "zed")
+        with unittest.mock.patch.dict(mod.os.environ, {"APPDATA": str(self.home / "AppData")}):
+            self.assertEqual(mod.default_config(zed, self.home, "windows"), self.home / "AppData" / "Zed" / "settings.json")
+            self.assertEqual(mod.default_config(zed, self.home, "linux"), self.home / ".config" / "zed" / "settings.json")
+
+
 if __name__ == "__main__":
     unittest.main()
