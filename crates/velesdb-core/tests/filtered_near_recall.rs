@@ -8,7 +8,6 @@
 //! cases are the reviewers' probe shapes, then a sweep over selectivities,
 //! limits and options, with and without an index on the filtered field.
 #![cfg(feature = "persistence")]
-#![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 
 use std::collections::HashMap;
 
@@ -36,7 +35,7 @@ fn vector(id: u64) -> Vec<f32> {
             x ^= x << 13;
             x ^= x >> 7;
             x ^= x << 17;
-            (x % 10_000) as f32 / 1_000.0 + 0.01
+            f32::from(u16::try_from(x % 10_000).expect("test: below 10 000")) / 1_000.0 + 0.01
         })
         .collect()
 }
@@ -126,7 +125,7 @@ fn a_filtered_near_returns_min_limit_matches_at_every_selectivity() {
     for indexed in [false, true] {
         let (_dir, db) = database(indexed);
         for every in [2_u64, 10, 50, 100, 1_000] {
-            let matches = POINTS.div_ceil(every) as usize;
+            let matches = usize::try_from(POINTS.div_ceil(every)).expect("test: a count");
             for limit in [1, 7, 40] {
                 for with in WITH {
                     let sql = format!(

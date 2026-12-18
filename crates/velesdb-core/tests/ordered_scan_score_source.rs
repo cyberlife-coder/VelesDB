@@ -8,7 +8,6 @@
 //! its `ORDER BY`. Each case runs the same statement with and without an
 //! `ORDER BY` and requires every row both return to carry the same score.
 #![cfg(feature = "persistence")]
-#![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 
 use std::collections::HashMap;
 
@@ -40,7 +39,7 @@ fn vector(id: u64) -> Vec<f32> {
             x ^= x << 13;
             x ^= x >> 7;
             x ^= x << 17;
-            (x % 10_000) as f32 / 1_000.0 + 0.01
+            f32::from(u16::try_from(x % 10_000).expect("test: below 10 000")) / 1_000.0 + 0.01
         })
         .collect()
 }
