@@ -35,7 +35,8 @@ Two modes:
     runs (the bumpers' clock), and any other date is kept. A release is
     therefore accepted, and so is a stale line brought up by running the
     bumper at the current version. Last, both bumpers run at the head's own
-    versions over every Markdown page of the head tree (CHANGELOGs aside)
+    versions over every Markdown page of the head tree (CHANGELOGs aside;
+    a local run reads the pages git does not track yet, ignored ones aside)
     change nothing: a stale
     stamp, or a stale current claim in prose, is refused wherever it stands,
     on a page the diff does not touch too. A page that is renamed adds no
@@ -121,10 +122,11 @@ SKIP_DIRS = {".git", "target", "node_modules", ".claude", "vendor", ".venv", "__
 
 
 def _tracked(root: Path, pattern: str) -> list[str]:
-    """Git-tracked paths when root is a repo, else a filesystem walk that
+    """The paths git tracks or would (untracked, not ignored: a local run reads
+    a page not yet added) when root is a repo, else a filesystem walk that
     skips build/vendor dirs (the refusal-vector harness has no git)."""
     proc = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "--", pattern],
+        ["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard", "--", pattern],
         capture_output=True, text=True, encoding="utf-8",
     )
     if proc.returncode == 0:
@@ -334,7 +336,8 @@ def _page(root: Path, names: "tuple[str, ...]", swept: "set[str]") -> Page:
 
 
 def changed_pages(root: Path, base: str) -> "list[tuple[str, ...]]":
-    """The Markdown pages the diff changes; a renamed one comes with the name it had."""
+    """The Markdown pages the diff changes, and the pages git does not track yet
+    (not ignored); a renamed one comes with the name it had."""
     listed = _git(root, "diff", "--name-status", "-z", "-M", "--diff-filter=d", base, "--", "*.md", "**/*.md")
     fields = listed.split("\0")
     pages: "list[tuple[str, ...]]" = []
@@ -343,7 +346,8 @@ def changed_pages(root: Path, base: str) -> "list[tuple[str, ...]]":
         names = 2 if fields[at].startswith("R") else 1
         pages.append(tuple(fields[at + 1 : at + 1 + names]))
         at += 1 + names
-    return pages
+    untracked = _git(root, "ls-files", "-z", "--others", "--exclude-standard", "--", "*.md", "**/*.md").split("\0")
+    return pages + [(name,) for name in untracked if name]
 
 
 def _base_text(root: Path, base: str, name: str) -> str:

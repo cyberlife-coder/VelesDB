@@ -33,6 +33,20 @@ class GuardEdgeTests(unittest.TestCase):
         command = [sys.executable, str(SCRIPT_PATH), "--root", str(repo.root), "--base", "HEAD"]
         return subprocess.run(command, capture_output=True, env={**os.environ, **env}, check=False)
 
+    def test_a_working_tree_run_reads_a_page_git_does_not_track_yet(self):
+        # r8 N2: an untracked new page was not read by a local run.
+        repo = self.repo({"docs/GUIDE.md": "# Guide\n"})
+        repo.write({"docs/NEW.md": "# New\n\n" + self.FOOTER.format("8.1.0")})
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        self.assertIn("docs/NEW.md: edits a version stamp", out)
+        self.assertIn("docs/NEW.md:3: stale version stamp", out)
+
+    def test_an_ignored_page_is_not_read(self):
+        repo = self.repo({"docs/GUIDE.md": "# Guide\n", ".gitignore": "docs/scratch/\n"})
+        repo.write({"docs/scratch/NOTE.md": "# Note\n\n" + self.FOOTER.format("8.1.0")})
+        self.assertEqual(repo.verdict(), (0, self.PASSED))
+
     def test_the_base_is_read_as_utf8_whatever_the_locale(self):
         # r8 L2: `git show` was decoded with the locale; under C the guard
         # died on the `·` of the base footer, and cp1252 would garble it.
