@@ -37,12 +37,15 @@
 //!
 //! # What is read as written
 //!
-//! - `SHOW COLLECTIONS` and `DESCRIBE`, which name no row source to scope;
+//! - `DESCRIBE` of the handle's own collection;
 //! - a `MATCH` node's `@collection` naming the handle's own collection.
 //!
-//! Every other source — a `JOIN`, a scalar subquery, an operand or an
-//! `@collection` on a collection other than `T` and the handle's — is
-//! refused by [`scope_to_collection`].
+//! Every other source — a `JOIN`, a scalar subquery, an operand, an
+//! `@collection` or a `DESCRIBE` on a collection other than `T` and the
+//! handle's — is refused by [`scope_to_collection`], and so is `SHOW
+//! COLLECTIONS`, which lists every collection. `T` itself is nominal only
+//! while it names no other collection of the database: a handle refuses a
+//! `FROM` naming one (`Database::scope_handle_read`).
 
 use std::borrow::Cow;
 
@@ -65,6 +68,26 @@ pub fn ensure_read_only(query: &Query) -> Result<()> {
          DESCRIBE, EXPLAIN); run DDL and DML through the database's own query entry point"
             .to_string(),
     ))
+}
+
+/// Refuses a statement no plan describes: `DESCRIBE COLLECTION` and `SHOW
+/// COLLECTIONS` read metadata, so an `explain` of one would answer an empty
+/// plan for a statement that reads.
+///
+/// # Errors
+///
+/// [`Error::Query`] (`VELES-010`) saying there is nothing to plan.
+pub fn ensure_plannable(query: &Query) -> Result<()> {
+    match &query.introspection {
+        Some(
+            IntrospectionStatement::DescribeCollection(_) | IntrospectionStatement::ShowCollections,
+        ) => Err(Error::Query(
+            "nothing to plan: DESCRIBE COLLECTION and SHOW COLLECTIONS read metadata, not \
+                 rows; run the statement itself"
+                .to_string(),
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// `query` as the handle of `collection` reads it (module docs): borrowed
@@ -90,6 +113,13 @@ pub fn read_on_collection<'q>(query: &'q Query, collection: &str) -> Result<Cow<
 /// name its own `FROM` is written with: a handle reads its own rows only,
 /// and never answers for another collection by reading its own instead.
 pub fn scope_to_collection<'q>(query: &'q Query, collection: &str) -> Result<Cow<'q, Query>> {
+    if lists_collections(query) {
+        return Err(Error::Query(format!(
+            "the handle of collection '{collection}' reads its own collection only, and SHOW \
+             COLLECTIONS lists every collection: run it through the database's own query entry \
+             point"
+        )));
+    }
     let written = written_name(query);
     if let Some(other) = query
         .read_collections()
@@ -99,8 +129,8 @@ pub fn scope_to_collection<'q>(query: &'q Query, collection: &str) -> Result<Cow
         return Err(Error::Query(format!(
             "the handle of collection '{collection}' reads its own rows only, and this \
              statement reads '{other}' (a JOIN, a scalar subquery, a UNION / INTERSECT / \
-             EXCEPT operand or a MATCH @collection): run it through the database's own \
-             query entry point"
+             EXCEPT operand, a MATCH @collection or a DESCRIBE): run it through the \
+             database's own query entry point"
         )));
     }
     let mut retargeted = query.clone();
@@ -112,10 +142,20 @@ pub fn scope_to_collection<'q>(query: &'q Query, collection: &str) -> Result<Cow
     })
 }
 
+/// Whether the statement is `SHOW COLLECTIONS`, under an `EXPLAIN` or not:
+/// a listing of every collection, which no handle answers for.
+fn lists_collections(query: &Query) -> bool {
+    match &query.introspection {
+        Some(IntrospectionStatement::ShowCollections) => true,
+        Some(IntrospectionStatement::Explain(inner)) => lists_collections(inner),
+        _ => false,
+    }
+}
+
 /// The name the statement's own `FROM` is written with — nominal on a
 /// handle, which reads its collection whatever it says — or `None` for a
 /// `MATCH`, which names none.
-fn written_name(query: &Query) -> Option<&str> {
+pub(crate) fn written_name(query: &Query) -> Option<&str> {
     if let Some(IntrospectionStatement::Explain(inner)) = &query.introspection {
         return written_name(inner);
     }

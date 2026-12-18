@@ -90,7 +90,7 @@ OTHER_READS = [
 @pytest.mark.parametrize("method", ["query", "explain"])
 def test_a_handle_refuses_a_read_of_another_collection(db, statement, method):
     own = db.get_collection("own")
-    with pytest.raises(Exception, match="'other'"):
+    with pytest.raises(ValueError, match="'other'"):
         getattr(own, method)(statement)
 
 
@@ -104,9 +104,9 @@ def test_a_handle_refuses_a_read_of_another_collection(db, statement, method):
 )
 def test_a_handle_s_match_refuses_another_collection(db, statement):
     own = db.get_collection("own")
-    with pytest.raises(Exception, match="'other'"):
+    with pytest.raises(ValueError, match="'other'"):
         own.match_query(statement)
-    with pytest.raises(Exception, match="'other'"):
+    with pytest.raises(ValueError, match="'other'"):
         own.query(statement)
 
 
@@ -123,3 +123,64 @@ def test_a_union_on_the_handle_s_own_name_keeps_both_branches(db):
 def test_the_database_still_reads_across_collections(db):
     rows = db.execute_query("SELECT * FROM own WHERE n = 1 UNION SELECT * FROM other")
     assert len(rows) == 2
+
+
+@pytest.mark.parametrize("method", ["query", "explain"])
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "DESCRIBE COLLECTION other",
+        "SHOW COLLECTIONS",
+        "SELECT * FROM other LIMIT 3",
+    ],
+)
+def test_a_handle_reads_no_other_collection_by_name(db, method, statement):
+    own = db.get_collection("own")
+    with pytest.raises(ValueError, match="other|SHOW"):
+        getattr(own, method)(statement)
+
+
+def test_a_handle_describes_its_own_collection(db):
+    own = db.get_collection("own")
+    rows = own.query("DESCRIBE COLLECTION own")
+    assert rows, "DESCRIBE of the handle's own collection returned nothing"
+    assert VelesQL.parse("DESCRIBE COLLECTION other").read_collections() == ["other"]
+
+
+def test_a_placeholder_from_stays_nominal(db):
+    own = db.get_collection("own")
+    assert len(own.query("SELECT * FROM vectors LIMIT 2")) == 2
+
+
+@pytest.mark.parametrize("statement", ["DESCRIBE COLLECTION own", "SHOW COLLECTIONS"])
+def test_explain_has_nothing_to_plan_for_introspection(db, statement):
+    own = db.get_collection("own")
+    with pytest.raises(ValueError, match="nothing to plan|SHOW"):
+        own.explain(statement)
+
+
+def test_explain_is_read_only(db):
+    own = db.get_collection("own")
+    with pytest.raises(ValueError):
+        own.explain("DELETE FROM own WHERE n = 1")
+    assert len(own.query("SELECT * FROM own LIMIT 10")) == 5
+
+
+@pytest.mark.parametrize(
+    "statement", ["SELECT COUNT(*) FROM own", "SELECT cat, COUNT(*) FROM own GROUP BY cat"]
+)
+def test_query_ids_refuses_an_aggregation(db, statement):
+    own = db.get_collection("own")
+    with pytest.raises(ValueError, match="aggregation"):
+        own.query_ids(statement)
+
+
+def test_a_graph_handle_plans_its_own_reads_alone(db):
+    graph = db.create_graph_collection("g")
+    for statement in ["SHOW COLLECTIONS", "DESCRIBE COLLECTION own", "SELECT * FROM own LIMIT 1"]:
+        with pytest.raises(ValueError, match="own|SHOW|nothing to plan"):
+            graph.explain(statement)
+    with pytest.raises(ValueError):
+        graph.explain("DELETE FROM g WHERE id = 1")
+    with pytest.raises(ValueError, match="aggregation"):
+        graph.query_ids("SELECT COUNT(*) FROM g")

@@ -82,8 +82,7 @@ impl Database {
     }
 
     /// Runs `query` as the handle of `collection` reads it: refused unless
-    /// read-only, scoped to `collection` by
-    /// [`read_on_collection`](crate::velesql::read_on_collection), then
+    /// read-only, scoped to `collection` by [`Self::scope_handle_read`], then
     /// routed by [`Self::execute_statement`].
     ///
     /// # Errors
@@ -97,8 +96,38 @@ impl Database {
         query: &Query,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<HandleRead> {
-        let scoped = crate::velesql::read_on_collection(query, collection)?;
+        crate::velesql::ensure_read_only(query)?;
+        let scoped = self.scope_handle_read(collection, query)?;
         self.execute_statement(&scoped, params)
+    }
+
+    /// `query` scoped to the handle of `collection`
+    /// ([`scope_to_collection`](crate::velesql::scope_to_collection)), its
+    /// `FROM` nominal only while it names no other collection of this
+    /// database: a `FROM` naming one is refused, never read as the
+    /// handle's own rows. What every binding's collection handle runs a
+    /// statement through — `query`, `explain`, `match_query`.
+    ///
+    /// # Errors
+    ///
+    /// `VELES-010` for a `FROM` naming another collection of this database,
+    /// and [`scope_to_collection`](crate::velesql::scope_to_collection)'s
+    /// refusals.
+    pub fn scope_handle_read<'q>(
+        &self,
+        collection: &str,
+        query: &'q Query,
+    ) -> Result<std::borrow::Cow<'q, Query>> {
+        if let Some(written) = crate::velesql::written_name(query) {
+            if written != collection && self.list_collections().iter().any(|n| n == written) {
+                return Err(Error::Query(format!(
+                    "the handle of collection '{collection}' reads its own rows only, and this \
+                     statement's FROM names the collection '{written}': run it on that \
+                     collection's handle or through the database's own query entry point"
+                )));
+            }
+        }
+        crate::velesql::scope_to_collection(query, collection)
     }
 }
 

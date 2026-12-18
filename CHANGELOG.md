@@ -9,32 +9,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **BREAKING (core, Python, mobile, WASM): a collection handle refuses a
-  statement that reads another collection, and `read_collections()` says
-  which collections a statement reads** (core, Python, mobile, WASM,
-  2026-12-17). A handle's read retargeted every `UNION` / `INTERSECT` /
-  `EXCEPT` operand to the handle's collection, so
+- **BREAKING (core, Python, mobile, WASM, REST): a collection handle reads
+  its own collection only, and `read_collections()` says which collections
+  a statement reads** (core, Python, mobile, WASM, server, 2026-12-18). A
+  handle's read retargeted every `UNION` / `INTERSECT` / `EXCEPT` operand to
+  the handle's collection, so
   `docs.query("SELECT * FROM docs UNION SELECT * FROM other")` read `docs`
   twice and no row of `other` appeared, silently; a `JOIN`, a scalar
-  subquery or a MATCH `@collection` naming another collection read it,
-  through a handle scoped to one. After: core's
-  `velesql::scope_to_collection` (additive, applied by `read_on_collection`
-  and so by `Database::execute_handle_read`) refuses such a statement with
-  `VELES-010`, naming the collection and the database entry point to run it
-  through; an operand, a self-join or a subquery written with the handle's
-  own name or its `FROM`'s is retargeted as before. Python
-  `Collection.query` / `explain` / `match_query`, the graph collection's,
-  and mobile `query` all apply it. The walk is one function,
-  `Query::read_collections()` (additive): the `FROM`, each `JOIN`, every
-  subquery in any clause, every compound operand, every MATCH
-  `@collection`, the collection of `SELECT EDGES`, what an `EXPLAIN`
-  carries — exposed as `ParsedStatement.read_collections()` in Python and
-  `ParsedQuery.readCollections` in WASM. `Query::is_dml_write()` (additive)
-  is a DML statement that writes: Python `ParsedStatement.is_dml()` and
-  WASM `isDml` now read it, so they are false for `SELECT EDGES`, a read.
-  Migration: run a statement that reads several collections through
-  `Database.execute_query` / `VelesDatabase.executeQuery`; test
-  `is_dml() or is_select_edges()` where `SELECT EDGES` was counted as DML.
+  subquery, a MATCH `@collection`, `DESCRIBE COLLECTION other` or
+  `SHOW COLLECTIONS` read another collection through a handle scoped to
+  one; core's `VectorCollection` / `GraphCollection` / `MetadataCollection`
+  / `AnyCollection` `execute_query` and `execute_query_str` ran such a
+  statement on their own rows; and REST `POST /collections/{name}/match`
+  (TypeScript `matchQuery` over REST) read a MATCH `@other`. After: core's
+  `velesql::scope_to_collection` (additive) is the one owner, applied by
+  `read_on_collection`, `Database::execute_handle_read` and the new
+  `Database::scope_handle_read` (additive), by the core collection APIs and
+  by the `/match` route. It refuses with `VELES-010`, naming the collection
+  and the database entry point to run it through, a statement reading
+  another collection — a `JOIN`, a subquery, a compound operand, a MATCH
+  `@collection`, a `DESCRIBE` — and `SHOW COLLECTIONS`; a handle's
+  `DESCRIBE` of its own collection runs. An operand, a self-join or a
+  subquery written with the handle's own name or its `FROM`'s is retargeted
+  as before; a `FROM` naming another collection that exists is refused
+  (a placeholder name no collection has stays usable). The core
+  collection APIs also refuse an aggregation (pointing to
+  `Database::execute_aggregate`) and any subquery, which only the database
+  resolves; agent memory's `query_velesql` runs through them. Python
+  `Collection.query` / `explain` / `explain_analyze` / `match_query`, the
+  graph collection's, and mobile `query` all apply it; Python `explain`
+  also refuses a write, as `query` does, and answers `DESCRIBE` / `SHOW`
+  with "nothing to plan" (core's `velesql::ensure_plannable`, additive). The walk is one
+  function, `Query::read_collections()` (additive): the `FROM`, each `JOIN`,
+  every subquery in any clause, every compound operand, every MATCH
+  `@collection`, the collection of `SELECT EDGES`, the target of a
+  `DESCRIBE`, what an `EXPLAIN` carries — exposed as
+  `ParsedStatement.read_collections()` in Python and
+  `ParsedQuery.readCollections` in WASM; the read gate and the subquery
+  resolver walk the same sites. `Query::is_dml_write()` (additive) is a
+  DML statement that writes: Python `ParsedStatement.is_dml()` and WASM
+  `isDml` now read it, so they are false for `SELECT EDGES`, a read, which
+  Python `ParsedStatement.is_select_edges()` and WASM `isSelectEdges`
+  (additive, core's `Query::is_select_edges_query`) find. Migration: run a
+  statement that reads several collections, `SHOW COLLECTIONS`, an
+  aggregation or a subquery through `Database.execute_query` /
+  `execute_statement` / `VelesDatabase.executeQuery`, or REST `/query`;
+  test `is_dml() or is_select_edges()` where `SELECT EDGES` was counted as
+  DML.
 
 - **BREAKING (core, mobile): `Database::execute_query` refuses an
   aggregation** (core, mobile, 2026-12-17). It answered `SELECT COUNT(*)
@@ -215,23 +236,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `velesql::read_on_collection` and `Database::execute_handle_read`
   (additive), and Python, mobile and Tauri's `read_query` gate call them;
   Python's private rewrite is removed. Retargeted to the handle's
-  collection: the top-level `FROM` and every `UNION` / `INTERSECT` /
-  `EXCEPT` operand's (the written name stays usable as an alias, so
-  `other.price` still resolves), a `JOIN` or scalar subquery on that same
-  written name, `SELECT EDGES`, a `MATCH` (whatever a `_collection`
-  parameter says) and the statement an `EXPLAIN` carries. Read as written: a
-  `JOIN` or scalar subquery on another collection, `SHOW` / `DESCRIBE`, and
-  the `@collection` annotation of a `MATCH` node. An aggregation through a
-  handle is routed as one on both bindings: Python `collection.query`
-  returns its dicts (unchanged), and mobile `query` and Python `query_ids`
-  return one row per group — one without `GROUP BY` — instead of the rows
-  the aggregate read (mobile: its `payload` is the aggregate's JSON object,
-  id `0`, score `0`). Migration from 8.2.0: on mobile, run DDL and DML
+  collection: a top-level `FROM` naming no other collection and every
+  `UNION` / `INTERSECT` / `EXCEPT` operand's (the written name stays usable
+  as an alias, so `other.price` still resolves), a `JOIN` or scalar
+  subquery on that same written name, `SELECT EDGES`, a `MATCH` (whatever a
+  `_collection` parameter says) and the statement an `EXPLAIN` carries. A
+  statement reading another collection is refused (the entry above). An
+  aggregation through a handle is routed as one: Python `collection.query`
+  returns its dicts (unchanged), and mobile `query` returns one row per
+  group — one without `GROUP BY` — instead of the rows the aggregate read
+  (its `payload` is the aggregate's JSON object, id `0`, score `0`); Python
+  `query_ids` refuses an aggregation (`ValueError`), which has no point
+  ids, and names `query`. Migration from 8.2.0: on mobile, run DDL and DML
   through `VelesDatabase.executeQuery`, and name the collection you mean to
   read through its own handle; in Python, a `collection.query` that relied
   on a subquery, a self-join, `SELECT EDGES` or `EXPLAIN` reaching another
   collection through the handle addresses that collection's handle, or
-  `Database.execute_query`.
+  `Database.execute_query`; call `query` for an aggregation's rows.
 
 - **BREAKING (VelesQL): a `vector NEAR` in a MATCH `WHERE` ranks the rows,
   and every other vector predicate there is refused (`V021`)** (core, WASM,

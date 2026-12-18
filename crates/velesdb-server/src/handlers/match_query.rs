@@ -163,7 +163,7 @@ fn run_match(
         return Err(Error::CollectionNotFound(collection_name.to_string()));
     }
 
-    let match_clause = parse_match_clause(&request.query)?;
+    let match_clause = parse_match_clause(&request.query, collection_name)?;
     let scoring = velesdb_core::MatchScoring::new(request.vector.as_deref(), request.threshold)?;
 
     // Core gates the read (CORE-2) — the target and every `@collection` the
@@ -204,8 +204,18 @@ fn run_match(
 ///
 /// Both a syntax error and a non-MATCH query are client-side query mistakes,
 /// so they map to `Error::Query` (`VELES-010`, 400).
-fn parse_match_clause(query_str: &str) -> Result<velesdb_core::velesql::MatchClause, Error> {
+/// The MATCH clause of `query_str`, read as the handle of `collection`
+/// reads it: the route names its collection, so a pattern node annotated
+/// `@other` (or a subquery on another collection) is refused as every
+/// collection handle refuses it (core's `velesql::scope_to_collection`),
+/// rather than read through this collection's route. `/query` runs a
+/// statement that reads several collections.
+fn parse_match_clause(
+    query_str: &str,
+    collection: &str,
+) -> Result<velesdb_core::velesql::MatchClause, Error> {
     let query = velesdb_core::velesql::Parser::parse(query_str)?;
+    let query = velesdb_core::velesql::scope_to_collection(&query, collection)?.into_owned();
     query.match_clause.ok_or_else(|| {
         Error::Query(
             "Query is not a MATCH query. Use MATCH (...) RETURN ... \

@@ -61,12 +61,31 @@ fn test_the_handle_reads_its_collection_whatever_the_from_names() {
     let dir = tempfile::tempdir().expect("test: temp dir");
     let db = seeded(dir.path());
 
-    assert_eq!(sorted_ids(&db, "SELECT * FROM other"), vec![1, 2, 3, 4]);
+    assert_eq!(sorted_ids(&db, "SELECT * FROM kb"), vec![1, 2, 3, 4]);
     assert_eq!(
-        sorted_ids(&db, "SELECT * FROM other WHERE other.price > 20"),
+        sorted_ids(&db, "SELECT * FROM kb WHERE kb.price > 20"),
         vec![3, 4],
         "a column qualified by the written name is the handle's row's own"
     );
+}
+
+/// A `FROM` naming another collection of the database is refused: the
+/// handle answered for its own rows and the caller read them as `other`'s.
+#[test]
+fn test_a_from_naming_another_collection_is_refused() {
+    let dir = tempfile::tempdir().expect("test: temp dir");
+    let db = seeded(dir.path());
+
+    for statement in ["SELECT * FROM other", "SELECT COUNT(*) FROM other"] {
+        let query = crate::velesql::Parser::parse(statement).expect("test: parse");
+        let refusal = db
+            .execute_handle_read("docs", &query, &HashMap::new())
+            .expect_err(statement);
+        assert!(
+            refusal.to_string().contains("'other'"),
+            "{statement}: {refusal}"
+        );
+    }
 }
 
 #[test]
@@ -74,12 +93,12 @@ fn test_a_subquery_on_the_written_collection_reads_the_handle_s() {
     let dir = tempfile::tempdir().expect("test: temp dir");
     let db = seeded(dir.path());
 
-    // MAX(price) is 40 in docs and 999 in other: read from `other` as
-    // written, no row of docs would reach it.
+    // MAX(price) is 40 in docs, and no collection is named `kb`: read as
+    // written, the subquery would find nothing and no row would reach it.
     assert_eq!(
         sorted_ids(
             &db,
-            "SELECT * FROM other WHERE price >= (SELECT MAX(price) FROM other)"
+            "SELECT * FROM kb WHERE price >= (SELECT MAX(price) FROM kb)"
         ),
         vec![4]
     );
@@ -90,12 +109,12 @@ fn test_an_aggregation_through_a_handle_is_an_aggregate() {
     let dir = tempfile::tempdir().expect("test: temp dir");
     let db = seeded(dir.path());
 
-    let HandleRead::Aggregate(count) = read(&db, "SELECT COUNT(*) FROM other") else {
+    let HandleRead::Aggregate(count) = read(&db, "SELECT COUNT(*) FROM kb") else {
         panic!("test: COUNT(*) is an aggregation, not a row scan");
     };
     assert_eq!(count["count"], 4, "{count}");
 
-    let rows = read(&db, "SELECT COUNT(*) FROM other").into_rows();
+    let rows = read(&db, "SELECT COUNT(*) FROM kb").into_rows();
     assert_eq!(rows.len(), 1);
     assert_eq!(
         rows[0].point.payload.as_ref().map(|p| p["count"].clone()),

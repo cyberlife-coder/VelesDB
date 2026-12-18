@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 use serde_json::json;
+use velesdb_core::collection::GraphSchema;
 use velesdb_core::velesql::Parser;
 use velesdb_core::{
     AccessDecision, Database, DatabaseObserver, DistanceMetric, GraphEdge, Point,
@@ -162,4 +163,55 @@ fn a_subquery_in_a_compound_operand_is_resolved_and_gated() {
         recorder.take().contains("third"),
         "the gate never decided `third`"
     );
+}
+
+/// What a collection's own query API refuses: each shape reads past the
+/// collection, or needs the database to answer.
+const PAST_THE_COLLECTION: [&str; 6] = [
+    "SELECT COUNT(*) FROM docs",
+    "SELECT cat, COUNT(*) FROM docs GROUP BY cat",
+    "SELECT * FROM docs UNION SELECT * FROM other",
+    "SELECT * FROM docs JOIN other ON docs.id = other.id LIMIT 5",
+    "SELECT * FROM docs WHERE x < (SELECT MIN(x) FROM third)",
+    "MATCH (a@other) RETURN a LIMIT 3",
+];
+
+/// Every collection type's `execute_query` and `execute_query_str` refuse
+/// a statement reading past the collection, with `VELES-010` naming where
+/// to run it; a statement on the collection alone, its `FROM` nominal, runs.
+#[test]
+fn a_collection_api_reads_its_own_rows_alone() {
+    let (_dir, db, _recorder) = fixture();
+    db.create_graph_collection("g", GraphSchema::schemaless())
+        .expect("test: graph");
+    db.create_metadata_collection("m").expect("test: metadata");
+    let params = params();
+    let docs = db.get_vector_collection("docs").expect("test: docs");
+    let graph = db.get_graph_collection("g").expect("test: g");
+    let metadata = db.get_metadata_collection("m").expect("test: m");
+    let any = db.get_any_collection("docs").expect("test: any");
+    for sql in PAST_THE_COLLECTION {
+        let query = Parser::parse(sql).expect("test: parse");
+        for (surface, outcome) in [
+            ("vector", docs.execute_query(&query, &params)),
+            ("vector str", docs.execute_query_str(sql, &params)),
+            ("graph", graph.execute_query(&query, &params)),
+            ("graph str", graph.execute_query_str(sql, &params)),
+            ("metadata", metadata.execute_query(&query, &params)),
+            ("metadata str", metadata.execute_query_str(sql, &params)),
+            ("any str", any.execute_query_str(sql, &params)),
+        ] {
+            let error = outcome.expect_err(&format!("{surface}: {sql} ran"));
+            assert_eq!(error.code(), "VELES-010", "{surface}: {sql}: {error}");
+        }
+    }
+    for sql in [
+        "SELECT * FROM docs LIMIT 3",
+        "SELECT * FROM vectors LIMIT 3",
+    ] {
+        let rows = docs
+            .execute_query_str(sql, &params)
+            .expect("test: own rows");
+        assert_eq!(rows.len(), 3, "{sql}");
+    }
 }

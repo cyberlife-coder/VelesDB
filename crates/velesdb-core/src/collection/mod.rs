@@ -47,6 +47,8 @@ mod metadata_collection;
 #[cfg(feature = "persistence")]
 pub(crate) mod order_by_advisor;
 #[cfg(feature = "persistence")]
+mod own_read;
+#[cfg(feature = "persistence")]
 pub(crate) mod payload_mirror;
 #[cfg(feature = "persistence")]
 pub(crate) mod payload_size;

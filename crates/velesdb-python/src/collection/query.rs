@@ -379,6 +379,22 @@ fn aggregate_rows_to_python(
 }
 
 /// Execute a read-only VelesQL query and return only IDs and scores.
+/// Refuses an aggregation (core's `Query::is_aggregation`) where only row
+/// ids are returned: its groups have no id, and an id `0` per group would
+/// pass for a row.
+pub(crate) fn refuse_aggregation_ids(
+    query: &velesdb_core::velesql::Query,
+) -> velesdb_core::error::Result<()> {
+    if query.is_aggregation() {
+        return Err(velesdb_core::Error::Query(
+            "query_ids returns the ids of rows, and this statement is an aggregation (COUNT, \
+             SUM, AVG, MIN, MAX or GROUP BY), whose groups have none: run it through query()"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn run_velesql_select_ids(
     py: Python<'_>,
     query_str: &str,
@@ -553,13 +569,20 @@ impl Collection {
     /// (`explain_analyze`, which *executes* the query, is gated the same way).
     #[pyo3(signature = (query_str))]
     fn explain(&self, py: Python<'_>, query_str: &str) -> PyResult<Py<PyAny>> {
-        let parsed = parse_velesql(query_str)?;
-        // The plan is this collection's: its `FROM` is nominal, as `query`
-        // reads it, and a statement reading another collection is refused
-        // (core's `velesql::scope_to_collection`) rather than planned on it.
-        let parsed = velesdb_core::velesql::scope_to_collection(&parsed, &self.name)
-            .map_err(core_err)?
-            .into_owned();
+        // The plan is of a read of this collection, as `query` runs it: a
+        // write is refused, a statement reading another collection — or
+        // naming one in its `FROM` — is refused rather than planned on this
+        // one (core's `Database::scope_handle_read`), and `DESCRIBE` / `SHOW`
+        // have nothing to plan (`velesql::ensure_plannable`).
+        let parsed = parse_read_only_velesql(query_str)?;
+        let parsed = self
+            .db
+            .scope_handle_read(&self.name, &parsed)
+            .and_then(|scoped| {
+                velesdb_core::velesql::ensure_plannable(&scoped)?;
+                Ok(scoped.into_owned())
+            })
+            .map_err(core_err)?;
         let scope = self.authorize(QueryOperationKind::Select, None, None)?;
         deny_if_scoped(scope, "explain")?;
         validate_query(&parsed)?;
@@ -605,7 +628,8 @@ impl Collection {
         // row-narrowed (VELES-009), unlike the detached leaf method used
         // before (#1392).
         let output = py.detach(move || {
-            velesdb_core::velesql::read_on_collection(&parsed, &self.name)
+            self.db
+                .scope_handle_read(&self.name, &parsed)
                 .and_then(|scoped| self.db.explain_analyze_query(&scoped, &rust_params))
                 .map_err(core_err)
         })?;
@@ -642,6 +666,7 @@ impl Collection {
         // AND-composed into the query AST inside core before execution, so the
         // ids projected here are already narrowed — no unscoped id can leak.
         run_velesql_select_ids(py, velesql, params, |q, p| {
+            refuse_aggregation_ids(q)?;
             self.db
                 .execute_handle_read(&self.name, q, p)
                 .map(velesdb_core::HandleRead::into_rows)

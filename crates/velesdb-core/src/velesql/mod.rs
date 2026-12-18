@@ -393,7 +393,11 @@ pub use explain::{
     EXACT_POST_FILTER_MIN_SELECTIVITY,
 };
 pub use grouping::{row_field, GroupInput, GroupOutput, Grouper};
-pub use handle_read::{ensure_read_only, read_on_collection, scope_to_collection};
+#[cfg(feature = "persistence")]
+pub(crate) use handle_read::written_name;
+pub use handle_read::{
+    ensure_plannable, ensure_read_only, read_on_collection, scope_to_collection,
+};
 #[cfg(feature = "persistence")]
 pub(crate) use json_order::compare_number_literal;
 pub(crate) use json_order::compare_numbers;

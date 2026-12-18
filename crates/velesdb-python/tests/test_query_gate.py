@@ -635,22 +635,32 @@ def _seed_docs_and_other(db):
 def test_query_keeps_the_written_from_name_as_an_alias():
     with _Db() as db:
         docs = _seed_docs_and_other(db)
-        rows = docs.query_ids("SELECT * FROM other WHERE other.n > 1 LIMIT 10")
+        rows = docs.query_ids("SELECT * FROM kb WHERE kb.n > 1 LIMIT 10")
         placeholder = docs.query_ids("SELECT * FROM vectors WHERE vectors.n > 1 LIMIT 10")
     assert _ids(rows) == {2}
     assert _ids(placeholder) == {2}
+
+
+def test_query_refuses_a_from_naming_another_collection():
+    """A FROM naming no collection is a placeholder for the handle's own; one
+    naming another collection read the handle's rows as that one's."""
+    with _Db() as db:
+        docs = _seed_docs_and_other(db)
+        for method in (docs.query, docs.query_ids):
+            with pytest.raises(ValueError, match="'other'"):
+                method("SELECT * FROM other WHERE other.n > 1 LIMIT 10")
 
 
 def test_query_subquery_on_the_written_name_reads_the_handle():
     with _Db() as db:
         docs = _seed_docs_and_other(db)
         rows = docs.query_ids(
-            "SELECT * FROM other WHERE n < (SELECT MAX(n) FROM other) LIMIT 10"
+            "SELECT * FROM kb WHERE n < (SELECT MAX(n) FROM kb) LIMIT 10"
         )
         placeholder = docs.query_ids(
             "SELECT * FROM vectors WHERE n < (SELECT MAX(n) FROM vectors) LIMIT 10"
         )
-    # MAX is read on docs (2), not on the collection named `other` (99).
+    # MAX is read on docs (2), not on any collection named as written.
     assert _ids(rows) == {1}
     assert _ids(placeholder) == {1}
 
@@ -665,9 +675,9 @@ def test_query_self_join_on_the_written_name_reads_the_handle():
 def test_query_explain_describes_the_read_the_handle_runs():
     with _Db() as db:
         docs = _seed_docs_and_other(db)
-        plan = str(docs.query("EXPLAIN SELECT * FROM other WHERE n > 5 LIMIT 3"))
+        plan = str(docs.query("EXPLAIN SELECT * FROM kb WHERE n > 5 LIMIT 3"))
     assert "docs" in plan
-    assert "other" not in plan
+    assert "kb" not in plan
 
 
 def test_graph_query_select_edges_reads_the_handle():
@@ -677,15 +687,18 @@ def test_graph_query_select_edges_reads_the_handle():
         elsewhere.upsert_node(7, {"_labels": ["Doc"]}, [1.0, 0.0, 0.0, 0.0])
         elsewhere.upsert_node(8, {"_labels": ["Doc"]}, [0.9, 0.1, 0.0, 0.0])
         elsewhere.add_edge({"id": 5, "source": 7, "target": 8, "label": "REL"})
-        rows = graph.query_ids("SELECT EDGES FROM kg2")
+        rows = graph.query_ids("SELECT EDGES FROM g")
+        with pytest.raises(ValueError, match="'kg2'"):
+            graph.query_ids("SELECT EDGES FROM kg2")
     assert _ids(rows) == {1}
 
 
-def test_query_ids_returns_an_aggregation_as_one_row():
-    """`query` and `query_ids` run the same read: an aggregation is one row,
-    not the points it counted."""
+def test_query_returns_an_aggregation_as_one_row_and_query_ids_refuses_it():
+    """`query` returns an aggregation as its one row, not the points it
+    counted; `query_ids` returns row ids, which an aggregate's rows have none
+    of, so it refuses one rather than invent an id."""
     with _Db() as db:
         docs = _seed_docs_and_other(db)
-        assert docs.query("SELECT COUNT(*) FROM other") == [{"count": 2}]
-        rows = docs.query_ids("SELECT COUNT(*) FROM other")
-    assert len(rows) == 1
+        assert docs.query("SELECT COUNT(*) FROM kb") == [{"count": 2}]
+        with pytest.raises(ValueError, match="aggregation"):
+            docs.query_ids("SELECT COUNT(*) FROM kb")

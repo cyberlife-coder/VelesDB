@@ -8,8 +8,8 @@ use std::collections::HashMap;
 
 use crate::collection::query::{
     build_explain_analyze_dict, build_explain_dict, convert_params, parse_read_only_velesql,
-    parse_velesql, run_match_on, run_velesql_match, run_velesql_select, run_velesql_select_ids,
-    validate_query,
+    refuse_aggregation_ids, run_match_on, run_velesql_match, run_velesql_select,
+    run_velesql_select_ids, validate_query,
 };
 use crate::collection_helpers::core_err;
 use crate::graph_collection::PyGraphCollection;
@@ -131,17 +131,26 @@ impl PyGraphCollection {
     /// Returns:
     ///     Dict with tree, estimated_cost_ms, filter_strategy, index_used
     ///
-    /// Deliberately NOT routed through the read gate: EXPLAIN builds a plan
-    /// from the AST and never touches point data, so there is nothing for a
-    /// governance observer to scope or leak (`explain_analyze` is gated).
+    /// The statement is the one `query` would run: a write, a read of
+    /// another collection or a `FROM` naming one raises, and `DESCRIBE` /
+    /// `SHOW` raise "nothing to plan". The observer's read gate is not asked:
+    /// this plan is built from the AST alone and touches no stored data, so
+    /// there is nothing to scope or leak (`explain_analyze` is gated).
     #[pyo3(signature = (query_str))]
     fn explain(&self, py: Python<'_>, query_str: &str) -> PyResult<Py<PyAny>> {
-        let parsed = parse_velesql(query_str)?;
-        // The plan is this graph's, as `query` reads the statement: a read
-        // of another collection is refused (`velesql::scope_to_collection`).
-        let parsed = velesdb_core::velesql::scope_to_collection(&parsed, &self.name)
-            .map_err(core_err)?
-            .into_owned();
+        // The plan is of a read of this graph, as `query` runs it: a write,
+        // a read of another collection or a `FROM` naming one is refused
+        // (core's `Database::scope_handle_read`), and `DESCRIBE` / `SHOW`
+        // have nothing to plan (`velesql::ensure_plannable`).
+        let parsed = parse_read_only_velesql(query_str)?;
+        let parsed = self
+            .db
+            .scope_handle_read(&self.name, &parsed)
+            .and_then(|scoped| {
+                velesdb_core::velesql::ensure_plannable(&scoped)?;
+                Ok(scoped.into_owned())
+            })
+            .map_err(core_err)?;
         validate_query(&parsed)?;
         // GraphCollection does not expose the calibrated stats / indexed-field
         // set publicly; MATCH still reports a real strategy via from_match's
@@ -181,7 +190,8 @@ impl PyGraphCollection {
         // the plan step's calibrated statistics cannot be row-narrowed,
         // VELES-009), mirroring `Collection.explain_analyze`.
         let output = py.detach(move || {
-            velesdb_core::velesql::read_on_collection(&parsed, &self.name)
+            self.db
+                .scope_handle_read(&self.name, &parsed)
                 .and_then(|scoped| self.db.explain_analyze_query(&scoped, &rust_params))
                 .map_err(core_err)
         })?;
@@ -212,6 +222,7 @@ impl PyGraphCollection {
         // Gated facade routing, same rationale as `query()`; a scope filter is
         // AND-composed into the AST in core, so projected ids are pre-narrowed.
         run_velesql_select_ids(py, velesql, params, |q, p| {
+            refuse_aggregation_ids(q)?;
             self.db
                 .execute_handle_read(&self.name, q, p)
                 .map(velesdb_core::HandleRead::into_rows)

@@ -576,6 +576,11 @@ impl VectorCollection {
 
     /// Executes a parsed `VelesQL` query.
     ///
+    /// It reads this collection's rows alone: an aggregation (use
+    /// `execute_aggregate`), a scalar subquery, and a JOIN, a set-operation
+    /// operand or a MATCH `@collection` on another collection are refused
+    /// with `VELES-010` — run those through the `Database`.
+    ///
     /// # Errors
     ///
     /// - Returns an error if the query references missing fields or execution fails.
@@ -584,7 +589,8 @@ impl VectorCollection {
         query: &crate::velesql::Query,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<Vec<SearchResult>> {
-        let mut results = self.inner.execute_query(query, params)?;
+        let own = self.inner.own_read(query)?;
+        let mut results = self.inner.execute_query(&own, params)?;
         results.truncate(self.inner.runtime_max_results());
         Ok(results)
     }
@@ -685,6 +691,11 @@ impl VectorCollection {
 
     /// Executes a raw VelesQL string, parsing it before execution.
     ///
+    /// It reads this collection's rows alone: an aggregation (use
+    /// `execute_aggregate`), a scalar subquery, and a JOIN, a set-operation
+    /// operand or a MATCH `@collection` on another collection are refused
+    /// with `VELES-010` — run those through the `Database`.
+    ///
     /// # Errors
     ///
     /// - Returns an error if the SQL string cannot be parsed.
@@ -694,7 +705,9 @@ impl VectorCollection {
         sql: &str,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<Vec<SearchResult>> {
-        let mut results = self.inner.execute_query_str(sql, params)?;
+        let query = self.inner.query.query_cache.parse(sql)?;
+        let own = self.inner.own_read(&query)?;
+        let mut results = self.inner.execute_query(&own, params)?;
         results.truncate(self.inner.runtime_max_results());
         Ok(results)
     }
