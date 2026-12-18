@@ -46,13 +46,45 @@ def decode(data: bytes, where: "Path | str") -> str:
         raise UnreadableSource(where, f"is not UTF-8 (byte {error.start}: {error.reason})") from None
 
 
-def read_page(path: Path) -> str:
-    """The text of `path`, read as UTF-8 (a CRLF kept as it is written)."""
+#: A line end as a file writes it.
+LINE_END_RE = re.compile(r"\r\n|\r|\n")
+
+
+def _raw(path: Path) -> str:
+    """The text of `path`, read as UTF-8, its line ends as they are written."""
     try:
         data = path.read_bytes()
     except OSError as error:
         raise UnreadableSource(path, f"cannot be read ({error.strerror or error})") from None
-    return decode(data, path).replace("\r\n", "\n").replace("\r", "\n")
+    return decode(data, path)
+
+
+def read_page(path: Path) -> str:
+    """The text of `path`, read as UTF-8, each line end (CRLF, CR or LF)
+    read as LF, so a rule matches a page whatever its ends: `write_page`
+    writes each line back with the end it had."""
+    return LINE_END_RE.sub("\n", _raw(path))
+
+
+def with_line_ends(raw: str, text: str) -> str:
+    """`text` (LF ends) with the line ends of `raw`, the file it was read
+    from: line for line when it holds as many lines, else the end most of
+    `raw`'s lines have."""
+    ends = LINE_END_RE.findall(raw)
+    lines = text.split("\n")
+    if len(ends) != len(lines) - 1:
+        ends = [max(("\n", "\r\n", "\r"), key=ends.count)] * (len(lines) - 1)
+    return "".join(line + end for line, end in zip(lines, ends + [""]))
+
+
+def write_page(path: Path, text: str) -> bool:
+    """Write `text` (as `read_page` reads a page) to `path`, each line with
+    the end it has there, when it differs; whether it was written."""
+    raw = _raw(path)
+    if LINE_END_RE.sub("\n", raw) == text:
+        return False
+    path.write_bytes(with_line_ends(raw, text).encode("utf-8"))
+    return True
 
 
 #: The type each key a version tool reads must hold, by kind of document:

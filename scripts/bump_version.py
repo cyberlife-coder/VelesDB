@@ -646,8 +646,7 @@ def bump_file(path: Path, fmt: str, ver: str, date: "datetime.date") -> int:
     """Apply the format-specific rewrite. Returns number of replacements."""
     text0 = load_sources().read_page(path)
     text, n = _rewrite(text0, fmt, _Bump(path, ver, date))
-    if text != text0:
-        path.write_text(text, encoding="utf-8")
+    load_sources().write_page(path, text)
     return n
 
 
@@ -769,10 +768,9 @@ def _bump_targets(targets: "list[tuple[str, str]]", ver: str, date: "datetime.da
 
 
 def _write(texts: "dict[Path, str]") -> None:
-    """Each file whose text a release changed."""
+    """Each file whose text a release changed, each line with the end it had."""
     for path, text in texts.items():
-        if text != load_sources().read_page(path):
-            path.write_text(text, encoding="utf-8")
+        load_sources().write_page(path, text)
 
 
 def main() -> int:

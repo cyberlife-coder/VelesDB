@@ -1825,6 +1825,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   against the memory crate (`install-command-memory`), and `cargo add` and
   `npm install` besides. A floor or a marked line above the current version
   of its train is refused by the stamp guard on every shape and pin.
+- **A release keeps each file's line endings** (tooling, 2026-12-18). The
+  version tools read a CRLF or CR line end as LF, so a rule matches a page
+  whatever its ends; the bumpers wrote that text back, so a release turned
+  every CRLF file it touched into an LF one and its diff held every line.
+  `scripts/doc_sources.py` now writes each line back with the end it had
+  (`write_page`), so a release changes the version and nothing else.
 - **The version tools refuse a file they cannot read by its path, never
   with a traceback** (tooling, 2026-12-18). A page that is not UTF-8, a
   `server.json` that is not JSON and a manifest whose version is no version
