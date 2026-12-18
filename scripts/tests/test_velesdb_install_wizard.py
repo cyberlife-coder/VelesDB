@@ -206,6 +206,68 @@ class InteractiveUiTests(unittest.TestCase):
     def test_invalid_choice_reprompts(self):
         self.assertEqual(self._menu(["x", "9", "3"]), 0)
 
+    def _answered(self, answers, apply_statuses=("ok",)):
+        """The menu run on ANSWERS: (exit code, what it printed, apply_plan's mock)."""
+        buf = io.StringIO()
+        with unittest.mock.patch.object(mod, "apply_plan", return_value=list(apply_statuses)) as ap, \
+             contextlib.redirect_stdout(buf):
+            rc = self._menu(answers)
+        return rc, buf.getvalue(), ap
+
+    def test_every_quit_answer_quits_without_applying(self):
+        for answer in ("3", "q", "n", "", "  Q  ", "N"):
+            with self.subTest(answer=answer):
+                rc, _, ap = self._answered([answer])
+                self.assertEqual(rc, 0)
+                ap.assert_not_called()
+
+    def test_every_apply_answer_applies_with_the_flag_and_consent_prompts(self):
+        for answer in ("1", "y", "apply", " Apply ", "Y"):
+            with self.subTest(answer=answer):
+                rc, out, ap = self._answered([answer])
+                self.assertEqual(rc, 0)
+                self.assertEqual(ap.call_args.kwargs, {"dry": False, "yes": True, "confirm": mod._ask_yes_no})
+                self.assertIn("Application du plan :\n  - ok\n", out)
+
+    def test_a_failed_or_refused_apply_exits_1(self):
+        for status in ("cursor: FAILED — x", "cursor: REFUSED — y"):
+            with self.subTest(status=status):
+                self.assertEqual(self._answered(["1"], ["ok", status])[0], 1)
+
+    def test_json_by_name_shows_the_plan_and_asks_again(self):
+        rc, out, ap = self._answered(["JSON", "3"])
+        self.assertEqual(json.loads(out[out.index("{"):out.rindex("}") + 1]), self._plan())
+        self.assertEqual((rc, out.count("[1] Appliquer ce plan maintenant")), (0, 2))
+        ap.assert_not_called()
+
+    def test_an_invalid_answer_says_so_and_asks_again(self):
+        rc, out, _ = self._answered(["9", "3"])
+        self.assertEqual((rc, out.count("Choix invalide."), out.count("[4] Choisir")), (0, 1, 2))
+
+    def test_the_menu_lists_its_four_choices(self):
+        out = self._answered(["3"])[1]
+        self.assertEqual(out, "\n  [1] Appliquer ce plan maintenant\n  [2] Voir le plan en JSON\n"
+                              "  [3] Quitter sans rien changer (dry-run)\n"
+                              "  [4] Choisir le modèle d'embeddings (Ollama, local)\n")
+
+    def test_leaving_the_embeddings_menu_keeps_the_plan(self):
+        args = types.SimpleNamespace(port=18090, yes=False, home="/tmp/h", mode=None, no_cli_scan=True)
+        answers = iter(["4"])
+
+        def ask(*_a):
+            try:
+                return next(answers)
+            except StopIteration:
+                raise EOFError from None
+        plan = self._plan()
+        with unittest.mock.patch("builtins.input", side_effect=ask), contextlib.redirect_stdout(io.StringIO()), \
+             unittest.mock.patch.object(mod.wizard_embedder.Ops, "tags", return_value=None), \
+             unittest.mock.patch.object(mod, "build_plan") as bp, \
+             unittest.mock.patch.object(mod, "print_plan_pretty") as shown:
+            self.assertEqual(mod.interactive_menu(plan, args), 0)
+        bp.assert_not_called()
+        self.assertIs(shown.call_args.args[0], plan)
+
     def test_box_utf8_vs_ascii(self):
         utf = mod._box("Titre", ["ligne un", "deux"], color=False, enc="utf-8")
         asc = mod._box("Titre", ["ligne un", "deux"], color=False, enc="cp1252")
@@ -229,6 +291,112 @@ class InteractiveUiTests(unittest.TestCase):
         self.assertIn("linux/x86_64", out)
         self.assertIn("cursor", out)
         self.assertIn("stdio->http", out)
+
+
+class Console(io.StringIO):
+    """A console stream: a terminal or not, recording how it is reconfigured."""
+
+    def __init__(self, tty: bool = False, refuse: bool = False):
+        super().__init__()
+        self.tty, self.refuse, self.reconfigured = tty, refuse, None
+
+    def isatty(self) -> bool:
+        return self.tty
+
+    def reconfigure(self, **kwargs) -> None:
+        if self.refuse:
+            raise ValueError("cannot reconfigure")
+        self.reconfigured = kwargs
+
+
+class MainTests(unittest.TestCase):
+    """main's argument paths: what each flag runs, prints and exits with. The
+    plan is the one build_plan returns; each step it routes to is a mock."""
+
+    PLAN = {"proposed_mode": "stdio"}
+
+    def run_main(self, argv, tty: bool = False, statuses=("ok",)):
+        """main(ARGV) on a console that is a terminal or not: (exit code,
+        stdout, stderr, the mocks by name)."""
+        out, err, stdin = Console(tty), Console(), Console(tty)
+        with contextlib.ExitStack() as stack:
+            mocks = {name: stack.enter_context(unittest.mock.patch.object(mod, name, **kwargs)) for name, kwargs in (
+                ("build_plan", {"return_value": self.PLAN}), ("print_plan", {}), ("print_plan_pretty", {}),
+                ("interactive_menu", {"return_value": 7}), ("apply_plan", {"return_value": list(statuses)}))}
+            for name, stream in (("stdout", out), ("stderr", err), ("stdin", stdin)):
+                stack.enter_context(unittest.mock.patch.object(mod.sys, name, stream))
+            self.mocks = mocks
+            rc = mod.main(argv)
+        return rc, out.getvalue(), err.getvalue(), mocks
+
+    def test_flags_become_the_plan_s_inputs(self):
+        argv = ["--home", "/h", "--store", "/h/s", "--mode", "daemon", "--port", "65535", "--no-cli-scan",
+                "--embedder", "ollama", "--embedder-model", "bge-m3", "--ollama-url", "http://10.0.0.2:11434", "--json"]
+        mocks = self.run_main(argv)[3]
+        mocks["build_plan"].assert_called_once_with(Path("/h"), Path("/h/s"), "daemon", 65535, scan_cli=False,
+                                                    embedder=("ollama", "bge-m3"), ollama_url="http://10.0.0.2:11434")
+
+    def test_defaults_scan_the_home_and_its_store(self):
+        mocks = self.run_main(["--json"])[3]
+        mocks["build_plan"].assert_called_once_with(Path.home(), mod.DEFAULT_STORE, None, 18090, scan_cli=True,
+                                                    embedder=(None, None), ollama_url=None)
+
+    def test_json_prints_the_plan_and_applies_nothing(self):
+        rc, out, _, mocks = self.run_main(["--json"])
+        self.assertEqual((rc, json.loads(out)), (0, self.PLAN))
+        mocks["apply_plan"].assert_not_called()
+
+    def test_apply_prints_the_plan_then_each_status(self):
+        rc, out, _, mocks = self.run_main(["--apply", "--yes"], statuses=("a: ok", "b: ok"))
+        self.assertEqual((rc, out), (0, "Application du plan:\n  - a: ok\n  - b: ok\n"))
+        mocks["print_plan"].assert_called_once_with(self.PLAN)
+        mocks["apply_plan"].assert_called_once_with(self.PLAN, dry=False, yes=True)
+
+    def test_apply_exits_1_on_a_refusal(self):
+        self.assertEqual(self.run_main(["--apply"], statuses=("a: REFUSED — x",))[0], 1)
+
+    def test_dry_run_prints_the_plan_even_on_a_terminal(self):
+        for argv, tty in ((["--dry-run"], True), ([], False)):
+            with self.subTest(argv=argv, tty=tty):
+                rc, _, err, mocks = self.run_main(argv, tty=tty)
+                self.assertEqual(rc, 0)
+                mocks["print_plan"].assert_called_once_with(self.PLAN)
+                self.assertIn("(dry-run: --apply pour exécuter", err)
+                for step in ("interactive_menu", "apply_plan", "print_plan_pretty"):
+                    mocks[step].assert_not_called()
+
+    def test_a_terminal_gets_the_boxed_plan_and_the_menu(self):
+        rc, _, _, mocks = self.run_main(["--home", "/h"], tty=True)
+        self.assertEqual(rc, 7)
+        mocks["print_plan_pretty"].assert_called_once_with(self.PLAN)
+        plan, args = mocks["interactive_menu"].call_args.args
+        self.assertEqual((plan, args.home, args.yes), (self.PLAN, "/h", False))
+        mocks["print_plan"].assert_not_called()
+
+    def test_version_prints_the_build_and_its_signature(self):
+        with unittest.mock.patch.object(mod, "BUILD_SIGNATURE", "sig-1"):
+            rc, out, _, mocks = self.run_main(["--version", "--port", "0"])
+        self.assertEqual((rc, out), (0, f"velesdb-install-wizard {mod.__version__} — WiScale\nsignature: sig-1\n"))
+        mocks["build_plan"].assert_not_called()
+        with unittest.mock.patch.object(mod, "BUILD_SIGNATURE", None):
+            self.assertNotIn("signature", self.run_main(["--version"])[1])
+
+    def test_usage_errors_exit_2_before_any_plan(self):
+        for argv in (["--json", "--apply"], ["--port", "0"], ["--port", "65536"],
+                     ["--embedder", "hash", "--embedder-model", "bge-m3"], ["--ollama-url", "ftp://x"],
+                     ["--mode", "cluster"], ["--embedder", "openai"]):
+            with self.subTest(argv=argv):
+                with self.assertRaises(SystemExit) as cm:
+                    self.run_main(argv)
+                self.assertEqual(cm.exception.code, 2)
+                self.mocks["build_plan"].assert_not_called()
+
+    def test_the_console_streams_replace_what_they_cannot_encode(self):
+        out, err = Console(), Console(refuse=True)
+        with unittest.mock.patch.object(mod.sys, "stdout", out), unittest.mock.patch.object(mod.sys, "stderr", err), \
+             unittest.mock.patch.object(mod, "build_plan", return_value=self.PLAN):
+            self.assertEqual(mod.main(["--json"]), 0)
+        self.assertEqual((out.reconfigured, err.reconfigured), ({"errors": "replace"}, None))
 
 
 class AuditFixRegressionTests(unittest.TestCase):
