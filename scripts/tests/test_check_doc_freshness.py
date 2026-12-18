@@ -35,6 +35,7 @@ def _load_script() -> types.ModuleType:
 
 cdf = _load_script()
 import doc_sources  # noqa: E402  (a sibling module, on the path once the guard is loaded)
+from scripts.tests.doc_freshness_report_cases import RunCases, TrackedGuardCases  # noqa: E402,F401  (collected by discovery)
 
 WORKSPACE_VERSION = "4.0.0"
 MEMORY_VERSION = "0.11.1"
