@@ -263,6 +263,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   collapsing a one-node pattern with an unnamed node into one row: `MATCH
   (:Doc) RETURN *` has a row per `Doc`, as in core.
 
+- **BREAKING (VelesQL): a scalar subquery in a graph clause is refused
+  (`V010`)** (core, 2026-12-18). The database resolves the scalar subqueries
+  of a `SELECT` and of a write before the statement runs; one in a graph
+  clause — a MATCH `WHERE` or node property, a graph `MATCH (...)` predicate,
+  `SELECT EDGES`' `WHERE` — reached the graph engine unresolved, which
+  compared it with nothing: `MATCH (a) WHERE a.x = (SELECT MAX(x) FROM c)`
+  returned no row and `!=` returned every row, without reading `c` or asking
+  the read gate for it, while `Query::read_collections()` listed `c`. After:
+  the statement is refused at validation (`SubqueryNotExecutable`), naming
+  the collection the subquery reads, before any row is read — on
+  `Database::execute_query`, a handle's `query` / `match_query` and REST
+  `/match` alike. Migration from 8.2.0: run the subquery as its own `SELECT`
+  and pass its value as a parameter (`WHERE a.x = $max`).
+
 - **BREAKING (Python): the three `GraphStore` traversals take one calling
   form** (python, 2026-12-14). `traverse_bfs` and `traverse_dfs` were
   keyword-only (`source=`, `max_depth=`, …) while `traverse_bfs_streaming`
@@ -1717,6 +1731,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file. Anything else is now a usage error (exit 2).
 
 ### Fixed
+
+- **VelesQL: a subquery in a `UNION` / `INTERSECT` / `EXCEPT` operand is
+  resolved and gated** (core, 2026-12-18). The subquery resolver walked the
+  first `SELECT` alone, so `SELECT … FROM a UNION SELECT … FROM b WHERE x <
+  (SELECT MIN(x) FROM c)` left its operand's subquery unresolved — the operand
+  matched no row — and the read gate was not asked for `c`. After: each
+  operand's subqueries are resolved in that operand's scope, and the gate,
+  the resolver and `Query::read_collections()` walk the same sites (one
+  exhaustive walk, `Query::read_sites`), so the collections the gate is
+  asked for are the ones `read_collections()` lists. A plan-only
+  `Database::explain_query` asks the gate for every collection the
+  statement reads — operands and subqueries included — before it plans on
+  their statistics.
 
 - **VelesQL: a filtered `NEAR` returns every match its `LIMIT` allows**
   (core, 2026-12-18). A filter passing few rows lost matches: with 6 of

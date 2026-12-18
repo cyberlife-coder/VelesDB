@@ -109,8 +109,9 @@ fn a_match_lists_its_annotations_and_subqueries() {
     }
 }
 
-/// `SELECT EDGES` reads its collection's edges, however it is written. A
-/// write's own target is not a read; what its subqueries read is.
+/// `SELECT EDGES` reads its collection's edges, however it is written, and
+/// a `DESCRIBE` the collection it describes. A write's own target is not a
+/// read; what its subqueries read is.
 #[test]
 fn edges_are_read_and_a_write_lists_what_its_subqueries_read() {
     for (statement, expected) in [
@@ -126,7 +127,7 @@ fn edges_are_read_and_a_write_lists_what_its_subqueries_read() {
             &["other"],
         ),
         ("SHOW COLLECTIONS", &[]),
-        ("DESCRIBE COLLECTION other", &[]),
+        ("DESCRIBE COLLECTION other", &["other"]),
     ] {
         assert_eq!(reads(statement), expected, "{statement}");
     }

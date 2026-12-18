@@ -161,13 +161,17 @@ fn test_the_statement_an_explain_carries_is_retargeted() {
     assert_eq!(base_side(&inner.select), "other");
 }
 
+/// `SHOW COLLECTIONS` reads no collection and is read as written; a
+/// `DESCRIBE` reads the collection it describes: its own as written,
+/// another refused.
 #[test]
-fn test_show_and_describe_are_read_as_written() {
-    for statement in ["SHOW COLLECTIONS", "DESCRIBE COLLECTION other"] {
+fn test_show_is_read_as_written_and_describe_reads_its_collection() {
+    for statement in ["SHOW COLLECTIONS", "DESCRIBE COLLECTION docs"] {
         let query = parse(statement);
         let scoped = read_on_collection(&query, "docs").expect("test: a read");
         assert!(matches!(scoped, Cow::Borrowed(_)), "{statement}");
     }
+    refused_for_reading("DESCRIBE COLLECTION other", "other");
 }
 
 /// A MATCH walks the handle's collection — the engine reads a statement's

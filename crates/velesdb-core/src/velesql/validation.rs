@@ -6,10 +6,10 @@
 //! `validation_match_order.rs`, to keep each file under the 500 NLOC limit.
 
 use super::ast::{
-    ArithmeticExpr, Condition, DmlStatement, IntrospectionStatement, OrderByExpr, Query,
-    SelectColumns,
+    ArithmeticExpr, Condition, IntrospectionStatement, OrderByExpr, Query, SelectColumns,
 };
 use super::error::{ParseError, ParseErrorKind};
+use super::validation_subquery::{reject_graph_subqueries, reject_subqueries};
 
 // Re-export types so that existing `use crate::velesql::validation::*` paths
 // continue to work without changes.
@@ -54,8 +54,9 @@ impl QueryValidator {
             Self::validate_with_config(explained, config)?;
         }
 
-        // Subqueries parse but are not executable; reject them in any WHERE
-        // clause (SELECT, compound operands, or DML) before further validation.
+        // The scalar subqueries the database cannot resolve — a correlated
+        // one, one in a graph clause — before any other rule
+        // (`validation_subquery.rs`).
         reject_subqueries(query)?;
 
         if let Some(ref match_clause) = query.match_clause {
@@ -115,13 +116,17 @@ impl QueryValidator {
     ///
     /// # Errors
     ///
-    /// Returns [`ValidationErrorKind::UnsupportedMatchOrderBy`] (`V015`) for
+    /// Returns [`ValidationErrorKind::SubqueryNotExecutable`] (`V010`) for a
+    /// scalar subquery in the clause, which no MATCH runs
+    /// (`validation_subquery.rs`),
+    /// [`ValidationErrorKind::UnsupportedMatchOrderBy`] (`V015`) for
     /// an `ORDER BY` the MATCH executor cannot sort by (the rule lives in
     /// `validation_match_order.rs`), and
     /// [`ValidationErrorKind::UnsupportedMatchPredicate`] (`V021`) for a
     /// vector or graph predicate in its `WHERE` that no MATCH runs
     /// (`validation_match_where.rs`).
     pub fn validate_match_clause(clause: &super::MatchClause) -> Result<(), ValidationError> {
+        reject_graph_subqueries(&clause.read_sites())?;
         super::validation_match_order::validate_match_order_by(clause)?;
         super::validation_match_where::match_near(clause).map(|_| ())
     }
@@ -560,71 +565,6 @@ fn requires_select_validation(query: &Query) -> bool {
         && !query.is_train()
         && !query.is_introspection_query()
         && !query.is_admin_query()
-}
-
-/// Rejects **correlated** subqueries in any WHERE or HAVING clause.
-///
-/// Scalar (non-correlated) subqueries are now executed and substituted as
-/// literals before validation runs (EPIC-039), so a well-formed predicate like
-/// `WHERE price > (SELECT AVG(price) FROM products)` is accepted. A *correlated*
-/// subquery (one referencing an outer column) is not yet executable and is
-/// rejected here so it never silently evaluates to NULL.
-fn reject_subqueries(query: &Query) -> Result<(), ValidationError> {
-    let in_where = where_clauses(query)
-        .iter()
-        .any(|(scope, cond)| cond.has_correlated_subquery(scope));
-    if in_where || query.has_correlated_having_subquery() {
-        return Err(ValidationError::new(
-            ValidationErrorKind::SubqueryNotExecutable,
-            None,
-            "subquery",
-            "correlated subqueries (referencing an outer column) are not supported; \
-             rewrite the predicate without a reference to the outer query",
-        ));
-    }
-    Ok(())
-}
-
-/// Collects every WHERE clause in the query — the main SELECT, compound operands
-/// (UNION/INTERSECT/EXCEPT), and DML statements (UPDATE/DELETE/SELECT EDGES) —
-/// each paired with its **outer-table scope** (the names a nested subquery would
-/// have to reference to be correlated).
-fn where_clauses(query: &Query) -> Vec<(Vec<&str>, &Condition)> {
-    let mut clauses: Vec<(Vec<&str>, &Condition)> = query
-        .select
-        .where_clause
-        .as_ref()
-        .map(|c| (query.select.outer_table_scope(), c))
-        .into_iter()
-        .collect();
-    if let Some(ref compound) = query.compound {
-        clauses.extend(compound.operations.iter().filter_map(|(_, stmt)| {
-            stmt.where_clause
-                .as_ref()
-                .map(|c| (stmt.outer_table_scope(), c))
-        }));
-    }
-    clauses.extend(dml_where_clauses(query.dml.as_ref()));
-    clauses
-}
-
-/// Returns the WHERE clauses carried by a DML statement, each paired with the
-/// target table as its outer-table scope.
-fn dml_where_clauses(dml: Option<&DmlStatement>) -> Vec<(Vec<&str>, &Condition)> {
-    match dml {
-        Some(DmlStatement::Update(u)) => u
-            .where_clause
-            .iter()
-            .map(|c| (vec![u.table.as_str()], c))
-            .collect(),
-        Some(DmlStatement::Delete(d)) => vec![(vec![d.table.as_str()], &d.where_clause)],
-        Some(DmlStatement::SelectEdges(s)) => s
-            .where_clause
-            .iter()
-            .map(|c| (vec![s.collection.as_str()], c))
-            .collect(),
-        _ => Vec::new(),
-    }
 }
 
 /// Returns `Ok(())` if there are no LET bindings, otherwise rejects.

@@ -179,7 +179,9 @@ A `(SELECT ...)` in a value position is executed and substituted as a literal
 before the outer query runs. It must return exactly one row and one column
 (0 rows -> `NULL`; more rows/columns -> `VELES-010`). A subquery referencing one
 of the outer query's tables/aliases is **correlated** and rejected (V010); a
-dotted **payload path** like `meta.cat` is *not* a correlation.
+dotted **payload path** like `meta.cat` is *not* a correlation. A subquery in a
+graph clause (a `MATCH` `WHERE` or node property, `SELECT EDGES`' `WHERE`) is
+rejected too (V010): pass its value as a parameter.
 
 ```sql
 -- Aggregate subquery in WHERE

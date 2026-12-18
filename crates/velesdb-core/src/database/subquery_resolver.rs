@@ -6,7 +6,10 @@
 //! query is validated and executed, this module walks the AST, executes each
 //! inner `SELECT`, reduces it to a single row / single column scalar, and
 //! substitutes the resulting literal in place. The downstream filter,
-//! aggregation, and DML paths then see only literals.
+//! aggregation, and DML paths then see only literals. A compound statement's
+//! `UNION` / `INTERSECT` / `EXCEPT` operands are walked too, each in its own
+//! scope, and which subqueries there are is read from the one walk the read
+//! gate and `Query::read_collections` share (`Query::read_sites`).
 //!
 //! Cardinality contract:
 //! - **> 1 row** or **> 1 column** -> [`Error::Query`] with a cardinality message.
@@ -18,7 +21,8 @@
 use std::collections::HashMap;
 
 use crate::velesql::{
-    Condition, DmlStatement, HavingClause, Query, SelectColumns, Subquery, Value,
+    Condition, DmlStatement, HavingClause, Query, ReadSite, SelectColumns, SelectStatement,
+    Subquery, Value,
 };
 use crate::{Error, Result};
 
@@ -68,14 +72,38 @@ impl Database {
         outer_tables: &[&str],
         decisions: &GateDecisions,
     ) -> Result<()> {
-        if let Some(cond) = query.select.where_clause.as_mut() {
-            self.rewrite_condition(cond, params, depth, outer_tables, decisions)?;
-        }
-        if let Some(having) = query.select.having.as_mut() {
-            self.rewrite_having(having, params, depth, outer_tables, decisions)?;
-        }
+        self.rewrite_select_subqueries(&mut query.select, params, depth, outer_tables, decisions)?;
         if let Some(dml) = query.dml.as_mut() {
             self.rewrite_dml(dml, params, depth, decisions)?;
+        }
+        // Each set-operation operand is a SELECT of its own: its subqueries
+        // are resolved against its own scope, as the first SELECT's are.
+        for (_, operand) in query.compound.iter_mut().flat_map(|c| &mut c.operations) {
+            let scope: Vec<String> = operand
+                .outer_table_scope()
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect();
+            let scope: Vec<&str> = scope.iter().map(String::as_str).collect();
+            self.rewrite_select_subqueries(operand, params, depth, &scope, decisions)?;
+        }
+        Ok(())
+    }
+
+    /// Rewrites the subquery leaves of one SELECT's `WHERE` and `HAVING`.
+    fn rewrite_select_subqueries(
+        &self,
+        select: &mut SelectStatement,
+        params: &HashMap<String, serde_json::Value>,
+        depth: u32,
+        outer_tables: &[&str],
+        decisions: &GateDecisions,
+    ) -> Result<()> {
+        if let Some(cond) = select.where_clause.as_mut() {
+            self.rewrite_condition(cond, params, depth, outer_tables, decisions)?;
+        }
+        if let Some(having) = select.having.as_mut() {
+            self.rewrite_having(having, params, depth, outer_tables, decisions)?;
         }
         Ok(())
     }
@@ -264,56 +292,27 @@ impl Database {
     }
 }
 
-/// Returns `true` if any WHERE/HAVING/DML site of `query` carries a **scalar
-/// (non-correlated)** subquery that this module can resolve.
+/// Returns `true` if `query` carries a scalar subquery this module
+/// resolves, and none it must leave to the validator.
 ///
-/// Correlated subqueries are excluded: they are left in place for the validator
-/// to reject (V010), and excluding them here keeps `resolve_subqueries` from
-/// returning `Some` (and recursing) when nothing is actually resolvable.
+/// Found by the one walk of what a statement reads ([`Query::read_sites`]):
+/// a subquery in the `WHERE` or `HAVING` of the statement or of any
+/// set-operation operand, or in a DML statement's values or `WHERE`, not
+/// inside another subquery (its own resolution reaches that one). A
+/// correlated one, or one in a graph clause, is left in place for the
+/// validator to reject (V010), so its presence keeps `resolve_subqueries`
+/// from resolving — and gating — the others of a statement that is refused
+/// anyway. The statement an `EXPLAIN` carries is planned, not run.
 fn query_has_resolvable_subquery(query: &Query) -> bool {
-    let scope = query.select.outer_table_scope();
-    let where_resolvable = query
-        .select
-        .where_clause
-        .as_ref()
-        .is_some_and(|c| condition_has_resolvable_subquery(c, &scope));
-    where_resolvable
-        || having_has_resolvable_subquery(query)
-        || dml_has_resolvable_subquery(query.dml.as_ref())
-}
-
-/// Returns `true` if `query` has a scalar (non-correlated) HAVING subquery.
-fn having_has_resolvable_subquery(query: &Query) -> bool {
-    query.has_having_subquery() && !query.has_correlated_having_subquery()
-}
-
-/// Returns `true` if a condition carries a scalar subquery that is *not*
-/// genuinely correlated against `outer_tables` (and so can be resolved).
-fn condition_has_resolvable_subquery(cond: &Condition, outer_tables: &[&str]) -> bool {
-    cond.has_subquery() && !cond.has_correlated_subquery(outer_tables)
-}
-
-/// Returns `true` if a DML statement carries a scalar (non-correlated) subquery
-/// in an INSERT/UPSERT row, an UPDATE assignment, or an UPDATE/DELETE `WHERE`
-/// clause. Value-position DML subqueries cannot be correlated (no outer row
-/// scope); `WHERE`-clause subqueries must be non-correlated to be resolvable.
-fn dml_has_resolvable_subquery(dml: Option<&DmlStatement>) -> bool {
-    match dml {
-        Some(DmlStatement::Insert(s) | DmlStatement::Upsert(s)) => {
-            s.rows.iter().any(|row| row.iter().any(Value::is_subquery))
-        }
-        Some(DmlStatement::Update(s)) => {
-            let scope = [s.table.as_str()];
-            s.assignments.iter().any(|a| a.value.is_subquery())
-                || s.where_clause
-                    .as_ref()
-                    .is_some_and(|c| condition_has_resolvable_subquery(c, &scope))
-        }
-        Some(DmlStatement::Delete(s)) => {
-            condition_has_resolvable_subquery(&s.where_clause, &[s.table.as_str()])
-        }
-        _ => false,
+    if query.introspection.is_some() {
+        return false;
     }
+    let verdicts: Vec<bool> = query
+        .read_sites()
+        .iter()
+        .filter_map(ReadSite::resolvable_subquery)
+        .collect();
+    !verdicts.is_empty() && verdicts.iter().all(|&resolvable| resolvable)
 }
 
 /// Identifies the single projected column of a non-aggregate scalar subquery.

@@ -212,8 +212,9 @@ fn test_explain_query_names_a_missing_select_edges_collection() {
 }
 
 /// A scalar subquery is a read of its own, run before the statement that
-/// carries it is planned: a plan-only `EXPLAIN` neither runs it, asks the
-/// gate about it, nor resolves its collection. The read does all three.
+/// carries it is planned: a plan-only `EXPLAIN` neither runs it nor
+/// resolves its collection — it only asks the gate about that collection,
+/// as about every collection the statement reads. The read runs it.
 #[test]
 fn test_explain_query_leaves_a_scalar_subquery_to_the_read() {
     let dir = tempdir().unwrap();

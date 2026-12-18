@@ -117,6 +117,7 @@ mod pattern_match;
 mod quality_route;
 mod query_vectors;
 mod read_collections;
+pub(crate) use read_collections::ReadSite;
 mod score_context;
 mod set_operation;
 mod side_qualifier;
@@ -180,6 +181,9 @@ mod validation_near;
 mod validation_near_tests;
 #[cfg(test)]
 mod validation_parity_tests;
+mod validation_subquery;
+#[cfg(test)]
+mod validation_subquery_tests;
 #[cfg(test)]
 mod validation_tests;
 mod validation_types;

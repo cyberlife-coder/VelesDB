@@ -22,10 +22,15 @@
 //!   run it unscoped — what the server's graph endpoints and the Python
 //!   binding already answer.
 //!
-//! Scalar subqueries are not decided here: they are resolved before the
+//! What a statement reads is one walk's answer, [`Query::read_sites`] —
+//! the same walk [`Query::read_collections`] lists and the scalar-subquery
+//! resolver finds its subqueries by — so the gate decides exactly the
+//! collections a statement is listed as reading. An executing statement's
+//! scalar subqueries are not decided here: they are resolved before the
 //! statement reaches the gate, each through [`Database::execute_query`] or
 //! [`Database::execute_aggregate`], so each one is decided by its own
-//! collection's answer.
+//! collection's answer. A plan-only `EXPLAIN` decides them here, unscoped,
+//! with every other collection the statement reads.
 //!
 //! However a statement reaches a collection, the observer is consulted about
 //! each `(collection, operation)` **once per statement** (issue #2588): a
@@ -40,7 +45,7 @@ use std::collections::HashMap;
 
 use crate::observer::{AccessScope, QueryOperationKind};
 use crate::velesql::{
-    CompoundQuery, Condition, DmlStatement, IntrospectionStatement, Query, SelectStatement,
+    CompoundQuery, Condition, IntrospectionStatement, Query, ReadSite, SelectStatement,
 };
 use crate::{Error, Result};
 
@@ -252,94 +257,119 @@ impl Database {
     ) -> Result<AuthorizedQuery<'q>> {
         let target = crate::velesql::collection_target(query, params)?;
         let admitted = |query| AuthorizedQuery { query, target };
-        if self.observer.is_none() {
-            return Ok(admitted(Cow::Borrowed(query))); // zero-overhead fast path
-        }
-        self.authorize_select_edges(query, decisions)?;
-        if let Some(intro) = &query.introspection {
-            self.authorize_introspection(intro, params, decisions)?;
-        }
-        if !Self::is_read_path(query) {
-            return Ok(admitted(Cow::Borrowed(query)));
-        }
-        if query.is_match_query() {
-            self.authorize_match(query, target, decisions)?;
+        // No observer: the zero-overhead fast path.
+        if self.observer.is_none() || self.decided_unscoped(query, params, target, decisions)? {
             return Ok(admitted(Cow::Borrowed(query)));
         }
         self.authorize_select(query, target, decisions)
             .map(admitted)
     }
 
-    /// A `MATCH` traverses its target and reads every `@collection` its nodes
-    /// name; none of these reads has a row filter a scope could join, so each
-    /// must be allowed unscoped.
-    fn authorize_match(
+    /// Decides a statement no scope narrows — the statement an `EXPLAIN`
+    /// carries, a statement off the read path (its sites only), a `MATCH` —
+    /// and says whether it did: `false` leaves a `SELECT` to
+    /// [`Self::authorize_select`], which narrows it.
+    fn decided_unscoped(
         &self,
         query: &Query,
+        params: &Params,
+        target: Option<&str>,
+        decisions: &GateDecisions,
+    ) -> Result<bool> {
+        if let Some(IntrospectionStatement::Explain(inner)) = &query.introspection {
+            self.authorize_unscoped_statement(inner, params, decisions)?;
+        } else if !Self::is_read_path(query) {
+            self.authorize_sites(query, false, decisions)?;
+        } else if query.is_match_query() {
+            self.authorize_match_target(target, decisions)?;
+            self.authorize_sites(query, false, decisions)?;
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// A `MATCH` traverses its target with no row filter a scope could
+    /// join: it must be allowed unscoped.
+    fn authorize_match_target(
+        &self,
         target: Option<&str>,
         decisions: &GateDecisions,
     ) -> Result<()> {
-        self.authorize_match_clause(target, query.match_clause.as_ref(), decisions)
+        if let Some(name) = target {
+            let graph = QueryOperationKind::GraphTraversal;
+            self.require_unscoped(name, graph, "MATCH queries", decisions)?;
+        }
+        Ok(())
     }
 
-    /// The MATCH gate itself, for a statement or a bare clause (REST
-    /// `/match`, see `match_query`): the target, then every `@collection`
-    /// a node names, each allowed unscoped.
+    /// The MATCH gate for a bare clause (REST `/match`, see `match_query`):
+    /// the target, then every `@collection` a node names
+    /// ([`crate::velesql::MatchClause::read_sites`]), each allowed unscoped.
     pub(super) fn authorize_match_clause(
         &self,
         target: Option<&str>,
         clause: Option<&crate::velesql::MatchClause>,
         decisions: &GateDecisions,
     ) -> Result<()> {
-        let graph = QueryOperationKind::GraphTraversal;
-        if let Some(name) = target {
-            self.require_unscoped(name, graph, "MATCH queries", decisions)?;
-        }
-        let annotated = clause
-            .into_iter()
-            .flat_map(|clause| clause.patterns.iter())
-            .flat_map(|pattern| pattern.nodes.iter())
-            .filter_map(|node| node.collection.as_deref());
-        for name in annotated {
-            self.require_unscoped(name, graph, "MATCH @collection enrichment", decisions)?;
+        self.authorize_match_target(target, decisions)?;
+        for site in clause.iter().flat_map(|clause| clause.read_sites()) {
+            self.authorize_site(&site, false, decisions)?;
         }
         Ok(())
     }
 
+    /// Decides every read `query` makes that has no scope channel, each
+    /// site of the one walk that lists what a statement reads
+    /// ([`Query::read_sites`], also behind [`Query::read_collections`]):
+    /// a JOIN's secondary collection, a MATCH `@collection`, `SELECT EDGES`,
+    /// a `DESCRIBE` — and, `plan_only`, each set-operation operand and each
+    /// scalar subquery, whose statistics a plan reads and never row-narrows.
+    /// An executing statement's own target and operands take their scope
+    /// in [`Self::authorize_select`], and each scalar subquery is decided as
+    /// it is resolved, before the statement runs.
+    ///
     /// A `DESCRIBE COLLECTION` reads a collection's metadata — its
-    /// `point_count` and type — and a plan-only `EXPLAIN` reads its
-    /// statistics. Both are reads the gate decides like any other: a denial
-    /// refuses them, and a scope, with no row to narrow, refuses them too
-    /// rather than leak the unscoped count. `SHOW COLLECTIONS` names the
-    /// collections only — no per-collection data — so it is not consulted.
-    /// Threat model: it does leak name *existence* (a caller learns a
-    /// collection exists even when its reads are denied) — the accepted leak
-    /// every `list`/`SHOW` surface shares; a policy that must hide existence
-    /// denies at the transport, not at this gate.
-    fn authorize_introspection(
+    /// `point_count` and type — and a scope, with no row to narrow, refuses
+    /// it rather than leak the unscoped count. `SHOW COLLECTIONS` names the
+    /// collections only and reads none. Threat model: it does leak name
+    /// *existence* (a caller learns a collection exists even when its reads
+    /// are denied) — the accepted leak every `list`/`SHOW` surface shares;
+    /// a policy that must hide existence denies at the transport.
+    fn authorize_sites(
         &self,
-        stmt: &IntrospectionStatement,
-        params: &Params,
+        query: &Query,
+        plan_only: bool,
         decisions: &GateDecisions,
     ) -> Result<()> {
-        match stmt {
-            IntrospectionStatement::DescribeCollection(desc) => self.require_unscoped(
-                &desc.name,
-                QueryOperationKind::Select,
-                "DESCRIBE COLLECTION",
-                decisions,
-            ),
-            IntrospectionStatement::Explain(inner) => {
-                self.authorize_unscoped_statement(inner, params, decisions)
+        for site in query.read_sites() {
+            self.authorize_site(&site, plan_only, decisions)?;
+        }
+        Ok(())
+    }
+
+    /// One site of [`Self::authorize_sites`], allowed unscoped when it has
+    /// no scope channel ([`unscoped_read`]).
+    fn authorize_site(
+        &self,
+        site: &ReadSite<'_>,
+        plan_only: bool,
+        decisions: &GateDecisions,
+    ) -> Result<()> {
+        match unscoped_read(site, plan_only) {
+            Some((operation, what)) => {
+                self.require_unscoped(site.collection(), operation, what, decisions)
             }
-            IntrospectionStatement::ShowCollections => Ok(()),
+            None => Ok(()),
         }
     }
 
     /// Decides every collection `query` reads with no scope channel — a
     /// plan-only `EXPLAIN`'s calibrated statistics cannot be row-narrowed, so
-    /// a scope refuses the statement rather than leak them. Subqueries the
-    /// statement carries are irrelevant here: the plan never executes them.
+    /// a scope refuses the statement rather than leak them: its target, and
+    /// every site [`Self::authorize_sites`] decides for a plan, scalar
+    /// subqueries included — the statement reads them, though the plan does
+    /// not run them.
     ///
     /// `pub(super)` so the sibling `query_engine` module can route the public
     /// [`Database::explain_query`] facade through the same decision —
@@ -351,58 +381,20 @@ impl Database {
         params: &Params,
         decisions: &GateDecisions,
     ) -> Result<()> {
-        self.authorize_select_edges(query, decisions)?;
-        if !Self::is_read_path(query) {
-            return Ok(());
+        if Self::is_read_path(query) {
+            let target = crate::velesql::collection_target(query, params)?;
+            if query.is_match_query() {
+                self.authorize_match_target(target, decisions)?;
+            } else if let Some(name) = target {
+                self.require_unscoped(
+                    name,
+                    derive_operation_kind(query),
+                    "a plan-only EXPLAIN",
+                    decisions,
+                )?;
+            }
         }
-        let target = crate::velesql::collection_target(query, params)?;
-        if query.is_match_query() {
-            return self.authorize_match(query, target, decisions);
-        }
-        if let Some(name) = target {
-            self.require_unscoped(
-                name,
-                derive_operation_kind(query),
-                "a plan-only EXPLAIN",
-                decisions,
-            )?;
-        }
-        self.authorize_joins(&query.select, decisions)?;
-        self.authorize_compound_operands_unscoped(query, decisions)
-    }
-
-    /// A `SELECT EDGES` traverses its collection, with no row filter a scope
-    /// could join: it must be allowed unscoped.
-    fn authorize_select_edges(&self, query: &Query, decisions: &GateDecisions) -> Result<()> {
-        if let Some(DmlStatement::SelectEdges(stmt)) = &query.dml {
-            let graph = QueryOperationKind::GraphTraversal;
-            self.require_unscoped(&stmt.collection, graph, "SELECT EDGES", decisions)?;
-        }
-        Ok(())
-    }
-
-    /// Each set-operation operand of a plan-only statement — its joins and
-    /// its own collection — allowed unscoped
-    /// ([`Self::authorize_unscoped_statement`]).
-    fn authorize_compound_operands_unscoped(
-        &self,
-        query: &Query,
-        decisions: &GateDecisions,
-    ) -> Result<()> {
-        let Some(compound) = query.compound.as_ref() else {
-            return Ok(());
-        };
-        for (_, operand) in &compound.operations {
-            self.authorize_joins(operand, decisions)?;
-            let operation = derive_select_operation_kind(operand);
-            self.require_unscoped(
-                &operand.from,
-                operation,
-                "a set-operation operand",
-                decisions,
-            )?;
-        }
-        Ok(())
+        self.authorize_sites(query, true, decisions)
     }
 
     /// A SELECT reads its target, each set-operation operand, and the
@@ -425,7 +417,7 @@ impl Database {
                 narrow_where(&mut owned.select.where_clause, filter);
             }
         }
-        self.authorize_joins(&query.select, decisions)?;
+        self.authorize_sites(query, false, decisions)?;
         self.authorize_operands(query, &mut scoped, decisions)?;
         Ok(scoped.map_or(Cow::Borrowed(query), Cow::Owned))
     }
@@ -460,8 +452,8 @@ impl Database {
         Ok(())
     }
 
-    /// The observer's answer for each set-operation operand, in order, once
-    /// each operand's JOINs are allowed.
+    /// The observer's answer for each set-operation operand, in order (its
+    /// JOINs were allowed with every other site, [`Self::authorize_sites`]).
     fn operand_filters(
         &self,
         compound: &CompoundQuery,
@@ -469,7 +461,6 @@ impl Database {
     ) -> Result<Vec<Option<Condition>>> {
         let mut filters = Vec::with_capacity(compound.operations.len());
         for (_, operand) in &compound.operations {
-            self.authorize_joins(operand, decisions)?;
             let operation = derive_select_operation_kind(operand);
             let filter = self.scope_filter(&operand.from, operation, decisions)?;
             if let Some(filter) = &filter {
@@ -478,22 +469,6 @@ impl Database {
             filters.push(filter);
         }
         Ok(filters)
-    }
-
-    /// A JOIN merges its secondary collection's payloads into each row, and
-    /// none of its strategies filters that side, so the secondary collection
-    /// must be allowed unscoped.
-    fn authorize_joins(&self, select: &SelectStatement, decisions: &GateDecisions) -> Result<()> {
-        for join in &select.joins {
-            let select_read = QueryOperationKind::Select;
-            self.require_unscoped(
-                &join.table,
-                select_read,
-                "a JOIN's secondary collection",
-                decisions,
-            )?;
-        }
-        Ok(())
     }
 
     /// [`read_gate_raw`](Self::read_gate_raw) behind the statement memo: the
@@ -563,4 +538,35 @@ impl Database {
             .ok_or_else(|| Error::Query(missing.to_string()))?;
         self.resolve_collection(name)
     }
+}
+
+/// How a site with no scope channel is read, and what a refusal names it:
+/// a JOIN's secondary collection, a MATCH `@collection`, `SELECT EDGES`, a
+/// `DESCRIBE` — and, `plan_only`, a set-operation operand or a scalar
+/// subquery, whose statistics a plan reads. `None` for a site the
+/// executing statement scopes itself (its target, operands and subqueries).
+fn unscoped_read(
+    site: &ReadSite<'_>,
+    plan_only: bool,
+) -> Option<(QueryOperationKind, &'static str)> {
+    let read = match site {
+        ReadSite::Join(_) => (QueryOperationKind::Select, "a JOIN's secondary collection"),
+        ReadSite::MatchNode(_) => (
+            QueryOperationKind::GraphTraversal,
+            "MATCH @collection enrichment",
+        ),
+        ReadSite::SelectEdges(_) => (QueryOperationKind::GraphTraversal, "SELECT EDGES"),
+        ReadSite::Describe(_) => (QueryOperationKind::Select, "DESCRIBE COLLECTION"),
+        ReadSite::Operand(operand) => (
+            derive_select_operation_kind(operand),
+            "a set-operation operand",
+        ),
+        ReadSite::Subquery { subquery, .. } => (
+            derive_select_operation_kind(&subquery.select),
+            "a plan-only EXPLAIN's subquery",
+        ),
+        ReadSite::Target(_) => return None,
+    };
+    let scoped = matches!(site, ReadSite::Operand(_) | ReadSite::Subquery { .. });
+    (plan_only || !scoped).then_some(read)
 }

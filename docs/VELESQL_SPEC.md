@@ -1286,6 +1286,12 @@ an `IN (...)` list is a scalar like any other: `id IN ((SELECT MAX(id) FROM t))`
   the inner `(SELECT AVG(x) FROM s WHERE orders.id = 5)`). A dotted reference is
   only correlated when its prefix names an outer table/alias; a payload path such
   as `meta.cat` is not. Rewrite without the outer reference.
+- **A subquery in a graph clause** — a `MATCH` `WHERE` or node property, a
+  graph `MATCH` predicate in a `WHERE`, `SELECT EDGES`' `WHERE`. The graph
+  engine runs no subquery: it used to compare the unresolved subquery with
+  nothing (`=` never held, `!=` always did) without reading the collection it
+  names. Run the subquery as its own `SELECT` and pass its value as a
+  parameter.
 
 > **Surface note.** Scalar subqueries are resolved in `velesdb-core`, so the
 > REST `/query` endpoint and the CLI REPL support them. **WASM** uses a separate
