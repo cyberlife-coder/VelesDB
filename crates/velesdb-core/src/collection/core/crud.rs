@@ -232,11 +232,13 @@ impl Collection {
     }
 
     /// Valid sparse index names (they reach the filesystem, see
-    /// [`Self::validate_vector_upsert_batch`]) and finite sparse weights.
+    /// [`Self::validate_vector_upsert_batch`]), one value per index, and
+    /// finite sparse weights.
     pub(super) fn validate_sparse_vectors(point: &Point) -> Result<()> {
         if let Some(sv_map) = &point.sparse_vectors {
             for (name, vector) in sv_map {
                 crate::validation::validate_sparse_index_name(name)?;
+                crate::validation::validate_sparse_vector_is_paired(vector)?;
                 crate::validation::validate_sparse_vector_is_finite(vector)?;
             }
         }

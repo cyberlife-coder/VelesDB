@@ -1700,6 +1700,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one scratch `HOME` with every variable that moves a client's config unset, so
   no test reads the developer's own configs.
 
+- **An upsert refuses a sparse vector whose indices and values differ in
+  length** (core,
+  2026-12-14). `SparseVector` has public fields and a derived `Deserialize`,
+  and only the REST request parser, VelesQL and WASM checked that the two
+  arrays pair up. A `Point` deserialized from `{"sparse_vector":
+  {"indices": [1, 2, 3], "values": [0.5]}}` and handed to
+  `Collection::upsert` was accepted: the sparse WAL declared a three-pair
+  frame and wrote one pair, so on the next replay the frame extends over
+  the bytes of whatever was appended after it. After: every upsert path
+  returns `InvalidVector` (`sparse vector has 3 indices but 1 values`)
+  before anything is stored (`validation::validate_sparse_vector_is_paired`).
+  The replay consequence is read from the frame code, not reproduced in a
+  test; the test pins the refusal.
+
+- **A scalar subquery in a `UNION` / `INTERSECT` / `EXCEPT` operand is
+  resolved** (core, 2026-12-14). Subquery resolution walked the first
+  SELECT and the DML statement only. In `SELECT * FROM orders EXCEPT SELECT
+  * FROM orders WHERE amount > (SELECT AVG(amount) FROM orders)` the
+  right-hand subquery stayed in the tree, was lowered to `NULL` at filter
+  time, and the operand matched nothing: the statement returned all five
+  rows of a 10/20/30/40/50 collection instead of the three at or below the
+  average, and a `UNION` lost the operand's rows, with no error. After:
+  every operand's WHERE and HAVING are resolved, each against its own FROM
+  scope, by `Database::execute_query`. `Collection::execute_query` and the
+  WASM executor resolve no subquery at all, as before.
+
+- **`(SELECT id FROM …)` as a scalar subquery reads the point id** (core,
+  2026-12-14). The subquery read its one column from the payload alone, so
+  `SELECT * FROM docs WHERE parent = (SELECT id FROM docs WHERE slug =
+  'root')` resolved the subquery to `NULL` and returned no row — or compared
+  against a payload field that happened to be called `id`. After: the
+  column is read as every other clause reads it (`json_path::column_value`):
+  `id` is the point id, anything else the payload path.
+
+- **A streaming BFS that outgrows its visited set ends on a cyclic graph**
+  (core, Python, 2026-12-14). Past `max_visited_size` reached nodes the
+  iterator dropped its visited set and accepted every edge target, including
+  one it had already reached: `1 -> 2 -> 3 -> 2` with `max_visited = 2`
+  re-parented node 2 under node 3, the parent pointers became a loop, and
+  rebuilding the path of node 2 never ended — one thread spinning and
+  allocating until the process ran out of memory (the reproducing test died
+  on a 4 GiB allocation under a 3 GiB cap).
+  `GraphStore.traverse_bfs_streaming` reaches it with a small
+  `max_visited`; a collection's BFS reaches it through its
+  streaming fallback once a traversal passes 100 000 nodes on a graph with
+  a cycle. After: past the bound the parent map, which already holds one
+  entry per reached node, tells a reached node from a new one, so a node is
+  yielded once, at its shortest path, and the source is never a result. The
+  "approximate mode" that could yield a node several times is gone; memory
+  still grows by one parent entry per reached node, as before, and `limit`,
+  `max_depth` and `deadline` remain the bounds.
+
+- **A depth-first traversal reaches every node within `max_depth`** (core,
+  REST server, CLI, Tauri, mobile, Python, 2026-12-14). The walk marked a
+  node visited the first time it met it, at whatever depth: with
+  `1 -> 2 -> 3`, `1 -> 3 -> 4` and `max_depth = 2` it met 3 through 2, at
+  the bound, did not expand it, then skipped the one-hop edge `1 -> 3` as
+  already visited — and returned `{2, 3}`, where a breadth-first traversal
+  of the same graph returns `{2, 3, 4}`. After: a node met again on a
+  shorter path is expanded again (never reported twice), so every node
+  within `max_depth` hops of the source is reached, up to `limit` and the
+  100 000-node bound. A result keeps the depth and path of the walk's first
+  visit, so with `min_depth` above 1 the two traversals can still differ:
+  depth-first reports the depth it walked, breadth-first the shortest. The
+  cost is one expansion per depth a node improves to — `O(edges ×
+  max_depth)` on a graph built to be met deep first, `O(edges)` otherwise;
+  neither is benchmarked here. The WASM `GraphStore.dfs` is a separate
+  implementation and still has the defect.
+
 - **A vector write behind an unreplayable WAL survives the next open** (core,
   2026-12-13). A `vectors.wal` in which the scan from its first byte
   reaches no CRC-valid record — a pre-CRC legacy

@@ -13,15 +13,25 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::traversal::{deadline_reached, reconstruct_path, DEADLINE_CHECK_INTERVAL};
 use super::{EdgeStore, GraphEdge, TraversalConfig, TraversalResult, MAX_VISITED_SIZE};
 
-/// Frontier entry: `(node_id, depth)`. Paths live in the parent-pointer map.
-pub(super) type DfsEntry = (u64, u32);
+/// Frontier entry: a node and the edge it was queued through.
+///
+/// The depth is not stored: it is read at pop time from the parent's current
+/// depth, so a path and the depth reported with it cannot disagree.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct DfsEntry {
+    pub(super) node_id: u64,
+    /// `(parent, edge_id)`; `None` for the traversal source.
+    pub(super) via: Option<(u64, u64)>,
+}
 
-/// Mutable DFS push-side state plus its growth cap.
+/// The DFS stack plus its growth cap.
 pub(super) struct DfsFrontier<'a> {
     pub(super) stack: &'a mut Vec<DfsEntry>,
-    pub(super) parent_map: &'a mut FxHashMap<u64, (u64, u64)>,
-    /// Maximum number of pending (queued-but-unpopped) neighbors. Once
-    /// `parent_map` reaches this, no further neighbors are queued.
+    /// Every node ever queued. The stack may hold a node several times (once
+    /// per edge into it met before it is popped); this set holds it once.
+    pub(super) queued: &'a mut FxHashSet<u64>,
+    /// Maximum number of distinct queued nodes. Once `queued` reaches this,
+    /// no further neighbors are queued.
     pub(super) max_pending: usize,
 }
 
@@ -29,7 +39,11 @@ pub(super) struct DfsFrontier<'a> {
 ///
 /// One result per reached node, in depth-first order, each carrying the
 /// edge-ID path from `source_id`; the source itself is never a result. A
-/// node is visited once, so two edges into it yield one result.
+/// node is a result once, at the depth the walk first met it, so two edges
+/// into it yield one result; met again on a shorter path it is expanded
+/// again, so every node within `max_depth` hops is reached. That costs up
+/// to one expansion per depth a node improves to: `O(edges × max_depth)` in
+/// the worst case, `O(edges)` when no node is met deep before shallow.
 /// `config.min_depth`, `max_depth`, `limit`, `rel_types` and `deadline` are
 /// honoured as by a collection's `traverse_dfs_config`, which runs the same
 /// loop, and the visited set is bounded by [`MAX_VISITED_SIZE`].
@@ -59,19 +73,19 @@ where
     let rel_filter: FxHashSet<&str> = config.rel_types.iter().map(String::as_str).collect();
     let mut walk = DfsWalk::new(source_id, config);
 
-    while let Some((node_id, depth)) = walk.stack.pop() {
+    while let Some(entry) = walk.stack.pop() {
         if walk.must_stop() {
             break;
         }
-        if !walk.visited.insert(node_id) {
+        let Some((depth, first_visit)) = walk.reach(entry) else {
             continue;
-        }
-        if walk.record(node_id, depth) {
+        };
+        if first_visit && walk.record(entry.node_id, depth) {
             break;
         }
         if depth < config.max_depth {
-            let edges = outgoing(node_id);
-            walk.expand(&edges, node_id, depth, &rel_filter);
+            let edges = outgoing(entry.node_id);
+            walk.expand(&edges, entry.node_id, depth, &rel_filter);
         }
     }
     walk.results
@@ -82,11 +96,17 @@ struct DfsWalk<'a> {
     config: &'a TraversalConfig,
     source_id: u64,
     results: Vec<TraversalResult>,
-    visited: FxHashSet<u64>,
-    /// Parent-pointer map: `target -> (parent, edge_id)`, so a path is
-    /// rebuilt only for a node that becomes a result.
+    /// Shallowest depth each reached node was expanded at. A depth-first
+    /// walk can meet a node on a long path before a short one; under a
+    /// `max_depth` bound the short one must still be expanded, or everything
+    /// behind the node is lost.
+    reached: FxHashMap<u64, u32>,
+    /// Parent-pointer map: `target -> (parent, edge_id)`, written when the
+    /// target is reached so it always describes the path `reached` measures.
     parent_map: FxHashMap<u64, (u64, u64)>,
     stack: Vec<DfsEntry>,
+    /// Every node ever queued, the measure of the push-time bound (#906).
+    queued: FxHashSet<u64>,
     /// Starts at the threshold so an already-expired deadline aborts on the
     /// first pop; otherwise the clock is only read every N pops.
     nodes_since_check: u32,
@@ -98,11 +118,37 @@ impl<'a> DfsWalk<'a> {
             config,
             source_id,
             results: Vec::new(),
-            visited: FxHashSet::default(),
+            reached: FxHashMap::default(),
             parent_map: FxHashMap::default(),
-            stack: vec![(source_id, 0)],
+            stack: vec![DfsEntry {
+                node_id: source_id,
+                via: None,
+            }],
+            queued: FxHashSet::default(),
             nodes_since_check: DEADLINE_CHECK_INTERVAL,
         }
+    }
+
+    /// Marks `entry` reached and returns `(depth, first_visit)`, or `None`
+    /// when the node was already reached at this depth or a shallower one.
+    ///
+    /// A parent's depth only ever decreases, and a child's is its parent's
+    /// plus one when written, so parent pointers strictly descend in depth
+    /// and `reconstruct_path` always ends at the source.
+    fn reach(&mut self, entry: DfsEntry) -> Option<(u32, bool)> {
+        let depth = match entry.via {
+            Some((parent, _)) => self.reached.get(&parent)? + 1,
+            None => 0,
+        };
+        let earlier = self.reached.get(&entry.node_id).copied();
+        if earlier.is_some_and(|seen| seen <= depth) {
+            return None;
+        }
+        self.reached.insert(entry.node_id, depth);
+        if let Some(via) = entry.via {
+            self.parent_map.insert(entry.node_id, via);
+        }
+        Some((depth, earlier.is_none()))
     }
 
     /// Pop-time guards: the result limit, the deadline, and the visited-set
@@ -110,7 +156,7 @@ impl<'a> DfsWalk<'a> {
     fn must_stop(&mut self) -> bool {
         self.results.len() >= self.config.limit
             || deadline_reached(self.config.deadline, &mut self.nodes_since_check)
-            || self.visited.len() >= MAX_VISITED_SIZE
+            || self.reached.len() >= MAX_VISITED_SIZE
     }
 
     /// Emits `node_id` when its depth is in range; returns `true` once the
@@ -133,7 +179,7 @@ impl<'a> DfsWalk<'a> {
     ) {
         let mut frontier = DfsFrontier {
             stack: &mut self.stack,
-            parent_map: &mut self.parent_map,
+            queued: &mut self.queued,
             max_pending: MAX_VISITED_SIZE,
         };
         expand_dfs_neighbors(
@@ -141,46 +187,48 @@ impl<'a> DfsWalk<'a> {
             node_id,
             depth,
             rel_filter,
-            &self.visited,
+            &self.reached,
             &mut frontier,
         );
     }
 }
 
-/// Pushes unvisited, rel-type-filtered neighbors onto the DFS stack, in
-/// reverse so the first edge is popped first.
+/// Pushes rel-type-filtered neighbors onto the DFS stack, in reverse so the
+/// first edge is popped first. A neighbor already reached at `depth + 1` or
+/// shallower is skipped; one reached deeper is queued again.
 ///
-/// Issue #906: bounds **push-time** growth of `stack` / `parent_map`. The
-/// pop-time `visited.len()` guard does not protect these structures, because
-/// DFS inserts every unvisited neighbor at PUSH time while `visited` only
-/// grows at POP time. A single high-out-degree hub would otherwise add
-/// millions of entries in one expansion before the pop-time guard ever fires.
-/// Once `parent_map` reaches `frontier.max_pending`, no new neighbor is
-/// queued, capping peak memory regardless of out-degree.
+/// Issue #906: bounds **push-time** growth. The pop-time `reached.len()`
+/// guard does not, because DFS queues every neighbor at PUSH time while
+/// `reached` only grows at POP time: a single high-out-degree hub would add
+/// millions of entries in one expansion before that guard ever fires. Once
+/// `frontier.queued` holds `frontier.max_pending` distinct nodes, no new
+/// neighbor is queued. The bound counts nodes, not stack entries: a node
+/// pending under several parents sits on the stack once per parent.
 pub(super) fn expand_dfs_neighbors<E: Borrow<GraphEdge>>(
     edges: &[E],
     node_id: u64,
     depth: u32,
     rel_filter: &FxHashSet<&str>,
-    visited: &FxHashSet<u64>,
+    reached: &FxHashMap<u64, u32>,
     frontier: &mut DfsFrontier<'_>,
 ) {
     for edge in edges.iter().rev().map(Borrow::borrow) {
-        // `parent_map` is monotonic (one entry per ever-queued node, never
-        // removed), so its length is an upper bound on the live `stack` size;
-        // gating total queued-node memory on it bounds both.
-        if frontier.parent_map.len() >= frontier.max_pending {
+        if frontier.queued.len() >= frontier.max_pending {
             break;
         }
         if !rel_filter.is_empty() && !rel_filter.contains(edge.label()) {
             continue;
         }
-        if visited.contains(&edge.target()) {
+        if reached
+            .get(&edge.target())
+            .is_some_and(|&seen| seen <= depth + 1)
+        {
             continue;
         }
-        frontier
-            .parent_map
-            .insert(edge.target(), (node_id, edge.id()));
-        frontier.stack.push((edge.target(), depth + 1));
+        frontier.queued.insert(edge.target());
+        frontier.stack.push(DfsEntry {
+            node_id: edge.target(),
+            via: Some((node_id, edge.id())),
+        });
     }
 }

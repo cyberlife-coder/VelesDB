@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 
 use crate::velesql::{
-    Condition, DmlStatement, HavingClause, Query, SelectColumns, Subquery, Value,
+    Condition, DmlStatement, HavingClause, Query, SelectColumns, SelectStatement, Subquery, Value,
 };
 use crate::{Error, Result};
 
@@ -51,31 +51,54 @@ impl Database {
             return Ok(None);
         }
         let mut rewritten = query.clone();
-        let scope = query.select.outer_table_scope();
-        self.rewrite_query_subqueries(&mut rewritten, params, 0, &scope, decisions)?;
+        self.rewrite_query_subqueries(&mut rewritten, params, 0, decisions)?;
         Ok(Some(rewritten))
     }
 
-    /// Rewrites all subquery leaves of `query` in place at recursion `depth`.
-    ///
-    /// `outer_tables` are the names a nested subquery would have to reference to
-    /// be genuinely correlated (and so left for the validator to reject).
+    /// Rewrites all subquery leaves of `query` in place at recursion `depth`:
+    /// its SELECT, every operand of a compound (`UNION`/`INTERSECT`/`EXCEPT`),
+    /// and its DML statement.
     fn rewrite_query_subqueries(
         &self,
         query: &mut Query,
         params: &HashMap<String, serde_json::Value>,
         depth: u32,
-        outer_tables: &[&str],
         decisions: &GateDecisions,
     ) -> Result<()> {
-        if let Some(cond) = query.select.where_clause.as_mut() {
-            self.rewrite_condition(cond, params, depth, outer_tables, decisions)?;
-        }
-        if let Some(having) = query.select.having.as_mut() {
-            self.rewrite_having(having, params, depth, outer_tables, decisions)?;
+        self.rewrite_select_subqueries(&mut query.select, params, depth, decisions)?;
+        let operands = query.compound.iter_mut().flat_map(|c| &mut c.operations);
+        for (_, operand) in operands {
+            self.rewrite_select_subqueries(operand, params, depth, decisions)?;
         }
         if let Some(dml) = query.dml.as_mut() {
             self.rewrite_dml(dml, params, depth, decisions)?;
+        }
+        Ok(())
+    }
+
+    /// Rewrites the WHERE and HAVING subquery leaves of one SELECT.
+    ///
+    /// The SELECT's own FROM name and aliases are the names a subquery would
+    /// have to reference to be genuinely correlated (and so left for the
+    /// validator to reject); each compound operand is scoped by its own.
+    fn rewrite_select_subqueries(
+        &self,
+        select: &mut SelectStatement,
+        params: &HashMap<String, serde_json::Value>,
+        depth: u32,
+        decisions: &GateDecisions,
+    ) -> Result<()> {
+        let scope: Vec<String> = select
+            .outer_table_scope()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let scope: Vec<&str> = scope.iter().map(String::as_str).collect();
+        if let Some(cond) = select.where_clause.as_mut() {
+            self.rewrite_condition(cond, params, depth, &scope, decisions)?;
+        }
+        if let Some(having) = select.having.as_mut() {
+            self.rewrite_having(having, params, depth, &scope, decisions)?;
         }
         Ok(())
     }
@@ -233,14 +256,7 @@ impl Database {
         let mut inner = Query::from_select(subquery.select.clone());
         // Resolve nested subqueries first (depth-bounded recursion). A nested
         // subquery is correlated only against this inner query's own scope.
-        let inner_scope: Vec<String> = inner
-            .select
-            .outer_table_scope()
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect();
-        let inner_scope: Vec<&str> = inner_scope.iter().map(String::as_str).collect();
-        self.rewrite_query_subqueries(&mut inner, params, depth + 1, &inner_scope, decisions)?;
+        self.rewrite_query_subqueries(&mut inner, params, depth + 1, decisions)?;
         self.run_scalar_subquery(&inner, params, decisions)
     }
 
@@ -264,19 +280,23 @@ impl Database {
     }
 }
 
-/// Returns `true` if any WHERE/HAVING/DML site of `query` carries a **scalar
+/// Returns `true` if any WHERE/HAVING/DML site of `query` — its compound
+/// operands included — carries a **scalar
 /// (non-correlated)** subquery that this module can resolve.
 ///
 /// Correlated subqueries are excluded: they are left in place for the validator
 /// to reject (V010), and excluding them here keeps `resolve_subqueries` from
 /// returning `Some` (and recursing) when nothing is actually resolvable.
 fn query_has_resolvable_subquery(query: &Query) -> bool {
-    let scope = query.select.outer_table_scope();
-    let where_resolvable = query
-        .select
-        .where_clause
-        .as_ref()
-        .is_some_and(|c| condition_has_resolvable_subquery(c, &scope));
+    let operands = query.compound.iter().flat_map(|c| &c.operations);
+    let where_resolvable = std::iter::once(&query.select)
+        .chain(operands.map(|(_, operand)| operand))
+        .any(|select| {
+            select
+                .where_clause
+                .as_ref()
+                .is_some_and(|c| condition_has_resolvable_subquery(c, &select.outer_table_scope()))
+        });
     where_resolvable
         || having_has_resolvable_subquery(query)
         || dml_has_resolvable_subquery(query.dml.as_ref())
@@ -320,7 +340,7 @@ fn dml_has_resolvable_subquery(dml: Option<&DmlStatement>) -> bool {
 ///
 /// A scalar subquery must project exactly one column; `SELECT *` and multi-
 /// column projections violate the one-column cardinality contract.
-fn projected_subquery_column(select: &crate::velesql::SelectStatement) -> Result<String> {
+fn projected_subquery_column(select: &SelectStatement) -> Result<String> {
     match &select.columns {
         SelectColumns::Columns(cols) if cols.len() == 1 => Ok(cols[0].name.clone()),
         _ => Err(Error::Query(
@@ -353,15 +373,7 @@ fn scalar_from_aggregate(json: &serde_json::Value) -> Result<Value> {
 fn scalar_from_rows(results: &[crate::SearchResult], column: &str) -> Result<Value> {
     match results {
         [] => Ok(Value::Null),
-        [single] => {
-            let cell = single
-                .point
-                .payload
-                .as_ref()
-                .and_then(|p| crate::velesql::json_path::payload_path(p, column))
-                .unwrap_or(&serde_json::Value::Null);
-            json_to_value(cell)
-        }
+        [single] => json_to_value(&crate::velesql::json_path::column_value(single, column)),
         _ => Err(Error::Query(format!(
             "scalar subquery returned {} rows but must return at most one row",
             results.len()

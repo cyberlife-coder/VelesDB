@@ -117,8 +117,8 @@ fn test_bfs_iterator_visited_overflow() {
     let mut iter = BfsIterator::new(&store, 1, config);
 
     // Drive the iterator: with max_visited=2 on a 4-node graph the visited
-    // set overflows on the second pop (node 2 -> node 3), after which cycle
-    // tracking is disabled and traversal continues unbounded.
+    // set overflows on the second pop (node 2 -> node 3), after which the
+    // parent map alone deduplicates.
     let mut count = 0;
     while iter.next().is_some() {
         count += 1;
@@ -371,4 +371,53 @@ fn test_streaming_parent_pointer_csr_path() {
         vec![100, 101, 102],
         "CSR path: 1->2->3->4 via edges 100,101,102"
     );
+}
+
+#[test]
+fn overflow_on_a_cycle_terminates_with_one_result_per_node() {
+    // 1 -> 2 -> 3 -> 2: the visited set overflows on node 3, and the edge
+    // back to 2 must not re-parent 2 under 3 (a parent cycle never ends).
+    let mut store = EdgeStore::new();
+    for (id, source, target) in [(100, 1, 2), (101, 2, 3), (102, 3, 2)] {
+        store
+            .add_edge(GraphEdge::new(id, source, target, "KNOWS").unwrap())
+            .unwrap();
+    }
+    let config = StreamingConfig::default()
+        .with_max_depth(5)
+        .with_max_visited(2)
+        .with_deadline(Instant::now() + Duration::from_secs(5));
+
+    let mut iter = BfsIterator::new(&store, 1, config);
+    let reached: Vec<(u64, u32, Vec<u64>)> = iter
+        .by_ref()
+        .map(|r| (r.target_id, r.depth, r.path))
+        .collect();
+
+    assert!(iter.is_visited_overflow(), "the phenomenon under test");
+    assert_eq!(
+        reached,
+        vec![(2, 1, vec![100]), (3, 2, vec![100, 101])],
+        "each node once, at its shortest path"
+    );
+}
+
+#[test]
+fn overflow_never_yields_the_source() {
+    // 1 -> 2 -> 1 with a visited set that overflows on the way back.
+    let mut store = EdgeStore::new();
+    for (id, source, target) in [(100, 1, 2), (101, 2, 1)] {
+        store
+            .add_edge(GraphEdge::new(id, source, target, "KNOWS").unwrap())
+            .unwrap();
+    }
+    let config = StreamingConfig::default()
+        .with_max_depth(4)
+        .with_max_visited(1);
+
+    let mut iter = BfsIterator::new(&store, 1, config);
+    let reached: Vec<u64> = iter.by_ref().map(|r| r.target_id).collect();
+
+    assert!(iter.is_visited_overflow(), "the phenomenon under test");
+    assert_eq!(reached, vec![2]);
 }

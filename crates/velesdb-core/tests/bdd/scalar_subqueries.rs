@@ -399,3 +399,43 @@ fn having_scalar_subquery_yielding_null_keeps_no_group() {
 
     assert_eq!(json, serde_json::json!([]), "NULL matches no group");
 }
+
+/// `(SELECT id FROM …)` reads the point id, as `id` does in every other
+/// clause — not a payload field named `id`, which these rows do not carry.
+#[test]
+fn where_scalar_subquery_selecting_id_reads_the_point_id() {
+    let (_dir, db) = create_test_db();
+    setup_orders(&db);
+
+    // The subquery is point 3 (amount 30); amounts above 3 are all five rows.
+    let results = execute_sql(
+        &db,
+        "SELECT * FROM orders WHERE amount > (SELECT id FROM orders WHERE amount = 30)",
+    )
+    .expect("scalar subquery selecting id should execute");
+
+    assert_eq!(result_ids(&results), (1..=5).collect());
+}
+
+/// A scalar subquery in a compound's right-hand SELECT is resolved like one
+/// in the left-hand SELECT: `EXCEPT` removes the rows above the average.
+#[test]
+fn compound_operand_scalar_subquery_is_resolved() {
+    let (_dir, db) = create_test_db();
+    setup_orders(&db);
+
+    let above_average = "SELECT * FROM orders WHERE amount > (SELECT AVG(amount) FROM orders)";
+    let control = execute_sql(&db, above_average).expect("control: the operand alone");
+    assert_eq!(result_ids(&control), [4, 5].into_iter().collect());
+
+    let results = execute_sql(&db, &format!("SELECT * FROM orders EXCEPT {above_average}"))
+        .expect("EXCEPT with an operand subquery should execute");
+    assert_eq!(result_ids(&results), [1, 2, 3].into_iter().collect());
+
+    let results = execute_sql(
+        &db,
+        &format!("SELECT * FROM orders WHERE amount < 15 UNION {above_average}"),
+    )
+    .expect("UNION with an operand subquery should execute");
+    assert_eq!(result_ids(&results), [1, 4, 5].into_iter().collect());
+}
