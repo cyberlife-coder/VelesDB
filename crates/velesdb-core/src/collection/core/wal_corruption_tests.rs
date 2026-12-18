@@ -1,7 +1,8 @@
 //! The one replay rule of a collection's WALs — `edges.wal`, `bm25.wal`, a
-//! sparse index's WAL (`index::wal_framing::replay_frames`): only an entry
-//! cut short at the end of the file is a torn tail, cut off once kept. A
-//! whole entry that is no entry is corruption, and an acknowledged entry
+//! sparse index's WAL (`index::wal_framing::replay_frames`): only a last
+//! entry cut short, or ending the file in zero bytes, is a torn tail, cut
+//! off once kept (`wal_zero_tail_tests`). Any other whole entry that is no
+//! entry is corruption, and an acknowledged entry
 //! may follow it: no open cuts or skips it. The edge and BM25 WALs fail
 //! the open, naming the file and the offset, with nothing changed; a sparse
 //! index is moved aside whole, as any of its files that does not decode.

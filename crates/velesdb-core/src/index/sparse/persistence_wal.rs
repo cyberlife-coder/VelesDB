@@ -405,7 +405,8 @@ pub fn wal_append_delete(wal_path: &Path, point_id: u64) -> Result<()> {
 ///
 /// The replay reads the file by the rule of every WAL of a collection
 /// (`wal_framing::replay_frames`): it stops at a torn tail — an entry cut
-/// short at the end of the file — and the file is cut there, the bytes cut
+/// short at the end of the file, or one that is no entry whose bytes are
+/// zeros from some offset to the end — and the file is cut there, the bytes cut
 /// kept beside it in `<file name>.unreadable-<ms>`: an append made after
 /// this is not written behind them.
 ///

@@ -26,7 +26,8 @@
 //!
 //! A replay reads the file by the rule of every WAL of a collection
 //! (`wal_framing::replay_frames`). It stops at the torn tail a crash during
-//! an append leaves — an entry cut short at the end of the file. The open
+//! an append leaves — an entry cut short at the end of the file, or one
+//! that is no entry whose bytes are zeros from some offset to the end. The open
 //! cuts the file there, so that the next append is not written behind
 //! bytes no replay reads past, and the bytes it cuts are first kept in
 //! `bm25.wal.unreadable-<ms>` (`wal_framing::truncate_torn_tail`). A whole
@@ -269,7 +270,8 @@ pub(crate) fn wal_truncate(tail: &mut WalTail<'_>, wal_path: &Path) -> Result<()
 ///
 /// The replay reads the file by the rule of every WAL of a collection
 /// ([`wal_framing::replay_frames`]): it stops at a torn tail — an entry cut
-/// short at the end of the file, what a crash during an append leaves —
+/// short at the end of the file, or one that is no entry whose bytes are
+/// zeros from some offset to the end, what a crash during an append leaves —
 /// and the file is cut there, the bytes cut kept beside it, so that an
 /// append made after this open is not written behind them
 /// ([`wal_framing::truncate_torn_tail`]).

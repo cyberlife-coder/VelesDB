@@ -66,9 +66,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Error::SparseIndexError` for a sparse WAL — where 8.2.0 opened the
   collection: the WAL is left as it was. What the caller changes: make the
   collection directory writable (or free disk space) and open again.
-  Only a last entry cut short, or a run of zero bytes to the end of the
-  file, is such a tail. A whole entry that is no entry — empty, an unknown
-  opcode, a body of the wrong length, bytes that do not decode — was
+  Only a last entry cut short, or an entry that is no entry whose bytes
+  are zeros from some offset to the end of the file — its length reached
+  the disk before all its bytes did — is such a tail. Any other whole
+  entry that is no entry — empty, an unknown opcode, a body of the wrong
+  length, bytes that do not decode — was
   skipped (`edges.wal`, `bm25.wal`) or read as a torn tail (a sparse WAL),
   so the open passed over it, or cut the acknowledged entries behind it.
   It is corruption now: an open of `edges.wal` or `bm25.wal` that finds

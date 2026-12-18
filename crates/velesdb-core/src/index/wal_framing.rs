@@ -592,9 +592,9 @@ impl NotAnEntry {
     /// What an open says of it: the file, the offset and why.
     pub(crate) fn describe(&self, context: &str, wal_path: &Path) -> String {
         format!(
-            "{context} {}: the entry at offset {} is whole and is no entry ({}); its bytes \
-             are all there, so no crash left it, and the open neither cuts nor skips the \
-             entries after it",
+            "{context} {}: the entry at offset {} is whole and is no entry ({}); a crash \
+             leaves only the last entry of a file short, or ending the file in zero bytes, \
+             so the open neither cuts nor skips it or the entries after it",
             wal_path.display(),
             self.offset,
             self.why
@@ -609,17 +609,18 @@ impl NotAnEntry {
 /// - A frame cut short at the end of the data — too few bytes for its
 ///   length prefix, or for the body the prefix declares — is a torn tail,
 ///   what a crash during an append leaves: the replay stops before it, and
-///   the open cuts it off once it kept it ([`truncate_torn_tail`]). So is
-///   a run of zero bytes to the end of the data, what a crash leaves of an
-///   append whose length reached the disk before its bytes did. A length
+///   the open cuts it off once it kept it ([`truncate_torn_tail`]). So is a
+///   frame that is no entry whose bytes are zeros from some offset to the
+///   end of the data ([`ends_in_zeros`]): what a crash leaves of an append
+///   whose length reached the disk before all its bytes did. A length
 ///   prefix damaged into declaring more bytes than the file holds reads
 ///   the same way; the bytes cut are kept.
-/// - A whole frame whose body is no entry — empty, an unknown opcode, a
-///   body longer or shorter than its opcode's entry, bytes that do not
-///   decode — is corruption: its bytes are all there, and an entry after it
-///   may be acknowledged. The replay stops with [`NotAnEntry`]; nothing is
-///   cut or skipped, and each WAL's open says what follows (`STORAGE_FORMAT`,
-///   "Torn tail vs mid-stream corruption").
+/// - Any other whole frame whose body is no entry — empty, an unknown
+///   opcode, a body longer or shorter than its opcode's entry, bytes that
+///   do not decode — is corruption: no crash leaves it, and an entry after
+///   it may be acknowledged. The replay stops with [`NotAnEntry`]; nothing
+///   is cut or skipped, and each WAL's open says what follows
+///   (`STORAGE_FORMAT`, "Torn tail vs mid-stream corruption").
 pub(crate) fn replay_frames(
     data: &[u8],
     start: usize,
@@ -630,36 +631,49 @@ pub(crate) fn replay_frames(
         entries: 0,
         good_len: start.min(data.len()),
     };
-    while !zero_tail(data, replayed.good_len, context) {
+    while let Some((body_start, body_len)) = next_entry(data, replayed.good_len, context) {
         let pos = replayed.good_len;
-        let Some((body_start, body_len)) = next_entry(data, pos, context) else {
-            break;
-        };
-        let body = &data[body_start..body_start + body_len];
+        let end = body_start + body_len;
+        let body = &data[body_start..end];
         let applied = if body.is_empty() {
             Err("an empty body".to_owned())
         } else {
             apply(body)
         };
-        applied.map_err(|why| NotAnEntry { offset: pos, why })?;
+        if let Err(why) = applied {
+            if ends_in_zeros(data, pos, end, context) {
+                break;
+            }
+            return Err(NotAnEntry { offset: pos, why });
+        }
         replayed.entries += 1;
-        replayed.good_len = body_start + body_len;
+        replayed.good_len = end;
     }
     Ok(replayed)
 }
 
-/// Whether `data` from `pos` is a run of zero bytes to its end (logged at
-/// `warn`): a torn tail ([`replay_frames`]).
-fn zero_tail(data: &[u8], pos: usize, context: &str) -> bool {
-    let rest = data.get(pos..).unwrap_or_default();
-    let zeros = !rest.is_empty() && rest.iter().all(|&byte| byte == 0);
-    if zeros {
+/// Whether the frame of `data` at `pos`, ending at `end`, which is no
+/// entry, is a torn tail (logged at `warn`): from some offset before its
+/// end the data is zero bytes to its end — the frame is the last, or the
+/// frames after it are zeros too. That is what a crash leaves of an append
+/// whose length prefix reached the disk before all its bytes did, and of
+/// the zeros a file system gives the bytes a crash kept from it. A whole
+/// frame that is no entry and does not end the data in zero bytes is no
+/// torn tail ([`replay_frames`]).
+fn ends_in_zeros(data: &[u8], pos: usize, end: usize, context: &str) -> bool {
+    let zeros_from = data
+        .iter()
+        .rposition(|&byte| byte != 0)
+        .map_or(0, |last| last + 1);
+    let torn = zeros_from < end;
+    if torn {
         tracing::warn!(
-            "{context} ends in {} zero bytes at offset {pos}: a torn tail",
-            rest.len()
+            "{context} ends, from offset {pos}, in an entry it cannot read whose bytes are \
+             zeros from offset {} to the end: a torn tail",
+            zeros_from.max(pos)
         );
     }
-    zeros
+    torn
 }
 
 /// The id an entry body holds after its opcode — `rest`, exactly 8 bytes,
@@ -772,3 +786,7 @@ pub(crate) mod fault;
 #[cfg(test)]
 #[path = "wal_framing_tests.rs"]
 mod wal_framing_tests;
+
+#[cfg(test)]
+#[path = "wal_replay_tests.rs"]
+mod wal_replay_tests;

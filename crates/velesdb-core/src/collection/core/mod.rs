@@ -106,6 +106,8 @@ mod wal_corruption_tests;
 mod wal_fault_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod wal_tail_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod wal_zero_tail_tests;
 #[cfg(test)]
 pub(crate) mod write_hooks;
 

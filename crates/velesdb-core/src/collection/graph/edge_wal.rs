@@ -19,9 +19,10 @@
 //! RemoveNode: [u32 body_len][u8 0x03][u64 node_id]
 //! ```
 //!
-//! `body_len` is the byte count *after* the 4-byte prefix. An entry cut
-//! short at the end of the file is a torn tail; a whole entry that does not
-//! decode fails the open (`wal_framing::replay_frames`, `STORAGE_FORMAT`
+//! `body_len` is the byte count *after* the 4-byte prefix. A last entry cut
+//! short, or one that does not decode whose bytes are zeros from some
+//! offset to the end of the file, is a torn tail; any other whole entry
+//! that does not decode fails the open (`wal_framing::replay_frames`, `STORAGE_FORMAT`
 //! "Torn tail vs mid-stream corruption").
 //!
 //! ## Crash-safety ordering
@@ -243,7 +244,8 @@ enum ReplayOp {
 ///
 /// The replay reads the file by the rule of every WAL of a collection
 /// ([`wal_framing::replay_frames`]): a torn tail — an entry cut short at
-/// the end of the file, what a crash during an append leaves — is cut off
+/// the end of the file, or one that is no entry whose bytes are zeros from
+/// some offset to the end, what a crash during an append leaves — is cut off
 /// once it is kept beside the file, so an append made after this open is
 /// not written behind it ([`wal_framing::truncate_torn_tail`]), and
 /// everything `tail` remembered of the file is forgotten: it ends where
