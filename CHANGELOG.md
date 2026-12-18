@@ -1377,7 +1377,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `--apply` then refuses the whole plan before any step runs: no Ollama,
   no binary, no daemon, no other harness. Such a file used to crash the wizard
   with a traceback, or read as `absent` and be refused only when written,
-  after the other steps had run. A home directory whose path contains `%` or
+  after the other steps had run. A config the wizard would refuse to replace —
+  a symlink, a file it cannot write, or one in a directory where it cannot
+  create the file it swaps in — is refused in the plan the same way, by the
+  same check the writer makes; it used to be refused only when its turn to be
+  written came. A home directory whose path contains `%` or
   `$` is scanned as it is: every config under it used to be skipped as an
   unresolved variable, or had the `$NAME` in its path replaced by that
   variable's value. The wizard's and the daemon installer's test modules put a

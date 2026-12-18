@@ -277,7 +277,7 @@ class ConfigReaderTests(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             mod.print_plan(plan)
-        self.assertIn("zed: velesdb-memory = unreadable", out.getvalue())
+        self.assertIn("zed: velesdb-memory = refused", out.getvalue())
         self.assertIn("refuse: zed —", out.getvalue())
 
     def test_apply_refuses_before_any_step_when_a_planned_config_is_unreadable(self):
@@ -327,6 +327,70 @@ class ConfigReaderTests(unittest.TestCase):
         run.assert_not_called()
         self.assertIn("claude-code: REFUSED", status)
         self.assertIn("is not UTF-8", status)
+
+
+class UnwritableConfigTests(unittest.TestCase):
+    """A config the writer would refuse (a symlink, a file or directory it
+    cannot write) is refused by detection and the plan, so apply refuses it
+    before any step, as it does an unreadable one."""
+
+    STEPS = ("ensure_binary", "run_daemon_installer", "wire_harness", "install_skills", "install_hooks")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.cfg = self.home / ".cursor" / "mcp.json"
+        self.cfg.parent.mkdir()
+        self.real = self.home / "dotfiles" / "mcp.json"
+        self.real.parent.mkdir()
+        self.real.write_text('{"mcpServers": {}}', encoding="utf-8")
+
+    def cursor(self) -> dict:
+        found = {h["name"]: h for h in mod.detect_harnesses(self.home, "linux", scan_cli=False)}
+        return found["cursor"]
+
+    def test_a_symlinked_config_is_refused_before_any_step(self):
+        self.cfg.symlink_to(self.real)
+        self.assertIn("is a symlink", self.cursor()["config_error"])
+        plan = mod.build_plan(self.home, self.home / "store", "stdio", 18090, scan_cli=False)
+        self.assertEqual([a["step"] for a in plan["actions"] if a.get("harness") == "cursor"], ["refuse"])
+        with contextlib.ExitStack() as stack:
+            mocks = [stack.enter_context(unittest.mock.patch.object(mod, name)) for name in self.STEPS]
+            mocks.append(stack.enter_context(unittest.mock.patch.object(mod.wizard_embedder, "prepare_ollama")))
+            statuses = mod.apply_plan(plan, dry=False, yes=True)
+        for step in mocks:
+            step.assert_not_called()
+        self.assertIn("cursor: REFUSED", statuses[0])
+        self.assertEqual(self.real.read_text(encoding="utf-8"), '{"mcpServers": {}}')
+
+    def test_a_config_or_directory_the_writer_cannot_write_is_refused(self):
+        self.cfg.write_text('{"mcpServers": {}}', encoding="utf-8")
+        for denied, reason in ((self.cfg, f"{self.cfg} is not writable"),
+                               (self.cfg.parent, f"{self.cfg.parent} is not writable")):
+            real_access = os.access
+            probe = lambda path, mode, denied=denied: (  # noqa: E731
+                False if Path(path) == denied and mode == os.W_OK else real_access(path, mode))
+            with self.subTest(denied=denied), unittest.mock.patch.object(mod.os, "access", side_effect=probe):
+                self.assertIn(reason, self.cursor()["config_error"])
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root writes through any file mode")
+    def test_a_read_only_config_is_refused(self):
+        self.cfg.write_text('{"mcpServers": {}}', encoding="utf-8")
+        self.cfg.chmod(0o444)
+        self.addCleanup(self.cfg.chmod, 0o644)
+        self.assertIn("is not writable", self.cursor()["config_error"])
+
+    def test_detection_and_the_writer_share_one_precondition(self):
+        self.cfg.write_text('{"mcpServers": {}}', encoding="utf-8")
+        with unittest.mock.patch.object(mod, "config_write_refusal", return_value="the one reason") as rule:
+            self.assertEqual(self.cursor()["config_error"], "the one reason")
+            self.assertEqual(mod._atomic_write_text(self.cfg, "{}", dry=True), "the one reason")
+        self.assertEqual(rule.call_count, 2)
+
+    def test_a_writable_config_is_not_refused(self):
+        self.cfg.write_text('{"mcpServers": {}}', encoding="utf-8")
+        self.assertIsNone(self.cursor()["config_error"])
 
 
 class ClaudeConfigDirTests(unittest.TestCase):

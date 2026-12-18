@@ -215,6 +215,16 @@ def detect_harnesses(home: Path, os_name: str, scan_cli: bool = True) -> list[di
     return [entry for entry in found if entry is not None]
 
 
+def _config_fields(kind: str, read_path: "Path | None", config_path: "Path | None") -> dict:
+    """The reader's fields for READ_PATH, plus the writers' own refusal of
+    CONFIG_PATH when the reader found nothing wrong: a config the wire step
+    would refuse to replace is refused in the plan, before any step runs."""
+    fields = _entry_fields(kind, read_path)
+    if config_path is not None and not fields["config_error"]:
+        fields["config_error"] = config_write_refusal(config_path)
+    return fields
+
+
 def _harness_config(harness: dict, home: Path) -> "Path | None":
     """The first of the harness's candidate config files that exists."""
     for candidate in harness["configs"]:
@@ -238,7 +248,7 @@ def _detected_harness(harness: dict, home: Path, scan_cli: bool) -> "dict | None
         "skills": harness["skills"],
         "installed": installed,
         "config": str(config_path) if config_path else None,
-        **_entry_fields(harness["kind"], claude_json or config_path),
+        **_config_fields(harness["kind"], claude_json or config_path, config_path),
     }
     if claude_json is not None:
         entry["claude_json"] = str(claude_json)
@@ -258,7 +268,7 @@ def _local_scope_projects(claude_json: Path) -> "list[str]":
 def _entry_fields(kind: str, config_path: "Path | None") -> dict:
     """The existing velesdb-memory entry ('stdio' | 'http' | None), or the
     reason the config is unreadable: such a harness is refused, never planned
-    as absent."""
+    as absent. _detected_harness adds the writers' own refusals."""
     try:
         entry = wizard_mcp_config.read_entry(kind, config_path)
     except wizard_mcp_config.Unreadable as e:
@@ -467,7 +477,7 @@ def _plan_warnings(harnesses: "list[dict]") -> "list[str]":
 
 def _harness_actions(harnesses: "list[dict]", mode: str, port: int) -> "list[dict]":
     """A wire action per installed harness not yet wired to this target, and
-    a refusal for each whose config is unreadable: apply then changes nothing
+    a refusal for each whose config is refused: apply then changes nothing
     at all."""
     target, url = ("http", daemon_url(port)) if mode == "daemon" else ("stdio", None)
     actions = []
@@ -529,7 +539,7 @@ def _lock_holder_label(lock: dict, unknown: str) -> str:
 
 def _entry_label(harness: dict) -> str:
     if harness.get("config_error"):
-        return "unreadable"
+        return "refused"
     return harness["velesdb_memory_entry"] or "absent"
 
 
@@ -722,20 +732,51 @@ def probe_health(port: int, attempts: int = 10) -> "tuple[bool, str]":
     return False, last
 
 
+def config_write_refusal(path: Path) -> "str | None":
+    """Why the writers would refuse to replace PATH, or None: a symlink (the
+    replace would cut the link), a file they cannot write, or a directory in
+    which they cannot create the temporary file the replace swaps in.
+    Detection asks the same question, so apply refuses such a config before
+    any step instead of when it gets to write it."""
+    if path.is_symlink():
+        return f"{path} is a symlink — refusing to touch it"
+    if path.exists() and not os.access(path, os.W_OK):
+        return f"{path} is not writable"
+    if not os.access(path.parent, os.W_OK):
+        return f"{path.parent} is not writable (the config is replaced through a file written beside it)"
+    return None
+
+
 def _atomic_write_text(path: Path, rendered: str, dry: bool, kind: str = "json") -> "str | None":
     """Backup + unique tmp (mkstemp, O_EXCL, same dir) + fsync + os.replace +
     post-write re-read validation. Preserves the original file mode; refuses
-    symlink targets. Returns an error string, or None on success."""
-    if path.is_symlink():
-        return f"{path} is a symlink — refusing to touch it"
-    if dry:
+    what config_write_refusal refuses. Returns an error string, or None on
+    success."""
+    refusal = config_write_refusal(path)
+    if refusal or dry:
+        return refusal
+    backup = path.with_suffix(path.suffix + f".bak.{__import__('time').time_ns()}")
+    mode = _back_up(path, backup)
+    failed = _replace_through_tmp(path, rendered, mode)
+    if failed:
+        return failed
+    # post-write validation: what landed on disk is what we validated
+    err = _validate_written(path, kind)
+    return _restore_backup(path, backup, err) if err else None
+
+
+def _back_up(path: Path, backup: Path) -> "int | None":
+    """Copy PATH to BACKUP; the original file mode, or None when PATH is new."""
+    if not path.exists():
         return None
     import stat as _stat
-    backup = path.with_suffix(path.suffix + f".bak.{__import__('time').time_ns()}")
-    mode = None
-    if path.exists():
-        shutil.copy2(path, backup)
-        mode = _stat.S_IMODE(path.stat().st_mode)
+    shutil.copy2(path, backup)
+    return _stat.S_IMODE(path.stat().st_mode)
+
+
+def _replace_through_tmp(path: Path, rendered: str, mode: "int | None") -> "str | None":
+    """Write RENDERED to a unique temporary file beside PATH, fsync it, give it
+    MODE and swap it in with os.replace. The error, or None."""
     fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -751,14 +792,15 @@ def _atomic_write_text(path: Path, rendered: str, dry: bool, kind: str = "json")
         except OSError:
             pass
         return f"write failed: {e}"
-    # post-write validation: what landed on disk is what we validated
-    err = _validate_written(path, kind)
-    if err:
-        if backup.exists():
-            shutil.copy2(backup, path)
-            return f"{err} — restored from backup"
-        return err + " — original was empty"
     return None
+
+
+def _restore_backup(path: Path, backup: Path, err: str) -> str:
+    """Put BACKUP back over a PATH that failed validation with ERR."""
+    if backup.exists():
+        shutil.copy2(backup, path)
+        return f"{err} — restored from backup"
+    return err + " — original was empty"
 
 
 def _validate_written(path: Path, kind: str) -> "str | None":
@@ -1275,7 +1317,8 @@ _NOTHING_APPLIED = "nothing applied — fix or remove the config(s) above, then 
 
 
 def _refused_configs(plan: dict) -> "list[str]":
-    """A REFUSED status per installed harness whose config is unreadable."""
+    """A REFUSED status per installed harness whose config is refused
+    (unreadable, or one the writers would not replace)."""
     return [f"{h['name']}: REFUSED — {h['config_error']}" for h in plan["harnesses"]
             if h["installed"] and h.get("config_error")]
 
@@ -1290,7 +1333,7 @@ def apply_plan(plan: dict, dry: bool = True, yes: bool = False,
     """Execute the plan's actions. Returns per-action status strings; any
     status containing FAILED or REFUSED means the apply did not fully succeed
     (main() turns that into a non-zero exit code). A planned harness whose
-    config is unreadable refuses the whole plan before any step runs: no
+    config is refused refuses the whole plan before any step runs: no
     Ollama, no binary, no daemon, no harness."""
     refused = _refused_configs(plan)
     if refused:
