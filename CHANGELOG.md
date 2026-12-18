@@ -1416,7 +1416,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unchanged; one backup, the newest, is kept beside the config. TOML values
   come from one renderer, which quotes a key that is not bare and escapes
   control characters. Zed gets its documented flat `command`/`args`/`env`
-  entry.
+  entry. OpenCode's entry is read and rewritten where it lives: in its native
+  V2 `mcp.servers` when that holds it (V2 wins over V1, and a stale V1 copy of
+  it is removed in the same write), else in the V1 `mcp.<name>` form every
+  OpenCode version reads, where a new entry goes too. OpenCode's remote entry
+  says `oauth: false`: OpenCode turns OAuth on for remote servers by default
+  and the daemon has none, so an entry with OAuth on is rewired
+  (`http+oauth->http`).
 - **A home directory whose path contains `%` or `$` is scanned as it is**
   (install wizard, 2026-12-18): every config under it used to be skipped as an
   unresolved variable, or had the `$NAME` in its path replaced by that

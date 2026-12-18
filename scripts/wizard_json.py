@@ -6,12 +6,13 @@ plain() blanks the comments and trailing commas, keeping every other
 character at its offset, and the result is plain JSON.
 
 set_member() is the one JSON writer. It does not re-render the file: it
-splices one member, `section.key`, replacing only that member's value, or
-inserting it (and the section, when there is none) after the last member,
-in the file's own indentation. Every other byte stays as it was: comments,
-blank lines, key order, spacing. The result is parsed back and must be the
-document with that one member set; anything else, like a section or a key
-written twice, is a ValueError, and nothing is written.
+splices one member, `<path>.key`, replacing only that member's value, or
+inserting it (and the objects of PATH that are missing) after the last
+member, in the file's own indentation. remove_member() takes one member out
+the same way. Every other byte stays as it was: comments, blank lines, key
+order, spacing. The result is parsed back and must be the document with
+that one member set or removed; anything else, like a key written twice, is
+a ValueError, and nothing is written.
 """
 
 from __future__ import annotations
@@ -43,29 +44,73 @@ def loads(text: str) -> object:
     return json.loads(plain(text))
 
 
-def set_member(text: str, section: str, key: str, value: object) -> str:
-    """TEXT, a JSON object, with TEXT[SECTION][KEY] set to VALUE and nothing
-    else changed. Raises ValueError when no such splice is safe."""
+def set_member(text: str, path: "tuple[str, ...]", key: str, value: object) -> str:
+    """TEXT, a JSON object, with the member KEY of the object at PATH set to
+    VALUE and nothing else changed. Raises ValueError when no such splice is
+    safe."""
     if not plain(text).strip():
-        return json.dumps({section: {key: value}}, indent=2, ensure_ascii=False) + "\n"
-    before = loads(text)
-    after = _spliced(text, plain(text), section, key, value)
-    expected = copy.deepcopy(before)
-    expected.setdefault(section, {})[key] = value
+        return json.dumps(_nested(path, {key: value}), indent=2, ensure_ascii=False) + "\n"
+    expected = copy.deepcopy(loads(text))
+    holder = expected
+    for name in path:
+        holder = holder.setdefault(name, {})
+    holder[key] = value
+    return _checked(_spliced(text, plain(text), path, key, value), expected, path, key)
+
+
+def remove_member(text: str, path: "tuple[str, ...]", key: str) -> str:
+    """TEXT without the member KEY of the object at PATH, its separating comma
+    included; nothing else changed. Raises ValueError when no such splice is
+    safe."""
+    code, expected = plain(text), copy.deepcopy(loads(text))
+    holder, obj = expected, _object(code, _space(code, 0))
+    for name in path:
+        holder, obj = holder[name], _object(code, _found(obj, name).start)
+    del holder[key]
+    k = obj.members.index(_found(obj, key))
+    if len(obj.members) == 1:
+        raise ValueError(f"`{key}` is the only member of `{'.'.join(path)}` — not removed in place")
+    if k + 1 < len(obj.members):
+        start, end = _line_start_if_alone(text, obj.members[k].key), _line_start_if_alone(text, obj.members[k + 1].key)
+    else:
+        start, end = obj.members[k - 1].end, obj.members[k].end
+    return _checked(text[:start] + text[end:], expected, path, key)
+
+
+def _checked(after: str, expected: object, path: "tuple[str, ...]", key: str) -> str:
     if loads(after) != expected:
-        raise ValueError(f"setting `{section}.{key}` in place would change more than that entry")
+        raise ValueError(f"changing `{'.'.join((*path, key))}` in place would change more than that entry")
     return after
 
 
-def _spliced(text: str, code: str, section: str, key: str, value: object) -> str:
-    root = _object(code, _space(code, 0))
-    found = _member(root, section)
-    if found is None:
-        return _insert(text, root, section, {key: value})
-    servers = _object(code, found.start)
-    ours = _member(servers, key)
+def _nested(path: "tuple[str, ...]", value: object) -> object:
+    for name in reversed(path):
+        value = {name: value}
+    return value
+
+
+def _found(obj: "_Object", name: str) -> "_Member":
+    member = _member(obj, name)
+    if member is None:
+        raise ValueError(f"no `{name}` to change")
+    return member
+
+
+def _line_start_if_alone(text: str, i: int) -> int:
+    """The start of I's line when only indentation precedes I, else I."""
+    return _line_start(text, i) if _starts_line(text, i) else i
+
+
+def _spliced(text: str, code: str, path: "tuple[str, ...]", key: str, value: object) -> str:
+    obj = _object(code, _space(code, 0))
+    for k, name in enumerate(path):
+        found = _member(obj, name)
+        if found is None:
+            return _insert(text, obj, name, _nested(path[k + 1:], {key: value}))
+        obj = _object(code, found.start)
+    ours = _member(obj, key)
     if ours is None:
-        return _insert(text, servers, key, value)
+        return _insert(text, obj, key, value)
     return text[:ours.start] + _render(value, _indent(text, ours.key), _unit(text)) + text[ours.end:]
 
 

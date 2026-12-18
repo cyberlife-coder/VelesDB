@@ -210,10 +210,15 @@ env = { VELESDB_MEMORY_PATH = "/home/you/.velesdb-memory" }
 { "mcp": { "velesdb-memory": {
   "type": "local",
   "command": ["/home/you/.cargo/bin/velesdb-memory"],
-  "enabled": true,
   "environment": { "VELESDB_MEMORY_PATH": "/home/you/.velesdb-memory" }
 } } }
 ```
+
+This is the `mcp.<name>` form every opencode version reads. A config in
+opencode's native V2 form keeps the entry under `mcp.servers` instead, where
+the wizard rewires it. The daemon's remote entry is
+`{ "type": "remote", "url": "https://127.0.0.1:18090/mcp", "oauth": false }`:
+opencode turns OAuth on for a remote server by default, and the daemon has none.
 
 **Claude Desktop** — `claude_desktop_config.json` (macOS:
 `~/Library/Application Support/Claude/claude_desktop_config.json`)

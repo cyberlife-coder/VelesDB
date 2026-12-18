@@ -26,8 +26,8 @@ from typing import Callable, NamedTuple
 import wizard_embedder
 import wizard_json
 import wizard_toml
-from wizard_mcp_config import (JSON_LAYOUTS, SERVER, Unrewritable, read_config, json_document, toml_document,
-                               vibe_server)
+from wizard_mcp_config import (JSON_LAYOUTS, SERVER, Unrewritable, entry_section, json_document, json_entry,
+                               read_config, toml_document, vibe_server)
 
 
 class Transports(NamedTuple):
@@ -89,10 +89,11 @@ def _zed_stdio(old: dict, bin_path: str, env: "dict[str, str]") -> dict:
 
 
 def _opencode_stdio(old: dict, bin_path: str, env: "dict[str, str]") -> dict:
+    """The fields OpenCode's V1 and V2 forms share: neither `enabled` (V1)
+    nor `disabled` (V2) is written, and both default to a running server."""
     command = old.get("command") if isinstance(old.get("command"), list) else []
-    enabled = {} if "enabled" in old else {"enabled": True}
     return {"type": "local", "command": [bin_path, *command[1:]],
-            "environment": merge_env(old.get("environment"), env), **enabled}
+            "environment": merge_env(old.get("environment"), env)}
 
 
 def _vibe_stdio(old: dict, bin_path: str, env: "dict[str, str]") -> dict:
@@ -153,10 +154,17 @@ def rewrite(kind: str, path: Path, target: Target) -> bytes:
 
 
 def _json_rewrite(kind: str, text: str, path: Path, target: Target) -> str:
+    """The entry set where the config holds it (wizard_mcp_config.entry_section),
+    a new one in the layout's section: for OpenCode the V1 `mcp.<name>` form
+    every version reads. An OpenCode V2 entry wins, so a V1 copy of it is a
+    stale duplicate, removed in the same write."""
     section = JSON_LAYOUTS[kind].section
     data = json_document(text, path, section) if text.strip() else {}
-    entry = entry_for(kind, target, data.get(section, {}).get(SERVER))
+    where = entry_section(kind, data)
+    entry = entry_for(kind, target, json_entry(kind, data))
     try:
-        return wizard_json.set_member(text, section, SERVER, entry)
+        text = wizard_json.set_member(text, where, SERVER, entry)
+        stale = len(where) > 1 and SERVER in data[section]
+        return wizard_json.remove_member(text, (section,), SERVER) if stale else text
     except ValueError as e:
         raise Unrewritable(f"{path}: {e} — {SERVER} not written") from None

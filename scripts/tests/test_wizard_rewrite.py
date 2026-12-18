@@ -132,11 +132,35 @@ class OpenCodeFormsTests(_Rewrites):
         entry = mod.wizard_mcp_config.read_entry("opencode-mcp", cfg)
         return entry.mode, entry.url
 
+    def test_the_v2_entry_is_read_and_wins_over_a_v1_one(self):
+        v2 = {"servers": {"velesdb-memory": {"type": "remote", "url": NEW, "oauth": False}}}
+        self.assertEqual(self.read({"mcp": v2}), ("http", NEW))
+        self.assertEqual(self.read({"mcp": {"velesdb-memory": {"type": "local", "command": ["/x"]}, **v2}}),
+                         ("http", NEW))
+        self.assertEqual(self.read({"mcp": {"servers": {"type": "local", "command": ["/x"]}}}), (None, None))
+
+    def test_a_v2_entry_is_rewired_in_place_and_a_stale_v1_copy_removed(self):
+        head = '{\n  // MCP\n  "mcp": {\n'
+        before = (head + '    "fetch": { "type": "local", "command": ["uvx"] },\n'
+                  '    "velesdb-memory": { "type": "local", "command": ["/stale"] },\n'
+                  '    "servers": {\n      "velesdb-memory": ' + json.dumps(self.V2_OURS) + ',\n    },\n  },\n}\n')
+        after = mod.wizard_entries.wizard_json.loads(self.wire("opencode-mcp", before, mode="stdio").decode())
+        self.assertEqual(set(after["mcp"]), {"fetch", "servers"})
+        self.assertEqual(after["mcp"]["servers"]["velesdb-memory"],
+                         {"type": "local", "command": [str(self.bin), "-q"], "environment": {"K": "1", "VELESDB_MEMORY_PATH": "/s"},
+                          "disabled": False, "timeout": {"catalog": 9000, "execution": 9000}})
+        self.assertTrue(self.root.joinpath("cfg").read_text(encoding="utf-8").startswith(head))
+
     def test_a_new_entry_is_v1_even_beside_v2_servers(self):
         before = json.dumps({"mcp": {"servers": {"fetch": {"type": "local", "command": ["uvx"]}}}})
         after = json.loads(self.wire("opencode-mcp", before))
         self.assertEqual(after["mcp"]["velesdb-memory"], {"type": "remote", "url": NEW, "oauth": False})
         self.assertEqual(after["mcp"]["servers"], {"fetch": {"type": "local", "command": ["uvx"]}})
+
+    def test_a_new_stdio_entry_names_only_what_every_version_reads(self):
+        entry = json.loads(self.wire("opencode-mcp", "{}", mode="stdio"))["mcp"]["velesdb-memory"]
+        self.assertEqual(entry, {"type": "local", "command": [str(self.bin)],
+                                 "environment": {"VELESDB_MEMORY_PATH": "/s"}})
 
     def test_a_remote_entry_with_oauth_on_is_not_wired_and_is_rewired(self):
         self.assertEqual(self.read({"mcp": {"velesdb-memory": {"type": "remote", "url": NEW}}}),

@@ -196,7 +196,7 @@ def read_entry(kind: str, path: "Path | None") -> Entry:
     if path is None or not path.exists():
         return Entry()
     if kind in JSON_LAYOUTS:
-        return _json_entry(JSON_LAYOUTS[kind], path)
+        return _json_entry(kind, path)
     if kind in _TOML_SERVERS:
         return _toml_entry(_toml_server(kind, toml_config(path, kind)[1], path))
     return Entry()
@@ -219,11 +219,37 @@ def _holds_server(project: object) -> bool:
     return isinstance(servers, dict) and SERVER in servers
 
 
-def _json_entry(layout: JsonLayout, path: Path) -> Entry:
-    entry = json_config(path, layout.section).get(layout.section, {}).get(SERVER)
+def _json_entry(kind: str, path: Path) -> Entry:
+    layout = JSON_LAYOUTS[kind]
+    entry = json_entry(kind, json_config(path, layout.section))
     if not isinstance(entry, dict):
         return Entry()
     return Entry(layout.mode(entry), entry["url"] if isinstance(entry.get("url"), str) else None)
+
+
+def entry_section(kind: str, data: dict) -> "tuple[str, ...]":
+    """The key path of the object that holds the velesdb-memory entry in DATA,
+    a parsed JSON config of KIND: the layout's section, except for OpenCode
+    when its native V2 `mcp.servers` holds that entry — V2 wins over the V1
+    `mcp.<name>` form when both name the same server."""
+    section = JSON_LAYOUTS[kind].section
+    v2 = opencode_servers(data) if kind == "opencode-mcp" else None
+    return (section, "servers") if v2 is not None and SERVER in v2 else (section,)
+
+
+def opencode_servers(data: dict) -> "dict | None":
+    """OpenCode's native V2 `mcp.servers` table, or None. A V1 server named
+    `servers` (it has a `type`) is not that table."""
+    servers = data.get("mcp", {}).get("servers")
+    return servers if isinstance(servers, dict) and not isinstance(servers.get("type"), str) else None
+
+
+def json_entry(kind: str, data: dict) -> object:
+    """The velesdb-memory entry of DATA, a parsed JSON config of KIND."""
+    holder = data
+    for key in entry_section(kind, data):
+        holder = holder.get(key, {})
+    return holder.get(SERVER)
 
 
 def vibe_server(table: dict, path: "Path | None" = None) -> "dict | None":
