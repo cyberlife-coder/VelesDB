@@ -498,6 +498,7 @@ impl Database {
         if std::fs::symlink_metadata(dir)?.file_type().is_symlink() {
             return Err(Error::delete_of_unopenable_link(name, reason));
         }
+        crate::index::wal_appender::forget_dir(dir);
         let remembered = self.open_dirs.failure(dir);
         let moved = crate::storage::quarantine::move_directory_aside(dir)?;
         if let Some(remembered) = remembered {

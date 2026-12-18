@@ -155,6 +155,21 @@ impl Collection {
         }
     }
 
+    /// Refuses a write through this handle once its collection was
+    /// dropped — deleted, or another created in its directory — since it
+    /// was opened: the directory's files are not its own any more
+    /// (`index::wal_appender::forget_dir`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Index`](crate::Error::Index) naming the directory,
+    /// once dropped.
+    pub(super) fn refuse_if_dropped(&self) -> Result<()> {
+        self.graph
+            .edge_wal_lock
+            .refuse_if_dropped(&self.storage.path, "collection")
+    }
+
     /// Builds the storage/cache half of a `Collection` from its persisted
     /// components; caches always start empty.
     fn build_storage_state(

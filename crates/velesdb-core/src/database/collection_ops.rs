@@ -592,6 +592,9 @@ impl Database {
         let collection_path = self.collection_dir(name)?;
         #[cfg(test)]
         super::open_hooks::reached(super::open_hooks::At::Deleting);
+        // A handle kept on the collection writes nothing more to its WALs,
+        // and what a fault left unsettled in them is freed.
+        crate::index::wal_appender::forget_dir(&collection_path);
         remove_collection_directory(&collection_path)?;
         #[cfg(test)]
         super::open_hooks::reached(super::open_hooks::At::Unregistering);

@@ -21,11 +21,22 @@
 //! until it is settled (`WalTail::restore`). The memory is the process's:
 //! a file reopened after a restart is settled by the open's replay, which
 //! cuts what it cannot read.
+//!
+//! An appender is also the identity of the collection it was opened for.
+//! A delete of the collection, and a create in its directory, forget the
+//! directory's appenders ([`forget_dir`]): the next writer of the
+//! directory gets new ones, and a handle that kept one of the old — a
+//! `Collection` held across a delete and a create of the same name —
+//! writes nothing more to the files it covered, which are the new
+//! collection's now. Every write it tries is refused, naming why
+//! ([`WalTail::refuse_if_dropped`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use crate::error::{Error, Result};
 use crate::lock_audit::{Mutex, MutexGuard};
 
 /// Which WALs of a directory an appender covers.
@@ -66,13 +77,40 @@ pub(crate) fn appender_for(dir: &Path, kind: WalKind) -> Arc<WalAppender> {
     appender
 }
 
-/// Forgets what the process remembers of the WALs in `dir`: a create makes
-/// the directory, and no file a fault left in one there before is in it.
-/// A handle still holding an appender of the old files keeps it; the next
-/// writer of `dir` gets a new one.
+/// Forgets what the process remembers of the WALs in `dir`, unsettled
+/// files included: a delete removes the directory's collection, a create
+/// makes a new one there, and no file a fault left in it before is the
+/// new collection's. The next writer of `dir` gets new appenders. An old
+/// one a handle still holds is dropped: every write through it is refused
+/// from here on ([`WalTail::refuse_if_dropped`]), and a write in progress
+/// through it ends before this returns. `dir` is canonicalized as
+/// [`appender_for`] does it, so any spelling of it forgets the one entry.
 pub(crate) fn forget_dir(dir: &Path) {
     let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    REGISTRY.lock().retain(|(held, _), _| *held != dir);
+    let mut forgotten = Vec::new();
+    REGISTRY.lock().retain(|(held, _), appender| {
+        let keep = *held != dir;
+        if !keep {
+            forgotten.push(Arc::clone(appender));
+        }
+        keep
+    });
+    for appender in forgotten {
+        appender.dropped.store(true, Ordering::Release);
+        // Taken and released, with no other lock held: a write that
+        // passed its check before the flag was set has ended.
+        drop(appender.tail.lock());
+    }
+}
+
+/// The number of appenders registered for the canonical directory `dir`.
+#[cfg(test)]
+pub(crate) fn registered(dir: &Path) -> usize {
+    REGISTRY
+        .lock()
+        .keys()
+        .filter(|(held, _)| held == dir)
+        .count()
 }
 
 /// What a fault left to settle in one WAL file before it takes an append.
@@ -112,6 +150,9 @@ impl Tail {
 #[derive(Debug)]
 pub(crate) struct WalAppender {
     tail: Mutex<Tail>,
+    /// Set once the directory was forgotten ([`forget_dir`]): its
+    /// collection was deleted, or another created there.
+    dropped: AtomicBool,
 }
 
 impl WalAppender {
@@ -122,6 +163,7 @@ impl WalAppender {
                 unsettled: BTreeMap::new(),
                 dir: None,
             }),
+            dropped: AtomicBool::new(false),
         }
     }
 
@@ -132,7 +174,19 @@ impl WalAppender {
                 unsettled: BTreeMap::new(),
                 dir: Some(dir),
             }),
+            dropped: AtomicBool::new(false),
         }
+    }
+
+    /// [`WalTail::refuse_if_dropped`] without the lock: for a writer of
+    /// the directory `path` that writes no file of this appender's, and
+    /// writes nothing once the collection was dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Index`] naming `path` and why, once dropped.
+    pub(crate) fn refuse_if_dropped(&self, path: &Path, context: &str) -> Result<()> {
+        refuse_if(&self.dropped, path, context)
     }
 
     /// Whether no file of this appender has anything to settle. Asked by
@@ -148,12 +202,16 @@ impl WalAppender {
     pub(crate) fn lock(&self) -> WalTail<'_> {
         #[cfg(test)]
         if let Some(tail) = self.tail.try_lock() {
-            return WalTail { tail };
+            return WalTail {
+                tail,
+                dropped: &self.dropped,
+            };
         }
         #[cfg(test)]
         super::wal_framing::fault::contended();
         WalTail {
             tail: self.tail.lock(),
+            dropped: &self.dropped,
         }
     }
 }
@@ -169,6 +227,36 @@ impl Default for WalAppender {
 #[must_use = "the append lock is released when the guard is dropped"]
 pub(crate) struct WalTail<'a> {
     pub(super) tail: MutexGuard<'a, Tail>,
+    /// The appender's [`WalAppender::dropped`].
+    dropped: &'a AtomicBool,
+}
+
+impl WalTail<'_> {
+    /// Refuses a write to the file at `wal_path` through an appender whose
+    /// directory was forgotten ([`forget_dir`]): the collection it was
+    /// opened for was deleted, or another was created in its directory,
+    /// and the file is not that collection's any more.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Index`] naming the file and why, once dropped.
+    pub(crate) fn refuse_if_dropped(&self, wal_path: &Path, context: &str) -> Result<()> {
+        refuse_if(self.dropped, wal_path, context)
+    }
+}
+
+/// The refusal of a write to `path` through an appender `dropped` says
+/// was forgotten ([`WalTail::refuse_if_dropped`]).
+fn refuse_if(dropped: &AtomicBool, path: &Path, context: &str) -> Result<()> {
+    if !dropped.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    Err(Error::Index(format!(
+        "{context} {}: collection dropped — the collection this handle was opened for \
+         was deleted, or another created in its directory; it takes no write. Get the \
+         collection again",
+        path.display()
+    )))
 }
 
 #[cfg(test)]

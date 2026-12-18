@@ -275,11 +275,16 @@ impl WalTail<'_> {
     /// owner before anything else it does to the file that reads its
     /// length or its header.
     ///
+    /// A file whose collection was dropped refuses every append
+    /// ([`Self::refuse_if_dropped`]).
+    ///
     /// # Errors
     ///
     /// Returns [`Error::Index`] — the file refuses appends — while the
-    /// truncation, its fsync or the directory sync still fails.
+    /// truncation, its fsync or the directory sync still fails, or once its
+    /// collection was dropped.
     pub(crate) fn restore(&mut self, wal_path: &Path, context: &str) -> Result<()> {
+        self.refuse_if_dropped(wal_path, context)?;
         let key = self.tail.key(wal_path);
         let Some(unsettled) = self.tail.unsettled.get_mut(&key) else {
             return Ok(());
@@ -344,10 +349,15 @@ impl WalTail<'_> {
     /// until it is released: what a snapshot taken now holds is exactly the
     /// entries before this length ([`Self::keep_after`]).
     ///
+    /// A file whose collection was dropped is not read: what a flush would
+    /// take from it is the new collection's ([`Self::refuse_if_dropped`]).
+    ///
     /// # Errors
     ///
-    /// Returns [`Error::Index`] if the file's length cannot be read.
+    /// Returns [`Error::Index`] if the file's length cannot be read, or its
+    /// collection was dropped.
     pub(crate) fn acknowledged_len(&self, wal_path: &Path, context: &str) -> Result<u64> {
+        self.refuse_if_dropped(wal_path, context)?;
         let len = match std::fs::metadata(wal_path) {
             Ok(metadata) => metadata.len(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
@@ -379,7 +389,8 @@ impl WalTail<'_> {
     /// # Errors
     ///
     /// Returns [`Error::Index`] if the file cannot be read, emptied or
-    /// replaced.
+    /// replaced, or its collection was dropped
+    /// ([`Self::refuse_if_dropped`]).
     pub(crate) fn keep_after(
         &mut self,
         wal_path: &Path,

@@ -41,8 +41,11 @@ impl Collection {
     /// # Errors
     ///
     /// Returns the first error a step returned: a storage write, a link the
-    /// async index builder could not make, an index save.
+    /// async index builder could not make, an index save. Through a handle
+    /// whose collection was dropped since it was opened, nothing is
+    /// written: [`Error::Index`] says so.
     pub fn flush(&self) -> Result<()> {
+        self.refuse_if_dropped()?;
         let mut steps = RunToEnd::new(FLUSH);
         steps.run("config", self.save_config());
         // Issue #423: vector_storage.flush() is now a fast path (WAL + mmap
@@ -87,8 +90,11 @@ impl Collection {
     ///
     /// # Errors
     ///
-    /// Returns the first error a step returned.
+    /// Returns the first error a step returned; [`Error::Index`], with
+    /// nothing written, through a handle whose collection was dropped since
+    /// it was opened.
     pub fn flush_full(&self) -> Result<()> {
+        self.refuse_if_dropped()?;
         let mut steps = RunToEnd::new(FLUSH);
         let vectors_durable = self.flush_core_storage(&mut steps);
         self.flush_derived_indexes(&mut steps);
