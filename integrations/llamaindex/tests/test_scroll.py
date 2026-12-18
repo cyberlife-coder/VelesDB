@@ -133,10 +133,16 @@ class TestScrollEdge:
         assert cursor is None
 
     def test_scroll_large_batch_size(self, store_with_nodes):
-        # GIVEN batch_size much larger than the collection
-        nodes, _cursor = store_with_nodes.scroll(cursor=None, batch_size=10_000)
+        # GIVEN batch_size much larger than the collection, at the result
+        # ceiling (search.max_results, 1,000 by default)
+        nodes, _cursor = store_with_nodes.scroll(cursor=None, batch_size=1_000)
 
         assert len(nodes) == 5
+
+    def test_scroll_batch_size_above_the_ceiling_is_refused(self, store_with_nodes):
+        # GIVEN batch_size above search.max_results: refused, not cut
+        with pytest.raises(Exception, match=r"VELES-027.*search\.max_results"):
+            store_with_nodes.scroll(cursor=None, batch_size=10_000)
 
 
 class TestScrollOnePageHelper:

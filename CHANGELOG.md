@@ -53,8 +53,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the binding as its `k`, where 8.2.0 cut it to 100,000. A LIMIT-less
   aggregation in the WASM executor returns every group, past 100,000 too.
   The `batch_size` of a scroll page (`scroll_batch` on every collection
-  type) above `search.max_results` is refused too; it used to be cut to
-  it. The CLI `data export` scrolls in pages of at most the ceiling.
+  type, the Python SDK's `scroll` and `scroll_batch`, the LangChain and
+  LlamaIndex `scroll()`, REST scroll) above `search.max_results` is
+  refused too; it used to be cut to it. The CLI `data export` and the
+  velesdb-memory embedding migration scroll in pages of at most the
+  ceiling.
   An `AgentMemory` read on a `Database` (`semantic().query` and its
   filtered, excluding and explicit-quality forms,
   `episodic().recall_similar`, `recent` and `older_than`,
