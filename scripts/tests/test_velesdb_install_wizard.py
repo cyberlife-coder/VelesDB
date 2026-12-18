@@ -1049,6 +1049,36 @@ class CrossPlatformDetectionTests(unittest.TestCase):
             self.assertFalse(p.exists())
             self.assertNotIn("%", str(p))
 
+    def test_expand_substitutes_only_the_template_s_own_variables(self):
+        """`%` and `$` belong to the template, never to HOME or to a value:
+        a home called `a%b` or `x$HOME` is a path, not a template."""
+        root = self._home()
+        environment = {"APPDATA": str(root / "app%data$HOME"), "HOME": "/elsewhere", "X": "/injected"}
+        for name in ("a%b", "x$HOME", "y$X", "z${X}", "w%X%"):
+            home = root / name
+            with self.subTest(home=name), unittest.mock.patch.dict(os.environ, environment):
+                self.assertEqual(mod._expand("~/.cursor/mcp.json", home), home / ".cursor" / "mcp.json")
+                self.assertEqual(mod._expand("%APPDATA%/Zed/settings.json", home),
+                                 root / "app%data$HOME" / "Zed" / "settings.json")
+                self.assertEqual(mod._expand("$X/a", home), Path("/injected/a"))
+                self.assertEqual(mod._expand("${X}/a", home), Path("/injected/a"))
+
+    def test_a_home_with_percent_and_dollar_is_still_scanned(self):
+        root = self._home()
+        home = root / "a%b$X"
+        (home / ".cursor").mkdir(parents=True)
+        (home / ".cursor" / "mcp.json").write_text('{"mcpServers": {}}', encoding="utf-8")
+        with unittest.mock.patch.dict(os.environ, {"X": "/injected"}):
+            found = {h["name"]: h for h in mod.detect_harnesses(home, "linux", scan_cli=False)}
+        self.assertEqual(found["cursor"]["config"], str(home / ".cursor" / "mcp.json"))
+
+    def test_expand_unset_unix_variable_never_exists(self):
+        home = self._home()
+        env = {k: v for k, v in os.environ.items() if k != "VELES_UNSET"}
+        with unittest.mock.patch.dict(os.environ, env, clear=True):
+            self.assertFalse(mod._expand("$VELES_UNSET/x", home).exists())
+            self.assertFalse(mod._expand("${VELES_UNSET}/x", home).exists())
+
     def test_linux_home_layout(self):
         home = self._home()
         for rel in (

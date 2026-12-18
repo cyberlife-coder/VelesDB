@@ -1364,7 +1364,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ignores the variable. A local-scope entry (`projects.<path>.mcpServers`,
   what `claude mcp add` writes without `--scope`) takes precedence in its
   project and is left as it is: the plan now warns about it, naming the
-  projects. Detection runs no program. What changes for a Claude Code
+  projects. Detection runs no program. A home directory whose path
+  contains `%` or `$` is scanned as it is: every config under it used to be
+  skipped as an unresolved variable, or had the `$NAME` in its path replaced
+  by that variable's value. What changes for a Claude Code
   user: the plan shows the entry Claude Code really has, and in daemon mode
   an `http` entry already wired to this daemon is left untouched instead of
   being removed and re-added. "Already wired" now means wired to this

@@ -182,20 +182,27 @@ def detect_platform() -> dict:
     return {"os": os_name, "arch": arch, "system": system}
 
 
-_WIN_VAR_RE = re.compile(r"%([A-Za-z_][A-Za-z0-9_]*)%")
+#: A template variable: %VAR% (Windows style), ${VAR} or $VAR.
+_TEMPLATE_VAR_RE = re.compile(r"%([A-Za-z_][A-Za-z0-9_]*)%|\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
 
 
 def _expand(path: str, home: Path) -> Path:
-    """Resolve `~`, %VAR% (Windows style) and $VAR/${VAR} on EVERY platform —
-    os.path.expandvars only understands %VAR% on Windows, so expand manually.
-    Candidates whose variable is unset resolve to a non-existent path and are
-    skipped by the caller — that is what makes one table serve every OS."""
-    expanded = path.replace("~", str(home), 1)
-    expanded = _WIN_VAR_RE.sub(lambda m: os.environ.get(m.group(1), m.group(0)), expanded)
-    expanded = os.path.expandvars(expanded)
-    if "%" in expanded:
-        return home / ".nonexistent-candidate"  # unresolved %VAR% -> never exists
-    return Path(expanded)
+    """Resolve a candidate template: a leading `~` is HOME, and %VAR%, ${VAR}
+    and $VAR are substituted from the environment on EVERY platform
+    (os.path.expandvars only understands %VAR% on Windows). Only the
+    template's own variables are: HOME and the values are paths, whatever
+    `%` or `$` they contain. A template whose variable is unset names no path
+    and is skipped by the caller — that is what makes one table serve every
+    OS."""
+    base, template = (str(home), path[1:]) if path.startswith("~") else ("", path)
+    names = [_variable_name(m) for m in _TEMPLATE_VAR_RE.finditer(template)]
+    if any(name not in os.environ for name in names):
+        return home / ".nonexistent-candidate"  # unresolved variable -> never exists
+    return Path(base + _TEMPLATE_VAR_RE.sub(lambda m: os.environ[_variable_name(m)], template))
+
+
+def _variable_name(match: "re.Match[str]") -> str:
+    return next(name for name in match.groups() if name)
 
 
 def detect_harnesses(home: Path, os_name: str, scan_cli: bool = True) -> list[dict]:
