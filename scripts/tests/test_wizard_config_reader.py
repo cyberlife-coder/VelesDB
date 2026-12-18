@@ -83,8 +83,6 @@ class ConfigReaderTests(unittest.TestCase):
     def test_a_toml_config_of_the_wrong_shape_is_unreadable(self):
         cases = {("codex-toml", b"[mcp_servers\n"): "is not valid TOML",
                  ("codex-toml", b'mcp_servers = "x"\n'): "`mcp_servers` is not a table",
-                 ("codex-toml", b'mcp_servers = { velesdb-memory = { command = "x" } }\n'):
-                     "not a [mcp_servers.velesdb-memory] table",
                  ("vibe-toml", b"mcp_servers = [\n"): "is not valid TOML",
                  ("vibe-toml", b"[mcp_servers]\na = 1\n"): "`mcp_servers` is not an array"}
         for (kind, data), expected in cases.items():
@@ -254,10 +252,10 @@ class VibeTomlTests(unittest.TestCase):
         with self.assertRaisesRegex(mod.wizard_mcp_config.Unreadable, "2 velesdb-memory entries"):
             mod.wizard_mcp_config.read_entry("vibe-toml", self.cfg)
 
-    def test_an_entry_the_writer_cannot_locate_is_refused_and_left_untouched(self):
+    def test_an_entry_the_writer_cannot_locate_is_skipped_and_left_untouched(self):
         text = '"mcp\\u005Fservers" = [ { name = "velesdb-memory", url = "a" } ]\n'
         self.cfg.write_text(text, encoding="utf-8")
-        self.assertIn("vibe: REFUSED", self._wire("http"))
+        self.assertIn("vibe: skipped — cannot find where Vibe's config spells", self._wire("http"))
         self.assertEqual(self.cfg.read_text(encoding="utf-8"), text)
 
 
@@ -350,7 +348,7 @@ class NoTomlParserTests(unittest.TestCase):
 
     def test_an_existing_toml_config_is_never_written_unparsed(self):
         paths = self._configs()
-        with self.no_parser, unittest.mock.patch.object(mod, "_atomic_write_text") as write:
+        with self.no_parser, unittest.mock.patch.object(mod, "_atomic_write") as write:
             for name in self.TOML:
                 status = mod.wire_harness(self._harness(name), "daemon", None, 18091, {}, dry=False)
                 self.assertTrue(status.startswith(f"{name}: skipped — "), status)
@@ -359,7 +357,8 @@ class NoTomlParserTests(unittest.TestCase):
 
     def test_one_function_parses_toml(self):
         sources = [(SCRIPT_PATH.parent / f).read_text(encoding="utf-8")
-                   for f in ("velesdb_install_wizard.py", "wizard_mcp_config.py", "wizard_toml.py")]
+                   for f in ("velesdb_install_wizard.py", "wizard_mcp_config.py", "wizard_toml.py", "wizard_entries.py",
+                             "wizard_json.py")]
         self.assertEqual(sum(source.count("import tomllib") for source in sources), 1)
 
 
@@ -419,7 +418,7 @@ class UnwritableConfigTests(unittest.TestCase):
         self.cfg.write_text('{"mcpServers": {}}', encoding="utf-8")
         with unittest.mock.patch.object(mod, "config_write_refusal", return_value="the one reason") as rule:
             self.assertEqual(self.cursor()["config_error"], "the one reason")
-            self.assertEqual(mod._atomic_write_text(self.cfg, "{}", dry=True), "the one reason")
+            self.assertEqual(mod._atomic_write(self.cfg, b"{}", dry=True, kind="mcp-json"), "the one reason")
         self.assertEqual(rule.call_count, 2)
 
     def test_a_writable_config_is_not_refused(self):

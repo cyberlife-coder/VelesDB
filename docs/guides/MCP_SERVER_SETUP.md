@@ -180,8 +180,9 @@ claude mcp add velesdb-memory \
 
 ```json
 { "context_servers": { "velesdb-memory": {
-  "command": { "path": "/home/you/.cargo/bin/velesdb-memory", "args": [],
-    "env": { "VELESDB_MEMORY_PATH": "/home/you/.velesdb-memory" } }
+  "command": "/home/you/.cargo/bin/velesdb-memory",
+  "args": [],
+  "env": { "VELESDB_MEMORY_PATH": "/home/you/.velesdb-memory" }
 } } }
 ```
 

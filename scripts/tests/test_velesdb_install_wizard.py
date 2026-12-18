@@ -279,13 +279,18 @@ class AuditFixRegressionTests(unittest.TestCase):
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0]["command"], str(fake_bin))
 
+    def _wire(self, cfg: Path, mode: str = "daemon", env: "dict | None" = None, kind: str = "codex-toml") -> str:
+        harness = {"name": kind, "kind": kind, "config": str(cfg), "installed": True}
+        return mod.wire_harness(harness, mode, "/bin/velesdb-memory", 18090, env or {}, dry=False)
+
     # -- codex TOML rewrite safe when old block contains '[' (xplat S8 / sec S9)
+    @NEEDS_TOMLLIB
     def test_codex_toml_block_with_brackets_replaced_cleanly(self):
         home = self._home()
         cfg = home / ".codex" / "config.toml"
         cfg.parent.mkdir(parents=True)
         cfg.write_text('[mcp_servers.velesdb-memory]\ncommand = "/old"\nargs = ["--http"]\n\n[other]\nk = 1\n', encoding="utf-8")
-        out = mod.wire_codex_toml(cfg, "http", "/bin/velesdb-memory", 18090, mod.server_env(home / "s", mod.wizard_embedder.HASH), dry=False)
+        out = self._wire(cfg)
         self.assertIn("wired", out)
         import tomllib
         data = tomllib.loads(cfg.read_text(encoding="utf-8"))
@@ -299,32 +304,33 @@ class AuditFixRegressionTests(unittest.TestCase):
         cfg.parent.mkdir(parents=True)
         cfg.write_text('[mcp_servers.velesdb-memory]\ncommand = "/old"\nargs = ["--x", 3]\n', encoding="utf-8")
         env = {"VELESDB_LOG.FILTER": "a\nb", "PLAIN": 'q"\\'}
-        self.assertIn("wired", mod.wire_codex_toml(cfg, "stdio", "/bin/velesdb-memory", 18090, env, dry=False))
+        with unittest.mock.patch.object(mod, "_on_disk", return_value=True):
+            self.assertIn("wired", self._wire(cfg, "stdio", env))
         import tomllib
         entry = tomllib.loads(cfg.read_text(encoding="utf-8"))["mcp_servers"]["velesdb-memory"]
         self.assertEqual((entry["args"], entry["env"]), (["--x", 3], env))
 
     # -- atomic write hardening (apply S5 / supply S5 / sec S4)
-    def test_write_json_atomic_preserves_mode_and_backups(self):
+    def test_a_rewrite_preserves_mode_and_backs_up(self):
         home = self._home()
         cfg = home / "mcp.json"
         cfg.write_text('{"mcpServers": {}}', encoding="utf-8")
         os.chmod(cfg, 0o600)
-        self.assertTrue(mod.write_json_atomic(cfg, lambda d: {**d, "mcpServers": {**d.get("mcpServers", {}), "x": 1}}, dry=False))
+        self.assertIn("wired", self._wire(cfg, kind="mcp-json"))
         self.assertEqual(os.stat(cfg).st_mode & 0o777, 0o600)
         self.assertTrue(list(home.glob("mcp.json.bak.*")))
 
-    def test_write_json_atomic_refuses_symlink_and_non_dict(self):
+    def test_a_rewrite_refuses_symlink_and_non_dict(self):
         home = self._home()
         target = home / "real.json"
         target.write_text("{}", encoding="utf-8")
         link = home / "link.json"
         link.symlink_to(target)
-        self.assertFalse(mod.write_json_atomic(link, lambda d: d, dry=False))
+        self.assertIn("REFUSED", self._wire(link, kind="mcp-json"))
         self.assertEqual(target.read_text(encoding="utf-8"), "{}")
         bad = home / "bad.json"
         bad.write_text("[1]", encoding="utf-8")
-        self.assertFalse(mod.write_json_atomic(bad, lambda d: d, dry=False))
+        self.assertIn("REFUSED", self._wire(bad, kind="mcp-json"))
         self.assertEqual(bad.read_text(encoding="utf-8"), "[1]")
 
     # -- stdio wiring refused without a real binary (sec S1 / apply S3 / xplat S11)

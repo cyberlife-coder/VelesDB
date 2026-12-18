@@ -2,8 +2,16 @@
 velesdb-memory server rewritten, and every rewrite parsed back before it is
 written.
 
-Codex's server is the `[mcp_servers.velesdb-memory]` table, whose body is
-replaced.
+A table header is known by its parsed key path, however it is spelled
+(indented, spaced, quoted, followed by a comment), and only where TOML puts
+a header: at the start of a line, outside strings, comments and values.
+
+Codex's server is the `[mcp_servers.velesdb-memory]` table with its
+sub-tables (`.env`, `.tools`, `.oauth`, ... — what `codex mcp add --env`
+writes): their bodies are replaced by the entry's, the header line and the
+comments and blank lines after the entry are kept. Where there is none, the
+table is appended. A server written some other way (an inline table, dotted
+keys) is not rewritten: Unrewritable.
 
 Vibe keeps `mcp_servers` as an array of tables: `[[mcp_servers]]` blocks, as
 its documentation writes them (each with its own sub-tables, such as
@@ -16,15 +24,16 @@ with every other server and every other table unchanged.
 
 Nothing is written that was not parsed back (wizard_mcp_config.load_toml),
 except a config created from nothing: that is the renderer's output alone,
-and is created even where Python has no TOML parser.
+and is created even where Python has no TOML parser. A rewrite that does not
+parse back to the intended table is Unrewritable: its harness is skipped.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Callable
+from typing import Callable, NamedTuple
 
-from wizard_mcp_config import CODEX_HEADER, SERVER, NoTomlParser, Unreadable, is_server, load_toml
+from wizard_mcp_config import SERVER, NoTomlParser, Unreadable, Unrewritable, is_server, load_toml
 
 _BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 _ESCAPES = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\t": "\\t", "\n": "\\n", "\f": "\\f", "\r": "\\r"}
@@ -36,8 +45,8 @@ _STRING = re.compile(r'"""(?:[^"\\]|\\.|"(?!""))*"{3,5}'
                      r"|'[^'\n]*'", re.S)
 _DEPTH = {"[": 1, "{": 1, "]": -1, "}": -1}
 _INLINE_ARRAY = re.compile(r"""(?m)^[ \t]*(?:mcp_servers|"mcp_servers"|'mcp_servers')[ \t]*=[ \t]*\[""")
-_HEADER = re.compile(r"\[\[?[^\]#]*\]\]?")
 _TABLES = "[[mcp_servers]]"
+_CODEX = ("mcp_servers", SERVER)
 
 
 def toml_value(value: object) -> str:
@@ -79,11 +88,38 @@ def _escaped(ch: str) -> str:
 
 def rewrite_codex(text: str, table: dict, entry: dict, created: bool) -> str:
     """TEXT, whose parsed form is TABLE, with Codex's velesdb-memory server set
-    to ENTRY; CREATED when there was no config. Raises Unreadable when the
+    to ENTRY; CREATED when there was no config. Raises Unrewritable when the
     result would be anything else, NoTomlParser when it cannot be checked."""
-    body = [f"{toml_key(key)} = {toml_value(value)}" for key, value in entry.items()]
     expected = {**table, "mcp_servers": {**table.get("mcp_servers", {}), SERVER: entry}}
-    return _parsed_back(_replace_section(text, CODEX_HEADER, body), expected.__eq__, created)
+    return _parsed_back(_with_codex_entry(text, table, entry), expected.__eq__, created)
+
+
+def _with_codex_entry(text: str, table: dict, entry: dict) -> str:
+    headers = _headers(text) + [_Header(len(text), len(text), (), False)]
+    found = next((k for k, h in enumerate(headers[:-1]) if h.path == _CODEX and not h.array), None)
+    if found is None:
+        if SERVER in table.get("mcp_servers", {}):
+            raise Unrewritable(f"{SERVER} is not written as a [mcp_servers.{SERVER}] table — rewire it by hand")
+        return _appended(text, f"[mcp_servers.{SERVER}]\n" + _body(entry))
+    end = next(h.start for h in headers[found + 1:] if h.path[:2] != _CODEX)
+    return _with_body(text, headers[found], end, entry)
+
+
+def _with_body(text: str, header: "_Header", end: int, entry: dict) -> str:
+    """TEXT with the body of the table at HEADER, up to END, replaced by
+    ENTRY's: the header line, and the comments and blank lines that end the
+    span, are kept."""
+    start = min(header.line_end + 1, len(text))
+    head = text[:start] if header.line_end < len(text) else text + "\n"
+    return head + _body(entry) + text[_trivia_start(text, start, end):]
+
+
+def _trivia_start(text: str, start: int, end: int) -> int:
+    """Where the blank and comment-only lines that end TEXT[START:END] begin."""
+    lines = text[start:end].splitlines(keepends=True)
+    while lines and (not lines[-1].strip() or lines[-1].lstrip().startswith("#")):
+        end -= len(lines.pop())
+    return max(end, start)
 
 
 def rewrite_vibe(text: str, table: dict, entry: dict, created: bool) -> str:
@@ -99,21 +135,23 @@ def _parsed_back(text: str, accepts: "Callable[[dict], bool]", created: bool) ->
         if created:
             return text
         raise
+    except Unreadable as e:
+        raise Unrewritable(f"{e} — {SERVER} not written") from None
     if not accepts(after):
-        raise Unreadable(f"the rewrite would change more than {SERVER}'s entry — not written")
+        raise Unrewritable(f"the rewrite would change more than {SERVER}'s entry — not written")
     return text
 
 
 def _with_entry(text: str, table: dict, entry: dict) -> str:
     if "mcp_servers" not in table:
-        return _appended(text, entry)
+        return _appended(text, _table(entry))
     opening = _inline_array(text)
     if opening is not None:
         return _set_inline(text, opening, entry)
     blocks = _blocks(text)
     if blocks:
         return _set_block(text, blocks, entry)
-    raise Unreadable(f"cannot find where Vibe's config spells `mcp_servers` — {SERVER} not written")
+    raise Unrewritable(f"cannot find where Vibe's config spells `mcp_servers` — {SERVER} not written")
 
 
 def _set_inline(text: str, opening: int, entry: dict) -> str:
@@ -124,12 +162,13 @@ def _set_inline(text: str, opening: int, entry: dict) -> str:
     return text[:closing] + _separator(text, opening, closing) + toml_value(entry) + " " + text[closing:]
 
 
-def _set_block(text: str, blocks: "list[tuple[int, int]]", entry: dict) -> str:
-    found = _named(text, blocks, lambda block: load_toml(block, "a table")["mcp_servers"][0])
+def _set_block(text: str, blocks: "list[tuple[_Header, int]]", entry: dict) -> str:
+    spans = [(header.start, end) for header, end in blocks]
+    found = _named(text, spans, lambda block: load_toml(block, "a table")["mcp_servers"][0])
     if not found:
-        return _appended(text, entry)
-    start, end = found
-    return text[:start] + _table(entry) + ("\n" if end < len(text) else "") + text[end:]
+        return _appended(text, _table(entry))
+    header = next(header for header, _ in blocks if header.start == found[0])
+    return _with_body(text, header, found[1], entry)
 
 
 def _named(text: str, spans: "list[tuple[int, int]]", parse: "Callable[[str], object]") -> "tuple[int, int] | None":
@@ -144,14 +183,20 @@ def _names_server(parse: "Callable[[str], object]", span: str) -> bool:
         return False
 
 
-def _appended(text: str, entry: dict) -> str:
-    """A `[[mcp_servers]]` table after the rest: valid wherever the file
-    ends, whatever table it ends in."""
-    return text + ("" if text.endswith("\n") else "\n") + "\n" + _table(entry)
+def _appended(text: str, table: str) -> str:
+    """TABLE after the rest of TEXT: valid wherever the file ends, whatever
+    table it ends in."""
+    if not text.strip():
+        return table
+    return text + ("" if text.endswith("\n") else "\n") + "\n" + table
 
 
 def _table(entry: dict) -> str:
-    return _TABLES + "\n" + "".join(f"{toml_key(key)} = {toml_value(value)}\n" for key, value in entry.items())
+    return _TABLES + "\n" + _body(entry)
+
+
+def _body(entry: dict) -> str:
+    return "".join(f"{toml_key(key)} = {toml_value(value)}\n" for key, value in entry.items())
 
 
 def _separator(text: str, opening: int, closing: int) -> str:
@@ -192,7 +237,7 @@ def _line_end(text: str, i: int) -> int:
 def _inline_array(text: str) -> "int | None":
     """Where the root `mcp_servers = [` opens its array, or None."""
     code = {i for i, _ in _code(text)}
-    first_table = next((start for start, _ in _headers(text)), len(text))
+    first_table = next((header.start for header in _headers(text)), len(text))
     found = (m.end() - 1 for m in _INLINE_ARRAY.finditer(text, 0, first_table))
     return next((i for i in found if i in code), None)
 
@@ -209,54 +254,48 @@ def _inline_tables(text: str, opening: int) -> "tuple[list[tuple[int, int]], int
             spans.append((start, i + 1))
         elif depth == 0:
             return spans, i
-    raise Unreadable(f"Vibe's `mcp_servers` array never closes — {SERVER} not written")
+    raise Unrewritable(f"Vibe's `mcp_servers` array never closes — {SERVER} not written")
 
 
-def _headers(text: str) -> "list[tuple[int, str]]":
-    """(line start, header with its spaces removed) of every table header."""
+class _Header(NamedTuple):
+    """A table header: where its line starts and ends, its parsed key path,
+    and whether it opens an array of tables."""
+
+    start: int
+    line_end: int
+    path: "tuple[str, ...]"
+    array: bool
+
+
+def _headers(text: str) -> "list[_Header]":
+    """Every table header of TEXT, in order."""
     depth, found = 0, []
     for i, ch in _code(text):
         line = text.rfind("\n", 0, i) + 1
         if ch == "[" and depth == 0 and not text[line:i].strip():
-            header = _HEADER.match(text, i)
-            found.append((line, re.sub(r"\s", "", header.group(0)) if header else ""))
+            end = _line_end(text, i)
+            found.append(_Header(line, end, *_key_path(text[i:end].rstrip("\r"))))
         depth += _DEPTH.get(ch, 0)
     return found
 
 
-def _blocks(text: str) -> "list[tuple[int, int]]":
-    """The span of each `[[mcp_servers]]` table, its sub-tables included."""
-    headers = _headers(text) + [(len(text), "")]
-    return [(start, next(end for end, later in headers[k + 1:] if not _sub_table(later)))
-            for k, (start, name) in enumerate(headers[:-1]) if name == _TABLES]
+def _key_path(header: str) -> "tuple[tuple[str, ...], bool]":
+    """The key path a header line names, and whether it is `[[...]]`."""
+    node, path = load_toml(header, "a table header"), []
+    while isinstance(node, dict) and len(node) == 1:
+        key, node = next(iter(node.items()))
+        path.append(key)
+        if isinstance(node, list):
+            return tuple(path), True
+    return tuple(path), False
 
 
-def _sub_table(header: str) -> bool:
-    return header.startswith(("[mcp_servers.", "[[mcp_servers."))
+def _blocks(text: str) -> "list[tuple[_Header, int]]":
+    """Each `[[mcp_servers]]` table, and where it ends, its sub-tables included."""
+    headers = _headers(text) + [_Header(len(text), len(text), (), False)]
+    return [(header, next(later.start for later in headers[k + 1:] if not _sub_table(later)))
+            for k, header in enumerate(headers[:-1]) if header.path == ("mcp_servers",) and header.array]
 
 
-def _replace_section(text: str, header: str, new_body_lines: "list[str]") -> str:
-    """Replace the body of a TOML table section with new lines, anchored on
-    lines starting with '[' — safe even if the old body contains '[' in a
-    value (e.g. args = ["--http"])."""
-    lines = text.splitlines()
-    out: list[str] = []
-    i = 0
-    replaced = False
-    while i < len(lines):
-        if lines[i].strip() == header:
-            out.append(header)
-            out.extend(new_body_lines)
-            i += 1
-            while i < len(lines) and not lines[i].startswith("["):
-                i += 1  # skip old body
-            replaced = True
-            continue
-        out.append(lines[i])
-        i += 1
-    if not replaced:
-        if out and out[-1].strip():
-            out.append("")
-        out.append(header)
-        out.extend(new_body_lines)
-    return "\n".join(out) + "\n"
+def _sub_table(header: "_Header") -> bool:
+    return header.path[:1] == ("mcp_servers",) and len(header.path) > 1

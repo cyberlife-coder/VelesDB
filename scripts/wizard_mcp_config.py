@@ -14,23 +14,36 @@ parser, and its entry read from the parsed table. Where Python has no TOML
 parser (tomllib, Python 3.11+) an existing TOML config is neither readable
 nor unreadable: NoTomlParser, and its harness is skipped with the reason
 while the others are wired. A missing one is created from the renderer.
+
+A JSON config is read with wizard_json's tolerant reader: Zed and OpenCode
+write JSONC, with comments and trailing commas.
+
+read_config() keeps what a rewrite must give back: a UTF-8 BOM, and CRLF
+line endings (the text is read with "\n" when every line ends in "\r\n",
+and ConfigText.encode() puts them back).
 """
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Callable, NamedTuple
 
+import wizard_json
+
 SERVER = "velesdb-memory"
-CODEX_HEADER = f"[mcp_servers.{SERVER}]"
 
 
 class Unreadable(ValueError):
     """A config the wizard refuses to read or rewrite; str() is the reason."""
 
 
-class NoTomlParser(Exception):
+class Unrewritable(Exception):
+    """A config the wizard reads but cannot rewrite without touching what is
+    not its entry; str() is the reason. Its harness is skipped, the others
+    are wired."""
+
+
+class NoTomlParser(Unrewritable):
     """An existing TOML config this Python cannot parse; str() is the reason
     and the remedy. Its harness is skipped: never refused, never written."""
 
@@ -79,14 +92,39 @@ JSON_LAYOUTS = {
 }
 
 
-def read_text(path: Path) -> str:
-    """The text of a config, tolerating a UTF-8 BOM (Windows editors add one)."""
+class ConfigText(NamedTuple):
+    """A config's text, and how its file spells it: a UTF-8 BOM (Windows
+    editors add one) and CRLF line endings, which `text` reads as "\n"."""
+
+    text: str
+    bom: bool = False
+    crlf: bool = False
+
+    def encode(self, text: str) -> bytes:
+        """TEXT, a rewrite of `text`, as the file's own bytes."""
+        lines = text.replace("\n", "\r\n") if self.crlf else text
+        return ("\ufeff" if self.bom else "").encode("utf-8") + lines.encode("utf-8")
+
+
+def read_config(path: Path) -> ConfigText:
+    """The config at PATH, empty when there is no file. Raises Unreadable."""
+    if not path.exists():
+        return ConfigText("")
     try:
-        return path.read_text(encoding="utf-8-sig")
+        text = path.read_bytes().decode("utf-8")
     except UnicodeDecodeError as e:
         raise Unreadable(f"{path} is not UTF-8 (byte {e.start})") from None
     except OSError as e:
         raise Unreadable(f"{path} cannot be read ({e.strerror or e})") from None
+    bom = text.startswith("\ufeff")
+    text = text[1:] if bom else text
+    crlf = "\r\n" in text and text.count("\r\n") == text.count("\n")
+    return ConfigText(text.replace("\r\n", "\n") if crlf else text, bom, crlf)
+
+
+def read_text(path: Path) -> str:
+    """The text of a config (see read_config)."""
+    return read_config(path).text
 
 
 def json_config(path: Path, section: str) -> dict:
@@ -94,9 +132,13 @@ def json_config(path: Path, section: str) -> dict:
     SECTION, when present, is an object too."""
     if not path.exists():
         return {}
-    text = read_text(path)  # its own reason: Unreadable is a ValueError too
+    return json_document(read_text(path), path, section)
+
+
+def json_document(text: str, path: Path, section: str) -> dict:
+    """TEXT, the JSON (or JSONC) config at PATH, parsed: json_config's checks."""
     try:
-        data = json.loads(text)
+        data = wizard_json.loads(text)
     except ValueError as e:
         raise Unreadable(f"{path} is not valid JSON ({e})") from None
     if not isinstance(data, dict):
@@ -127,37 +169,22 @@ def toml_config(path: Path, kind: str) -> "tuple[str, dict]":
     if not path.exists():
         return "", {}
     text = read_text(path)
+    return text, toml_document(text, path, kind)
+
+
+def toml_document(text: str, path: Path, kind: str) -> dict:
+    """TEXT, the TOML config at PATH, parsed, its `mcp_servers` of the type
+    KIND gives it. Raises NoTomlParser or Unreadable."""
     table = load_toml(text, path)
-    _check_toml_layout(path, kind, text, table)
-    return text, table
-
-
-#: The type each TOML layout gives `mcp_servers`, and its name for a reason.
-_TOML_SERVERS = {"codex-toml": (dict, "a table"), "vibe-toml": (list, "an array")}
-
-
-def _check_toml_layout(path: Path, kind: str, text: str, table: dict) -> None:
     servers = table.get("mcp_servers")
     expected, name = _TOML_SERVERS[kind]
     if servers is not None and not isinstance(servers, expected):
         raise Unreadable(f"{path}: `mcp_servers` is not {name}")
-    if kind == "codex-toml" and SERVER in (servers or {}) and toml_section(text, CODEX_HEADER) is None:
-        raise Unreadable(f"{path}: {SERVER} is not a {CODEX_HEADER} table the wizard can rewrite")
+    return table
 
 
-def toml_section(text: str, header: str) -> "list[str] | None":
-    """The body lines of a TOML table section (until the next line starting
-    with '['), or None if absent."""
-    lines = text.splitlines()
-    starts = [i for i, line in enumerate(lines) if line.strip() == header]
-    if not starts:
-        return None
-    body = []
-    for line in lines[starts[0] + 1:]:
-        if line.startswith("["):
-            break
-        body.append(line)
-    return body
+#: The type each TOML layout gives `mcp_servers`, and its name for a reason.
+_TOML_SERVERS = {"codex-toml": (dict, "a table"), "vibe-toml": (list, "an array")}
 
 
 def read_entry(kind: str, path: "Path | None") -> Entry:

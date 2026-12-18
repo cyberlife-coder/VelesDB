@@ -138,15 +138,16 @@ class StdioRewireKeepsUserSettingsTests(unittest.TestCase):
             "url": "https://127.0.0.1:18090/mcp", "type": "http"}}}), encoding="utf-8")
         self.wire("mcp-json", cfg)
         entry = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]["velesdb-memory"]
-        self.assertEqual(entry, {"command": str(self.bin), "env": self.env})
+        self.assertEqual(entry, {"command": str(self.bin), "args": [], "env": self.env})
 
     def test_zed_and_opencode_entries_keep_the_users_variables(self):
         zed = self.home / "zed.json"
         zed.write_text(json.dumps({"context_servers": {"velesdb-memory": {"command": {
-            "path": "/old", "args": [], "env": self.USER_ENV}}}}), encoding="utf-8")
+            "path": "/old", "args": ["--quiet"], "env": self.USER_ENV}}}}), encoding="utf-8")
         self.wire("zed-context-servers", zed)
-        self.assertEqual(json.loads(zed.read_text())["context_servers"]["velesdb-memory"]["command"]["env"],
-                         self.expected_env())
+        # Zed's documented flat form, from an entry in the older nested one
+        self.assertEqual(json.loads(zed.read_text())["context_servers"]["velesdb-memory"],
+                         {"command": str(self.bin), "args": ["--quiet"], "env": self.expected_env()})
         oc = self.home / "opencode.json"
         oc.write_text(json.dumps({"mcp": {"velesdb-memory": {"type": "local", "command": ["/old", "--quiet"],
                                                                "environment": self.USER_ENV}}}), encoding="utf-8")
@@ -187,31 +188,32 @@ class ApplyTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         return Path(tmp.name)
 
-    def test_write_json_atomic_writes_and_backs_up(self):
+    def _wire(self, cfg: Path, mode: str = "daemon", dry: bool = False, kind: str = "mcp-json") -> str:
+        harness = {"name": kind, "kind": kind, "config": str(cfg), "installed": True}
+        return mod.wire_harness(harness, mode, "/bin/velesdb-memory", 18090, {}, dry=dry)
+
+    def test_wiring_writes_and_backs_up(self):
         home = self._home()
         cfg = home / "mcp.json"
         cfg.write_text(json.dumps({"mcpServers": {"other": {"command": "/x"}}}), encoding="utf-8")
-        ok = mod.write_json_atomic(cfg, lambda d: {**d, "mcpServers": {**d["mcpServers"], "velesdb-memory": {"url": "https://127.0.0.1:18090/mcp"}}}, dry=False)
-        self.assertTrue(ok)
+        self.assertIn("wired http", self._wire(cfg))
         data = json.loads(cfg.read_text(encoding="utf-8"))
         self.assertEqual(data["mcpServers"]["velesdb-memory"]["url"], "https://127.0.0.1:18090/mcp")
         self.assertIn("other", data["mcpServers"])  # foreign entries preserved
         self.assertTrue(list(home.glob("mcp.json.bak.*")))  # backup kept
 
-    def test_write_json_atomic_refuses_malformed(self):
+    def test_wiring_refuses_malformed(self):
         home = self._home()
         cfg = home / "mcp.json"
         cfg.write_text("{broken", encoding="utf-8")
-        ok = mod.write_json_atomic(cfg, lambda d: d, dry=False)
-        self.assertFalse(ok)
+        self.assertIn("REFUSED", self._wire(cfg))
         self.assertEqual(cfg.read_text(encoding="utf-8"), "{broken")  # untouched
 
-    def test_write_json_atomic_dry_run_changes_nothing(self):
+    def test_a_dry_wiring_changes_nothing(self):
         home = self._home()
         cfg = home / "mcp.json"
         cfg.write_text("{}", encoding="utf-8")
-        ok = mod.write_json_atomic(cfg, lambda d: {"x": 1}, dry=True)
-        self.assertTrue(ok)
+        self.assertIn("would update", self._wire(cfg, dry=True))
         self.assertEqual(cfg.read_text(encoding="utf-8"), "{}")
 
     def test_wire_mcp_json_stdio_to_http(self):
@@ -230,7 +232,7 @@ class ApplyTests(unittest.TestCase):
         cfg = home / ".codex" / "config.toml"
         cfg.parent.mkdir(parents=True)
         cfg.write_text('[mcp_servers.other]\ncommand = "/x"\n', encoding="utf-8")
-        status = mod.wire_codex_toml(cfg, "http", "/bin/velesdb-memory", 18090, mod.server_env(home / "store", mod.wizard_embedder.HASH), dry=False)
+        status = self._wire(cfg, kind="codex-toml")
         self.assertIn("wired http", status)
         text = cfg.read_text(encoding="utf-8")
         self.assertIn('[mcp_servers.velesdb-memory]', text)

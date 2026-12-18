@@ -51,9 +51,9 @@ else:
     import fcntl
 
 import wizard_embedder
+import wizard_entries
 import wizard_mcp_config
 import wizard_release
-import wizard_toml
 
 DEFAULT_STORE = Path.home() / ".velesdb-memory"
 LOCK_FILENAME = "velesdb.lock"
@@ -795,20 +795,20 @@ def config_write_refusal(path: Path) -> "str | None":
     return None
 
 
-def _atomic_write_text(path: Path, rendered: str, dry: bool, kind: str = "json") -> "str | None":
+def _atomic_write(path: Path, data: bytes, dry: bool, kind: str) -> "str | None":
     """Backup + unique tmp (mkstemp, O_EXCL, same dir) + fsync + os.replace +
-    post-write re-read validation. Preserves the original file mode; refuses
-    what config_write_refusal refuses. Returns an error string, or None on
-    success."""
+    post-write re-read through the reader. Preserves the original file mode;
+    refuses what config_write_refusal refuses. Returns an error string, or
+    None on success."""
     refusal = config_write_refusal(path)
     if refusal or dry:
         return refusal
     backup = path.with_suffix(path.suffix + f".bak.{__import__('time').time_ns()}")
     mode = _back_up(path, backup)
-    failed = _replace_through_tmp(path, rendered, mode)
+    failed = _replace_through_tmp(path, data, mode)
     if failed:
         return failed
-    # post-write validation: what landed on disk is what we validated
+    # post-write validation: what landed on disk reads as the harness reads it
     err = _validate_written(path, kind)
     return _restore_backup(path, backup, err) if err else None
 
@@ -822,13 +822,13 @@ def _back_up(path: Path, backup: Path) -> "int | None":
     return _stat.S_IMODE(path.stat().st_mode)
 
 
-def _replace_through_tmp(path: Path, rendered: str, mode: "int | None") -> "str | None":
-    """Write RENDERED to a unique temporary file beside PATH, fsync it, give it
+def _replace_through_tmp(path: Path, data: bytes, mode: "int | None") -> "str | None":
+    """Write DATA to a unique temporary file beside PATH, fsync it, give it
     MODE and swap it in with os.replace. The error, or None."""
     fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(rendered)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
             f.flush()
             os.fsync(f.fileno())
         if mode is not None:
@@ -853,11 +853,7 @@ def _restore_backup(path: Path, backup: Path, err: str) -> str:
 
 def _validate_written(path: Path, kind: str) -> "str | None":
     try:
-        text = wizard_mcp_config.read_text(path)
-        if kind == "json":
-            json.loads(text)
-        elif kind == "toml":
-            wizard_mcp_config.load_toml(text, path)
+        wizard_mcp_config.read_entry(kind, path)
     except wizard_mcp_config.NoTomlParser:
         return None  # only a config created from the renderer is written without a parser
     except Exception as e:  # noqa: BLE001
@@ -865,84 +861,13 @@ def _validate_written(path: Path, kind: str) -> "str | None":
     return None
 
 
-def write_json_atomic(path: Path, mutate, dry: bool = True, section: str = "mcpServers") -> bool:
-    """Backup + tmp-write + rename + validate. Never destroys the existing
-    file: a backup `<name>.bak.<ns>` is kept; a config the reader refuses
-    (wizard_mcp_config.json_config: SECTION must be an object) is left
-    untouched."""
-    try:
-        data = wizard_mcp_config.json_config(path, section)
-    except wizard_mcp_config.Unreadable as e:
-        print(f"  [!] {e} — refusing to touch it (fix it by hand)", file=sys.stderr)
-        return False
-    mutated = mutate(data)
-    if not isinstance(mutated, dict):
-        return False
-    rendered = json.dumps(mutated, indent=2, ensure_ascii=False) + "\n"
-    try:
-        json.loads(rendered)  # validate before writing
-    except json.JSONDecodeError:
-        return False
-    err = _atomic_write_text(path, rendered, dry)
-    if err:
-        print(f"  [!] {err}", file=sys.stderr)
-        return False
-    return True
-
-
-def merge_env(existing: object, env: "dict[str, str]") -> "dict[str, str]":
-    """`env` over an existing stdio entry's environment: the wizard replaces
-    only what it owns (wizard_embedder.owned_env_keys); an extractor, a TTL
-    or a log filter the user set survives a rewire."""
-    owned = wizard_embedder.owned_env_keys(env)
-    kept = {k: v for k, v in existing.items() if k not in owned} if isinstance(existing, dict) else {}
-    return {**kept, **env}
-
-
-def _stdio_part(entry: object) -> dict:
-    """An existing entry worth merging into: a stdio one, never an http one."""
-    if not isinstance(entry, dict) or "url" in entry or entry.get("type") in ("remote", "http"):
-        return {}
-    return entry
-
-
-def _stdio_fields(old: dict, bin_path: str, env: "dict[str, str]") -> dict:
-    """command, args and env of a TOML stdio entry over OLD: its args kept,
-    its environment merged."""
-    args = old.get("args") if isinstance(old.get("args"), list) else []
-    return {"command": bin_path, "args": args, "env": merge_env(old.get("env"), env)}
-
-
-def _stdio_entry(bin_path: str, env: "dict[str, str]", old: object = None) -> dict:
-    old = _stdio_part(old)
-    return {**old, "command": bin_path, "env": merge_env(old.get("env"), env)}
-
-
-def _zed_stdio_entry(bin_path: str, env: "dict[str, str]", old: object = None) -> dict:
-    command = _stdio_part(old).get("command")
-    command = command if isinstance(command, dict) else {}
-    return {"command": {**command, "path": bin_path, "args": command.get("args", []),
-                        "env": merge_env(command.get("env"), env)}}
-
-
-def _opencode_stdio_entry(bin_path: str, env: "dict[str, str]", old: object = None) -> dict:
-    old = _stdio_part(old)
-    command = old.get("command") if isinstance(old.get("command"), list) else []
-    return {**old, "type": "local", "command": [bin_path, *command[1:]], "enabled": True,
-            "environment": merge_env(old.get("environment"), env)}
-
-
 def _claude_stdio_entry(harness: dict) -> dict:
-    """The user-scope stdio entry `claude mcp add` wrote, from the
-    `.claude.json` detection read (claude_json_path). Raises
-    wizard_mcp_config.Unreadable."""
+    """The user-scope entry `claude mcp add` wrote, from the `.claude.json`
+    detection read (claude_json_path). Raises wizard_mcp_config.Unreadable."""
     claude_json = Path(harness.get("claude_json") or claude_json_path(Path.home()))
     servers = wizard_mcp_config.json_config(claude_json, "mcpServers").get("mcpServers", {})
-    return _stdio_part(servers.get(wizard_mcp_config.SERVER))
-
-
-def _http_entry(port: int) -> dict:
-    return {"url": daemon_url(port), "type": "http"}
+    entry = servers.get(wizard_mcp_config.SERVER)
+    return entry if isinstance(entry, dict) and "url" not in entry else {}
 
 
 def _run_cli(cmd: "list[str]") -> "subprocess.CompletedProcess":
@@ -960,7 +885,7 @@ def wire_harness(harness: dict, mode: str, bin_path: "str | None", port: int, en
         return _wire_harness(harness, mode, bin_path, port, env, dry)
     except wizard_mcp_config.Unreadable as e:
         return f"{harness['name']}: REFUSED — {e} — config untouched"
-    except wizard_mcp_config.NoTomlParser as e:
+    except wizard_mcp_config.Unrewritable as e:
         return skipped(harness["name"], str(e))
 
 
@@ -976,12 +901,8 @@ def _wire_harness(harness: dict, mode: str, bin_path: "str | None", port: int, e
     config = harness.get("config")
     if not config:
         return f"{name}: no config file found — skipped"
-    if kind == "codex-toml":
-        return wire_codex_toml(Path(config), target, str(bin_path), port, env, dry)
-    if kind == "vibe-toml":
-        return wire_vibe_toml(Path(config), target, str(bin_path), port, env, dry)
-    return _wire_json(harness, Path(config), target,
-                      lambda old: _json_entry_for(kind, target, str(bin_path), port, env, old), dry)
+    url = daemon_url(port) if target == "http" else None
+    return _wire_file(harness, wizard_entries.Target(target, url, str(bin_path), env), dry)
 
 
 def _on_disk(bin_path: "str | None") -> bool:
@@ -1008,76 +929,22 @@ def _wire_claude(harness: dict, target: str, bin_path: str, port: int, env: "dic
 
 def _claude_stdio_args(old: dict, bin_path: str, env: "dict[str, str]") -> "list[str]":
     """`--env` pairs and the command, keeping the user's variables and args."""
-    merged = merge_env(old.get("env"), env)
+    merged = wizard_entries.merge_env(old.get("env"), env)
     args = old.get("args") if isinstance(old.get("args"), list) else []
     return [*(arg for key, value in merged.items() for arg in ("--env", f"{key}={value}")),
             "--", bin_path, *map(str, args)]
 
 
-#: The velesdb-memory entry each JSON layout gets: http(port), stdio(bin, env, old).
-_JSON_HTTP_ENTRY: "dict[str, Callable[[int], dict]]" = {
-    "mcp-json": _http_entry,
-    "devin-envelope": _http_entry,
-    "zed-context-servers": lambda port: {"url": daemon_url(port)},
-    "opencode-mcp": lambda port: {"type": "remote", "url": daemon_url(port)},
-}
-_JSON_STDIO_ENTRY: "dict[str, Callable[..., dict]]" = {
-    "mcp-json": _stdio_entry,
-    "devin-envelope": _stdio_entry,
-    "zed-context-servers": _zed_stdio_entry,
-    "opencode-mcp": _opencode_stdio_entry,
-}
-
-
-def _json_entry_for(kind: str, target: str, bin_path: str, port: int, env: "dict[str, str]",
-                    old: object) -> dict:
-    if target == "http":
-        return _JSON_HTTP_ENTRY[kind](port)
-    return _JSON_STDIO_ENTRY[kind](bin_path, env, old)
-
-
-def _wire_json(harness: dict, path: Path, target: str, new_entry: "Callable[[object], dict]", dry: bool) -> str:
-    """Replace the entry in place: a stdio entry is overwritten, never duplicated."""
-    section = wizard_mcp_config.JSON_LAYOUTS[harness["kind"]].section
-
-    def mutate(data: dict) -> dict:
-        servers = data.setdefault(section, {})
-        servers[wizard_mcp_config.SERVER] = new_entry(servers.get(wizard_mcp_config.SERVER))
-        return data
-
-    if not write_json_atomic(path, mutate, dry=dry, section=section):
-        return f"{harness['name']}: REFUSED (see warning) — config untouched"
-    return f"{harness['name']}: wired {target} ({path})"
-
-
-def wire_codex_toml(path: Path, target: str, bin_path: str, port: int, env: "dict[str, str]", dry: bool) -> str:
-    """Codex reads ~/.codex/config.toml; wizard_toml.rewrite_codex replaces its
-    [mcp_servers.velesdb-memory] table. Raises wizard_mcp_config.Unreadable or
-    NoTomlParser (wire_harness reports them)."""
-    text, table = wizard_mcp_config.toml_config(path, "codex-toml")
-    old = _stdio_part(table.get("mcp_servers", {}).get(wizard_mcp_config.SERVER))
-    entry = {"url": daemon_url(port)} if target == "http" else _stdio_fields(old, bin_path, env)
-    return _write_toml("codex", path, wizard_toml.rewrite_codex(text, table, entry, not path.exists()), target, dry)
-
-
-def wire_vibe_toml(path: Path, target: str, bin_path: str, port: int, env: "dict[str, str]", dry: bool) -> str:
-    """Vibe reads ~/.vibe/config.toml; wizard_toml.rewrite_vibe finds its
-    velesdb-memory server by parsed name and replaces it in place. Raises as
-    wire_codex_toml does."""
-    text, table = wizard_mcp_config.toml_config(path, "vibe-toml")
-    if target == "http":
-        entry = {"name": wizard_mcp_config.SERVER, "transport": "streamable-http", "url": daemon_url(port)}
-    else:
-        old = _stdio_part(wizard_mcp_config.vibe_server(table, path))
-        entry = {"name": wizard_mcp_config.SERVER, "transport": "stdio", **_stdio_fields(old, bin_path, env)}
-    return _write_toml("vibe", path, wizard_toml.rewrite_vibe(text, table, entry, not path.exists()), target, dry)
-
-
-def _write_toml(name: str, path: Path, rendered: str, target: str, dry: bool) -> str:
+def _wire_file(harness: dict, target: "wizard_entries.Target", dry: bool) -> str:
+    """Set the harness's entry in its config file (wizard_entries.rewrite).
+    Raises wizard_mcp_config.Unreadable or Unrewritable (wire_harness
+    reports them)."""
+    name, path = harness["name"], Path(harness["config"])
+    data = wizard_entries.rewrite(harness["kind"], path, target)
     if dry:
-        return f"{name}: would update {path} ({target})"
-    err = _atomic_write_text(path, rendered, dry=False, kind="toml")
-    return f"{name}: REFUSED — {err}" if err else f"{name}: wired {target} ({path})"
+        return f"{name}: would {'update' if path.exists() else 'create'} {path} ({target.transport})"
+    err = _atomic_write(path, data, dry=False, kind=harness["kind"])
+    return f"{name}: REFUSED — {err} — config untouched" if err else f"{name}: wired {target.transport} ({path})"
 
 
 def _load_resource_script(filename: str) -> types.ModuleType:

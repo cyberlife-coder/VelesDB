@@ -174,9 +174,9 @@ class SourceBundleTests(unittest.TestCase):
         self.assertIn("crates/velesdb-memory/skill/velesdb-memory/SKILL.md", names)
         self.assertFalse(any("/test/" in n or "__pycache__" in n for n in names), names)
 
-    def test_bundle_carries_the_config_reader_and_the_toml_writer(self):
+    def test_bundle_carries_the_config_reader_and_the_writers(self):
         names = {arc for _, arc in pkg.source_members()}
-        for module in ("wizard_mcp_config", "wizard_toml"):
+        for module in ("wizard_mcp_config", "wizard_toml", "wizard_entries", "wizard_json"):
             self.assertIn(f"scripts/{module}.py", names)
 
     @unittest.skipIf(sys.version_info < (3, 11), "Vibe's config is read with the stdlib TOML parser")
