@@ -1348,68 +1348,82 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **The install wizard detects Claude Code's entry for the first time, from
-  HOME and without running `claude`** (install wizard, 2026-12-17). Detection
-  ran `claude mcp list --scope user`, an option `claude mcp list` does not
-  have: the command always failed, so the wizard never saw a velesdb-memory
-  entry in Claude Code and planned every Claude Code wiring as `absent`. It
-  ran whenever a `claude` was on `PATH`, even under `--no-cli-scan` and
-  whatever `--home` named. The entry is now read from `<home>/.claude.json`'s
-  top-level `mcpServers`, the user scope `claude mcp add --scope user` writes
-  and the same file the stdio rewire already merges from; a project's own
-  servers (under `projects`) are not the user scope. Detection runs no
-  program. Claude Code counts as installed when that file exists, also under
-  `--no-cli-scan`, so an unreadable one is refused like any other config.
-  When the `claude` CLI that wires it is not on `PATH`, the plan says so
-  instead of planning a wiring that apply would skip. What changes for a Claude Code user: the plan shows the entry
-  Claude Code really has, and in daemon mode an `http` entry already wired to
-  this daemon is left untouched instead of being removed and re-added. When
-  `--home` is the home of the account running the wizard and
-  `CLAUDE_CONFIG_DIR` is set, `.claude.json` is read from inside that
-  directory, where Claude Code keeps it; an explicit other `--home` ignores
-  the variable. A local-scope entry (`projects.<path>.mcpServers`, what
-  `claude mcp add` writes without `--scope`) takes precedence in its project
-  and is left as it is: the plan now warns about it, naming the projects.
-  "Already wired" now means wired to this daemon's
-  `https://127.0.0.1:<port>/mcp`, for every harness: an `http` or `sse` entry
-  pointing anywhere else, such as the previous port after `--port` changed, is
-  rewired, where any `http` entry used to count as wired whatever its URL;
-  the plan shows why, naming both URLs, `http (<old>)->http (<new>)`, where
-  it printed `http->http`. A
-  harness config the wizard cannot read — not UTF-8, not valid JSON or TOML,
-  or whose root or server table has the wrong type (a list in a hand-edited
-  Zed or OpenCode config) — is shown in the plan as refused, with the reason,
-  and `--apply` then refuses the whole plan before any step runs: no Ollama,
-  no binary, no daemon, no other harness. Such a file used to crash the wizard
-  with a traceback, or read as `absent` and be refused only when written,
-  after the other steps had run. A config the wizard would refuse to replace —
-  a symlink, a file it cannot write, or one in a directory where it cannot
-  create the file it swaps in — is refused in the plan the same way, by the
-  same check the writer makes; it used to be refused only when its turn to be
-  written came. Vibe's entry is found by its parsed name, however the file
-  spells it, and replaced in place, in the file's own form: the
-  `[[mcp_servers]]` tables Vibe's documentation writes, sub-tables included,
-  or an inline array. An entry written `name="velesdb-memory"` or with single
-  quotes used to read as `absent` and get a second one appended, and in the
-  `[[mcp_servers]]` form the new entry was spliced into another server's
-  `args`. A rewrite is refused unless it changes that entry and nothing else.
-  Two velesdb-memory entries are refused, and a stdio entry now names
-  `transport = "stdio"`, as Vibe documents. Codex's TOML is written by the
-  same renderer, which quotes a variable name that is not a bare key and
-  escapes control characters, and is read from the parsed file too. One
-  rule for both TOML configs where Python has no TOML parser (before 3.11;
-  the packaged wizard has one): an existing config makes that harness a
-  planned `skip`, with the reason and the remedy, and the other harnesses
-  are wired; a missing one is still created. Codex's used to be read as
-  `absent` and rewritten unchecked. No TOML rewrite is written before it
-  parses back to the intended entry with the rest of the file unchanged.
-  A home directory whose path contains `%` or
-  `$` is scanned as it is: every config under it used to be skipped as an
+- **The install wizard reads Claude Code's entry from HOME, without running
+  `claude`** (install wizard, 2026-12-18). Detection ran `claude mcp list
+  --scope user`, an option `claude mcp list` does not have: the command always
+  failed, so the wizard never saw a velesdb-memory entry in Claude Code and
+  planned every Claude Code wiring as `absent`. It ran whenever a `claude` was
+  on `PATH`, even under `--no-cli-scan` and whatever `--home` named. The entry
+  is now read from `<home>/.claude.json`'s top-level `mcpServers`, the user
+  scope `claude mcp add --scope user` writes; a project's own servers (under
+  `projects`) are not the user scope. When `--home` is the home of the account
+  running the wizard and `CLAUDE_CONFIG_DIR` is set, `.claude.json` is read
+  from inside that directory, where Claude Code keeps it. Claude Code counts as
+  installed when that file exists, also under `--no-cli-scan`. A local-scope
+  entry (`projects.<path>.mcpServers`) takes precedence in its project and is
+  left as it is: the plan warns about it, naming the projects. When the
+  `claude` CLI is not on `PATH`, the plan says so and skips Claude Code. Apply
+  runs the CLI by the path `PATH` resolves it to (`claude.cmd` on Windows); a
+  failed `claude mcp add` after the `remove` puts the previous entry back with
+  `claude mcp add-json`, and a CLI that times out or vanished fails Claude Code
+  only, where it used to crash the apply.
+- **"Already wired" means wired to this daemon** (install wizard, 2026-12-18).
+  An `http` entry counts as wired only when it points at this daemon's
+  `https://127.0.0.1:<port>/mcp`; one pointing anywhere else, such as the
+  previous port after `--port` changed, is rewired, and the plan names both
+  URLs, `http (<old>)->http (<new>)`. An `sse` entry is rewired to streamable
+  HTTP whatever its URL (`sse->http`): the daemon does not speak SSE.
+- **The install wizard's plan is what `--apply` does** (install wizard,
+  2026-12-18). Each installed harness is planned `wire`, `create`, `skip` or
+  `refuse`, and apply follows the plan harness by harness:
+  - `refuse`: a config the wizard cannot read (not UTF-8, not valid JSON or
+    TOML, a root or server table of the wrong type), or one it would not
+    replace (a symlink, a file it cannot write, a folder where it cannot create
+    the file it swaps in). Apply then refuses the whole plan before any step:
+    no Ollama, no binary, no daemon, no other harness. Such a config used to
+    crash the wizard, read as `absent`, or be refused only when its turn to be
+    written came.
+  - `skip`, with the reason: a config the wizard reads but cannot rewrite in
+    place (a JSON key written twice, a Codex server written as an inline table),
+    found by building the rewrite in memory when the plan is made; a TOML
+    config where Python has no TOML parser (before 3.11; the packaged wizard
+    has one), with the remedy; a missing `claude` CLI. The other harnesses are
+    wired.
+  - `create`: a harness found by its CLI without a config file. Its config is
+    created where the harness reads it, folders included, with the mode a new
+    file of the user's gets (0666 less the umask). It used to be planned as a
+    wiring and skipped at apply.
+  In daemon mode the wizard runs `install-memory-daemon.sh|.ps1` with the new
+  `--no-wire` (`-NoWire`) switch, which wires no client: the wizard is the
+  only writer of the harness configs, where the installer used to configure
+  five clients before the wizard wrote their configs again.
+- **A wizard rewrite changes the velesdb-memory entry and nothing else**
+  (install wizard, 2026-12-18). JSON configs are read with comments and
+  trailing commas (Zed's `settings.json` and OpenCode's config are JSONC: Zed's,
+  with its default comments, used to be refused) and the entry is spliced in
+  place, in the file's own indentation, where the whole file used to be
+  re-rendered without its comments. TOML tables are found by their parsed header, however it is spelled
+  and never inside a string: Codex's entry is its `[mcp_servers.velesdb-memory]`
+  table with its sub-tables (the `.env` one `codex mcp add --env` writes used
+  to be refused), and Vibe's is the server whose parsed name is
+  `velesdb-memory`, in `[[mcp_servers]]` tables or an inline array. A UTF-8
+  BOM, CRLF line endings and the comments and blank lines around the entry are
+  kept. The wizard owns the entry's transport fields only: a rewire drops the
+  fields of the transport it leaves and keeps the user's own (`enabled`,
+  timeouts, `cwd` while the entry stays stdio, `autoApprove`, ...), and a stdio
+  rewire keeps the user's arguments and environment variables. Every rewrite
+  is parsed back and written only when it is the intended entry with the rest
+  unchanged; one backup, the newest, is kept beside the config. TOML values
+  come from one renderer, which quotes a key that is not bare and escapes
+  control characters. Zed gets its documented flat `command`/`args`/`env`
+  entry.
+- **A home directory whose path contains `%` or `$` is scanned as it is**
+  (install wizard, 2026-12-18): every config under it used to be skipped as an
   unresolved variable, or had the `$NAME` in its path replaced by that
-  variable's value. The wizard's and the daemon installer's test modules put a
-  shim for every harness CLI first on `PATH` and fail when any test reaches
-  one, through whatever API or child process; the installer's uninstall test
-  unwires through fake `claude` and `codex` instead of the developer's own.
+  variable's value. Every test module under `scripts/tests` runs with a shim
+  for each harness CLI first on `PATH`, and a discover run ends with a check
+  that fails when a test reached one; the installer's uninstall test unwires
+  through fake `claude` and `codex` instead of the developer's own.
 
 - **A vector write behind an unreplayable WAL survives the next open** (core,
   2026-12-13). A `vectors.wal` in which the scan from its first byte
