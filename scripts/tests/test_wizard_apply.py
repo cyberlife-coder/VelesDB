@@ -383,6 +383,41 @@ class ClaudeRewireTests(unittest.TestCase):
                 self.assertIn("claude-code: FAILED", status)
                 self.assertEqual(calls[-1][2], "add-json")
 
+    def _wire_stdio(self, cli: str, env: "dict[str, str]") -> "tuple[str, list[list[str]]]":
+        binary = self.claude_json.parent / "velesdb-memory"
+        binary.write_bytes(b"")
+        calls: "list[list[str]]" = []
+        run = lambda cmd, **_kw: calls.append(cmd) or unittest.mock.Mock(returncode=0, stdout="", stderr="")  # noqa: E731
+        with unittest.mock.patch.object(mod.shutil, "which", return_value=cli), \
+             unittest.mock.patch.object(mod.subprocess, "run", side_effect=run):
+            return mod.wire_harness(self.harness, "stdio", str(binary), 18090, env, dry=False), calls
+
+    def test_a_cmd_shim_is_never_passed_a_value_cmd_exe_would_mangle(self):
+        """cmd.exe reads % & ^ | < > " ! in a .cmd/.bat command line, quoted
+        or not: such a value is refused by name, with the remedy, and
+        nothing is run."""
+        for char in '%&^|<>"!':
+            for cli in ("C:/npm/claude.cmd", "C:/npm/CLAUDE.BAT"):
+                with self.subTest(char=char, cli=cli):
+                    status, calls = self._wire_stdio(cli, {"VELESDB_MEMORY_PATH": f"C:/a{char}b"})
+                    self.assertEqual(calls, [])
+                    self.assertTrue(status.startswith("claude-code: REFUSED — variable VELESDB_MEMORY_PATH holds a "
+                                                      "cmd.exe metacharacter"), status)
+                    self.assertIn("claude.exe", status)
+
+    def test_any_value_reaches_a_claude_that_is_not_a_cmd_shim_unchanged(self):
+        status, calls = self._wire_stdio("C:/claude/claude.exe", {"VELESDB_MEMORY_PATH": "C:/a&b%c"})
+        self.assertEqual(status, "claude-code: wired stdio")
+        self.assertIn("VELESDB_MEMORY_PATH=C:/a&b%c", calls[-1])
+
+    def test_a_previous_entry_cmd_exe_would_mangle_is_shown_not_passed(self):
+        previous = {"command": "C:/a&b/vm.exe"}
+        self.claude_json.write_text(json.dumps({"mcpServers": {"velesdb-memory": previous}}), encoding="utf-8")
+        status, calls = self._wire(0, 1)
+        self.assertEqual([cmd[2] for cmd in calls], ["remove", "add"])
+        self.assertIn("the previous entry could NOT be restored: its command holds a cmd.exe metacharacter", status)
+        self.assertIn(json.dumps(previous), status)
+
 
 if __name__ == "__main__":
     unittest.main()

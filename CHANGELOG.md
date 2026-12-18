@@ -1366,7 +1366,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs the CLI by the path `PATH` resolves it to (`claude.cmd` on Windows); a
   failed `claude mcp add` after the `remove` puts the previous entry back with
   `claude mcp add-json`, and a CLI that times out or vanished fails Claude Code
-  only, where it used to crash the apply. Likewise an error writing a config file (its
+  only, where it used to crash the apply. When the CLI is a `.cmd` or `.bat`
+  shim, which runs through cmd.exe, a variable, path or argument holding one of
+  `% & ^ | < > " !` refuses Claude Code by name, with the remedy (remove it, or
+  put the native `claude.exe` first on `PATH`): no cmd.exe quoting keeps them
+  literal, and they used to be passed mangled. A previous entry holding one is
+  shown to re-add by hand instead of being restored through the shim. Likewise an error writing a config file (its
   folder, the backup, the temporary file, the replace) fails that harness only,
   with the error, and the others are still wired.
 - **"Already wired" means wired to this daemon** (install wizard, 2026-12-18).

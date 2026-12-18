@@ -43,7 +43,7 @@ import sys
 import textwrap
 import types
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 if sys.platform == "win32":
     import msvcrt  # noqa: F401  (Windows byte-range locking)
@@ -930,14 +930,14 @@ def _wire_claude(harness: dict, target: str, bin_path: str, port: int, env: "dic
     name, cli = harness["name"], shutil.which("claude")
     if cli is None:
         return skipped(name, NO_CLAUDE_CLI)
+    parts = _claude_add_parts(harness, target, bin_path, port, env)
+    unsafe = _cmd_unsafe(cli, [(label, fragment[-1]) for label, fragment in parts])
+    if unsafe:
+        return f"{name}: REFUSED — {unsafe} — remove it, or put Claude Code's native claude.exe first on PATH, then re-run"
     if dry:
         return f"{name}: would run `claude mcp add --transport {target} --scope user velesdb-memory`"
     previous = _claude_user_entry(harness)
-    add = [cli, "mcp", "add", "--scope", "user", wizard_mcp_config.SERVER]
-    if target == "http":
-        add += ["--transport", "http", daemon_url(port)]
-    else:
-        add += _claude_stdio_args(_claude_stdio_entry(harness), bin_path, env)
+    add = [cli, "mcp", "add", "--scope", "user", wizard_mcp_config.SERVER, *(a for _, f in parts for a in f)]
     _cli_result([cli, "mcp", "remove", wizard_mcp_config.SERVER, "-s", "user"])
     ok, detail = _cli_result(add)
     if ok:
@@ -956,20 +956,62 @@ def _cli_result(cmd: "list[str]") -> "tuple[bool, str]":
 
 
 def _restore_claude(cli: str, previous: "dict | None") -> str:
-    """Put PREVIOUS, the user-scope entry before the rewire, back."""
+    """Put PREVIOUS, the user-scope entry before the rewire, back — or show
+    it, when the CLI is a cmd.exe shim that would mangle it."""
     if previous is None:
         return "there was no previous entry to restore"
-    ok, detail = _cli_result([cli, "mcp", "add-json", wizard_mcp_config.SERVER, json.dumps(previous),
-                              "--scope", "user"])
+    document = json.dumps(previous)
+    unsafe = _cmd_unsafe(cli, list(_string_leaves(previous)))
+    if unsafe:
+        return f"the previous entry could NOT be restored: its {unsafe} — re-add it by hand: {document}"
+    ok, detail = _cli_result([cli, "mcp", "add-json", wizard_mcp_config.SERVER, document, "--scope", "user"])
     return "previous entry restored" if ok else f"the previous entry could NOT be restored ({detail})"
 
 
-def _claude_stdio_args(old: dict, bin_path: str, env: "dict[str, str]") -> "list[str]":
-    """`--env` pairs and the command, keeping the user's variables and args."""
+def _claude_add_parts(harness: dict, target: str, bin_path: str, port: int,
+                      env: "dict[str, str]") -> "list[tuple[str, list[str]]]":
+    """The `claude mcp add` arguments after the server name, as (what it
+    is, its arguments) pairs: the value is each fragment's last argument.
+    A stdio rewire keeps the user's variables and args."""
+    if target == "http":
+        return [("the daemon URL", ["--transport", "http", daemon_url(port)])]
+    old = _claude_stdio_entry(harness)
     merged = wizard_entries.merge_env(old.get("env"), env)
     args = old.get("args") if isinstance(old.get("args"), list) else []
-    return [*(arg for key, value in merged.items() for arg in ("--env", f"{key}={value}")),
-            "--", bin_path, *map(str, args)]
+    return [*((f"variable {key}", ["--env", f"{key}={value}"]) for key, value in merged.items()),
+            ("the binary path", ["--", bin_path]),
+            *((f"argument {i}", [str(arg)]) for i, arg in enumerate(args, 1))]
+
+
+_CMD_METACHARS = '%&^|<>"!'
+
+
+def _cmd_unsafe(cli: str, values: "list[tuple[str, str]]") -> "str | None":
+    """When CLI is a .cmd/.bat shim, cmd.exe re-reads its command line and
+    no quoting keeps % & ^ | < > " ! literal: name the (label, value) pairs
+    holding one. None when none does, or when CLI is not a shim."""
+    if not cli.lower().endswith((".cmd", ".bat")):
+        return None
+    labels = list(dict.fromkeys(label for label, value in values if any(c in value for c in _CMD_METACHARS)))
+    if not labels:
+        return None
+    verb = "holds" if len(labels) == 1 else "hold"
+    return (f"{', '.join(labels)} {verb} a cmd.exe metacharacter (% & ^ | < > \" !), and {Path(cli).name} "
+            "runs through cmd.exe, whose quoting is not safe")
+
+
+def _string_leaves(value: object, label: str = "") -> "Iterator[tuple[str, str]]":
+    """Every key and string in a JSON value, with its path (env.KEY, args[0])."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            path = f"{label}.{key}" if label else str(key)
+            yield path, str(key)
+            yield from _string_leaves(item, path)
+    elif isinstance(value, list):
+        for i, item in enumerate(value):
+            yield from _string_leaves(item, f"{label}[{i}]")
+    elif isinstance(value, str):
+        yield label, value
 
 
 def _wire_file(harness: dict, target: "wizard_entries.Target", dry: bool) -> str:
