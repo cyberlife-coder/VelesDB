@@ -1568,7 +1568,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Windows) is no legacy file, as Cline's migration skips it: the entry the
   wizard writes there stays. While Cline holds the `<file>.lock` directory it
   writes its settings under, the plan refuses Cline by name (`Cline is writing
-  its settings`) and apply writes nothing there. Cline before
+  its settings`) and apply writes nothing there; a lock beside a legacy file
+  leaves only that file's cleanup, a named warning of the plan. A lock older
+  than Cline's 10 s stale window, which Cline takes over as left by a crash,
+  is named and holds nothing back. Cline before
   v4.0.0 reads only the extension's file and is not supported: upgrade it
   before running the wizard.
 - **A home directory whose path contains `%` or `$` is scanned as it is**

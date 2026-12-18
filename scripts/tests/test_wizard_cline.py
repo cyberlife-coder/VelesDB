@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -147,6 +148,38 @@ class ClineSharedSettingsTests(unittest.TestCase):
         self.assertEqual(self.shared.read_text(encoding="utf-8"), '{"mcpServers": {}}')
         lock.rmdir()
         self.assertEqual(mod._harness_actions([self.cline()], "daemon", 18090)[0]["step"], "wire")
+
+    def test_a_lock_older_than_cline_s_stale_window_is_a_named_warning_and_cline_is_wired(self):
+        """Cline takes over a lock directory older than 10 s, left by a crash
+        (SETTINGS_LOCK_STALE_MS): it holds no write of Cline's back."""
+        self.shared.parent.mkdir(parents=True)
+        self.shared.write_text('{"mcpServers": {}}', encoding="utf-8")
+        lock = self.shared.with_name(self.NAME + ".lock")
+        lock.mkdir()
+        os.utime(lock, (time.time() - 11, time.time() - 11))
+        cline = self.cline()
+        self.assertEqual([a["step"] for a in mod._harness_actions([cline], "daemon", 18090)], ["wire"])
+        self.assertEqual(mod._plan_warnings([cline]), [
+            f"cline: {lock} is older than 10 s, left by a Cline that stopped mid-write — Cline takes it over "
+            f"on its next write"])
+        self.assertEqual(mod.wire_harness(cline, "daemon", None, 18090, {}, dry=False),
+                         f"cline: wired http ({self.shared})")
+
+    def test_a_lock_beside_a_legacy_file_leaves_only_that_file_s_cleanup(self):
+        self.extension.parent.mkdir(parents=True)
+        legacy = json.dumps({"mcpServers": {"velesdb-memory": {"type": "streamableHttp", "url": self.URL}}})
+        self.extension.write_text(legacy, encoding="utf-8")
+        lock = self.extension.with_name(self.NAME + ".lock")
+        lock.mkdir()
+        cline = self.cline()
+        [action] = mod._harness_actions([cline], "daemon", 18090)
+        self.assertEqual((action["step"], action["stale"]), ("create", []))
+        self.assertEqual(mod._plan_warnings([cline]), [
+            f"cline: its stale velesdb-memory entry is left in {self.extension} — Cline is writing its settings "
+            f"({lock} exists) — let it finish, then re-run"])
+        self.assertEqual(mod.wire_harness(cline, "daemon", None, 18090, {}, dry=False),
+                         f"cline: wired http ({self.shared})")
+        self.assertEqual(self.extension.read_text(encoding="utf-8"), legacy)
 
     def test_an_unreadable_extension_file_is_a_named_warning_and_cline_is_wired(self):
         self.extension.parent.mkdir(parents=True)

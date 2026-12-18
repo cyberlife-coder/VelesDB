@@ -57,6 +57,7 @@ import wizard_entries
 import wizard_mcp_config
 import wizard_paths
 import wizard_release
+import wizard_settings_lock
 
 DEFAULT_STORE = Path.home() / ".velesdb-memory"
 LOCK_FILENAME = "velesdb.lock"
@@ -514,15 +515,22 @@ def _plan_warnings(harnesses: "list[dict]") -> "list[str]":
     """What the plan leaves as it is and the user should know about: a Claude
     Code local-scope entry takes precedence over the user scope in its
     project, and the wizard edits only the user scope; a file the harness
-    read before that cannot be read may still hold our entry."""
+    read before that cannot be read, or that its client is writing, may still
+    hold our entry; a client's lock left by a crash."""
     installed = [h for h in harnesses if h["installed"]]
     return [*(f"{h['name']}: a local-scope velesdb-memory entry in {', '.join(h['local_scope_projects'])} "
               f"takes precedence there over the one the wizard writes (user scope), and the wizard does not "
               f"edit project scopes — check with `claude mcp list` in that project"
               for h in installed if h.get("local_scope_projects")),
-            *(f"{h['name']}: a stale velesdb-memory entry may remain in {path} — {reason}; "
-              f"remove it by hand if it is there"
-              for h in installed for path, reason in h.get("legacy_unread", {}).items())]
+            *(warning for h in installed for warning in _legacy_warnings(h))]
+
+
+def _legacy_warnings(h: dict) -> "list[str]":
+    """What may be left in the files harness H read before, and its locks."""
+    return [*(f"{h['name']}: a stale velesdb-memory entry may remain in {path} — {reason}; "
+              f"remove it by hand if it is there" for path, reason in h.get("legacy_unread", {}).items()),
+            *(f"{h['name']}: its stale velesdb-memory entry is left in {path} — {reason}"
+              for path, reason in h.get("legacy_locked", {}).items()), *wizard_settings_lock.stale_warnings(h)]
 
 
 def _harness_actions(harnesses: "list[dict]", mode: str, port: int,
@@ -534,9 +542,22 @@ def _harness_actions(harnesses: "list[dict]", mode: str, port: int,
     installed = [h for h in harnesses if h["installed"]]
     target = wire_target(mode, port, installed, env=env)
     for h in installed:
+        h["legacy_locked"] = _legacy_locks(h)
         h.update(_writer_verdict(h, target), **_planned_bridge(h, target))
     found = (_harness_action(h, target.transport, target.url) for h in installed)
     return [action for action in found if action is not None]
+
+
+def _legacy_locks(h: dict) -> "dict[str, str]":
+    """The files H read before, holding our entry, that their client is
+    writing: why each is left."""
+    refusals = {file: wizard_settings_lock.refusal(Path(file), h["kind"]) for file in h.get("legacy_configs", [])}
+    return {file: refusal for file, refusal in refusals.items() if refusal}
+
+
+def _cleaned(h: dict) -> "list[str]":
+    """The files H read before whose entry of ours apply removes."""
+    return [file for file in h.get("legacy_configs", []) if file not in h.get("legacy_locked", {})]
 
 
 def _writer_verdict(h: dict, target: "wizard_entries.Target") -> dict:
@@ -577,9 +598,11 @@ def _writes(h: dict, target: "wizard_entries.Target") -> "list[tuple[Path, Calla
     """The files apply writes for harness H, each with how its bytes are
     built: its config, and each file it read before where an entry of ours
     is left (removed: the harness would read it back); the first of those
-    is the entry rewired."""
-    path, stale = Path(h["config"]), [Path(file) for file in h.get("legacy_configs", [])]
-    legacy = next(iter(stale), None)
+    is the entry rewired. One whose client is writing it (legacy_locked) is
+    left, a warning of the plan."""
+    path, stale = Path(h["config"]), [Path(file) for file in _cleaned(h)]
+    legacy = next(iter(h.get("legacy_configs", [])), None)
+    legacy = Path(legacy) if legacy else None
     writes = [(path, lambda: wizard_entries.rewrite(h["kind"], path, target, legacy))]
     return writes + [(file, lambda file=file: wizard_entries.unwired(h["kind"], file)) for file in stale]
 
@@ -600,7 +623,7 @@ def _harness_action(h: dict, target: str, url: "str | None") -> "dict | None":
     if reason:
         return {"step": "skip", "harness": h["name"], "detail": reason}
     action = {"step": "wire", "harness": h["name"], "from": h["velesdb_memory_entry"] or "absent", "to": target,
-              "from_url": h.get("velesdb_memory_url"), "to_url": url, "stale": h.get("legacy_configs")}
+              "from_url": h.get("velesdb_memory_url"), "to_url": url, "stale": _cleaned(h)}
     if h.get("config") and not Path(h["config"]).exists():
         return {**action, "step": "create", "path": h["config"]}
     return action
@@ -918,26 +941,13 @@ def probe_health(port: int, attempts: int = 10) -> "tuple[bool, str]":
 
 def config_write_refusal(path: Path, kind: str = "") -> "str | None":
     """Why the writers would refuse to replace PATH, a config of KIND, or
-    None: its client writing it now (_lock_refusal), a symlink or a
+    None: its client writing it now (wizard_settings_lock), a symlink or a
     hard-linked file (the replace would cut the link), a file they cannot
     write, or a directory in which they cannot create the temporary file the
     replace swaps in. The plan asks the same question of each config it
     rewrites, so apply refuses such a config before any step instead of when
     it gets to write it."""
-    return _lock_refusal(path, kind) or _file_refusal(path) or _folder_refusal(path)
-
-
-#: The clients that hold a `<file>.lock` directory while they write their
-#: settings (Cline, through proper-lockfile), by kind.
-_SETTINGS_LOCKS = {"cline-json": "Cline"}
-
-
-def _lock_refusal(path: Path, kind: str) -> "str | None":
-    """Why PATH cannot be written while its client holds its lock, or None."""
-    lock = path.with_name(f"{path.name}.lock")
-    if kind not in _SETTINGS_LOCKS or not lock.is_dir():
-        return None
-    return f"{_SETTINGS_LOCKS[kind]} is writing its settings ({lock} exists) — let it finish, then re-run"
+    return wizard_settings_lock.refusal(path, kind) or _file_refusal(path) or _folder_refusal(path)
 
 
 def _file_refusal(path: Path) -> "str | None":
