@@ -51,6 +51,16 @@ fn graph_presized(max_elements: usize) -> NativeHnsw<CpuDistance> {
     )
 }
 
+/// A graph of `nodes` inserts and no search: its snapshot was never built.
+fn unrefreshed_graph(nodes: u64) -> NativeHnsw<CpuDistance> {
+    let hnsw = graph();
+    for i in 0..nodes {
+        hnsw.insert(&vector(i)).expect("insert");
+    }
+    assert_eq!(hnsw.base_csr_stats().builds, 0);
+    hnsw
+}
+
 /// At most `1 / CSR_REBUILD_DIRTY_DIVISOR` of the live nodes go to the lock
 /// path right after a refresh.
 fn assert_mostly_served(served: usize, live: usize, context: &str) {
@@ -216,4 +226,26 @@ fn a_first_build_costs_the_live_nodes_not_the_capacity() {
         "the first build copied {} slots for {live} live nodes",
         stats.work
     );
+}
+
+#[test]
+fn every_search_entry_point_refreshes_the_snapshot() {
+    let query = vector(6_000_000);
+    let entry_points: [(&str, fn(&NativeHnsw<CpuDistance>, &[f32])); 3] = [
+        ("search", |h, q| {
+            let _ = h.search(q, 5, 32);
+        }),
+        ("search_multi_entry", |h, q| {
+            let _ = h.search_multi_entry(q, 5, 32, 4);
+        }),
+        ("search_resumable", |h, q| {
+            let _ = h.search_resumable(q, 5, 32);
+        }),
+    ];
+    for (name, search) in entry_points {
+        let hnsw = unrefreshed_graph(300);
+        search(&hnsw, &query);
+        let (served, live) = hnsw.base_csr_served();
+        assert_mostly_served(served, live, name);
+    }
 }

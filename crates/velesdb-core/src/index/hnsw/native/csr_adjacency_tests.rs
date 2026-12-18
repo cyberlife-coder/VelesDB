@@ -2,8 +2,7 @@
 //! rebuild threshold over live nodes, and what a failed build leaves behind.
 
 use super::{
-    CsrAdjacency, CsrState, NodeId, CSR_REBUILD_DIRTY_DIVISOR, CSR_REBUILD_MIN_DIRTY,
-    CSR_RETRY_AFTER_REFRESHES,
+    CsrState, NodeId, CSR_REBUILD_DIRTY_DIVISOR, CSR_REBUILD_MIN_DIRTY, CSR_RETRY_AFTER_REFRESHES,
 };
 use parking_lot::RwLock;
 use std::sync::atomic::Ordering;
@@ -46,16 +45,15 @@ fn dirty(state: &CsrState) -> u64 {
 #[test]
 fn a_write_landing_during_a_build_is_never_served_stale() {
     let (lists, state) = ring(4);
-    // A build opens its epoch and reads every list...
-    let epoch = state
-        .epoch_for(&mut state.build.lock())
-        .expect("an epoch is available");
-    let snapshot = CsrAdjacency::build(&lists, epoch).expect("uncontended build");
-    // ...a writer lands on a list it already read...
-    write(&lists, &state, 0, 3);
-    // ...and only then does the build publish.
-    state.publish(snapshot);
+    // The build reads node 0's list, releases it, and goes on; a writer
+    // then lands on node 0 before the build publishes.
+    let built = state.rebuild_observed(&lists, |node| {
+        if node == 2 {
+            write(&lists, &state, 0, 3);
+        }
+    });
 
+    assert!(built);
     assert_eq!(
         served(&state, 0),
         None,

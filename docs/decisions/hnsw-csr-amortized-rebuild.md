@@ -72,7 +72,7 @@ stays under the bound above; snapshot reads equal the locked lists under
 interleaved and concurrent inserts and searches, and after a reorder; a
 graph presized for 100 000 or 2 000 000 nodes keeps at least seven eighths of
 its live nodes on the snapshot. `index/hnsw/index/csr_refresh_tests.rs` pins
-the refresh at the end of every batch.
+the refresh at the end of every batch, at each search entry and on load.
 `index/hnsw/native/csr_adjacency_tests.rs` replays the publish race step by
 step, and pins the retry, overflow and reset paths.
 

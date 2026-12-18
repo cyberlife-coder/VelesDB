@@ -1,10 +1,11 @@
 //! The base-layer CSR snapshot as `HnswIndex` exercises it: a default index
 //! (base layer presized by `HnswParams::auto`) refreshes its snapshot at the
-//! end of every batch.
+//! end of every batch, at each public search entry, and on load.
 
 use super::HnswIndex;
 use crate::distance::DistanceMetric;
 use crate::index::hnsw::native::CSR_REBUILD_DIRTY_DIVISOR;
+use crate::index::{SearchQuality, VectorIndex};
 
 const DIM: usize = 16;
 
@@ -42,6 +43,16 @@ fn assert_mostly_served(index: &HnswIndex, context: &str) {
     );
 }
 
+/// An index of `nodes` single inserts and no search: no snapshot yet.
+fn unrefreshed_index(nodes: u64) -> HnswIndex {
+    let index = HnswIndex::new(DIM, DistanceMetric::Euclidean).expect("index");
+    for id in 0..nodes {
+        index.insert(id, &vector(id));
+    }
+    assert_eq!(probe(&index).0, 0, "a single insert rebuilt the snapshot");
+    index
+}
+
 #[test]
 fn every_batch_into_a_default_index_refreshes_the_snapshot() {
     let index = HnswIndex::new(DIM, DistanceMetric::Euclidean).expect("index");
@@ -54,4 +65,35 @@ fn every_batch_into_a_default_index_refreshes_the_snapshot() {
         assert_eq!(inserted, 1_000);
         assert_mostly_served(&index, &format!("after batch {batch}"));
     }
+}
+
+#[test]
+fn every_index_search_entry_refreshes_the_snapshot() {
+    let query = vector(99_999);
+    let entries: [(&str, fn(&HnswIndex, &[f32])); 2] = [
+        ("VectorIndex::search", |index, q| {
+            let _ = VectorIndex::search(index, q, 5);
+        }),
+        ("search_with_quality(AutoTune)", |index, q| {
+            let _ = index.search_with_quality(q, 5, SearchQuality::AutoTune);
+        }),
+    ];
+    for (name, search) in entries {
+        let index = unrefreshed_index(400);
+        search(&index, &query);
+        assert_mostly_served(&index, name);
+    }
+}
+
+#[test]
+fn a_loaded_index_serves_from_its_snapshot_before_any_search() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let index = unrefreshed_index(400);
+    index.save(dir.path()).expect("save");
+    drop(index);
+
+    let loaded = HnswIndex::load(dir.path(), DIM, DistanceMetric::Euclidean).expect("load");
+    let (builds, served, live) = probe(&loaded);
+    assert_eq!(builds, 1, "graph load did not build the snapshot");
+    assert_eq!(served, live);
 }

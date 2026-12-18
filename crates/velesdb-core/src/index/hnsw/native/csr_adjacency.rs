@@ -112,7 +112,9 @@ pub(crate) struct CsrAdjacency {
 }
 
 impl CsrAdjacency {
-    /// Flattens `lists` into one CSR snapshot of `epoch`.
+    /// Flattens `lists` into one CSR snapshot of `epoch`. `observe` sees
+    /// each node once its list has been copied and released (a test seam;
+    /// production passes a no-op).
     ///
     /// Every per-node lock is taken with `try_read`, never `read`: a build
     /// that *waits* on a neighbor list while the caller holds the `Layers`
@@ -122,11 +124,15 @@ impl CsrAdjacency {
     /// [`BuildError::Contended`] and readers keep the snapshot they have,
     /// node stamps deciding the rest; an id that does not fit `u32` returns
     /// [`BuildError::Overflow`] rather than publishing a truncated graph.
-    fn build(lists: &[RwLock<Vec<NodeId>>], epoch: u32) -> Result<Self, BuildError> {
+    fn build(
+        lists: &[RwLock<Vec<NodeId>>],
+        epoch: u32,
+        mut observe: impl FnMut(NodeId),
+    ) -> Result<Self, BuildError> {
         let mut offsets = Vec::with_capacity(lists.len() + 1);
         let mut neighbors = Vec::new();
         offsets.push(0u32);
-        for lock in lists {
+        for (node, lock) in lists.iter().enumerate() {
             {
                 let list = lock.try_read().ok_or(BuildError::Contended)?;
                 neighbors.reserve(list.len());
@@ -135,6 +141,7 @@ impl CsrAdjacency {
                 }
             }
             offsets.push(u32::try_from(neighbors.len()).map_err(|_| BuildError::Overflow)?);
+            observe(node);
         }
         Ok(Self {
             offsets,
@@ -450,6 +457,11 @@ impl CsrState {
     /// build lock, a list is contended, an id overflows `u32`, or the epoch
     /// is exhausted — every node keeps being judged by its stamp.
     pub(crate) fn rebuild(&self, lists: &[RwLock<Vec<NodeId>>]) -> bool {
+        self.rebuild_observed(lists, |_| {})
+    }
+
+    /// [`Self::rebuild`], with `observe` called after each list is copied.
+    fn rebuild_observed(&self, lists: &[RwLock<Vec<NodeId>>], observe: impl FnMut(NodeId)) -> bool {
         let Some(mut slot) = self.build.try_lock() else {
             return false;
         };
@@ -464,7 +476,7 @@ impl CsrState {
         let dirty = self.dirty_nodes.swap(0, Ordering::AcqRel);
         let built = self.epoch_for(&mut slot).and_then(|epoch| {
             let live = self.live.load(Ordering::Acquire).min(lists.len());
-            CsrAdjacency::build(&lists[..live], epoch)
+            CsrAdjacency::build(&lists[..live], epoch, observe)
         });
         let published = match built {
             Ok(snapshot) => {
