@@ -69,7 +69,7 @@ class BumperPolicyTests(unittest.TestCase):
         # its manifests declare, which the bumpers at those versions leave.
         footer = "Last updated: 2026-11-11 · Applies to: velesdb-core {}\n"
         repo = self.repo({"docs/GUIDE.md": footer.format("8.2.0"), "docs/NOTE.md": "# Note\n"})
-        repo.write({"Cargo.toml": 'version = "8.1.0"\n', "docs/GUIDE.md": footer.format("8.1.0"), "docs/NOTE.md": "# Note\n\nMore.\n"})
+        repo.write({"Cargo.toml": '[workspace.package]\nversion = "8.1.0"\n', "docs/GUIDE.md": footer.format("8.1.0"), "docs/NOTE.md": "# Note\n\nMore.\n"})
         code, out = repo.verdict()
         self.assertEqual(code, 1, out)
         self.assertNotIn("stale version stamp", out)
@@ -83,7 +83,7 @@ class BumperPolicyTests(unittest.TestCase):
         repo = self.repo({"ROADMAP.md": header})
         self.run_bumpers(repo, "ROADMAP.md", {"workspace": "8.3.0", "memory": "0.18.0"}, bump.release_day())
         self.assertNotIn("velesdb-memory", (repo.root / "ROADMAP.md").read_text(encoding="utf-8"))
-        repo.write({"Cargo.toml": 'version = "8.3.0"\n'})
+        repo.write({"Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n'})
         self.assertEqual(repo.verdict(), self.PASSED)
 
     def test_a_moved_dated_line_takes_a_day_the_release_could_run(self):
@@ -93,8 +93,8 @@ class BumperPolicyTests(unittest.TestCase):
         base = "# Parity\n\n" + PARITY_LINE.format("2026-11-09", "8.2.0", "0.18.0")
         today = bump.release_day().isoformat()
         for train, manifest, moved in (
-            ("memory", {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n'}, ("8.2.0", "0.19.0")),
-            ("workspace", {"Cargo.toml": 'version = "8.3.0"\n'}, ("8.3.0", "0.18.0")),
+            ("memory", {"crates/velesdb-memory/Cargo.toml": '[package]\nversion = "0.19.0"\n'}, ("8.2.0", "0.19.0")),
+            ("workspace", {"Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n'}, ("8.3.0", "0.18.0")),
         ):
             for day, accepted in ((today, True), ("2026-11-09", True), ("2026-01-01", False), ("2999-01-01", False), ("2026-13-45", False)):
                 with self.subTest(train=train, day=day):
@@ -135,7 +135,7 @@ class BumperPolicyTests(unittest.TestCase):
         env = {**os.environ, "GIT_COMMITTER_DATE": "2026-01-02T12:00:00+00:00"}
         subprocess.run(["git", "-C", str(repo.root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--amend", "--no-edit"], check=True, env=env)
         day = bump.release_day().isoformat()
-        repo.write({"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', PARITY: "# Parity\n\n" + PARITY_LINE.format(day, "8.2.0", "0.19.0")})
+        repo.write({"crates/velesdb-memory/Cargo.toml": '[package]\nversion = "0.19.0"\n', PARITY: "# Parity\n\n" + PARITY_LINE.format(day, "8.2.0", "0.19.0")})
         self.assertEqual(repo.verdict(), self.PASSED)
 
     def test_the_default_clock_is_utc_on_a_host_east_of_it(self):
@@ -162,7 +162,7 @@ class BumperPolicyTests(unittest.TestCase):
         for day, code in (("2026-12-18", 0), ("2026-12-19", 1)):
             with self.subTest(day=day), mock.patch.object(mod.BUMPER, "release_day", return_value=datetime.date(2026, 12, 18)):
                 repo = self.repo({PARITY: base})
-                repo.write({"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', PARITY: "# Parity\n\n" + PARITY_LINE.format(day, "8.2.0", "0.19.0")})
+                repo.write({"crates/velesdb-memory/Cargo.toml": '[package]\nversion = "0.19.0"\n', PARITY: "# Parity\n\n" + PARITY_LINE.format(day, "8.2.0", "0.19.0")})
                 self.assertEqual(repo.verdict()[0], code)
 
 

@@ -13,7 +13,8 @@ have SUCCEEDED. A version passes only when all of these hold:
   `velesdb-memory` crate's `[package]` for `velesdb-memory-vX.Y.Z`; the
   manifest is read through `doc_sources.py`, as every version tool reads
   it, so one it cannot read (missing, a directory, not UTF-8, not TOML,
-  without its section or version) is refused by its path;
+  without its section or version, or inheriting the workspace's) is
+  refused by its path;
 * the version's tag exists in `--tags-file` (the output of `git ls-remote
   --tags`, peeled entries included) and names, peeled through an annotated
   tag, the checked-out commit (`--head`, by default `git rev-parse HEAD`).
@@ -55,7 +56,6 @@ import os
 import re
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 if str(Path(__file__).resolve().parent) not in sys.path:
@@ -71,11 +71,10 @@ VERSION = re.compile(rf"(?P<core>{NUMBER}\.{NUMBER}\.{NUMBER})(?:-{IDENTIFIER}(?
 FINAL = re.compile(rf"(?P<major>{NUMBER})\.(?P<minor>{NUMBER})\.(?P<patch>{NUMBER})")
 PEELED = "^{}"
 
-# train -> (its manifest's key in doc_sources.MANIFESTS, the table holding its
-# version, tag prefix, train workflow)
+# train -> (its manifest's key in doc_sources.MANIFESTS, tag prefix, train workflow)
 TRAINS = {
-    "workspace": ("velesdb-core", ("workspace", "package"), "v", "release.yml"),
-    "memory": ("velesdb-memory", ("package",), "velesdb-memory-v", "release-memory.yml"),
+    "workspace": ("velesdb-core", "v", "release.yml"),
+    "memory": ("velesdb-memory", "velesdb-memory-v", "release-memory.yml"),
 }
 # owner/repo/.github/workflows/<file>@<ref>: the workflow the run belongs to.
 CALLER = re.compile(r"/\.github/workflows/(?P<file>[^/@]+)@")
@@ -92,22 +91,9 @@ def version_problem(version: str, manifest: str) -> "str | None":
 
 
 def manifest_version(root: Path, train: str) -> str:
-    """The version the train's manifest declares, read through `doc_sources`,
-    the reader of every version tool: a manifest that is missing, a directory,
-    not UTF-8, not TOML or without its version is refused by its path."""
-    owner, table, _, _ = TRAINS[train]
-    path = root / doc_sources.MANIFESTS[owner]
-    try:
-        data = tomllib.loads(doc_sources.read_page(path))
-    except tomllib.TOMLDecodeError as error:
-        raise doc_sources.UnreadableSource(path, f"is not TOML ({error})") from None
-    for key in table:
-        if not isinstance(data.get(key), dict):
-            raise doc_sources.UnreadableSource(path, f"has no [{'.'.join(table)}] section")
-        data = data[key]
-    if not isinstance(data.get("version"), str):
-        raise doc_sources.UnreadableSource(path, "declares no version")
-    return data["version"]
+    """The version the train's manifest declares, read by `doc_sources`, the
+    one manifest reader of every version tool."""
+    return doc_sources.owned_version(root, TRAINS[train][0])
 
 
 def read_refs(text: str) -> "dict[str, str]":
@@ -170,7 +156,7 @@ def train_run_problem(answer: object, workflow: str, sha: str, tag: str) -> "str
 
 def dispatch_problem(train: str, tag: str, head: str, environ: "dict[str, str]") -> "str | None":
     """Why this run of a side publisher, outside its train's own call, may not publish."""
-    workflow = TRAINS[train][3]
+    workflow = TRAINS[train][2]
     caller = CALLER.search(environ.get("GITHUB_WORKFLOW_REF", ""))
     if caller is None:
         return "GITHUB_WORKFLOW_REF names no workflow: a train's call cannot be told from a dispatch"
@@ -197,7 +183,7 @@ def main(argv: "list[str] | None" = None) -> int:
     if problem:
         print(f"::error::{problem}")
         return 1
-    prefix = TRAINS[args.train][2]
+    prefix = TRAINS[args.train][1]
     print(f"{args.version} is the checked-out commit's {args.train} version, tagged {prefix}{args.version}.")
     latest = "true" if moves_latest(args.version, tag_names(refs), prefix) else "false"
     prerelease = "false" if FINAL.fullmatch(args.version) else "true"
@@ -217,9 +203,9 @@ def refusal(args: argparse.Namespace) -> "tuple[str | None, dict[str, str]]":
         head = args.head or _head(args.root)
     except (OSError, subprocess.CalledProcessError) as error:
         return f"cannot read the tags or the checked-out commit: {error}", {}
-    problem = commit_problem(refs, TRAINS[args.train][2] + args.version, head)
+    problem = commit_problem(refs, TRAINS[args.train][1] + args.version, head)
     if problem is None and args.train_run:
-        problem = dispatch_problem(args.train, TRAINS[args.train][2] + args.version, head, dict(os.environ))
+        problem = dispatch_problem(args.train, TRAINS[args.train][1] + args.version, head, dict(os.environ))
     return problem, refs
 
 

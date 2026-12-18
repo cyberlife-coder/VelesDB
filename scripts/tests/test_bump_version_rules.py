@@ -57,6 +57,13 @@ CASES = {
         '[project]\nname = "x"\nversion = "1.2.3"\n\n[tool.other]\nversion = "1.2.3"\n',
         '[project]\nname = "x"\nversion = "9.8.7"\n\n[tool.other]\nversion = "1.2.3"\n',
     ),
+    # The memory crate's own `[package]` version, wherever its table stands:
+    # a dependency's `version` line above it is left alone.
+    'memory_manifest': Case(
+        1,
+        '[dependencies.libc]\nversion = "1.2.3"\n\n[package]\nname = "velesdb-memory"\nversion = "1.2.3"\n',
+        '[dependencies.libc]\nversion = "1.2.3"\n\n[package]\nname = "velesdb-memory"\nversion = "9.8.7"\n',
+    ),
     'json': Case(
         1,
         '{\n  "name": "x",\n  "version": "1.2.3",\n  "nested": {"version": "1.2.3"}\n}\n',
@@ -422,26 +429,26 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.run_main(["9.8.7", "tomorrow"], self.FILES), (2, "", usage, self.FILES))
 
     def test_a_memory_run_moves_the_memory_train_and_leaves_the_workspace(self) -> None:
-        files = {**self.FILES, "crates/velesdb-memory/Cargo.toml": 'version = "0.1.0"\n', "docs/M.md": "Applies to: velesdb-memory 0.1.0\n"}
+        files = {**self.FILES, "crates/velesdb-memory/Cargo.toml": '[package]\nversion = "0.1.0"\n', "docs/M.md": "Applies to: velesdb-memory 0.1.0\n"}
         code, out, err, after = self.run_main(
             ["--memory", "0.2.0", "2027-02-03"],
             files,
             targets=[("a/pyproject.toml", "toml")],
             swept=[("docs/G.md", "applies_to_stamp")],
-            memory=[("crates/velesdb-memory/Cargo.toml", "toml")],
+            memory=[("crates/velesdb-memory/Cargo.toml", "memory_manifest")],
             memory_swept=[("docs/M.md", "applies_to_memory_stamp")],
         )
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(
             out,
-            "  OK   crates/velesdb-memory/Cargo.toml [toml]: 1\n"
+            "  OK   crates/velesdb-memory/Cargo.toml [memory_manifest]: 1\n"
             "  OK   docs/M.md [applies_to_memory_stamp]: 1\n"
             "\nBumped 2 location(s) to 0.2.0.\n"
             "Next: run check-version-sync.py.\n",
         )
         self.assertEqual(
             after,
-            {**files, "crates/velesdb-memory/Cargo.toml": 'version = "0.2.0"\n', "docs/M.md": "Applies to: velesdb-memory 0.2.0\n"},
+            {**files, "crates/velesdb-memory/Cargo.toml": '[package]\nversion = "0.2.0"\n', "docs/M.md": "Applies to: velesdb-memory 0.2.0\n"},
         )
 
     def test_a_memory_run_takes_the_usage_of_a_workspace_run(self) -> None:

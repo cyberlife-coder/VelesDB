@@ -509,6 +509,17 @@ def _bump_pins(kind: str, script: bool = False) -> "Callable[[str, _Bump], tuple
     return rewrite
 
 
+def _bump_manifest(train: str) -> "Callable[[str, _Bump], tuple[str, int]]":
+    """The version of `train` in its manifest, where the one manifest reader
+    reads it (`doc_sources.version_span`): its table's `version` key, never
+    a dependency's `version` line."""
+    def rewrite(text: str, bump: _Bump) -> "tuple[str, int]":
+        start, end = load_sources().version_span(text, bump.path, train)
+        return text[:start] + bump.ver + text[end:], 1
+
+    return rewrite
+
+
 #: Format -> the rule that moves it, for the formats one substitution cannot
 #: express: they read the guard, the path of the page, or the bump date.
 SPECIAL_RULES: "dict[str, Callable[[str, _Bump], tuple[str, int]]]" = {
@@ -521,6 +532,7 @@ SPECIAL_RULES: "dict[str, Callable[[str, _Bump], tuple[str, int]]]" = {
     "ghcr_image": _bump_pins("image"),
     "cargo_pin": _bump_pins("crate", script=True),
     "mcp_server_json": _bump_mcp_server_json,
+    "memory_manifest": _bump_manifest("velesdb-memory"),
     "published_packages_core": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["published_packages_core"], bump.ver, bump.path.as_posix()),
     "prose_core_version": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["prose_core_version"], bump.ver, bump.path.as_posix()),
     "prose_memory_version": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["prose_memory_version"], bump.ver, bump.path.as_posix()),
@@ -550,8 +562,6 @@ def _rewrite(text: str, fmt: str, bump: _Bump) -> "tuple[str, int]":
 SWEPT_FORMATS: "tuple[str, ...]" = tuple(dict.fromkeys(RULE_FOR_CLAIM.values()))
 #: The same for the memory train.
 MEMORY_SWEPT_FORMATS: "tuple[str, ...]" = tuple(dict.fromkeys(MEMORY_RULE_FOR_CLAIM.values()))
-#: The manifest that declares the memory train's version.
-MEMORY_MANIFEST = "crates/velesdb-memory/Cargo.toml"
 
 _SYNC = None
 
@@ -579,7 +589,8 @@ def load_version_sync():
 
 def memory_targets() -> "list[tuple[str, str]]":
     """The owning manifest, then every line `check-version-sync.py` holds to it."""
-    return [(MEMORY_MANIFEST, "toml"), *load_version_sync().MEMORY_TARGETS]
+    claims = load_claims()
+    return [(load_sources().MANIFESTS[claims.MEMORY], "memory_manifest"), *load_version_sync().MEMORY_TARGETS]
 
 
 #: A CHANGELOG names past releases by design: check-changelog-zones owns it.
@@ -654,14 +665,9 @@ def bump_cargo_workspace(ver: str, texts: "dict[Path, str]") -> int:
     """The root Cargo.toml with `version` bumped inside its [workspace.package]
     section, from the text `texts` holds for it (updated in place, unwritten),
     and how many places moved."""
-    path = REPO_ROOT / "Cargo.toml"
+    path = REPO_ROOT / load_sources().MANIFESTS[load_claims().WORKSPACE]
     text = texts[path] if path in texts else load_sources().read_page(path)
-    idx = text.find("[workspace.package]")
-    if idx == -1:
-        raise load_sources().UnreadableSource(path, "has no [workspace.package] section")
-    head, section = text[:idx], text[idx:]
-    section, n = re.subn(r'(?m)^(version\s*=\s*")[^"]+(")', r"\g<1>" + ver + r"\g<2>", section, count=1)
-    full = head + section
+    full, n = _bump_manifest(load_claims().WORKSPACE)(text, _Bump(path, ver, release_day()))
     # Also bump intra-workspace path-dep pins like
     # `velesdb-core = { path = "crates/...", version = "X.Y.Z", ... }` — these
     # are not under [workspace.package] and were a silent drift trap.

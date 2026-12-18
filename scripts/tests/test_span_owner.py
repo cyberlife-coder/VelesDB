@@ -142,7 +142,7 @@ class MarkedSpanTests(unittest.TestCase):
     def test_a_release_then_the_guard_agree_on_the_marked_line(self):
         rel, line = SWEPT, self.CASES[2][1]
         head = release(real(rel) + line, rel)
-        code, out = stamp_guard({rel: real(rel) + line}, {rel: head, "Cargo.toml": 'version = "8.3.0"\n'})
+        code, out = stamp_guard({rel: real(rel) + line}, {rel: head, "Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n'})
         self.assertEqual(code, 0, out)
 
 

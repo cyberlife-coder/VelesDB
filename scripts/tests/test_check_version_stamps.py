@@ -216,7 +216,7 @@ class ReleaseLineTests(unittest.TestCase):
     def test_a_release_writes_the_guide_header_and_nothing_else_there(self):
         header = "# Search modes\n\n*Version {} -- Last updated: 2026-09-10*\n"
         repo = self.repo({"docs/guides/SEARCH_MODES.md": header.format("8.2.0")})
-        repo.write({"Cargo.toml": 'version = "8.3.0"\n', "docs/guides/SEARCH_MODES.md": header.format("8.3.0")})
+        repo.write({"Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n', "docs/guides/SEARCH_MODES.md": header.format("8.3.0")})
         self.assertEqual(repo.verdict()[0], 0)
         repo.write({"docs/guides/SEARCH_MODES.md": header.format("8.3.1")})
         code, out = repo.verdict()
@@ -228,7 +228,7 @@ class ReleaseLineTests(unittest.TestCase):
         # that also moves the date has a hand in it.
         header = "# Search modes\n\n*Version {} -- Last updated: {}*\n"
         repo = self.repo({"docs/guides/SEARCH_MODES.md": header.format("8.2.0", "2026-09-10")})
-        repo.write({"Cargo.toml": 'version = "8.3.0"\n', "docs/guides/SEARCH_MODES.md": header.format("8.3.0", "2026-12-14")})
+        repo.write({"Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n', "docs/guides/SEARCH_MODES.md": header.format("8.3.0", "2026-12-14")})
         code, out = repo.verdict()
         self.assertEqual(code, 1, out)
         self.assertIn("not the line the release writes for the workspace 8.3.0", out)
@@ -238,14 +238,14 @@ class ReleaseLineTests(unittest.TestCase):
         rel = "docs/reference/ECOSYSTEM_PARITY.md"
         page = "# Parity\n\nLast updated: {} (v{})\n"
         repo = self.repo({rel: page.format("2026-11-09", "8.2.0")})
-        repo.write({"Cargo.toml": 'version = "8.3.0"\n', rel: page.format("2026-12-01", "8.3.0")})
+        repo.write({"Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n', rel: page.format("2026-12-01", "8.3.0")})
         self.assertEqual(repo.verdict(), (0, "PASSED: version stamps are single-sourced.\n"))
 
     def test_a_release_that_removes_the_line_it_writes_is_refused(self):
         # R3-L2: inside a release diff, a stamp line taken out and not put back.
         page = "# Guide\n\nA paragraph.\n\nLast updated: 2026-11-11 · Applies to: velesdb-core 8.2.0\n"
         repo = self.repo({"docs/GUIDE.md": page})
-        repo.write({"Cargo.toml": 'version = "8.3.0"\n', "docs/GUIDE.md": "# Guide\n\nA paragraph.\n"})
+        repo.write({"Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n', "docs/GUIDE.md": "# Guide\n\nA paragraph.\n"})
         code, out = repo.verdict()
         self.assertEqual(code, 1, out)
         self.assertIn("a stamp removed", out)
@@ -310,7 +310,7 @@ class DiffModeTests(unittest.TestCase):
     def test_a_release_moves_the_stamps_of_the_workspace(self):
         repo = self.repo({"docs/GUIDE.md": self.FOOTER.format("8.2.0"), "docs/PIN.md": 'velesdb-core = "8.2.0"\n'})
         repo.write({
-            "Cargo.toml": 'version = "8.3.0"\n',
+            "Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n',
             "docs/GUIDE.md": self.FOOTER.format("8.3.0"),
             "docs/PIN.md": 'velesdb-core = "8.3.0"\n',
         })
@@ -319,7 +319,7 @@ class DiffModeTests(unittest.TestCase):
     def test_a_release_does_not_cover_a_stamp_left_on_another_value(self):
         repo = self.repo({"docs/GUIDE.md": self.FOOTER.format("8.2.0"), "docs/PIN.md": 'velesdb-core = "8.2.0"\n'})
         repo.write({
-            "Cargo.toml": 'version = "8.3.0"\n',
+            "Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n',
             "docs/GUIDE.md": self.FOOTER.format("8.3.0"),
             "docs/PIN.md": 'velesdb-core = "8.2.1"\n',
         })
@@ -334,7 +334,7 @@ class DiffModeTests(unittest.TestCase):
         # release: the edit is a hand edit that happens to sit in its diff.
         repo = self.repo({"docs/GUIDE.md": self.FOOTER.format("8.2.0"), "ROADMAP.md": self.CADENCE.format("0.18.0")})
         repo.write({
-            "Cargo.toml": 'version = "8.3.0"\n',
+            "Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n',
             "docs/GUIDE.md": self.FOOTER.format("8.3.0"),
             "ROADMAP.md": self.CADENCE.format("0.18.0").replace(" cadence.", " cadence, reworded."),
         })
@@ -349,7 +349,7 @@ class DiffModeTests(unittest.TestCase):
             "docs/GUIDE.md": self.FOOTER.format("8.2.0"),
         })
         repo.write({
-            "crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n',
+            "crates/velesdb-memory/Cargo.toml": '[package]\nversion = "0.19.0"\n',
             "crates/velesdb-memory/README.md": self.MEMORY_FOOTER.format("0.19.0"),
         })
         self.assertEqual(repo.verdict()[0], 0)
@@ -361,7 +361,7 @@ class DiffModeTests(unittest.TestCase):
 
     def test_a_line_stamped_by_both_trains_follows_the_one_that_moved(self):
         repo = self.repo({"crates/velesdb-node/README.md": self.NODE_FOOTER.format("0.18.0", "8.2.0")})
-        repo.write({"Cargo.toml": 'version = "8.3.0"\n', "crates/velesdb-node/README.md": self.NODE_FOOTER.format("0.18.0", "8.3.0")})
+        repo.write({"Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n', "crates/velesdb-node/README.md": self.NODE_FOOTER.format("0.18.0", "8.3.0")})
         self.assertEqual(repo.verdict()[0], 0)
         repo.write({"crates/velesdb-node/README.md": self.NODE_FOOTER.format("0.19.0", "8.3.0")})
         code, out = repo.verdict()
@@ -378,21 +378,21 @@ class DiffModeTests(unittest.TestCase):
     def test_a_workspace_stamp_does_not_take_the_version_of_the_memory_train(self):
         out = self.refused(
             {"docs/PIN.md": 'velesdb-core = "8.2.0"\n'},
-            {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', "docs/PIN.md": 'velesdb-core = "0.19.0"\n'},
+            {"crates/velesdb-memory/Cargo.toml": '[package]\nversion = "0.19.0"\n', "docs/PIN.md": 'velesdb-core = "0.19.0"\n'},
         )
         self.assertIn("0.19.0 where the workspace declares 8.2.0", out)
 
     def test_a_memory_stamp_does_not_take_the_version_of_the_workspace(self):
         out = self.refused(
             {"ROADMAP.md": self.CADENCE.format("0.18.0")},
-            {"Cargo.toml": 'version = "8.3.0"\n', "ROADMAP.md": self.CADENCE.format("8.3.0")},
+            {"Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n', "ROADMAP.md": self.CADENCE.format("8.3.0")},
         )
         self.assertIn("8.3.0 where the memory train declares 0.18.0", out)
 
     def test_every_version_a_name_introduces_on_the_line_is_read(self):
         out = self.refused(
             {"docs/PIN.md": 'velesdb-core = "8.2.0"\n'},
-            {"Cargo.toml": 'version = "8.3.0"\n', "docs/PIN.md": 'velesdb-core = "8.3.0"  # 7.0.0 did not\n'},
+            {"Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n', "docs/PIN.md": 'velesdb-core = "8.3.0"  # 7.0.0 did not\n'},
         )
         # The line the release writes holds one version; the edit added one.
         self.assertIn("""'velesdb-core = "8.3.0"'""", out)
@@ -400,7 +400,7 @@ class DiffModeTests(unittest.TestCase):
     def test_the_new_version_under_another_owner_s_name_does_not_cover_the_line(self):
         out = self.refused(
             {"ROADMAP.md": self.CADENCE.format("0.18.0")},
-            {"Cargo.toml": 'version = "8.3.0"\n', "ROADMAP.md": self.CADENCE.format("0.18.0").replace(" cadence.", " cadence (see 8.3.0 notes).")},
+            {"Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n', "ROADMAP.md": self.CADENCE.format("0.18.0").replace(" cadence.", " cadence (see 8.3.0 notes).")},
         )
         self.assertIn(repr(self.CADENCE.format("0.18.0").strip()), out)
 
@@ -416,7 +416,7 @@ class DiffModeTests(unittest.TestCase):
         # further on says when the feature came.
         line = "> Last updated: 2026-06-12 · Applies to: velesdb-core {} (feature introduced: VelesDB v2.0.0)\n"
         repo = self.repo({"docs/GPU.md": line.format("8.2.0")})
-        repo.write({"Cargo.toml": 'version = "8.3.0"\n', "docs/GPU.md": line.format("8.3.0")})
+        repo.write({"Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n', "docs/GPU.md": line.format("8.3.0")})
         self.assertEqual(repo.verdict(), (0, "PASSED: version stamps are single-sourced.\n"))
 
     def test_a_version_no_name_introduces_is_left_alone(self):
@@ -424,7 +424,7 @@ class DiffModeTests(unittest.TestCase):
         # cell is no stamp, and the release moves the last one.
         row = "| VelesDB destination format | 8.0.0 | Written through `velesdb-core` {} |\n"
         repo = self.repo({"crates/velesdb-migrate/README.md": row.format("8.2.0")})
-        repo.write({"Cargo.toml": 'version = "8.3.0"\n', "crates/velesdb-migrate/README.md": row.format("8.3.0")})
+        repo.write({"Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n', "crates/velesdb-migrate/README.md": row.format("8.3.0")})
         self.assertEqual(repo.verdict()[0], 0)
 
     PAGE = "# Guide\n\nA first paragraph.\n\nA second one, longer than the first.\n\n"
@@ -481,7 +481,7 @@ class DiffModeTests(unittest.TestCase):
         # The memory train declares 0.18.0: the workspace's 8.3.0 is no value
         # the bumpers write for it, added or edited.
         repo = self.repo({"docs/GUIDE.md": self.PAGE})
-        repo.write({"Cargo.toml": 'version = "8.3.0"\n', "docs/GUIDE.md": self.PAGE + "velesdb-memory 8.3.0 ships it.\n"})
+        repo.write({"Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n', "docs/GUIDE.md": self.PAGE + "velesdb-memory 8.3.0 ships it.\n"})
         code, out = repo.verdict()
         self.assertEqual(code, 1, out)
         self.assertIn("docs/GUIDE.md", out)
@@ -489,7 +489,7 @@ class DiffModeTests(unittest.TestCase):
     def test_the_roadmap_clause_is_held_to_the_workspace(self):
         header = "> Status of the roadmap: covers v{} (current).\n"
         repo = self.repo({"ROADMAP.md": header.format("8.2.0")})
-        repo.write({"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', "ROADMAP.md": header.format("0.19.0")})
+        repo.write({"crates/velesdb-memory/Cargo.toml": '[package]\nversion = "0.19.0"\n', "ROADMAP.md": header.format("0.19.0")})
         code, out = repo.verdict()
         self.assertEqual(code, 1, out)
         self.assertIn("0.19.0 where the workspace declares 8.2.0", out)
@@ -508,11 +508,11 @@ class DiffModeTests(unittest.TestCase):
 
     def test_a_minor_past_nine_is_a_later_release(self):
         # 8.10.0 follows 8.9.0: the parts are numbers, not text.
-        repo = self.repo({"Cargo.toml": 'version = "8.9.0"\n', "docs/GUIDE.md": self.FOOTER.format("8.9.0")})
-        repo.write({"Cargo.toml": 'version = "8.10.0"\n', "docs/GUIDE.md": self.FOOTER.format("8.10.0")})
+        repo = self.repo({"Cargo.toml": '[workspace.package]\nversion = "8.9.0"\n', "docs/GUIDE.md": self.FOOTER.format("8.9.0")})
+        repo.write({"Cargo.toml": '[workspace.package]\nversion = "8.10.0"\n', "docs/GUIDE.md": self.FOOTER.format("8.10.0")})
         self.assertEqual(repo.verdict()[0], 0)
         repo.commit("8.10.0")
-        repo.write({"Cargo.toml": 'version = "8.9.0"\n', "docs/GUIDE.md": self.FOOTER.format("8.9.0")})
+        repo.write({"Cargo.toml": '[workspace.package]\nversion = "8.9.0"\n', "docs/GUIDE.md": self.FOOTER.format("8.9.0")})
         self.assertIn("the workspace goes back from 8.10.0 to 8.9.0", repo.verdict()[1])
 
     def test_a_manifest_that_appears_is_not_a_release(self):
@@ -520,7 +520,7 @@ class DiffModeTests(unittest.TestCase):
         repo = self.repo({"docs/GUIDE.md": self.FOOTER.format("8.2.0")})
         repo.git("rm", "-q", "crates/velesdb-memory/Cargo.toml")
         repo.commit("no memory crate")
-        repo.write({"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n'})
+        repo.write({"crates/velesdb-memory/Cargo.toml": '[package]\nversion = "0.19.0"\n'})
         verdict = mod.owning_versions(repo.root, "HEAD")
         self.assertEqual(verdict.released, {})
         self.assertEqual(verdict.current["memory"], "0.19.0")
@@ -529,7 +529,7 @@ class DiffModeTests(unittest.TestCase):
         # A branch cut before a release, diffed against the released base:
         # every stamp reads as moved back. Nothing derives a stamp that way.
         repo = self.repo({"docs/GUIDE.md": self.FOOTER.format("8.2.0")})
-        repo.write({"Cargo.toml": 'version = "8.1.0"\n', "docs/GUIDE.md": self.FOOTER.format("8.1.0")})
+        repo.write({"Cargo.toml": '[workspace.package]\nversion = "8.1.0"\n', "docs/GUIDE.md": self.FOOTER.format("8.1.0")})
         code, out = repo.verdict()
         self.assertEqual(code, 1, out)
         self.assertIn("the workspace goes back from 8.2.0 to 8.1.0: no bumper writes a version below the base's", out)
@@ -540,7 +540,7 @@ class DiffModeTests(unittest.TestCase):
         line = "Last updated: {} (v{}; velesdb-memory 0.18.0)\n"
         page = "docs/reference/ECOSYSTEM_PARITY.md"
         repo = self.repo({page: line.format("2026-11-09", "8.2.0")})
-        repo.write({"Cargo.toml": 'version = "8.3.0"\n', page: line.format("2026-12-14", "8.3.0")})
+        repo.write({"Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n', page: line.format("2026-12-14", "8.3.0")})
         self.assertEqual(repo.verdict()[0], 0)
 
 

@@ -6,8 +6,13 @@ version. Each read goes through this module, so a file they cannot read is
 one named refusal with its path (`UnreadableSource`): a page that is not
 UTF-8, a file that is missing or a directory, a document that is not JSON or holds another type than its reader
 expects at a key it reads (`check_shape`: a list where an object is, a
-string where a list is), a manifest whose version has no release parts
-(`version = "banana"`), or a file the system will not open. `run` is
+string where a list is), a manifest that is not TOML, has no table for its
+train, inherits the workspace's version or declares none, or whose version
+has no release parts (`version = "banana"`), or a file the system will not
+open. A train's version is its manifest's table's own `version` key --
+`[workspace.package]` for the workspace, `[package]` for the memory crate
+-- read by `tomllib`, never the first `version = "..."` line of the file,
+and `version_span` is where a bumper writes it. `run` is
 the boundary each tool's entry point goes through: a refusal is printed on
 one line, named by the tool and the path, and the tool exits 1, never with
 a traceback. A rule that cannot apply to a file it reads (a `RuntimeError`
@@ -19,6 +24,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import tomllib
 from pathlib import Path
 from typing import Callable
 
@@ -26,9 +32,11 @@ from doc_version_claims import MEMORY, WORKSPACE, UnreadableVersion, release_par
 
 #: The manifest that owns the version of each train, relative to the root.
 MANIFESTS = {WORKSPACE: "Cargo.toml", MEMORY: "crates/velesdb-memory/Cargo.toml"}
-#: The section of each manifest its train's version stands under, if any.
-SECTIONS = {WORKSPACE: "[workspace.package]", MEMORY: ""}
-VERSION_LINE_RE = re.compile(r'^version\s*=\s*"([^"]*)"', re.MULTILINE)
+#: The table of each train's manifest its version is the `version` key of.
+TABLES = {WORKSPACE: ("workspace", "package"), MEMORY: ("package",)}
+#: A table header line, and the `version = "..."` line of a table.
+HEADER_RE = re.compile(r"^[ \t]*\[", re.MULTILINE)
+VERSION_LINE_RE = re.compile(r'^[ \t]*version[ \t]*=[ \t]*"([^"\\]*)"', re.MULTILINE)
 
 
 class UnreadableSource(ValueError):
@@ -150,30 +158,78 @@ def read_json(path: Path, shape: "dict[tuple[str, ...], type] | None" = None) ->
     return parse_json(read_page(path), path, shape)
 
 
+def _manifest(text: str, where: "Path | str") -> dict:
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        raise UnreadableSource(where, f"is not TOML ({error})") from None
+
+
+def _table(data: dict, train: str) -> "dict | None":
+    """The table of `train` in a parsed manifest, None when it has none."""
+    for key in TABLES[train]:
+        data = data.get(key)
+        if not isinstance(data, dict):
+            return None
+    return data
+
+
+def _table_name(train: str) -> str:
+    return "[" + ".".join(TABLES[train]) + "]"
+
+
 def declared_version(text: str, where: "Path | str", train: str) -> "str | None":
-    """The `version = "…"` a manifest's `text` declares for `train` (the
-    workspace's under `[workspace.package]` when it has one); None when it
-    names none. A version with no release parts is refused by name."""
-    start = text.find(SECTIONS[train]) if SECTIONS[train] else -1
-    m = VERSION_LINE_RE.search(text, start if start >= 0 else 0)
-    if m and release_parts(m.group(1)) is None:
-        raise UnreadableSource(where, f"version {m.group(1)!r} is no version: X.Y.Z, with an optional label")
-    return m.group(1) if m else None
+    """The version a manifest's `text` declares for `train`: the `version`
+    key of its table, read as TOML; None when it has no such table or the
+    table no `version`. A manifest that is not TOML, a version inherited
+    from the workspace (`version.workspace = true`), and a version with no
+    release parts are refused by name."""
+    table = _table(_manifest(text, where), train)
+    version = None if table is None else table.get("version")
+    if isinstance(version, dict) and "workspace" in version:
+        raise UnreadableSource(where, f"inherits the workspace version (`version.workspace = true` in {_table_name(train)}); the {train} train needs its own")
+    if version is not None and (not isinstance(version, str) or release_parts(version) is None):
+        raise UnreadableSource(where, f"version {version!r} is no version: X.Y.Z, with an optional label")
+    return version
+
+
+def manifest_version(text: str, where: "Path | str", train: str) -> str:
+    """The version `train`'s manifest `text` declares, refused by name when
+    it has no table for the train or the table declares no version."""
+    version = declared_version(text, where, train)
+    if version is None and _table(_manifest(text, where), train) is None:
+        raise UnreadableSource(where, f"has no {_table_name(train)} section")
+    if version is None:
+        raise UnreadableSource(where, "declares no version")
+    return version
+
+
+def version_span(text: str, where: "Path | str", train: str) -> "tuple[int, int]":
+    """Where in `text` the version of `train` is written: the span of the
+    quoted value of the `version` line of its table, the value `tomllib`
+    reads there. A version written another way (a literal string, a dotted
+    key, an inline table) is refused rather than guessed at."""
+    version = manifest_version(text, where, train)
+    header = re.compile(r"^[ \t]*\[[ \t]*" + r"[ \t]*\.[ \t]*".join(map(re.escape, TABLES[train])) + r"[ \t]*\][ \t]*(?:#.*)?$", re.MULTILINE)
+    start = header.search(text)
+    end = HEADER_RE.search(text, start.end()) if start else None
+    line = VERSION_LINE_RE.search(text, start.end(), end.start() if end else len(text)) if start else None
+    if line is None or line.group(1) != version:
+        raise UnreadableSource(where, f"its version is not a `version = \"X.Y.Z\"` line of {_table_name(train)}: a bumper cannot write it")
+    return line.span(1)
 
 
 def train_versions(root: Path) -> "dict[str, str]":
     """The version each train's manifest declares: a manifest that is
-    missing, a directory, or declares none is refused by name."""
+    missing, a directory, not TOML, without its train's table, inheriting
+    the workspace's version or declaring none is refused by name."""
     return {train: owned_version(root, train) for train in MANIFESTS}
 
 
 def owned_version(root: Path, train: str) -> str:
     """The version the manifest of `train` declares, refused by name when it declares none."""
     path = root / MANIFESTS[train]
-    version = declared_version(read_page(path), path, train)
-    if version is None:
-        raise UnreadableSource(path, "declares no version")
-    return version
+    return manifest_version(read_page(path), path, train)
 
 
 def run(tool: str, main: "Callable[[], int]") -> int:

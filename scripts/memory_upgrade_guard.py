@@ -111,11 +111,16 @@ def pick_base(releases: list[Release]) -> str:
 
 
 def tree_version(repo: Path = REPO_ROOT) -> str:
-    manifest = (repo / "crates" / "velesdb-memory" / "Cargo.toml").read_text(encoding="utf-8")
-    match = re.search(r'^version\s*=\s*"([^"]+)"', manifest, re.MULTILINE)
-    if not match:
-        raise GuardError("no version in crates/velesdb-memory/Cargo.toml")
-    return match.group(1)
+    """The memory crate's own `[package]` version, read by `doc_sources`, the
+    one manifest reader of the version tools."""
+    if str(Path(__file__).resolve().parent) not in sys.path:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import doc_sources
+
+    try:
+        return doc_sources.owned_version(repo, doc_sources.MEMORY)
+    except doc_sources.UnreadableSource as error:
+        raise GuardError(f"cannot read {error}") from None
 
 
 def fetch_index(url: str = INDEX_URL) -> str:

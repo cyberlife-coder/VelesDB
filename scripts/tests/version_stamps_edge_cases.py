@@ -92,14 +92,14 @@ class DiagnosticTests(unittest.TestCase):
         base = {rel: "# Parity\n\n" + header.format("2026-11-09", "8.2.0")}
         for head in ("# Parity\n\n" + header.format(today, "8.3.0").replace("\n", " edited\n"), "# Parity\n"):
             with self.subTest(head=head):
-                out = self.refused(base, {"Cargo.toml": 'version = "8.3.0"\n', rel: head})
+                out = self.refused(base, {"Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n', rel: head})
                 self.assertNotIn("2000-01-01", out)
                 self.assertIn(repr(header.format(today, "8.3.0").strip()), out)
 
     def test_a_train_that_goes_back_says_so(self):
         out = self.refused(
             {"ROADMAP.md": self.CADENCE.format("0.18.0")},
-            {"crates/velesdb-memory/Cargo.toml": 'version = "0.17.0"\n', "ROADMAP.md": self.CADENCE.format("0.17.0")},
+            {"crates/velesdb-memory/Cargo.toml": '[package]\nversion = "0.17.0"\n', "ROADMAP.md": self.CADENCE.format("0.17.0")},
         )
         self.assertIn("the memory train goes back from 0.18.0 to 0.17.0: no bumper writes a version below the base's", out)
         self.assertNotIn(mod.NOTHING_MOVED, out)

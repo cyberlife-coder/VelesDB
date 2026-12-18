@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -26,6 +27,25 @@ from scripts import memory_upgrade_guard as guard
 
 def index_line(version: str, yanked: bool = False) -> str:
     return json.dumps({"name": "velesdb-memory", "vers": version, "yanked": yanked})
+
+
+class TreeVersionTests(unittest.TestCase):
+    """The tree's version is the memory crate's own `[package]` version, read
+    by the one manifest reader of the version tools (review r15 L1)."""
+
+    MANIFEST = '[dependencies.libc]\nversion = "0.2.186"\n\n[package]\nname = "velesdb-memory"\nversion = "0.18.0"\n'
+
+    def test_a_dependency_s_version_is_never_the_tree_s(self) -> None:
+        for text, expected in ((self.MANIFEST, "0.18.0"), (self.MANIFEST.replace('version = "0.18.0"\n', ""), "declares no version")):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "crates" / "velesdb-memory" / "Cargo.toml"
+                path.parent.mkdir(parents=True)
+                path.write_text(text, encoding="utf-8")
+                if expected == "0.18.0":
+                    self.assertEqual(guard.tree_version(Path(tmp)), expected)
+                else:
+                    with self.assertRaisesRegex(guard.GuardError, f"cannot read {path}: {expected}"):
+                        guard.tree_version(Path(tmp))
 
 
 class PublishedBaseTests(unittest.TestCase):

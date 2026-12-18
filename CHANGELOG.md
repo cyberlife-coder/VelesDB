@@ -2214,6 +2214,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   write, so a refused release writes nothing: a target whose pattern
   matches nothing (`MISS`) exits 1 with the tree as it was, where it
   exited 1 after writing every other target.
+- **A train's version is its manifest's own key, read and written in one
+  place** (tooling, 2026-12-18). The version tools took the memory train's
+  version from the first `version = "…"` line anywhere in
+  `crates/velesdb-memory/Cargo.toml`: with that line deleted, or replaced
+  by `version.workspace = true`, every one of them read a dependency's
+  (`atomicwrites` 0.4.4) and the memory bumper rewrote that dependency's
+  pin; a root manifest whose `[workspace.package]` declared no version had
+  its next `version` line read the same way. `scripts/doc_sources.py` now
+  reads each train's version as TOML, the `version` key of
+  `[workspace.package]` for the workspace and of `[package]` for
+  `velesdb-memory`, for every version tool and the release check alike, and
+  both bumpers write that key where it stands (`version_span`) and no
+  other line. A manifest without its table or its version, or whose memory
+  version inherits the workspace's, is refused by its path (`cannot read
+  crates/velesdb-memory/Cargo.toml: inherits the workspace version …`).
 - **History has one owner, the marker; no version above the current one
   ships on any page** (tooling, 2026-12-18). History was still decided by
   file-name lists: the docs freshness guard skipped `MIGRATION_v*` pages,

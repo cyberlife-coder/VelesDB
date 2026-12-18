@@ -28,8 +28,10 @@ SCRIPTS = Path(__file__).resolve().parent.parent
 MEMORY_MANIFEST = "crates/velesdb-memory/Cargo.toml"
 TREE = {
     "Cargo.toml": '[workspace.package]\nversion = "8.2.0"\n\n[workspace.dependencies]\n'
-    'velesdb-core = { path = "crates/velesdb-core", version = "8.2.0" }\n',
-    MEMORY_MANIFEST: '[package]\nname = "velesdb-memory"\nversion = "0.18.0"\n',
+    'velesdb-core = { path = "crates/velesdb-core", version = "8.2.0" }\n\n'
+    '[workspace.dependencies.serde]\nversion = "1.0.0"\n',
+    MEMORY_MANIFEST: '[package]\nname = "velesdb-memory"\nversion = "0.18.0"\n\n'
+    "[target.'cfg(windows)'.dependencies.atomicwrites]\nversion = \"0.4.4\"\n",
     "server.json": json.dumps({"name": "velesdb-memory", "version": "0.18.0", "packages": [{"version": "0.18.0"}]}, indent=2) + "\n",
     "docs/GUIDE.md": "# Guide\n\nLast updated: 2026-12-01 · Applies to: velesdb-core 8.2.0\n",
     "sdks/typescript/package.json": json.dumps({"name": "@wiscale/velesdb-sdk", "version": "8.2.0"}, indent=2) + "\n",
@@ -166,10 +168,13 @@ class MessageTests(unittest.TestCase):
     def test_a_rule_that_cannot_apply_is_not_a_file_that_cannot_be_read(self):
         with tempfile.TemporaryDirectory() as directory:
             root = tree(directory)
-            (root / "Cargo.toml").write_text('[package]\nname = "x"\nversion = "8.2.0"\n', encoding="utf-8")
+            # The sync check reads a workspace manifest without the path-dependency
+            # pin it holds; the bumper, one without the workspace's table.
+            manifests = {"sync": '[workspace.package]\nversion = "8.2.0"\n', "bumper": '[package]\nname = "x"\nversion = "8.2.0"\n'}
             said = {"sync": "check-version-sync: No velesdb-core path-dep version pin in ",
                     "bumper": "bump_version: cannot read "}
             for tool, start in said.items():
+                (root / "Cargo.toml").write_text(manifests[tool], encoding="utf-8")
                 done = run(root, tool)
                 with self.subTest(tool=tool):
                     self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
@@ -217,6 +222,91 @@ class ShapeTests(unittest.TestCase):
                             self.assertIn(key, done.stderr)
                             written = subprocess.run(["git", "-C", str(root), "diff", "--name-only"], capture_output=True, text=True, check=True).stdout
                             self.assertEqual(written.split(), [rel], "a refused release writes nothing")
+
+
+#: release check -> its command line: the train's own version, its tag on HEAD.
+RELEASE = {
+    "release check": ["scripts/check-release-version.py", "--train", "workspace", "--version", "8.2.0", "--tags-file", "tags.txt", "--root", "."],
+    "memory release check": ["scripts/check-release-version.py", "--train", "memory", "--version", "0.18.0", "--tags-file", "tags.txt", "--root", "."],
+}
+
+#: case -> (the manifest, its text, the reason it is refused, the tools that
+#: read it). Each train's version is its manifest's table's own key --
+#: `[workspace.package]` for the workspace, `[package]` for the memory crate
+#: -- never the first `version = "..."` line of the file, which in the memory
+#: manifest is a dependency's (review r15 L1; docs round 23 item 48).
+TABLES = {
+    "a memory manifest that inherits the workspace version": (
+        MEMORY_MANIFEST,
+        TREE[MEMORY_MANIFEST].replace('version = "0.18.0"', "version.workspace = true"),
+        "inherits the workspace version",
+        set(TOOLS) - {"bumper"} | {"memory release check"},
+    ),
+    "a memory manifest without its version line": (
+        MEMORY_MANIFEST,
+        TREE[MEMORY_MANIFEST].replace('version = "0.18.0"\n', ""),
+        "declares no version",
+        set(TOOLS) - {"bumper"} | {"memory release check"},
+    ),
+    "a workspace manifest without its version line": (
+        "Cargo.toml",
+        TREE["Cargo.toml"].replace('version = "8.2.0"\n\n', "\n", 1),
+        "declares no version",
+        set(TOOLS) - {"memory bumper"} | {"release check"},
+    ),
+}
+
+
+def run_any(root: Path, tool: str) -> "subprocess.CompletedProcess[str]":
+    """`tool` of `TOOLS` or `RELEASE`, its output in one string."""
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    command = [sys.executable, *{**TOOLS, **RELEASE}[tool]]
+    return subprocess.run(command, cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=300)
+
+
+class ManifestTableTests(unittest.TestCase):
+    """The version of each train is read from its manifest's table, by every
+    tool the same way; a release writes that key and no dependency line."""
+
+    def test_each_table_case_through_each_tool(self):
+        for case, (rel, text, reason, readers) in TABLES.items():
+            with tempfile.TemporaryDirectory() as directory:
+                root = tree(directory)
+                head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+                (root / "tags.txt").write_text(f"{head}\trefs/tags/v8.2.0\n{head}\trefs/tags/velesdb-memory-v0.18.0\n", encoding="utf-8")
+                for tool in readers:
+                    subprocess.run(["git", "-C", str(root), "checkout", "-q", "--", "."], check=True)
+                    (root / rel).write_text(text, encoding="utf-8")
+                    done = run_any(root, tool)
+                    with self.subTest(case=case, tool=tool):
+                        said = done.stdout + done.stderr
+                        self.assertNotIn("Traceback", said)
+                        self.assertEqual(done.returncode, 1, said)
+                        self.assertIn(f"cannot read {Path(rel)}: {reason}", said.replace(str(root) + os.sep, ""))
+                        written = subprocess.run(["git", "-C", str(root), "diff", "--name-only"], capture_output=True, text=True, check=True).stdout
+                        self.assertEqual(written.split(), [rel], "a refused release writes nothing")
+
+    def test_a_release_moves_the_train_s_version_and_no_dependency_line(self):
+        """Each manifest also with a dependency table above the train's own
+        table: TOML orders tables freely, and the first `version` line of the
+        file is then a dependency's."""
+        moved = {
+            "bumper": ("Cargo.toml", 'version = "8.2.0"', 'version = "8.3.0"'),
+            "memory bumper": (MEMORY_MANIFEST, 'version = "0.18.0"', 'version = "0.19.0"'),
+        }
+        above = {"Cargo.toml": '[workspace.dependencies.anyhow]\nversion = "1.0.0"\n\n',
+                 MEMORY_MANIFEST: '[dependencies.libc]\nversion = "0.2.186"\n\n'}
+        for tool, (rel, before, after) in moved.items():
+            for layout in ("table first", "a dependency first"):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = tree(directory)
+                    text = TREE[rel] if layout == "table first" else above[rel] + TREE[rel]
+                    (root / rel).write_text(text, encoding="utf-8")
+                    done = run(root, tool)
+                    with self.subTest(tool=tool, layout=layout):
+                        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                        # The workspace's path-dependency pin moves with it, by design.
+                        self.assertEqual((root / rel).read_text(encoding="utf-8"), text.replace(before, after))
 
 
 if __name__ == "__main__":

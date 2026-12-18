@@ -61,7 +61,7 @@ class BumperLineTests(unittest.TestCase):
         # moves the other; refused at 0b755df95 as a hand-set date.
         page = {"crates/velesdb-node/README.md": "# Node\n\n" + self.NODE.format("0.18.0", "0.18.0", "8.2.0")}
         moved = {
-            "crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n',
+            "crates/velesdb-memory/Cargo.toml": '[package]\nversion = "0.19.0"\n',
             "crates/velesdb-node/README.md": "# Node\n\n" + self.NODE.format("0.19.0", "0.19.0", "8.2.0"),
         }
         self.assertEqual(self.verdict(page, moved), self.PASSED)
@@ -124,7 +124,7 @@ class BumperLineTests(unittest.TestCase):
         self.assertEqual(bump.release_rewrite(page[rel], ROOT / rel, bump.memory_page_formats((rel,), {rel}), "0.19.0", SOME_DAY), page[rel])
         for edit in ("0.14.2", "0.19.0"):
             with self.subTest(edit=edit):
-                self.assertEqual(self.verdict(page, {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', rel: page[rel].replace("0.14.1", edit)}), self.PASSED)
+                self.assertEqual(self.verdict(page, {"crates/velesdb-memory/Cargo.toml": '[package]\nversion = "0.19.0"\n', rel: page[rel].replace("0.14.1", edit)}), self.PASSED)
 
     def test_a_minimum_is_a_floor_the_release_leaves_alone(self):
         # Round 10: `Requires velesdb-wasm X.Y.Z or later` names the oldest
@@ -168,7 +168,7 @@ class BumperLineTests(unittest.TestCase):
         # any other.
         rel, footer = "crates/velesdb-node/README.md", self.NODE.format("0.19.0", "0.19.0", "8.2.0")
         page = {rel: "# Node\n\n" + self.NODE.format("0.18.0", "0.18.0", "8.2.0")}
-        release = {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n'}
+        release = {"crates/velesdb-memory/Cargo.toml": '[package]\nversion = "0.19.0"\n'}
         for after in ("# Node\n\n" + footer + "\nMore.\n\n" + footer, "# Node\n\n" + footer + "\n" + footer, "# Node\n\n" + footer.replace("2026-11-02", "2026-11-05") + footer):
             with self.subTest(after=after):
                 self.assertEqual(self.verdict(page, {**release, rel: after}), self.PASSED)
@@ -206,13 +206,13 @@ class BumperLineTests(unittest.TestCase):
         # A tag is a stamp in a command or a release URL (round 17).
         rel = "docs/GPU.md"
         line = "# GPU\n\n> Applies to: velesdb-core 8.2.0 · fetch the loader with `git checkout velesdb-memory-v{}`.\n"
-        release = {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', rel: line.format("0.19.0")}
+        release = {"crates/velesdb-memory/Cargo.toml": '[package]\nversion = "0.19.0"\n', rel: line.format("0.19.0")}
         self.assertEqual(self.verdict({rel: line.format("0.18.0")}, release), self.PASSED)
         for change in ({rel: line.format("0.17.0")}, {rel: line.format("0.19.0")}):
             with self.subTest(change=change):
                 out = self.refused({rel: line.format("0.18.0")}, change)
                 self.assertNotIn("where the workspace declares", out)
-        workspace = {"Cargo.toml": 'version = "8.3.0"\n', rel: line.format("0.18.0").replace("8.2.0", "8.3.0")}
+        workspace = {"Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n', rel: line.format("0.18.0").replace("8.2.0", "8.3.0")}
         self.assertEqual(self.verdict({rel: line.format("0.18.0")}, workspace), self.PASSED)
 
     def test_a_tag_named_in_prose_after_a_workspace_name_is_prose(self):
@@ -221,7 +221,7 @@ class BumperLineTests(unittest.TestCase):
         # wording had to be bent to keep it (round 17, review r10 M3).
         rel = "docs/GPU.md"
         line = "# GPU\n\n> Applies to: velesdb-core 8.2.0 · the velesdb-memory-v{} tag fixed the loader.\n"
-        release = {"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n'}
+        release = {"crates/velesdb-memory/Cargo.toml": '[package]\nversion = "0.19.0"\n'}
         self.assertEqual(self.verdict({rel: line.format("0.17.0")}, release), self.PASSED)
         written = bump.release_rewrite(line.format("0.17.0"), ROOT / rel, bump.memory_page_formats((rel,), {rel}), "0.19.0", SOME_DAY)
         self.assertEqual(written, line.format("0.17.0"))
@@ -234,7 +234,7 @@ class BumperLineTests(unittest.TestCase):
         page = {rel: "# Guide\n\nA paragraph.\n" + footer.format("8.2.0")}
         for after in ("# Guide\n\nA paragraph.\nA new sentence.\n", "# Guide\n\nA reworded paragraph.\n\n"):
             with self.subTest(after=after):
-                self.assertEqual(self.verdict(page, {"Cargo.toml": 'version = "8.3.0"\n', rel: after + footer.format("8.3.0")}), self.PASSED)
+                self.assertEqual(self.verdict(page, {"Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n', rel: after + footer.format("8.3.0")}), self.PASSED)
 
     def test_the_blank_line_before_a_memory_footer_is_prose(self):
         # r6 L1: the footer pattern's leading blanks spanned the line break, so
@@ -271,6 +271,6 @@ class BumperLineTests(unittest.TestCase):
     def test_a_stamp_current_at_the_base_is_not_moved_when_its_owner_goes_back(self):
         out = self.refused(
             {"docs/PIN.md": 'velesdb-core = "8.2.0"\n'},
-            {"Cargo.toml": 'version = "8.1.0"\n', "docs/PIN.md": 'velesdb-core = "8.1.0"\n'},
+            {"Cargo.toml": '[workspace.package]\nversion = "8.1.0"\n', "docs/PIN.md": 'velesdb-core = "8.1.0"\n'},
         )
         self.assertIn("the workspace goes back from 8.2.0 to 8.1.0", out)

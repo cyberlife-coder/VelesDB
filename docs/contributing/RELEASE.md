@@ -91,13 +91,18 @@ script exits 1 having written nothing. A release reads its train's manifest and 
 writes before its first write: a file it cannot read (a page that is not
 UTF-8, a `server.json` that is not JSON or holds a list where an object
 is expected, a root manifest without its `[workspace.package]` section,
-a manifest whose version is no version) is one refusal naming
+a manifest that declares no version for its train, a memory manifest
+whose version inherits the workspace's, a manifest whose version is no
+version) is one refusal naming
 the path (and the key, for a JSON document in another shape), `bump_version: cannot read …`,
 exit 1, and nothing is written. A file it writes keeps its line ends (a
 CRLF page stays CRLF): a release changes the version and nothing else. The stamp guard, the sync check, the
 docs freshness guard and the release check (`scripts/check-release-version.py`,
 for the train's manifest) refuse such a file the same way, through the one
-reader `scripts/doc_sources.py`. The script does not write `docs/openapi.{json,yaml}`, which the next
+reader `scripts/doc_sources.py`. A train's version is its manifest's table's
+`version` key, read as TOML: `[workspace.package]` for the workspace,
+`[package]` for `velesdb-memory`; a bumper writes that key and never a
+dependency's `version` line. The script does not write `docs/openapi.{json,yaml}`, which the next
 command regenerates, nor the versions of `velesdb-memory` and of its Node
 addon, which move on their own cadence: a memory release runs the same script
 on that train,

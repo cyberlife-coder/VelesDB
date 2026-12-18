@@ -52,7 +52,7 @@ class StampRepo:
 
     def __init__(self, directory: str, files: "dict[str, str]") -> None:
         self.root = Path(directory)
-        self.write({"Cargo.toml": 'version = "8.2.0"\n', "crates/velesdb-memory/Cargo.toml": 'version = "0.18.0"\n'})
+        self.write({"Cargo.toml": '[workspace.package]\nversion = "8.2.0"\n', "crates/velesdb-memory/Cargo.toml": '[package]\nversion = "0.18.0"\n'})
         self.write(files)
         self.git("init", "-q")
         self.commit("base")

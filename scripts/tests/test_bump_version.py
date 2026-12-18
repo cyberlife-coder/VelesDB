@@ -254,7 +254,7 @@ class GuardedClaimParityTests(unittest.TestCase):
             )
             memory = root / "crates" / "velesdb-memory"
             memory.mkdir(parents=True)
-            (memory / "Cargo.toml").write_text('version = "0.14.2"\n', encoding="utf-8")
+            (memory / "Cargo.toml").write_text('[package]\nversion = "0.14.2"\n', encoding="utf-8")
             for rel, text in files.items():
                 target = root / rel
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -405,7 +405,7 @@ class MemoryTrainTests(unittest.TestCase):
     PROBE = "7.7.7"
 
     def test_the_owning_manifest_leads_the_targets(self) -> None:
-        self.assertEqual(bump.memory_targets()[0], ("crates/velesdb-memory/Cargo.toml", "toml"))
+        self.assertEqual(bump.memory_targets()[0], ("crates/velesdb-memory/Cargo.toml", "memory_manifest"))
         self.assertEqual(bump.memory_targets()[1:], list(guard.MEMORY_TARGETS))
 
     def test_every_memory_line_the_sync_check_reads_is_written_at_the_version_it_reads(self) -> None:
