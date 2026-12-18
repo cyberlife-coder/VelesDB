@@ -401,14 +401,46 @@ VERSION_CLAIMS: "tuple[VersionClaim, ...]" = (
 )
 
 
+#: A version as the readers take it: its release parts (`X.Y.Z`, or the
+#: `X.Y` / `X` a dependency pin or a container tag names), then a PEP 440
+#: label (`.postN`, `.devN`, `aN`, `bN`, `rcN`, `+local`) or a semver one
+#: (`-rc.1`, `+build`).
+RELEASE_RE = re.compile(
+    r"(?P<release>\d+(?:\.\d+){0,2})"
+    r"(?:(?:\.?(?:post|dev|a|b|rc)\d+)*(?:\+[\w.]+)?|-[0-9A-Za-z.-]+(?:\+[0-9A-Za-z.-]+)?)"
+)
+
+
+class UnreadableVersion(ValueError):
+    """A value a reader took that has no release parts: refused by name."""
+
+
+def release_parts(version: str) -> "tuple[int, ...] | None":
+    """The release parts of a version (`8.1.0.post1` -> (8, 1, 0)), or None when it has none."""
+    m = RELEASE_RE.fullmatch(version)
+    return tuple(int(part) for part in m.group("release").split(".")) if m else None
+
+
+def _parts(version: str) -> "tuple[int, ...]":
+    parts = release_parts(version)
+    if parts is None:
+        raise UnreadableVersion(
+            f"{version!r} is no version: X.Y.Z (or X.Y), with an optional .postN, .devN, rcN, +local or -pre label"
+        )
+    return parts
+
+
+def version_above(found: str, current: str) -> bool:
+    """Whether `found` is after `current`, on the release parts `found` names (`8.3` is after `8.2.0`, `8.2.0.post1` is not)."""
+    parts = _parts(found)
+    return parts > _parts(current)[: len(parts)]
+
+
 def pin_agrees(pin: str, actual: str) -> bool:
     """A dependency pin may be shorter than the manifest version but must not
     contradict it: `4` and `4.0` agree with `4.0.0`, `3.2` does not."""
-    pin_parts = pin.split(".")
-    actual_parts = actual.split(".")
-    if len(pin_parts) > len(actual_parts):
-        return False
-    return actual_parts[: len(pin_parts)] == pin_parts
+    pin_parts, actual_parts = _parts(pin), _parts(actual)
+    return pin == ".".join(map(str, pin_parts)) and actual_parts[: len(pin_parts)] == pin_parts
 
 
 def _sentence_bounds(text: str, match: "re.Match[str]") -> "tuple[int, int]":
@@ -475,8 +507,10 @@ def false_claim(claim: VersionClaim, text: str, match: "re.Match[str]", actual: 
         return False
     if not claim_is_historical(claim, text, match):
         return True
-    parts = [int(part) for part in found.split(".")]
-    return parts > [int(part) for part in actual.split(".")][: len(parts)]
+    try:
+        return version_above(found, actual)
+    except UnreadableVersion:
+        return True
 
 
 def _stamps(text: str, rel: str) -> "list[tuple[str, object]]":
@@ -486,12 +520,13 @@ def _stamps(text: str, rel: str) -> "list[tuple[str, object]]":
     ]
 
 
-def _above(found: str, current: "str | None") -> bool:
-    """Whether a version is after the current one, compared to as many parts as it has."""
-    if current is None:
-        return False
-    parts = [int(part) for part in found.split(".")]
-    return parts > [int(part) for part in current.split(".")][: len(parts)]
+def _order_refusal(found: str, current: "str | None", what: str, train: str) -> "str | None":
+    """Why a floor or a marked line is refused on its version: above the current one, or no version at all."""
+    try:
+        above = current is not None and version_above(found, current)
+    except UnreadableVersion as unreadable:
+        return str(unreadable)
+    return f"{found} is {what} above the current {train} version {current}: it names a release that has not run" if above else None
 
 
 def _line_number(text: str, position: int) -> int:
@@ -500,12 +535,15 @@ def _line_number(text: str, position: int) -> int:
 
 def _above_refusals(text: str, stamps: "list[tuple[str, object]]", versions: "dict[str, str | None]") -> "list[tuple[int, str]]":
     """A refusal for each floor or history line above the current version of its train (review r11 L2)."""
-    return [
-        (_line_number(text, m.start("version")), f"{m.group('version')} is {'a floor' if is_floor(text, *m.span('version')) else 'marked as history'} "
-         f"above the current {train} version {versions[train]}: it names a release that has not run")
-        for train, m in stamps
-        if not stamp_is_current(text, m) and _above(m.group("version"), versions.get(train))
-    ]
+    found = []
+    for train, m in stamps:
+        if stamp_is_current(text, m):
+            continue
+        what = "a floor" if is_floor(text, *m.span("version")) else "marked as history"
+        why = _order_refusal(m.group("version"), versions.get(train), what, train)
+        if why:
+            found.append((_line_number(text, m.start("version")), why))
+    return found
 
 
 def _marker_refusals(number: int, held: "list[tuple[str, str]]", versions: "dict[str, str | None]") -> "list[str]":

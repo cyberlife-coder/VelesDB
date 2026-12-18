@@ -228,11 +228,9 @@ def _moved_forward(before: "str | None", now: str) -> bool:
     A version that goes back is a branch cut before a release, read against
     the released base: not a release, and no stamp is derived from it.
     """
-    triples = [re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", v or "") for v in (before, now)]
-    if None in triples:
+    if not all(re.fullmatch(r"\d+\.\d+\.\d+", v or "") for v in (before, now)):
         return False
-    old, new = (tuple(map(int, m.groups())) for m in triples)
-    return new > old
+    return BUMPER.load_claims().version_above(now, before)
 
 
 class Verdict(NamedTuple):

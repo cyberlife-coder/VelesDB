@@ -1736,7 +1736,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pipx`, `uv add` and `uv tool install` (`pkg@X.Y.Z` too) with a quoted
   requirement, extras (`velesdb[server]==X.Y.Z`), flags or a second
   package, a post-release or local label (`X.Y.Z.post1`, `X.Y.Z+local`)
-  compared as part of the version; `cargo install`, `cargo binstall` and
+  part of the version (current only when it is the version, ordered on its
+  release parts: `8.2.0.post1` is not after 8.2.0; one comparison,
+  `doc_version_claims.release_parts`, serves every tool, and a value with
+  no release parts is refused by name, never a traceback); `cargo install`, `cargo binstall` and
   `cargo add` with `crate@X.Y.Z`, or `--version` anywhere when every crate
   it names is of one train; `npm install @wiscale/<package>@X.Y.Z`;
   `docker` or `podman` `pull`/`run` (`container run` too) of a declared

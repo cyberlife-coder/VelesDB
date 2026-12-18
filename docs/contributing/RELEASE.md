@@ -61,7 +61,8 @@ the number of places it changed:
   command in code is read as a command, token by token
   ([`scripts/doc_install_pins.py`](../../scripts/doc_install_pins.py)): every
   requirement it pins (`velesdb[all]==X`, a second package, `X.post1` and
-  `X+local` compared whole), each `crate@X` of `cargo install`, `binstall`
+  `X+local` current only when whole, ordered on their release parts by the
+  one comparison of `doc_version_claims.release_parts`), each `crate@X` of `cargo install`, `binstall`
   or `add`, the crate version `--version` gives the crates of one train,
   each `@wiscale/<package>@X` of `npm install`, the tag of each declared
   image a container pull or run names (`X.Y.Z`, or the `X.Y` release line
