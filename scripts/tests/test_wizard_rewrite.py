@@ -426,6 +426,21 @@ class ClientShapesTests(_Rewrites):
         self.assertNotIn("transport", stdio)
         self.assertIn("command", stdio)
 
+    def test_the_setup_guide_s_table_is_the_wizard_s_entries(self):
+        """MCP_SERVER_SETUP.md's per-client table of daemon entries."""
+        guide = Path(__file__).resolve().parents[2] / "docs" / "guides" / "MCP_SERVER_SETUP.md"
+        clients = {"Cursor": "cursor-json", "Cline": "cline-json", "Windsurf": "windsurf-json",
+                   "Devin CLI": "devin-json", "Zed": "zed-context-servers", "opencode": "opencode-mcp"}
+        rows = {}
+        for line in guide.read_text(encoding="utf-8").splitlines():
+            cells = [cell.strip().strip("`") for cell in line.strip().strip("|").split("|")]
+            if line.startswith("| ") and len(cells) == 3 and cells[0] in clients:
+                rows[cells[0]] = (cells[1], json.loads(cells[2]))
+        self.assertEqual(set(rows), set(clients))
+        for client, kind in clients.items():
+            entry = mod.wizard_entries.entry_for(kind, mod.wizard_entries.Target("http", NEW), {})
+            self.assertEqual(rows[client], (dict(JSON_SECTIONS)[kind], entry), client)
+
     def test_windsurf_gets_server_url_and_loses_the_url_it_never_read(self):
         self.assertEqual(self.entry("windsurf-json", {"type": "http", "url": NEW, "disabled": True}),
                          {"disabled": True, "serverUrl": NEW})

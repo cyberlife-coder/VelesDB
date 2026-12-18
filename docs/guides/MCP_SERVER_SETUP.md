@@ -656,32 +656,23 @@ certutil -delstore -user Root "VelesDB Memory Local CA"
 claude mcp add --transport http velesdb-memory https://127.0.0.1:18090/mcp
 ```
 
-**Cursor** / **Cline** — the same `mcpServers` files as above, with `type:
-"http"` instead of `command`:
+Every other client gets the entry it reads, in the config file of its stdio
+section above, under `velesdb-memory` in the section named. This table is the
+wizard's (`wizard_entries.SHAPES`); a test checks every row against it.
 
-```json
-{ "mcpServers": { "velesdb-memory": {
-  "type": "http",
-  "url": "https://127.0.0.1:18090/mcp"
-} } }
-```
+| Client | Section | Daemon entry |
+|---|---|---|
+| Cursor | `mcpServers` | `{"url": "https://127.0.0.1:18090/mcp"}` |
+| Cline | `mcpServers` | `{"type": "streamableHttp", "url": "https://127.0.0.1:18090/mcp"}` |
+| Windsurf | `mcpServers` | `{"serverUrl": "https://127.0.0.1:18090/mcp"}` |
+| Devin CLI | `mcpServers` | `{"url": "https://127.0.0.1:18090/mcp", "transport": "http"}` |
+| Zed | `context_servers` | `{"url": "https://127.0.0.1:18090/mcp"}` |
+| opencode | `mcp` | `{"type": "remote", "url": "https://127.0.0.1:18090/mcp", "oauth": false}` |
 
-**Windsurf** — `~/.codeium/windsurf/mcp_config.json`
-
-```json
-{ "mcpServers": { "velesdb-memory": {
-  "serverUrl": "https://127.0.0.1:18090/mcp"
-} } }
-```
-
-**Devin CLI** — `~/.config/devin/mcp_config.json`
-
-```json
-{ "mcpServers": { "velesdb-memory": {
-  "url": "https://127.0.0.1:18090/mcp",
-  "transport": "http"
-} } }
-```
+Cline needs `type: "streamableHttp"`: a URL entry without a type is Cline's
+legacy SSE transport, which the daemon does not speak. Windsurf reads
+`serverUrl`, never `url`. Claude Desktop reads no URL at all: it gets the
+`mcp-remote` bridge of [its own section](#claude-desktop-macos--windows).
 
 [`scripts/install-memory-daemon.sh`](../../scripts/install-memory-daemon.sh)
 automates all of this end to end: building with the right features, running

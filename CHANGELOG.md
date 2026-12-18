@@ -1476,7 +1476,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the form before `type`, is dropped by either rewire. A bridge to this
   daemon counts as wired and is left as it is; an entry in a form its client
   does not run is rewired (`unread-url`), its stale fields dropped. A contract
-  test pins the wizard's entries to the shell installer's.
+  test pins the wizard's entries to the shell installer's, and another to the
+  one table of daemon entries in `MCP_SERVER_SETUP.md`, which showed Cline a
+  `type: "http"` entry it reads as legacy SSE.
 - **Each config is found where its client reads it** (install wizard,
   2026-12-18). The config paths were one list for every OS, and the variables
   that move a config were not read: Codex's `CODEX_HOME`, Zed's and OpenCode's
