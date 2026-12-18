@@ -410,18 +410,22 @@ class ClientShapesTests(_Rewrites):
         self.assertNotIn("transport", stdio)
         self.assertIn("command", stdio)
 
+    @staticmethod
+    def entry_row(line: str) -> "tuple[str, tuple[str, dict]] | None":
+        """A row of the guide's entry table: the client as the wizard names
+        it, and its section and entry."""
+        cells = [cell.strip().strip("`") for cell in line.strip().strip("|").split("|")]
+        named = re.fullmatch(r".+ \(`([a-z-]+)`\)", cells[0]) if line.startswith("| ") and len(cells) == 3 else None
+        return (named[1], (cells[1], json.loads(cells[2]))) if named else None
+
     def test_the_setup_guide_s_table_is_the_wizard_s_entries(self):
         """MCP_SERVER_SETUP.md's per-client table of daemon entries: a row
         per client of SHAPES, named as the wizard names it, but Claude
         Desktop, whose bridge has its own section."""
         guide = Path(__file__).resolve().parents[2] / "docs" / "guides" / "MCP_SERVER_SETUP.md"
         kinds = {h["name"]: h["kind"] for h in mod.HARNESSES if h["kind"] in mod.wizard_entries.SHAPES}
-        rows = {}
-        for line in guide.read_text(encoding="utf-8").splitlines():
-            cells = [cell.strip().strip("`") for cell in line.strip().strip("|").split("|")]
-            named = re.fullmatch(r".+ \(`([a-z-]+)`\)", cells[0]) if line.startswith("| ") and len(cells) == 3 else None
-            if named:
-                rows[kinds[named[1]]] = (cells[1], json.loads(cells[2]))
+        rows = dict(filter(None, map(self.entry_row, guide.read_text(encoding="utf-8").splitlines())))
+        rows = {kinds[name]: row for name, row in rows.items()}
         self.assertEqual(set(rows), set(mod.wizard_entries.SHAPES) - {"claude-desktop-json"})
         for kind, row in rows.items():
             entry = mod.wizard_entries.entry_for(kind, mod.wizard_entries.Target("http", NEW), {})
