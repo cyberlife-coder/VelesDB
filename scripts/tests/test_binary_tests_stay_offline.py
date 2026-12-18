@@ -20,8 +20,9 @@ files and in the unit tests under a crate's `src/` (a `*_tests.rs` or
 * naming the variable other than to set it off (`.env(VAR, "1")`, `"true"`,
   rustfmt's trailing comma, or `VAR=1` in a command line), to read it
   (`env::var(VAR)`), or to bind its name to a `const`, `static` or `let`: an
-  `env_remove`, an `unset VAR` in a `sh -c` line, `env -u VAR`, a value the
-  code reads as on, set through a bound name too;
+  `env_remove`, an `unset VAR` in a `sh -c` line, a value the code reads as
+  on, set through a bound name too (what an `env` does with the variable is
+  judged as `env` reads it, below);
 * removing a variable not spelled out as a plain string (`env_remove(name)`,
   `env_remove(concat!(…))`), from a child's command, or from the test's own
   process in a file that starts one;
@@ -30,7 +31,10 @@ files and in the unit tests under a crate's `src/` (a `*_tests.rs` or
   or a prefix getopt takes for it such as `--ignore-env`, and `--i` or
   `--ignore`, which an older `env` takes for it; a cluster holding `-0`
   counts, though GNU `env` refuses `-0` beside a program) without the variable set
-  off among its `NAME=VALUE` operands, or that unsets (`-u NAME`, `-uNAME`,
+  off among its `NAME=VALUE` operands; that unsets the variable itself
+  (`-u VAR`, `-uVAR`, `-vuVAR`, `--unset=VAR`, in a split string too, or
+  through a bound name) or sets it to a value the code reads as on, without
+  setting it off after; or that unsets (`-u NAME`, `-uNAME`,
   `--unset=NAME`, a prefix of it) a name it does not spell out: a constant
   of another module, a `format!` placeholder (`format!("--unset={NAME}")`),
   a concatenation (`"--unset=" + NAME`), a shell expansion (`env -u
@@ -91,7 +95,7 @@ import unittest
 from pathlib import Path
 
 from scripts.tests.env_argv import UNREAD as UNREAD_PART
-from scripts.tests.env_argv import EnvRun, built_argv, read_env, shell_argvs, string_texts
+from scripts.tests.env_argv import EnvRun, argument_regions, built_argv, read_env, shell_argvs, string_texts
 
 ROOT = Path(__file__).resolve().parents[2]
 VARIABLE = "VELESDB_NO_UPDATE_CHECK"
@@ -229,8 +233,12 @@ def _allowed_names(code: str, bound: "dict[str, str]") -> int:
 
 
 def _naming_violations(rel: str, code: str) -> "list[str]":
+    """The variable named other than to set it off or read it, in `code`
+    outside the arguments of a built `env` (`env` itself judges those): a
+    command line's `env` that unsets it, or sets it to a value that turns
+    the check on, names it too, and is judged as `env` by `env_runs`."""
     bound = bindings(code)
-    found = [f'{rel}: names {VARIABLE} other than to set it off or read it'] * (len(NAMED_RE.findall(code)) - _allowed_names(code, bound))
+    found = [f'{rel}: names {VARIABLE} other than to set it off or read it'] * (len(NAMED_RE.findall(code)) - _allowed_or_judged(code, bound))
     found += [
         f"{rel}: sets {VARIABLE}, through the name {call.group('name')}, to a value that turns the check on"
         for call in ENV_CALL_RE.finditer(code)
@@ -243,6 +251,12 @@ def _naming_violations(rel: str, code: str) -> "list[str]":
     return found
 
 
+def _allowed_or_judged(code: str, bound: "dict[str, str]") -> int:
+    """The names of the variable the naming rule leaves: allowed, or judged as `env` reads them."""
+    judged = sum(_judged_by_env(run) for text in string_texts(code) for run in map(read_env, shell_argvs(text)))
+    return _allowed_names(code, bound) + judged
+
+
 def _env_starts(code: str, bound: "dict[str, str]") -> "list[int]":
     """Where `env` is built as a command: `Command::new`, `cmd!`, its path or a bound name."""
     return [
@@ -252,14 +266,42 @@ def _env_starts(code: str, bound: "dict[str, str]") -> "list[int]":
     ]
 
 
+def _judged_by_env(run: EnvRun) -> int:
+    """How many times an `env` of a command line names the variable as a
+    word in a way `env_runs` judges: an unset, or a value that turns the check on."""
+    unsets = run.unsets.count(VARIABLE) - run.attached.count(VARIABLE)
+    return unsets + sum(1 for name, value in run.assigns if name == VARIABLE and not is_off(value))
+
+
+def outside_env_arguments(code: str, bound: "dict[str, str]") -> str:
+    """`code` with the arguments of each `env` it builds blanked: `env` reads them."""
+    for at in _env_starts(code, bound):
+        for _kind, start, end in argument_regions(_statement(code, at)):
+            code = code[: at + start] + re.sub(r"[^\n]", " ", code[at + start : at + end]) + code[at + end :]
+    return code
+
+
 def env_runs(code: str, bound: "dict[str, str]") -> "list[EnvRun]":
     """What each `env` a file starts does: built as a command, or in a command line."""
     built = [read_env(built_argv(_statement(code, at), bound)) for at in _env_starts(code, bound)]
     return built + [read_env(argv) for text in string_texts(code) for argv in shell_argvs(text)]
 
 
+def _set_to(run: EnvRun) -> "str | None":
+    """The value an `env` sets the variable to last, None when it sets none."""
+    values = [value for name, value in run.assigns if name == VARIABLE]
+    return values[-1] if values else None
+
+
 def _keeps_off(run: EnvRun) -> bool:
-    return any(name == VARIABLE and is_off(value) for name, value in run.assigns)
+    value = _set_to(run)
+    return value is not None and is_off(value)
+
+
+def _takes_variable(run: EnvRun) -> bool:
+    """Whether an `env` unsets the variable or sets it on, and does not set it off after."""
+    value = _set_to(run)
+    return VARIABLE in run.unsets and value is None or value is not None and not is_off(value)
 
 
 def _unsets_unread(run: EnvRun) -> bool:
@@ -270,12 +312,18 @@ def _clears_not_undone(code: str, bound: "dict[str, str]") -> "list[re.Match[str
     return [m for m in CLEAR_RE.finditer(code) if not _undone_before_start(code, m.end(), bound)]
 
 
+#: What an `env` a test starts must not do, and how it is refused.
+ENV_REFUSALS = (
+    (lambda run: run.empties and not _keeps_off(run), f"starts `env -i` without {VARIABLE} set off"),
+    (_unsets_unread, "starts `env -u` with a variable it does not name in a plain string"),
+    (_takes_variable, f"starts `env` that unsets {VARIABLE} or sets it on, and does not set it off again"),
+)
+
+
 def _environment_violations(rel: str, code: str) -> "list[str]":
     """A child started with an emptied environment that does not get the variable back."""
     bound = bindings(code)
-    runs = env_runs(code, bound)
-    found = [f"{rel}: starts `env -i` without {VARIABLE} set off" for run in runs if run.empties and not _keeps_off(run)]
-    found += [f"{rel}: starts `env -u` with a variable it does not name in a plain string" for run in runs if _unsets_unread(run)]
+    found = [f"{rel}: {message}" for run in env_runs(code, bound) for refuses, message in ENV_REFUSALS if refuses(run)]
     if rel not in CLEARS_A_MEMORY_DAEMON:
         found += [f"{rel}: clears the environment without setting {VARIABLE} again before the start" for _ in _clears_not_undone(code, bound)]
     return found
@@ -284,7 +332,7 @@ def _environment_violations(rel: str, code: str) -> "list[str]":
 def file_violations(rel: str, text: str) -> "list[str]":
     """Each place a test or bench file takes the variable away from a child."""
     code = without_comments(test_code(rel, text))
-    found = [] if rel in IN_PROCESS_READER_TESTS else _naming_violations(rel, code)
+    found = [] if rel in IN_PROCESS_READER_TESTS else _naming_violations(rel, outside_env_arguments(code, bindings(code)))
     found += _environment_violations(rel, code)
     if rel not in LOOPBACK_TESTS:
         found += [f"{rel}: calls isolate, which turns the update check on; only {', '.join(LOOPBACK_TESTS)} serve its loopback endpoint" for _ in ISOLATE_RE.finditer(code)]
@@ -461,6 +509,36 @@ class BinaryTestsStayOfflineTests(unittest.TestCase):
             'Command::new("sh").args(["-c", "env velesdb -i repl"]).spawn();',
             'Command::new("env").args(["-S", "velesdb -i repl"]).spawn();',
             'Command::new("env").args(["--", "-i", bin]).spawn();',
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(contract_violations(self.tree({"crates/velesdb-cli/tests/t.rs": f"fn t() {{ {body} }}\n"})), [])
+
+    def test_every_spelling_of_an_unset_of_the_variable_is_refused_once(self):
+        # (review r14 L2) An attached `-uVAR` was read by no rule: the naming
+        # rule looks for the name as a word of its own. `env` itself is the
+        # one reader of what it unsets.
+        for body in (
+            f'Command::new("env").args(["-u{VARIABLE}", bin]).spawn();',
+            f'Command::new("env").args(["-vu{VARIABLE}", bin]).spawn();',
+            f'Command::new("env").args(["-S", "-u{VARIABLE} velesdb"]).spawn();',
+            f'cmd!("env", "-u{VARIABLE}", bin).run().unwrap();',
+            f'Command::new("sh").args(["-c", "env -u{VARIABLE} velesdb"]).spawn();',
+            f'Command::new("env").args(["-u", "{VARIABLE}", bin]).spawn();',
+            f'Command::new("env").args(["--unset={VARIABLE}", bin]).spawn();',
+            f'Command::new("sh").args(["-c", "env --unset {VARIABLE} velesdb"]).spawn();',
+            f'const N: &str = "{VARIABLE}";\nCommand::new("env").args(["-u", N, bin]).spawn();',
+            f'Command::new("env").args(["{VARIABLE}=0", bin]).spawn();',
+            f'Command::new("sh").args(["-c", "env {VARIABLE}=no velesdb"]).spawn();',
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(len(contract_violations(self.tree({"crates/velesdb-cli/tests/t.rs": f"fn t() {{ {body} }}\n"}))), 1)
+
+    def test_an_unset_of_the_variable_set_off_again_is_accepted(self):
+        for body in (
+            f'Command::new("env").args(["-u{VARIABLE}", "{VARIABLE}=1", bin]).spawn();',
+            f'Command::new("env").args(["-u", "{VARIABLE}", "{VARIABLE}=1", bin]).spawn();',
+            f'Command::new("sh").args(["-c", "env -u {VARIABLE} {VARIABLE}=1 velesdb"]).spawn();',
+            f'cmd!("env", "-i", "-u{VARIABLE}", "{VARIABLE}=true", bin).run().unwrap();',
         ):
             with self.subTest(body=body):
                 self.assertEqual(contract_violations(self.tree({"crates/velesdb-cli/tests/t.rs": f"fn t() {{ {body} }}\n"})), [])

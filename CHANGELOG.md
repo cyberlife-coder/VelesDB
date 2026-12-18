@@ -1932,7 +1932,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   spelled out (`env_remove(concat!(…))`), starts `env` with an emptied
   environment (`-i`, a cluster holding it such as `-iv` or `-0i`, `-`,
   `--ignore-environment` or a prefix of it such as `--ignore-env`) without
-  the variable set off, or unsets with `env` a name it does not spell out
+  the variable set off, unsets the variable with `env` in any spelling
+  (`-u VAR`, `-uVAR`, a cluster, a split string, a bound name) or sets it
+  on there without setting it off again after, or unsets with `env` a name
+  it does not spell out
   (a constant of another module, `--unset={NAME}` in a `format!`,
   `"--unset=" + NAME`, `env -u "$NAME"` in a command line, or
   `-S "-u ${NAME}"`). `env` is read by `Command::new` or duct's `cmd!`, by

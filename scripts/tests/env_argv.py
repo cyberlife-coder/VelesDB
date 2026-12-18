@@ -47,13 +47,16 @@ class EnvRun(NamedTuple):
     """What one `env` does: whether it empties the environment, the names it
     unsets, the `NAME=VALUE` it sets, its program (None when it runs none or
     when an option could stand where an argument is not spelled out), and
-    whether reading stopped there (`unread`): what follows is not read."""
+    whether reading stopped there (`unread`): what follows is not read.
+    `attached` holds each name unset in the word of its short option
+    (`-uNAME`, `-vuNAME`), where a name is not a word of its own."""
 
     empties: bool
     unsets: "tuple[str, ...]"
     assigns: "tuple[tuple[str, str], ...]"
     program: "str | None"
     unread: bool
+    attached: "tuple[str, ...]" = ()
 
 
 class _Stop(Exception):
@@ -66,7 +69,7 @@ class _Unread(Exception):
 
 class _State:
     def __init__(self, argv: "list[str]") -> None:
-        self.args, self.at, self.empties, self.unsets = list(argv), 0, False, []
+        self.args, self.at, self.empties, self.unsets, self.attached = list(argv), 0, False, [], []
 
     def next_value(self) -> str:
         if self.at >= len(self.args):
@@ -81,7 +84,7 @@ def read_env(argv: "list[str]") -> EnvRun:
     try:
         _options(state)
     except _Unread:
-        return EnvRun(state.empties, tuple(state.unsets), (), None, True)
+        return EnvRun(state.empties, tuple(state.unsets), (), None, True, tuple(state.attached))
     except _Stop:
         return EnvRun(False, (), (), None, False)
     return _operands(state)
@@ -129,6 +132,7 @@ def _short(state: _State, cluster: str) -> None:
         if option is None:
             raise _Unread if letter == UNREAD else _Stop
         if LONG[option] == VALUE:
+            state.attached += [cluster[at + 1 :]] if option == "unset" and cluster[at + 1 :] else []
             _apply(state, option, cluster[at + 1 :] or state.next_value())
             return
         _apply(state, option, "")
@@ -153,7 +157,7 @@ def _operands(state: _State) -> EnvRun:
         assigns.append((name, value))
         at += 1
     program = args[at] if at < len(args) else None
-    return EnvRun(empties, tuple(state.unsets), tuple(assigns), program, False)
+    return EnvRun(empties, tuple(state.unsets), tuple(assigns), program, False, tuple(state.attached))
 
 
 #: A token of a split string, as `env` reads one.
@@ -332,15 +336,30 @@ def string_texts(code: str) -> "list[str]":
     return texts
 
 
-def built_argv(statement: str, bound: "dict[str, str]") -> "list[str]":
-    """The arguments of the command a statement builds: a `cmd!`'s after its
-    program, then each `.arg(…)` and `.args([…])` in order."""
+def argument_regions(statement: str) -> "list[tuple[str, int, int]]":
+    """Where a statement gives its command arguments: (`cmd`, `arg` or
+    `args`, the start and the end of the text inside the brackets)."""
+    regions = []
     head = re.match(r"\s*(?:\w+::)*cmd!\s*\(", statement)
-    args = [arg_of(item, bound) for item in _top_level(_balanced(statement, head.end() - 1)[0], ",")[1:]] if head else []
+    if head:
+        regions.append(("cmd", head.end(), head.end() + len(_balanced(statement, head.end() - 1)[0])))
     at = 0
     while (call := ARG_CALL_RE.search(statement, at)) is not None:
         inside, at = _balanced(statement, call.end() - 1)
-        args += [arg_of(inside, bound)] if call.group("many") == "arg" else _list(inside, bound)
+        regions.append((call.group("many"), call.end(), call.end() + len(inside)))
+    return regions
+
+
+def built_argv(statement: str, bound: "dict[str, str]") -> "list[str]":
+    """The arguments of the command a statement builds: a `cmd!`'s after its
+    program, then each `.arg(…)` and `.args([…])` in order."""
+    args = []
+    for kind, start, end in argument_regions(statement):
+        inside = statement[start:end]
+        if kind == "cmd":
+            args += [arg_of(item, bound) for item in _top_level(inside, ",")[1:]]
+        else:
+            args += [arg_of(inside, bound)] if kind == "arg" else _list(inside, bound)
     return args
 
 
