@@ -36,7 +36,6 @@ import io
 import json
 import os
 import platform
-import shlex
 import shutil
 import tempfile
 import subprocess
@@ -44,7 +43,7 @@ import sys
 import textwrap
 import types
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable
 
 if sys.platform == "win32":
     import msvcrt  # noqa: F401  (Windows byte-range locking)
@@ -52,6 +51,7 @@ else:
     import fcntl
 
 import wizard_bridge
+import wizard_claude
 import wizard_embedder
 import wizard_entries
 import wizard_mcp_config
@@ -262,7 +262,9 @@ def _cli_on_path(harness: dict) -> bool:
 
 
 #: Why Claude Code is not wired: the plan's words and apply's.
-NO_CLAUDE_CLI = "the claude CLI is not on PATH, and Claude Code is wired through it — install it, then re-run"
+NO_CLAUDE_CLI = wizard_claude.NO_CLAUDE_CLI
+#: Claude Code's `.claude.json` for a home.
+claude_json_path = wizard_claude.json_path
 #: Why a harness found by its CLI is not wired: no config path for this OS.
 NO_CONFIG_PATH = "no config file, and none of its config paths applies to this OS"
 
@@ -291,17 +293,6 @@ def _claude_json(harness: dict, home: Path) -> "Path | None":
     file: asking the CLI would answer for the account running it, whatever HOME
     was given, and run a program."""
     return claude_json_path(home) if harness["kind"] == "claude-cli" else None
-
-
-def claude_json_path(home: Path) -> Path:
-    """Claude Code's `.claude.json` for HOME. Claude Code reads it from inside
-    CLAUDE_CONFIG_DIR when that is set (its own documentation), which only
-    describes the account running the wizard: an explicit other HOME keeps
-    `<home>/.claude.json`."""
-    config_dir = wizard_paths.account_env(home).get("CLAUDE_CONFIG_DIR")
-    if config_dir:
-        return Path(config_dir).expanduser() / ".claude.json"
-    return home / ".claude.json"
 
 
 def detect_lock(store: Path) -> dict:
@@ -926,28 +917,6 @@ def _validate_written(path: Path, kind: str) -> "str | None":
     return None
 
 
-def _claude_user_entry(harness: dict) -> "dict | None":
-    """The user-scope entry `claude mcp add` wrote, from the `.claude.json`
-    detection read (claude_json_path), or None. Raises
-    wizard_mcp_config.Unreadable."""
-    claude_json = Path(harness.get("claude_json") or claude_json_path(Path.home()))
-    servers = wizard_mcp_config.json_config(claude_json, "mcpServers").get("mcpServers", {})
-    entry = servers.get(wizard_mcp_config.SERVER)
-    return entry if isinstance(entry, dict) else None
-
-
-def _claude_stdio_entry(harness: dict) -> dict:
-    """The user-scope entry when it is a stdio one: its variables and
-    arguments are kept by a stdio rewire."""
-    entry = _claude_user_entry(harness) or {}
-    return entry if "url" not in entry else {}
-
-
-def _run_cli(cmd: "list[str]") -> "subprocess.CompletedProcess":
-    """Run a harness CLI without ever hanging on an interactive prompt."""
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
-
-
 def wire_harness(harness: dict, mode: str, bin_path: "str | None", port: int, env: "dict[str, str]",
                  dry: bool = True) -> str:
     """Wire one harness to the chosen mode; `env` is a stdio entry's
@@ -969,105 +938,12 @@ def _wire_harness(harness: dict, mode: str, bin_path: "str | None", port: int, e
     target = "http" if mode == "daemon" else "stdio"
     if target == "stdio" and not _on_disk(bin_path):
         return f"{name}: REFUSED — no velesdb-memory binary on disk (the binary step failed)"
-    if kind == "claude-cli":
-        return _wire_claude(harness, target, str(bin_path), port, env, dry)
-    return _wire_file(harness, wire_target(mode, port, [harness], str(bin_path), env), dry)
+    wire = wizard_claude.wire if kind == "claude-cli" else _wire_file
+    return wire(harness, wire_target(mode, port, [harness], str(bin_path), env), dry)
 
 
 def _on_disk(bin_path: "str | None") -> bool:
     return bin_path is not None and Path(bin_path).exists()
-
-
-def _wire_claude(harness: dict, target: str, bin_path: str, port: int, env: "dict[str, str]", dry: bool) -> str:
-    """Claude Code is wired through its CLI, in the user scope, launched by
-    its resolved path (claude.cmd on Windows): `remove`, then `add`. A
-    failed `add` puts the previous entry back with `add-json`; a CLI that
-    times out or vanished fails this harness, never the apply."""
-    name, cli = harness["name"], shutil.which("claude")
-    if cli is None:
-        return skipped(name, NO_CLAUDE_CLI)
-    parts = _claude_add_parts(harness, target, bin_path, port, env)
-    unsafe = _cmd_unsafe(cli, [(label, fragment[-1]) for label, fragment in parts])
-    if unsafe:
-        return f"{name}: REFUSED — {unsafe} — remove it, or put Claude Code's native claude.exe first on PATH, then re-run"
-    add = [cli, "mcp", "add", "--scope", "user", wizard_mcp_config.SERVER, *(a for _, f in parts for a in f)]
-    if dry:
-        return f"{name}: would run `{shlex.join(add)}`"
-    previous = _claude_user_entry(harness)
-    _cli_result([cli, "mcp", "remove", wizard_mcp_config.SERVER, "-s", "user"])
-    ok, detail = _cli_result(add)
-    if ok:
-        return f"{name}: wired {target}"
-    return f"{name}: FAILED: {detail} — {_restore_claude(cli, previous)}"
-
-
-def _cli_result(cmd: "list[str]") -> "tuple[bool, str]":
-    """Whether a harness CLI command succeeded, and what it said; a CLI that
-    cannot be run or does not answer in time is a failure like any other."""
-    try:
-        r = _run_cli(cmd)
-    except (OSError, subprocess.SubprocessError) as e:
-        return False, f"`claude mcp {cmd[2]}` did not complete ({e})"
-    return r.returncode == 0, (r.stderr or r.stdout or "").strip()
-
-
-def _restore_claude(cli: str, previous: "dict | None") -> str:
-    """Put PREVIOUS, the user-scope entry before the rewire, back — or show
-    it, when the CLI is a cmd.exe shim that would mangle it."""
-    if previous is None:
-        return "there was no previous entry to restore"
-    document = json.dumps(previous)
-    unsafe = _cmd_unsafe(cli, list(_string_leaves(previous)))
-    if unsafe:
-        return f"the previous entry could NOT be restored: its {unsafe} — re-add it by hand: {document}"
-    ok, detail = _cli_result([cli, "mcp", "add-json", wizard_mcp_config.SERVER, document, "--scope", "user"])
-    return "previous entry restored" if ok else f"the previous entry could NOT be restored ({detail})"
-
-
-def _claude_add_parts(harness: dict, target: str, bin_path: str, port: int,
-                      env: "dict[str, str]") -> "list[tuple[str, list[str]]]":
-    """The `claude mcp add` arguments after the server name, as (what it
-    is, its arguments) pairs: the value is each fragment's last argument.
-    A stdio rewire keeps the user's variables and args."""
-    if target == "http":
-        return [("the daemon URL", ["--transport", "http", daemon_url(port)])]
-    old = _claude_stdio_entry(harness)
-    merged = wizard_entries.merge_env(old.get("env"), env)
-    args = old.get("args") if isinstance(old.get("args"), list) else []
-    return [*((f"variable {key}", ["--env", f"{key}={value}"]) for key, value in merged.items()),
-            ("the binary path", ["--", bin_path]),
-            *((f"argument {i}", [str(arg)]) for i, arg in enumerate(args, 1))]
-
-
-_CMD_METACHARS = '%&^|<>"!'
-
-
-def _cmd_unsafe(cli: str, values: "list[tuple[str, str]]") -> "str | None":
-    """When CLI is a .cmd/.bat shim, cmd.exe re-reads its command line and
-    no quoting keeps % & ^ | < > " ! literal: name the (label, value) pairs
-    holding one. None when none does, or when CLI is not a shim."""
-    if not cli.lower().endswith((".cmd", ".bat")):
-        return None
-    labels = list(dict.fromkeys(label for label, value in values if any(c in value for c in _CMD_METACHARS)))
-    if not labels:
-        return None
-    verb = "holds" if len(labels) == 1 else "hold"
-    return (f"{', '.join(labels)} {verb} a cmd.exe metacharacter (% & ^ | < > \" !), and {Path(cli).name} "
-            "runs through cmd.exe, whose quoting is not safe")
-
-
-def _string_leaves(value: object, label: str = "") -> "Iterator[tuple[str, str]]":
-    """Every key and string in a JSON value, with its path (env.KEY, args[0])."""
-    if isinstance(value, dict):
-        for key, item in value.items():
-            path = f"{label}.{key}" if label else str(key)
-            yield path, str(key)
-            yield from _string_leaves(item, path)
-    elif isinstance(value, list):
-        for i, item in enumerate(value):
-            yield from _string_leaves(item, f"{label}[{i}]")
-    elif isinstance(value, str):
-        yield label, value
 
 
 def _wire_file(harness: dict, target: "wizard_entries.Target", dry: bool) -> str:

@@ -176,7 +176,7 @@ class StdioRewireKeepsUserSettingsTests(unittest.TestCase):
             "type": "stdio", "command": "/old", "args": [], "env": self.USER_ENV}}}), encoding="utf-8")
         ok = unittest.mock.Mock(returncode=0, stderr="")
         with unittest.mock.patch.object(mod.shutil, "which", return_value="/usr/bin/claude"), \
-             unittest.mock.patch.object(mod, "_run_cli", return_value=ok) as run:
+             unittest.mock.patch.object(mod.wizard_claude, "_run_cli", return_value=ok) as run:
             self.wire("claude-cli", self.home / "unused", claude_json=str(claude_json))
         add = run.call_args_list[-1].args[0]
         pairs = dict(add[i + 1].split("=", 1) for i, a in enumerate(add) if a == "--env")

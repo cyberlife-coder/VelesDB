@@ -356,8 +356,8 @@ class ClaudeConfigDirTests(unittest.TestCase):
         self.assertIsNone(claude["velesdb_memory_entry"])
 
     def test_the_stdio_merge_reads_the_same_file_as_detection(self):
-        self.assertEqual(mod._claude_stdio_entry({})["env"], {"KEEP": "1"})
-        self.assertEqual(mod._claude_stdio_entry(self._claude(self.home))["command"], "/from/config-dir")
+        self.assertEqual(mod.wizard_claude.stdio_entry({})["env"], {"KEEP": "1"})
+        self.assertEqual(mod.wizard_claude.stdio_entry(self._claude(self.home))["command"], "/from/config-dir")
 
 
 class ClaudeLocalScopeTests(unittest.TestCase):

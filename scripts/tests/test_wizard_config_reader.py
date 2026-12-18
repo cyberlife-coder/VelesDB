@@ -155,7 +155,7 @@ class ConfigReaderTests(unittest.TestCase):
         bin_path.write_bytes(b"bin")
         harness = {"name": "claude-code", "kind": "claude-cli", "config": None, "installed": True,
                    "claude_json": str(claude_json)}
-        with unittest.mock.patch.object(mod, "_run_cli") as run:
+        with unittest.mock.patch.object(mod.wizard_claude, "_run_cli") as run:
             status = mod.wire_harness(harness, "stdio", str(bin_path), 18090, {}, dry=False)
         run.assert_not_called()
         self.assertIn("claude-code: REFUSED", status)
