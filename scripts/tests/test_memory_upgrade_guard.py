@@ -242,5 +242,60 @@ class VerdictTests(unittest.TestCase):
         self.assertAlmostEqual(float(upgrade[-1]), guard.ABSOLUTE_FLOOR)
 
 
+
+class TranscriptTests(unittest.TestCase):
+    """What `execute` reports, runs, copies, holds and kills, in order, for
+    every kind of step: the whole transcript, so a refactor of it is pure."""
+
+    def transcript(self, steps, outputs=None):
+        fake, events = FakeProcesses(outputs), []
+        run, kill, hold = fake.run, fake.kill_cycle, fake.hold
+
+        def logged(name, call):
+            def wrapper(*args):
+                events.append((name, *map(str, args)))
+                return call(*args)
+            return wrapper
+
+        code = guard.execute(
+            steps, work=Path("/work"), run=logged("run", run), kill_cycle=logged("kill", kill),
+            hold=logged("hold", hold), copy_store=logged("copy", lambda src, dst: None),
+            report=lambda line: events.append(("report", line)),
+        )
+        return code, events
+
+    def test_a_clean_run_of_every_kind_of_step(self) -> None:
+        code, events = self.transcript(guard.plan(facts=30, crashes=2), {"old verify": (0, "INFO  retrieval_rate=0.9300 (x)\nOK")})
+        self.assertEqual(code, 0)
+        self.assertEqual(events[-1], ("report", "OK — the store survived every step"))
+        self.assertEqual([e[0] for e in events].count("kill"), 4)
+        self.assertEqual(events[:4], [("report", "== seed with the previous version"), ("run", "old", str(events[1][2])), ("report", "OK"),
+                                      ("report", "== control: the previous version reads its own store")])
+        first_crash = [e[1][:8] for e in events].index("== crash")
+        crash = [e for e in events[first_crash:] if e[0] in ("copy", "kill", "run")]
+        self.assertEqual([e[0] for e in crash], ["kill", "run", "copy", "kill", "run"] * 2)
+        self.assertIn(("copy", "/work/store-old", "/work/store-crash-1-old"), crash)
+        self.assertIn(("kill", "new", "/work/store-crash-2-new", "/work/store-crash-2-new.acks"), crash)
+        lock = events.index(("report", "== lock: a second opener is refused"))
+        self.assertEqual([e[0] for e in events[lock:lock + 4]], ["report", "hold", "run", "report"])
+
+    def test_a_failed_step_of_each_kind_is_reported_and_ends_the_run(self) -> None:
+        for failing, name in (("old seed", "seed with the previous version"), ("new probe-lock", "lock: a second opener is refused"),
+                              ("new check", "crash 1: kill -9 while this tree writes to a fresh store")):
+            with self.subTest(failing=failing):
+                code, events = self.transcript(guard.plan(facts=30, crashes=1), {failing: (3, "boom\n")})
+                self.assertEqual(code, 1)
+                self.assertEqual(events[-2:], [("report", "boom"), ("report", f"FAILED at: {name} (exit 3)")])
+
+    def test_an_unknown_kind_is_an_error_after_its_heading_and_its_copy(self) -> None:
+        step = guard.Step("odd", "new", kind="odd", copy_from="a", copy_to="b")
+        events = []
+        with self.assertRaisesRegex(guard.GuardError, "unknown step kind 'odd'"):
+            guard.execute([step], work=Path("/work"), run=None, kill_cycle=None, hold=None,
+                          copy_store=lambda src, dst: events.append(("copy", str(src), str(dst))),
+                          report=lambda line: events.append(("report", line)))
+        self.assertEqual(events, [("report", "== odd"), ("copy", "/work/a", "/work/b")])
+
+
 if __name__ == "__main__":
     unittest.main()
