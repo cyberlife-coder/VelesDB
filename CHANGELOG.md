@@ -1619,11 +1619,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ids again in between, and added an edge to it, had that acknowledged edge
   removed by the delete; and a failure of the sparse WAL, which came before
   the cascade, returned at once — edges left on a removed node, the plan
-  cache still serving plans over the deleted rows. After: the edges are
-  removed first, under the delete's storage write guards, so a refused
-  cascade fails the delete with nothing removed and no edge can be added to
-  the ids until the delete is over; once the rows are removed every later
-  step runs, and the first error is returned at the end. That held for the
+  cache still serving plans over the deleted rows. After: under the
+  delete's storage write guards, the removal of the ids' edges is appended
+  to the edge WAL, then the first store — the vector store, or the payload
+  store where no id has a vector — removes the rows, and only then are the
+  edges removed from the store; no edge can be added to the ids until the
+  delete is over. A refused cascade, or a first store that refuses, fails
+  the delete with nothing removed, in memory and after a reopen: the
+  cascade's append is taken back off the edge WAL, and a store whose append
+  or sync failed takes its own entries back off its WAL (they stayed in its
+  writer and reached the file on its next flush, so a refused delete of a
+  graph node had removed its edges and, after a reopen, the node). Once the
+  rows are removed every later step runs, and the first error is returned
+  at the end. That held for the
   steps after the storage guards only: a BM25 WAL refusing the removal
   returned with the row still in the vector index and its sparse vectors
   still posted, a payload store failing once the vectors were removed left

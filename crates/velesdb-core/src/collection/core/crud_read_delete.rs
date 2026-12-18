@@ -157,73 +157,84 @@ impl Collection {
         unindexed.map(|()| removed)
     }
 
-    /// Removes every edge connected to each node id a delete is about to
-    /// remove (issue #900): a node that is gone has no edge left pointing at
-    /// it or from it.
+    /// Runs `remove_rows` — the removal by the delete's first store — with
+    /// the removal of every edge of `ids` around it (issue #900): a node
+    /// that is gone has no edge left pointing at it or from it, and a node
+    /// that is kept keeps its edges.
     ///
     /// First-class on every collection type: any collection whose edge store
-    /// holds edges cascades; empty stores (the common case) return after one
-    /// cheap emptiness check.
+    /// holds edges cascades; empty stores (the common case) run
+    /// `remove_rows` after one cheap emptiness check.
     ///
-    /// # Before the node, under the delete's guards
+    /// # Whole, in memory and after a reopen
     ///
-    /// The delete calls this with its storage write guards held, **before**
-    /// it removes the rows:
+    /// The removals of the edges of every node of `ids` that has one are
+    /// appended to the edge WAL first, as one append — all of it in the WAL
+    /// or none of it — and applied to the edge store only once
+    /// `remove_rows` succeeded. When the append is refused, `remove_rows`
+    /// does not run; when `remove_rows` fails, the append is taken back
+    /// off the WAL before the error is returned
+    /// (`edge_wal::wal_take_back`). Either way no edge is removed, now or
+    /// by the next open's replay. A stop between the append and the rows'
+    /// removal leaves the nodes without their edges after the next open,
+    /// never an edge without its node; a take-back that cannot cut the WAL
+    /// leaves it refusing appends until it is cut
+    /// (`docs/CONCURRENCY_MODEL.md`, Accepted limit of a delete's cascade).
     ///
-    /// - an edge is added under the read guards of both stores
-    ///   (`add_edge`), so none is added to these ids from here to the end
-    ///   of the delete. Run after the guards were released, the cascade
-    ///   would also remove the edges of a node stored again in between —
-    ///   edges added to a node that exists, and acknowledged;
-    /// - a cascade that fails — the edge WAL refuses the removal — fails the
-    ///   delete with nothing removed, and a stop between the two leaves a
-    ///   node without edges, never an edge without its node. The removals
-    ///   of every node of the delete are one append, all of it in the WAL
-    ///   or none of it, before any edge is removed: a refusal never leaves
-    ///   some of the nodes without their edges.
+    /// # Under the delete's guards
+    ///
+    /// The delete calls this with its storage write guards held. An edge
+    /// is added under the read guards of both stores (`add_edge`), so none
+    /// is added to these ids from here to the end of the delete. Run after
+    /// the guards were released, the cascade would also remove the edges
+    /// of a node stored again in between — edges added to a node that
+    /// exists, and acknowledged.
     ///
     /// # Lock ordering
     ///
     /// vector_storage(2) and payload_storage(3), write-held by the caller
     /// (a metadata collection's delete holds the payload store's alone) →
-    /// edge_wal_lock(3b) → the edge store's own chain (`edge_ids` registry →
-    /// `shards[*]` in ascending order, per `docs/CONCURRENCY_MODEL.md`).
-    /// The same order as `add_edge`, which holds the read guards. Nothing
-    /// takes a storage guard while it holds `edge_wal_lock` or a lock of
-    /// the edge store.
-    fn cascade_delete_node_edges(&self, ids: &[u64]) -> Result<()> {
+    /// edge_wal_lock(3b), held from the append through `remove_rows` —
+    /// which works on the stores the caller holds and takes no lock of the
+    /// collection — to the apply → the edge store's own chain (`edge_ids`
+    /// registry → `shards[*]` in ascending order, per
+    /// `docs/CONCURRENCY_MODEL.md`). The same order as `add_edge`, which
+    /// holds the read guards. Nothing takes a storage guard while it holds
+    /// `edge_wal_lock` or a lock of the edge store.
+    fn remove_rows_with_edges<T>(
+        &self,
+        ids: &[u64],
+        remove_rows: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        use crate::collection::graph::edge_wal;
         // Cascade whenever edges exist — the graph dimension is first-class
         // on every collection type (agent-memory relations live on vector
-        // collections). Empty stores (the common case) return immediately.
+        // collections). Empty stores (the common case) skip it.
         if self.graph.edge_store.is_empty() {
-            return Ok(());
+            return remove_rows();
         }
         let linked = self.linked_nodes(ids);
         if linked.is_empty() {
-            return Ok(());
+            return remove_rows();
         }
-        // WAL-before-apply (crash durability): the removal of every linked
-        // node's edges is logged as one append before any is removed, so a
-        // refused append removes nothing and a crash replays all of it. The
-        // WAL lock spans append + apply (see `add_edge`).
-        let mut edge_wal = self.graph.edge_wal_lock.lock();
-        crate::collection::graph::edge_wal::wal_append_remove_nodes(
-            &mut edge_wal,
-            &crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path),
-            &linked,
-        )?;
+        let wal_path = edge_wal::wal_path_for_edges(&self.storage.path);
+        let mut wal = self.graph.edge_wal_lock.lock();
+        let start = edge_wal::wal_append_remove_nodes(&mut wal, &wal_path, &linked)?;
+        let removed = remove_rows().inspect_err(|_| {
+            edge_wal::wal_take_back(&mut wal, &wal_path, start);
+        })?;
         for &id in &linked {
             // Both directions: `remove_node_edges` clears outgoing AND
             // incoming edges so no dangling edge references the node.
             self.graph.edge_store.remove_node_edges(id);
         }
-        drop(edge_wal);
+        drop(wal);
         // Bump write generation so cached query plans referencing the now
         // removed edges are invalidated on the next query (CACHE-01).
         self.generations
             .write_generation
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Ok(())
+        Ok(removed)
     }
 
     /// The ids of `ids` with an edge, in either direction — each once, in
@@ -272,8 +283,6 @@ impl Collection {
     fn delete_metadata_only(&self, ids: &[u64], text_wal: &TextWalShared<'_>) -> Result<Deleted> {
         let rows = RowUniverse::Payloads;
         self.write_both_stores(rows, ids, |_, payload_storage| {
-            // The edges go before the rows (`cascade_delete_node_edges`).
-            self.cascade_delete_node_edges(ids)?;
             // Old payloads must be read before the tombstones land — they feed
             // the secondary-index, label-index and range-index removals below.
             let old_payloads: Vec<Option<serde_json::Value>> = ids
@@ -282,8 +291,12 @@ impl Collection {
                 .collect();
             let removed = count_rows(RowUniverse::Payloads, ids, &old_payloads, |_| false);
 
-            // The first store: a failure removed nothing, and is returned.
-            payload_storage.delete_batch(ids)?;
+            // The first store, with the edges around it
+            // (`remove_rows_with_edges`): a failure removed nothing, and is
+            // returned.
+            self.remove_rows_with_edges(ids, || {
+                payload_storage.delete_batch(ids).map_err(Error::from)
+            })?;
             let unindexed = self.unindex_removed_rows(ids, &old_payloads, Ok(()), text_wal);
             Ok((removed, unindexed))
         })
@@ -327,9 +340,11 @@ impl Collection {
     /// * `MmapStorage::delete_batch` syncs every delete frame BEFORE any
     ///   hole-punch, so a punched region is always shadowed by a durable
     ///   delete record — no zero-vector resurrection (#898 invariant).
-    /// * The edges of the deleted nodes are removed first, behind their own
-    ///   barrier in the edge WAL: a crash after it leaves the nodes without
-    ///   edges, and a re-issued delete removes the nodes.
+    /// * The removal of the deleted nodes' edges is appended first, behind
+    ///   its own barrier in the edge WAL, and applied once the first store
+    ///   removed the rows: a crash between the two leaves the nodes without
+    ///   edges, and a re-issued delete removes the nodes. The first store's
+    ///   refusal takes the append back (`remove_rows_with_edges`).
     /// * A crash BETWEEN the barriers (vector → payload → BM25) can leave a
     ///   point deleted in one store but not the next. That window is not
     ///   new — pre-fix it existed per point, between its three fsyncs — and
@@ -342,7 +357,8 @@ impl Collection {
     /// # A step that fails
     ///
     /// The edge cascade and the vector store's removal fail the delete with
-    /// nothing removed; so does the payload store's when no id had a vector.
+    /// nothing removed, in memory or on disk; so does the payload store's
+    /// when no id had a vector.
     /// Once a store removed rows, every later step runs whatever an earlier
     /// one answered — the vector index, the quantizer cache, then
     /// [`Self::unindex_removed_rows`] — and the first error is returned at
@@ -361,11 +377,6 @@ impl Collection {
         text_wal: &TextWalShared<'_>,
     ) -> Result<Deleted> {
         self.write_both_stores(rows, ids, |vector_storage, payload_storage| {
-            // The edges go before the rows (`cascade_delete_node_edges`):
-            // edge_wal_lock(3b) under the storage guards, before pq_cache(4).
-            self.cascade_delete_node_edges(ids)?;
-            let mut pq_cache = self.storage.pq_cache.write();
-
             // Old payloads must be read before the tombstones land — they feed
             // the secondary-index, label-index and range-index removals below.
             let old_payloads: Vec<Option<serde_json::Value>> = ids
@@ -376,13 +387,25 @@ impl Collection {
             let had_vectors = ids.iter().any(|&id| vector_storage.contains(id));
 
             // ONE durability barrier per store for the whole batch (see
-            // rustdoc). A store's failure removed nothing from it: returned
-            // at once while nothing is removed, else the delete runs on.
-            vector_storage.delete_batch(ids)?;
-            let payloads = match payload_storage.delete_batch(ids) {
-                Err(e) if !had_vectors => return Err(e.into()),
-                deleted => deleted.map_err(Error::from),
+            // rustdoc). The first store — the vector store, or the payload
+            // store when no id has a vector — removes the rows with the
+            // edges around it (`remove_rows_with_edges`): its failure removed
+            // nothing, and is returned. Once it removed rows, the delete runs
+            // on whatever a later store answers.
+            self.remove_rows_with_edges(ids, || {
+                vector_storage.delete_batch(ids)?;
+                if !had_vectors {
+                    payload_storage.delete_batch(ids)?;
+                }
+                Ok(())
+            })?;
+            let payloads = if had_vectors {
+                payload_storage.delete_batch(ids).map_err(Error::from)
+            } else {
+                Ok(())
             };
+            // edge_wal_lock(3b) released, before pq_cache(4).
+            let mut pq_cache = self.storage.pq_cache.write();
             for &id in ids {
                 self.storage.index.remove(id);
                 pq_cache.remove(&id);

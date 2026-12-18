@@ -295,8 +295,8 @@ impl Collection {
     /// removing a stored payload the payload store's. `delete()` therefore
     /// blocks until the read guards are released — by which point the edge
     /// is already durable, and its own edge cascade
-    /// (`cascade_delete_node_edges`, run under those write guards before the
-    /// node is removed) will see and remove it. Both guards are
+    /// (`remove_rows_with_edges`, run under those write guards around the
+    /// node's removal) will see and remove it. Both guards are
     /// held, not the payload store's alone, so the guarantee asks nothing of
     /// which guards a write removing a vector happens to take. This closes
     /// the race the previous version of this check left open (drop the read

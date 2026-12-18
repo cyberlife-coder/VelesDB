@@ -329,8 +329,9 @@ mod loom_payload_guard {
         /// Mirrors `delete()`: under the payload write guard, the edge
         /// cascade takes the WAL mutex and removes the node's edges, and
         /// then the node is removed (`crud_read_delete.rs`'s
-        /// `cascade_delete_node_edges`, called under the delete's storage
-        /// write guards).
+        /// `remove_rows_with_edges`, called under the delete's storage
+        /// write guards, applies the node's removal before its edges'; the
+        /// order inside the guard is not observable).
         pub fn delete(&self, node: u64) {
             let mut payload = self.payload.write().unwrap();
             {

@@ -36,6 +36,8 @@ mod crud_tests;
 mod delete_cascade_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod delete_fault_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod delete_whole_tests;
 mod flush;
 #[cfg(all(test, feature = "persistence"))]
 mod flush_defer_tests;

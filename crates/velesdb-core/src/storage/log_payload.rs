@@ -276,6 +276,24 @@ impl LogPayloadStorage {
         Self::sync_wal(wal, mode).inspect_err(|_| Self::resync_offset(wal, offset))
     }
 
+    /// Takes a refused batch, written from `*offset` on, back off the WAL
+    /// (`wal_retract::retract`): `true` when it is. One that cannot be is
+    /// logged, and `offset` resynced past it: the next open may replay it.
+    fn take_back(wal: &mut io::BufWriter<File>, offset: &mut u64) -> bool {
+        match super::wal_retract::retract(wal, *offset) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::error!(
+                    %error,
+                    "a refused payload delete could not be taken back off the WAL: the \
+                     next open may replay its tombstones"
+                );
+                Self::resync_offset(wal, offset);
+                false
+            }
+        }
+    }
+
     /// Resets `offset` to where the next WAL record will actually land
     /// ([`wal_end`]): the file plus the bytes a failed flush
     /// left buffered.
@@ -528,7 +546,9 @@ impl LogPayloadStorage {
     /// # Errors
     ///
     /// Returns an error if the WAL write or sync fails; the index is left
-    /// untouched in that case.
+    /// untouched in that case, and the batch is taken back off the WAL —
+    /// out of the writer and the file — so that no later flush makes it
+    /// durable and no open replays it (logged when that fails).
     // The wal/index/write_offset triple is held together for the whole record
     // write on purpose: the WAL bytes, the index entries they describe and the
     // offset that bounds them must move as one, or a concurrent reader can see
@@ -567,12 +587,16 @@ impl LogPayloadStorage {
                 records.extend_from_slice(&compute_delete_crc(id).to_le_bytes());
             }
             append_record(&mut wal, &records, &mut offset)?;
-            // Appended, the tombstones may change the store, whatever the sync
-            // does; a failed append left the WAL as it was.
+            // ONE sync for the whole batch. Refused, the batch is taken back
+            // off the WAL — out of the writer and the file — so that no later
+            // flush, and no open, finds a tombstone of a delete that failed.
+            if let Err(error) = Self::sync_wal(&mut wal, self.durability) {
+                if !Self::take_back(&mut wal, &mut offset) {
+                    self.changes.record(live.iter().copied());
+                }
+                return Err(error);
+            }
             self.changes.record(live.iter().copied());
-
-            // ONE sync for the whole batch (resync offset on failure).
-            Self::sync_wal_or_resync(&mut wal, self.durability, &mut offset)?;
 
             for &id in &live {
                 *offset += TOMBSTONE_BYTES;

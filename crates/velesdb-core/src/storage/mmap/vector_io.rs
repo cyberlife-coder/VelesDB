@@ -137,6 +137,20 @@ fn write_wal_delete_entries_grouped(wal: &mut io::BufWriter<File>, ids: &[u64]) 
     wal.write_all(&group_buf)
 }
 
+/// The barrier of a delete batch: its frames flushed and, under
+/// [`DurabilityMode::Fsync`], synced.
+fn delete_barrier(wal: &mut io::BufWriter<File>, durability: DurabilityMode) -> io::Result<()> {
+    #[cfg(test)]
+    if crate::storage::vector_delete_flush_fails() {
+        return Err(io::Error::other("injected vector WAL flush failure"));
+    }
+    wal.flush()?;
+    if durability == DurabilityMode::Fsync {
+        wal.get_ref().sync_all()?;
+    }
+    Ok(())
+}
+
 /// RF-2: Shared dimension validation for `store` and `store_batch`.
 #[inline]
 fn validate_dimension(expected: usize, actual: usize) -> io::Result<()> {
@@ -399,22 +413,37 @@ impl MmapStorage {
     /// # Errors
     ///
     /// Returns an error if the WAL write, flush, or fsync fails. On error
-    /// nothing has been applied: the index and data file are untouched.
+    /// nothing has been applied: the index and data file are untouched, and
+    /// the batch's frames are taken back off the WAL — out of the writer and
+    /// the file — so that no later flush makes them durable and no open
+    /// replays them (logged when that fails).
     pub(crate) fn delete_batch(&mut self, ids: &[u64]) -> io::Result<()> {
         if ids.is_empty() {
             return Ok(());
         }
-        self.changes.record(ids.iter().copied());
 
         // 1. Group WAL write: all delete frames, one syscall, one barrier.
         if self.durability != DurabilityMode::None {
             let mut wal = self.wal.write();
-            write_wal_delete_entries_grouped(&mut wal, ids)?;
-            wal.flush()?;
-            if self.durability == DurabilityMode::Fsync {
-                wal.get_ref().sync_all()?;
+            let start = wal.get_ref().metadata()?.len() + wal.buffer().len() as u64;
+            let written = write_wal_delete_entries_grouped(&mut wal, ids)
+                .and_then(|()| delete_barrier(&mut wal, self.durability));
+            let retracted = match &written {
+                Ok(()) => Ok(()),
+                Err(_) => crate::storage::wal_retract::retract(&mut wal, start),
+            };
+            drop(wal);
+            if let Err(retract_error) = retracted {
+                tracing::error!(
+                    %retract_error,
+                    "a refused vector delete could not be taken back off the WAL: the \
+                     next open may replay it"
+                );
+                self.changes.record(ids.iter().copied());
             }
+            written?;
         }
+        self.changes.record(ids.iter().copied());
 
         // 2. Apply: index removal + hole-punch, only after the WAL barrier.
         for &id in ids {

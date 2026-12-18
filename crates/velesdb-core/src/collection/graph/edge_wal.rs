@@ -160,13 +160,15 @@ pub(crate) fn wal_append_remove(
     wal_path: &Path,
     edge_id: u64,
 ) -> Result<()> {
-    append_id_entries(tail, wal_path, WAL_OP_REMOVE, &[edge_id])
+    append_id_entries(tail, wal_path, WAL_OP_REMOVE, &[edge_id]).map(drop)
 }
 
 /// Appends a `remove_node_edges(node_id)` mutation per id of `node_ids` to
 /// the edge WAL, as one append with one durability barrier: all of them
 /// are in the file, or none. A delete's cascade is this one append, so it
-/// is never refused half way.
+/// is never refused half way. Returns where the append began, for the
+/// delete to take it back ([`wal_take_back`]) when its rows' removal then
+/// fails.
 ///
 /// # Errors
 ///
@@ -176,15 +178,24 @@ pub(crate) fn wal_append_remove_nodes(
     tail: &mut WalTail<'_>,
     wal_path: &Path,
     node_ids: &[u64],
-) -> Result<()> {
+) -> Result<u64> {
     append_id_entries(tail, wal_path, WAL_OP_REMOVE_NODE, node_ids)
 }
 
+/// Takes back off the edge WAL the append that began at `start` — a
+/// delete's cascade whose rows' removal then failed — under the lock held
+/// since that append (`WalTail::take_back`): `true` when the file is back
+/// there, durably; one that cannot be cut refuses appends until it is.
+pub(crate) fn wal_take_back(tail: &mut WalTail<'_>, wal_path: &Path, start: u64) -> bool {
+    tail.take_back(wal_path, start, CTX)
+}
+
 /// Shared writer for the two single-`u64` opcodes (Remove / RemoveNode):
-/// one entry per id, all in one append.
-fn append_id_entries(tail: &mut WalTail<'_>, wal_path: &Path, op: u8, ids: &[u64]) -> Result<()> {
+/// one entry per id, all in one append. Returns where the append began;
+/// for no id, the WAL's length, nothing appended.
+fn append_id_entries(tail: &mut WalTail<'_>, wal_path: &Path, op: u8, ids: &[u64]) -> Result<u64> {
     if ids.is_empty() {
-        return Ok(());
+        return tail.acknowledged_len(wal_path, CTX);
     }
     let body_len = u32::try_from(ID_ENTRY_BODY_LEN)
         .map_err(|_| Error::Index("Edge WAL: id entry header too large".to_string()))?;
@@ -195,7 +206,6 @@ fn append_id_entries(tail: &mut WalTail<'_>, wal_path: &Path, op: u8, ids: &[u64
             wal_framing::wal_write(w, &id.to_le_bytes(), CTX)
         })
     })
-    .map(|_| ())
 }
 
 /// Drops from the edge WAL the entries before `covered` — the length of

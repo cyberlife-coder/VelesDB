@@ -497,16 +497,29 @@ index's own locks.
 - `remove_edge` acquires `edge_wal_lock` **alone**, with no other
   collection lock held.
 - the delete-cascade path (`collection/core/crud_read_delete.rs`'s
-  `cascade_delete_node_edges`) acquires it **under the delete's storage
-  write guards**, before the delete removes the rows — the same order as
-  `add_edge`, `vector_storage(2) → payload_storage(3) → edge_wal_lock(3b)`.
-  No edge can be added to the deleted ids from the cascade to the end of
-  the delete, so the cascade never removes an edge of a node that was
-  stored again in between; the removals of every node of the delete are
-  one append to the edge WAL, all of it or none of it, before any edge is
-  removed, so a cascade the edge WAL refuses fails the delete with nothing
-  removed; and a stop between the two leaves a node without edges, never an
+  `remove_rows_with_edges`) acquires it **under the delete's storage
+  write guards** and holds it around the removal by the delete's first
+  store — the same order as `add_edge`,
+  `vector_storage(2) → payload_storage(3) → edge_wal_lock(3b)`. No edge can
+  be added to the deleted ids from the cascade to the end of the delete, so
+  the cascade never removes an edge of a node that was stored again in
+  between. The removals of every node of the delete are one append to the
+  edge WAL, all of it or none of it, made before the rows are removed and
+  applied to the edge store after: a cascade the edge WAL refuses, or a
+  first store that refuses the rows' removal, fails the delete with nothing
+  removed, in memory and after a reopen — the append is taken back off the
+  WAL, and a store whose own append or sync failed takes its entries back
+  off its WAL (`storage::wal_retract`). A stop between the append and the
+  rows' removal leaves a node without edges after the next open, never an
   edge without its node.
+
+  **Accepted limit of a delete's cascade.** The take-back of the cascade's
+  append, or of a store's refused entries, is a truncation: when it fails
+  too, the edge WAL refuses appends until it can be cut (`WalTail`), and a
+  store logs that its next open may replay the refused entries. A stop
+  before either is repaired can then replay a refused delete in part. The
+  window needs two I/O failures and a stop in a row; closing it would take
+  a commit record spanning the edge WAL and the stores' WALs.
 - a flush (`Collection::flush_edge_store`) takes it **alone** twice: to
   copy the edge store and read the length of the WAL's acknowledged
   entries, and, once the snapshot is written with it released, to drop the
