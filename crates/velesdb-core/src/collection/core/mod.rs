@@ -56,6 +56,7 @@ mod index_management;
 mod index_management_tests;
 mod lifecycle;
 mod lifecycle_create;
+mod lifecycle_load;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(all(test, feature = "persistence"))]
