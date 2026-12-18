@@ -14,7 +14,7 @@
 //! rows it had written.
 
 use crate::error::{Error, GuardRailKind, Result};
-use crate::velesql::{DmlStatement, MatchClause, Query};
+use crate::velesql::{DmlStatement, Query};
 
 /// `rows`, when it is within `ceiling`; otherwise the refusal, which names
 /// the ceiling and how to raise it.
@@ -61,34 +61,36 @@ fn read_limit(query: &Query) -> Option<Read> {
     }
 }
 
-/// Refuses a read `query` whose own `LIMIT` asks for more rows than
-/// `ceiling`. Any other statement is admitted whatever its AST holds.
-pub(crate) fn admit_statement(query: &Query, ceiling: usize) -> Result<()> {
-    read_limit(query).map_or(Ok(()), |read| admit_limit(read.limit, ceiling))
-}
-
-/// Refuses a read `query` that returned more than `ceiling` rows. The rows
-/// of any other statement are never measured: a write has committed.
-pub(crate) fn admit_statement_rows(query: &Query, rows: usize, ceiling: usize) -> Result<()> {
-    match read_limit(query) {
-        Some(_) => admit_result_rows(rows, ceiling).map(drop),
-        None => Ok(()),
-    }
-}
-
 /// Runs `read`, the whole statement `query`, within `ceiling`: a read's
 /// `LIMIT` above it is refused before `read` runs, and a read whose answer
 /// holds more rows than it (`rows` counts them) after; any other statement
-/// runs unmeasured. The one place both checks of a statement fire.
+/// runs unmeasured. Every statement entry point a `Database` serves, and
+/// every collection it serves, bounds its statements here.
 pub(crate) fn within_ceiling<T>(
     query: &Query,
     ceiling: usize,
     read: impl FnOnce() -> Result<T>,
     rows: impl FnOnce(&T) -> usize,
 ) -> Result<T> {
-    admit_statement(query, ceiling)?;
+    match read_limit(query) {
+        Some(stated) => within_limit(stated.limit, ceiling, read, rows),
+        None => read(),
+    }
+}
+
+/// Runs `read`, a read whose written `LIMIT` is `limit`, within `ceiling`:
+/// the `LIMIT` before `read` runs, the rows `rows` counts after. The one
+/// place both checks fire, for a statement ([`within_ceiling`]) and for a
+/// MATCH run through its own API.
+pub(crate) fn within_limit<T>(
+    limit: Option<u64>,
+    ceiling: usize,
+    read: impl FnOnce() -> Result<T>,
+    rows: impl FnOnce(&T) -> usize,
+) -> Result<T> {
+    admit_limit(limit, ceiling)?;
     let answer = read()?;
-    admit_statement_rows(query, rows(&answer), ceiling)?;
+    admit_result_rows(rows(&answer), ceiling)?;
     Ok(answer)
 }
 
@@ -96,11 +98,6 @@ pub(crate) fn within_ceiling<T>(
 /// `GROUP BY`, one for a scalar aggregate.
 pub(crate) fn aggregate_rows(answer: &serde_json::Value) -> usize {
     answer.as_array().map_or(1, Vec::len)
-}
-
-/// Refuses a MATCH whose `RETURN` `LIMIT` asks for more rows than `ceiling`.
-pub(crate) fn admit_match_clause(clause: &MatchClause, ceiling: usize) -> Result<()> {
-    admit_limit(clause.return_clause.limit, ceiling)
 }
 
 /// Refuses a written `LIMIT` above `ceiling`, naming that `LIMIT`.
@@ -119,3 +116,7 @@ fn admit_limit(limit: Option<u64>, ceiling: usize) -> Result<()> {
         _ => Ok(()),
     }
 }
+
+#[cfg(test)]
+#[path = "result_ceiling_tests.rs"]
+mod tests;

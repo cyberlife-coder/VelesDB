@@ -180,3 +180,51 @@ fn a_subquery_is_never_measured_against_the_ceiling() {
         assert_eq!(tags(&collection, &[1, 4, 7]), vec!["sub"; 3]);
     }
 }
+
+fn match_clause(sql: &str) -> velesdb_core::velesql::MatchClause {
+    Parser::parse(sql)
+        .expect("test: parse")
+        .match_clause
+        .expect("test: MATCH clause")
+}
+
+/// A read's `LIMIT` above the ceiling is refused on every entry point even
+/// when fewer rows match than the ceiling allows: the check is on the
+/// `LIMIT`, before the read, and no row count after it would catch it.
+#[test]
+fn a_limit_above_the_ceiling_is_refused_when_fewer_rows_match() {
+    let dir = tempfile::TempDir::new().expect("test: tempdir");
+    let (db, collection) = capped(&dir);
+    let on_docs = HashMap::from([("_collection".to_string(), serde_json::json!("docs"))]);
+    let select = "SELECT * FROM docs WHERE id = 1 LIMIT 5";
+    let walk = "MATCH (n) WHERE n.tag = 'none' RETURN n LIMIT 5";
+    assert_refused("db SELECT", run(&db, select, &on_docs));
+    assert_refused("db MATCH", run(&db, walk, &on_docs));
+    let parsed = Parser::parse(select).expect("test: parse");
+    assert_refused(
+        "collection SELECT",
+        collection.execute_query(&parsed, &on_docs),
+    );
+    let clause = match_clause(walk);
+    let none = HashMap::new();
+    assert_refused("match_query", db.match_query("docs", &clause, &none, None));
+    assert_refused("execute_match", collection.execute_match(&clause, &none));
+}
+
+/// A collection a `Database` serves refuses a read written without a
+/// `LIMIT` that returns more rows than the ceiling, after it runs.
+#[test]
+fn a_collection_refuses_a_read_returning_more_rows_than_the_ceiling() {
+    let dir = tempfile::TempDir::new().expect("test: tempdir");
+    let (_db, collection) = capped(&dir);
+    let none = HashMap::new();
+    let select = "SELECT * FROM docs WHERE cat = 0";
+    let parsed = Parser::parse(select).expect("test: parse");
+    assert_refused("execute_query", collection.execute_query(&parsed, &none));
+    assert_refused(
+        "execute_query_str",
+        collection.execute_query_str(select, &none),
+    );
+    let clause = match_clause("MATCH (n) WHERE n.cat = 0 RETURN n");
+    assert_refused("execute_match", collection.execute_match(&clause, &none));
+}

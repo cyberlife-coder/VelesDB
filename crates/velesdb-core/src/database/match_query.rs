@@ -77,12 +77,30 @@ impl Database {
         scoring: Option<MatchScoring<'_>>,
     ) -> Result<Vec<MatchResult>> {
         let ceiling = self.config.search.max_results;
-        crate::guardrails::admit_match_clause(clause, ceiling)?;
+        let limit = clause.return_clause.limit;
+        // `search.max_results` bounds what a caller receives (#2591): the
+        // `RETURN` `LIMIT` before the gate is asked, the rows after the walk.
+        crate::guardrails::within_limit(
+            limit,
+            ceiling,
+            || self.run_match_query(collection, clause, params, scoring),
+            Vec::len,
+        )
+    }
+
+    /// [`Self::match_query`] past its ceiling: the gate, then the walk.
+    fn run_match_query(
+        &self,
+        collection: &str,
+        clause: &MatchClause,
+        params: &HashMap<String, serde_json::Value>,
+        scoring: Option<MatchScoring<'_>>,
+    ) -> Result<Vec<MatchResult>> {
         self.authorize_match_clause(Some(collection), Some(clause), &GateDecisions::default())?;
         self.report_read(collection, || {
             let target = self.resolve_collection(collection)?;
             let sources = self.match_sources(Some(clause))?;
-            let rows = match scoring {
+            match scoring {
                 Some(scoring) => target.execute_match_with_similarity_reading(
                     clause,
                     scoring.vector,
@@ -91,10 +109,7 @@ impl Database {
                     &sources,
                 ),
                 None => target.match_query_ordered_reading(clause, params, &sources),
-            }?;
-            // `search.max_results` bounds what a caller receives (#2591).
-            crate::guardrails::admit_result_rows(rows.len(), ceiling)?;
-            Ok(rows)
+            }
         })
     }
 }

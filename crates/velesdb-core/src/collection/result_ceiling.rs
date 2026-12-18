@@ -14,21 +14,16 @@ impl Collection {
         crate::guardrails::admit_result_rows(rows, self.runtime_max_results())
     }
 
-    /// `rows`, refused when they are more than the ceiling.
-    pub(crate) fn admitted<T>(&self, rows: Vec<T>) -> Result<Vec<T>> {
-        self.admit_result_rows(rows.len())?;
-        Ok(rows)
-    }
-
-    /// Refuses a statement whose `LIMIT` asks for more rows than the ceiling.
-    pub(crate) fn admit_statement(&self, query: &Query) -> Result<()> {
-        crate::guardrails::admit_statement(query, self.runtime_max_results())
-    }
-
-    /// Refuses a MATCH whose `RETURN` `LIMIT` asks for more rows than the
-    /// ceiling.
-    pub(crate) fn admit_match(&self, clause: &MatchClause) -> Result<()> {
-        crate::guardrails::admit_match_clause(clause, self.runtime_max_results())
+    /// Runs `read`, a MATCH whose clause is `clause`, within the ceiling
+    /// ([`crate::guardrails::within_limit`]): its `RETURN` `LIMIT` before,
+    /// the rows it returns after.
+    pub(crate) fn within_match<T>(
+        &self,
+        clause: &MatchClause,
+        read: impl FnOnce() -> Result<Vec<T>>,
+    ) -> Result<Vec<T>> {
+        let limit = clause.return_clause.limit;
+        crate::guardrails::within_limit(limit, self.runtime_max_results(), read, Vec::len)
     }
 
     /// Runs `read`, the whole statement `query`, within the ceiling

@@ -21,9 +21,8 @@ impl GraphCollection {
     ) -> Result<Vec<SearchResult>> {
         // `search.max_results` bounds the caller-visible row count (#2591):
         // above it the request is refused; no `Database`, no ceiling.
-        self.inner.admit_statement(query)?;
-        let results = self.inner.execute_query(query, params)?;
-        self.inner.admitted(results)
+        self.inner
+            .within_ceiling(query, || self.inner.execute_query(query, params), Vec::len)
     }
 
     /// Executes a query with instrumentation and returns plan + actual stats.
@@ -66,9 +65,9 @@ impl GraphCollection {
         match_clause: &crate::velesql::MatchClause,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<Vec<MatchResult>> {
-        self.inner.admit_match(match_clause)?;
-        let results = self.inner.execute_match(match_clause, params)?;
-        self.inner.admitted(results)
+        self.inner.within_match(match_clause, || {
+            self.inner.execute_match(match_clause, params)
+        })
     }
 
     /// Executes a MATCH query with vector similarity scoring: a row is kept
@@ -87,14 +86,14 @@ impl GraphCollection {
         similarity_threshold: Option<f32>,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<Vec<MatchResult>> {
-        self.inner.admit_match(match_clause)?;
-        let results = self.inner.execute_match_with_similarity(
-            match_clause,
-            query_vector,
-            similarity_threshold,
-            params,
-        )?;
-        self.inner.admitted(results)
+        self.inner.within_match(match_clause, || {
+            self.inner.execute_match_with_similarity(
+                match_clause,
+                query_vector,
+                similarity_threshold,
+                params,
+            )
+        })
     }
 
     /// Executes a MATCH query through the cost-based planner, returning ordered
@@ -113,8 +112,8 @@ impl GraphCollection {
         match_clause: &crate::velesql::MatchClause,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<Vec<MatchResult>> {
-        self.inner.admit_match(match_clause)?;
-        let results = self.inner.match_query_ordered(match_clause, params)?;
-        self.inner.admitted(results)
+        self.inner.within_match(match_clause, || {
+            self.inner.match_query_ordered(match_clause, params)
+        })
     }
 }

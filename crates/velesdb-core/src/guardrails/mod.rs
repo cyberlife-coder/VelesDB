@@ -25,9 +25,7 @@ mod resilience;
 #[cfg(feature = "persistence")]
 mod result_ceiling;
 #[cfg(feature = "persistence")]
-pub(crate) use result_ceiling::{
-    admit_match_clause, admit_result_rows, admit_statement, aggregate_rows, within_ceiling,
-};
+pub(crate) use result_ceiling::{admit_result_rows, aggregate_rows, within_ceiling, within_limit};
 #[cfg(all(test, feature = "persistence"))]
 mod resilience_tests;
 

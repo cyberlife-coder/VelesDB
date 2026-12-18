@@ -503,9 +503,9 @@ impl VectorCollection {
         match_clause: &crate::velesql::MatchClause,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> crate::error::Result<Vec<crate::collection::search::query::match_exec::MatchResult>> {
-        self.inner.admit_match(match_clause)?;
-        let results = self.inner.execute_match(match_clause, params)?;
-        self.inner.admitted(results)
+        self.inner.within_match(match_clause, || {
+            self.inner.execute_match(match_clause, params)
+        })
     }
 
     /// Executes a MATCH query with vector similarity filtering: a row is kept
@@ -524,14 +524,10 @@ impl VectorCollection {
         threshold: Option<f32>,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> crate::error::Result<Vec<crate::collection::search::query::match_exec::MatchResult>> {
-        self.inner.admit_match(match_clause)?;
-        let results = self.inner.execute_match_with_similarity(
-            match_clause,
-            query_vector,
-            threshold,
-            params,
-        )?;
-        self.inner.admitted(results)
+        self.inner.within_match(match_clause, || {
+            self.inner
+                .execute_match_with_similarity(match_clause, query_vector, threshold, params)
+        })
     }
 
     /// Executes a MATCH query through the cost-based planner, returning ordered
@@ -548,9 +544,9 @@ impl VectorCollection {
         match_clause: &crate::velesql::MatchClause,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> crate::error::Result<Vec<crate::collection::search::query::match_exec::MatchResult>> {
-        self.inner.admit_match(match_clause)?;
-        let results = self.inner.match_query_ordered(match_clause, params)?;
-        self.inner.admitted(results)
+        self.inner.within_match(match_clause, || {
+            self.inner.match_query_ordered(match_clause, params)
+        })
     }
 
     /// Executes an aggregation query (GROUP BY / COUNT / SUM / AVG / MIN / MAX).
@@ -587,9 +583,8 @@ impl VectorCollection {
         query: &crate::velesql::Query,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<Vec<SearchResult>> {
-        self.inner.admit_statement(query)?;
-        let results = self.inner.execute_query(query, params)?;
-        self.inner.admitted(results)
+        self.inner
+            .within_ceiling(query, || self.inner.execute_query(query, params), Vec::len)
     }
 
     /// Executes a query with instrumentation and returns plan + actual stats.
