@@ -1348,18 +1348,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **The install wizard reads Claude Code's entry from HOME, without running
-  `claude`** (install wizard, 2026-12-17). Detection asked
-  `claude mcp list --scope user` whenever a `claude` was on `PATH`, even under
-  `--no-cli-scan` and whatever `--home` named: the answer described the
-  account running the wizard, not the HOME being planned, and the command
-  health-checks every configured server, so it starts each stdio one. The
-  entry is now read from `<home>/.claude.json`'s top-level `mcpServers`, the
-  user scope `claude mcp add --scope user` writes and the same file the stdio
-  rewire already merges from; a project's own servers (under `projects`) are
-  not the user scope. Detection runs no program. A server table that is not
-  an object (a list in a hand-edited Zed or OpenCode config) now reads as no
-  entry, where it crashed detection. The wizard's and the daemon installer's
+- **The install wizard detects Claude Code's entry for the first time,
+  from HOME and without running `claude`** (install wizard, 2026-12-17).
+  Detection ran `claude mcp list --scope user`, an option `claude mcp list`
+  does not have: the command always failed, so the wizard never saw a
+  velesdb-memory entry in Claude Code and planned every Claude Code wiring
+  as `absent`. It ran whenever a `claude` was on `PATH`, even under
+  `--no-cli-scan` and whatever `--home` named. The entry is now read from
+  `<home>/.claude.json`'s top-level `mcpServers`, the user scope
+  `claude mcp add --scope user` writes and the same file the stdio rewire
+  already merges from; a project's own servers (under `projects`) are not
+  the user scope. Detection runs no program. What changes for a Claude Code
+  user: the plan shows the entry Claude Code really has, and in daemon mode
+  an `http` entry already there is left untouched instead of being removed
+  and re-added. A server table that is not an object (a list in a
+  hand-edited Zed or OpenCode config) now reads as no entry, where it
+  crashed detection. The wizard's and the daemon installer's
   test modules put a shim for every harness CLI first on `PATH` and fail when
   any test reaches one, through whatever API or child process; the
   installer's uninstall test unwires through fake `claude` and `codex`
