@@ -39,7 +39,7 @@ A pull request that breaks any of these gates **cannot be merged**. There are no
   Must pass with recall ≥ 0.95 on 10K vectors.
 
 - **CI (authoritative):**
-  - The `perf-gate-e2e` job in [`ci.yml`](.github/workflows/ci.yml) (part of the required `CI Success` check) gates **recall@10 ≥ 0.95** on the 10K/384D benchmark for every PR touching the search hot path (also gates Gate 2's p50 — same job, single source of truth). [`perf-gate-e2e.yml`](.github/workflows/perf-gate-e2e.yml) re-validates recall at 100K scale nightly.
+  - The `perf-gate-e2e` job in [`ci.yml`](.github/workflows/ci.yml) (part of the required `CI Success` check) gates **recall@10 ≥ 0.95** on the 10K/384D benchmark for every PR touching the search hot path (also gates Gate 2's p50 — same job, single source of truth). [`perf-gate-e2e.yml`](.github/workflows/perf-gate-e2e.yml) re-validates recall at 100K scale each night, unless the last scheduled run on the branch was on this commit and succeeded (`workflow_dispatch` forces a run).
   - The 100K-vector ≥ 0.90 floor is a **manual** gate: the tests in
     [`crates/velesdb-core/tests/scale_recall_100k.rs`](crates/velesdb-core/tests/scale_recall_100k.rs)
     are `#[ignore]` (long-running) and are not wired into any CI workflow. Run them with:

@@ -17,6 +17,14 @@ name: Registry Drift
 # Deliberately NOT a PR gate: "manifest > registry" is the normal transient
 # state of every release-prep PR, so the naive PR-time form would red on
 # exactly the PRs that fix it (the counter-example #2030 records).
+#
+# A scheduled run is skipped when the `develop` commit it would check already
+# passed here (schedule-gate.yml). Drift is created by a manifest on
+# `develop`, and that changes the commit; a red re-runs every day until a green
+# replaces it. What a skip can delay is a registry moving on its own under an
+# unchanged green `develop` (an npm `latest` tag moved by hand, a publish not
+# made from `develop`'s manifests): it is seen on the next `develop` commit,
+# or at once with `workflow_dispatch`.
 on:
   workflow_dispatch:
   schedule:
@@ -35,7 +43,17 @@ env:
   RUSTUP_AUTO_INSTALL: "0"
 
 jobs:
+  # Skips every other job on a scheduled run whose commit the last scheduled
+  # run already passed (scripts/ci_schedule_skip.py owns the rule).
+  schedule-gate:
+    uses: ./.github/workflows/schedule-gate.yml
+    permissions:
+      actions: read
+      contents: read
+
   registry-drift:
+    needs: schedule-gate
+    if: ${{ !cancelled() && needs.schedule-gate.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
