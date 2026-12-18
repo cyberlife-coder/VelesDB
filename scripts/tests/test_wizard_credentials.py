@@ -119,7 +119,6 @@ class CredentialTests(WireCase):
                 self.assertFalse(set(credentials) & set(entry), entry)
 
 
-
 class OriginTests(unittest.TestCase):
     """same_origin is strict: an origin is `scheme://host[:port]`, a valid
     host and a numeric port, nothing else. Where it and a WHATWG parser could

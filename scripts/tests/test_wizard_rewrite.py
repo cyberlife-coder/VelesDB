@@ -105,8 +105,6 @@ class JsoncRewriteTests(_Rewrites):
         self.assertEqual(cfg.read_text(encoding="utf-8"), before)
 
 
-
-
 class CommentOwnershipTests(unittest.TestCase):
     """A comment belongs to the member whose line it ends, and to no other:
     a removal takes the member and that comment, an insertion after a
@@ -140,7 +138,6 @@ class CommentOwnershipTests(unittest.TestCase):
                 self.assertEqual(after, '{\n  "mcpServers": {\n    "a": {"command": "x"}, // a\'s\n'
                                         '    "velesdb-memory": {\n      "url": "' + NEW + '"\n    }\n  }\n}\n')
 
-
     def test_a_removal_leaves_every_byte_outside_the_entry_as_it_was(self):
         """The user's trailing comma stays, and on a shared line the entry
         goes with the separator before it, the user's spacing kept."""
@@ -161,6 +158,7 @@ class CommentOwnershipTests(unittest.TestCase):
                                '{\n  "mcpServers": {\n    // ours\n  },\n}\n')):
             with self.subTest(before=before):
                 self.assertEqual(self.json.remove_member(before, ("mcpServers",), "velesdb-memory"), after)
+
 
 class EmptyDocumentTests(_Rewrites):
     """One rule for a JSON config with no member: an empty file, or one of
@@ -184,6 +182,7 @@ class EmptyDocumentTests(_Rewrites):
                 comments = text.rstrip("\n") + "\n" if text.strip() else ""
                 self.assertEqual(after, comments + json.dumps({"context_servers": {"velesdb-memory": {"url": NEW}}},
                                                               indent=2) + "\n")
+
 
 class OpenCodeFormsTests(_Rewrites):
     """OpenCode reads its servers from `mcp.<name>` (V1, read by every
@@ -267,7 +266,6 @@ class ByteRewriteTests(_Rewrites):
         self.assertOnlyReplaced(before.decode("utf-8"), after, head, tail)
         self.assertNotIn("\n", after.replace("\r\n", ""))
 
-
     def test_a_nan_elsewhere_in_a_json_config_does_not_stop_the_rewrite(self):
         """NaN is not equal to itself: the parse-back compares documents in
         which it is, so a config holding one is still rewired."""
@@ -318,6 +316,7 @@ class ByteRewriteTests(_Rewrites):
                 self.assertEqual(status, f"{kind}: REFUSED — {cfg}: the velesdb-memory entry cannot be written "
                                          f"as UTF-8 ('\\udcff' in it) — config untouched")
                 self.assertFalse(cfg.exists())
+
 
 @NEEDS_TOMLLIB
 class CodexTomlRewriteTests(_Rewrites):
@@ -424,8 +423,9 @@ class ClientShapesTests(_Rewrites):
         Desktop, whose bridge has its own section."""
         guide = Path(__file__).resolve().parents[2] / "docs" / "guides" / "MCP_SERVER_SETUP.md"
         kinds = {h["name"]: h["kind"] for h in mod.HARNESSES if h["kind"] in mod.wizard_entries.SHAPES}
-        rows = dict(filter(None, map(self.entry_row, guide.read_text(encoding="utf-8").splitlines())))
-        rows = {kinds[name]: row for name, row in rows.items()}
+        found = list(filter(None, map(self.entry_row, guide.read_text(encoding="utf-8").splitlines())))
+        rows = {kinds[name]: row for name, row in found}
+        self.assertEqual(len(rows), len(found), "a client has two rows")
         self.assertEqual(set(rows), set(mod.wizard_entries.SHAPES) - {"claude-desktop-json"})
         for kind, row in rows.items():
             entry = mod.wizard_entries.entry_for(kind, mod.wizard_entries.Target("http", NEW), {})
