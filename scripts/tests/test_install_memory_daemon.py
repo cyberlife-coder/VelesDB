@@ -24,6 +24,14 @@ from pathlib import Path
 from unittest import mock
 
 from scripts.tests.fresh_executable import write_warm_executable
+from scripts.tests.harness_cli_guard import HarnessCliGuard
+
+
+#: Every harness CLI first on PATH as a shim: an installer step a test did not
+#: fake would otherwise rewire the developer's own clients (harness_cli_guard).
+GUARD = HarnessCliGuard()
+setUpModule = GUARD.install
+tearDownModule = GUARD.tear_down
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -653,7 +661,8 @@ class FromReleaseOutsideCheckoutTests(unittest.TestCase):
             result = subprocess.run(
                 ["bash", str(SHELL_INSTALLER), "--from-release", "--yes", "--embedder=hash"],
                 cwd=cwd,
-                env={**os.environ, "HOME": str(home), "PATH": f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin"},
+                env={**os.environ, "HOME": str(home),
+                     "PATH": os.pathsep.join((str(bin_dir), str(GUARD.bin_dir), "/usr/bin", "/bin"))},
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
