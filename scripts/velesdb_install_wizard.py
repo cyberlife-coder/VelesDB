@@ -36,6 +36,7 @@ import io
 import json
 import os
 import platform
+import shlex
 import shutil
 import tempfile
 import subprocess
@@ -944,10 +945,10 @@ def _wire_claude(harness: dict, target: str, bin_path: str, port: int, env: "dic
     unsafe = _cmd_unsafe(cli, [(label, fragment[-1]) for label, fragment in parts])
     if unsafe:
         return f"{name}: REFUSED — {unsafe} — remove it, or put Claude Code's native claude.exe first on PATH, then re-run"
-    if dry:
-        return f"{name}: would run `claude mcp add --transport {target} --scope user velesdb-memory`"
-    previous = _claude_user_entry(harness)
     add = [cli, "mcp", "add", "--scope", "user", wizard_mcp_config.SERVER, *(a for _, f in parts for a in f)]
+    if dry:
+        return f"{name}: would run `{shlex.join(add)}`"
+    previous = _claude_user_entry(harness)
     _cli_result([cli, "mcp", "remove", wizard_mcp_config.SERVER, "-s", "user"])
     ok, detail = _cli_result(add)
     if ok:

@@ -1371,7 +1371,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `% & ^ | < > " !` refuses Claude Code by name, with the remedy (remove it, or
   put the native `claude.exe` first on `PATH`): no cmd.exe quoting keeps them
   literal, and they used to be passed mangled. A previous entry holding one is
-  shown to re-add by hand instead of being restored through the shim. Likewise an error writing a config file (its
+  shown to re-add by hand instead of being restored through the shim. The plan
+  shows the exact `claude mcp add` command apply runs, variables and
+  arguments included, where it used to show a generic one. Likewise an error writing a config file (its
   folder, the backup, the temporary file, the replace) fails that harness only,
   with the error, and the others are still wired.
 - **"Already wired" means wired to this daemon** (install wizard, 2026-12-18).

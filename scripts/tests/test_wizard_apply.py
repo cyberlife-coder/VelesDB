@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sys
 import tempfile
 import unittest
@@ -383,14 +384,14 @@ class ClaudeRewireTests(unittest.TestCase):
                 self.assertIn("claude-code: FAILED", status)
                 self.assertEqual(calls[-1][2], "add-json")
 
-    def _wire_stdio(self, cli: str, env: "dict[str, str]") -> "tuple[str, list[list[str]]]":
+    def _wire_stdio(self, cli: str, env: "dict[str, str]", dry: bool = False) -> "tuple[str, list[list[str]]]":
         binary = self.claude_json.parent / "velesdb-memory"
         binary.write_bytes(b"")
         calls: "list[list[str]]" = []
         run = lambda cmd, **_kw: calls.append(cmd) or unittest.mock.Mock(returncode=0, stdout="", stderr="")  # noqa: E731
         with unittest.mock.patch.object(mod.shutil, "which", return_value=cli), \
              unittest.mock.patch.object(mod.subprocess, "run", side_effect=run):
-            return mod.wire_harness(self.harness, "stdio", str(binary), 18090, env, dry=False), calls
+            return mod.wire_harness(self.harness, "stdio", str(binary), 18090, env, dry=dry), calls
 
     def test_a_cmd_shim_is_never_passed_a_value_cmd_exe_would_mangle(self):
         """cmd.exe reads % & ^ | < > " ! in a .cmd/.bat command line, quoted
@@ -417,6 +418,15 @@ class ClaudeRewireTests(unittest.TestCase):
         self.assertEqual([cmd[2] for cmd in calls], ["remove", "add"])
         self.assertIn("the previous entry could NOT be restored: its command holds a cmd.exe metacharacter", status)
         self.assertIn(json.dumps(previous), status)
+
+    def test_the_dry_run_shows_the_add_command_apply_runs(self):
+        """The preview is the `claude mcp add` command apply runs, the
+        user's variables and arguments included, quoted as a shell would."""
+        env = {"VELESDB_MEMORY_PATH": "/data/my memory"}
+        preview, none_run = self._wire_stdio(self.CLI, env, dry=True)
+        _, calls = self._wire_stdio(self.CLI, env)
+        self.assertEqual(none_run, [])
+        self.assertEqual(preview, f"claude-code: would run `{shlex.join(calls[-1])}`")
 
 
 if __name__ == "__main__":
