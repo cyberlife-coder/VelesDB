@@ -1766,6 +1766,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   statement reads — operands and subqueries included — before it plans on
   their statistics.
 
+- **`EXPLAIN ANALYZE` of an aggregation runs the aggregate engine**
+  (core, 2026-12-18). `Database::explain_analyze_query` ran an aggregation
+  as a row read, so its actual rows were the rows scanned, not the
+  aggregate's answer. After: it routes the aggregation as
+  `execute_statement` does, and `actual_rows` is the rows the statement
+  returns — one for a scalar aggregate, one per group for a `GROUP BY`.
+
 - **VelesQL: a filtered `NEAR` returns every match its `LIMIT` allows**
   (core, 2026-12-18). A filter passing few rows lost matches: with 6 of
   3 000 points matching, `NEAR $v AND rare = 'x' LIMIT 5` returned 2, and

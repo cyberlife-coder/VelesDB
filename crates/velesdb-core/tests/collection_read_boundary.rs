@@ -215,3 +215,21 @@ fn a_collection_api_reads_its_own_rows_alone() {
         assert_eq!(rows.len(), 3, "{sql}");
     }
 }
+
+/// `EXPLAIN ANALYZE` of an aggregation runs the aggregate engine: its
+/// actual rows are the groups the statement returns, not the rows scanned.
+#[test]
+fn explain_analyze_of_an_aggregation_counts_its_groups() {
+    let (_dir, db, _recorder) = fixture();
+    for (sql, groups) in [
+        ("SELECT COUNT(*) FROM docs", 1),
+        ("SELECT cat, COUNT(*) FROM docs GROUP BY cat", 2),
+    ] {
+        let query = Parser::parse(sql).expect("test: parse");
+        let output = db
+            .explain_analyze_query(&query, &params())
+            .expect("test: explain analyze");
+        let actual = output.actual_stats.expect("test: actual stats");
+        assert_eq!(actual.actual_rows, groups, "{sql}");
+    }
+}

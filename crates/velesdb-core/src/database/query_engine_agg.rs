@@ -11,6 +11,10 @@ use super::read_authorization::GateDecisions;
 use super::Database;
 use crate::Result;
 
+/// What `EXPLAIN ANALYZE` measures of the read it runs: its result rows, the
+/// graph nodes and edges visited, and the filter strategy that ran.
+type AnalyzedRead = (u64, u64, u64, Option<crate::velesql::FilterStrategy>);
+
 impl Database {
     /// Executes a `GROUP BY` / scalar-aggregate SELECT, returning the aggregate
     /// result as JSON (a single object for scalar aggregates, an array of group
@@ -72,6 +76,30 @@ impl Database {
             return self.aggregate_joined(authorized.query(), &collection, params);
         }
         collection.execute_aggregate(authorized.query(), params)
+    }
+
+    /// The executed read of `EXPLAIN ANALYZE`, counted: the rows the
+    /// statement returns, the graph nodes and edges it visited and the
+    /// filter strategy that ran. An aggregation runs the aggregate engine
+    /// ([`Self::execute_statement`] routes it the same way), so its rows are
+    /// its result rows — one object for a scalar aggregate, one per group —
+    /// never the points it scanned.
+    pub(super) fn execute_analyzed(
+        &self,
+        query: &crate::velesql::Query,
+        params: &HashMap<String, serde_json::Value>,
+        decisions: &GateDecisions,
+    ) -> Result<AnalyzedRead> {
+        if !query.is_aggregation() {
+            let (results, nodes, edges, strategy) =
+                self.execute_query_counted(query, params, decisions)?;
+            return Ok((results.len() as u64, nodes, edges, strategy));
+        }
+        let rows = match self.execute_aggregate_gated(query, params, decisions)? {
+            serde_json::Value::Array(groups) => groups.len() as u64,
+            _ => 1,
+        };
+        Ok((rows, 0, 0, None))
     }
 
     /// An aggregation over a JOIN: the joined rows, WHERE applied and

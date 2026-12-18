@@ -363,7 +363,10 @@ impl Database {
     /// Unlike `explain_query` (plan only) and `execute_query` (results only),
     /// this method returns the full [`ExplainOutput`] with measured statistics.
     /// The normal `execute_query` path is untouched — zero overhead on
-    /// non-ANALYZE queries.
+    /// non-ANALYZE queries. An aggregation ([`Query::is_aggregation`]) runs
+    /// the aggregate engine, as [`Self::execute_statement`] routes it, and
+    /// its actual rows are the rows it returns: one for a scalar aggregate,
+    /// one per group for a `GROUP BY`.
     ///
     /// # Errors
     ///
@@ -382,11 +385,11 @@ impl Database {
         let plan = self.explain_query_ctx(query, params, &decisions)?;
         let start = std::time::Instant::now();
         // The executed read is the statement's one report, MATCH or not.
-        let (results, nodes, edges, executed_strategy) =
+        let (rows, nodes, edges, executed_strategy) =
             self.report_statement(query, params, || {
-                self.execute_query_counted(query, params, &decisions)
+                self.execute_analyzed(query, params, &decisions)
             })?;
-        let stats = ActualStats::from_counted(results.len() as u64, start.elapsed(), nodes, edges)
+        let stats = ActualStats::from_counted(rows, start.elapsed(), nodes, edges)
             .with_executed_filter_strategy(executed_strategy);
         let node_stats = crate::velesql::build_leaf_node_stats(
             &plan.root,
@@ -691,7 +694,7 @@ impl Database {
     ///
     /// MATCH queries report real `(nodes_visited, edges_traversed)`; every other
     /// statement type reports `(_, 0, 0)` (no graph traversal occurred).
-    fn execute_query_counted(
+    pub(super) fn execute_query_counted(
         &self,
         query: &Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
