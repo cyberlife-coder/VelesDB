@@ -369,7 +369,11 @@ PATTERN_RULES: "dict[str, tuple[_Sub, ...]]" = {
     # ALL `"version": "X.Y.Z"` snippets — a doc often has /health + /ready +
     # /not_ready bodies; bumping only the first leaves the rest stale.
     "doc_health_snippet": (_Sub(r'("version":\s*")' + VER + r'(")', every=True),),
-    "md_version_label": (_Sub(r"(\*\*VelesDB version:\*\*\s*)" + VER),),
+    # Every line in a stamp's shape is a stamp: the five rules below rewrote
+    # the first match only, and a stale copy under the real stamp was read
+    # by no guard and left behind by every release. Each rewrites every
+    # current match (history and floors left) and is anchored to its shape.
+    "md_version_label": (_Sub(r"(\*\*VelesDB version:\*\*[ \t]*)" + VER, every=True, current_only=True),),
     # Four example-output strings that echo the current version.
     "cli_repl_version": (
         _Sub(r"(?m)^(# velesdb )" + VER, every=True),
@@ -379,14 +383,16 @@ PATTERN_RULES: "dict[str, tuple[_Sub, ...]]" = {
     ),
     "py_init_version": (_Sub(r'(__version__\s*=\s*")' + VER + r'(")'),),
     "wasm_cdn_url": (_Sub(r"(@wiscale/velesdb-wasm@)" + VER + r"(/)", every=True),),
-    "doc_toml_header": (_Sub(r"(?m)^(#\s*Version:\s*)" + VER),),
+    "doc_toml_header": (_Sub(r"(?m)^(#[ \t]*Version:[ \t]*)" + VER, every=True, current_only=True),),
     "doc_version_badge": (_Sub(r"(version-)" + VER + r"(-blue)"),),
     # Replace EVERY `LABEL version="..."` — multi-stage Dockerfiles carry one
     # per stage and the runtime-stage label is what `docker inspect` shows.
     "dockerfile_label": (_Sub(r'(?m)^(LABEL\s+version=")[^"]+(")', every=True),),
-    "doc_guide_version_header": (_Sub(r"(?m)^(\*(?:Version|Stable since v) )" + VER),),
-    "md_title_version": (_Sub(r"(?m)^(#[^\n]*?[—-]\s*v)" + VER),),
-    "ts_sdk_banner": (_Sub(r"(?m)^(\*\*v)" + VER + r"(\*\*)"),),
+    "doc_guide_version_header": (_Sub(r"(?m)^(\*Version )" + VER, every=True, current_only=True),),
+    # The page's H1 title only (a BOM before it kept): a `## …(historical —
+    # vX.Y.Z)` heading further down is never the title.
+    "md_title_version": (_Sub(r"(?m)^(\ufeff?#[ \t][^\n]*?[—-][ \t]*v)" + VER, every=True, current_only=True),),
+    "ts_sdk_banner": (_Sub(r"(?m)^(\*\*v)" + VER + r"(\*\*)", every=True, current_only=True),),
     "cargo_pin": (_Sub(r"(velesdb-(?:core|server|cli)@)" + VER, every=True),),
     "cargo_lock_core": (_Sub(r'(name = "velesdb-core"\nversion = ")' + VER + r'(")'),),
     "pip_common_floor": (_Sub(r'("velesdb-common>=)' + VER + r'(")'),),

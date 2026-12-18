@@ -351,12 +351,8 @@ def _read_doc_health_snippet(path: Path) -> str:
 
 
 def _read_md_version_label(path: Path) -> str:
-    """Pull the version out of a `**VelesDB version:** X.Y.Z` markdown label."""
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"\*\*VelesDB version:\*\*\s*(\d+\.\d+\.\d+)", text)
-    if not match:
-        raise RuntimeError(f"No `**VelesDB version:** X.Y.Z` label in {path}")
-    return match.group(1)
+    """Every current `**VelesDB version:** X.Y.Z` markdown label of the page."""
+    return _read_every(path, r"\*\*VelesDB version:\*\*[ \t]*(\d+\.\d+\.\d+)", "`**VelesDB version:** X.Y.Z` label")
 
 
 def _read_py_init_version(path: Path) -> str:
@@ -383,14 +379,10 @@ def _read_wasm_cdn_url(path: Path) -> str:
 
 
 def _read_doc_toml_header(path: Path) -> str:
-    """Pull the version out of the first `# Version: X.Y.Z` line in a TOML
-    code block embedded in a markdown doc. Found in CONFIGURATION.md.
+    """Every current `# Version: X.Y.Z` line of a TOML code block embedded in
+    a markdown doc. Found in CONFIGURATION.md.
     """
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"^#\s*Version:\s*(\d+\.\d+\.\d+)", text, re.MULTILINE)
-    if not match:
-        raise RuntimeError(f'No `# Version: X.Y.Z` line in {path}')
-    return match.group(1)
+    return _read_every(path, r"(?m)^#[ \t]*Version:[ \t]*(\d+\.\d+\.\d+)", "`# Version: X.Y.Z` line")
 
 
 _FRESHNESS = None
@@ -427,6 +419,16 @@ def _current_version(pattern: str, text: str) -> "str | None":
     """The version the current occurrences of `pattern` carry; several, `/`-joined, when they disagree."""
     found = list(dict.fromkeys(m.group(1) for m in current_matches(pattern, text)))
     return "/".join(found) if found else None
+
+
+def _read_every(path: Path, pattern: str, shape: str) -> str:
+    """The version every current occurrence of a stamp shape carries, `/`-joined
+    when they disagree: every line in the shape is a stamp, the bumper writes
+    each one, and a stale copy under the real stamp is read too."""
+    found = _current_version(pattern, path.read_text(encoding="utf-8"))
+    if found is None:
+        raise RuntimeError(f"No {shape} in {path}")
+    return found
 
 
 def last_updated_memory(text: str) -> "re.Match[str] | None":
@@ -649,14 +651,9 @@ def _read_yaml_openapi_version(path: Path) -> str:
 
 
 def _read_doc_guide_version_header(path: Path) -> str:
-    """Pull the version out of a `*Version X.Y.Z` markdown italic line
-    (the standard banner used by `docs/guides/*.md`). Tolerates `—`, `--`
-    and any trailing text (date)."""
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"^\*(?:Version|Stable since v) (\d+\.\d+\.\d+)", text, re.MULTILINE)
-    if not match:
-        raise RuntimeError(f"No `*Version X.Y.Z` banner in {path}")
-    return match.group(1)
+    """Every current `*Version X.Y.Z` markdown italic banner (the standard
+    banner of `docs/guides/*.md`), whatever follows it on the line."""
+    return _read_every(path, r"(?m)^\*Version (\d+\.\d+\.\d+)", "`*Version X.Y.Z` banner")
 
 
 def _read_doc_last_updated_version(path: Path) -> str:
@@ -688,12 +685,9 @@ def _read_doc_last_updated_version(path: Path) -> str:
 
 
 def _read_md_title_version(path: Path) -> str:
-    """Pull the version out of a `# Title — vX.Y.Z` first-line heading."""
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"^#[^\n]*?[—-]\s*v(\d+\.\d+\.\d+)", text, re.MULTILINE)
-    if not match:
-        raise RuntimeError(f"No `# ... — vX.Y.Z` heading in {path}")
-    return match.group(1)
+    """The version of the page's `# Title — vX.Y.Z` H1 title: never a lower
+    heading (`## …(historical — vX.Y.Z)`)."""
+    return _read_every(path, r"(?m)^\ufeff?#[ \t][^\n]*?[—-][ \t]*v(\d+\.\d+\.\d+)", "`# ... — vX.Y.Z` title")
 
 
 def _read_roadmap_current(path: Path) -> str:
@@ -714,12 +708,8 @@ def _read_supported_minor(path: Path) -> str:
 
 
 def _read_ts_sdk_banner(path: Path) -> str:
-    """Pull the version out of a `**vX.Y.Z**` markdown bold banner."""
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"^\*\*v(\d+\.\d+\.\d+)\*\*", text, re.MULTILINE)
-    if not match:
-        raise RuntimeError(f"No `**vX.Y.Z**` banner in {path}")
-    return match.group(1)
+    """Every current `**vX.Y.Z**` markdown bold banner of the page."""
+    return _read_every(path, r"(?m)^\*\*v(\d+\.\d+\.\d+)\*\*", "`**vX.Y.Z**` banner")
 
 
 def _read_cargo_pin(path: Path) -> str:

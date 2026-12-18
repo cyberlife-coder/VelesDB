@@ -100,10 +100,12 @@ CASES = {
         '{"status": "ok", "version": "1.2.3"}\n{"ready": true, "version":"1.2.3"}\nversion 1.2.3\n',
         '{"status": "ok", "version": "9.8.7"}\n{"ready": true, "version":"9.8.7"}\nversion 1.2.3\n',
     ),
+    # Every line in a stamp's shape is a stamp (r8 M1): the five label,
+    # header, banner and title rules rewrite every current match.
     'md_version_label': Case(
-        1,
+        2,
         '**VelesDB version:** 1.2.3\n**VelesDB version:** 1.2.3\n**Grammar version:** 1.2.3\n',
-        '**VelesDB version:** 9.8.7\n**VelesDB version:** 1.2.3\n**Grammar version:** 1.2.3\n',
+        '**VelesDB version:** 9.8.7\n**VelesDB version:** 9.8.7\n**Grammar version:** 1.2.3\n',
     ),
     'cli_repl_version': Case(
         4,
@@ -120,7 +122,7 @@ CASES = {
         'https://unpkg.com/@wiscale/velesdb-wasm@1.2.3/velesdb_wasm.js\nhttps://cdn/@wiscale/velesdb-wasm@1.2.3/x.js\n@wiscale/other@1.2.3/\n',
         'https://unpkg.com/@wiscale/velesdb-wasm@9.8.7/velesdb_wasm.js\nhttps://cdn/@wiscale/velesdb-wasm@9.8.7/x.js\n@wiscale/other@1.2.3/\n',
     ),
-    'doc_toml_header': Case(1, '# Version: 1.2.3\n# Version: 1.2.3\nVersion: 1.2.3\n', '# Version: 9.8.7\n# Version: 1.2.3\nVersion: 1.2.3\n'),
+    'doc_toml_header': Case(2, '# Version: 1.2.3\n# Version: 1.2.3\nVersion: 1.2.3\n', '# Version: 9.8.7\n# Version: 9.8.7\nVersion: 1.2.3\n'),
     'doc_version_badge': Case(
         1,
         '![v](https://img.shields.io/badge/version-1.2.3-blue)\nversion-1.2.3-blue\nversion-1.2.3-green\n',
@@ -131,16 +133,18 @@ CASES = {
         'FROM a AS b\nLABEL version="1.2.3"\nFROM c\nLABEL version="old-label"\nLABEL maintainer="1.2.3"\n',
         'FROM a AS b\nLABEL version="9.8.7"\nFROM c\nLABEL version="9.8.7"\nLABEL maintainer="1.2.3"\n',
     ),
-    'doc_guide_version_header': Case(1, '*Version 1.2.3 — guide*\n*Version 1.2.3*\n', '*Version 9.8.7 — guide*\n*Version 1.2.3*\n'),
+    'doc_guide_version_header': Case(2, '*Version 1.2.3 — guide*\n*Version 1.2.3*\n', '*Version 9.8.7 — guide*\n*Version 9.8.7*\n'),
+    # A "Stable since vX" banner names a floor, which is history, not a stamp
+    # (docs/guides/AGENT_MEMORY.md): only the `*Version X` shape is owned.
     'doc_guide_version_header#stable': Case(
-        1,
+        0,
         '*Stable since v 1.2.3 — guide*\n*Stable since v1.2.3*\ntext Version 1.2.3\n',
-        '*Stable since v 9.8.7 — guide*\n*Stable since v1.2.3*\ntext Version 1.2.3\n',
+        '*Stable since v 1.2.3 — guide*\n*Stable since v1.2.3*\ntext Version 1.2.3\n',
     ),
     'md_title_version': Case(
         1,
-        '# Architecture Diagrams — v1.2.3\n## Section - v1.2.3\nplain — v1.2.3\n',
-        '# Architecture Diagrams — v9.8.7\n## Section - v1.2.3\nplain — v1.2.3\n',
+        '\ufeff# Architecture Diagrams — v1.2.3\n## Section - v1.2.3\nplain — v1.2.3\n## 7. Map (historical — v1.2.3)\n',
+        '\ufeff# Architecture Diagrams — v9.8.7\n## Section - v1.2.3\nplain — v1.2.3\n## 7. Map (historical — v1.2.3)\n',
     ),
     'roadmap_current': Case(
         1,
@@ -150,7 +154,7 @@ CASES = {
         ),
         '> **Last updated:** 2026-10-30 — covers v9.8.7 (current) — the release. More.\ncovers v1.2.3 (current)\n',
     ),
-    'ts_sdk_banner': Case(1, '**v1.2.3**\n**v1.2.3**\ntext **v1.2.3**\n', '**v9.8.7**\n**v1.2.3**\ntext **v1.2.3**\n'),
+    'ts_sdk_banner': Case(2, '**v1.2.3**\n**v1.2.3**\ntext **v1.2.3**\n', '**v9.8.7**\n**v9.8.7**\ntext **v1.2.3**\n'),
     'cargo_pin': Case(
         3,
         'cargo install velesdb-cli@1.2.3\ncargo add velesdb-core@1.2.3 velesdb-server@1.2.3\ncargo add velesdb-memory@1.2.3\n',
