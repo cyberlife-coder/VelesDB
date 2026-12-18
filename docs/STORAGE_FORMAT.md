@@ -302,6 +302,19 @@ manifest records no point and is read as before; a build that reads only
 version 1 does not read a version-2 manifest, and fails the collection's
 open with no file changed (the table below).
 
+A write whose points carry vectors for several sparse indexes appends to
+each index's WAL in turn, each append synced. When one refuses, what the
+batch appended to the others is cut back off them, and each cut synced,
+before the write's error is returned (`BatchAppends::all_or_none`); a cut
+that fails leaves its WAL refusing appends until it is settled. The WALs
+are separate files with no commit record across them, and this is the
+limit of that rule: a process that stops after an earlier WAL synced the
+batch's entry and before that WAL's cut is synced — or after its cut
+failed — leaves the entry there, and the next open replays it. The write,
+refused or never answered, is then in that one index and in none of the
+others. A caller that gets an error from such a write, or no answer,
+writes the point again or deletes it, which makes the indexes agree.
+
 Collections without a `.snapshot` manifest remain backward compatible: the
 unprefixed or named `idx`/`terms`/`meta` files are loaded as the legacy slot,
 and the headerless WAL is replayed as before. The first manifested compaction

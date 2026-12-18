@@ -648,6 +648,17 @@ entry of a write the caller was told had failed, if it is whole. The
 window needs two I/O failures and a stop in a row; closing it would take
 a second durable record per append.
 
+**Accepted limit of a batch over several sparse WALs.** A write whose
+points carry vectors for several sparse indexes appends to each index's
+WAL in turn, under `sparse_wal` from its first append to its last cut; when
+one refuses, what the batch appended to the others is cut back, each cut
+synced, before the error is returned (`BatchAppends::all_or_none`). The
+files have no commit record across them: a stop after an earlier WAL
+synced the batch's entry and before its cut reached the disk — or after
+its cut failed — leaves that entry to the next open, which replays it into
+that one index. STORAGE_FORMAT ("Sparse Index Snapshots") states the
+limit; closing it would take a commit record spanning the files.
+
 **Known limitation (accepted)**: this only protects edges written through
 `Collection::add_edge`/`add_edges_batch`. Edges loaded from a pre-existing
 WAL/snapshot at `Collection::open` (replay) are trusted as-is and never
