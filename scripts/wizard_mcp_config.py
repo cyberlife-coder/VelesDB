@@ -76,9 +76,17 @@ def _url_or_command(entry: dict) -> "str | None":
     return _command(entry)
 
 
+def _cline_transport(entry: dict) -> dict:
+    """The fields that say how Cline runs ENTRY: its nested
+    `{"transport": {"type", "url"|"command"}}` form, else the entry itself."""
+    nested = entry.get("transport")
+    return nested if isinstance(nested, dict) else entry
+
+
 def _cline_mode(entry: dict) -> "str | None":
     """Cline runs a URL entry as streamable HTTP only with `type:
     streamableHttp`: without a type it is legacy SSE."""
+    entry = _cline_transport(entry)
     if "url" not in entry:
         return _command(entry)
     kind = entry.get("type")
@@ -133,7 +141,7 @@ class JsonLayout(NamedTuple):
 JSON_LAYOUTS = {
     "claude-cli": JsonLayout("mcpServers", _url_or_command),
     "cursor-json": JsonLayout("mcpServers", _url_or_command),
-    "cline-json": JsonLayout("mcpServers", _cline_mode),
+    "cline-json": JsonLayout("mcpServers", _cline_mode, lambda entry: _field("url")(_cline_transport(entry))),
     "claude-desktop-json": JsonLayout("mcpServers", _desktop_mode,
                                       lambda entry: wizard_bridge.url_of(entry) or _field("url")(entry)),
     "windsurf-json": JsonLayout("mcpServers", _windsurf_mode,

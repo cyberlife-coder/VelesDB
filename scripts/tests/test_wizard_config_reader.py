@@ -166,6 +166,9 @@ class ConfigReaderTests(unittest.TestCase):
         url = "https://127.0.0.1:18090/mcp"
         cases = [("cline-json", {"type": "streamableHttp", "url": url}, "http"), ("cline-json", {"url": url}, "sse"),
                  ("cline-json", {"type": "http", "url": url}, "unread-url"),
+                 ("cline-json", {"transport": {"type": "streamableHttp", "url": url}}, "http"),
+                 ("cline-json", {"transport": {"type": "sse", "url": url}, "disabled": False}, "sse"),
+                 ("cline-json", {"transport": {"type": "stdio", "command": "/bin/vm"}}, "stdio"),
                  ("windsurf-json", {"serverUrl": url}, "http"), ("windsurf-json", {"url": url}, "unread-url"),
                  ("devin-json", {"url": url, "transport": "http"}, "http"),
                  ("devin-json", {"type": "http", "url": url}, "unread-url"),

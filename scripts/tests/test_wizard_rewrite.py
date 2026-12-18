@@ -383,6 +383,15 @@ class ClientShapesTests(_Rewrites):
         self.assertEqual(self.entry("cline-json", {"url": "x", "disabled": False}),
                          {"disabled": False, "type": "streamableHttp", "url": NEW})
 
+    def test_cline_s_nested_transport_is_replaced_by_the_entry_never_left_beside_it(self):
+        """Cline also reads `{"transport": {"type", "url"|"command"}}`: the
+        entry owns `transport`, whatever form it is rewired to."""
+        nested = {"transport": {"type": "sse", "url": "x"}, "autoApprove": ["t"]}
+        self.assertEqual(self.entry("cline-json", nested), {"autoApprove": ["t"], "type": "streamableHttp", "url": NEW})
+        stdio = self.entry("cline-json", {"transport": {"type": "streamableHttp", "url": "x"}}, "stdio")
+        self.assertNotIn("transport", stdio)
+        self.assertIn("command", stdio)
+
     def test_windsurf_gets_server_url_and_loses_the_url_it_never_read(self):
         self.assertEqual(self.entry("windsurf-json", {"type": "http", "url": NEW, "disabled": True}),
                          {"disabled": True, "serverUrl": NEW})

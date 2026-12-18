@@ -97,8 +97,9 @@ class Shape(NamedTuple):
     """One client's entry: the fields each transport owns — a rewire drops
     those of the transport it leaves — and the entry each transport gets,
     stdio from (old entry, binary, environment), http from the Target.
-    `stale` are fields of a form the client does not read, which every
-    rewire drops (Windsurf's `url`: it reads `serverUrl`)."""
+    `stale` are fields every rewire drops: a form the client does not read
+    (Windsurf's `url`: it reads `serverUrl`), or one the entry replaces
+    (Cline's nested `transport`)."""
 
     stdio: frozenset
     http: frozenset
@@ -119,7 +120,7 @@ SHAPES = {
     "cursor-json": Shape(_owned("type command args env cwd"), _owned("type url headers auth"),
                          _stdio, lambda t: {"url": t.url}),
     "cline-json": Shape(_owned("type command args env cwd"), _owned("type url headers"),
-                        _stdio, lambda t: {"type": "streamableHttp", "url": t.url}),
+                        _stdio, lambda t: {"type": "streamableHttp", "url": t.url}, _owned("transport")),
     "claude-desktop-json": Shape(_owned("command args env type url headers"),
                                  _owned("command args env type url headers"), _desktop_stdio, _desktop_http),
     "windsurf-json": Shape(_owned("type command args env"), _owned("type serverUrl url headers"),

@@ -1460,7 +1460,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   20.18.1+ is missing. The plan runs `node --version` once, lists it among the
   checks it ran (`Vérifié: claude-desktop: ...`), and apply wires with the
   bridge the plan found. Windsurf gets `serverUrl`, Devin `transport: "http"`,
-  Cline `type: "streamableHttp"`, Cursor its documented `url`. A bridge to this
+  Cline `type: "streamableHttp"`, Cursor its documented `url`. Cline's nested
+  `{"transport": {"type", "url"|"command"}}` form is read for its mode and URL,
+  and a rewire replaces it, never leaving it beside the new fields. A bridge to this
   daemon counts as wired and is left as it is; an entry in a form its client
   does not run is rewired (`unread-url`), its stale fields dropped. A contract
   test pins the wizard's entries to the shell installer's.
