@@ -1253,6 +1253,10 @@ drop_stale_devin_entry() {
   local entry='.mcpServers["velesdb-memory"]' tmp
   [ -f "$DEVIN_LEGACY_CONFIG" ] && [ -f "$DEVIN_CONFIG" ] || return 0
   jq -e "$entry" "$DEVIN_CONFIG" >/dev/null 2>&1 || return 0
+  if ! jq empty "$DEVIN_LEGACY_CONFIG" >/dev/null 2>&1; then
+    echo -e "${YELLOW}⚠️  devin: stale entry left in $DEVIN_LEGACY_CONFIG, if it holds one — it is not valid JSON; remove its velesdb-memory entry by hand.${NC}"
+    return 0
+  fi
   jq -e "$entry" "$DEVIN_LEGACY_CONFIG" >/dev/null 2>&1 || return 0
   cp "$DEVIN_LEGACY_CONFIG" "${DEVIN_LEGACY_CONFIG}.bak.$(date +%s)"
   tmp="$(mktemp)"

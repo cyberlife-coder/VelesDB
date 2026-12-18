@@ -1490,6 +1490,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the plan names the stale entry it removes, and an unreadable `config.json`
   refuses Devin. A JSON entry that is the only member of its object is now
   removed in place, where it used to be skipped.
+- **`install-memory-daemon.ps1` writes a JSON config whole** (2026-12-18).
+  Every JSON config it edits (Claude Desktop's, Windsurf's, Devin's, and on
+  uninstall) goes through one writer: `ConvertTo-Json -Depth 100`, where
+  `-Depth 10` turned anything nested deeper into a flattened string, and a
+  document nested deeper than 100 levels is refused by name and left as it
+  is. It is written as UTF-8 without BOM on every PowerShell version (Windows
+  PowerShell 5.1's `Set-Content` wrote the ANSI code page), and a missing
+  config is no longer created before it is known to be writable. Both
+  installers report a Devin `config.json` they cannot parse by name (`devin:
+  stale entry left in …`), where they left it silently.
 - **Cline's entry is written to its shared settings file** (install wizard,
   2026-12-18). Cline v4.0.0 reads its MCP servers only from its shared
   `cline_mcp_settings.json`, found in Cline's own order: the file

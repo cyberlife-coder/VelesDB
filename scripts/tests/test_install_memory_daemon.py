@@ -506,6 +506,81 @@ class PowerShellUninstallTests(InstallerHarness):
                 self.assertIn("Could not remove the Codex entry", result.stdout)
 
 
+def nested(levels: int) -> dict:
+    """A JSON object LEVELS deep, a non-ASCII string at the bottom."""
+    value: dict = {"leaf": "café"}
+    for _ in range(levels - 1):
+        value = {"n": value}
+    return value
+
+
+class PowerShellJsonWriteTests(InstallerHarness):
+    """Every JSON config the PowerShell installer writes goes through one
+    writer: the whole document (ConvertTo-Json -Depth 100, and a document
+    deeper than that refused by name, never truncated), UTF-8 without BOM.
+    A config.json it cannot parse is reported, never silently left."""
+
+    URL = "https://127.0.0.1:18090/mcp"
+
+    @staticmethod
+    def skipped_clients() -> list[str]:
+        return ["claude-code", "codex", "claude-desktop"]
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.windsurf = self.home / ".codeium" / "windsurf" / "mcp_config.json"
+        self.windsurf.parent.mkdir(parents=True)
+        self.devin_dir = self.root / "appdata" / "devin"
+
+    def test_a_deep_document_is_written_whole_as_utf8_without_bom(self) -> None:
+        document = {"deep": nested(40), "mcpServers": {"other": {"command": "café"}}}
+        self.windsurf.write_text(json.dumps(document), encoding="utf-8")
+        result = self.run_powershell(self.environment())
+        self.assertEqual(result.returncode, 0, result.stdout)
+        raw = self.windsurf.read_bytes()
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), raw[:8])
+        document["mcpServers"]["velesdb-memory"] = {"serverUrl": self.URL}
+        self.assertEqual(json.loads(raw.decode("utf-8")), document)
+
+    def test_a_document_deeper_than_the_writer_reaches_is_refused_by_name(self) -> None:
+        text = json.dumps({"deep": nested(120), "mcpServers": {}})
+        self.windsurf.write_text(text, encoding="utf-8")
+        result = self.run_powershell(self.environment())
+        self.assertIn("mcp_config.json nests deeper than 100 levels", result.stdout)
+        self.assertEqual(self.windsurf.read_text(encoding="utf-8"), text)
+
+    def test_devin_s_stale_entry_is_removed_from_a_deep_config_json_whole(self) -> None:
+        self.devin_dir.mkdir(parents=True)
+        legacy = {"hooks": nested(30), "mcpServers": {"velesdb-memory": {"command": "/old"}, "o": {"command": "o"}}}
+        (self.devin_dir / "config.json").write_text(json.dumps(legacy), encoding="utf-8")
+        result = self.run_powershell(self.environment())
+        self.assertEqual(result.returncode, 0, result.stdout)
+        raw = (self.devin_dir / "config.json").read_bytes()
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), raw[:8])
+        del legacy["mcpServers"]["velesdb-memory"]
+        self.assertEqual(json.loads(raw.decode("utf-8")), legacy)
+
+    def test_an_unparsable_config_json_is_reported_by_name(self) -> None:
+        self.devin_dir.mkdir(parents=True)
+        (self.devin_dir / "config.json").write_text("{not json", encoding="utf-8")
+        result = self.run_powershell(self.environment())
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("devin: stale entry left in ", result.stdout)
+        self.assertIn("config.json", result.stdout.split("stale entry left in ", 1)[1])
+        self.assertEqual((self.devin_dir / "config.json").read_text(encoding="utf-8"), "{not json")
+
+    def test_the_shell_installer_reports_an_unparsable_config_json_alike(self) -> None:
+        if shutil.which("jq") is None or os.name == "nt":
+            self.skipTest("the shell installer needs bash and jq")
+        legacy = self.home / ".config" / "devin" / "config.json"
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text("{not json", encoding="utf-8")
+        result = self.run_shell(self.environment())
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"devin: stale entry left in {legacy}, if it holds one", result.stdout)
+        self.assertEqual(legacy.read_text(encoding="utf-8"), "{not json")
+
+
 class DesktopBridgeContractTests(InstallerHarness):
     @staticmethod
     def skipped_clients() -> list[str]:

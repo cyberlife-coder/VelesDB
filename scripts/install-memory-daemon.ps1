@@ -886,6 +886,22 @@ function Set-ClaudeDesktopClient {
     Write-Warn '   velesdb-memory appears in Settings -> Developer as "running".'
 }
 
+# Write-JsonFile PATH JSON
+# The one writer of the JSON configs this script edits: the whole document
+# (ConvertTo-Json -Depth 100, the deepest it serialises: a deeper document is
+# refused by name, never truncated), as UTF-8 without BOM on every PowerShell
+# version. Throws, PATH left as it was, when it refuses.
+function Write-JsonFile {
+    param([string]$Path, $Json)
+    $truncated = $null
+    $text = $Json | ConvertTo-Json -Depth 100 -WarningAction SilentlyContinue -WarningVariable truncated
+    if ($truncated) {
+        throw "$Path nests deeper than 100 levels, more than ConvertTo-Json writes whole — left unchanged"
+    }
+    $file = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    [System.IO.File]::WriteAllText($file, $text + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
+}
+
 # Set-JsonClient NAME CONFIG_PATH MUTATOR REQUIRE_EXISTING_DIR
 # REQUIRE_EXISTING_DIR skips (rather than creates) the client's config
 # directory when absent — used for Devin, whose directory only exists if the
@@ -911,12 +927,8 @@ function Set-JsonClient {
     New-Item -ItemType Directory -Force -Path $configDir | Out-Null
 
     $existed = Test-Path $ConfigPath
-    if (-not $existed) {
-        Set-Content -Path $ConfigPath -Value '{}'
-    }
-
     try {
-        $raw = Get-Content -Path $ConfigPath -Raw
+        $raw = if ($existed) { Get-Content -Path $ConfigPath -Raw } else { '{}' }
         $json = $raw | ConvertFrom-Json -ErrorAction Stop
     } catch {
         Write-ErrorMsg "$ConfigPath is not valid JSON — fix or remove it manually, then re-run."
@@ -930,7 +942,7 @@ function Set-JsonClient {
 
     try {
         $json = & $Mutator $json
-        ($json | ConvertTo-Json -Depth 10) | Set-Content -Path $ConfigPath
+        Write-JsonFile -Path $ConfigPath -Json $json
         Write-Success "$Name wired -> $ConfigPath"
     } catch {
         Write-ErrorMsg "Failed to update $ConfigPath`: $($_.Exception.Message)"
@@ -986,18 +998,30 @@ function Get-OurEntry {
 
 # Removes the velesdb-memory entry from Devin's config.json once mcp_config.json
 # holds ours; the rest of config.json (its version, hooks, other servers) is kept.
+# A config.json it cannot parse or write is reported by name, never left silently.
 function Remove-StaleDevinEntry {
     if (-not (Test-Path $DevinLegacyConfig) -or -not (Test-Path $DevinConfig)) { return }
     try {
         $current = Get-Content -Path $DevinConfig -Raw | ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        return  # Set-JsonClient reported it, and wrote no entry there
+    }
+    if ($null -eq (Get-OurEntry $current)) { return }
+    try {
         $legacy = Get-Content -Path $DevinLegacyConfig -Raw | ConvertFrom-Json -ErrorAction Stop
     } catch {
+        Write-Warn "devin: stale entry left in $DevinLegacyConfig, if it holds one — it is not valid JSON; remove its velesdb-memory entry by hand."
         return
     }
-    if ($null -eq (Get-OurEntry $current) -or $null -eq (Get-OurEntry $legacy)) { return }
+    if ($null -eq (Get-OurEntry $legacy)) { return }
     Copy-Item -Path $DevinLegacyConfig -Destination "$DevinLegacyConfig.bak.$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
     $legacy.mcpServers.PSObject.Properties.Remove('velesdb-memory')
-    ($legacy | ConvertTo-Json -Depth 10) | Set-Content -Path $DevinLegacyConfig
+    try {
+        Write-JsonFile -Path $DevinLegacyConfig -Json $legacy
+    } catch {
+        Write-Warn "devin: stale entry left in $DevinLegacyConfig — $($_.Exception.Message)"
+        return
+    }
     Write-Success "devin: stale entry removed from $DevinLegacyConfig"
 }
 
@@ -1039,10 +1063,10 @@ function Invoke-Uninstall {
                 $json = Get-Content -Path $cfg -Raw | ConvertFrom-Json -ErrorAction Stop
                 if ($json.PSObject.Properties['mcpServers'] -and $json.mcpServers.PSObject.Properties['velesdb-memory']) {
                     $json.mcpServers.PSObject.Properties.Remove('velesdb-memory')
-                    ($json | ConvertTo-Json -Depth 10) | Set-Content -Path $cfg
+                    Write-JsonFile -Path $cfg -Json $json
                 }
             } catch {
-                Write-Warn "Skipped $cfg (not valid JSON)."
+                Write-Warn "Skipped $cfg ($($_.Exception.Message))."
             }
         }
     }
