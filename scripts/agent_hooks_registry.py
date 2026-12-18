@@ -468,20 +468,86 @@ def is_ours(hook: dict, client: str = "claude") -> bool:
 
 def _ours(hook: dict, client: str) -> "tuple[bool, set[str]]":
     """Whether HOOK is ours, and the files of CLIENT's installed tree its
-    command names: one read of the command, so `is_ours` and
-    `registered_scripts` never disagree on a handler.
+    command executes: one read of the command, so `is_ours`,
+    `registered_scripts`, `--check` and `--uninstall` never disagree.
 
-    A command that names a file under the installed tree is ours, and runs
-    that file, however it is written (`bash <tree>/x.sh`, an environment
-    prefix, quotes, `bash -c '…'`). `<client>/hooks/velesdb-memory/`
-    appears inside every installed path — `.claude/hooks/…`,
-    `.codex/hooks/…` and `.codeium/windsurf/hooks/…` alike, this tree's
-    included — so it says what is ours, and a command naming another
-    HOME's tree is ours too, and runs none of this one.
+    A handler is ours when it executes a file of the tree: the program of
+    one of its commands (`_executed`), found as the shell finds it (`~`,
+    `$HOME` and `${HOME}`, any variable set, `..`, a symlink), resolves
+    into the tree. A path
+    the command only hands to another program, or redirects to, is never
+    ours: the user's handler that reads a file kept there stays theirs.
     """
-    command = hook.get("command", "")
-    named = set(re.findall(re.escape(marker_for(client)) + r"([^\s'\"`;&|<>()]+)", command))
-    return f"{client}/hooks/{INSTALL_DIR}/" in command, named
+    tree = os.path.realpath(hooks_target(client))
+    found = (os.path.expanduser(os.path.expandvars(word)) for word in _executed(hook.get("command", "")))
+    executed = {os.path.realpath(path) for path in found}
+    inside = {os.path.relpath(path, tree) for path in executed if path.startswith(tree + os.sep)}
+    return bool(inside), inside
+
+
+#: The interpreters whose script argument is the file a command executes;
+#: a shell's `-c` string is a command of its own.
+_SHELLS = frozenset({"sh", "bash", "zsh"})
+_INTERPRETERS = _SHELLS | {"python", "python3", "node"}
+#: The options of those interpreters that take a value, and those after
+#: which no script file follows (`python -m`, `node -e`).
+_VALUED = frozenset({"-o", "+o", "-O", "+O", "-W", "-X", "-r", "--require"})
+_NO_SCRIPT = frozenset({"-c", "-m", "-e", "-p", "--eval", "--print"})
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _executed(command: str) -> "list[str]":
+    """The file each simple command of COMMAND executes, as written: past
+    `VAR=value` and `env`, the program, or a known interpreter's script."""
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        return []
+    return [path for simple in _simple_commands(words) for path in _program(simple)]
+
+
+def _simple_commands(words: "list[str]") -> "list[list[str]]":
+    """WORDS split at `;`, `&&`, `|` and the like, each redirection and its
+    target dropped: a redirected-to path is written, never executed."""
+    commands: "list[list[str]]" = [[]]
+    for before, word in zip([""] + words, words):
+        kind = _operator(word)
+        if kind == "separator":
+            commands.append([])
+        elif not (kind or _operator(before) == "redirection"):
+            commands[-1].append(word)
+    return [simple for simple in commands if simple]
+
+
+def _operator(word: str) -> str:
+    """What shell operator WORD is: "redirection", "separator", or "" (a word)."""
+    if not set(word) <= set("<>&|;()"):
+        return ""
+    return "redirection" if set(word) & set("<>") else "separator"
+
+
+def _program(words: "list[str]") -> "list[str]":
+    """The file one simple command executes (none for a script it cannot name)."""
+    while words and (words[0] == "env" or _ASSIGNMENT.match(words[0])):
+        words = words[1:]
+    if not words or os.path.basename(words[0]) not in _INTERPRETERS:
+        return words[:1]
+    return _script(os.path.basename(words[0]) in _SHELLS, words[1:])
+
+
+def _script(shell: bool, arguments: "list[str]") -> "list[str]":
+    """The script an interpreter's ARGUMENTS name, past its options; a
+    shell's `-c` string read as a command of its own."""
+    while arguments and arguments[0].startswith(("-", "+")):
+        option = arguments[0]
+        if option == "-c" and shell:
+            return _executed(arguments[1]) if len(arguments) > 1 else []
+        if option in _NO_SCRIPT:
+            return []
+        arguments = arguments[2:] if option in _VALUED else arguments[1:]
+    return arguments[:1]
 
 
 def registered_scripts(document: dict, client: str = "claude") -> "set[str]":

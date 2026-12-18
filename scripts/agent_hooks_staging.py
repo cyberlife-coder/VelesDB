@@ -26,7 +26,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
-from agent_hooks_registry import HOST_DIRS, WriteFailed, removed
+from agent_hooks_registry import HOST_DIRS, WriteFailed, client_root, removed
 
 try:
     import fcntl
@@ -164,7 +164,8 @@ def stage_all(
     was found; an undo step that fails is named with what it left. Returns
     the refusal (`None` once staged) and what could not be removed once
     staged (the emptied staging directory); an interrupt (Ctrl-C) is undone
-    the same way, then raised again.
+    the same way, then raised again (as `Interrupted`, naming what it
+    left, when the undo failed).
     """
     found = _listing(target)
     created = missing_directories(target)
@@ -182,6 +183,8 @@ def stage_all(
         failure = _stage_failure(target, describe_failure(exc, state["writing"]), found, created, state)
         if isinstance(exc, (OSError, SystemExit)):
             return failure, []
+        if isinstance(exc, KeyboardInterrupt) and "could not be put back" in failure:
+            raise Interrupted("left", line=f"interrupted; {failure.splitlines()[0]}") from None
         raise
     return None, removed([state["staging"]])
 
@@ -198,8 +201,9 @@ def replace_tree(
     new one included). A failed write is raised as `WriteFailed`, naming
     `target` (or what `then` named) and whether the put-back worked; when
     it did not, every path it left is named (the replaced tree is kept
-    beside `target` for recovery), with the error that stopped it. An
-    interrupt is raised again as it was.
+    beside `target` for recovery), with the error that stopped it. A
+    Ctrl-C is raised again as `Interrupted`: rolled back, or left part way
+    with every path the put-back left.
 
     Returns:
         What could not be removed once the new tree was in place (the tree
@@ -224,11 +228,21 @@ def replace_tree(
             left = list(then() or [])
     except BaseException as exc:
         stuck = removed([staging])
-        failed = _as_write_failure(exc, target, _put_back(target, previous, swapped, existed, created), stuck)
+        put_back = _put_back(target, previous, swapped, existed, created)
+        failed = _as_write_failure(exc, target, put_back, stuck)
         if failed is None:
-            raise
+            _raise_interrupted(exc, put_back, stuck)
         raise failed from (exc.__cause__ if isinstance(exc, WriteFailed) else exc)
     return removed([previous]) + left
+
+
+def _raise_interrupted(exc: BaseException, put_back: "PutBack", stuck: Leftovers) -> None:
+    """Raise EXC again; a Ctrl-C as `Interrupted`, rolled back or left part
+    way with the paths the put-back left (`_put_back`, STUCK)."""
+    if not isinstance(exc, KeyboardInterrupt):
+        raise exc
+    left = [path for path, _error in stuck] + put_back[0]
+    raise Interrupted("left" if left else "undone", left) from None
 
 
 #: What `_put_back` leaves: the paths, and the error that stopped it.
@@ -401,6 +415,19 @@ def stopped_report(mode: str, clients: "tuple[str, ...]", index: int, failed: Wr
     return lines
 
 
+def say_stopped(mode: str, clients: "tuple[str, ...]", index: int, failed: WriteFailed, cause) -> None:
+    """Name the failure that stopped CLIENTS at INDEX on stderr (`stopped_report`)."""
+    for line in stopped_report(mode, clients, index, failed, cause):
+        print(line, file=sys.stderr)
+
+
+def read_failure(exc: OSError, client: str) -> WriteFailed:
+    """A read of CLIENT's that failed with EXC, as the failure that stops a
+    run: the file it names, else CLIENT's root; nothing was written."""
+    path = Path(os.fsdecode(exc.filename)) if exc.filename is not None else client_root(client)
+    return WriteFailed(path, True, unchanged=True)
+
+
 def _standings(labels: "tuple[str, ...]", clients: "tuple[str, ...]", index: int, failed: WriteFailed) -> "list[str]":
     """Where each client stands, one line per label, the failed one's
     leftovers named with it."""
@@ -428,13 +455,85 @@ def leftover_report(left: Leftovers) -> "list[str]":
 WAITING = "waiting for another run of sync-agent-hooks"
 
 
-class LockWaitInterrupted(Exception):
-    """Ctrl-C while a run waited for a lock: every lock it took is released."""
+class Interrupted(KeyboardInterrupt):
+    """Ctrl-C, and where it left the client it landed on (`standing`: one of
+    `STOPPED`'s outcomes, "unchanged" until a write began), with the paths
+    a write it interrupted could not put back. It is a `KeyboardInterrupt`,
+    so an in-process caller (the install wizard) stops on it; only the
+    command line turns it into exit 130 and one line: `line` once the run
+    has said where its clients stand (`interrupted_line`), else "interrupted;
+    nothing changed"."""
+
+    def __init__(self, standing: str = "unchanged", leftovers: "Iterable[Path]" = (), line: "str | None" = None) -> None:
+        super().__init__()
+        self.standing = standing
+        self.leftovers = tuple(leftovers)
+        self.line = line
+
+
+class LockWaitInterrupted(Interrupted):
+    """Ctrl-C while a run waited for a lock: every lock it took is released,
+    and nothing was written."""
+
+
+def as_command(main: "Callable[[], int]") -> int:
+    """MAIN() as a command: a Ctrl-C ends it with exit 130 and one line on
+    stderr (`Interrupted.line`), never a traceback. In process, the
+    installer's `main()` lets the interrupt reach its caller."""
+    try:
+        return main()
+    except KeyboardInterrupt as interrupt:
+        print(getattr(interrupt, "line", None) or "interrupted; nothing changed", file=sys.stderr)
+        return 130
+
+
+@contextlib.contextmanager
+def interrupted_as(standing: str) -> Iterator[None]:
+    """Raise a Ctrl-C in the block as `Interrupted(standing)`, unless it
+    already says where it left things."""
+    try:
+        yield
+    except Interrupted:
+        raise
+    except KeyboardInterrupt:
+        raise Interrupted(standing) from None
+
+
+def interrupted_line(mode: str, clients: "tuple[str, ...]", done: int, interrupt: BaseException) -> str:
+    """The one line a Ctrl-C ends a run with: what is left as it was found
+    is "nothing changed"; otherwise where each client stands, by the
+    outcomes of `STOPPED` (the one interrupted named with what it left)."""
+    labels = dict(zip(("done", "undone", "unchanged", "left", "unreached"), STOPPED[mode]))
+    standing = getattr(interrupt, "standing", "unchanged")
+    if mode == "check" or (not done and standing == "unchanged"):
+        return "interrupted; nothing changed"
+    stood = {}
+    for label, names in ((labels["done"], clients[:done]), (labels[standing], _interrupted(clients, done, interrupt)),
+                         (labels["unreached"], clients[done + 1:])):
+        stood.setdefault(label, []).extend(names)
+    return "interrupted; " + "; ".join(f"{label}: {', '.join(names)}" for label, names in stood.items() if names)
+
+
+def _interrupted(clients: "tuple[str, ...]", done: int, interrupt: BaseException) -> "list[str]":
+    """The client the interrupt landed on, with what it left; none past the last."""
+    if done >= len(clients):
+        return []
+    left = getattr(interrupt, "leftovers", ())
+    return [f"{clients[done]} (left behind: {', '.join(str(path) for path in left)})" if left else clients[done]]
 
 
 def say_waiting(line: str) -> None:
     """The default `on_wait`: say LINE on stderr."""
     print(line, file=sys.stderr, flush=True)
+
+
+def lock_directories(clients: "tuple[str, ...]") -> "set[Path]":
+    """The directories a run on CLIENTS locks (`held`): HOME, which every run
+    with it shares and none creates, and the nearest existing directory of
+    each client root outside it (`CODEX_HOME`, `DEVIN_CONFIG_HOME`)."""
+    home = nearest_existing(Path.home())
+    outside = (client_root(client) for client in clients)
+    return {home} | {nearest_existing(root) for root in outside if home not in (root, *root.parents)}
 
 
 @contextlib.contextmanager
@@ -453,7 +552,7 @@ def held(
     and `on_wait` is told so (`WAITING`), once, before the wait: the install
     wizard, which captures what the run says, shows it while the run waits.
     Ctrl-C during the wait releases every lock already taken and raises
-    `LockWaitInterrupted`. The platform without `flock` (Windows) runs
+    `LockWaitInterrupted` (an `Interrupted`: nothing was written). The platform without `flock` (Windows) runs
     unlocked and says nothing: that is a property of the platform, stated
     once in `--help`, the hooks README and the CHANGELOG. A lock that
     should have worked and cannot be taken — a directory that cannot be

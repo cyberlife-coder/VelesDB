@@ -66,7 +66,9 @@ Usage:
 A run that writes locks HOME (and a client root outside it) against every
 other run; a check takes a shared lock. On Windows, which has no flock, runs
 are not locked against each other: do not run two at once there. Ctrl-C
-while a run waits for another releases what it locked and exits 130.
+releases what the run locked, puts back a write it interrupted (an
+uninstall's removals are not put back), and exits 130 with one line:
+"interrupted; nothing changed", or where each client stands.
 """
 
 from __future__ import annotations
@@ -112,20 +114,24 @@ from agent_hooks_registry import (  # noqa: E402,F401
 )
 from agent_hooks_staging import (  # noqa: E402
     Leftovers,
-    LockWaitInterrupted,
+    Interrupted,
     WriteFailed,
+    as_command,
     held,
+    interrupted_as,
+    interrupted_line,
+    lock_directories,
     say_waiting,
     leftover_report,
     gone,
-    nearest_existing,
     remove_installed,
     replace_tree,
     say_removal,
     say_unexpected,
     stage_all,
     stage_refusal,
-    stopped_report,
+    read_failure,
+    say_stopped,
     unusable_path,
     unwritable_path,
 )
@@ -548,10 +554,11 @@ def run_install(dry_run: bool, client: str = "claude") -> int:
         _print_install_plan(client, drifted + absent, extras, extra_entries)
         return 0
     left = install_scripts(client, then=lambda: _register(client))
-    for _event, script in hooks_for(client):
-        print(f"  installed {script}")
-    print(f"  reconciled {len(hooks_for(client))} entr(y/ies) in {settings_path(client).name}")
-    _say_leftovers(left)
+    with interrupted_as("done"):
+        for _event, script in hooks_for(client):
+            print(f"  installed {script}")
+        print(f"  reconciled {len(hooks_for(client))} entr(y/ies) in {settings_path(client).name}")
+        _say_leftovers(left)
     return 0
 
 
@@ -589,8 +596,9 @@ def run_uninstall(dry_run: bool, client: str = "claude") -> int:
     if entries:
         with _writing(registry, undone=True):
             left = write_settings(strip_entries(document, client), client)
-    _uninstall_files(client, (files, ours, foreign), entries, left)
-    _say_leftovers(left)
+    with interrupted_as("left"):
+        _uninstall_files(client, (files, ours, foreign), entries, left)
+        _say_leftovers(left)
     return 0
 
 
@@ -769,29 +777,25 @@ def main(argv: "list[str] | None" = None, on_wait: "Callable[[str], None]" = say
     if args.mode == "stage":
         return run_stage(args.stage, chosen_clients(args.client, "all"), args.dry_run)
     clients = chosen_clients(args.client, "claude")
-    try:
-        with held(lock_directories(clients), exclusive=args.mode != "check", on_wait=on_wait):
-            return _run_clients(args, clients)
-    except LockWaitInterrupted:
-        print("interrupted while waiting for another run", file=sys.stderr)
-        return 130
-
-
-def lock_directories(clients: "tuple[str, ...]") -> "set[Path]":
-    """The directories a run on CLIENTS locks (`held`): HOME, which every run
-    with it shares and none creates, and the nearest existing directory of
-    each client root outside it (`CODEX_HOME`, `DEVIN_CONFIG_HOME`)."""
-    home = nearest_existing(Path.home())
-    outside = (client_root(client) for client in clients)
-    return {home} | {nearest_existing(root) for root in outside if home not in (root, *root.parents)}
+    with held(lock_directories(clients), exclusive=args.mode != "check", on_wait=on_wait):
+        return _run_clients(args, clients)
 
 
 def _run_clients(args: argparse.Namespace, clients: "tuple[str, ...]") -> int:
-    """Refuse, or run the mode on each of CLIENTS until one fails."""
+    """Refuse, or run the mode on each of CLIENTS until one fails; a Ctrl-C
+    is raised as an `Interrupted` that says where each client stands."""
     refused = check_refusals(clients) if args.mode == "check" else write_refusals(clients, args.mode == "install")
     if refused:
         return 1
-    results = []
+    results: "list[int]" = []
+    try:
+        return _each_client(args, clients, results)
+    except KeyboardInterrupt as interrupt:
+        raise Interrupted(line=interrupted_line(args.mode, clients, len(results), interrupt)) from None
+
+
+def _each_client(args: argparse.Namespace, clients: "tuple[str, ...]", results: "list[int]") -> int:
+    """Run the mode on each of CLIENTS until one fails, each result added to RESULTS."""
     for index, client in enumerate(clients):
         if len(clients) > 1:
             print(f"{client}:")
@@ -800,23 +804,12 @@ def _run_clients(args: argparse.Namespace, clients: "tuple[str, ...]") -> int:
         except OSError as exc:
             # A read that failed (a race, a permission): nothing was written
             # for CLIENT, and no later client is written.
-            _say_stopped(args.mode, clients, index, WriteFailed(_read_path(exc, client), True, unchanged=True), exc)
+            say_stopped(args.mode, clients, index, read_failure(exc, client), exc)
             return 1
         except WriteFailed as failed:
-            _say_stopped(args.mode, clients, index, failed, failed.__cause__)
+            say_stopped(args.mode, clients, index, failed, failed.__cause__)
             return 1
     return max(results, default=0)
-
-
-def _read_path(exc: OSError, client: str) -> Path:
-    """The file a failed read names, else CLIENT's root: nothing was written."""
-    return Path(os.fsdecode(exc.filename)) if exc.filename is not None else client_root(client)
-
-
-def _say_stopped(mode: str, clients: "tuple[str, ...]", index: int, failed: WriteFailed, cause) -> None:
-    """Name the failure that stopped CLIENTS at INDEX (`stopped_report`)."""
-    for line in stopped_report(mode, clients, index, failed, cause):
-        print(line, file=sys.stderr)
 
 
 def _run_client(args: argparse.Namespace, client: str) -> int:
@@ -829,4 +822,4 @@ def _run_client(args: argparse.Namespace, client: str) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(as_command(main))

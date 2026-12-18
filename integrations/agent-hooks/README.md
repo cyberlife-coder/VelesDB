@@ -157,10 +157,20 @@ python3 scripts/sync-agent-hooks.py --install --dry-run # say what would change,
 python3 scripts/sync-agent-hooks.py --uninstall         # remove ours, and only ours
 ```
 
+A handler is *ours* when one of its commands executes a file of the installed
+hook tree: the program (past `VAR=value` and `env`), or the script `sh`,
+`bash`, `zsh`, `python`, `python3` or `node` runs, found as the shell finds it
+(`~`, `$HOME`, `${HOME}`, quotes, `..`, a symbolic link). A path a command only
+hands to another program (`cat ~/.codex/hooks/velesdb-memory/notes.json`) or
+redirects to is never ours: `--uninstall` leaves that handler and that file
+where they are, and names the file.
+
 Two runs never interleave: a run that writes takes an exclusive `flock` on
 HOME (and on a client root outside it), a check a shared one, and a run that
 finds the lock held says `waiting for another run of sync-agent-hooks` and
-waits; Ctrl-C there releases what it locked and exits 130. **On Windows,
+waits. Ctrl-C at any point releases what the run locked, puts back a write it
+interrupted (an uninstall's removals are not put back), and exits 130 with
+one line: `interrupted; nothing changed`, or where each client stands. **On Windows,
 which has no `flock`, runs are not locked against each other**: do not run
 two at once there. Nothing is said about it on each run; `not locked:
 <reason> (<path>)` is said only when a lock that should have worked cannot be

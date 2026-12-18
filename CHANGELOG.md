@@ -2826,8 +2826,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   move) undoes the moves and the directories it created and is a named
   refusal, exit 1, that names the host tree under `DIR` and says `DIR` is
   as it was; when `DIR` cannot be put back, the refusal says so and asks
-  you to look under it before staging again. An interrupt (Ctrl-C) part way is undone the same way and
-  then ends the run. The `--stage` help says `--client` chooses the hosts.
+  you to look under it before staging again. An interrupt (Ctrl-C) part
+  way is undone the same way and ends the run, exit 130, with one line:
+  `interrupted; nothing changed`, or what could not be put back. The `--stage` help says `--client` chooses the hosts.
 
 - **Agent hooks: `--stage` with an empty path no longer installs** (tooling,
   2026-12-14). `python3 scripts/sync-agent-hooks.py --stage ""` — what the
@@ -2905,13 +2906,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `--uninstall` and its dry run name every file in the installed hook
     tree that this repository does not ship — the files `--check` reports
     as `unexpected` — and remove one only when a handler of ours in the
-    registry runs it from that tree (`removed <name> from <tree>: not
-    shipped by this repository, registered as ours`). Whether a handler is
-    ours and which files it runs are read from its command once, so a
-    handler written with an environment prefix, quotes or `bash -c` that
-    the uninstall removes has its file removed too; any other is left
-    where it is and named (`left <name> in <tree>: not shipped by this
-    repository, not registered as ours`). `LOCAL.md` is kept, as before.
+    registry executes it from that tree (`removed <name> from <tree>: not
+    shipped by this repository, registered as ours`). A handler is ours
+    when one of its commands executes a file of the installed tree: the
+    program, past `VAR=value` and `env`, or the script that `sh`, `bash`,
+    `zsh`, `python`, `python3` or `node` runs (a shell's `-c` string read
+    as a command of its own), found as the shell finds it (`~`, `$HOME`,
+    `${HOME}`, quotes, `..`, a symbolic link). A path a command only passes
+    to another program or redirects to is never ours: a handler of yours
+    that reads a file you keep in the tree stays in the registry, and the
+    file stays where it is. One reading of the command decides for
+    `--check`, `--uninstall` and the files an install registers; any other
+    file is left where it is and named (`left <name> in <tree>: not
+    shipped by this repository, not registered as ours`). `LOCAL.md` is
+    kept, as before.
   - `--stage DIR` names a staging directory it could not remove once the
     trees are in place (`left behind, could not be removed: <reason>
     (<path>)`, exit 0), and a failed stage whose undo failed names each
@@ -2927,9 +2935,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     symbolic-link HOME and a `CODEX_HOME` spelled with the resolved path
     are one directory), so a run never waits on itself. A run that finds
     the lock held says `waiting for another run of sync-agent-hooks` on
-    stderr and waits for the other to finish; Ctrl-C while it waits
-    releases every lock it took and exits 130 with one line, `interrupted
-    while waiting for another run`, never a traceback. On Windows, which
+    stderr and waits for the other to finish. Ctrl-C at any point releases
+    every lock the run took, puts back a write it interrupted (an
+    uninstall's removals are not put back), and exits 130 with one line,
+    never a traceback: `interrupted; nothing changed`, or where each client
+    stands (`interrupted; installed: claude; rolled back: codex; not
+    attempted: windsurf, devin`; `left part way: codex` for an uninstall).
+    On Windows, which
     has no `flock`, runs are not locked against each other: `--help` and
     the agent-hooks README say so, and a run says nothing about it. A run
     whose lock should have worked and cannot be taken — a lock directory
@@ -2942,7 +2954,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     what it installed, a file it left behind, a run it was not locked
     against (once per wizard run, not once per client) — instead of a bare
     `ok`. A run that waits for another says so on the wizard's own stderr
-    while it waits.
+    each time it waits. Ctrl-C while the wizard installs hooks stops it
+    there: no other client is written, and it says where that client
+    stands and which clients were done and not started (`hooks: stopped at
+    Ctrl-C; done: claude (ok); not started: codex, windsurf`), then exits
+    130.
 
 - **Integrations: the tables and test commands say what the packages do**
   (integrations, 2026-12-14). `integrations/README.md` described payloads

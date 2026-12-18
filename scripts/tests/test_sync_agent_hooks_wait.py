@@ -8,11 +8,9 @@
 * A platform without `flock` (Windows) runs unlocked without a word on
   every run: the README, `--help` and the CHANGELOG say it once. `not
   locked: <reason> (<path>)` is said only for a lock that should have
-  worked, and the wizard shows a given lock line once per run, not once per
-  client.
-* Ctrl-C while a run waits for a lock releases every lock it took, says
-  "interrupted while waiting for another run" and exits 130, without a
-  traceback.
+  worked, and the wizard shows a given `not locked:` line once per run, not
+  once per client (the waiting line, on every wait). Ctrl-C while a run
+  waits: `test_sync_agent_hooks_interrupt`.
 * `is_ours` and the files a handler of ours runs come from one parse of
   its command, so an uninstall never removes a handler and then calls the
   file it ran "not registered as ours".
@@ -25,10 +23,8 @@ import errno
 import io
 import json
 import os
-import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import types
@@ -36,11 +32,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts.tests.test_sync_agent_hooks_prechecks import ROOT_VARIABLES
 from scripts.tests.test_sync_agent_hooks_rollback import SCRIPT, _Run
 
 WAITING = "waiting for another run of sync-agent-hooks\n"
-INTERRUPTED = "interrupted while waiting for another run\n"
 
 
 def _staging():
@@ -184,49 +178,6 @@ class APlatformWithoutFlockSaysItOnceInTheDocumentation(_Run):
         line = f"not locked: {os.strerror(errno.ENOLCK)} ({self.home})"
         self.assertEqual([status.splitlines()[0] for status in statuses], ["hooks claude: ok", "hooks codex: ok"])
         self.assertEqual(sum(status.count(line) for status in statuses), 1, statuses)
-
-
-class CtrlCWhileWaitingReleasesEveryLock(_Run):
-    def test_the_locks_taken_are_released_and_the_run_exits_130(self) -> None:
-        _needs_flock(self)
-        outside = Path(tempfile.mkdtemp())
-        self.addCleanup(os.rmdir, outside)
-        staging = _staging()
-        real = staging.fcntl.flock
-        # The locks are taken in the order of their identities: the second waits.
-        first, second = sorted((self.home, outside), key=lambda path: (path.stat().st_dev, path.stat().st_ino))
-
-        def flock(descriptor, operation):
-            if os.fstat(descriptor).st_ino != second.stat().st_ino:
-                return real(descriptor, operation)
-            if operation & staging.fcntl.LOCK_NB:
-                raise BlockingIOError(errno.EWOULDBLOCK, "held")
-            raise KeyboardInterrupt
-
-        with mock.patch.dict(os.environ, {"CODEX_HOME": str(outside / ".codex")}), \
-                mock.patch.object(staging.fcntl, "flock", flock):
-            code, out, err = self.main("--install", "--client", "codex")
-        self.assertEqual((code, out, err), (130, "", WAITING + INTERRUPTED))
-        descriptor = os.open(first, os.O_RDONLY)
-        try:
-            real(descriptor, staging.fcntl.LOCK_EX | staging.fcntl.LOCK_NB)
-        finally:
-            os.close(descriptor)
-
-    def test_sigint_while_waiting_ends_in_one_line_without_a_traceback(self) -> None:
-        _needs_flock(self)
-        holder = _Holder(self.home)
-        self.addCleanup(holder.release)
-        environment = {name: value for name, value in os.environ.items() if name not in ROOT_VARIABLES}
-        run = subprocess.Popen(
-            [sys.executable, str(SCRIPT), "--install", "--client", "codex"],
-            env=dict(environment, HOME=str(self.home)), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        )
-        self.assertEqual(run.stderr.readline(), WAITING)
-        run.send_signal(signal.SIGINT)
-        out, err = run.communicate(timeout=60)
-        self.assertEqual((run.returncode, out, err), (130, "", INTERRUPTED))
-        self.assertFalse((self.home / ".codex").exists(), "nothing was written")
 
 
 class WhatIsOursComesFromOneParse(_Run):
