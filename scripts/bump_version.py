@@ -658,7 +658,7 @@ def bump_cargo_workspace(ver: str, texts: "dict[Path, str]") -> int:
     text = texts[path] if path in texts else load_sources().read_page(path)
     idx = text.find("[workspace.package]")
     if idx == -1:
-        raise RuntimeError("No [workspace.package] section in Cargo.toml")
+        raise load_sources().UnreadableSource(path, "has no [workspace.package] section")
     head, section = text[:idx], text[idx:]
     section, n = re.subn(r'(?m)^(version\s*=\s*")[^"]+(")', r"\g<1>" + ver + r"\g<2>", section, count=1)
     full = head + section

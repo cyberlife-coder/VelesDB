@@ -160,6 +160,25 @@ class MissingManifestTests(unittest.TestCase):
                             self.assertIn(f"cannot read {Path(directory) / rel}: it is {form}", done.stderr)
 
 
+class MessageTests(unittest.TestCase):
+    """A refusal reads as one sentence: "cannot read" names a file, never a finding."""
+
+    def test_a_rule_that_cannot_apply_is_not_a_file_that_cannot_be_read(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = tree(directory)
+            (root / "Cargo.toml").write_text('[package]\nname = "x"\nversion = "8.2.0"\n', encoding="utf-8")
+            said = {"sync": "check-version-sync: No velesdb-core path-dep version pin in ",
+                    "bumper": "bump_version: cannot read "}
+            for tool, start in said.items():
+                done = run(root, tool)
+                with self.subTest(tool=tool):
+                    self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                    self.assertIn(start, done.stderr)
+                    if tool == "bumper":
+                        self.assertIn("Cargo.toml: has no [workspace.package] section", done.stderr)
+                    self.assertNotRegex(done.stderr, r"cannot read (No|Could|Missing|Unknown)")
+
+
 class ShapeTests(unittest.TestCase):
     """A JSON document in another shape: refused by its path and key where it is parsed, never a traceback."""
 

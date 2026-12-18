@@ -1845,10 +1845,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the type each key it reads must hold, so a `server.json` that is a list
   or whose `packages` is a string is refused by its path and that key, and
   no bumper iterates a string), and one boundary wraps each entry point:
-  `<tool>: cannot read <path>: <reason>`, exit 1. A rule that cannot apply
-  to a file it reads (a `server.json` in another form, a supported-versions
-  table without its row) is refused the same way, where the sync check and
-  the docs freshness guard answered 2; a usage error and a missing
+  `<tool>: cannot read <path>: <reason>`, exit 1 (a root manifest without
+  its `[workspace.package]` section is one: `cannot read Cargo.toml: has no
+  [workspace.package] section`). A rule that cannot apply to a file it
+  reads (a supported-versions table without its row, a root manifest
+  without the dependency pin the sync check reads) is refused by that
+  rule, `` <tool>: No `X.Y.x` row … ``, exit 1, where the sync check and the
+  docs freshness guard answered 2: "cannot read" prefixes a path, never a
+  finding. A usage error and a missing
   precondition (the docs index, `docs/decisions/`, a base the stamp guard
   cannot diff against) still answer 2. A release reads its train's manifest
   and every file it writes before its first write, so a refused release

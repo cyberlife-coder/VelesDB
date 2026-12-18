@@ -532,8 +532,7 @@ class SupportedVersionsTableTests(unittest.TestCase):
         # One refusal named by the page, exit 1, never a traceback: the
         # boundary of every version tool (docs round 20 item 38).
         self.assertEqual(code, 1, out.getvalue())
-        self.assertIn("check-version-sync: cannot read", out.getvalue())
-        self.assertIn("No `X.Y.x` row in the supported-versions table", out.getvalue())
+        self.assertIn("check-version-sync: No `X.Y.x` row in the supported-versions table", out.getvalue())
 
     def test_the_row_read_is_the_first_one(self) -> None:
         code, out = self._run("8.0.0", "7.9.x")

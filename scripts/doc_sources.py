@@ -177,11 +177,15 @@ def owned_version(root: Path, train: str) -> str:
 
 
 def run(tool: str, main: "Callable[[], int]") -> int:
-    """`main()`, with a file it cannot read turned into one named refusal and exit 1."""
+    """`main()`, with a file it cannot read, or a rule that cannot apply to a
+    file it read, turned into one named refusal and exit 1: "cannot read"
+    prefixes a path, never a finding."""
     try:
         return main()
-    except (UnreadableSource, UnreadableVersion, RuntimeError) as error:
+    except UnreadableSource as error:
         print(f"{tool}: cannot read {error}", file=sys.stderr)
+    except (UnreadableVersion, RuntimeError) as error:
+        print(f"{tool}: {error}", file=sys.stderr)
     except (UnicodeDecodeError, json.JSONDecodeError, OSError) as error:
         print(f"{tool}: cannot read the tree: {error}", file=sys.stderr)
     return 1
