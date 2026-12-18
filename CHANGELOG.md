@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (WASM): every read of a collection handle asks the read gate,
+  `dimension` included** (WASM, 2026-12-18). `WasmCollectionHandle.dimension`
+  read the collection's metadata without asking the registered observer
+  that `search` and `len` asked, so a caller the observer denied still
+  learned the dimension. After: each read the handle answers — `search`,
+  and the `len`, `is_empty` and `dimension` properties — goes through one
+  gated accessor, and a denied read throws `VELES-037` before the store is
+  touched. A test classifies every method of the handle as a gated read or
+  a write, so an accessor added without the gate fails it. Migration: a
+  JavaScript read of `dimension` on a database with a read-path observer
+  can now throw, so handle it as a read of `len` is handled; Rust code
+  calling `velesdb-wasm` gets `Result<usize, JsValue>` from `dimension()`
+  in place of `usize`.
+
 - **An `EXPLAIN` of a `UNION` / `UNION ALL` / `INTERSECT` / `EXCEPT` plans
   every operand** (core, REST, Python, WASM, 2026-12-18). The plan showed
   the first operand only, so `EXPLAIN SELECT * FROM docs UNION SELECT *
@@ -1844,19 +1858,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the feature or the standalone binary.
 
 ### Security
-
-- **BREAKING (WASM): every read of a collection handle asks the gate**
-  (WASM, 2026-12-18). `WasmCollectionHandle.dimension` read the
-  collection's metadata without asking the registered observer that
-  `search` and `len` asked. After: each read the handle answers — `search`,
-  and the `len`, `is_empty` and `dimension` properties — goes through one
-  gated accessor, and a denied read throws `VELES-037` before the store is
-  touched. A test classifies every method of the handle as a gated read or
-  a write, so an accessor added without the gate fails it. What a caller
-  changes: a JavaScript read of `dimension` on a database with a read-path
-  observer can now throw, so handle it as a read of `len` is handled; Rust
-  code calling `velesdb-wasm` gets `Result<usize, JsValue>` from
-  `dimension()` in place of `usize`.
 
 - **WASM: every read asks the gate first, through core's one walk of the
   statement** (WASM, 2026-12-18). The gate was asked in each executor
