@@ -46,6 +46,11 @@ class VersionClaim(NamedTuple):
     #: pattern cannot: a stamp shape, an install command read token by
     #: token. `pattern` then locates the candidates only.
     reader: "Callable[[str, str], list] | None" = None
+    #: A claim read in the words of a sentence: on a Markdown page only.
+    prose: bool = False
+    #: Read on a script or a manifest of the registry too, not only on a
+    #: page a person reads.
+    scripts: bool = True
 
 
 # Old versions remain useful when the prose makes their historical role
@@ -108,10 +113,11 @@ class StampShape(NamedTuple):
     description: str
     #: A line in the shape, `{V}` standing for its version.
     example: str
-    #: Read by the docs freshness guard and written by the release's sweep on
-    #: every page that guard sweeps; else on the pages the `*TARGETS` tables
-    #: name. A shape a prose claim could match is swept, so the span the
-    #: shape takes from prose keeps a reader on every page.
+    #: Every shape is read by the docs freshness guard and written by the
+    #: release's sweep on every page a person reads (Markdown, HTML) of the
+    #: registry; a swept one on its scripts and manifests too. One that is
+    #: not swept names a page's own structure (a JSON body, a roadmap
+    #: header), which in a manifest is another package's version.
     swept: bool = False
     #: Where on a page a match is a stamp, if not everywhere: in code
     #: (`in_code_scope`), or outside it (`outside_code_scope`).
@@ -171,7 +177,7 @@ STAMP_SHAPES: "dict[str, StampShape]" = {
         ),
         stamp_shape("ts_sdk_banner", WORKSPACE, r"(?m)^\*\*v{V}\*\*", "`**vX.Y.Z**` banner", "**v{V}**"),
         stamp_shape("applies_to_core", WORKSPACE, r"Applies to:[ \t]*velesdb-core[ \t]+{V}", "`Applies to: velesdb-core X.Y.Z` footer", "Applies to: velesdb-core {V}", swept=True),
-        stamp_shape("wasm_cdn_url", WORKSPACE, r"@wiscale/velesdb-wasm@{V}/", "`@wiscale/velesdb-wasm@X.Y.Z/` CDN URL", "https://unpkg.com/@wiscale/velesdb-wasm@{V}/velesdb_wasm.js", swept=True),
+        stamp_shape("wasm_cdn_url", WORKSPACE, r"(?<=/)@wiscale/velesdb-wasm@{V}(?![\w.+-])", "`.../@wiscale/velesdb-wasm@X.Y.Z` CDN URL, a path after it or none", "https://unpkg.com/@wiscale/velesdb-wasm@{V}/velesdb_wasm.js", swept=True),
         stamp_shape("doc_health_snippet", WORKSPACE, r'"version":[ \t]*"{V}"', '`"version": "X.Y.Z"` response body', '{"status": "ok", "version": "{V}"}'),
         stamp_shape("deb_download_tag", WORKSPACE, r"cyberlife-coder/VelesDB/releases/download/v{V}/", "`releases/download/vX.Y.Z/` URL", "https://github.com/cyberlife-coder/VelesDB/releases/download/v{V}/"),
         stamp_shape("deb_asset", WORKSPACE, r"\bvelesdb-{V}-amd64\.deb\b", "`velesdb-X.Y.Z-amd64.deb` asset", "sudo dpkg -i velesdb-{V}-amd64.deb"),
@@ -354,10 +360,10 @@ def _covered(span: "tuple[int, int]", owned: "tuple[tuple[int, int], ...]") -> b
 
 
 def _shape_claim(shape: StampShape) -> VersionClaim:
-    """The docs freshness guard's claim of a swept shape: its table pattern, read as a stamp."""
+    """The docs freshness guard's claim of a shape: its table pattern, read as a stamp."""
     return VersionClaim(
         shape.name.replace("_", "-"), shape.train, shape.pattern, exact=shape.exact, description=shape.description,
-        allow_historical=True, stamp=True, reader=lambda text, _rel: shape_matches(shape, text),
+        allow_historical=True, stamp=True, reader=lambda text, _rel: shape_matches(shape, text), scripts=shape.swept,
     )
 
 
@@ -376,11 +382,11 @@ def _pin_claim(name: str, train: str, description: str) -> VersionClaim:
     """An install command that pins a package of `train`: a stamp in its own shape (review r8 N5), read
     as a command (review r9 L-a) on every page the guard sweeps; `doc_install_pins` is the one reader."""
     return VersionClaim(name, train, COMMAND_RE, exact=True, description=description, allow_historical=True, stamp=True,
-                        reader=lambda text, _rel: [pin for pin in install_pins(text) if pin.train == train])
+                        reader=lambda text, rel: [pin for pin in install_pins(text, page_kind(rel) != MARKDOWN) if pin.train == train])
 
 
 VERSION_CLAIMS: "tuple[VersionClaim, ...]" = (
-    *(_shape_claim(shape) for shape in STAMP_SHAPES.values() if shape.swept),
+    *(_shape_claim(shape) for shape in STAMP_SHAPES.values()),
     _footer_claim(WORKSPACE),
     _footer_claim(MEMORY),
     VersionClaim(
@@ -411,6 +417,7 @@ VERSION_CLAIMS: "tuple[VersionClaim, ...]" = (
         re.compile(r"\bpublished\s+v(?P<version>\d+\.\d+\.\d+)\s+packages?\b", re.IGNORECASE),
         exact=True,
         description="published VelesDB package version in prose",
+        prose=True,
     ),
     VersionClaim(
         "prose-core-version",
@@ -426,6 +433,7 @@ VERSION_CLAIMS: "tuple[VersionClaim, ...]" = (
         exact=True,
         description="current VelesDB product version in prose",
         allow_historical=True,
+        prose=True,
     ),
     VersionClaim(
         "prose-memory-version",
@@ -438,10 +446,25 @@ VERSION_CLAIMS: "tuple[VersionClaim, ...]" = (
         exact=True,
         description="current velesdb-memory product version in prose",
         allow_historical=True,
+        prose=True,
     ),
     _pin_claim("install-command-core", WORKSPACE, "install command pinning a workspace package"),
     _pin_claim("install-command-memory", MEMORY, "install command pinning a memory-train package"),
 )
+
+
+def page_claims(kind: str, stamps_only: bool = False) -> "list[VersionClaim]":
+    """The claims read on a page of `kind`: every stamp shape and pin of both
+    trains on every page a person reads (a shape that is not swept stays off
+    scripts and manifests), and the prose claims on a Markdown page (unless
+    `stamps_only`)."""
+    return [claim for claim in VERSION_CLAIMS if _reads(claim, kind, stamps_only)]
+
+
+def _reads(claim: VersionClaim, kind: str, stamps_only: bool) -> bool:
+    if claim.prose:
+        return kind == MARKDOWN and not stamps_only
+    return claim.scripts or kind != SCRIPT
 
 
 #: A version as the readers take it: its release parts (`X.Y.Z`, or the
@@ -532,13 +555,13 @@ def claim_matches(claim: VersionClaim, text: str, rel: str = "") -> list:
 def claim_is_historical(claim: VersionClaim, text: str, match, rel: str = "") -> bool:
     """Whether a claim's match names its version as history or a floor: a
     stamp shape by `stamp_is_current` (the marker or the floor grammar,
-    never a word around it), prose by its sentence; never for a claim that
-    admits no history."""
-    if not claim.allow_historical:
-        return False
+    never a word around it); any other claim by the marker on its line of
+    a Markdown page, then, for one that admits history in words, by its sentence."""
     if claim.stamp:
-        return not stamp_is_current(text, match, rel)
-    return is_historical_version_reference(text, match)
+        return claim.allow_historical and not stamp_is_current(text, match, rel)
+    if page_kind(rel) == MARKDOWN and is_marked_history(text, match.start("version")):
+        return True
+    return claim.allow_historical and is_historical_version_reference(text, match)
 
 
 def false_claim(claim: VersionClaim, text: str, match: "re.Match[str]", actual: str, rel: str = "") -> bool:
@@ -592,7 +615,7 @@ def _above_refusals(text: str, stamps: "list[tuple[str, object]]", versions: "di
 def _marker_refusals(number: int, held: "list[tuple[str, str]]", versions: "dict[str, str | None]") -> "list[str]":
     """Why the marker on line `number`, over the stamps `held` there, is refused, if it is."""
     if not held:
-        return [f"{number}: the history marker holds no stamp shape; remove it"]
+        return [f"{number}: the history marker holds no stamp shape, pin or version claim; remove it"]
     return [
         f"{number}: the history marker marks the current version {version} as history; "
         "a line at the current version is a stamp"
@@ -635,10 +658,16 @@ def history_marks(text: str, rel: str, versions: "dict[str, str | None]") -> "tu
     return _markdown_marks(text, rel, versions)
 
 
+def _versions_at(text: str, rel: str, stamps: "list[tuple[str, object]]") -> "list[tuple[str, int, str]]":
+    """(train, offset, version) of each stamp of a page and of each version a claim in words names."""
+    worded = [(claim.crate, m) for claim in VERSION_CLAIMS if not claim.stamp for m in claim_matches(claim, text, rel)]
+    return [(train, m.start("version"), m.group("version")) for train, m in stamps + worded]
+
+
 def _markdown_marks(text: str, rel: str, versions: "dict[str, str | None]") -> "tuple[list[int], list[str]]":
     """`history_marks` on a Markdown page, where the marker is read."""
     stamps = _stamps(text, rel)
-    at = [(train, m.start("version"), m.group("version")) for train, m in stamps]
+    at = _versions_at(text, rel, stamps)
     marked, refusals = [], []
     for number, start, end, outside in _marked_lines(text):
         held = [(train, version) for train, where, version in at if start <= where <= end]

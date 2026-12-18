@@ -9,11 +9,17 @@ exactly this.
 
 Two modes:
 
-  * structural (always): every `Applies to: velesdb-core X.Y.Z` footer in
-    a Markdown file must equal the workspace version in the root
-    Cargo.toml, so a half-bumped tree is caught on either branch.
-  * diff-scoped (--base REF): the stamps of a Markdown page (CHANGELOGs
-    excluded — they are governed by check-changelog-zones.py) are written by
+  * structural (always): every stamp shape and every install pin of both
+    trains, on every page of the registry `bump_version.stamp_pages`, agrees
+    with the manifest that owns it, as the docs freshness guard reads it
+    (`registry_violations`): a stale or a future version is refused on any
+    page, a line marked as history included when it is above the current
+    version, so a half-bumped tree is caught on either branch. History has
+    one owner, the `<!-- veles:history -->` marker on the line: no file-name
+    list exempts a page.
+  * diff-scoped (--base REF): the stamps of a Markdown page of the registry
+    (CHANGELOGs are not in it — they are governed by
+    check-changelog-zones.py) are written by
     a bumper, and only a bumper: `scripts/bump_version.py` for the workspace
     train, `scripts/bump_version.py --memory` for the memory train. A stamp
     is a line in a stamp's shape, found by the bumpers' own locators: a line
@@ -42,7 +48,8 @@ Two modes:
     stamp, or a stale current claim in prose, is refused wherever it stands,
     on a page the diff does not touch too. A page that is renamed adds no
     stamp; one rewritten past the similarity git pairs names by reads as a
-    new page.
+    new page. A line the head marks as history, unchanged but for the
+    marker, is not an edit of its stamp: the marker guard judges it.
 
 Also refuses a hardcoded `X.Y.Z` literal inside a `contains(...)` assertion
 in Rust test files — the serve_tests.rs "8.1.0" that failed the back-merge
@@ -65,7 +72,8 @@ from typing import NamedTuple
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from git_paths import git_fields, tracked_paths  # noqa: E402  (a sibling module, not a package)
+from doc_sources import read_page, train_versions  # noqa: E402  (a sibling module, not a package)
+from git_paths import git_fields, tracked_paths  # noqa: E402
 from utf8_console import utf8_streams  # noqa: E402
 
 #: The version is a dotted triple that is not part of a longer dotted run:
@@ -106,9 +114,6 @@ PROBES = (("0.0.0", datetime.date(1970, 1, 1)), ("1.1.1", datetime.date(2000, 2,
 SOME_DAY = datetime.date(2000, 1, 1)
 MANIFEST_VERSION_RE = re.compile(r'^version\s*=\s*"([^"]+)"', re.M)
 HARDCODED_VERSION_ASSERT_RE = re.compile(r'\.contains\(\s*"(\d+\.\d+\.\d+)"\s*\)')
-VERSIONED_MD_EXCLUDE = re.compile(r"(^|/)CHANGELOG\.md$")
-
-
 def declared_version(manifest: str) -> str | None:
     """The first `version = "…"` of a manifest's text."""
     m = MANIFEST_VERSION_RE.search(manifest)
@@ -122,43 +127,17 @@ def workspace_version(root: Path) -> str | None:
     return declared_version(cargo.read_text(encoding="utf-8"))
 
 
-MIGRATION_DOC_EXCLUDE = re.compile(r"(^|/)MIGRATION_[^/]*\.md$")
-
-
 def _tracked(root: Path, pattern: str) -> list[str]:
     """The paths matching `pattern` git tracks or would (`git_paths.tracked_paths`)."""
     return tracked_paths(root, pattern)
 
 
-def iter_markdown(root: Path) -> list[Path]:
-    files: list[Path] = []
-    for rel in _tracked(root, "*.md"):
-        if VERSIONED_MD_EXCLUDE.search(rel) or MIGRATION_DOC_EXCLUDE.search(rel):
-            continue
-        files.append(root / rel)
-    return files
-
-
-def footer_violations(root: Path, expected: str | None) -> list[str]:
-    """Every current `Applies to: velesdb-core` footer of a Markdown page must
-    match the workspace version: the table's shape, read as every tool reads
-    it (a floor and a line marked as history are not current)."""
-    if expected is None:
-        return []
-    claims = BUMPER.load_claims()
-    violations: list[str] = []
-    for path in iter_markdown(root):
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        violations += [
-            f"{path.relative_to(root)}:{text.count(chr(10), 0, m.start()) + 1}: footer says velesdb-core "
-            f"{m.group('version')} but workspace version is {expected}"
-            for m in claims.current_stamps("applies_to_core", text, path)
-            if m.group("version") != expected
-        ]
-    return violations
+def registry_violations(root: Path) -> list[str]:
+    """Every stamp and pin of both trains, on every page of the registry,
+    that the docs freshness guard's one reader refuses: a current one its
+    manifest does not hold, and any one above its train's version (a marked
+    line or a floor included). No page is skipped by its name."""
+    return BUMPER.load_guard().guard_versions(root, stamps_only=True)[0]
 
 
 ASSERT_ALLOWLIST = Path("scripts/version-stamp-assert-allowlist.txt")
@@ -523,12 +502,24 @@ def _not_written(verdict: Verdict) -> str:
 def page_violations(root: Path, base: str, names: "tuple[str, ...]", verdict: Verdict, swept: "set[str]") -> "list[str]":
     """The refusals of one page: every stamp the diff leaves as no bumper writes it."""
     page = _page(root, names, swept)
-    now = (root / names[-1]).read_text(encoding="utf-8")
+    now = read_page(root / names[-1])
     return [
         f"{names[-1]}: edits a version stamp: {line.strip()!r} — {why}. A stamp is the line a bumper writes "
         "(scripts/bump_version.py, `--memory` for the memory train), never one set by hand"
-        for line, why in page_refusals(page, _base_text(root, base, names[0]), now, verdict)
+        for line, why in page_refusals(page, adopt_markers(_base_text(root, base, names[0]), now), now, verdict)
     ]
+
+
+def adopt_markers(base_text: str, now_text: str) -> str:
+    """The base page with each line the head marks as history, unchanged but for the marker, marked too.
+
+    Marking a line is not an edit of its stamp: the line leaves the bumpers'
+    sweep for the marker's, and the marker guard (`history_marker_violations`)
+    judges it, refusing a marker on a current or future version.
+    """
+    marker = f" {BUMPER.load_claims().HISTORY_MARKER}"
+    unmarked = {line.replace(marker, ""): line for line in now_text.split("\n") if marker in line}
+    return "\n".join(unmarked.get(line, line) for line in base_text.split("\n"))
 
 
 def bump_command(train: str, version: str) -> str:
@@ -654,14 +645,10 @@ def history_marker_violations(root: Path) -> "tuple[list[str], list[str]]":
     release that has not run.
     """
     claims = BUMPER.load_claims()
-    memory = root / OWNING_MANIFESTS[MEMORY]
-    versions = {
-        claims.WORKSPACE: workspace_version(root),
-        claims.MEMORY: declared_version(memory.read_text(encoding="utf-8")) if memory.is_file() else None,
-    }
+    versions = train_versions(root)
     marked, violations = [], []
     for rel in BUMPER.stamp_pages(root):
-        lines, refusals = claims.history_marks((root / rel).read_text(encoding="utf-8"), rel, versions)
+        lines, refusals = claims.history_marks(read_page(root / rel), rel, versions)
         marked += [f"{rel}:{number}" for number in lines]
         violations += [f"{rel}:{refusal}" for refusal in refusals]
     return marked, violations
@@ -671,8 +658,9 @@ def diff_violations(root: Path, base: str) -> list[str]:
     verdict = owning_versions(root, base)
     swept = BUMPER.swept_pages(root)
     violations: list[str] = target_violations(root, base)
+    registry = BUMPER.stamp_pages(root)
     for names in changed_pages(root, base):
-        if not VERSIONED_MD_EXCLUDE.search(names[-1]):
+        if names[-1] in registry:
             violations += page_violations(root, base, names, verdict, swept)
     return violations + stale_violations(root, verdict, swept)
 
@@ -689,7 +677,7 @@ def main(argv: "list[str] | None" = None) -> int:
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve()
-    violations = footer_violations(root, workspace_version(root))
+    violations = registry_violations(root)
     violations += hardcoded_assert_violations(root)
     marked, refused = history_marker_violations(root)
     violations += refused

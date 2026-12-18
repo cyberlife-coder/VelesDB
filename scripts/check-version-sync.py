@@ -715,6 +715,15 @@ def _compare_targets(
             )
 
 
+def registry_violations(root: Path) -> list[str]:
+    """Every stamp and pin of both trains, on every page of the registry, the
+    docs freshness guard's one reader refuses (`guard_versions`): the sync
+    check reads no page by a list of its own beyond its targets."""
+    import bump_version  # noqa: PLC0415  (a sibling that loads this one: imported when used)
+
+    return bump_version.load_guard().guard_versions(root, stamps_only=True)[0]
+
+
 def run(root: Path, check_memory_registries: bool = False) -> int:
     expected = _read_cargo_version(root)
     print(f"Workspace version (Cargo.toml): {expected}")
@@ -729,6 +738,10 @@ def run(root: Path, check_memory_registries: bool = False) -> int:
     memory_expected = _read_memory_crate_version(root)
     print(f"\nvelesdb-memory version (crates/velesdb-memory/Cargo.toml): {memory_expected}")
     _compare_targets(root, MEMORY_TARGETS, memory_expected, mismatches)
+
+    pages = registry_violations(root)
+    print(f"\nEvery page of the registry, every stamp and pin of both trains: {len(pages)} refused")
+    mismatches += pages
 
     if mismatches:
         print("\nVersion mismatch(es) detected:")

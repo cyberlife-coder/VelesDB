@@ -211,8 +211,8 @@ class PrecedenceTests(unittest.TestCase):
 
     def test_on_every_real_page_prose_and_owned_spans_are_disjoint(self):
         prose = [claim for claim in claims.VERSION_CLAIMS if not claim.stamp]
-        for path in GUARD.scanned_doc_files(ROOT):
-            rel, text = path.relative_to(ROOT).as_posix(), path.read_text(encoding="utf-8")
+        for rel in GUARD.scanned_pages(ROOT):
+            text = (ROOT / rel).read_text(encoding="utf-8")
             owned = claims.owned_spans(text, rel)
             for claim in prose:
                 for m in claims.claim_matches(claim, text, rel):
@@ -237,7 +237,7 @@ class OneWriterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             repo = StampRepo(directory, {SWEPT: PAGE})
             repo.write({SWEPT: page})
-            self.assertEqual(mod.footer_violations(repo.root, "8.2.0"), [])
+            self.assertEqual(mod.registry_violations(repo.root), [])
 
 
 class AboveTheCurrentVersionTests(unittest.TestCase):

@@ -1778,20 +1778,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `check-version-sync.py` reads every shape but the two memory sweeps
   (`applies_to_memory`, `memory_git_tag`) and the two workspace stamps
   only the sweep carries (`workspace_stamp`, `workspace_major`); the docs
-  freshness guard reads the swept shapes (`applies_to_core`,
-  `wasm_cdn_url`, `applies_to_memory`, `node_readme_crate`,
-  `node_readme_npm`, `memory_git_tag`, `workspace_stamp`,
-  `workspace_major`, `last_updated_core`, `last_updated_memory`) as
-  claims, and
-  every other shape only to keep prose claims off its spans; the stamp
-  guard reads every shape through the bumpers' rules, and for the marker
-  and the floor. A line in one is current except a
+  freshness guard reads every shape as a claim on every page of the
+  registry a person reads (Markdown, html), and the swept ones
+  (`applies_to_core`, `wasm_cdn_url`, `applies_to_memory`,
+  `node_readme_crate`, `node_readme_npm`, `memory_git_tag`,
+  `workspace_stamp`, `workspace_major`, `last_updated_core`,
+  `last_updated_memory`) on its scripts and manifests too, where the others
+  would read another package's version; the stamp guard reads every shape
+  through the bumpers' rules, and for the marker and the floor. A line in one is current except a
   floor, known by the grammar at its version (`X or later`, `X+`, `>= X`,
   `at least X`), and a line marked `<!-- veles:history -->`, which a page
   writes outside code where it names an older release on purpose. The
   stamp guard prints each marked line (`path:line`) and refuses a marker on
-  a line at the current version, on one that holds no stamp shape, and a
-  marker inside code on a line that holds a stamp (a reader would copy it).
+  a line at the current version, on one that holds no stamp shape, pin or
+  version claim, and a marker inside code on a line that holds a stamp (a
+  reader would copy it).
   A `velesdb-memory-vX.Y.Z` tag is a stamp only in code: a `git` command
   that checks it out, switches to it, clones, fetches it or adds a worktree
   on it (options, `-C`, `tags/` and a continuation included), `gh release
@@ -1813,13 +1814,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   table holds every such span of a page a person reads (the footers,
   labels, headers and banners, the response bodies, the wasm CDN URL, the
   `.deb` asset and its release URL, the roadmap header, the memory cadence
-  lines); a crate README's footer and the shapes a prose claim could match
-  are read and written on every page the docs freshness guard sweeps. The
+  lines); each of them and a crate README's footer are read and written on
+  every page of the registry a person reads, the swept ones on its scripts
+  and manifests too. The
   install reader reads the memory train's installs (`cargo install
   velesdb-memory@X.Y.Z`, `npm install @wiscale/velesdb-memory-node@X.Y.Z`)
   against the memory crate (`install-command-memory`), and `cargo add` and
   `npm install` besides. A floor or a marked line above the current version
   of its train is refused by the stamp guard on every shape and pin.
+- **History has one owner, the marker; no version above the current one
+  ships on any page** (tooling, 2026-12-18). History was still decided by
+  file-name lists: the docs freshness guard skipped `MIGRATION_v*` pages,
+  `docs/quickstart/timing-results.md`, a dated benchmark report and
+  `docs/archive`, the stamp guard's structural mode skipped every
+  `MIGRATION_*.md` page, and both read a page no list named for one train's
+  footer at most: a future `Applies to: velesdb-core 9.9.9` in a migration
+  guide, a `pip install velesdb==9.9.9` in the timing report or a new
+  `examples/*/README.md` shipped with every guard green, as did a stale
+  `docker pull` in a DX script, a memory pin in the Rust scenario, an
+  `npm install` or a CDN URL without a path in the wasm demo. The lists are
+  gone. The docs freshness guard sweeps every page of the registry, the
+  one reader of every stamp shape and install pin of both trains there
+  (prose claims on its Markdown pages), and the stamp guard in both modes
+  and `check-version-sync.py` refuse what it refuses; the bumpers write the
+  same set. A line that names an older release on purpose carries
+  `<!-- veles:history -->`, a line of prose or a dependency pin's included,
+  as the migration guides' footers and the timing report's measured
+  commands now do; nothing above the current version of its train is
+  history, marked or not. Marking such a line is no edit of its stamp in
+  the stamp guard's diff mode: the marker guard judges it.
 - **One registry of the pages that carry stamps; the history marker is
   Markdown only** (tooling, 2026-12-18). The stamp guard read the history
   marker on tracked Markdown pages only, while `check-version-sync.py` and
@@ -1828,11 +1851,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/dx-timing/scenario_rust.sh`, marked `<!-- veles:history -->`,
   passed every guard and was left by the release. `stamp_pages` in
   `scripts/bump_version.py` is now the one list of the pages that carry
-  stamps (every tracked Markdown page but a CHANGELOG, and every page of a
-  `*TARGETS` table), each with its kind (`page_kind`: markdown, html or
-  script). The stamp guard reads every page of it for the marker and runs
-  both bumpers over every page of it; the sync check and the bumpers read
-  and write with the kind it gives. On an html or a script page every stamp
+  stamps (every Markdown page git tracks, or would: untracked, not ignored,
+  but a CHANGELOG; and every page of a `*TARGETS` table), each with its kind
+  (`page_kind`: markdown, html or script). The stamp guard reads every page
+  of it for the marker and runs both bumpers over every page of it; the
+  sync check and the bumpers read and write with the kind it gives. On an html or a script page every stamp
   and pin is current, a floor word changes nothing, and a marker is refused
   by name.
 - **The memory train has a bumper: `bump_version.py --memory X.Y.Z`**

@@ -49,11 +49,11 @@ the number of places it changed:
   Dockerfile label, a `__version__` string, the stamp of a page. That list is
   the owner, and the place to read the files: this page used to copy ten of its
   entries under a sentence that read as all of them;
-- the version claims about the engine in the pages the docs freshness guard
-  sweeps. The script loads the guard and asks it for the pages
-  (`scanned_doc_files` in
-  [`scripts/check-doc-freshness.py`](../../scripts/check-doc-freshness.py)), so
-  the two cannot disagree on the set. It asks the guard which claims are
+- the version claims about the engine on every page of the registry
+  (`stamp_pages`, see "Which pages carry stamps" below), the set the docs
+  freshness guard
+  ([`scripts/check-doc-freshness.py`](../../scripts/check-doc-freshness.py))
+  sweeps, so the two cannot disagree on it. It asks the guard which claims are
   current, too: a version a sentence of prose frames as history (`since`,
   `fixed in`) or states as a minimum (`X or later`, `at least X`, `>= X`) is
   true at every later release, and the script leaves it as it is. A line in
@@ -175,8 +175,9 @@ each tool that reads a shape takes that span.
 `STAMP_SHAPES`:
 
 - `bump_version.py` writes every workspace shape on the pages of its
-  targets, and the swept ones on every page the docs freshness guard
-  sweeps; `bump_version.py --memory` does the same for the memory shapes.
+  targets and on every page of the registry a person reads (Markdown,
+  html), and the swept ones on its scripts and manifests too;
+  `bump_version.py --memory` does the same for the memory shapes.
 - `check-version-sync.py` reads, on the pages of its targets:
   `md_version_label`, `doc_toml_header`, `doc_guide_version_header`,
   `md_title_version`, `ts_sdk_banner`, `applies_to_core`, `wasm_cdn_url`,
@@ -184,17 +185,19 @@ each tool that reads a shape takes that span.
   `roadmap_current`, `node_readme_crate`, `node_readme_npm`,
   `memory_cadence`, `roadmap_memory_line`, `release_memory_cadence`,
   `last_updated_core`, `last_updated_memory`; and each crate README footer.
-- The docs freshness guard reads, as claims on every page it sweeps, the
-  swept shapes `applies_to_core`, `wasm_cdn_url`, `applies_to_memory`,
-  `node_readme_crate`, `node_readme_npm`, `memory_git_tag`,
-  `workspace_stamp`, `workspace_major`, `last_updated_core`,
-  `last_updated_memory`, each crate
-  README footer and the install pins; every other shape only to keep prose
-  claims off its spans.
-- `check-version-stamps.py` reads every shape and pin for the marker and
-  the floor above the current version, the `Applies to: velesdb-core`
-  footers in its structural mode, and every rule of both bumpers in diff
-  mode.
+- The docs freshness guard reads, as claims on every page of the
+  registry a person reads, every shape of the table and each crate README
+  footer; on a script or a manifest, the swept shapes `applies_to_core`,
+  `wasm_cdn_url`, `applies_to_memory`, `node_readme_crate`,
+  `node_readme_npm`, `memory_git_tag`, `workspace_stamp`, `workspace_major`,
+  `last_updated_core` and `last_updated_memory` (the others name a page's
+  own structure, such as a JSON body, which in a manifest is another
+  package's version); and the install pins of both trains on every page.
+- `check-version-stamps.py`, in its structural mode, and
+  `check-version-sync.py` refuse what that one reader refuses on every page
+  of the registry, stamps and pins only; the stamp guard reads every shape
+  and pin for the marker and the floor above the current version too, and
+  every rule of both bumpers in diff mode.
 
 A line in one of these shapes is
 current, whatever words surround it: a qualifier before it (`Since 8.0`,
@@ -211,11 +214,15 @@ current in two cases only, and the release leaves it in both:
 
 **Which pages carry stamps.** One registry, `stamp_pages` in
 [`scripts/bump_version.py`](../../scripts/bump_version.py), lists them:
-every Markdown page git tracks but a CHANGELOG, and every page of a
-`*TARGETS` table, each with its kind (`page_kind` in
-`scripts/doc_version_claims.py`: markdown, html or script). The stamp guard
-reads every page of it, and the sync check and the bumpers read and write
-their targets with the kind it gives. The history marker and the floor are
+every Markdown page git tracks, or would (untracked, not ignored), but a
+CHANGELOG, and every page of a `*TARGETS` table, each with its kind
+(`page_kind` in `scripts/doc_version_claims.py`: markdown, html or script).
+The docs freshness guard sweeps every page of it and the bumpers write every
+page of it; the stamp guard and the sync check refuse what the sweep
+refuses there. No file-name list exempts a page: a migration guide, an
+archived page, a dated timing or benchmark report is read like any page,
+and the line that names an older release carries the marker. Nothing above
+the current version of its train is history, marked or not. The history marker and the floor are
 Markdown only: on an html page (the wasm demo's CDN URLs) or a script (the
 DX timing scripts' `cargo add`, a Dockerfile label) every stamp and pin is
 current, and a marker there is refused by name. A stale CDN fallback or
@@ -224,7 +231,9 @@ current, and a marker there is refused by name. A stale CDN fallback or
 On a Markdown page the marker is the author's word, so the stamp guard
 prints each marked line (`path:line`), and refuses a marker on a line whose
 stamp is at the current version of its train, on a line that holds no shape
-of the table, and a marker inside code on a line that holds a stamp. It
+of the table, pin or version claim, and a marker inside code on a line that
+holds a stamp. A marked line of prose, a sentence that names an older
+release, is history to every reader, a dependency pin's line too. It
 refuses a floor or a marked line above the current version of its train
 too, on every shape and pin of a Markdown page: it names a release that has
 not run. A

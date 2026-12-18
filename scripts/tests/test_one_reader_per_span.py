@@ -62,15 +62,18 @@ class InTheTableTests(unittest.TestCase):
 
 
 def unread_spans() -> "list[str]":
-    """Each span of a shape, on a Markdown page the sweep or the sync check reads,
-    that neither reads: a swept shape on a swept page, or a format of the sync
-    check's targets on that page whose rule writes the shape."""
+    """Each span of a shape, on a page the sweep or the sync check reads, that
+    neither reads: a shape names a span on every page a person reads (Markdown,
+    HTML), and a swept one on a script or a manifest too; the sweep reads each
+    of those on its pages, the sync check the formats of its targets whose rule
+    writes the shape."""
     targets = [*SYNC.TARGETS, *SYNC.MINOR_TARGETS, *SYNC.MEMORY_TARGETS]
     swept = bump.swept_pages(ROOT)
     found = []
-    for rel in sorted(swept | {rel for rel, _fmt in targets if rel.endswith(".md")}):
+    for rel in sorted(swept | {rel for rel, _fmt in targets if (ROOT / rel).is_file()}):
         formats = [fmt for page, fmt in targets if page == rel]
-        unread = [shape for shape in claims.STAMP_SHAPES.values() if not _read(shape, rel in swept, formats)]
+        named = [shape for shape in claims.STAMP_SHAPES.values() if shape.swept or claims.page_kind(rel) != claims.SCRIPT]
+        unread = [shape for shape in named if not _read(shape, rel in swept, formats)]
         found += _spans(rel, unread)
     return found
 
@@ -83,7 +86,7 @@ def _spans(rel: str, shapes: "list[claims.StampShape]") -> "list[str]":
 
 def _read(shape: "claims.StampShape", swept: bool, formats: "list[str]") -> bool:
     """Whether a tool reads `shape` on a page: the sweep, or a sync target format whose rule writes it."""
-    if shape.swept and swept:
+    if swept:
         return True
     return any(fmt == shape.name or shape.name in bump.SHAPE_RULES.get(fmt, ()) for fmt in formats)
 

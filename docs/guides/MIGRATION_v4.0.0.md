@@ -1,6 +1,6 @@
-# Migrating to VelesDB 4.0.0
+# Migrating to VelesDB 4.0.0 <!-- veles:history -->
 
-VelesDB 4.0.0 is a **hardening + API-cleanup** release. Most of it is additive,
+VelesDB 4.0.0 is a **hardening + API-cleanup** release. Most of it is additive, <!-- veles:history -->
 but it is versioned **4.0.0 (MAJOR)** because of one removed Rust core API and
 several client-observable changes.
 
@@ -127,4 +127,4 @@ raising anything.
 
 ---
 
-Last updated: 2026-08-08 · Applies to: velesdb-core 4.3.0
+Last updated: 2026-08-08 · Applies to: velesdb-core 4.3.0 <!-- veles:history -->

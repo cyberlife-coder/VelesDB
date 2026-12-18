@@ -212,6 +212,15 @@ RULE_FOR_CLAIM = {
     "workspace-stamp": "swept_shapes",
     "workspace-major": "swept_shapes",
     "last-updated-core": "swept_shapes",
+    "md-version-label": "swept_shapes",
+    "doc-toml-header": "swept_shapes",
+    "doc-guide-version-header": "swept_shapes",
+    "md-title-version": "swept_shapes",
+    "ts-sdk-banner": "swept_shapes",
+    "doc-health-snippet": "swept_shapes",
+    "deb-download-tag": "swept_shapes",
+    "deb-asset": "swept_shapes",
+    "roadmap-current": "swept_shapes",
     "cargo-pin-core": "cargo_dep_pin",
     "published-packages-core": "published_packages_core",
     "prose-core-version": "prose_core_version",
@@ -228,6 +237,9 @@ MEMORY_RULE_FOR_CLAIM = {
     "memory-git-tag": "swept_shapes_memory",
     "last-updated-memory": "swept_shapes_memory",
     "crate-footer-memory": "swept_shapes_memory",
+    "memory-cadence": "swept_shapes_memory",
+    "roadmap-memory-line": "swept_shapes_memory",
+    "release-memory-cadence": "swept_shapes_memory",
     "cargo-pin-memory": "cargo_dep_pin_memory",
     "prose-memory-version": "prose_memory_version",
     "install-command-memory": "install_command_memory",
@@ -462,11 +474,13 @@ def _bump_crate_footer(text: str, bump: _Bump) -> "tuple[str, int]":
 
 
 def _bump_swept_shapes(train: str) -> "Callable[[str, _Bump], tuple[str, int]]":
-    """The sweep's rule of the shapes of `train` a page holds that are swept:
-    the shapes a prose claim could match, written on every page the docs
-    freshness guard reads them on."""
+    """The sweep's rule of the shapes of `train` a page holds: every one on a
+    page a person reads, the swept ones on a script or a manifest, as the
+    docs freshness guard reads them (`StampShape.swept`)."""
     def rewrite(text: str, bump: _Bump) -> "tuple[str, int]":
-        shapes = tuple(shape for shape in load_claims().page_shapes(bump.path.as_posix()) if shape.swept and shape.train == train)
+        claims = load_claims()
+        person = claims.page_kind(bump.path.as_posix()) != claims.SCRIPT
+        shapes = tuple(shape for shape in claims.page_shapes(bump.path.as_posix()) if (shape.swept or person) and shape.train == train)
         return _write_shapes(text, shapes, bump)
 
     return rewrite
@@ -572,7 +586,7 @@ def stamp_pages(root: Path) -> "dict[str, str]":
     them (the history marker, a floor or a marked line above the current
     version, the bumpers' idempotence); the sync check reads its targets and
     the bumpers write theirs, each with the kind this registry gives, and the
-    docs freshness guard sweeps a subset of its Markdown pages."""
+    docs freshness guard sweeps every one of them."""
     sync = load_version_sync()
     tables = [*TARGETS, *memory_targets(), *sync.TARGETS, *sync.MINOR_TARGETS, *sync.MEMORY_TARGETS]
     pages = set(tracked_paths(root, "*.md")) | {rel for rel, _fmt in tables if (root / rel).is_file()}
@@ -580,8 +594,18 @@ def stamp_pages(root: Path) -> "dict[str, str]":
 
 
 def swept_pages(root: Path) -> "set[str]":
-    """The pages under `root`, as relative paths, that the docs freshness guard sweeps."""
-    return {path.relative_to(root).as_posix() for path in load_guard().scanned_doc_files(root)}
+    """The pages under `root`, as relative paths, that the docs freshness guard
+    sweeps: every page of the registry (docs round 20 item 37)."""
+    return set(stamp_pages(root))
+
+
+def _sweep_formats(formats: "tuple[str, ...]", names: "tuple[str, ...]") -> "list[str]":
+    """The formats of a sweep on the page known by `names`: the prose ones on a Markdown page only."""
+    claims = load_claims()
+    prosaic = {claim.name for claim in claims.VERSION_CLAIMS if claim.prose}
+    prose = {fmt for fmt, name in GUARD_CLAIM_FORMATS.items() if name in prosaic}
+    markdown = claims.page_kind(names[0]) == claims.MARKDOWN
+    return [fmt for fmt in formats if markdown or fmt not in prose]
 
 
 def page_formats(names: "tuple[str, ...]", swept: "set[str]") -> "list[str]":
@@ -592,13 +616,13 @@ def page_formats(names: "tuple[str, ...]", swept: "set[str]") -> "list[str]":
     rule added here is a line that guard holds, with nothing else to edit.
     """
     listed = [fmt for rel, fmt in TARGETS if rel in names]
-    return listed + (list(SWEPT_FORMATS) if swept.intersection(names) else [])
+    return listed + (_sweep_formats(SWEPT_FORMATS, names) if swept.intersection(names) else [])
 
 
 def memory_page_formats(names: "tuple[str, ...]", swept: "set[str]") -> "list[str]":
     """Every format the memory release applies to the page known by any of `names`."""
     listed = [fmt for rel, fmt in memory_targets() if rel in names]
-    return listed + (list(MEMORY_SWEPT_FORMATS) if swept.intersection(names) else [])
+    return listed + (_sweep_formats(MEMORY_SWEPT_FORMATS, names) if swept.intersection(names) else [])
 
 
 def release_rewrite(text: str, path: Path, formats: "list[str]", ver: str, date: "datetime.date") -> str:
@@ -674,12 +698,11 @@ def _swept(rule_for_claim: "dict[str, str]", enumerated: "set[tuple[str, str]]")
     Measured — that is exactly what kept docs/getting-started.md and
     SERVER_REST_TOUR.md red, both already listed under `doc_health_snippet`.
     """
-    guard = load_guard()
+    claims = load_claims()
     swept = []
-    for path in guard.scanned_doc_files(REPO_ROOT):
-        rel = path.relative_to(REPO_ROOT).as_posix()
-        text = path.read_text(encoding="utf-8")
-        for claim in guard.VERSION_CLAIMS:
+    for rel, kind in stamp_pages(REPO_ROOT).items():
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        for claim in claims.page_claims(kind):
             rule = rule_for_claim.get(claim.name)
             # Only a file with a CURRENT claim is a target: one holding nothing
             # but historical references would come back as a MISS.

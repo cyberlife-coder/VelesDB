@@ -693,6 +693,27 @@
           ]
         },
         {
+          "vector": "a future version on a migration guide, a page a file-name list once exempted from the sweep (review r13 M1)",
+          "files": {
+            "Cargo.toml": "[workspace.package]\nversion = \"5.0.0\"\n",
+            "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.12.0\"\n",
+            "docs/guides/MIGRATION_v4.0.0.md": "# Migrating\n\nLast updated: 2026-08-08 · Applies to: velesdb-core 9.9.9\n"
+          },
+          "accepts": {
+            "Cargo.toml": "[workspace.package]\nversion = \"5.0.0\"\n",
+            "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.12.0\"\n",
+            "docs/guides/MIGRATION_v4.0.0.md": "# Migrating\n\nLast updated: 2026-08-08 · Applies to: velesdb-core 4.3.0 <!-- veles:history -->\n"
+          },
+          "argv": [
+            "--guard",
+            "versions",
+            "--mode",
+            "strict",
+            "--root",
+            "{root}"
+          ]
+        },
+        {
           "vector": "an entry document designating a file that exists but is NOT tracked — the shape that hid CLAUDE.md, AGENTS.md and CORE_PREMIUM_SPLIT.md behind .git/info/exclude",
           "files": {
             "AGENTS.md": "# Entry\n\nRead the [boundary contract](docs/BOUNDARY.md) before any change.\n",
@@ -2043,6 +2064,21 @@
           "accepts": {
             "Cargo.toml": "version = \"8.2.0\"\n",
             "docs/GUIDE.md": "Last updated: 2026-11-11 - Applies to: velesdb-core 8.2.0\n"
+          },
+          "argv": [
+            "--root",
+            "{root}"
+          ]
+        },
+        {
+          "vector": "a future version on a migration guide, a page the structural mode once skipped by its name (review r13 M1)",
+          "files": {
+            "Cargo.toml": "version = \"8.2.0\"\n",
+            "docs/guides/MIGRATION_v4.0.0.md": "# Migrating\n\nLast updated: 2026-08-08 · Applies to: velesdb-core 9.9.9\n"
+          },
+          "accepts": {
+            "Cargo.toml": "version = \"8.2.0\"\n",
+            "docs/guides/MIGRATION_v4.0.0.md": "# Migrating\n\nLast updated: 2026-08-08 · Applies to: velesdb-core 4.3.0 <!-- veles:history -->\n"
           },
           "argv": [
             "--root",

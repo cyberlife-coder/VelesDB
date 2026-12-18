@@ -97,7 +97,7 @@ class WhoReadsWhichShapeTests(unittest.TestCase):
         swept = {name for name, shape in claims.STAMP_SHAPES.items() if shape.swept}
         unread = set(claims.STAMP_SHAPES) - sync_shapes()
         entry = " ".join(self.CHANGELOG.split())
-        self.assertIn("reads the swept shapes", entry)
+        self.assertIn("freshness guard reads every shape as a claim on every page of the registry a person reads", entry)
         for name in sorted(swept | unread):
             with self.subTest(name=name):
                 self.assertIn(f"`{name}`", entry)

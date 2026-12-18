@@ -34,6 +34,7 @@ def _load_script() -> types.ModuleType:
 
 
 cdf = _load_script()
+import doc_sources  # noqa: E402  (a sibling module, on the path once the guard is loaded)
 
 WORKSPACE_VERSION = "4.0.0"
 MEMORY_VERSION = "0.11.1"
@@ -326,16 +327,20 @@ class VersionGuardTests(FreshnessGuardTestCase):
                 self.write("docs/ALPHA.md", ALPHA_CLEAN.replace('"4.0"', pin, 1))
                 self.assertGuardFails("versions", "[cargo-pin-core]")
 
-    def test_archived_and_migration_docs_are_exempt(self) -> None:
+    def test_history_is_the_marker_on_the_line_never_the_file_name(self) -> None:
+        # An archive, a migration guide or an excerpt named like a changelog
+        # is read like any guide: no file-name list decides history (docs
+        # round 20 item 36). The line that names an older release on purpose
+        # carries the marker.
         stale = '```toml\nvelesdb-core = "1.7"\n```\n'
-        self.write("docs/archive/OLD_NOTES.md", stale)
-        self.write("docs/guides/MIGRATION_v1.7.md", stale)
-        self.write("docs/CHANGELOG_EXCERPT.md", stale + "\nLast updated: 2026-07-25\n")
-        self.assertGuardPasses("versions")
+        pages = ("docs/archive/OLD_NOTES.md", "docs/guides/MIGRATION_v1.7.md", "docs/CHANGELOG_EXCERPT.md", "docs/guides/TUNING.md")
+        for rel in pages:
+            self.write(rel, stale)
+        self.assertGuardFails("versions", *pages)
 
-        # ...but a normal guide with the same content is not exempt.
-        self.write("docs/guides/TUNING.md", stale)
-        self.assertGuardFails("versions", "docs/guides/TUNING.md")
+        for rel in pages:
+            self.write(rel, "velesdb-core 1.7 changed the format. <!-- veles:history -->\n")
+        self.assertGuardPasses("versions")
 
     def test_stale_published_package_version_in_prose_is_refused(self) -> None:
         self.write(
@@ -479,11 +484,11 @@ class VersionGuardTests(FreshnessGuardTestCase):
             "versions", "[prose-memory-version]", "velesdb-memory is 0.11.1"
         )
 
-    def test_frozen_timing_report_keeps_its_measured_package_versions(self) -> None:
-        self.write(
-            "docs/quickstart/timing-results.md",
-            "Measured with velesdb-core@1.14.2 and published v1.14.2 packages.\n",
-        )
+    def test_frozen_timing_report_keeps_its_measured_package_versions_once_marked(self) -> None:
+        line = "Measured with `cargo add velesdb-core@1.14.2` and published v1.14.2 packages."
+        self.write("docs/quickstart/timing-results.md", f"{line}\n")
+        self.assertGuardFails("versions", "docs/quickstart/timing-results.md")
+        self.write("docs/quickstart/timing-results.md", f"{line} <!-- veles:history -->\n")
         self.assertGuardPasses("versions")
 
 
@@ -506,6 +511,8 @@ class ModeTests(FreshnessGuardTestCase):
 
 
 class ManifestReaderTests(FreshnessGuardTestCase):
+    """The guard reads the manifests through `doc_sources.train_versions`, the one manifest reader."""
+
     def test_workspace_version_is_read_from_the_workspace_package_section(self) -> None:
         # A `[package] version` earlier in the file must not win over the
         # `[workspace.package]` one.
@@ -513,10 +520,14 @@ class ManifestReaderTests(FreshnessGuardTestCase):
             "Cargo.toml",
             '[package]\nversion = "9.9.9"\n\n[workspace.package]\nversion = "4.0.0"\n',
         )
-        self.assertEqual(cdf.read_workspace_version(self.tmp), "4.0.0")
+        self.assertEqual(doc_sources.train_versions(self.tmp)[doc_sources.WORKSPACE], "4.0.0")
+        self.assertGuardPasses("versions")
 
     def test_memory_version_is_read_from_its_own_manifest(self) -> None:
-        self.assertEqual(cdf.read_memory_version(self.tmp), MEMORY_VERSION)
+        self.assertEqual(doc_sources.train_versions(self.tmp)[doc_sources.MEMORY], MEMORY_VERSION)
+
+    def test_the_guard_keeps_no_reader_of_its_own(self) -> None:
+        self.assertFalse(hasattr(cdf, "read_workspace_version") or hasattr(cdf, "read_memory_version"))
 
 
 if __name__ == "__main__":
@@ -551,8 +562,7 @@ class RepositoryRootIsSweptTests(FreshnessGuardTestCase):
         Listing the pages is what left five of them out; the sweep globs.
         """
         self.write("BRAND_NEW_PAGE.md", f"Applies to: velesdb-core {WORKSPACE_VERSION}\n")
-        swept = {p.name for p in cdf.scanned_doc_files(self.tmp)}
-        self.assertIn("BRAND_NEW_PAGE.md", swept)
+        self.assertIn("BRAND_NEW_PAGE.md", cdf.scanned_pages(self.tmp))
 
     def test_a_changelog_is_historical_by_construction(self) -> None:
         """13 findings, all of them past releases — measured on the real tree.
@@ -562,7 +572,7 @@ class RepositoryRootIsSweptTests(FreshnessGuardTestCase):
         """
         self.write("CHANGELOG.md", "## 0.8.12\n\n```toml\nvelesdb-core = \"0.8.12\"\n```\n")
         self.assertGuardPasses("versions")
-        self.assertNotIn("CHANGELOG.md", {p.name for p in cdf.scanned_doc_files(self.tmp)})
+        self.assertNotIn("CHANGELOG.md", cdf.scanned_pages(self.tmp))
 
 
 class WorkspaceStampClaimTests(FreshnessGuardTestCase):
@@ -631,7 +641,7 @@ class ProductDirectoriesAreSweptTests(FreshnessGuardTestCase):
             "benchmarks/results/nested-report.md",
         ):
             self.write(rel, "# Page\n")
-        swept = {p.relative_to(self.tmp).as_posix() for p in cdf.scanned_doc_files(self.tmp)}
+        swept = cdf.scanned_pages(self.tmp)
         for rel in (
             "sdks/typescript/README.md",
             "integrations/langchain/README.md",
@@ -641,14 +651,15 @@ class ProductDirectoriesAreSweptTests(FreshnessGuardTestCase):
         ):
             self.assertIn(rel, swept)
 
-    def test_a_frozen_benchmark_report_keeps_its_measured_versions(self) -> None:
+    def test_a_frozen_benchmark_report_keeps_its_measured_versions_once_marked(self) -> None:
         # A dated benchmark report states the versions its numbers were taken
-        # under — same exemption mechanism as docs/quickstart/timing-results.md,
-        # pre-registered in VERSION_SCAN_EXCLUDED_FILES.
-        self.write(
-            "benchmarks/results/2026-08-16-memory-extraction-report.md",
-            "Measured with velesdb-core@1.14.2 and published v1.14.2 packages.\n",
-        )
+        # under: each such line carries the history marker, as in
+        # docs/quickstart/timing-results.md. No file-name list exempts it.
+        rel = "benchmarks/results/2026-08-16-memory-extraction-report.md"
+        line = "Measured with `cargo add velesdb-core@1.14.2` and published v1.14.2 packages."
+        self.write(rel, f"{line}\n")
+        self.assertGuardFails("versions", rel)
+        self.write(rel, f"{line} <!-- veles:history -->\n")
         self.assertGuardPasses("versions")
 
     def test_excluded_names_apply_in_the_new_dirs_too(self) -> None:

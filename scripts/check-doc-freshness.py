@@ -17,17 +17,20 @@ red on the current tree can be wired as a warning while the others block:
     never counts as a link to ``./FOO.md``.
 
 ``versions``
-    No hardcoded VelesDB version in the documentation contradicts the Cargo
-    manifests. Two sources of truth:
+    No version on a page of the tree contradicts the manifest that owns it.
+    Two sources of truth, read by ``doc_sources.train_versions``:
       * ``[workspace.package].version`` in ``Cargo.toml``      -> velesdb-core
       * ``version`` in ``crates/velesdb-memory/Cargo.toml``    -> velesdb-memory
-    Declarative and prose claim shapes are policed (see ``VERSION_CLAIMS``):
-    ``Applies to`` stamps, Cargo dependency pins, memory git-tag references,
-    published-package prose, and product versions presented as current.
+    The pages are the registry (``bump_version.stamp_pages``: the tracked
+    pages, and those git would track), every one of them, with no file-name
+    list: every stamp shape and every install pin of both trains is read on
+    each, and the prose claims (published-package prose, a product version
+    presented as current) on its Markdown pages (see ``VERSION_CLAIMS``).
     Dependency pins are allowed to be shorter than the full triple
     (``velesdb-core = "4.0"`` is fine for 4.0.0) but never to disagree.
     Explicitly historical prose (for example ``introduced in v1.2.0``) is
-    retained, while an unqualified old product version is refused.
+    retained, a line marked ``<!-- veles:history -->`` is history whatever
+    it holds, and nothing above the current version of its train is history.
 
 ``tracked``
     Every document an entry document designates is itself tracked by git. A
@@ -44,9 +47,9 @@ red on the current tree can be wired as a warning while the others block:
     directory would disarm the guard while CI stayed green.
 
 This script deliberately does NOT replace ``scripts/check-version-sync.py``:
-that one pins a curated list of files to exact readers for the release bump.
-This one is a broad sweep whose job is to catch a version claim in a file
-nobody thought to register.
+that one pins a curated list of files to exact readers for the release bump,
+and reports what this guard's version sweep refuses. This one is the reader
+of every page, so a version claim on a page nobody thought to name is read.
 
 Exit codes: 0 = all selected guards passed (or ran in ``--mode warn``),
 1 = at least one guard failed in strict mode, 2 = usage/IO error.
@@ -65,7 +68,8 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 
 # The claim shapes, and the reading of history and floors the bumper and the
 # sync check share, live in a sibling module.
-from doc_version_claims import VERSION_CLAIMS, claim_matches, false_claim  # noqa: E402  (a sibling module, not a package)
+from doc_sources import read_page, train_versions  # noqa: E402  (a sibling module, not a package)
+from doc_version_claims import VERSION_CLAIMS, claim_matches, false_claim, page_claims  # noqa: E402,F401  (VERSION_CLAIMS: the guard's claim list, read by the bumper)
 from git_paths import git_fields  # noqa: E402
 from utf8_console import utf8_streams  # noqa: E402
 
@@ -85,38 +89,6 @@ DECISIONS_SUBDIR = "decisions"
 # Same structural reason as above: an index cannot be a row of itself.
 DECISION_DOC_EXEMPTIONS: "frozenset[str]" = frozenset({DOCS_INDEX})
 
-# Directories whose docs legitimately pin OLD versions (historical migration
-# notes, archived releases). Paths are relative to the repository root.
-VERSION_SCAN_EXCLUDED_DIRS: "tuple[str, ...]" = (
-    "docs/archive",
-)
-
-# Filename patterns that legitimately pin OLD versions wherever they live.
-VERSION_SCAN_EXCLUDED_NAMES = re.compile(r"^(MIGRATION_v|CHANGELOG)", re.IGNORECASE)
-
-# Vendored/installed trees: their READMEs describe someone else's package
-# version, and the sweep reads the filesystem (not the git index), so a
-# populated `node_modules` under sdks/typescript would bury every real
-# finding. CI never sees these — a clean checkout has none — but the local-ci
-# replay runs the guard where `npm install` has already run.
-VERSION_SCAN_EXCLUDED_DIR_NAMES: "frozenset[str]" = frozenset(
-    {"node_modules", ".venv", "venv", "site-packages"}
-)
-
-# Point-in-time measurements that deliberately preserve old package versions.
-# Their entry page must link to them with a freshness caveat; changing the
-# captured versions would falsify the historical result rather than freshen it.
-VERSION_SCAN_EXCLUDED_FILES: "frozenset[str]" = frozenset(
-    {
-        "docs/quickstart/timing-results.md",
-        # A dated benchmark report states the versions its numbers were taken
-        # under. Refreshing those stamps would not update the report, it would
-        # falsify it: the measurement stays attached to the release that
-        # produced it, exactly as for the timing results above.
-        "benchmarks/results/2026-08-16-memory-extraction-report.md",
-    }
-)
-
 # `Last updated: 2026-07-25`, `**Last Updated**: 2026-06-12`,
 # `*Last updated: 2026-07-25 · ...*`, `> Last updated: ...`.
 STAMP_RE = re.compile(r"last\s+updated[*_]{0,2}\s*:\s*(\d{4}-\d{2}-\d{2})", re.IGNORECASE)
@@ -125,32 +97,6 @@ STAMP_RE = re.compile(r"last\s+updated[*_]{0,2}\s*:\s*(\d{4}-\d{2}-\d{2})", re.I
 # (`[label]: target`) are matched separately.
 MD_INLINE_LINK_RE = re.compile(r"\]\(\s*<?([^)>\s]+)")
 MD_REF_LINK_RE = re.compile(r"(?m)^\s*\[[^\]]+\]:\s*<?([^>\s]+)")
-
-
-# --------------------------------------------------------------------------
-# Manifest readers
-# --------------------------------------------------------------------------
-
-
-def read_workspace_version(root: Path) -> str:
-    """`[workspace.package].version` from the root Cargo.toml."""
-    text = (root / "Cargo.toml").read_text(encoding="utf-8")
-    idx = text.find("[workspace.package]")
-    if idx == -1:
-        raise RuntimeError("no [workspace.package] section in Cargo.toml")
-    match = re.search(r'^version\s*=\s*"([^"]+)"', text[idx:], re.MULTILINE)
-    if not match:
-        raise RuntimeError("no version field under [workspace.package] in Cargo.toml")
-    return match.group(1)
-
-
-def read_memory_version(root: Path) -> str:
-    """`version` from crates/velesdb-memory/Cargo.toml (versioned independently)."""
-    text = (root / "crates" / "velesdb-memory" / "Cargo.toml").read_text(encoding="utf-8")
-    match = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
-    if not match:
-        raise RuntimeError("no version field in crates/velesdb-memory/Cargo.toml")
-    return match.group(1)
 
 
 # --------------------------------------------------------------------------
@@ -212,48 +158,14 @@ def decision_docs(root: Path) -> "list[Path]":
     ]
 
 
-def scanned_doc_files(root: Path) -> "list[Path]":
-    """Every markdown file the version guard sweeps."""
-    excluded_dirs = tuple((root / d).resolve() for d in VERSION_SCAN_EXCLUDED_DIRS)
-    out: "list[Path]" = []
-    # The repository root, then `docs/`. The root used to contribute README.md
-    # alone, so every other page a newcomer or an agent opens first --
-    # ARCHITECTURE.md, QUALITY_BAR.md, CONTRIBUTING.md, ROADMAP.md, AGENTS.md
-    # -- claimed versions nothing compared against the manifests. Measured on
-    # 6.0.0: ARCHITECTURE.md still stamped `workspace 4.3.0`, two majors
-    # behind, while every guard was green. Sweeping the root as a whole rather
-    # than naming pages keeps the next file added there inside the guard, and
-    # the exclusions below already handle what is historical by construction:
-    # CHANGELOG.md matches VERSION_SCAN_EXCLUDED_NAMES, which is the only one
-    # the widened sweep reports (13 entries, all of them past releases).
-    candidates = sorted(root.glob("*.md")) + sorted((root / DOCS_DIRNAME).rglob("*.md"))
-    # The doc-bearing product directories carry the same claims — an SDK or
-    # integration README is the page its package registry sends a user to,
-    # and a stale pin there is just as published as one in docs/. Only
-    # directories that exist are swept: an absent one is nothing's business.
-    for dirname in ("sdks", "integrations", "demos", "benchmarks"):
-        if (root / dirname).is_dir():
-            candidates += sorted((root / dirname).rglob("*.md"))
-    for path in candidates:
-        relative = path.relative_to(root).as_posix()
-        if relative in VERSION_SCAN_EXCLUDED_FILES:
-            continue
-        if VERSION_SCAN_EXCLUDED_DIR_NAMES.intersection(path.relative_to(root).parts):
-            continue
-        resolved = path.resolve()
-        if any(resolved.is_relative_to(d) for d in excluded_dirs):
-            continue
-        if VERSION_SCAN_EXCLUDED_NAMES.match(path.name):
-            continue
-        out.append(path)
-    # A crate's own README is the page a user lands on from crates.io, npm or
-    # PyPI — its version claim is the FIRST one anybody reads, and it was
-    # outside every sweep. Measured on 4.2.0: seven of the nine stamped READMEs
-    # still announced `Applies to: velesdb-core 4.1.0`, one two minors behind.
-    # `check-version-sync.py` pins exactly two of them (:43, :46), which is why
-    # those two were the only correct ones.
-    out.extend(sorted((root / "crates").glob("*/README.md")))
-    return out
+def scanned_pages(root: Path) -> "dict[str, str]":
+    """Every page the version guard sweeps, with its kind: the registry of the
+    pages that carry stamps (`bump_version.stamp_pages`), every one of them.
+    No file-name list decides history; the `<!-- veles:history -->` marker
+    does, on the line (docs round 20 item 36)."""
+    import bump_version  # noqa: PLC0415  (a sibling that loads this one: imported when used)
+
+    return bump_version.stamp_pages(root)
 
 
 def index_links(index: Path) -> "list[tuple[str, Path, int]]":
@@ -407,25 +319,30 @@ def _inside(root: Path, path: Path) -> bool:
 MANIFEST_OF = {"velesdb-core": "Cargo.toml [workspace.package]", "velesdb-memory": "crates/velesdb-memory/Cargo.toml"}
 
 
-def guard_versions(root: Path) -> "tuple[list[str], list[str]]":
-    expected = {"velesdb-core": read_workspace_version(root), "velesdb-memory": read_memory_version(root)}
-    info = ["Manifest versions: " + ", ".join(f"{crate} {ver}" for crate, ver in sorted(expected.items()))]
-    files = scanned_doc_files(root)
+def guard_versions(root: Path, stamps_only: bool = False) -> "tuple[list[str], list[str]]":
+    """Every version claim of every page of the registry against its train's
+    manifest: the one reader of the swept shapes and the install pins of
+    both trains on every page, and of the prose claims on a Markdown page.
+    `stamps_only` leaves the prose out: the stamp guard and the sync check
+    refuse through this reader what is a stamp or a pin."""
+    expected = train_versions(root)
+    info = ["Manifest versions: " + ", ".join(f"{crate} {ver}" for crate, ver in sorted(expected.items()) if ver)]
+    pages = scanned_pages(root)
     failures: "list[str]" = []
     claims_seen = 0
-    for path in files:
-        text = path.read_text(encoding="utf-8")
-        for claim in VERSION_CLAIMS:
+    for rel, kind in pages.items():
+        text = read_page(root / rel)
+        for claim in page_claims(kind, stamps_only):
             actual = expected[claim.crate]
-            matches = claim_matches(claim, text, rel(root, path))
+            matches = claim_matches(claim, text, rel) if actual else []
             claims_seen += len(matches)
             failures += [
-                f"{rel(root, path)}:{line_of(text, m.start())}: {claim.description} says {m.group('version')}, but {claim.crate} "
+                f"{rel}:{line_of(text, m.start())}: {claim.description} says {m.group('version')}, but {claim.crate} "
                 f"is {actual} ({MANIFEST_OF[claim.crate]}). Fix the doc or the manifest. [{claim.name}]"
                 for m in matches
-                if false_claim(claim, text, m, actual, rel(root, path))
+                if false_claim(claim, text, m, actual, rel)
             ]
-    info.append(f"Scanned {len(files)} markdown file(s), {claims_seen} version claim(s).")
+    info.append(f"Scanned {len(pages)} page(s), {claims_seen} version claim(s).")
     return failures, info
 
 

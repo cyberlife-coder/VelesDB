@@ -59,7 +59,7 @@ class WorkflowCoverageTests(unittest.TestCase):
         self.assertIn("scripts.tests.test_doc_version_claims", WORKFLOW.read_text(encoding="utf-8"))
 
     def test_the_guard_reads_its_claims_from_this_module(self):
-        self.assertEqual(sibling_imports(SCRIPTS / "check-doc-freshness.py"), {"doc_version_claims", "git_paths", "utf8_console"})
+        self.assertEqual(sibling_imports(SCRIPTS / "check-doc-freshness.py"), {"doc_sources", "doc_version_claims", "git_paths", "utf8_console"})
         self.assertTrue(claims.VERSION_CLAIMS)
 
 
@@ -144,19 +144,15 @@ class InstallPinTests(unittest.TestCase):
                 written, count = bump_version._bump_guarded_claim(text, "install-command-core", "8.3.0")
                 self.assertEqual((written, count), (text.replace("8.2.0", "8.3.0"), len(expected)))
 
-    def test_no_page_outside_the_sweep_pins_an_install_command(self):
-        # The sweep is root *.md, docs/, sdks/, integrations/, demos/,
-        # benchmarks/ and crates/*/README.md (`scanned_doc_files`), less its
-        # historical exclusions. A page elsewhere that pins one widens it.
+    def test_no_tracked_page_but_a_changelog_is_outside_the_sweep(self):
+        # The sweep is the registry, every page of it (docs round 20 item
+        # 37): a page that pins an install command is read wherever it lives.
         import subprocess
 
-        fresh = _freshness()
-        swept = {path.resolve() for path in fresh.scanned_doc_files(ROOT)}
-        roots = ("docs/", "sdks/", "integrations/", "demos/", "benchmarks/")
+        swept = _freshness().scanned_pages(ROOT)
         tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", "*.md"], capture_output=True, text=True, check=True).stdout.split()
-        outside = [rel for rel in tracked if "/" in rel and not rel.startswith(roots) and (ROOT / rel).resolve() not in swept]
-        pinned = [rel for rel in outside if claims.claim_matches(INSTALL, (ROOT / rel).read_text(encoding="utf-8"))]
-        self.assertEqual(pinned, [])
+        outside = [rel for rel in tracked if rel not in swept and not rel.endswith("CHANGELOG.md") and (ROOT / rel).is_file()]
+        self.assertEqual(outside, [])
 
 
 def _freshness():

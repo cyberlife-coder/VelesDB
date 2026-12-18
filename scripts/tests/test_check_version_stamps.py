@@ -25,7 +25,7 @@ class FooterTests(unittest.TestCase):
             (root / "docs" / "GUIDE.md").write_text(
                 "Last updated: 2026-11-11 - Applies to: velesdb-core 8.2.0\n", encoding="utf-8"
             )
-            self.assertEqual(mod.footer_violations(root, mod.workspace_version(root)), [])
+            self.assertEqual(mod.registry_violations(root), [])
             self.assertEqual(mod.main(["--root", d]), 0)
 
     def test_stale_footer_refused(self):
@@ -36,7 +36,7 @@ class FooterTests(unittest.TestCase):
             (root / "docs" / "GUIDE.md").write_text(
                 "Applies to: velesdb-core 8.1.0\n", encoding="utf-8"
             )
-            violations = mod.footer_violations(root, mod.workspace_version(root))
+            violations = mod.registry_violations(root)
             self.assertTrue(any("8.1.0" in v for v in violations), violations)
             self.assertEqual(mod.main(["--root", d]), 1)
 
@@ -47,7 +47,8 @@ class FooterTests(unittest.TestCase):
             (root / "CHANGELOG.md").write_text(
                 "## [8.1.0] - 2026-11-06\n\nApplies to: velesdb-core 8.1.0\n", encoding="utf-8"
             )
-            self.assertEqual(mod.footer_violations(root, "8.2.0"), [])
+            self.assertEqual(mod.registry_violations(root), [])
+            self.assertNotIn("CHANGELOG.md", bump.stamp_pages(root))
 
 
 class HardcodedAssertTests(unittest.TestCase):
@@ -149,7 +150,7 @@ def hand_edit(line: str) -> str:
 
 def markdown_targets() -> "list[tuple[str, str]]":
     """The Markdown pages of TARGETS the stamp guard reads, with their format."""
-    return [(rel, fmt) for rel, fmt in bump.TARGETS if rel.endswith(".md") and not mod.VERSIONED_MD_EXCLUDE.search(rel)]
+    return [(rel, fmt) for rel, fmt in bump.TARGETS if rel.endswith(".md") and not bump.CHANGELOG_RE.search(rel)]
 
 
 class ReleaseLineTests(unittest.TestCase):
@@ -269,11 +270,12 @@ class ReleaseLineTests(unittest.TestCase):
         repo.write({"docs/GUIDE.md": "# Guide\n\n" + "\n".join(hand_edit(line) for line in PROSE) + "\n"})
         self.assertEqual(repo.verdict(), (0, "PASSED: version stamps are single-sourced.\n"))
 
-    def test_a_version_line_on_a_page_no_rule_reads_is_accepted(self):
-        # examples/ is neither a target nor swept: the release writes nothing there.
+    def test_a_version_line_on_an_example_page_is_read_like_any_page(self):
+        # examples/ is swept like every page of the registry (docs round 20
+        # item 37): an old version there, unmarked, is refused.
         repo = self.repo({"examples/demo/README.md": "Built on velesdb-core 8.2.0.\n"})
         repo.write({"examples/demo/README.md": "Built on velesdb-core 8.1.0, then 8.2.0.\n"})
-        self.assertEqual(repo.verdict()[0], 0)
+        self.assertEqual(repo.verdict()[0], 1)
 
 
 class DiffModeTests(unittest.TestCase):
