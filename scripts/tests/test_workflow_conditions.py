@@ -162,6 +162,15 @@ class StrictLoading(unittest.TestCase):
                     load_yaml(text)
                 self.assertIn(f"duplicate key {key}", str(caught.exception))
 
+    def test_keys_differing_only_in_case_are_refused(self) -> None:
+        # An action input is one input whatever its case (`INPUT_TAGS`): a
+        # `TAGS:` beside `tags:` would be read by the runner, not by a suite.
+        for text in ("with:\n  tags: a\n  TAGS: b\n", "with:\n  flavor: latest=false\n  FLAVOR: latest=auto\n"):
+            with self.subTest(text=text):
+                with self.assertRaises(yaml.YAMLError) as caught:
+                    load_yaml(text)
+                self.assertIn("differ only in case", str(caught.exception))
+
     def test_a_well_formed_document_reads_as_safe_load_reads_it(self) -> None:
         text = "on:\n  push: {tags: ['v*']}\njobs:\n  a: &x {k: 1}\n  b: *x\nv: !!str 1\n"
         self.assertEqual(load_yaml(text), yaml.safe_load(text))

@@ -64,7 +64,6 @@ CHECK_JOBS = {
     "release-mcpb.yml": ("version", "v"),
 }
 CHECKED = ("version", "tag", "is_prerelease", "latest")
-UNCHECKED = re.compile(r"\b(?:github\.event\.)?inputs\.version\b", re.I)
 FINAL_ONLY = "needs.validate.outputs.is_prerelease == 'false'"
 TRAIN_FILES = ("release.yml", "release-memory.yml")
 # The jobs of a train that hold a credential and still run for a pre-release:
@@ -221,14 +220,6 @@ class TheCheckIsTheOneProducerOfTheVersion(unittest.TestCase):
                 with self.subTest(workflow=workflow, output=key):
                     self.assertIn(key, CHECKED)
                     self.assertEqual(value, f"${{{{ steps.{step_id}.outputs.{key} }}}}")
-
-    def test_no_other_job_reads_the_unchecked_version(self) -> None:
-        for workflow, (check, _) in CHECK_JOBS.items():
-            for name, job in load(workflow)["jobs"].items():
-                if name == check:
-                    continue
-                with self.subTest(workflow=workflow, job=name):
-                    self.assertEqual([e for e in expressions(job) if UNCHECKED.search(e)], [])
 
     def test_every_push_reads_a_checked_output(self) -> None:
         for workflow, (check, _) in CHECK_JOBS.items():
@@ -478,24 +469,35 @@ class DockerTagsComeFromTheTrainVersion(unittest.TestCase):
         self.assertEqual(job.get("with"), {"version": "${{ needs.validate.outputs.version }}"})
 
 
-# The artifact families a called workflow may download by pattern, and why.
+# The artifact family each called workflow may download by pattern, and why.
 DECLARED_DOWNLOAD_PREFIXES = {
-    "mcpb-": "release-mcpb's per-platform .mcpb bundles, uploaded by its own build job",
-    "digests-": "docker-publish's per-platform image digests, uploaded by its own build-push job",
+    ("release-mcpb.yml", "mcpb-"): "its per-platform .mcpb bundles, uploaded by its own build job",
+    ("docker-publish.yml", "digests-"): "its per-platform image digests, uploaded by its own build-push job",
 }
 
 
-def download_problem(step: dict) -> "str | None":
-    """Why a download inside a called workflow may take an artifact of the
-    caller's run: it gives no exact `name` and no declared prefix. A catch-all
-    pattern (`*`, `**`, empty) is no name."""
+def download_problem(step: dict, workflow: str) -> "str | None":
+    """Why a download inside a called workflow may take an artifact it did
+    not make: another run's (`run-id`, `github-token`), or the caller's, for
+    want of one literal `name` or of the prefix declared for this workflow. A
+    catch-all pattern (`*`, `**`, empty) is no name."""
     given = step.get("with") or {}
+    if given.keys() & {"run-id", "github-token"}:
+        return "it reads another run's artifacts"
     name, pattern = given.get("name"), given.get("pattern")
-    if name is not None and pattern is None:
-        return None if str(name).strip() else "an empty name"
-    if name is None and pattern in {f"{prefix}*" for prefix in DECLARED_DOWNLOAD_PREFIXES}:
+    if pattern is None and name is not None:
+        return name_problem(str(name))
+    if name is None and pattern in declared_patterns(workflow):
         return None
-    return f"neither one name nor a declared prefix: name={name!r}, pattern={pattern!r}"
+    return f"neither one name nor its declared prefix: name={name!r}, pattern={pattern!r}"
+
+
+def name_problem(name: str) -> "str | None":
+    return None if name.strip() and "${{" not in name else f"{name!r} is not one literal name"
+
+
+def declared_patterns(workflow: str) -> "set[str]":
+    return {f"{prefix}*" for owner, prefix in DECLARED_DOWNLOAD_PREFIXES if owner == workflow}
 
 
 class CalledWorkflowsShareTheCallersRun(unittest.TestCase):
@@ -520,19 +522,23 @@ class CalledWorkflowsShareTheCallersRun(unittest.TestCase):
                 for step in job.get("steps") or []:
                     if not str(step.get("uses", "")).startswith("actions/download-artifact@"):
                         continue
-                    patterns.add((step.get("with") or {}).get("pattern"))
+                    patterns.add((name, (step.get("with") or {}).get("pattern")))
                     with self.subTest(workflow=name, job=job_name, step=step.get("name")):
-                        self.assertIsNone(download_problem(step))
-        self.assertLessEqual({f"{prefix}*" for prefix in DECLARED_DOWNLOAD_PREFIXES}, patterns, "a stale declaration")
+                        self.assertIsNone(download_problem(step, name))
+        declared = {(owner, f"{prefix}*") for owner, prefix in DECLARED_DOWNLOAD_PREFIXES}
+        self.assertLessEqual(declared, patterns, "a stale declaration")
 
     def test_a_catch_all_pattern_names_nothing(self) -> None:
         for given in ({"pattern": "*"}, {"pattern": "**"}, {"pattern": ""}, {"name": ""}, {},
-                      {"pattern": "m*"}, {"pattern": "bindings-*"}, {"pattern": "mcpb-*", "name": "x"}):
+                      {"pattern": "m*"}, {"pattern": "bindings-*"}, {"pattern": "mcpb-*", "name": "x"},
+                      {"pattern": "digests-*"}, {"name": "${{ inputs.a }}"}, {"name": "${{ '' }}"},
+                      {"name": "lcov-report", "run-id": "1"}, {"pattern": "mcpb-*", "github-token": "t"}):
             with self.subTest(given=given):
-                self.assertIsNotNone(download_problem({"with": given}))
-        for given in ({"name": "lcov-report"}, {"pattern": "mcpb-*"}, {"pattern": "digests-*"}):
+                self.assertIsNotNone(download_problem({"with": given}, "release-mcpb.yml"))
+        for given in ({"name": "lcov-report"}, {"pattern": "mcpb-*"}, {"pattern": "mcpb-*", "path": "b"}):
             with self.subTest(given=given):
-                self.assertIsNone(download_problem({"with": given}))
+                self.assertIsNone(download_problem({"with": given}, "release-mcpb.yml"))
+        self.assertIsNone(download_problem({"with": {"pattern": "digests-*"}}, "docker-publish.yml"))
 
     def test_the_mcpb_release_takes_only_mcpb_bundles(self) -> None:
         steps = load("release-mcpb.yml")["jobs"]["release-and-publish"]["steps"]

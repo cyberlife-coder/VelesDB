@@ -1,14 +1,20 @@
 """The version references a publisher's YAML may hold: the check's output.
 
-The companion of `test_release_versions`. A positive rule, not a blacklist:
-an expression or a shell variable of a publisher that names a version, a tag
-or a ref is `needs.<check>.outputs.*`; `inputs`, `github.event.inputs`,
-`github.ref*`, `GITHUB_REF*`, `env`/`vars` indirection and a variable set in
-the script fail. A shell variable is the check's only through the step's
-`env:`. A `steps` or `needs` output reaches a publisher only from the check,
-from an allowed producer whose own rule passes (`docker/metadata-action`,
-every tag rule taking the checked version), or where it is declared with its
-reason (the docker build's digest).
+The companion of `test_release_versions`. Positive rules, not a blacklist:
+every reference a publisher makes is a literal dotted path its context allows
+-- a job's `result` or a step's `outcome`/`conclusion`, a named output, a
+declared boolean input, a variable or matrix key the YAML defines (its value
+read by the same rule), a `github`/`runner`/`strategy` scalar that names no
+commit, ref or version. A whole context, an object handed to a function, a
+`*` filter, an index or `vars` is opaque, and refused. Every other job of a
+release workflow reads `github`, `inputs` and `vars` by the same rule. An
+output reaches a publisher only from the check, from an allowed producer
+whose own rule passes (`docker/metadata-action`, every tag rule taking the
+checked version), or where it is declared with the action producing it and
+its reason (the docker build's digest). A shell variable naming a version is
+the check's only through the step's `env:`; a version written out is refused;
+a call that reaches a publisher reaches a workflow judged against its own
+check.
 
 The limit: shell command substitution and `GITHUB_ENV`/`GITHUB_OUTPUT`
 indirection inside a script are not statically closed. The authority is the
@@ -20,8 +26,10 @@ from __future__ import annotations
 
 import re
 import unittest
+from unittest import mock
 
-from scripts.tests.test_release_publish_gates import expressions, jobs_of, load, publishes
+from scripts.tests import test_release_publish_gates as gates
+from scripts.tests.test_release_publish_gates import LOCAL_CALL, expressions, jobs_of, load, publishes, triggers
 from scripts.tests.test_release_versions import CHECK_JOBS, CHECKED
 
 # A context reference in an expression: `github.ref_name`, `inputs['version']`,
@@ -38,12 +46,28 @@ VERSION_WORDS = {"version", "tag", "tags", "ref", "refs"}
 EXPRESSION_BODY = re.compile(r"\$\{\{(.*)\}\}", re.S)
 SHELL_READ = re.compile(r"\$\{?!?(?P<name>[A-Za-z_]\w*)")
 # Outputs a publisher reads that are neither the check's nor an allowed
-# producer's, each allowed only in the job named, and why.
+# producer's, each allowed only in the job named, from the one step of that id
+# running the action named (`uses:`, pinned), and why.
 DECLARED_OUTPUTS = {
     ("docker-publish.yml", "build-push", "steps.build.outputs.digest"): (
-        "the content digest of the image just pushed, exported for merge-manifest; it names a blob, not a version"
+        "docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc",
+        "the content digest of the image just pushed, exported for merge-manifest; it names a blob, not a version",
     ),
 }
+# What a release job may read, per context, as a literal dotted path. Any
+# other reference -- a whole context, an object handed to a function, a `*`
+# filter, an index, a member read after a call -- is opaque, and refused.
+# `github`: scalars that name no commit, ref or version.
+GITHUB_READABLE = frozenset({"event_name", "actor", "token"})
+RUNNER_READABLE = frozenset({"os", "arch", "temp", "tool_cache", "name", "debug", "environment"})
+STRATEGY_READABLE = frozenset({"job-index", "job-total", "fail-fast", "max-parallel"})
+# `needs.<job>.<status>` / `steps.<id>.<status>`, or `<...>.outputs.<name>`,
+# which `output_problems` then judges.
+STATUS = {"needs": ("result",), "steps": ("outcome", "conclusion")}
+# Where a version can enter a workflow other than through the check.
+ENTRY_CONTEXTS = ("github", "inputs", "vars")
+# A version written out: `1.2.3`, `v9.9.9`, `2.0.0-rc.1`.
+SEMVER_LITERAL = re.compile(r"(?<![\w.])v?\d+\.\d+\.\d+(?:-[\w.]+)?")
 # A metadata-action tag rule that takes the checked version as its value.
 SEMVER_RULE = re.compile(r"type=semver,pattern=(?:\{\{(?:version|major|minor|patch)\}\}\.?)+,value=v?\$\{\{\s*(?P<ref>[^{}]+?)\s*\}\}")
 
@@ -178,43 +202,147 @@ def publisher_problems(workflow: str) -> "dict[str, list[str]]":
 
 
 def job_problems(job: dict, check: str, where: "tuple[str, str]" = ("", "")) -> "list[str]":
-    """Each version, tag or ref the job names that is not the check's, and
-    each output it reads that is neither the check's, an allowed producer's,
-    nor declared."""
-    refs = [
-        ref for text in expressions(job) for ref in version_references(text)
-        if not ref.lower().startswith(OUTPUT_CONTEXTS)
+    """Each reference the job makes that its context does not allow, each
+    output it reads that is neither the check's, an allowed producer's, nor
+    declared, each version variable not set from the check, and each version
+    written out."""
+    return (
+        unreadable(job, where[0]) + output_problems(job, check, where)
+        + variable_problems(job, check) + literal_problems(job)
+    )
+
+
+def entry_problems(job: dict, workflow: str) -> "list[str]":
+    """What any job of a release workflow reads where a version can enter
+    other than through the check: `github`, `inputs` and `vars`."""
+    return unreadable(job, workflow, ENTRY_CONTEXTS)
+
+
+def unreadable(job: dict, workflow: str, contexts: "tuple[str, ...] | None" = None) -> "list[str]":
+    scope = scope_of(job, workflow)
+    return [
+        m.group(0).strip()
+        for text in expressions(job) for m in CONTEXT.finditer(text)
+        if (contexts is None or m.group("context").lower() in contexts)
+        and not readable(m.group("context").lower(), literal_path(m), scope)
     ]
-    steps = job.get("steps") or ()
-    unchecked = [r for r in refs if not checked_reference(r, check, steps)]
-    return unchecked + output_problems(job, check, where) + variable_problems(job, check)
 
 
-OUTPUT_CONTEXTS = ("steps", "needs")
+def literal_path(match: re.Match) -> "list[str] | None":
+    """The members of a reference, or None when one is computed (`[...]`)."""
+    members = re.sub(r"\s+", "", match.group("members")).lower()
+    return members.split(".")[1:] if re.fullmatch(r"(?:\.[\w-]+)*", members) else None
+
+
+def readable(context: str, path: "list[str] | None", scope: dict) -> bool:
+    if path is None:
+        return False
+    if context in STATUS:
+        return len(path) == 3 and path[1] == "outputs" or len(path) == 2 and path[1] in STATUS[context]
+    return len(path) == 1 and path[0] in scope.get(context, ())
+
+
+def scope_of(job: dict, workflow: str) -> dict:
+    """The one-member reads each context allows in this job: a declared
+    boolean input, a variable or a matrix key the YAML defines (its value is
+    read by the same rule)."""
+    steps_env = [step.get("env") or {} for step in job.get("steps") or ()]
+    env = [job.get("workflow-env") or {}, job.get("env") or {}, *steps_env]
+    return {
+        "github": GITHUB_READABLE, "runner": RUNNER_READABLE, "strategy": STRATEGY_READABLE,
+        "inputs": boolean_inputs(workflow),
+        "env": {str(name).lower() for names in env for name in names},
+        "matrix": matrix_keys(job),
+    }
+
+
+def boolean_inputs(workflow: str) -> "set[str]":
+    on = triggers(load(workflow)) if workflow else {}
+    declared = [input_specs(trigger) for trigger in on.values()]
+    return {name.lower() for specs in declared for name, spec in specs.items() if spec.get("type") == "boolean"}
+
+
+def input_specs(trigger: object) -> "dict[str, dict]":
+    inputs = trigger.get("inputs") if isinstance(trigger, dict) else None
+    return {name: spec or {} for name, spec in (inputs or {}).items()}
+
+
+def matrix_keys(job: dict) -> "set[str]":
+    matrix = (job.get("strategy") or {}).get("matrix")
+    if not isinstance(matrix, dict):
+        return set()
+    included = [key for entry in matrix.get("include") or () for key in entry]
+    return {str(key).lower() for key in [*matrix, *included] if key not in ("include", "exclude")}
 
 
 def output_problems(job: dict, check: str, where: "tuple[str, str]") -> "list[str]":
     """Each `steps`/`needs` output the job reads -- by its shape, not its
-    name -- that is not the check's, an allowed producer's, or
-    declared for this job."""
+    name -- that is not the check's, an allowed producer's, or declared for
+    this job."""
     steps = job.get("steps") or ()
     return [
         ref for ref in output_references(job)
-        if (*where, re.sub(r"\s+", "", ref).lower()) not in DECLARED_OUTPUTS and not checked_reference(ref, check, steps)
+        if not checked_reference(ref, check, steps) and not declared_output(ref, steps, where)
     ]
 
 
 def output_references(job: dict) -> "list[str]":
-    """Each `steps`/`needs` reference that reads an output, or that cannot say
-    what it reads: a whole context, a computed member."""
-    matches = [
-        m for text in expressions(job) for m in CONTEXT.finditer(text)
-        if m.group("context").lower() in OUTPUT_CONTEXTS
-    ]
+    """Each `needs.<job>.outputs.<name>` and `steps.<id>.outputs.<name>`."""
     return [
-        m.group(0).strip() for m in matches
-        if not m.group("members").strip() or re.search(r"\.outputs(?:\.|\[|$)|\[", re.sub(r"\s+", "", m.group("members")).lower())
+        m.group(0).strip()
+        for text in expressions(job) for m in CONTEXT.finditer(text)
+        if m.group("context").lower() in STATUS and (literal_path(m) or [])[1:2] == ["outputs"]
     ]
+
+
+def declared_output(ref: str, steps: "list[dict] | tuple", where: "tuple[str, str]") -> bool:
+    """Declared for this job, and produced by its one step of that id running
+    the declared action."""
+    flat = re.sub(r"\s+", "", ref).lower()
+    declared = DECLARED_OUTPUTS.get((*where, flat))
+    producers = [step for step in steps if str(step.get("id", "")).lower() == flat.split(".")[1]]
+    return declared is not None and len(producers) == 1 and producers[0].get("uses") == declared[0]
+
+
+def literal_problems(job: dict) -> "list[str]":
+    """Each version written out in the job, outside `uses:` (an action's own
+    version) and outside a shell comment."""
+    return [f"{key}: {m.group(0)}" for key, text in job_texts(job) for m in SEMVER_LITERAL.finditer(text)]
+
+
+def job_texts(node: object, key: str = "") -> "list[tuple[str, str]]":
+    if not isinstance(node, (dict, list)):
+        return [(key, line) for line in scalar_lines(key, str(node))]
+    return [found for name, value in children(node, key) for found in job_texts(value, name)]
+
+
+def children(node: "dict | list", key: str) -> "list[tuple[str, object]]":
+    """A mapping's entries but `uses:` (an action's own version), or a list's
+    items under the list's key."""
+    if isinstance(node, list):
+        return [(key, value) for value in node]
+    return [(str(name), value) for name, value in node.items() if name != "uses"]
+
+
+def scalar_lines(key: str, text: str) -> "list[str]":
+    """A value, or a `run:` script's lines that are not comments."""
+    if key != "run":
+        return [text]
+    return [line for line in text.splitlines() if not line.strip().startswith("#")]
+
+
+def call_problems(document: dict) -> "list[str]":
+    """Each local call of the workflow that reaches a publishing job in a
+    workflow with no check of its own: the version rule reads a workflow
+    against its own check, so a publisher there is read by none."""
+    found = []
+    for name, job in jobs_of(document).items():
+        called = LOCAL_CALL.match(str(job.get("uses", "")))
+        if called is None or called.group("name") in CHECK_JOBS:
+            continue
+        if any(publishes(inner) for _, inner in list(gates.walk(name, job))[1:]):
+            found.append(f"{name} -> {called.group('name')}")
+    return found
 
 
 # A metadata-action input that makes every tag from the checked version.
@@ -294,6 +422,82 @@ class APublisherReadsTheChecksVersion(unittest.TestCase):
         fine = {"if": "needs.build.result == 'success'", "with": {"tag_name": "v${{ needs.validate.outputs.version }}"}}
         self.assertEqual(job_problems(fine, "validate", ("release.yml", "github-release")), [])
 
+    def test_a_reference_reads_only_a_literal_path_of_its_context(self) -> None:
+        # Positive: a status or a named output, a declared flag, a defined
+        # variable. An object handed to a function, a `*` filter or a member
+        # read after a call is opaque, like a whole context.
+        where = ("release.yml", "github-release")
+        for expression in (
+            "fromJSON(toJSON(needs.package-skills)).outputs.name", "join(needs.package-skills.*.name, '')",
+            "fromJSON(toJSON(steps.pick)).outputs.name", "fromJSON(toJSON(github.event.inputs)).version",
+            "github.event.release.name", "github", "vars.NEXT", "inputs.version", "env.UNSET",
+            "needs.validate.outputs", "needs.validate.outputs.version[0]", "runner.anything", "jobs.x.result",
+        ):
+            job = {"steps": [{"run": "true", "with": {"x": f"${{{{ {expression} }}}}"}}]}
+            with self.subTest(expression=expression):
+                self.assertNotEqual(job_problems(job, "validate", where), [])
+        fine = {
+            "if": "needs.build.result == 'success' && github.event_name == 'push' || inputs.publish_npm",
+            "env": {"IMAGE": "x"},
+            "strategy": {"matrix": {"os": ["a"], "include": [{"target": "t"}]}},
+            "steps": [{"id": "s", "run": "true"}, {"if": "steps.s.outcome == 'success'", "run": "true", "with": {
+                "a": "${{ env.IMAGE }} ${{ matrix.os }} ${{ matrix.target }} ${{ runner.os }} ${{ github.token }}",
+                "b": "${{ strategy.job-index }} ${{ needs.validate.outputs.version }}"}}],
+        }
+        self.assertEqual(job_problems(fine, "validate", where), [])
+
+    def test_no_job_reads_an_entry_point_but_a_flag(self) -> None:
+        # Every job of a release workflow, publisher or not: the version comes
+        # in through the check alone.
+        for workflow, (check, _) in CHECK_JOBS.items():
+            for name, job in jobs_of(load(workflow)).items():
+                if name != check:
+                    with self.subTest(workflow=workflow, job=name):
+                        self.assertEqual(entry_problems(job, workflow), [])
+        build = {"env": {"V": "${{ github.ref_name }}"}, "steps": [{"run": "make"}]}
+        self.assertNotEqual(entry_problems(build, "release.yml"), [])
+        self.assertNotEqual(entry_problems({"if": "inputs.version != ''"}, "release.yml"), [])
+
+    def test_a_publisher_names_no_literal_version(self) -> None:
+        where = ("release.yml", "github-release")
+        for job in (
+            {"steps": [{"uses": "softprops/action-gh-release@0", "with": {"tag_name": "v9.9.9"}}]},
+            {"env": {"VERSION": "1.2.3"}, "steps": [{"run": "true"}]},
+            {"steps": [{"run": 'gh release upload v1.2.3-rc.1 "$F"'}]},
+            {"uses": "./.github/workflows/x.yml", "with": {"version": "2.0.0"}},
+        ):
+            with self.subTest(job=job):
+                self.assertNotEqual(job_problems(job, "validate", where), [])
+        comment = {"steps": [{"uses": "x/y@0123", "run": "# v1.16.0 failed once\ntrue"}]}
+        self.assertEqual(job_problems(comment, "validate", where), [])
+
+    def test_a_call_reaching_a_publisher_is_a_checked_workflow(self) -> None:
+        documents = {
+            "zz-pub.yml": {"jobs": {"pub": {"permissions": {"contents": "write"}, "steps": [{"run": "gh release upload x"}]}}},
+            "quiet.yml": {"jobs": {"q": {"permissions": {"contents": "read"}, "steps": [{"run": "true"}]}}},
+        }
+        train = {"jobs": {
+            "extra": {"uses": "./.github/workflows/zz-pub.yml"},
+            "guard": {"uses": "./.github/workflows/quiet.yml"},
+        }}
+        with mock.patch.object(gates, "load", side_effect=lambda name: documents[name]):
+            self.assertEqual(call_problems(train), ["extra -> zz-pub.yml"])
+        for workflow in CHECK_JOBS:
+            with self.subTest(workflow=workflow):
+                self.assertEqual(call_problems(load(workflow)), [])
+
+    def test_a_declared_output_comes_from_its_declared_action(self) -> None:
+        (declared,) = DECLARED_OUTPUTS.values()
+        export = {"run": 'digest="${{ steps.build.outputs.digest }}"'}
+        where = ("docker-publish.yml", "build-push")
+        real = {"id": "build", "uses": declared[0]}
+        self.assertEqual(job_problems({"steps": [real, export]}, "check", where), [])
+        for step in ({"id": "build", "run": 'echo "digest=$(git describe)" >> "$GITHUB_OUTPUT"'},
+                     {"id": "build", "uses": "docker/build-push-action@0"}):
+            with self.subTest(step=step):
+                self.assertNotEqual(job_problems({"steps": [step, export]}, "check", where), [])
+        self.assertNotEqual(job_problems({"steps": [real, dict(real), export]}, "check", where), [])
+
     def test_metadata_action_is_a_producer_only_with_checked_tag_rules(self) -> None:
         semver = "type=semver,pattern={{version}},value=v${{ needs.validate.outputs.version }}"
         latest = "type=raw,value=latest,enable=${{ needs.validate.outputs.latest == 'true' }}"
@@ -330,7 +534,8 @@ class APublisherReadsTheChecksVersion(unittest.TestCase):
         self.assertEqual(found, 2)
 
     def test_a_declared_step_output_passes_only_where_declared(self) -> None:
-        build = {"id": "build", "uses": "docker/build-push-action@0"}
+        (declared,) = DECLARED_OUTPUTS.values()
+        build = {"id": "build", "uses": declared[0]}
         export = {"run": 'digest="${{ steps.build.outputs.digest }}"'}
         job = {"steps": [build, export]}
         self.assertEqual(job_problems(job, "check", ("docker-publish.yml", "build-push")), [])
@@ -339,7 +544,7 @@ class APublisherReadsTheChecksVersion(unittest.TestCase):
         self.assertNotEqual(job_problems({"steps": [{"run": "${{ steps['build'].outputs.digest }}"}]}, "check"), [])
 
     def test_every_declared_step_output_is_used(self) -> None:
-        for (workflow, job, reference), reason in DECLARED_OUTPUTS.items():
+        for (workflow, job, reference), (_, reason) in DECLARED_OUTPUTS.items():
             with self.subTest(workflow=workflow, job=job):
                 text = str(load(workflow)["jobs"][job])
                 self.assertIn(reference, text)

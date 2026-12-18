@@ -51,19 +51,22 @@ NEGATION = re.compile(r"!\s+")
 
 
 class _StrictLoader(yaml.SafeLoader):
-    """`yaml.SafeLoader` that refuses a mapping holding the same key twice."""
+    """`yaml.SafeLoader` that refuses a mapping holding the same key twice, or
+    two keys that differ only in case: an action input is one input whatever
+    its case (the runner hands it over as `INPUT_<NAME>`), so a suite would
+    read one and the runner the other. No workflow here needs both."""
 
 
 def _unique_mapping(loader: _StrictLoader, node: yaml.MappingNode) -> dict:
     loader.flatten_mapping(node)
-    seen: "set[object]" = set()
+    seen: "dict[object, object]" = {}
     for key_node, _ in node.value:
         key = loader.construct_object(key_node, deep=True)
-        if key in seen:
-            raise yaml.constructor.ConstructorError(
-                "while reading a mapping", node.start_mark, f"duplicate key {key!r}", key_node.start_mark
-            )
-        seen.add(key)
+        folded = key.lower() if isinstance(key, str) else key
+        if folded in seen:
+            problem = f"duplicate key {key!r}" if seen[folded] == key else f"keys {seen[folded]!r} and {key!r} differ only in case"
+            raise yaml.constructor.ConstructorError("while reading a mapping", node.start_mark, problem, key_node.start_mark)
+        seen[folded] = key
     return loader.construct_mapping(node, deep=True)
 
 

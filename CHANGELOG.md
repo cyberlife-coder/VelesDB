@@ -1219,14 +1219,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is final-only unless declared, with its reason, the credentials it may hold
   and the publish commands it may carry, the jobs it calls included at any
   depth. A publisher's YAML names no version but the check's output, which
-  runs last in a job nothing skips; another job's or a step's output reaches
-  a publisher only from the check, from `docker/metadata-action` whose every
-  tag rule takes that output, or where it is declared. Shell command
-  substitution and `GITHUB_ENV` indirection are not statically closed: the
-  authority is the check, which binds HEAD to the tag commit. The
-  Docker image is pushed with `packages: write` alone: its BuildKit
-  provenance and SBOM need no OIDC token and no artifact attestation. The
-  workflow tests read YAML strictly, refusing a duplicate key.
+  runs last in a job nothing skips: each reference it makes is a literal
+  path its context allows (a status, a named output, a declared boolean
+  input, a variable the YAML defines, a scalar naming no ref), a version
+  written out is refused, and a call reaching a publisher reaches a workflow
+  with its own check. Another job's or a step's output reaches a publisher
+  only from the check, from `docker/metadata-action` whose every tag rule
+  takes that output, or where it is declared with the action producing it.
+  A download in a called workflow names one literal artifact or its declared
+  prefix, from its own run. Shell command substitution and `GITHUB_ENV`
+  indirection are not statically closed: the authority is the check, which
+  binds HEAD to the tag commit. The Docker image is pushed with `packages:
+  write` alone: its BuildKit provenance and SBOM need no OIDC token and no
+  artifact attestation. The workflow tests read YAML strictly, refusing a
+  duplicate key and keys that differ only in case.
 
 ### Added
 
