@@ -135,8 +135,8 @@ SCRIPTS_THAT_ONLY_NAME_A_TOOL = {
                                      "out of pages as data, the version tools' one claim reader",
     "scripts/doc_install_pins.py": "runs no command: it reads install pins (`cargo add`, `cargo install`) out of "
                                    "pages as data",
-    "scripts/bump_version.py": "runs no command: it rewrites files, and names the release's next steps "
-                               "(`cargo test …` for the OpenAPI snapshot) in its docstring and output",
+    "scripts/bump_version.py": "runs no command: it rewrites files, and names cargo in its docstring "
+                               "(`cargo test …` for the OpenAPI snapshot) and comments",
     "scripts/check-promise-contract.py": "names `cargo bench` as a documentary claim it skips; the executable "
                                          "claims it runs name no tool, which a test holds",
     "scripts/bench-memory-extraction.py": "runs no Rust tool: it names `cargo build` in the rebuild hint of a "
