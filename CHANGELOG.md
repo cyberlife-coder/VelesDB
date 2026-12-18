@@ -1381,7 +1381,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a symlink, a file it cannot write, or one in a directory where it cannot
   create the file it swaps in — is refused in the plan the same way, by the
   same check the writer makes; it used to be refused only when its turn to be
-  written came. A home directory whose path contains `%` or
+  written came. Vibe's entry is found by its parsed name, however the file
+  spells it, and replaced in place, in the file's own form: the
+  `[[mcp_servers]]` tables Vibe's documentation writes, sub-tables included,
+  or an inline array. An entry written `name="velesdb-memory"` or with single
+  quotes used to read as `absent` and get a second one appended, and in the
+  `[[mcp_servers]]` form the new entry was spliced into another server's
+  `args`. A rewrite is refused unless it changes that entry and nothing else.
+  Two velesdb-memory entries are refused, and a stdio entry now names
+  `transport = "stdio"`, as Vibe documents. Reading an existing Vibe config
+  needs Python 3.11+ (the packaged wizard has it); an older `python3` refuses
+  it with that reason. Codex's TOML is written by the same renderer, which
+  quotes a variable name that is not a bare key and escapes control
+  characters. A home directory whose path contains `%` or
   `$` is scanned as it is: every config under it used to be skipped as an
   unresolved variable, or had the `$NAME` in its path replaced by that
   variable's value. The wizard's and the daemon installer's test modules put a

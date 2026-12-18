@@ -53,6 +53,7 @@ else:
 import wizard_embedder
 import wizard_mcp_config
 import wizard_release
+import wizard_toml
 
 DEFAULT_STORE = Path.home() / ".velesdb-memory"
 LOCK_FILENAME = "velesdb.lock"
@@ -859,6 +860,13 @@ def _stdio_part(entry: object) -> dict:
     return entry
 
 
+def _stdio_fields(old: dict, bin_path: str, env: "dict[str, str]") -> dict:
+    """command, args and env of a TOML stdio entry over OLD: its args kept,
+    its environment merged."""
+    args = old.get("args") if isinstance(old.get("args"), list) else []
+    return {"command": bin_path, "args": args, "env": merge_env(old.get("env"), env)}
+
+
 def _stdio_entry(bin_path: str, env: "dict[str, str]", old: object = None) -> dict:
     old = _stdio_part(old)
     return {**old, "command": bin_path, "env": merge_env(old.get("env"), env)}
@@ -897,10 +905,6 @@ def _toml_table(text: str) -> dict:
         return {}
     except ValueError:
         return {}
-
-
-def _toml_array(items: "list[str]") -> str:
-    return "[" + ", ".join(f'"{_toml_escape(str(item))}"' for item in items) + "]"
 
 
 def _http_entry(port: int) -> dict:
@@ -1010,15 +1014,6 @@ def _wire_json(harness: dict, path: Path, target: str, new_entry: "Callable[[obj
     return f"{harness['name']}: wired {target} ({path})"
 
 
-def _toml_escape(value: str) -> str:
-    return value.replace(chr(92), chr(92)*2).replace(chr(34), chr(92)+chr(34))
-
-
-def _toml_inline_table(env: "dict[str, str]") -> str:
-    pairs = ", ".join(f'{key} = "{_toml_escape(value)}"' for key, value in env.items())
-    return f"{{ {pairs} }}"
-
-
 def _replace_toml_section(text: str, header: str, new_body_lines: "list[str]") -> str:
     """Replace the body of a TOML table section with new lines, anchored on
     lines starting with '[' — safe even if the old body contains '[' in a
@@ -1050,13 +1045,11 @@ def wire_codex_toml(path: Path, target: str, bin_path: str, port: int, env: "dic
     """Raises wizard_mcp_config.Unreadable (wire_harness reports it)."""
     text = wizard_mcp_config.toml_text(path, "codex-toml")
     if target == "http":
-        body = [f'url = "{daemon_url(port)}"']
+        body = [f"url = {wizard_toml.toml_value(daemon_url(port))}"]
     else:
         section = wizard_mcp_config.toml_section(text, wizard_mcp_config.CODEX_HEADER) or []
         old = _stdio_part(_toml_table("\n".join(section)))
-        args = old.get("args") if isinstance(old.get("args"), list) else []
-        body = [f'command = "{_toml_escape(bin_path)}"', f"args = {_toml_array(args)}",
-                f"env = {_toml_inline_table(merge_env(old.get('env'), env))}"]
+        body = [f"{key} = {wizard_toml.toml_value(value)}" for key, value in _stdio_fields(old, bin_path, env).items()]
     new = _replace_toml_section(text, wizard_mcp_config.CODEX_HEADER, body)
     try:
         import tomllib
@@ -1074,79 +1067,22 @@ def wire_codex_toml(path: Path, target: str, bin_path: str, port: int, env: "dic
 
 
 def wire_vibe_toml(path: Path, target: str, bin_path: str, port: int, env: "dict[str, str]", dry: bool) -> str:
-    """Vibe reads ~/.vibe/config.toml: mcp_servers is an inline array of objects
-    { name = "velesdb-memory", url|command, transport? }. We replace the object
-    whose name matches by brace-matching, or append one before the closing ']'.
-    Raises wizard_mcp_config.Unreadable (wire_harness reports it)."""
-    text = wizard_mcp_config.toml_text(path, "vibe-toml") if path.exists() else "mcp_servers = []\n"
+    """Vibe reads ~/.vibe/config.toml; wizard_toml.rewrite_vibe finds its
+    velesdb-memory server by parsed name and replaces it in place. Raises
+    wizard_mcp_config.Unreadable (wire_harness reports it)."""
+    text, table = wizard_mcp_config.vibe_config(path)
     if target == "http":
-        obj = f'{{ name = "velesdb-memory", url = "{daemon_url(port)}", transport = "streamable-http" }}'
+        entry = {"name": wizard_mcp_config.SERVER, "transport": "streamable-http", "url": daemon_url(port)}
     else:
-        obj = _vibe_stdio_obj(text, bin_path, env)
-    new = _replace_vibe_mcp_entry(text, obj)
+        old = _stdio_part(wizard_mcp_config.vibe_server(table, path))
+        entry = {"name": wizard_mcp_config.SERVER, "transport": "stdio", **_stdio_fields(old, bin_path, env)}
+    new = wizard_toml.rewrite_vibe(text, table, entry)
     if dry:
         return f"vibe: would update {path} ({target})"
     err = _atomic_write_text(path, new, dry=False, kind="toml")
     if err:
         return f"vibe: REFUSED — {err}"
     return f"vibe: wired {target} ({path})"
-
-
-def _vibe_stdio_obj(text: str, bin_path: str, env: "dict[str, str]") -> str:
-    """The stdio object, keeping the args and variables of the one it replaces."""
-    servers = _toml_table(text).get("mcp_servers")
-    olds = [e for e in servers if isinstance(e, dict) and e.get("name") == "velesdb-memory"] \
-        if isinstance(servers, list) else []
-    old = _stdio_part(olds[0]) if olds else {}
-    args = old.get("args") if isinstance(old.get("args"), list) else []
-    return (f'{{ name = "velesdb-memory", command = "{_toml_escape(bin_path)}", '
-            f"args = {_toml_array(args)}, env = {_toml_inline_table(merge_env(old.get('env'), env))} }}")
-
-
-def _match_brace(text: str, open_idx: int) -> int:
-    """Index of the '}' matching the '{' at open_idx, or -1."""
-    depth = 0
-    for j in range(open_idx, len(text)):
-        if text[j] == "{":
-            depth += 1
-        elif text[j] == "}":
-            depth -= 1
-            if depth == 0:
-                return j
-    return -1
-
-
-def _replace_vibe_mcp_entry(text: str, new_obj: str) -> str:
-    """Replace the { ... name = "velesdb-memory" ... } object inside the
-    mcp_servers = [ ... ] array (brace-matched), or insert before the ']'."""
-    marker = "mcp_servers"
-    idx = text.find(marker)
-    if idx == -1:
-        return text.rstrip("\n") + f"\n{marker} = [ {new_obj} ]\n"
-    arr_start = text.find("[", idx)
-    if arr_start == -1:
-        return text
-    depth = 0
-    i = arr_start
-    while i < len(text):
-        ch = text[i]
-        if ch == "[":
-            depth += 1
-        elif ch == "]":
-            depth -= 1
-            if depth == 0:
-                break
-        elif ch == "{" and depth == 1:
-            close = _match_brace(text, i)
-            if close != -1 and 'name = "velesdb-memory"' in text[i:close]:
-                return text[:i] + new_obj + text[close + 1:]
-            i = close if close != -1 else i
-        i += 1
-    if depth == 0 and i < len(text):  # closing ']' found: insert before it
-        inner = text[arr_start + 1:i].strip()
-        sep = ", " if inner else ""
-        return text[:i] + sep + new_obj + text[i:]
-    return text
 
 
 def _load_resource_script(filename: str) -> types.ModuleType:

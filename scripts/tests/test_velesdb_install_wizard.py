@@ -329,6 +329,129 @@ class ConfigReaderTests(unittest.TestCase):
         self.assertIn("is not UTF-8", status)
 
 
+#: Vibe configs naming velesdb-memory in every spelling TOML allows, each with
+#: another server around it: the inline array Vibe also reads, and the
+#: `[[mcp_servers]]` tables its documentation writes, with sub-tables.
+VIBE_SPELLINGS = {
+    "inline, no spaces": 'mcp_servers=[{name="fetch",command="uvx",args=["x"]},{name="velesdb-memory",url="{u}"}]\n',
+    "inline, literal quotes": "mcp_servers = [ { name = 'velesdb-memory', url = '{u}' }, { name = 'fetch' } ]\n",
+    "inline, escaped, multi-line": ('mcp_servers = [\n  # ours\n  { name = "velesdb\\u002Dmemory", url = "{u}" },\n'
+                                    '  { name = "fetch", args = ["a]", "{b}"] }, # theirs\n]\n'),
+    "array of tables": ('[[mcp_servers]]\nname = "fetch"\ntransport = "stdio"\ncommand = "uvx"\nargs = ["x"]\n\n'
+                        '[[mcp_servers]]\nname = "velesdb-memory"\ntransport = "streamable-http"\nurl = "{u}"\n'),
+    "array of tables, sub-tables": ('model = "m"\n\n[[ mcp_servers ]] # ours\nname="velesdb-memory"\nurl="{u}"\n'
+                                    '[mcp_servers.auth]\ntype = "static"\n\n[[mcp_servers]]\nname = "fetch"\n'
+                                    'url = "https://x"\n[mcp_servers.auth]\ntype = "oauth"\n\n[tools]\nk = 1\n'),
+}
+
+
+@NEEDS_TOMLLIB
+class VibeTomlTests(unittest.TestCase):
+    """Vibe's entry is found by its parsed name, however the file spells it,
+    and rewritten in place: never a duplicate appended, never another server
+    or table changed."""
+
+    OLD_URL = "https://127.0.0.1:18090/mcp"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.cfg = self.root / ".vibe" / "config.toml"
+        self.cfg.parent.mkdir(parents=True)
+        self.bin = self.root / "velesdb-memory"
+        self.bin.write_bytes(b"bin")
+
+    def _wire(self, target: str, port: int = 18091) -> str:
+        env = mod.server_env(self.root / "store", mod.wizard_embedder.HASH)
+        harness = {"name": "vibe", "kind": "vibe-toml", "config": str(self.cfg), "installed": True}
+        return mod.wire_harness(harness, "daemon" if target == "http" else "stdio", str(self.bin), port, env, dry=False)
+
+    def _parsed(self) -> dict:
+        import tomllib
+        return tomllib.loads(self.cfg.read_text(encoding="utf-8"))
+
+    @staticmethod
+    def _split(table: dict) -> "tuple[list, list, dict]":
+        servers = table.get("mcp_servers", [])
+        ours = [s for s in servers if s.get("name") == "velesdb-memory"]
+        rest = {k: v for k, v in table.items() if k != "mcp_servers"}
+        return ours, [s for s in servers if s.get("name") != "velesdb-memory"], rest
+
+    def test_the_entry_is_read_however_the_file_spells_it(self):
+        for label, text in VIBE_SPELLINGS.items():
+            with self.subTest(label):
+                self.cfg.write_text(text.replace("{u}", self.OLD_URL), encoding="utf-8")
+                entry = mod.wizard_mcp_config.read_entry("vibe-toml", self.cfg)
+                self.assertEqual(entry, mod.wizard_mcp_config.Entry("http", self.OLD_URL))
+
+    def test_a_rewire_replaces_the_entry_in_place_and_keeps_everything_else(self):
+        for label, text in VIBE_SPELLINGS.items():
+            for target in ("http", "stdio"):
+                with self.subTest(label, target=target):
+                    self.cfg.write_text(text.replace("{u}", self.OLD_URL), encoding="utf-8")
+                    _, others, rest = self._split(self._parsed())
+                    self.assertIn("vibe: wired", self._wire(target))
+                    ours, others_after, rest_after = self._split(self._parsed())
+                    self.assertEqual((others_after, rest_after), (others, rest))
+                    self.assertEqual(len(ours), 1, self.cfg.read_text(encoding="utf-8"))
+                    self.assertEqual(ours[0].get("url"), "https://127.0.0.1:18091/mcp" if target == "http" else None)
+
+    def test_rewiring_twice_never_appends_a_duplicate(self):
+        for label, text in VIBE_SPELLINGS.items():
+            with self.subTest(label):
+                self.cfg.write_text(text.replace("{u}", self.OLD_URL), encoding="utf-8")
+                for target in ("stdio", "http", "http"):
+                    self._wire(target)
+                self.assertEqual(len(self._split(self._parsed())[0]), 1)
+
+    def test_a_stdio_entry_names_its_transport_as_vibe_documents(self):
+        self.cfg.write_text(VIBE_SPELLINGS["array of tables"].replace("{u}", self.OLD_URL), encoding="utf-8")
+        self._wire("stdio")
+        entry = self._split(self._parsed())[0][0]
+        self.assertEqual((entry["transport"], entry["command"]), ("stdio", str(self.bin)))
+
+    def test_a_missing_config_is_created_in_the_documented_form(self):
+        self.cfg.unlink(missing_ok=True)
+        self.assertIn("vibe: wired", self._wire("http"))
+        self.assertTrue(self.cfg.read_text(encoding="utf-8").startswith("[[mcp_servers]]\n"))
+        self.assertEqual(len(self._split(self._parsed())[0]), 1)
+
+    def test_an_absent_entry_is_added_once_in_the_file_own_form(self):
+        cases = {'model = "m"\nmcp_servers = [ { name = "fetch" } ]\n\n[tools]\nk = 1\n': "mcp_servers = [",
+                 '[[mcp_servers]]\nname = "fetch"\n\n[tools]\nk = 1\n': "\n[[mcp_servers]]\nname = \"velesdb-memory\"",
+                 '[tools]\nk = 1\n': "\n[[mcp_servers]]\nname = \"velesdb-memory\""}
+        for text, form in cases.items():
+            with self.subTest(text):
+                self.cfg.write_text(text, encoding="utf-8")
+                _, others, rest = self._split(self._parsed())
+                self.assertIn("vibe: wired", self._wire("http"))
+                ours, others_after, rest_after = self._split(self._parsed())
+                self.assertEqual((len(ours), others_after, rest_after), (1, others, rest))
+                self.assertIn(form, self.cfg.read_text(encoding="utf-8"))
+
+    def test_two_entries_are_refused_not_merged(self):
+        self.cfg.write_text('[[mcp_servers]]\nname = "velesdb-memory"\nurl = "a"\n\n'
+                            "[[mcp_servers]]\nname = 'velesdb-memory'\ncommand = \"b\"\n", encoding="utf-8")
+        with self.assertRaisesRegex(mod.wizard_mcp_config.Unreadable, "2 velesdb-memory entries"):
+            mod.wizard_mcp_config.read_entry("vibe-toml", self.cfg)
+
+    def test_an_entry_the_writer_cannot_locate_is_refused_and_left_untouched(self):
+        text = '"mcp\\u005Fservers" = [ { name = "velesdb-memory", url = "a" } ]\n'
+        self.cfg.write_text(text, encoding="utf-8")
+        self.assertIn("vibe: REFUSED", self._wire("http"))
+        self.assertEqual(self.cfg.read_text(encoding="utf-8"), text)
+
+    def test_without_the_stdlib_parser_an_existing_config_is_refused(self):
+        self.cfg.write_text(VIBE_SPELLINGS["array of tables"].replace("{u}", self.OLD_URL), encoding="utf-8")
+        with unittest.mock.patch.dict(sys.modules, {"tomllib": None}):
+            with self.assertRaisesRegex(mod.wizard_mcp_config.Unreadable, "Python 3.11"):
+                mod.wizard_mcp_config.read_entry("vibe-toml", self.cfg)
+            self.cfg.unlink()
+            self.assertIn("vibe: wired", self._wire("http"))
+        self.assertEqual(len(self._split(self._parsed())[0]), 1)
+
+
 class UnwritableConfigTests(unittest.TestCase):
     """A config the writer would refuse (a symlink, a file or directory it
     cannot write) is refused by detection and the plan, so apply refuses it
@@ -1406,6 +1529,18 @@ class AuditFixRegressionTests(unittest.TestCase):
         data = tomllib.loads(cfg.read_text(encoding="utf-8"))
         self.assertEqual(data["mcp_servers"]["velesdb-memory"]["url"], "https://127.0.0.1:18090/mcp")
         self.assertEqual(data["other"]["k"], 1)
+
+    @NEEDS_TOMLLIB
+    def test_codex_stdio_entry_keeps_any_variable_and_argument(self):
+        home = self._home()
+        cfg = home / ".codex" / "config.toml"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text('[mcp_servers.velesdb-memory]\ncommand = "/old"\nargs = ["--x", 3]\n', encoding="utf-8")
+        env = {"VELESDB_LOG.FILTER": "a\nb", "PLAIN": 'q"\\'}
+        self.assertIn("wired", mod.wire_codex_toml(cfg, "stdio", "/bin/velesdb-memory", 18090, env, dry=False))
+        import tomllib
+        entry = tomllib.loads(cfg.read_text(encoding="utf-8"))["mcp_servers"]["velesdb-memory"]
+        self.assertEqual((entry["args"], entry["env"]), (["--x", 3], env))
 
     # -- atomic write hardening (apply S5 / supply S5 / sec S4)
     def test_write_json_atomic_preserves_mode_and_backups(self):

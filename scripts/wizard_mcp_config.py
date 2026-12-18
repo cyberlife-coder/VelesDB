@@ -9,10 +9,12 @@ wrong type. An unreadable config is refused, never read as absent: absent
 plans `absent -> stdio`, and the writer then crashed on the file after the
 other install steps had run.
 
-The TOML layouts are read line by line, as their writers rewrite them. Where
-the stdlib parser exists (Python 3.11+) a TOML config must also parse and
-give `mcp_servers` the type its layout needs; without it only the text is
-checked, as the writers' own validation does.
+Codex's TOML is read line by line, as its writer rewrites it. Where the
+stdlib parser exists (Python 3.11+) a TOML config must also parse and give
+`mcp_servers` the type its layout needs; without it only Codex's text is
+checked, as its writer's own validation does. Vibe's entry is found by its
+parsed name, however the file spells it, so reading an existing Vibe config
+needs the parser.
 """
 
 from __future__ import annotations
@@ -24,7 +26,6 @@ from typing import Callable, NamedTuple
 
 SERVER = "velesdb-memory"
 CODEX_HEADER = f"[mcp_servers.{SERVER}]"
-_VIBE_NAME = f'name = "{SERVER}"'
 _TOML_URL_RE = re.compile(r'\burl\s*=\s*"([^"]*)"')
 
 
@@ -160,7 +161,7 @@ def read_entry(kind: str, path: "Path | None") -> Entry:
     if kind == "codex-toml":
         return _codex_entry(toml_text(path, kind))
     if kind == "vibe-toml":
-        return _vibe_entry(toml_text(path, kind))
+        return _vibe_entry(vibe_server(vibe_config(path)[1], path))
     return Entry()
 
 
@@ -198,15 +199,40 @@ def _codex_entry(text: str) -> Entry:
     return Entry(mode, _toml_url("\n".join(body)))
 
 
-def _vibe_entry(text: str) -> Entry:
-    """The inline table that names velesdb-memory in Vibe's TOML."""
-    marker = text.find(_VIBE_NAME)
-    start = text.rfind("{", 0, marker) if marker != -1 else -1
-    end = text.find("}", marker) if marker != -1 else -1
-    if start == -1 or end == -1:
+def vibe_config(path: Path) -> "tuple[str, dict]":
+    """The text of Vibe's TOML config and its parsed table, both empty when
+    there is no file. Raises Unreadable, also where the stdlib parser is
+    missing: without it the entry cannot be found by its parsed name."""
+    if not path.exists():
+        return "", {}
+    text = read_text(path)
+    table = _parsed_toml(path, text)
+    if table is None:
+        raise Unreadable(f"{path}: finding {SERVER} in Vibe's TOML needs Python 3.11+ (tomllib) — "
+                         "run the packaged wizard or a newer python3")
+    _check_toml_layout(path, "vibe-toml", text, table)
+    return text, table
+
+
+def vibe_server(table: dict, path: "Path | None" = None) -> "dict | None":
+    """The element of Vibe's `mcp_servers` whose parsed name is velesdb-memory,
+    or None. Two of them are refused: which one Vibe runs is not ours to pick."""
+    named = [s for s in table.get("mcp_servers", []) if is_server(s)]
+    if len(named) > 1:
+        raise Unreadable(f"{path}: holds {len(named)} {SERVER} entries — keep one by hand")
+    return named[0] if named else None
+
+
+def is_server(element: object) -> bool:
+    """Whether an element of Vibe's `mcp_servers` is velesdb-memory's."""
+    return isinstance(element, dict) and element.get("name") == SERVER
+
+
+def _vibe_entry(server: "dict | None") -> Entry:
+    if server is None:
         return Entry()
-    obj = text[start:end]
-    return Entry("http" if "url" in obj else "stdio" if "command" in obj else None, _toml_url(obj))
+    url = server.get("url")
+    return Entry(_url_or_command(server), url if isinstance(url, str) else None)
 
 
 def _toml_url(text: str) -> "str | None":
