@@ -81,11 +81,11 @@ class NoWireInstallerTests(InstallerHarness):
 class WizardEntryContractTests(InstallerHarness):
     """One rule, two languages: for every client the shell installer wires
     from a config file, the wizard writes the installer's document — Claude
-    Desktop's mcp-remote bridge, Windsurf's `serverUrl`, Devin's transport
-    and envelope — for the same port, with the same npx, node and CA."""
+    Desktop's mcp-remote bridge, Windsurf's `serverUrl`, Devin's transport in
+    mcp_config.json — for the same port, with the same npx, node and CA."""
 
     CONFIGS = {"claude-desktop": "Library/Application Support/Claude/claude_desktop_config.json",
-               "windsurf": ".codeium/windsurf/mcp_config.json", "devin": ".config/devin/config.json"}
+               "windsurf": ".codeium/windsurf/mcp_config.json", "devin": ".config/devin/mcp_config.json"}
 
     @staticmethod
     def skipped_clients() -> "list[str]":
@@ -108,6 +108,30 @@ class WizardEntryContractTests(InstallerHarness):
                     wizard = mod.wizard_entries.rewrite(kinds[name], self.root / "absent" / name, target)
                     installer = (self.home / rel).read_text(encoding="utf-8")
                     self.assertEqual(json.loads(wizard), json.loads(installer))
+
+    def test_both_move_devin_s_entry_out_of_config_json_alike(self) -> None:
+        """Devin moves config.json's `mcpServers` to mcp_config.json at
+        startup: both writers write mcp_config.json and remove their entry
+        left in config.json, every other byte of meaning kept — the same two
+        documents."""
+        if shutil.which("jq") is None or os.name == "nt":
+            self.skipTest("the shell installer needs bash and jq")
+        legacy = {"version": 1, "hooks": {"SessionStart": []},
+                  "mcpServers": {"velesdb-memory": {"command": "/old"}, "other": {"command": "o"}}}
+        wizard_home = self.root / "wizard-home"
+        for home in (self.home, wizard_home):
+            (home / ".config" / "devin").mkdir(parents=True)
+            (home / ".config" / "devin" / "config.json").write_text(json.dumps(legacy), encoding="utf-8")
+        result = self.run_shell(self.environment())
+        self.assertEqual(result.returncode, 0, result.stdout)
+        devin = next(h for h in mod.detect_harnesses(wizard_home, "linux", scan_cli=False) if h["name"] == "devin")
+        self.assertIn("devin: wired http", mod.wire_harness(devin, "daemon", None, 18090, {}, dry=False))
+        for name in ("mcp_config.json", "config.json"):
+            with self.subTest(document=name):
+                installer = json.loads((self.home / ".config" / "devin" / name).read_text(encoding="utf-8"))
+                wizard = json.loads((wizard_home / ".config" / "devin" / name).read_text(encoding="utf-8"))
+                self.assertEqual(wizard, installer)
+        self.assertNotIn("velesdb-memory", installer["mcpServers"])
 
     def test_both_installers_pin_the_bridge_the_wizard_writes(self) -> None:
         pinned = mod.wizard_bridge.MCP_REMOTE

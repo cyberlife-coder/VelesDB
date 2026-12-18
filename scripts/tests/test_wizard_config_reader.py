@@ -167,8 +167,8 @@ class ConfigReaderTests(unittest.TestCase):
         cases = [("cline-json", {"type": "streamableHttp", "url": url}, "http"), ("cline-json", {"url": url}, "sse"),
                  ("cline-json", {"type": "http", "url": url}, "unread-url"),
                  ("windsurf-json", {"serverUrl": url}, "http"), ("windsurf-json", {"url": url}, "unread-url"),
-                 ("devin-envelope", {"url": url, "transport": "http"}, "http"),
-                 ("devin-envelope", {"type": "http", "url": url}, "unread-url"),
+                 ("devin-json", {"url": url, "transport": "http"}, "http"),
+                 ("devin-json", {"type": "http", "url": url}, "unread-url"),
                  ("claude-desktop-json", {"type": "http", "url": url}, "unread-url"),
                  ("claude-desktop-json", {"command": "/bin/vm"}, "stdio")]
         for kind, server, mode in cases:

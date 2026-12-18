@@ -27,10 +27,10 @@
 #     resolved explicitly because Desktop spawns the command without a
 #     shell, and a bare/`.ps1` resolution would fail), Windsurf
 #     `%USERPROFILE%\.codeium\windsurf\mcp_config.json`, Devin CLI
-#     `%APPDATA%\devin\config.json` (documented at
-#     https://cli.devin.ai/docs/reference/configuration/config-file — Devin's
-#     own docs give the Windows path explicitly, unlike most of this
-#     ecosystem, so no guessing needed).
+#     `%APPDATA%\devin\mcp_config.json` (documented at
+#     https://docs.devin.ai/cli/extensibility/mcp/configuration — since v3000.3;
+#     an entry of ours left in `%APPDATA%\devin\config.json`, which Devin
+#     moves there at startup, is removed).
 #   - JSON is edited with ConvertFrom-Json/ConvertTo-Json (no jq dependency
 #     on Windows), with the same timestamped-backup-before-write policy.
 #
@@ -159,10 +159,11 @@ $BinDir = "$env:USERPROFILE\.cargo\bin"
 $BinPath = "$BinDir\velesdb-memory.exe"
 $DesktopConfig = "$env:APPDATA\Claude\claude_desktop_config.json"
 $WindsurfConfig = "$env:USERPROFILE\.codeium\windsurf\mcp_config.json"
-# Documented at https://cli.devin.ai/docs/reference/configuration/config-file
-# ("%APPDATA%\devin\config.json" on Windows) — unlike most of this ecosystem,
-# Devin's own docs give the Windows path explicitly, so this isn't a guess.
-$DevinConfig = "$env:APPDATA\devin\config.json"
+# Documented at https://docs.devin.ai/cli/extensibility/mcp/configuration
+# ("%APPDATA%\devin\mcp_config.json" on Windows, since v3000.3); Devin moves
+# the mcpServers it finds in config.json, where they lived before, there.
+$DevinConfig = "$env:APPDATA\devin\mcp_config.json"
+$DevinLegacyConfig = "$env:APPDATA\devin\config.json"
 $script:CodexWiringStatus = 'not attempted'
 
 function Write-Info { param([string]$Message) Write-Host $Message -ForegroundColor Blue }
@@ -952,16 +953,13 @@ function Set-WindsurfClient {
     }
 }
 
-# Devin CLI's config wraps mcpServers in a top-level {"version": 1, ...}
-# envelope (unlike every other client here) — version is set only if absent,
-# so a re-run never clobbers a newer schema version Devin itself might have
-# written.
+# Devin CLI reads its MCP servers from mcp_config.json since v3000.3, and moves
+# the mcpServers it finds in config.json there at startup: the entry goes to
+# mcp_config.json, and an entry of ours left in config.json is removed, or
+# Devin would move the stale copy back.
 function Set-DevinClient {
     Set-JsonClient -Name 'devin' -ConfigPath $DevinConfig -RequireExistingDir $true -Mutator {
         param($json)
-        if (-not $json.PSObject.Properties['version']) {
-            $json | Add-Member -NotePropertyName 'version' -NotePropertyValue 1
-        }
         if (-not $json.PSObject.Properties['mcpServers']) {
             $json | Add-Member -NotePropertyName 'mcpServers' -NotePropertyValue ([PSCustomObject]@{})
         }
@@ -973,6 +971,34 @@ function Set-DevinClient {
         }
         $json
     }
+    if (-not (Test-ShouldSkip 'devin')) { Remove-StaleDevinEntry }
+}
+
+# The velesdb-memory entry of a JSON config's mcpServers, or $null.
+function Get-OurEntry {
+    param($Json)
+    if ($Json -and $Json.PSObject.Properties['mcpServers'] -and $Json.mcpServers -and
+        $Json.mcpServers.PSObject.Properties['velesdb-memory']) {
+        return $Json.mcpServers.'velesdb-memory'
+    }
+    return $null
+}
+
+# Removes the velesdb-memory entry from Devin's config.json once mcp_config.json
+# holds ours; the rest of config.json (its version, hooks, other servers) is kept.
+function Remove-StaleDevinEntry {
+    if (-not (Test-Path $DevinLegacyConfig) -or -not (Test-Path $DevinConfig)) { return }
+    try {
+        $current = Get-Content -Path $DevinConfig -Raw | ConvertFrom-Json -ErrorAction Stop
+        $legacy = Get-Content -Path $DevinLegacyConfig -Raw | ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        return
+    }
+    if ($null -eq (Get-OurEntry $current) -or $null -eq (Get-OurEntry $legacy)) { return }
+    Copy-Item -Path $DevinLegacyConfig -Destination "$DevinLegacyConfig.bak.$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
+    $legacy.mcpServers.PSObject.Properties.Remove('velesdb-memory')
+    ($legacy | ConvertTo-Json -Depth 10) | Set-Content -Path $DevinLegacyConfig
+    Write-Success "devin: stale entry removed from $DevinLegacyConfig"
 }
 
 # ---- 7. Uninstall --------------------------------------------------------------
@@ -1007,7 +1033,7 @@ function Invoke-Uninstall {
         }
     }
 
-    foreach ($cfg in @($DesktopConfig, $WindsurfConfig, $DevinConfig)) {
+    foreach ($cfg in @($DesktopConfig, $WindsurfConfig, $DevinConfig, $DevinLegacyConfig)) {
         if (Test-Path $cfg) {
             try {
                 $json = Get-Content -Path $cfg -Raw | ConvertFrom-Json -ErrorAction Stop

@@ -153,6 +153,15 @@ class CommentOwnershipTests(unittest.TestCase):
                                         '    "velesdb-memory": {\n      "url": "' + NEW + '"\n    }\n  }\n}\n')
 
 
+    def test_the_only_member_is_removed_and_its_object_kept(self):
+        for before, after in (('{"mcpServers": {"velesdb-memory": {"command": "x"}}, "v": 1}\n',
+                               '{"mcpServers": {}, "v": 1}\n'),
+                              ('{\n  "mcpServers": {\n    // ours\n'
+                               '    "velesdb-memory": {"command": "x"},  // gone\n  },\n}\n',
+                               '{\n  "mcpServers": {\n    // ours\n  },\n}\n')):
+            with self.subTest(before=before):
+                self.assertEqual(self.json.remove_member(before, ("mcpServers",), "velesdb-memory"), after)
+
 class EmptyDocumentTests(_Rewrites):
     """One rule for a JSON config with no member: an empty file, or one of
     comments only, is an empty document — read as no entry, and written
@@ -378,12 +387,12 @@ class ClientShapesTests(_Rewrites):
         self.assertEqual(self.entry("windsurf-json", {"type": "http", "url": NEW, "disabled": True}),
                          {"disabled": True, "serverUrl": NEW})
 
-    def test_devin_gets_its_transport_and_the_version_envelope(self):
-        cfg = json.loads(self.wire("devin-envelope", json.dumps({"mcpServers": {"velesdb-memory": {
+    def test_devin_gets_its_transport_in_mcp_config_json_which_has_no_envelope(self):
+        """mcp_config.json is `{"mcpServers": ...}`: config.json's `version`
+        envelope is not written there."""
+        cfg = json.loads(self.wire("devin-json", json.dumps({"mcpServers": {"velesdb-memory": {
             "type": "http", "url": NEW}}})))
-        self.assertEqual(cfg, {"mcpServers": {"velesdb-memory": {"url": NEW, "transport": "http"}}, "version": 1})
-        kept = json.loads(self.wire("devin-envelope", '{"version": 2, "mcpServers": {}}'))
-        self.assertEqual(kept["version"], 2)
+        self.assertEqual(cfg, {"mcpServers": {"velesdb-memory": {"url": NEW, "transport": "http"}}})
 
     def test_claude_desktop_gets_the_bridge_in_place_of_a_url_it_never_reads(self):
         entry = self.entry("claude-desktop-json", {"type": "http", "url": NEW, "disabled": False})

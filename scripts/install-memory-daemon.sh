@@ -125,7 +125,9 @@ DAEMON_SUPPORTED=0
 BIN_PATH="$HOME/.cargo/bin/velesdb-memory"
 DESKTOP_CONFIG="$HOME/Library/Application Support/Claude/claude_desktop_config.json"
 WINDSURF_CONFIG="$HOME/.codeium/windsurf/mcp_config.json"
-DEVIN_CONFIG="$HOME/.config/devin/config.json"
+DEVIN_CONFIG="$HOME/.config/devin/mcp_config.json"
+# Where Devin kept its servers before v3000.3; it moves them to DEVIN_CONFIG at startup.
+DEVIN_LEGACY_CONFIG="$HOME/.config/devin/config.json"
 RELEASE_REPO="cyberlife-coder/VelesDB"
 
 print_usage() {
@@ -1234,14 +1236,33 @@ wire_windsurf() {
     0
 }
 
-# Devin CLI's config wraps mcpServers in a top-level {"version": 1, ...}
-# envelope (unlike every other client here) — `.version //= 1` sets it only
-# if absent, so a re-run never clobbers a newer schema version Devin itself
-# might have written.
+# Devin CLI reads its MCP servers from mcp_config.json since v3000.3 (its
+# "MCP Configuration" docs), and moves the `mcpServers` it finds in config.json
+# there at startup: the entry goes to mcp_config.json, and an entry of ours
+# left in config.json is removed, or Devin would move the stale copy back.
 wire_devin() {
   wire_json_client "devin" "$DEVIN_CONFIG" \
-    '.version //= 1 | .mcpServers["velesdb-memory"] = {"url":"https://127.0.0.1:'"$PORT"'/mcp","transport":"http"}' \
+    '.mcpServers["velesdb-memory"] = {"url":"https://127.0.0.1:'"$PORT"'/mcp","transport":"http"}' \
     1
+  should_skip devin || drop_stale_devin_entry
+}
+
+# Removes the velesdb-memory entry from Devin's config.json, once mcp_config.json
+# holds ours; the rest of config.json (its version, hooks, other servers) is kept.
+drop_stale_devin_entry() {
+  local entry='.mcpServers["velesdb-memory"]' tmp
+  [ -f "$DEVIN_LEGACY_CONFIG" ] && [ -f "$DEVIN_CONFIG" ] || return 0
+  jq -e "$entry" "$DEVIN_CONFIG" >/dev/null 2>&1 || return 0
+  jq -e "$entry" "$DEVIN_LEGACY_CONFIG" >/dev/null 2>&1 || return 0
+  cp "$DEVIN_LEGACY_CONFIG" "${DEVIN_LEGACY_CONFIG}.bak.$(date +%s)"
+  tmp="$(mktemp)"
+  if jq "del($entry)" "$DEVIN_LEGACY_CONFIG" > "$tmp"; then
+    mv "$tmp" "$DEVIN_LEGACY_CONFIG"
+    echo -e "${GREEN}✅ devin: stale entry removed from $DEVIN_LEGACY_CONFIG${NC}"
+  else
+    rm -f "$tmp"
+    echo -e "${RED}❌ failed to remove the stale entry from $DEVIN_LEGACY_CONFIG${NC}"
+  fi
 }
 
 # ---- 7. Uninstall -----------------------------------------------------
@@ -1268,7 +1289,7 @@ do_uninstall() {
   fi
 
   if command -v jq >/dev/null 2>&1; then
-    for cfg in "$DESKTOP_CONFIG" "$WINDSURF_CONFIG" "$DEVIN_CONFIG"; do
+    for cfg in "$DESKTOP_CONFIG" "$WINDSURF_CONFIG" "$DEVIN_CONFIG" "$DEVIN_LEGACY_CONFIG"; do
       if [ -f "$cfg" ] && jq -e . "$cfg" >/dev/null 2>&1; then
         local tmp
         tmp="$(mktemp)"

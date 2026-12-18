@@ -85,7 +85,9 @@ __version__ = BUILD_VERSION or "source"
 
 #: One entry per supported harness. `configs` are its config templates per OS
 #: (wizard_paths; first existing wins, the first that names a path is where
-#: a missing one is created), from each client's documentation. `kind` says
+#: a missing one is created), from each client's documentation; `legacy`, the
+#: file it read its servers from before, still read (an entry of ours left
+#: there is removed when the config is written). `kind` says
 #: how the MCP entry is read and written. `skills` is the harness skills root
 #: (sync-skills.py compatible for claude/codex; others are informational).
 _CLINE = "Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json"
@@ -114,9 +116,13 @@ HARNESSES: list[dict] = [
                                     [f"{wizard_paths.APPDATA}/{_DESKTOP}"])},
     {"name": "windsurf", "cli": None, "configs": wizard_paths.everywhere("~/.codeium/windsurf/mcp_config.json"),
      "kind": "windsurf-json", "skills": None},
-    {"name": "devin", "cli": "devin", "kind": "devin-envelope", "skills": None,
-     "configs": wizard_paths.per_os(["~/.config/devin/config.json"], ["~/.config/devin/config.json"],
-                                    [f"{wizard_paths.APPDATA}/devin/config.json"])},
+    # Devin reads mcp_config.json since v3000.3 and moves config.json's servers there at startup
+    # (docs.devin.ai/cli/extensibility/mcp/configuration): config.json is its legacy file
+    {"name": "devin", "cli": "devin", "kind": "devin-json", "skills": None,
+     "configs": wizard_paths.per_os(["~/.config/devin/mcp_config.json"], ["~/.config/devin/mcp_config.json"],
+                                    [f"{wizard_paths.APPDATA}/devin/mcp_config.json"]),
+     "legacy": wizard_paths.per_os(["~/.config/devin/config.json"], ["~/.config/devin/config.json"],
+                                   [f"{wizard_paths.APPDATA}/devin/config.json"])},
     {"name": "vibe", "cli": "vibe", "configs": wizard_paths.everywhere("~/.vibe/config.toml"),
      "kind": "vibe-toml", "skills": "~/.vibe/skills"},
 ]
@@ -146,10 +152,11 @@ def detect_harnesses(home: Path, os_name: str, scan_cli: bool = True) -> list[di
     return [entry for entry in found if entry is not None]
 
 
-def _harness_config(harness: dict, home: Path, os_name: str) -> "Path | None":
+def _harness_config(harness: dict, home: Path, os_name: str, which: str = "configs") -> "Path | None":
     """The first of the harness's config files for OS_NAME that exists: an
-    existing opencode.jsonc is the config, never a second file beside it."""
-    found = (_expand(candidate, home) for candidate in wizard_paths.candidates(harness["configs"], os_name))
+    existing opencode.jsonc is the config, never a second file beside it.
+    WHICH is `legacy` for the file the harness read before."""
+    found = (_expand(candidate, home) for candidate in wizard_paths.candidates(harness.get(which, {}), os_name))
     return next((path for path in found if path.exists()), None)
 
 
@@ -166,9 +173,10 @@ def _detected_harness(harness: dict, home: Path, os_name: str, scan_cli: bool) -
     file: nothing to wire. An installed harness without a config file gets
     the path apply creates it at."""
     existing = _harness_config(harness, home, os_name)
+    legacy = _harness_config(harness, home, os_name, "legacy")
     claude_json = _claude_json(harness, home)
     read_path = claude_json or existing
-    installed = _is_installed(harness, read_path, scan_cli)
+    installed = _is_installed(harness, read_path or legacy, scan_cli)
     if not installed and harness["cli"] is None:
         return None
     config_path = existing or (default_config(harness, home, os_name) if installed else None)
@@ -178,7 +186,7 @@ def _detected_harness(harness: dict, home: Path, os_name: str, scan_cli: bool) -
         "skills": harness["skills"],
         "installed": installed,
         "config": str(config_path) if config_path else None,
-        **_entry_fields(harness["kind"], read_path),
+        **_read_fields(harness["kind"], read_path, legacy),
         **_claude_fields(claude_json),
     }
 
@@ -204,6 +212,26 @@ def _local_scope_projects(claude_json: Path) -> "list[str]":
         return wizard_mcp_config.claude_local_projects(claude_json)
     except wizard_mcp_config.Unreadable:
         return []
+
+
+def _read_fields(kind: str, read_path: "Path | None", legacy: "Path | None") -> dict:
+    """_entry_fields of the config, and of LEGACY, the file the harness read
+    before: an entry of ours there is `legacy_config`, removed by apply, and
+    the entry rewired when the config has none; an unreadable one refuses
+    the harness, as an unreadable config does."""
+    fields = _entry_fields(kind, read_path)
+    old = _entry_fields(kind, legacy) if legacy else _UNREAD
+    if old["config_error"] or old["config_skipped"]:
+        return {**fields, "config_error": fields["config_error"] or old["config_error"],
+                "config_skipped": fields["config_skipped"] or old["config_skipped"]}
+    if old["velesdb_memory_entry"] is None:
+        return fields
+    return {**(fields if fields["velesdb_memory_entry"] else {**fields, **_mode_of(old)}),
+            "legacy_config": str(legacy)}
+
+
+def _mode_of(fields: dict) -> dict:
+    return {key: fields[key] for key in ("velesdb_memory_entry", "velesdb_memory_url")}
 
 
 def _entry_fields(kind: str, config_path: "Path | None") -> dict:
@@ -468,16 +496,28 @@ def _writer_verdict(h: dict, target: "wizard_entries.Target") -> dict:
     do not change whether a config can be rewritten."""
     if not _rewritten(h, target.url):
         return {}
-    refusal = config_write_refusal(Path(h["config"]))
-    if refusal:
-        return {"config_error": refusal}
-    try:
-        wizard_entries.rewrite(h["kind"], Path(h["config"]), target)
-    except wizard_mcp_config.Unreadable as e:
-        return {"config_error": str(e)}
-    except wizard_mcp_config.Unrewritable as e:
-        return {"config_skipped": str(e)}
+    for path, build in _writes(h, target):
+        refusal = config_write_refusal(path)
+        if refusal:
+            return {"config_error": refusal}
+        try:
+            build()
+        except wizard_mcp_config.Unreadable as e:
+            return {"config_error": str(e)}
+        except wizard_mcp_config.Unrewritable as e:
+            return {"config_skipped": str(e)}
     return {}
+
+
+def _writes(h: dict, target: "wizard_entries.Target") -> "list[tuple[Path, Callable[[], bytes]]]":
+    """The files apply writes for harness H, each with how its bytes are
+    built: its config, and the file it read before when an entry of ours is
+    left there (removed: the harness would read it back)."""
+    path, legacy = Path(h["config"]), Path(h["legacy_config"]) if h.get("legacy_config") else None
+    writes = [(path, lambda: wizard_entries.rewrite(h["kind"], path, target, legacy))]
+    if legacy:
+        writes.append((legacy, lambda: wizard_entries.unwired(h["kind"], legacy)))
+    return writes
 
 
 def _rewritten(h: dict, url: "str | None") -> bool:
@@ -496,7 +536,7 @@ def _harness_action(h: dict, target: str, url: "str | None") -> "dict | None":
     if reason:
         return {"step": "skip", "harness": h["name"], "detail": reason}
     action = {"step": "wire", "harness": h["name"], "from": h["velesdb_memory_entry"] or "absent", "to": target,
-              "from_url": h.get("velesdb_memory_url"), "to_url": url}
+              "from_url": h.get("velesdb_memory_url"), "to_url": url, "stale": h.get("legacy_config")}
     if h.get("config") and not Path(h["config"]).exists():
         return {**action, "step": "create", "path": h["config"]}
     return action
@@ -528,7 +568,7 @@ def is_wired_to(harness: dict, target: "str | None") -> bool:
     in stdio mode). An http entry on another port or path is rewired, and a
     stdio entry always is: it carries the embedder in its environment."""
     return target is not None and harness["velesdb_memory_entry"] == "http" \
-        and harness.get("velesdb_memory_url") == target
+        and harness.get("velesdb_memory_url") == target and not harness.get("legacy_config")
 
 
 def _embedder_actions(chosen: dict) -> list[dict]:
@@ -576,6 +616,7 @@ def _action_line(action: dict) -> str:
     if action.get("from"):
         line += f" {_endpoint(action['from'], action.get('from_url'))}->{_endpoint(action['to'], action.get('to_url'))}"
         line += f" — {action['path']}" if action.get("path") else ""
+        line += f"; its stale entry in {action['stale']} removed" if action.get("stale") else ""
     elif action.get("harness") and action.get("detail"):
         line += f" — {action['detail']}"
     return line.strip()
@@ -1029,15 +1070,29 @@ def _wire_file(harness: dict, target: "wizard_entries.Target", dry: bool) -> str
     """Set the harness's entry in its config file (wizard_entries.rewrite).
     Raises wizard_mcp_config.Unreadable or Unrewritable (wire_harness
     reports them)."""
-    name, path = harness["name"], Path(harness["config"])
-    data = wizard_entries.rewrite(harness["kind"], path, target)
+    name, kind = harness["name"], harness["kind"]
+    (path, data), *stale = [(file, build()) for file, build in _writes(harness, target)]
     if dry:
-        return f"{name}: would {'update' if path.exists() else 'create'} {path} ({target.transport})"
+        return (f"{name}: would {'update' if path.exists() else 'create'} {path} ({target.transport})"
+                + "".join(f"; would remove its stale entry from {file}" for file, _ in stale))
+    failure = _write_failure(path, data, kind)
+    if failure:
+        return f"{name}: {failure}"
+    status = f"{name}: wired {target.transport} ({path})"
+    for file, removed in stale:
+        failure = _write_failure(file, removed, kind)
+        status += f"; its stale entry in {file} NOT removed: {failure}" if failure else \
+            f"; its stale entry removed from {file}"
+    return status
+
+
+def _write_failure(path: Path, data: bytes, kind: str) -> "str | None":
+    """Write DATA to PATH (_atomic_write); why it was not written, or None."""
     try:
-        err = _atomic_write(path, data, dry=False, kind=harness["kind"])
+        err = _atomic_write(path, data, dry=False, kind=kind)
     except OSError as e:  # this harness fails; the others are still wired
-        return f"{name}: FAILED — writing {path}: {e.strerror or e}"
-    return f"{name}: REFUSED — {err} — config untouched" if err else f"{name}: wired {target.transport} ({path})"
+        return f"FAILED — writing {path}: {e.strerror or e}"
+    return f"REFUSED — {err} — config untouched" if err else None
 
 
 def _load_resource_script(filename: str) -> types.ModuleType:

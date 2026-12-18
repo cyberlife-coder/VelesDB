@@ -112,10 +112,9 @@ def _owned(names: str) -> frozenset:
 
 
 #: One row per client, from its documentation (Cursor, Cline, Zed, OpenCode,
-#: Codex, Vibe, Devin's fields) or, where it has none, from
-#: install-memory-daemon (Claude Desktop's bridge, Windsurf's `serverUrl`,
-#: Devin's envelope): there the wizard's entry is the installer's, pinned by
-#: a contract test.
+#: Codex, Vibe, Devin) or, where it has none, from install-memory-daemon
+#: (Claude Desktop's bridge, Windsurf's `serverUrl`): there the wizard's entry
+#: is the installer's, pinned by a contract test.
 SHAPES = {
     "cursor-json": Shape(_owned("type command args env cwd"), _owned("type url headers auth"),
                          _stdio, lambda t: {"url": t.url}),
@@ -125,7 +124,7 @@ SHAPES = {
                                  _owned("command args env type url headers"), _desktop_stdio, _desktop_http),
     "windsurf-json": Shape(_owned("type command args env"), _owned("type serverUrl url headers"),
                            _stdio, lambda t: {"serverUrl": t.url}, _owned("url")),
-    "devin-envelope": Shape(_owned("type transport command args env"), _owned("type transport url headers"),
+    "devin-json": Shape(_owned("type transport command args env"), _owned("type transport url headers"),
                             _stdio, lambda t: {"url": t.url, "transport": "http"}),
     "zed-context-servers": Shape(_owned("command args env"), _owned("url headers"),
                                  _zed_stdio, lambda t: {"url": t.url}),
@@ -160,23 +159,44 @@ def entry_for(kind: str, target: Target, old: object) -> dict:
     return keep_user_fields(kind, target.transport, old, new)
 
 
-def rewrite(kind: str, path: Path, target: Target) -> bytes:
+def rewrite(kind: str, path: Path, target: Target, legacy: "Path | None" = None) -> bytes:
     """The bytes of the config at PATH with its velesdb-memory entry set for
-    TARGET: created from the renderer when there is no file. Raises
+    TARGET: created from the renderer when there is no file. LEGACY is a
+    JSON file the client read before (Devin's config.json): the entry left
+    there is the one rewired when PATH has none. Raises
     Unreadable or Unrewritable (see the module docstring); Unreadable, too,
     for an entry that cannot be written as UTF-8 (a variable or a path of
     bytes Python read with surrogates)."""
     config = read_config(path)
     try:
-        return config.encode(_rewritten(kind, config.text, path, target))
+        return config.encode(_rewritten(kind, config.text, path, target, _legacy_entry(kind, legacy)))
     except UnicodeEncodeError as e:
         raise Unreadable(f"{path}: the {SERVER} entry cannot be written as UTF-8 "
                          f"({e.object[e.start:e.end]!r} in it)") from None
 
 
-def _rewritten(kind: str, text: str, path: Path, target: Target) -> str:
+def unwired(kind: str, path: Path) -> bytes:
+    """The bytes of the JSON config at PATH without its velesdb-memory entry,
+    the rest kept. Raises Unreadable or Unrewritable."""
+    config = read_config(path)
+    json_document(config.text, path, JSON_LAYOUTS[kind].section)
+    try:
+        return config.encode(wizard_json.remove_member(config.text, (JSON_LAYOUTS[kind].section,), SERVER))
+    except ValueError as e:
+        raise Unrewritable(f"{path}: {e} — its stale {SERVER} entry not removed") from None
+
+
+def _legacy_entry(kind: str, legacy: "Path | None") -> object:
+    """The entry in LEGACY (rewrite), or None."""
+    if legacy is None:
+        return None
+    text = read_config(legacy).text
+    return json_entry(kind, json_document(text, legacy, JSON_LAYOUTS[kind].section))
+
+
+def _rewritten(kind: str, text: str, path: Path, target: Target, fallback: object) -> str:
     if kind in JSON_LAYOUTS:
-        return _json_rewrite(kind, text, path, target)
+        return _json_rewrite(kind, text, path, target, fallback)
     created = not path.exists()
     table = toml_document(text, path, kind) if not created else {}
     if kind == "codex-toml":
@@ -186,7 +206,7 @@ def _rewritten(kind: str, text: str, path: Path, target: Target) -> str:
     return wizard_toml.rewrite_vibe(text, table, entry, created)
 
 
-def _json_rewrite(kind: str, text: str, path: Path, target: Target) -> str:
+def _json_rewrite(kind: str, text: str, path: Path, target: Target, fallback: object) -> str:
     """The entry set where the config holds it (wizard_mcp_config.entry_section),
     a new one in the layout's section: for OpenCode the V1 `mcp.<name>` form
     every version reads. An OpenCode V2 entry wins, so a V1 copy of it is a
@@ -194,18 +214,11 @@ def _json_rewrite(kind: str, text: str, path: Path, target: Target) -> str:
     section = JSON_LAYOUTS[kind].section
     data = json_document(text, path, section)
     where = entry_section(kind, data)
-    entry = entry_for(kind, target, json_entry(kind, data))
+    entry = entry_for(kind, target, json_entry(kind, data) or fallback)
     try:
-        text = _with_envelope(kind, text, data)
         text = wizard_json.set_member(text, where, SERVER, entry)
         stale = len(where) > 1 and SERVER in data[section]
         return wizard_json.remove_member(text, (section,), SERVER) if stale else text
     except ValueError as e:
         raise Unrewritable(f"{path}: {e} — {SERVER} not written") from None
 
-
-def _with_envelope(kind: str, text: str, data: dict) -> str:
-    """Devin's config wraps its servers in `{"version": 1, ...}`: set, as
-    install-memory-daemon does (`.version //= 1`), only when it is unset."""
-    unset = data.get("version") is None or data.get("version") is False
-    return wizard_json.set_member(text, (), "version", 1) if kind == "devin-envelope" and unset else text

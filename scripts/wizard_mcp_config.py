@@ -138,7 +138,7 @@ JSON_LAYOUTS = {
                                       lambda entry: wizard_bridge.url_of(entry) or _field("url")(entry)),
     "windsurf-json": JsonLayout("mcpServers", _windsurf_mode,
                                 lambda entry: _field("serverUrl")(entry) or _field("url")(entry)),
-    "devin-envelope": JsonLayout("mcpServers", _devin_mode),
+    "devin-json": JsonLayout("mcpServers", _devin_mode),
     "zed-context-servers": JsonLayout("context_servers", _zed_mode),
     "opencode-mcp": JsonLayout("mcp", _opencode_mode),
 }

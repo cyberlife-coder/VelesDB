@@ -249,11 +249,14 @@ opencode turns OAuth on for a remote server by default, and the daemon has none.
 
 **Vibe** — `~/.vibe/config.toml` (`mcp_servers = [ { name = "velesdb-memory", url|command, … } ]`, Windows: `%USERPROFILE%\.vibe\config.toml`)
 
-**Devin CLI** — `~/.config/devin/config.json`. Its `mcpServers` block sits
-inside a top-level `{"version": 1, …}` envelope, unlike every client above:
+**Devin CLI** — `~/.config/devin/mcp_config.json` (`%APPDATA%\devin\mcp_config.json`
+on Windows), where Devin reads its servers since v3000.3; older versions kept
+them in `config.json`, and newer ones move those there at startup. The
+installers and the wizard write `mcp_config.json` and remove a velesdb-memory
+entry left in `config.json`:
 
 ```json
-{ "version": 1, "mcpServers": { "velesdb-memory": {
+{ "mcpServers": { "velesdb-memory": {
   "command": "/home/you/.cargo/bin/velesdb-memory",
   "env": { "VELESDB_MEMORY_PATH": "/home/you/.velesdb-memory" }
 } } }
@@ -664,10 +667,10 @@ claude mcp add --transport http velesdb-memory https://127.0.0.1:18090/mcp
 } } }
 ```
 
-**Devin CLI** — `~/.config/devin/config.json`
+**Devin CLI** — `~/.config/devin/mcp_config.json`
 
 ```json
-{ "version": 1, "mcpServers": { "velesdb-memory": {
+{ "mcpServers": { "velesdb-memory": {
   "url": "https://127.0.0.1:18090/mcp",
   "transport": "http"
 } } }
@@ -804,7 +807,8 @@ places:
   `mcp-remote` stdio→HTTPS bridge as macOS; `npx.cmd` resolved explicitly
   because Desktop spawns the command without a shell), Windsurf
   `%USERPROFILE%\.codeium\windsurf\mcp_config.json`, Devin CLI
-  `%APPDATA%\devin\config.json`.
+  `%APPDATA%\devin\mcp_config.json` (a velesdb-memory entry left in
+  `%APPDATA%\devin\config.json` is removed).
 
 ## Installing the daemon without a Rust toolchain
 

@@ -49,12 +49,12 @@ class HarnessDetectionTests(unittest.TestCase):
         found = {h["name"]: h for h in mod.detect_harnesses(home, "linux", scan_cli=False)}
         self.assertEqual(found["windsurf"]["velesdb_memory_entry"], "http")
 
-    def test_devin_envelope(self):
+    def test_devin_mcp_config(self):
         home = self._home()
         cfg = home / ".config" / "devin"
         cfg.mkdir(parents=True)
-        (cfg / "config.json").write_text(
-            json.dumps({"version": 1, "mcpServers": {"velesdb-memory": {"command": "/x"}}}), encoding="utf-8"
+        (cfg / "mcp_config.json").write_text(
+            json.dumps({"mcpServers": {"velesdb-memory": {"command": "/x"}}}), encoding="utf-8"
         )
         found = {h["name"]: h for h in mod.detect_harnesses(home, "linux", scan_cli=False)}
         self.assertEqual(found["devin"]["velesdb_memory_entry"], "stdio")
@@ -176,7 +176,7 @@ class CrossPlatformDetectionTests(unittest.TestCase):
         for rel in (
             ".config/zed/settings.json",
             ".config/opencode/opencode.json",
-            ".config/devin/config.json",
+            ".config/devin/mcp_config.json",
             ".cursor/mcp.json",
             ".codex/config.toml",
             ".codeium/windsurf/mcp_config.json",
@@ -431,6 +431,71 @@ class ClaudeInstalledTests(unittest.TestCase):
         with unittest.mock.patch.object(mod.shutil, "which", return_value=None):
             status = mod.wire_harness(harness, "daemon", None, 18090, {}, dry=False)
         self.assertEqual(status, f"claude-code: skipped — {mod.NO_CLAUDE_CLI}")
+
+
+class DevinMcpConfigTests(unittest.TestCase):
+    """Since v3000.3 Devin reads its servers from mcp_config.json, and moves
+    the `mcpServers` of config.json there at startup: the wizard reads both,
+    writes mcp_config.json, and removes its own entry left in config.json in
+    the same apply, the rest of config.json kept."""
+
+    URL = "https://127.0.0.1:18090/mcp"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        folder = self.home / ".config" / "devin"
+        folder.mkdir(parents=True)
+        self.current, self.legacy = folder / "mcp_config.json", folder / "config.json"
+
+    def devin(self) -> dict:
+        return next(h for h in mod.detect_harnesses(self.home, "linux", scan_cli=False) if h["name"] == "devin")
+
+    def test_mcp_config_json_is_devin_s_config_on_every_os(self):
+        self.assertEqual(self.devin_default("linux"), self.current)
+        self.assertEqual(self.devin_default("windows"), self.home / "AppData" / "Roaming" / "devin" / "mcp_config.json")
+
+    def devin_default(self, os_name: str) -> "Path | None":
+        return mod.default_config(next(h for h in mod.HARNESSES if h["name"] == "devin"), self.home, os_name)
+
+    def test_an_entry_left_in_config_json_is_moved_to_mcp_config_json(self):
+        legacy = {"version": 1, "theme": "dark", "hooks": {"SessionStart": []},
+                  "mcpServers": {"velesdb-memory": {"url": self.URL, "transport": "http", "disabledTools": ["t"]},
+                                 "other": {"command": "o"}}}
+        self.legacy.write_text(json.dumps(legacy, indent=2), encoding="utf-8")
+        devin = self.devin()
+        self.assertEqual((devin["installed"], devin["config"], devin["velesdb_memory_entry"]),
+                         (True, str(self.current), "http"))
+        actions = mod._harness_actions([devin], "daemon", 18090)
+        self.assertEqual([a["step"] for a in actions], ["create"])
+        self.assertTrue(mod._action_line(actions[0]).endswith(f" — {self.current}; its stale entry in "
+                                                              f"{self.legacy} removed"), mod._action_line(actions[0]))
+        status = mod.wire_harness(devin, "daemon", None, 18090, {}, dry=False)
+        self.assertEqual(status, f"devin: wired http ({self.current}); its stale entry removed from {self.legacy}")
+        self.assertEqual(json.loads(self.current.read_text(encoding="utf-8")),
+                         {"mcpServers": {"velesdb-memory": {"url": self.URL, "transport": "http",
+                                                            "disabledTools": ["t"]}}})
+        del legacy["mcpServers"]["velesdb-memory"]
+        self.assertEqual(json.loads(self.legacy.read_text(encoding="utf-8")), legacy)
+        self.assertEqual(mod._harness_actions([self.devin()], "daemon", 18090), [])
+
+    def test_a_wired_mcp_config_json_with_a_stale_copy_left_is_not_already_wired(self):
+        self.current.write_text(json.dumps({"mcpServers": {"velesdb-memory": {"url": self.URL, "transport": "http"}}}),
+                                encoding="utf-8")
+        self.legacy.write_text(json.dumps({"mcpServers": {"velesdb-memory": {"command": "/old"}}}), encoding="utf-8")
+        devin = self.devin()
+        self.assertFalse(mod.is_wired_to(devin, self.URL))
+        self.assertEqual(mod.wire_harness(devin, "daemon", None, 18090, {}, dry=True),
+                         f"devin: would update {self.current} (http); would remove its stale entry from {self.legacy}")
+        mod.wire_harness(devin, "daemon", None, 18090, {}, dry=False)
+        self.assertEqual(json.loads(self.legacy.read_text(encoding="utf-8")), {"mcpServers": {}})
+        self.assertTrue(mod.is_wired_to(self.devin(), self.URL))
+
+    def test_an_unreadable_config_json_refuses_devin(self):
+        self.current.write_text("{}", encoding="utf-8")
+        self.legacy.write_text("{not json", encoding="utf-8")
+        self.assertIn(str(self.legacy), self.devin()["config_error"])
 
 
 if __name__ == "__main__":

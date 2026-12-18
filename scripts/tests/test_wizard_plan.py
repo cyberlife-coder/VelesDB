@@ -42,7 +42,7 @@ class WiredToThisDaemonTests(unittest.TestCase):
         """Each client's own http entry, as install-memory-daemon or the wizard writes it."""
         servers = {".cursor/mcp.json": {"url": url}, ".claude.json": {"type": "http", "url": url},
                    ".codeium/windsurf/mcp_config.json": {"serverUrl": url},
-                   ".config/devin/config.json": {"url": url, "transport": "http"},
+                   ".config/devin/mcp_config.json": {"url": url, "transport": "http"},
                    ".config/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json":
                        {"type": "streamableHttp", "url": url},
                    ".config/Claude/claude_desktop_config.json": BRIDGE(url)}

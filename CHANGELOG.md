@@ -1457,9 +1457,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Each client now has its own entry (`wizard_entries.SHAPES`): Claude Desktop
   gets the installer's bridge (npx, the pinned `mcp-remote@0.1.38`, the daemon's
   CA in `NODE_EXTRA_CA_CERTS`), and is skipped with the reason when Node.js
-  20.18.1+ is missing. Windsurf gets `serverUrl`, Devin `transport: "http"` in
-  its `{"version": 1}` envelope, Cline `type: "streamableHttp"`, Cursor its
-  documented `url`. A bridge to this daemon counts as wired and is left as it
+  20.18.1+ is missing. Windsurf gets `serverUrl`, Devin `transport: "http"`,
+  Cline `type: "streamableHttp"`, Cursor its documented `url`. A bridge to this daemon counts as wired and is left as it
   is; an entry in a form its client does not run is rewired (`unread-url`), its
   stale fields dropped. A contract test pins the wizard's entries to the shell
   installer's.
@@ -1473,6 +1472,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   variables included; an empty variable is unset. The variables describe the
   account running the wizard: with an explicit other `--home`, every path,
   `%APPDATA%` included, derives from that home.
+- **Devin's entry is written to `mcp_config.json`** (install wizard and
+  `install-memory-daemon.sh|.ps1`, 2026-12-18). Since v3000.3 Devin reads its
+  MCP servers from `~/.config/devin/mcp_config.json`
+  (`%APPDATA%\devin\mcp_config.json`) and moves the `mcpServers` it finds in
+  `config.json` there at startup; both writers still wrote `config.json`. They
+  now write `mcp_config.json`, without `config.json`'s `version` envelope, and
+  remove a velesdb-memory entry left in `config.json`, the rest of that file
+  (its version, hooks and other servers) kept, so Devin does not move the stale
+  copy back; uninstall removes it from both. The wizard reads both files: an
+  entry left only in `config.json` is the one it rewires, its user fields kept,
+  the plan names the stale entry it removes, and an unreadable `config.json`
+  refuses Devin. A JSON entry that is the only member of its object is now
+  removed in place, where it used to be skipped.
 - **A home directory whose path contains `%` or `$` is scanned as it is**
   (install wizard, 2026-12-18): every config under it used to be skipped as an
   unresolved variable, or had the `$NAME` in its path replaced by that

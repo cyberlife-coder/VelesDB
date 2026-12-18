@@ -72,10 +72,8 @@ def remove_member(text: str, path: "tuple[str, ...]", key: str) -> str:
         holder, obj = holder[name], _object(code, _found(obj, name).start)
     del holder[key]
     k = obj.members.index(_found(obj, key))
-    if len(obj.members) == 1:
-        raise ValueError(f"`{key}` is the only member of `{'.'.join(path)}` — not removed in place")
     start, end = _own_span(text, obj.members[k])
-    if k + 1 < len(obj.members):
+    if k + 1 < len(obj.members) or k == 0:  # not the last of several: no comma before it is its
         return _checked(text[:start] + text[end:], expected, path, key)
     separator = _comma_after(_uncommented(text), obj.members[k - 1].end)  # the last one goes with the comma before it
     return _checked(text[:separator] + text[separator + 1:start] + text[end:], expected, path, key)
