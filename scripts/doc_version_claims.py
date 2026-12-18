@@ -230,8 +230,26 @@ def is_marked_history(text: str, position: int) -> bool:
     return any(not in_code(text, at) for at in _markers(text, position))
 
 
-def stamp_is_current(text: str, match) -> bool:
-    """Whether a match in a stamp's shape is a current stamp: neither a floor nor a marked line."""
+#: The kinds of page that carry stamps. The history marker and the floor
+#: grammar are read on a Markdown page only, where a person reads prose
+#: around a stamp; on an html or a script page every stamp and pin is
+#: current (a stale CDN fallback or `cargo add` there is always a bug).
+MARKDOWN, HTML, SCRIPT = "markdown", "html", "script"
+
+
+def page_kind(rel: "str | object") -> str:
+    """The kind of the page at `rel`, by its name: a text given with no page is Markdown."""
+    name = str(rel).replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if not name or name.endswith((".md", ".markdown")):
+        return MARKDOWN
+    return HTML if name.endswith((".html", ".htm")) else SCRIPT
+
+
+def stamp_is_current(text: str, match, rel: "str | object" = "") -> bool:
+    """Whether a match in a stamp's shape is a current stamp: on a Markdown
+    page, neither a floor nor a marked line; on any other page, always."""
+    if page_kind(rel) != MARKDOWN:
+        return True
     start, end = match.span("version")
     return not is_floor(text, start, end) and not is_marked_history(text, start)
 
@@ -247,9 +265,9 @@ def shape_matches(shape: "str | StampShape", text: str) -> "list[re.Match[str]]"
     return [m for m in found if shape.scope(text, m)] if shape.scope else list(found)
 
 
-def current_stamps(shape: "str | StampShape", text: str) -> "list[re.Match[str]]":
-    """Every current line of a shape on a page: the ones the bumpers write and the readers read."""
-    return [m for m in shape_matches(shape, text) if stamp_is_current(text, m)]
+def current_stamps(shape: "str | StampShape", text: str, rel: "str | object" = "") -> "list[re.Match[str]]":
+    """Every current line of a shape on the page `rel`: the ones the bumpers write and the readers read."""
+    return [m for m in shape_matches(shape, text) if stamp_is_current(text, m, rel)]
 
 
 def written_version(found: str, version: str) -> str:
@@ -257,9 +275,9 @@ def written_version(found: str, version: str) -> str:
     return ".".join(version.split(".")[: len(found.split("."))])
 
 
-def write_stamps(shape: "str | StampShape", text: str, version: str) -> "tuple[str, int]":
-    """The page with the version of every current stamp of `shape` set to `version`."""
-    current = current_stamps(shape, text)
+def write_stamps(shape: "str | StampShape", text: str, version: str, rel: "str | object" = "") -> "tuple[str, int]":
+    """The page `rel` with the version of every current stamp of `shape` set to `version`."""
+    current = current_stamps(shape, text, rel)
     for m in reversed(current):
         start, end = m.span("version")
         text = text[:start] + written_version(m.group("version"), version) + text[end:]
@@ -486,7 +504,7 @@ def claim_matches(claim: VersionClaim, text: str, rel: str = "") -> list:
     return [m for m in claim.pattern.finditer(text) if not _covered(m.span("version"), owned)]
 
 
-def claim_is_historical(claim: VersionClaim, text: str, match) -> bool:
+def claim_is_historical(claim: VersionClaim, text: str, match, rel: str = "") -> bool:
     """Whether a claim's match names its version as history or a floor: a
     stamp shape by `stamp_is_current` (the marker or the floor grammar,
     never a word around it), prose by its sentence; never for a claim that
@@ -494,18 +512,18 @@ def claim_is_historical(claim: VersionClaim, text: str, match) -> bool:
     if not claim.allow_historical:
         return False
     if claim.stamp:
-        return not stamp_is_current(text, match)
+        return not stamp_is_current(text, match, rel)
     return is_historical_version_reference(text, match)
 
 
-def false_claim(claim: VersionClaim, text: str, match: "re.Match[str]", actual: str) -> bool:
+def false_claim(claim: VersionClaim, text: str, match: "re.Match[str]", actual: str, rel: str = "") -> bool:
     """Whether `match` is a current claim the manifest does not hold, or a
     history or floor above the current version: a release that has not run
     introduced nothing, and a minimum no release up to now meets is false."""
     found = match.group("version")
     if found == actual if claim.exact and getattr(match, "exact", True) else pin_agrees(found, actual):
         return False
-    if not claim_is_historical(claim, text, match):
+    if not claim_is_historical(claim, text, match, rel):
         return True
     try:
         return version_above(found, actual)
@@ -516,7 +534,7 @@ def false_claim(claim: VersionClaim, text: str, match: "re.Match[str]", actual: 
 def _stamps(text: str, rel: str) -> "list[tuple[str, object]]":
     """Every stamp of a page, current or not: (train, the match of a shape or a pin)."""
     return [(shape.train, m) for shape in page_shapes(rel) for m in shape_matches(shape, text)] + [
-        (pin.train, pin) for pin in install_pins(text)
+        (pin.train, pin) for pin in install_pins(text, script=page_kind(rel) != MARKDOWN)
     ]
 
 
@@ -562,6 +580,14 @@ def _code_marker_refusals(number: int, held: "list[tuple[str, str]]") -> "list[s
     return [f"{number}: the history marker stands inside code, where a reader copies it; write it after the code"] if held else []
 
 
+def _foreign_marker(number: int, kind: str) -> str:
+    """The refusal of a marker on a page that is not Markdown."""
+    return (
+        f"{number}: `{HISTORY_MARKER}` is a Markdown marker; on {'an' if kind == HTML else 'a'} {kind} page every "
+        "stamp and pin is current: remove the marker and run the bumper of its train"
+    )
+
+
 def _marked_lines(text: str) -> "Iterator[tuple[int, int, int, bool]]":
     """Each line carrying the marker: its number, span, and whether a marker on it stands outside code."""
     start = 0
@@ -577,7 +603,15 @@ def history_marks(text: str, rel: str, versions: "dict[str, str | None]") -> "tu
     refusal (`<line>: <why>`) for each marker that holds no stamp shape,
     marks a stamp at the current version of its train as history, or stands
     in code on a line that holds a stamp, and for each floor or history
-    above the current version of its train."""
+    above the current version of its train. On a page that is not Markdown
+    the marker is refused by name: every stamp there is current."""
+    if page_kind(rel) != MARKDOWN:
+        return [], [_foreign_marker(number, page_kind(rel)) for number, *_ in _marked_lines(text)]
+    return _markdown_marks(text, rel, versions)
+
+
+def _markdown_marks(text: str, rel: str, versions: "dict[str, str | None]") -> "tuple[list[int], list[str]]":
+    """`history_marks` on a Markdown page, where the marker is read."""
     stamps = _stamps(text, rel)
     at = [(train, m.start("version"), m.group("version")) for train, m in stamps]
     marked, refusals = [], []

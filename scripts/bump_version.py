@@ -40,6 +40,7 @@ from typing import Callable, NamedTuple
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from git_paths import tracked_paths  # noqa: E402  (a sibling module, not a package)
 from utf8_console import utf8_streams  # noqa: E402  (a sibling module, not a package)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -313,7 +314,7 @@ def claim_matches(text: str, claim, rel: str = "") -> "list[re.Match[str]]":
     return [
         m
         for m in claims.claim_matches(claim, text, rel)
-        if not claims.claim_is_historical(claim, text, m)
+        if not claims.claim_is_historical(claim, text, m, rel)
     ]
 
 
@@ -350,7 +351,7 @@ def _bump_roadmap_current(text: str, ver: str) -> "tuple[str, int]":
     release the header already covers writes nothing: the clause goes when
     the release it was written for does.
     """
-    header = load_claims().current_stamps("roadmap_current", text)[:1]
+    header = load_claims().current_stamps("roadmap_current", text, "ROADMAP.md")[:1]
     if not header or header[0].group("version") == ver:
         return text, len(header)
     start, end = header[0].span("version")
@@ -445,11 +446,11 @@ def _apply(text: str, sub: _Sub, ver: str) -> "tuple[str, int]":
     return pattern.subn(repl, text, count=0 if sub.every else 1)
 
 
-def _write_shapes(text: str, shapes: "tuple", ver: str) -> "tuple[str, int]":
-    """Every current stamp of `shapes` (names in the table, or shapes) moved to `ver`."""
+def _write_shapes(text: str, shapes: "tuple", bump: "_Bump") -> "tuple[str, int]":
+    """Every current stamp of `shapes` (names in the table, or shapes) on the page moved to the release."""
     n = 0
     for shape in shapes:
-        text, count = load_claims().write_stamps(shape, text, ver)
+        text, count = load_claims().write_stamps(shape, text, bump.ver, bump.path)
         n += count
     return text, n
 
@@ -475,7 +476,7 @@ def _bump_crate_footer(text: str, bump: _Bump) -> "tuple[str, int]":
     """`` `<crate> vX.Y.Z` `` where <crate> is the README's directory, as the
     guard reads it: another crate's stamp pasted into this file is left for
     the guard to flag rather than silently rewritten."""
-    return _write_shapes(text, (load_claims().crate_footer_of(bump.path.parent.name),), bump.ver)
+    return _write_shapes(text, (load_claims().crate_footer_of(bump.path.parent.name),), bump)
 
 
 def _bump_swept_shapes(train: str) -> "Callable[[str, _Bump], tuple[str, int]]":
@@ -484,7 +485,7 @@ def _bump_swept_shapes(train: str) -> "Callable[[str, _Bump], tuple[str, int]]":
     freshness guard reads them on."""
     def rewrite(text: str, bump: _Bump) -> "tuple[str, int]":
         shapes = tuple(shape for shape in load_claims().page_shapes(bump.path.as_posix()) if shape.swept and shape.train == train)
-        return _write_shapes(text, shapes, bump.ver)
+        return _write_shapes(text, shapes, bump)
 
     return rewrite
 
@@ -494,7 +495,7 @@ def _bump_pins(kind: str, script: bool = False) -> "Callable[[str, _Bump], tuple
     on a page, or in a whole script: the install reader's own spans."""
     def rewrite(text: str, bump: _Bump) -> "tuple[str, int]":
         pins = [pin for pin in load_claims().install_pins(text, script) if pin.kind == kind and pin.train == load_claims().WORKSPACE]
-        current = [pin for pin in pins if load_claims().stamp_is_current(text, pin)]
+        current = [pin for pin in pins if load_claims().stamp_is_current(text, pin, bump.path)]
         for pin in reversed(current):
             start, end = pin.span("version")
             text = text[:start] + load_claims().written_version(pin.group("version"), bump.ver) + text[end:]
@@ -546,7 +547,7 @@ def _rewrite(text: str, fmt: str, bump: _Bump) -> "tuple[str, int]":
     if fmt in SPECIAL_RULES:
         return SPECIAL_RULES[fmt](text, bump)
     if fmt in SHAPE_RULES:
-        return _write_shapes(text, SHAPE_RULES[fmt], bump.ver)
+        return _write_shapes(text, SHAPE_RULES[fmt], bump)
     if fmt not in PATTERN_RULES:
         raise RuntimeError(f"Unknown format '{fmt}' for {bump.path}")
     n = 0
@@ -590,6 +591,26 @@ def load_version_sync():
 def memory_targets() -> "list[tuple[str, str]]":
     """The owning manifest, then every line `check-version-sync.py` holds to it."""
     return [(MEMORY_MANIFEST, "toml"), *load_version_sync().MEMORY_TARGETS]
+
+
+#: A CHANGELOG names past releases by design: check-changelog-zones owns it.
+CHANGELOG_RE = re.compile(r"(^|/)CHANGELOG\.md$")
+
+
+def stamp_pages(root: Path) -> "dict[str, str]":
+    """The one registry of the pages that carry stamps, each with its kind
+    (`doc_version_claims.page_kind`: markdown, html or script): every
+    Markdown page git tracks (or would: untracked, not ignored) but a
+    CHANGELOG, and every page of a `*TARGETS` table of this script or of
+    `check-version-sync.py` that exists. The stamp guard reads every one of
+    them (the history marker, a floor or a marked line above the current
+    version, the bumpers' idempotence); the sync check reads its targets and
+    the bumpers write theirs, each with the kind this registry gives, and the
+    docs freshness guard sweeps a subset of its Markdown pages."""
+    sync = load_version_sync()
+    tables = [*TARGETS, *memory_targets(), *sync.TARGETS, *sync.MINOR_TARGETS, *sync.MEMORY_TARGETS]
+    pages = set(tracked_paths(root, "*.md")) | {rel for rel, _fmt in tables if (root / rel).is_file()}
+    return {rel: load_claims().page_kind(rel) for rel in sorted(pages) if not CHANGELOG_RE.search(rel) and (root / rel).is_file()}
 
 
 def swept_pages(root: Path) -> "set[str]":

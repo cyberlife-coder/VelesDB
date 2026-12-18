@@ -23,3 +23,24 @@ def git_fields(root: Path, *args: str) -> "list[str]":
     out = subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=True).stdout
     fields = [os.fsdecode(field) for field in out.split(b"\0")]
     return fields[:-1] if fields and not fields[-1] else fields
+
+
+#: Directories a walk of a tree that is no repository leaves out.
+SKIP_DIRS = frozenset({".git", "target", "node_modules", ".claude", "vendor", ".venv", "__pycache__"})
+
+
+def tracked_paths(root: Path, pattern: str) -> "list[str]":
+    """The paths matching `pattern` git tracks or would (untracked, not
+    ignored: a local run reads a page not yet added) when root is a repo,
+    else a filesystem walk that skips build/vendor dirs (the refusal-vector
+    harness has no git)."""
+    try:
+        return [name for name in git_fields(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", pattern) if name]
+    except subprocess.CalledProcessError:
+        pass
+    found: "list[str]" = []
+    for path in sorted(root.rglob("*" + pattern.lstrip("*"))):
+        rel = str(path.relative_to(root)).replace("\\", "/")
+        if not SKIP_DIRS.intersection(rel.split("/")):
+            found.append(rel)
+    return found

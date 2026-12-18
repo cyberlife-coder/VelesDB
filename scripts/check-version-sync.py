@@ -375,11 +375,11 @@ def _read_doc_toml_header(path: Path) -> str:
     return _read_every(path, "doc_toml_header")
 
 
-def _current_version(shape: "str | doc_version_claims.StampShape", text: str) -> "str | None":
+def _current_version(shape: "str | doc_version_claims.StampShape", text: str, path: "Path | str" = "") -> "str | None":
     """The version the current stamps of a shape of `doc_version_claims.STAMP_SHAPES`
     carry (the lines the bumpers write: a floor and a line marked as history
     are not read); several, `/`-joined, when they disagree."""
-    found = list(dict.fromkeys(m.group("version") for m in doc_version_claims.current_stamps(shape, text)))
+    found = list(dict.fromkeys(m.group("version") for m in doc_version_claims.current_stamps(shape, text, path)))
     return "/".join(found) if found else None
 
 
@@ -392,7 +392,7 @@ def _read_pins(path: Path, kind: str, script: bool = False) -> str:
     found = list(dict.fromkeys(
         pin.group("version")
         for pin in doc_version_claims.install_pins(text, script)
-        if pin.kind == kind and pin.train == doc_version_claims.WORKSPACE and pin.exact and doc_version_claims.stamp_is_current(text, pin)
+        if pin.kind == kind and pin.train == doc_version_claims.WORKSPACE and pin.exact and doc_version_claims.stamp_is_current(text, pin, path)
     ))
     if not found:
         raise RuntimeError(f"No pinned `{kind}` install command in {path}")
@@ -403,7 +403,7 @@ def _read_every(path: Path, name: str) -> str:
     """The version every current stamp of the shape `name` carries, `/`-joined
     when they disagree: every line in the shape is a stamp, the bumper writes
     each one, and a stale copy under the real stamp is read too."""
-    found = _current_version(name, path.read_text(encoding="utf-8"))
+    found = _current_version(name, path.read_text(encoding="utf-8"), path)
     if found is None:
         raise RuntimeError(f"No {doc_version_claims.STAMP_SHAPES[name].description} in {path}")
     return found
@@ -461,8 +461,8 @@ def _read_node_readme_stamp(path: Path) -> str:
     advertise `v0.11.2` of a package it called `@0.11.1`.
     """
     text = path.read_text(encoding="utf-8")
-    crate = _current_version("node_readme_crate", text)
-    npm = _current_version("node_readme_npm", text)
+    crate = _current_version("node_readme_crate", text, path)
+    npm = _current_version("node_readme_npm", text, path)
     if not crate or not npm:
         raise RuntimeError(
             f"No `velesdb-node vX.Y.Z` + `@wiscale/velesdb-memory-node@X.Y.Z` footer in {path}"
@@ -497,7 +497,7 @@ def _read_crate_footer_stamp(path: Path) -> str:
     copy-pasted footer naming the wrong crate fails as loudly as a stale
     version.
     """
-    version = _current_version(doc_version_claims.crate_footer_of(path.parent.name), path.read_text(encoding="utf-8"))
+    version = _current_version(doc_version_claims.crate_footer_of(path.parent.name), path.read_text(encoding="utf-8"), path)
     if not version:
         raise RuntimeError(f"No `{path.parent.name} vX.Y.Z` footer stamp in {path}")
     return version

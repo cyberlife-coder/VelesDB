@@ -35,9 +35,10 @@ Two modes:
     runs (the bumpers' clock), and any other date is kept. A release is
     therefore accepted, and so is a stale line brought up by running the
     bumper at the current version. Last, both bumpers run at the head's own
-    versions over every Markdown page of the head tree (CHANGELOGs aside;
-    a local run reads the pages git does not track yet, ignored ones aside)
-    change nothing: a stale
+    versions over every page of the registry `bump_version.stamp_pages`
+    (every Markdown page but a CHANGELOG, and every page of a `*TARGETS`
+    table; a local run reads the pages git does not track yet, ignored ones
+    aside) change nothing: a stale
     stamp, or a stale current claim in prose, is refused wherever it stands,
     on a page the diff does not touch too. A page that is renamed adds no
     stamp; one rewritten past the similarity git pairs names by reads as a
@@ -64,7 +65,7 @@ from typing import NamedTuple
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from git_paths import git_fields  # noqa: E402  (a sibling module, not a package)
+from git_paths import git_fields, tracked_paths  # noqa: E402  (a sibling module, not a package)
 from utf8_console import utf8_streams  # noqa: E402
 
 #: The version is a dotted triple that is not part of a longer dotted run:
@@ -124,25 +125,9 @@ def workspace_version(root: Path) -> str | None:
 MIGRATION_DOC_EXCLUDE = re.compile(r"(^|/)MIGRATION_[^/]*\.md$")
 
 
-SKIP_DIRS = {".git", "target", "node_modules", ".claude", "vendor", ".venv", "__pycache__"}
-
-
 def _tracked(root: Path, pattern: str) -> list[str]:
-    """The paths git tracks or would (untracked, not ignored: a local run reads
-    a page not yet added) when root is a repo, else a filesystem walk that
-    skips build/vendor dirs (the refusal-vector harness has no git)."""
-    try:
-        return [name for name in git_fields(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", pattern) if name]
-    except subprocess.CalledProcessError:
-        pass
-    suffix = pattern.lstrip("*")
-    found: list[str] = []
-    for path in sorted(root.rglob("*" + suffix)):
-        rel = str(path.relative_to(root)).replace("\\", "/")
-        if any(part in SKIP_DIRS for part in rel.split("/")):
-            continue
-        found.append(rel)
-    return found
+    """The paths matching `pattern` git tracks or would (`git_paths.tracked_paths`)."""
+    return tracked_paths(root, pattern)
 
 
 def iter_markdown(root: Path) -> list[Path]:
@@ -170,7 +155,7 @@ def footer_violations(root: Path, expected: str | None) -> list[str]:
         violations += [
             f"{path.relative_to(root)}:{text.count(chr(10), 0, m.start()) + 1}: footer says velesdb-core "
             f"{m.group('version')} but workspace version is {expected}"
-            for m in claims.current_stamps("applies_to_core", text)
+            for m in claims.current_stamps("applies_to_core", text, path)
             if m.group("version") != expected
         ]
     return violations
@@ -566,9 +551,7 @@ def _stale_lines(page: Page, text: str, versions: "dict[str, str]") -> "list[tup
 def stale_violations(root: Path, verdict: Verdict, swept: "set[str]") -> "list[str]":
     """Every line of the head tree's pages that both bumpers, run at the tree's own versions, would rewrite."""
     violations: "list[str]" = []
-    for rel in _tracked(root, "*.md"):
-        if VERSIONED_MD_EXCLUDE.search(rel) or not (root / rel).is_file():
-            continue
+    for rel in BUMPER.stamp_pages(root):
         text = (root / rel).read_text(encoding="utf-8")
         violations += [
             f"{rel}:{n}: stale version stamp {old.strip()!r}: the bumpers at the tree's versions write {new.strip()!r}; "
@@ -677,9 +660,7 @@ def history_marker_violations(root: Path) -> "tuple[list[str], list[str]]":
         claims.MEMORY: declared_version(memory.read_text(encoding="utf-8")) if memory.is_file() else None,
     }
     marked, violations = [], []
-    for rel in _tracked(root, "*.md"):
-        if VERSIONED_MD_EXCLUDE.search(rel) or not (root / rel).is_file():
-            continue
+    for rel in BUMPER.stamp_pages(root):
         lines, refusals = claims.history_marks((root / rel).read_text(encoding="utf-8"), rel, versions)
         marked += [f"{rel}:{number}" for number in lines]
         violations += [f"{rel}:{refusal}" for refusal in refusals]

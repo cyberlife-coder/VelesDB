@@ -1803,6 +1803,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   against the memory crate (`install-command-memory`), and `cargo add` and
   `npm install` besides. A floor or a marked line above the current version
   of its train is refused by the stamp guard on every shape and pin.
+- **One registry of the pages that carry stamps; the history marker is
+  Markdown only** (tooling, 2026-12-18). The stamp guard read the history
+  marker on tracked Markdown pages only, while `check-version-sync.py` and
+  the bumpers honoured it on every page they read: a stale CDN fallback in
+  `examples/wasm-browser-demo/index.html` or a `cargo add` in
+  `scripts/dx-timing/scenario_rust.sh`, marked `<!-- veles:history -->`,
+  passed every guard and was left by the release. `stamp_pages` in
+  `scripts/bump_version.py` is now the one list of the pages that carry
+  stamps (every tracked Markdown page but a CHANGELOG, and every page of a
+  `*TARGETS` table), each with its kind (`page_kind`: markdown, html or
+  script). The stamp guard reads every page of it for the marker and runs
+  both bumpers over every page of it; the sync check and the bumpers read
+  and write with the kind it gives. On an html or a script page every stamp
+  and pin is current, a floor word changes nothing, and a marker is refused
+  by name.
 - **The memory train has a bumper: `bump_version.py --memory X.Y.Z`**
   (tooling, 2026-12-18). `velesdb-memory` and its Node addon version on
   their own, and each memory release was done by hand. `scripts/bump_version.py

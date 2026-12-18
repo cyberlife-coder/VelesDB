@@ -198,12 +198,25 @@ current in two cases only, and the release leaves it in both:
   ends with the marker. The marker stands outside code: inside a code span
   or a fence it is text a reader copies and marks nothing.
 
-The marker is the author's word, so the stamp guard prints each marked line
-(`path:line`), and refuses a marker on a line whose stamp is at the current
-version of its train, on a line that holds no shape of the table, and a
-marker inside code on a line that holds a stamp. It
+**Which pages carry stamps.** One registry, `stamp_pages` in
+[`scripts/bump_version.py`](../../scripts/bump_version.py), lists them:
+every Markdown page git tracks but a CHANGELOG, and every page of a
+`*TARGETS` table, each with its kind (`page_kind` in
+`scripts/doc_version_claims.py`: markdown, html or script). The stamp guard
+reads every page of it, and the sync check and the bumpers read and write
+their targets with the kind it gives. The history marker and the floor are
+Markdown only: on an html page (the wasm demo's CDN URLs) or a script (the
+DX timing scripts' `cargo add`, a Dockerfile label) every stamp and pin is
+current, and a marker there is refused by name. A stale CDN fallback or
+`cargo add` in a script is a bug, never history.
+
+On a Markdown page the marker is the author's word, so the stamp guard
+prints each marked line (`path:line`), and refuses a marker on a line whose
+stamp is at the current version of its train, on a line that holds no shape
+of the table, and a marker inside code on a line that holds a stamp. It
 refuses a floor or a marked line above the current version of its train
-too, on every shape and pin: it names a release that has not run. A
+too, on every shape and pin of a Markdown page: it names a release that has
+not run. A
 `velesdb-memory-vX.Y.Z` tag outside code (`the velesdb-memory-v0.14.0 tag
 introduced the facet split`, a bare URL) names a release: it is prose, no
 target, and needs no marker.
@@ -283,8 +296,9 @@ X.Y.Z`, a package name beside its version in a sentence or a table),
 manifests it lists and the memory train's lines it holds (`MEMORY_TARGETS`),
 and the stamp guard's own pass over the tree for an `Applies to: velesdb-core
 X.Y.Z` footer. On a pull request or a push the stamp guard also runs both
-bumpers at the head's own versions over every Markdown page of the head tree
-(CHANGELOGs aside), in memory, and refuses each line they would rewrite: a
+bumpers at the head's own versions over every page of the registry of
+pages that carry stamps (below), in memory, and refuses each line they would
+rewrite: a
 stale stamp is refused wherever it stands, on a page the diff does not touch
 too. A stamp found stale that way is fixed by running its bumper at the
 current version, which the refusal names (`python3 scripts/bump_version.py

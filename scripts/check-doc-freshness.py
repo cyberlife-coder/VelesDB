@@ -423,7 +423,7 @@ def guard_versions(root: Path) -> "tuple[list[str], list[str]]":
                 f"{rel(root, path)}:{line_of(text, m.start())}: {claim.description} says {m.group('version')}, but {claim.crate} "
                 f"is {actual} ({MANIFEST_OF[claim.crate]}). Fix the doc or the manifest. [{claim.name}]"
                 for m in matches
-                if false_claim(claim, text, m, actual)
+                if false_claim(claim, text, m, actual, rel(root, path))
             ]
     info.append(f"Scanned {len(files)} markdown file(s), {claims_seen} version claim(s).")
     return failures, info
