@@ -851,7 +851,7 @@ def daemon_installer_cmd(plat: dict, port: int, store: Path, yes: bool, from_rel
     script = daemon_installer_script(plat["os"])
     flags = wizard_embedder.daemon_flags(embedder, plat["os"])
     if plat["os"] == "windows":
-        ps = shutil.which("pwsh") or shutil.which("powershell")
+        ps = shutil.which("pwsh")  # PowerShell 7+: the script's #Requires; never Windows PowerShell 5.1
         if ps is None:
             return None
         cmd = [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
@@ -874,7 +874,7 @@ def run_daemon_installer(plat: dict, port: int, store: Path, yes: bool,
     source = is_source_checkout()
     cmd = daemon_installer_cmd(plat, port, store, yes, from_release=not source, embedder=embedder)
     if cmd is None:
-        return False, "powershell/pwsh not found for install-memory-daemon.ps1"
+        return False, "pwsh (PowerShell 7+) not found for install-memory-daemon.ps1 — Windows PowerShell 5.1 cannot run it"
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL,
                            cwd=str(REPO_ROOT) if source else None)

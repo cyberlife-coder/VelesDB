@@ -77,6 +77,7 @@
 #                             state" policy as the store)
 #   -Help                     Show this help
 # =============================================================================
+#Requires -Version 7.0
 
 [CmdletBinding()]
 param(

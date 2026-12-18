@@ -322,6 +322,21 @@ class FreshMachineTests(unittest.TestCase):
         if cmd is not None:  # None only where no PowerShell is installed
             self.assertEqual(cmd[-2:], ["-Yes", "-FromRelease"])
 
+    def test_windows_runs_the_installer_with_pwsh_only(self):
+        """install-memory-daemon.ps1 needs PowerShell 7+ (`#Requires -Version
+        7.0`): Windows PowerShell 5.1 is never the fallback."""
+        plat, store = {"os": "windows", "arch": "x86_64"}, self.home / "s"
+        found = {"powershell": "C:/Windows/powershell.exe"}
+        with unittest.mock.patch.object(mod.shutil, "which", side_effect=found.get):
+            self.assertIsNone(mod.daemon_installer_cmd(plat, 18090, store, yes=True, from_release=True))
+            self.assertEqual(mod.run_daemon_installer(plat, 18090, store, yes=True)[1],
+                             "pwsh (PowerShell 7+) not found for install-memory-daemon.ps1 — "
+                             "Windows PowerShell 5.1 cannot run it")
+        found["pwsh"] = "C:/pwsh/pwsh.exe"
+        with unittest.mock.patch.object(mod.shutil, "which", side_effect=found.get):
+            self.assertEqual(mod.daemon_installer_cmd(plat, 18090, store, yes=True, from_release=True)[0],
+                             "C:/pwsh/pwsh.exe")
+
     def test_successful_daemon_apply_reports_no_failure(self):
         plan = {**self.plan, "proposed_mode": "daemon"}
         with unittest.mock.patch.object(mod, "run_daemon_installer", return_value=(True, "/health: HTTP 200")):

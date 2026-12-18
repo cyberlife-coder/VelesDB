@@ -461,6 +461,17 @@ class PowerShellClaudeWiringTests(InstallerHarness):
         self.assertIn("claude-code: wired (user scope)", result.stdout)
 
 
+class PowerShellVersionTests(unittest.TestCase):
+    def test_the_script_and_the_guide_both_say_powershell_7(self) -> None:
+        """The guide says PowerShell 7+, and so does the script, to PowerShell
+        itself (`#Requires`); the wizard runs it with pwsh only."""
+        script = POWERSHELL_INSTALLER.read_text(encoding="utf-8").splitlines()
+        self.assertIn("#Requires -Version 7.0", script)
+        guide = (REPO_ROOT / "docs" / "guides" / "MCP_SERVER_SETUP.md").read_text(encoding="utf-8")
+        self.assertIn("PowerShell 7+ only", guide)
+        self.assertIn("never with Windows PowerShell 5.1", guide)
+
+
 class DesktopBridgeContractTests(InstallerHarness):
     @staticmethod
     def skipped_clients() -> list[str]:

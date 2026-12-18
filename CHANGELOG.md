@@ -1506,14 +1506,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   client is wired, never a refusal of the plan. Devin before v3000.3 reads
   only `config.json` and is not
   supported: upgrade it before running the wizard or the installers.
+- **`install-memory-daemon.ps1` needs PowerShell 7, as its guide says**
+  (2026-12-18). The guide asks for PowerShell 7+, but the wizard fell back to
+  Windows PowerShell 5.1 when `pwsh` was missing. The script now says
+  `#Requires -Version 7.0`, which PowerShell enforces by name, and the wizard
+  runs it with `pwsh` only, saying so when it is missing.
 - **`install-memory-daemon.ps1` writes a JSON config whole** (2026-12-18).
   Every JSON config it edits (Claude Desktop's, Windsurf's, Devin's, and on
   uninstall) goes through one writer: `ConvertTo-Json -Depth 100`, where
   `-Depth 10` turned anything nested deeper into a flattened string, and a
   document nested deeper than 100 levels is refused by name and left as it
-  is. It is written as UTF-8 without BOM on every PowerShell version (Windows
-  PowerShell 5.1's `Set-Content` wrote the ANSI code page), and a missing
-  config is no longer created before it is known to be writable. Both
+  is. It is written as UTF-8 without BOM, and a missing config is no longer
+  created before it is known to be writable. Both
   installers report a Devin `config.json` they cannot parse by name, in the
   wizard's words (`devin: wired …; a stale velesdb-memory entry may remain in
   <path> — it is not valid JSON; remove it by hand if it is there`).

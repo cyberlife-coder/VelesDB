@@ -785,8 +785,10 @@ exists to avoid. This gives Desktop its own separate memory.
 ## Windows
 
 [`scripts/install-memory-daemon.ps1`](../../scripts/install-memory-daemon.ps1)
-(`pwsh -File scripts/install-memory-daemon.ps1`, PowerShell 7+ on Windows
-10/11) is the same automation with the same flags, PowerShell-cased
+(`pwsh -File scripts/install-memory-daemon.ps1`, PowerShell 7+ only on Windows
+10/11: the script says `#Requires -Version 7.0`, and the wizard runs it with
+`pwsh`, never with Windows PowerShell 5.1) is the same automation with the
+same flags, PowerShell-cased
 (`-Embedder`, `-Port`, `-Store`, `-TlsDir`, `-Ttl`, `-SkipClient`, `-NoWire`,
 `-SkipCaTrust`, `-WireOnly`, `-FromRelease`, `-Uninstall`, …), adapted in three
 places:
