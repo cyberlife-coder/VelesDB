@@ -203,8 +203,9 @@ class BumperLineTests(unittest.TestCase):
         # r7 L-1: a memory tag after a workspace name on the line was held to
         # the workspace ("it carries 0.19.0 where the workspace declares
         # 8.2.0"). The train is the locator's: the tag is the memory train's.
+        # The tag is named as history on its own line, before it (r9 M1).
         rel = "docs/GPU.md"
-        line = "# GPU\n\n> Applies to: velesdb-core 8.2.0 · the velesdb-memory-v{} tag fixed the loader.\n"
+        line = "# GPU\n\n> Applies to: velesdb-core 8.2.0 · the loader was fixed in the velesdb-memory-v{} tag.\n"
         for change in ({"crates/velesdb-memory/Cargo.toml": 'version = "0.19.0"\n', rel: line.format("0.19.0")}, {rel: line.format("0.18.0")}):
             with self.subTest(change=change):
                 out = self.refused({rel: line.format("0.17.0")}, change)

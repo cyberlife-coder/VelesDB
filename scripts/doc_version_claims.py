@@ -25,6 +25,9 @@ class VersionClaim(NamedTuple):
     exact: bool
     description: str = ""
     allow_historical: bool = False
+    #: A stamp shape, not prose: history only by its own line
+    #: (`is_historical_stamp`), never by the sentence around it.
+    stamp: bool = False
 
 
 # Old versions remain useful when the prose makes their historical role
@@ -113,6 +116,7 @@ VERSION_CLAIMS: "tuple[VersionClaim, ...]" = (
         exact=True,
         description="`velesdb-memory-vX.Y.Z` git tag reference",
         allow_historical=True,
+        stamp=True,
     ),
     VersionClaim(
         "published-packages-core",
@@ -164,6 +168,7 @@ VERSION_CLAIMS: "tuple[VersionClaim, ...]" = (
         exact=True,
         description="install command pinning a workspace package",
         allow_historical=True,
+        stamp=True,
     ),
 )
 
@@ -212,6 +217,39 @@ def is_minimum_version_reference(text: str, match: "re.Match[str]") -> bool:
     return MINIMUM_VERSION_RE.search(f"{text[start : match.start()]}\0{text[match.end() : end]}") is not None
 
 
+def _line_around(text: str, match: "re.Match[str]") -> "tuple[str, str]":
+    """The text of the version's line before and after its version (group 1)."""
+    start = text.rfind("\n", 0, match.start(1)) + 1
+    end = text.find("\n", match.end(1))
+    return text[start : match.start(1)], text[match.end(1) : end if end != -1 else len(text)]
+
+
+def is_historical_stamp(text: str, match: "re.Match[str]") -> bool:
+    """Whether a match in a stamp's shape names its version as history or as a floor.
+
+    The one owner of that question for every stamp shape: the bumper's rules
+    that rewrite every current line of a shape, the sync check's readers,
+    the stamp guard that holds what the bumper writes, and the docs
+    freshness guard's stamp claims. A stamp is a line, not prose, so only its
+    own line is read: a qualifier written on it before the version
+    (`(historical — v1.14.0)`, `since velesdb-memory-v0.8.0`), or a floor
+    around the version (`8.1.0 or later`). A sentence beside a stamp leaves
+    it a stamp, and a stale copy is a stamp whatever its neighbours say
+    (review r9 M1, M2).
+    """
+    before, after = _line_around(text, match)
+    return bool(HISTORICAL_VERSION_CONTEXT_RE.search(before)) or MINIMUM_VERSION_RE.search(f"{before}\0{after}") is not None
+
+
+def claim_is_historical(claim: VersionClaim, text: str, match: "re.Match[str]") -> bool:
+    """Whether a claim's match names its version as history or a floor: by its
+    line for a stamp shape, by its sentence for prose; never for a claim
+    that admits no history."""
+    if not claim.allow_historical:
+        return False
+    return (is_historical_stamp if claim.stamp else is_historical_version_reference)(text, match)
+
+
 def false_claim(claim: VersionClaim, text: str, match: "re.Match[str]", actual: str) -> bool:
     """Whether `match` is a current claim the manifest does not hold, or a
     history or floor above the current version: a release that has not run
@@ -219,7 +257,7 @@ def false_claim(claim: VersionClaim, text: str, match: "re.Match[str]", actual: 
     found = match.group(1)
     if found == actual if claim.exact else pin_agrees(found, actual):
         return False
-    if not (claim.allow_historical and is_historical_version_reference(text, match)):
+    if not claim_is_historical(claim, text, match):
         return True
     parts = [int(part) for part in found.split(".")]
     return parts > [int(part) for part in actual.split(".")][: len(parts)]

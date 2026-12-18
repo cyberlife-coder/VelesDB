@@ -300,13 +300,14 @@ def claim_matches(text: str, claim) -> "list[re.Match[str]]":
     A reference the guard accepts as historical (`since VelesDB 6.0.0`,
     `fixed in velesdb-core 5.2.1`) says what it says on purpose; rewriting it
     would falsify the page. The decision is the guard's own
-    (`is_historical_version_reference`), applied to the same match.
+    (`claim_is_historical`: by its line for a stamp shape, by its sentence
+    for prose), applied to the same match.
     """
     claims = load_claims()
     return [
         m
         for m in claim.pattern.finditer(text)
-        if not (claim.allow_historical and claims.is_historical_version_reference(text, m))
+        if not claims.claim_is_historical(claim, text, m)
     ]
 
 
@@ -356,8 +357,8 @@ class _Sub(NamedTuple):
     pattern: str
     #: Every match, where a page repeats the claim; the first one otherwise.
     every: bool = False
-    #: Leave a match the docs freshness guard reads as history or as a floor
-    #: (`introduced in`, `since`, `or later`): the occurrences
+    #: Leave a match whose own line names its version as history or as a
+    #: floor (`introduced in`, `since`, `or later`): the occurrences
     #: check-version-sync.py's `current_matches` locates, the ones its readers
     #: read, so the writer, the readers and both guards share one locator.
     current_only: bool = False

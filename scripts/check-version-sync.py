@@ -389,13 +389,15 @@ def _read_doc_toml_header(path: Path) -> str:
 def current_matches(pattern: str, text: str) -> "list[re.Match[str]]":
     """The occurrences of `pattern` on a page that are its current stamp.
 
-    The one locator of the current occurrence: every match the docs freshness
-    guard does not read as history (`introduced in`) or as a floor (`or
-    later`). The bumpers write these (`current_only`), the readers below read
+    The one locator of the current occurrence: every match whose own line
+    does not name its version as history (`introduced in` before it) or as a
+    floor (`or later`), as `doc_version_claims.is_historical_stamp` reads a
+    stamp. The bumpers write these (`current_only`), the readers below read
     them, and the stamp guard holds what the bumpers write: a history line
-    before a footer is left by all three.
+    before a footer is left by all three, and a sentence beside a stamp
+    changes none of them.
     """
-    test = doc_version_claims.is_historical_version_reference
+    test = doc_version_claims.is_historical_stamp
     return [m for m in re.finditer(pattern, text) if not test(text, m)]
 
 

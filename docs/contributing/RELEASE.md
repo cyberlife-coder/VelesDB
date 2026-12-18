@@ -56,7 +56,9 @@ the number of places it changed:
   the two cannot disagree on the set. It asks the guard which claims are
   current, too: a version the sentence frames as history (`since`, `fixed in`)
   or states as a minimum (`X or later`, `at least X`, `>= X`) is true at every
-  later release, and the script leaves it as it is. A minimum or a history
+  later release, and the script leaves it as it is. A claim in a stamp's
+  shape (an install command, a `velesdb-memory-vX.Y.Z` tag) is history only
+  by its own line, before its version, never by the sentence around it. A minimum or a history
   above the current version of its train names a release that has not run:
   the guard flags it as false. A page therefore cannot announce an upcoming
   minimum (`requires X.Y.Z or later`) or an upcoming feature (`introduced in
@@ -85,11 +87,15 @@ as the `Applies to: velesdb-memory X.Y.Z` footers of the guides. A line that
 names a memory version as history (the release a change came in, the version
 a benchmark measured) or as a floor (`X or later`) is no target of either run:
 a writer that moves every occurrence on a page, the READMEs' footers and the
-`velesdb-memory-vX.Y.Z` tag among them, asks the docs freshness guard which
-occurrences it reads as current, and leaves the others. One locator decides
-it (`current_matches` in `scripts/check-version-sync.py`): the writers move
+`velesdb-memory-vX.Y.Z` tag among them, leaves an occurrence whose own line
+names its version as history before it, or as a floor. One locator decides
+it (`current_matches` in `scripts/check-version-sync.py`, which asks
+`is_historical_stamp` in `scripts/doc_version_claims.py`): the writers move
 those occurrences, the readers of `check-version-sync.py` read those, and a
-README with a history line before its footer is written and read alike. `server.json` moves
+README with a history line before its footer is written and read alike. A
+stamp is a line, so the sentence around it is never read: a sentence written
+beside a stamp leaves it a stamp, and a stale copy in a stamp's shape is
+refused whatever its neighbours say. `server.json` moves
 its root `version` and each `packages[*].version`, the keys
 `check-version-sync.py` reads, and no other.
 
