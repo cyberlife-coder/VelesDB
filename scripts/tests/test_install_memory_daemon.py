@@ -122,6 +122,11 @@ class InstallerHarness(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory(prefix="memory-daemon-installer-")
         self.addCleanup(self.temp_dir.cleanup)
         self.root = Path(self.temp_dir.name)
+        # pwsh writes its own caches (~/.cache/powershell, ~/.local/share/powershell,
+        # %LOCALAPPDATA%); they live outside the root so "no file written" stays strict.
+        shell_owned = tempfile.TemporaryDirectory(prefix="memory-daemon-shell-owned-")
+        self.addCleanup(shell_owned.cleanup)
+        self.shell_owned = Path(shell_owned.name)
         self.fake_bin = self.root / "bin"
         self.fake_bin.mkdir()
         self.home = self.root / "home"
@@ -177,7 +182,9 @@ class InstallerHarness(unittest.TestCase):
                 "HOME": str(self.home),
                 "USERPROFILE": str(self.home),
                 "APPDATA": str(self.root / "appdata"),
-                "LOCALAPPDATA": str(self.root / "localappdata"),
+                "LOCALAPPDATA": str(self.shell_owned / "localappdata"),
+                "XDG_CACHE_HOME": str(self.shell_owned / "cache"),
+                "XDG_DATA_HOME": str(self.shell_owned / "data"),
                 "PATH": f"{self.fake_bin}{os.pathsep}{env['PATH']}",
                 "FAKE_CODEX_LOG": str(self.log),
                 "FAKE_CODEX_VERSION": version,
