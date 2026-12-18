@@ -1,0 +1,318 @@
+"""Install wizard tests: the plan — the mode proposed, the lock, and the action
+planned for each harness."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import tempfile
+import unittest
+import unittest.mock
+from pathlib import Path
+
+from scripts.tests.wizard_test_support import mod
+
+
+class WiredToThisDaemonTests(unittest.TestCase):
+    """An http entry counts as wired only when it points at this daemon's
+    `https://127.0.0.1:<port>/mcp`: a port change rewires every harness."""
+
+    OLD, NEW = "https://127.0.0.1:18090/mcp", "https://127.0.0.1:18091/mcp"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+
+    def _write(self, rel: str, text: str) -> Path:
+        path = self.home / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def _every_harness_on(self, url: str) -> None:
+        http = {"mcpServers": {"velesdb-memory": {"type": "http", "url": url}}}
+        for rel in (".cursor/mcp.json", ".codeium/windsurf/mcp_config.json", ".config/devin/config.json",
+                    ".claude.json"):
+            self._write(rel, json.dumps(http))
+        self._write(".config/zed/settings.json", json.dumps({"context_servers": {"velesdb-memory": {"url": url}}}))
+        self._write(".config/opencode/opencode.json",
+                    json.dumps({"mcp": {"velesdb-memory": {"type": "remote", "url": url}}}))
+        self._write(".codex/config.toml", f'[mcp_servers.velesdb-memory]\nurl = "{url}"\n')
+        self._write(".vibe/config.toml", f'mcp_servers = [ {{ name = "velesdb-memory", url = "{url}" }} ]\n')
+
+    def _plan(self, port: int) -> dict:
+        claude_only = lambda cli: "/usr/bin/claude" if cli == "claude" else None  # noqa: E731
+        with unittest.mock.patch.object(mod.shutil, "which", side_effect=claude_only):
+            return mod.build_plan(self.home, self.home / "store", "daemon", port)
+
+    def test_the_reader_returns_the_entry_url_for_every_layout(self):
+        self._every_harness_on(self.OLD)
+        plan = self._plan(18090)
+        urls = {h["name"]: h["velesdb_memory_url"] for h in plan["harnesses"] if h["installed"]}
+        self.assertEqual(set(urls.values()), {self.OLD}, urls)
+        self.assertEqual(len(urls), 8)
+
+    def test_a_port_change_rewires_every_harness_and_the_same_port_touches_none(self):
+        self._every_harness_on(self.OLD)
+        wires = [a["harness"] for a in self._plan(18091)["actions"] if a["step"] == "wire"]
+        self.assertEqual(len(wires), 8, wires)
+        self.assertEqual([a for a in self._plan(18090)["actions"] if a["step"] == "wire"], [])
+
+    def test_a_rewire_shows_the_url_it_leaves_and_the_one_it_wires(self):
+        self._every_harness_on(self.OLD)
+        self._write(".cursor/mcp.json", json.dumps({"mcpServers": {"velesdb-memory": {"command": "/bin/vm"}}}))
+        plan = self._plan(18091)
+        wires = {a["harness"]: a for a in plan["actions"] if a["step"] == "wire"}
+        self.assertEqual((wires["zed"]["from_url"], wires["zed"]["to_url"]), (self.OLD, self.NEW))
+        self.assertEqual(mod._action_line(wires["zed"]), f"wire: zed http ({self.OLD})->http ({self.NEW})")
+        self.assertEqual(mod._action_line(wires["cursor"]), f"wire: cursor stdio->http ({self.NEW})")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            mod.print_plan(plan)
+        self.assertIn(f"codex http ({self.OLD})->http ({self.NEW})", out.getvalue())
+
+    def test_an_sse_entry_is_rewired_to_streamable_http_whatever_its_url(self):
+        cfg = self._write(".cursor/mcp.json", "{}")
+        for url in (self.NEW, self.NEW.replace("/mcp", "/sse")):
+            with self.subTest(url):
+                cfg.write_text(json.dumps({"mcpServers": {"velesdb-memory": {"type": "sse", "url": url}}}),
+                               encoding="utf-8")
+                plan = self._plan(18091)
+                cursor = next(h for h in plan["harnesses"] if h["name"] == "cursor")
+                wire = next(a for a in plan["actions"] if a.get("harness") == "cursor")
+                self.assertEqual((cursor["velesdb_memory_entry"], wire["from"], wire["to"]), ("sse", "sse", "http"))
+                self.assertEqual(mod._action_line(wire), f"wire: cursor sse ({url})->http ({self.NEW})")
+
+    def test_apply_rewires_the_entry_on_another_port_and_leaves_this_one(self):
+        old = self._write(".cursor/mcp.json", json.dumps({"mcpServers": {"velesdb-memory": {"url": self.OLD}}}))
+        same = self._write(".codeium/windsurf/mcp_config.json",
+                           json.dumps({"mcpServers": {"velesdb-memory": {"url": self.NEW}}}))
+        before = same.read_bytes()
+        plan = mod.build_plan(self.home, self.home / "store", "daemon", 18091, scan_cli=False)
+        with unittest.mock.patch.object(mod, "run_daemon_installer", return_value=(True, "/health: HTTP 200")), \
+             unittest.mock.patch.object(mod, "install_skills", return_value=[]), \
+             unittest.mock.patch.object(mod, "install_hooks", return_value=[]):
+            statuses = mod.apply_plan(plan, dry=False)
+        self.assertFalse(mod._statuses_failed(statuses), statuses)
+        self.assertEqual(json.loads(old.read_text(encoding="utf-8"))["mcpServers"]["velesdb-memory"]["url"], self.NEW)
+        self.assertEqual(same.read_bytes(), before)
+        self.assertIn(f"windsurf: already wired to {self.NEW} — untouched", statuses)
+
+
+class LockTests(unittest.TestCase):
+    def test_free_lock(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = Path(d)
+            store.mkdir(exist_ok=True)
+            lock = mod.detect_lock(store)
+            self.assertFalse(lock["locked"])
+
+    def test_held_lock_detected(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as d:
+            store = Path(d)
+            lock_path = store / mod.LOCK_FILENAME
+            fd = os.open(lock_path, os.O_RDWR | os.O_CREAT)
+            fcntl.flock(fd, fcntl.LOCK_EX)  # hold it in this process
+            try:
+                lock = mod.detect_lock(store)
+                self.assertTrue(lock["locked"])
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                os.close(fd)
+            self.assertFalse(mod.detect_lock(store)["locked"])
+
+
+class PlanTests(unittest.TestCase):
+    def _home(self) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return Path(tmp.name)
+
+    def test_single_harness_stdio(self):
+        home = self._home()
+        (home / ".cursor").mkdir()
+        (home / ".cursor" / "mcp.json").write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
+        plan = mod.build_plan(home, home / "store", None, 18090, scan_cli=False)
+        self.assertEqual(plan["proposed_mode"], "stdio")
+
+    def test_many_harnesses_daemon(self):
+        home = self._home()
+        (home / ".cursor").mkdir()
+        (home / ".cursor" / "mcp.json").write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
+        w = home / ".codeium" / "windsurf"
+        w.mkdir(parents=True)
+        (w / "mcp_config.json").write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
+        plan = mod.build_plan(home, home / "store", None, 18090, scan_cli=False)
+        self.assertEqual(plan["proposed_mode"], "daemon")
+        wires = [a for a in plan["actions"] if a["step"] == "wire"]
+        self.assertEqual(len(wires), 2)
+        self.assertTrue(all(a["to"] == "http" for a in wires))
+
+    def test_locked_store_with_stdio_harness_proposes_daemon(self):
+        import fcntl
+        home = self._home()
+        (home / ".cursor").mkdir()
+        (home / ".cursor" / "mcp.json").write_text(
+            json.dumps({"mcpServers": {"velesdb-memory": {"command": "/x/velesdb-memory"}}}), encoding="utf-8"
+        )
+        store = home / "store"
+        store.mkdir()
+        fd = os.open(store / mod.LOCK_FILENAME, os.O_RDWR | os.O_CREAT)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            plan = mod.build_plan(home, store, None, 18090, scan_cli=False)
+            self.assertEqual(plan["proposed_mode"], "daemon")
+            self.assertTrue(plan["lock"]["locked"])
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+    def test_forced_mode(self):
+        home = self._home()
+        plan = mod.build_plan(home, home / "store", "daemon", 18090, scan_cli=False)
+        self.assertEqual(plan["proposed_mode"], "daemon")
+
+    def test_main_json_dry_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            rc = mod.main(["--home", d, "--store", str(home / "s"), "--dry-run", "--json", "--no-cli-scan"])
+            self.assertEqual(rc, 0)
+
+
+class FreshMachineTests(unittest.TestCase):
+    """A machine with no checkout, no velesdb-memory and no Rust toolchain —
+    what a packaged wizard or a one-line install meets."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.cfg = self.home / ".cursor" / "mcp.json"
+        self.cfg.parent.mkdir(parents=True)
+        self.cfg.write_text('{"mcpServers": {}}', encoding="utf-8")
+        self.plan = {
+            "platform": {"os": "linux", "arch": "x86_64"}, "store": str(self.home / "s"), "port": 18090,
+            "proposed_mode": "stdio", "actions": [],
+            "harnesses": [{"name": "cursor", "kind": "mcp-json", "config": str(self.cfg),
+                           "velesdb_memory_entry": None, "installed": True}],
+        }
+        self.fake_bin = self.home / ".local" / "bin" / "velesdb-memory"
+
+    def _release_installs(self, *args, **kwargs):
+        self.fake_bin.parent.mkdir(parents=True, exist_ok=True)
+        self.fake_bin.write_bytes(b"bin")
+        return mod.wizard_release.Installed(path=self.fake_bin, tag="velesdb-memory-v0.18.0")
+
+    def test_stdio_apply_installs_the_release_binary_then_wires(self):
+        with unittest.mock.patch.object(mod, "find_binary", return_value=None), \
+             unittest.mock.patch.object(mod.wizard_release, "download_binary", side_effect=self._release_installs):
+            statuses = mod.apply_plan(self.plan, dry=False)
+        self.assertFalse(mod._statuses_failed(statuses), statuses)
+        self.assertIn("velesdb-memory-v0.18.0", statuses[0])
+        entry = json.loads(self.cfg.read_text(encoding="utf-8"))["mcpServers"]["velesdb-memory"]
+        self.assertEqual(entry["command"], str(self.fake_bin))
+
+    def test_release_failure_without_cargo_fails_and_touches_nothing(self):
+        boom = mod.wizard_release.ReleaseError("offline")
+        with unittest.mock.patch.object(mod, "find_binary", return_value=None), \
+             unittest.mock.patch.object(mod.wizard_release, "download_binary", side_effect=boom), \
+             unittest.mock.patch.object(mod.shutil, "which", return_value=None):
+            statuses = mod.apply_plan(self.plan, dry=False)
+        self.assertTrue(mod._statuses_failed(statuses))
+        self.assertIn("offline", statuses[0])
+        self.assertEqual(json.loads(self.cfg.read_text(encoding="utf-8")), {"mcpServers": {}})
+
+    def test_release_failure_falls_back_to_cargo_install_of_the_published_crate(self):
+        boom = mod.wizard_release.ReleaseError("no asset for this platform")
+        done = unittest.mock.Mock(returncode=0, stderr="")
+        with unittest.mock.patch.object(mod, "find_binary", side_effect=[None, self.fake_bin]), \
+             unittest.mock.patch.object(mod.wizard_release, "download_binary", side_effect=boom), \
+             unittest.mock.patch.object(mod.shutil, "which", return_value="/usr/bin/cargo"), \
+             unittest.mock.patch.object(mod.subprocess, "run", return_value=done) as run:
+            path, status = mod.ensure_binary(self.plan["platform"], dry=False)
+        self.assertEqual(path, str(self.fake_bin))
+        self.assertEqual(run.call_args.args[0], ["cargo", "install", "velesdb-memory", "--locked"])
+
+    def test_daemon_mode_outside_a_checkout_installs_from_the_release(self):
+        with unittest.mock.patch.object(mod, "is_source_checkout", return_value=False), \
+             unittest.mock.patch.object(mod.subprocess, "run", return_value=unittest.mock.Mock(returncode=0)) as run, \
+             unittest.mock.patch.object(mod, "probe_health", return_value=(True, "HTTP 200")):
+            ok, _ = mod.run_daemon_installer({"os": "linux", "arch": "x86_64"}, 18090, self.home / "s", yes=True)
+        self.assertTrue(ok)
+        self.assertIn("--from-release", run.call_args.args[0])
+        self.assertIsNone(run.call_args.kwargs["cwd"])
+
+    def test_daemon_mode_in_a_checkout_builds_from_it(self):
+        with unittest.mock.patch.object(mod, "is_source_checkout", return_value=True), \
+             unittest.mock.patch.object(mod.subprocess, "run", return_value=unittest.mock.Mock(returncode=0)) as run, \
+             unittest.mock.patch.object(mod, "probe_health", return_value=(True, "HTTP 200")):
+            mod.run_daemon_installer({"os": "linux", "arch": "x86_64"}, 18090, self.home / "s", yes=False)
+        self.assertNotIn("--from-release", run.call_args.args[0])
+        self.assertEqual(run.call_args.kwargs["cwd"], str(mod.REPO_ROOT))
+
+    def test_windows_daemon_outside_a_checkout_passes_from_release(self):
+        cmd = mod.daemon_installer_cmd({"os": "windows", "arch": "x86_64"}, 18090, self.home / "s",
+                                       yes=True, from_release=True)
+        if cmd is not None:  # None only where no PowerShell is installed
+            self.assertEqual(cmd[-2:], ["-Yes", "-FromRelease"])
+
+    def test_successful_daemon_apply_reports_no_failure(self):
+        plan = {**self.plan, "proposed_mode": "daemon"}
+        with unittest.mock.patch.object(mod, "run_daemon_installer", return_value=(True, "/health: HTTP 200")):
+            statuses = mod.apply_plan(plan, dry=False)
+        self.assertFalse(mod._statuses_failed(statuses), statuses)
+
+
+class LockSwitchTests(unittest.TestCase):
+    def _home(self) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return Path(tmp.name)
+
+    def test_holder_is_memory_detection(self):
+        self.assertTrue(mod.lock_holder_is_memory({"holder_cmd": "/Users/x/.cargo/bin/velesdb-memory"}))
+        self.assertFalse(mod.lock_holder_is_memory({"holder_cmd": "velesdb-memory-daemon"}))
+        self.assertFalse(mod.lock_holder_is_memory({"holder_cmd": "/usr/bin/velesdb-server"}))
+        self.assertFalse(mod.lock_holder_is_memory({"holder_cmd": None}))
+
+    def test_lock_switch_action_in_plan(self):
+        home = self._home()
+        (home / ".cursor").mkdir()
+        (home / ".cursor" / "mcp.json").write_text(
+            json.dumps({"mcpServers": {"velesdb-memory": {"command": "/x/velesdb-memory"}}}), encoding="utf-8"
+        )
+        store = home / "store"
+        store.mkdir()
+        import fcntl
+        fd = os.open(store / mod.LOCK_FILENAME, os.O_RDWR | os.O_CREAT)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            plan = mod.build_plan(home, store, None, 18090, scan_cli=False)
+            plan["lock"]["holder_cmd"] = "/x/.cargo/bin/velesdb-memory"  # simulate ps result
+            # rebuild with the simulated holder
+            lock = plan["lock"]
+            lock["holder_cmd"] = "/x/.cargo/bin/velesdb-memory"
+            self.assertTrue(mod.lock_holder_is_memory(lock))
+            self.assertEqual(plan["proposed_mode"], "daemon")
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+    def test_stdio_entry_replaced_not_duplicated(self):
+        home = self._home()
+        cfg = home / ".cursor" / "mcp.json"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text(json.dumps({"mcpServers": {"velesdb-memory": {"command": "/old"}}}), encoding="utf-8")
+        harness = {"name": "cursor", "kind": "mcp-json", "config": str(cfg), "velesdb_memory_entry": "stdio", "installed": True}
+        mod.wire_harness(harness, "daemon", "/bin/velesdb-memory", 18090, mod.server_env(home / "store", mod.wizard_embedder.HASH), dry=False)
+        servers = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]
+        self.assertEqual(list(servers).count("velesdb-memory"), 1)
+        self.assertNotIn("command", servers["velesdb-memory"])
+
+
+if __name__ == "__main__":
+    unittest.main()

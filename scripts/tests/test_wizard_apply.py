@@ -1,0 +1,254 @@
+"""Install wizard tests: applying the plan — the embedder step, stdio rewires
+and the apply sequence."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+import unittest.mock
+from pathlib import Path
+
+from scripts.tests.wizard_test_support import mod, _make_store
+
+
+class EmbedderStepTests(unittest.TestCase):
+    """Given a store, the wizard keeps (or migrates to) the model that can read it."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.cfg = self.home / ".cursor" / "mcp.json"
+        self.cfg.parent.mkdir(parents=True)
+        self.cfg.write_text('{"mcpServers": {}}', encoding="utf-8")
+        self.bin = self.home / "bin" / "velesdb-memory"
+        self.bin.parent.mkdir()
+        self.bin.write_bytes(b"bin")
+
+    def plan(self, store: Path, embedder=(None, None)) -> dict:
+        plan = mod.build_plan(self.home, store, "stdio", 18090, scan_cli=False, embedder=embedder)
+        plan["harnesses"] = [{"name": "cursor", "kind": "mcp-json", "config": str(self.cfg),
+                              "velesdb_memory_entry": "stdio", "installed": True}]
+        return plan
+
+    def entry(self) -> dict:
+        return json.loads(self.cfg.read_text(encoding="utf-8"))["mcpServers"]["velesdb-memory"]
+
+    def ollama(self, dims: dict):
+        ops = mod.wizard_embedder.Ops
+        return unittest.mock.patch.multiple(
+            ops, tags=lambda _self: [f"{m}:latest" for m in dims],
+            embed_dimension=lambda _self, model: dims.get(model))
+
+    def test_the_plan_keeps_the_model_the_store_records(self):
+        plan = self.plan(_make_store(self.home / "s", 1024, "bge-m3"))
+        self.assertEqual((plan["embedder"]["backend"], plan["embedder"]["model"]), ("ollama", "bge-m3"))
+        self.assertEqual(plan["embedder"]["verdict"], "match")
+
+    def test_forcing_another_model_plans_a_migration(self):
+        plan = self.plan(_make_store(self.home / "s", 384, "hash"), embedder=("ollama", "bge-m3"))
+        self.assertEqual(plan["embedder"]["verdict"], "migrate")
+        self.assertIn("migrate", [a["step"] for a in plan["actions"]])
+
+    def test_a_stdio_entry_already_wired_is_rewritten_with_the_store_s_model(self):
+        plan = self.plan(_make_store(self.home / "s", 1024, "bge-m3"))
+        with self.ollama({"bge-m3": 1024}), unittest.mock.patch.object(mod, "find_binary", return_value=self.bin):
+            statuses = mod.apply_plan(plan, dry=False)
+        self.assertFalse(mod._statuses_failed(statuses), statuses)
+        self.assertEqual(self.entry()["env"], {"VELESDB_MEMORY_PATH": str(self.home / "s"),
+                                               "VELESDB_MEMORY_EMBEDDER": "ollama",
+                                               "VELESDB_MEMORY_EMBEDDER_MODEL": "bge-m3"})
+
+    def test_apply_without_yes_never_migrates_and_touches_no_config(self):
+        plan = self.plan(_make_store(self.home / "s", 384, "hash"), embedder=("ollama", "bge-m3"))
+        with self.ollama({"bge-m3": 1024}), unittest.mock.patch.object(mod, "find_binary", return_value=self.bin), \
+             unittest.mock.patch.object(mod.wizard_embedder.Ops, "run") as run:
+            statuses = mod.apply_plan(plan, dry=False)
+        self.assertTrue(mod._statuses_failed(statuses))
+        run.assert_not_called()
+        self.assertEqual(json.loads(self.cfg.read_text(encoding="utf-8")), {"mcpServers": {}})
+
+    def test_yes_migrates_with_the_target_embedder_then_wires(self):
+        plan = self.plan(_make_store(self.home / "s", 384, "hash"), embedder=("ollama", "bge-m3"))
+        with self.ollama({"bge-m3": 1024}), unittest.mock.patch.object(mod, "find_binary", return_value=self.bin), \
+             unittest.mock.patch.object(mod.wizard_embedder.Ops, "run", return_value=0) as run:
+            statuses = mod.apply_plan(plan, dry=False, yes=True)
+        self.assertFalse(mod._statuses_failed(statuses), statuses)
+        cmd, env = run.call_args.args
+        self.assertEqual(cmd[1], "migrate-embeddings")
+        self.assertEqual(env["VELESDB_MEMORY_EMBEDDER_MODEL"], "bge-m3")
+        self.assertEqual(self.entry()["env"]["VELESDB_MEMORY_EMBEDDER_MODEL"], "bge-m3")
+
+    def test_the_daemon_installer_is_told_the_embedder(self):
+        cmd = mod.daemon_installer_cmd({"os": "linux", "arch": "x86_64"}, 18090, self.home / "s", yes=False,
+                                       from_release=True, embedder=mod.wizard_embedder.Embedder("ollama", "bge-m3", 1024))
+        self.assertIn("--embedder=ollama", cmd)
+        self.assertIn("--ollama-model=bge-m3", cmd)
+
+    def test_embedder_model_with_hash_is_a_usage_error(self):
+        with self.assertRaises(SystemExit):
+            mod.main(["--embedder", "hash", "--embedder-model", "bge-m3", "--dry-run", "--home", str(self.home),
+                      "--store", str(self.home / "s"), "--no-cli-scan"])
+
+    def test_an_ollama_url_that_is_not_http_is_a_usage_error(self):
+        with self.assertRaises(SystemExit) as cm:
+            mod.main(["--ollama-url", "file:///etc/passwd", "--dry-run", "--home", str(self.home),
+                      "--store", str(self.home / "s"), "--no-cli-scan"])
+        self.assertEqual(cm.exception.code, 2)
+
+
+class StdioRewireKeepsUserSettingsTests(unittest.TestCase):
+    """Rewiring a stdio entry for a new embedder keeps what the user set."""
+
+    USER_ENV = {"VELESDB_MEMORY_EXTRACTOR": "ollama", "VELESDB_MEMORY_EXTRACTOR_MODEL": "qwen3",
+                "VELESDB_MEMORY_OLLAMA_MODEL": "all-minilm", "VELESDB_MEMORY_PATH": "/old/store"}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.bin = self.home / "bin" / "velesdb-memory"
+        self.bin.parent.mkdir()
+        self.bin.write_bytes(b"bin")
+        self.env = mod.server_env(self.home / "store", mod.wizard_embedder.Embedder("ollama", "bge-m3", 1024))
+
+    def expected_env(self) -> dict:
+        return {"VELESDB_MEMORY_EXTRACTOR": "ollama", "VELESDB_MEMORY_EXTRACTOR_MODEL": "qwen3", **self.env}
+
+    def wire(self, kind: str, config: Path, **extra) -> str:
+        harness = {"name": kind, "kind": kind, "config": str(config), "velesdb_memory_entry": "stdio",
+                   "installed": True, **extra}
+        return mod.wire_harness(harness, "stdio", str(self.bin), 18090, self.env, dry=False)
+
+    def test_json_entry_keeps_the_extractor_and_args_and_drops_the_legacy_model_alias(self):
+        cfg = self.home / "mcp.json"
+        cfg.write_text(json.dumps({"mcpServers": {"velesdb-memory": {
+            "command": "/old/velesdb-memory", "args": ["--quiet"], "env": self.USER_ENV}}}), encoding="utf-8")
+        self.wire("mcp-json", cfg)
+        entry = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]["velesdb-memory"]
+        self.assertEqual(entry["env"], self.expected_env())
+        self.assertEqual(entry["args"], ["--quiet"])
+        self.assertEqual(entry["command"], str(self.bin))
+
+    def test_an_http_entry_switched_to_stdio_carries_nothing_over(self):
+        cfg = self.home / "mcp.json"
+        cfg.write_text(json.dumps({"mcpServers": {"velesdb-memory": {
+            "url": "https://127.0.0.1:18090/mcp", "type": "http"}}}), encoding="utf-8")
+        self.wire("mcp-json", cfg)
+        entry = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]["velesdb-memory"]
+        self.assertEqual(entry, {"command": str(self.bin), "env": self.env})
+
+    def test_zed_and_opencode_entries_keep_the_users_variables(self):
+        zed = self.home / "zed.json"
+        zed.write_text(json.dumps({"context_servers": {"velesdb-memory": {"command": {
+            "path": "/old", "args": [], "env": self.USER_ENV}}}}), encoding="utf-8")
+        self.wire("zed-context-servers", zed)
+        self.assertEqual(json.loads(zed.read_text())["context_servers"]["velesdb-memory"]["command"]["env"],
+                         self.expected_env())
+        oc = self.home / "opencode.json"
+        oc.write_text(json.dumps({"mcp": {"velesdb-memory": {"type": "local", "command": ["/old", "--quiet"],
+                                                               "environment": self.USER_ENV}}}), encoding="utf-8")
+        self.wire("opencode-mcp", oc)
+        entry = json.loads(oc.read_text())["mcp"]["velesdb-memory"]
+        self.assertEqual(entry["environment"], self.expected_env())
+        self.assertEqual(entry["command"], [str(self.bin), "--quiet"])
+
+    @unittest.skipIf(sys.version_info < (3, 11), "tomllib reads the existing entry")
+    def test_codex_toml_keeps_the_users_variables(self):
+        import tomllib
+        cfg = self.home / "config.toml"
+        cfg.write_text('[mcp_servers.velesdb-memory]\ncommand = "/old"\nargs = ["--quiet"]\n'
+                       'env = { VELESDB_MEMORY_EXTRACTOR = "ollama", VELESDB_MEMORY_EXTRACTOR_MODEL = "qwen3", '
+                       'VELESDB_MEMORY_OLLAMA_MODEL = "all-minilm" }\n', encoding="utf-8")
+        self.wire("codex-toml", cfg)
+        entry = tomllib.loads(cfg.read_text(encoding="utf-8"))["mcp_servers"]["velesdb-memory"]
+        self.assertEqual(entry["env"], self.expected_env())
+        self.assertEqual(entry["args"], ["--quiet"])
+
+    def test_claude_code_is_re_added_with_the_variables_of_its_user_scope_entry(self):
+        claude_json = self.home / ".claude.json"
+        claude_json.write_text(json.dumps({"mcpServers": {"velesdb-memory": {
+            "type": "stdio", "command": "/old", "args": [], "env": self.USER_ENV}}}), encoding="utf-8")
+        ok = unittest.mock.Mock(returncode=0, stderr="")
+        with unittest.mock.patch.object(mod.shutil, "which", return_value="/usr/bin/claude"), \
+             unittest.mock.patch.object(mod, "_run_cli", return_value=ok) as run:
+            self.wire("claude-cli", self.home / "unused", claude_json=str(claude_json))
+        add = run.call_args_list[-1].args[0]
+        pairs = dict(add[i + 1].split("=", 1) for i, a in enumerate(add) if a == "--env")
+        self.assertEqual(pairs, self.expected_env())
+        self.assertEqual(add[-2:], ["--", str(self.bin)])
+
+
+class ApplyTests(unittest.TestCase):
+    def _home(self) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return Path(tmp.name)
+
+    def test_write_json_atomic_writes_and_backs_up(self):
+        home = self._home()
+        cfg = home / "mcp.json"
+        cfg.write_text(json.dumps({"mcpServers": {"other": {"command": "/x"}}}), encoding="utf-8")
+        ok = mod.write_json_atomic(cfg, lambda d: {**d, "mcpServers": {**d["mcpServers"], "velesdb-memory": {"url": "https://127.0.0.1:18090/mcp"}}}, dry=False)
+        self.assertTrue(ok)
+        data = json.loads(cfg.read_text(encoding="utf-8"))
+        self.assertEqual(data["mcpServers"]["velesdb-memory"]["url"], "https://127.0.0.1:18090/mcp")
+        self.assertIn("other", data["mcpServers"])  # foreign entries preserved
+        self.assertTrue(list(home.glob("mcp.json.bak.*")))  # backup kept
+
+    def test_write_json_atomic_refuses_malformed(self):
+        home = self._home()
+        cfg = home / "mcp.json"
+        cfg.write_text("{broken", encoding="utf-8")
+        ok = mod.write_json_atomic(cfg, lambda d: d, dry=False)
+        self.assertFalse(ok)
+        self.assertEqual(cfg.read_text(encoding="utf-8"), "{broken")  # untouched
+
+    def test_write_json_atomic_dry_run_changes_nothing(self):
+        home = self._home()
+        cfg = home / "mcp.json"
+        cfg.write_text("{}", encoding="utf-8")
+        ok = mod.write_json_atomic(cfg, lambda d: {"x": 1}, dry=True)
+        self.assertTrue(ok)
+        self.assertEqual(cfg.read_text(encoding="utf-8"), "{}")
+
+    def test_wire_mcp_json_stdio_to_http(self):
+        home = self._home()
+        cfg = home / ".cursor" / "mcp.json"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text(json.dumps({"mcpServers": {"velesdb-memory": {"command": "/old/bin"}}}), encoding="utf-8")
+        harness = {"name": "cursor", "kind": "mcp-json", "config": str(cfg), "velesdb_memory_entry": "stdio", "installed": True}
+        status = mod.wire_harness(harness, "daemon", "/bin/velesdb-memory", 18090, mod.server_env(home / "store", mod.wizard_embedder.HASH), dry=False)
+        self.assertIn("wired http", status)
+        entry = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]["velesdb-memory"]
+        self.assertEqual(entry["url"], "https://127.0.0.1:18090/mcp")
+
+    def test_wire_codex_toml_http(self):
+        home = self._home()
+        cfg = home / ".codex" / "config.toml"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text('[mcp_servers.other]\ncommand = "/x"\n', encoding="utf-8")
+        status = mod.wire_codex_toml(cfg, "http", "/bin/velesdb-memory", 18090, mod.server_env(home / "store", mod.wizard_embedder.HASH), dry=False)
+        self.assertIn("wired http", status)
+        text = cfg.read_text(encoding="utf-8")
+        self.assertIn('[mcp_servers.velesdb-memory]', text)
+        self.assertIn('url = "https://127.0.0.1:18090/mcp"', text)
+        self.assertIn("[mcp_servers.other]", text)  # foreign table preserved
+
+    def test_apply_plan_dry_run_touches_nothing(self):
+        home = self._home()
+        (home / ".cursor").mkdir()
+        cfg = home / ".cursor" / "mcp.json"
+        cfg.write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
+        plan = mod.build_plan(home, home / "store", "daemon", 18090, scan_cli=False)
+        plan["port"] = 18090
+        before = cfg.read_text(encoding="utf-8")
+        statuses = mod.apply_plan(plan, dry=True)
+        self.assertEqual(cfg.read_text(encoding="utf-8"), before)
+        self.assertTrue(any("cursor" in s for s in statuses))
+
+
+if __name__ == "__main__":
+    unittest.main()
