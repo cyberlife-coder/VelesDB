@@ -511,12 +511,37 @@ def _plan_warnings(harnesses: "list[dict]") -> "list[str]":
 
 
 def _harness_actions(harnesses: "list[dict]", mode: str, port: int) -> "list[dict]":
-    """A wire action per installed harness not yet wired to this target, and
-    a refusal for each whose config is refused: apply then changes nothing
-    at all."""
-    target, url = ("http", daemon_url(port)) if mode == "daemon" else ("stdio", None)
-    found = (_harness_action(h, target, url) for h in harnesses if h["installed"])
+    """A wire action per installed harness not yet wired to this target, a
+    skip for each the writer would not rewrite, and a refusal for each whose
+    config is refused: apply then changes nothing at all."""
+    target = wizard_entries.Target("http", daemon_url(port)) if mode == "daemon" else wizard_entries.Target("stdio")
+    installed = [h for h in harnesses if h["installed"]]
+    for h in installed:
+        h.update(_writer_verdict(h, target))
+    found = (_harness_action(h, target.transport, target.url) for h in installed)
     return [action for action in found if action is not None]
+
+
+def _writer_verdict(h: dict, target: "wizard_entries.Target") -> dict:
+    """The writer's own refusal or skip of the harness's config, from the
+    rewrite apply would write, built dry and in memory: the plan shows it,
+    and apply skips or refuses as planned. The binary and the environment
+    do not change whether a config can be rewritten."""
+    if not _rewritten(h, target.url):
+        return {}
+    try:
+        wizard_entries.rewrite(h["kind"], Path(h["config"]), target)
+    except wizard_mcp_config.Unreadable as e:
+        return {"config_error": str(e)}
+    except wizard_mcp_config.Unrewritable as e:
+        return {"config_skipped": str(e)}
+    return {}
+
+
+def _rewritten(h: dict, url: "str | None") -> bool:
+    """Whether apply rewrites the harness's config file."""
+    unread = h.get("config_error") or h.get("config_skipped")
+    return bool(h.get("config")) and h["kind"] != "claude-cli" and not unread and not is_wired_to(h, url)
 
 
 def _harness_action(h: dict, target: str, url: "str | None") -> "dict | None":

@@ -314,5 +314,43 @@ class LockSwitchTests(unittest.TestCase):
         self.assertNotIn("command", servers["velesdb-memory"])
 
 
+
+class PlanTimeRewriteTests(unittest.TestCase):
+    """The writer's verdict is the plan's: detection rewrites each config for
+    the planned target, dry and in memory, so a config the writer would not
+    rewrite is a planned skip, and apply meets nothing the plan did not show."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.zed = self.home / ".config" / "zed" / "settings.json"
+        self.zed.parent.mkdir(parents=True)
+        self.zed_text = '{"context_servers": {"velesdb-memory": {"url": "a"}, "velesdb-memory": {"url": "b"}}}'
+        self.zed.write_text(self.zed_text, encoding="utf-8")
+        (self.home / ".cursor").mkdir()
+        (self.home / ".cursor" / "mcp.json").write_text('{"mcpServers": {}}', encoding="utf-8")
+
+    def _plan(self) -> dict:
+        return mod.build_plan(self.home, self.home / "store", "daemon", 18090, scan_cli=False)
+
+    def test_a_config_the_writer_cannot_rewrite_is_a_planned_skip(self):
+        actions = {a.get("harness"): a for a in self._plan()["actions"] if a.get("harness")}
+        self.assertEqual(actions["zed"]["step"], "skip")
+        self.assertIn("written 2 times", actions["zed"]["detail"])
+        self.assertEqual(actions["cursor"]["step"], "wire")
+
+    def test_apply_skips_what_the_plan_skipped_and_wires_the_others(self):
+        plan = self._plan()
+        with unittest.mock.patch.object(mod, "run_daemon_installer", return_value=(True, "/health: HTTP 200")), \
+             unittest.mock.patch.object(mod, "install_skills", return_value=[]), \
+             unittest.mock.patch.object(mod, "install_hooks", return_value=[]):
+            statuses = mod.apply_plan(plan, dry=False)
+        self.assertIn("zed: skipped — ", "\n".join(statuses))
+        self.assertIn("cursor: wired http", "\n".join(statuses))
+        self.assertFalse(mod._statuses_failed(statuses), statuses)
+        self.assertEqual(self.zed.read_text(encoding="utf-8"), self.zed_text)
+
+
 if __name__ == "__main__":
     unittest.main()
