@@ -1461,9 +1461,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Cursor's OAuth settings, OpenCode's `identity` (whose token it sends as a
   bearer token) — so the local daemon is never sent a foreign credential; a
   rewire within the same origin keeps them. The origin is read strictly:
-  `scheme://host[:port]` with a valid host and port and nothing else, so an
-  old URL with userinfo, a backslash, whitespace, a control character or
-  percent-encoding has none and loses its credentials. Where the wizard and a
+  an authority of `scheme://host[:port]` alone, with a valid host and port,
+  then any path, query or fragment. An old URL with anything else in its
+  authority (userinfo, percent-encoding) or a backslash, whitespace or control
+  character anywhere has none and loses its credentials. Where the wizard and a
   WHATWG parser (Node, Electron, Zed) could read a URL apart, as with
   `https://evil.example\@127.0.0.1:18090/mcp`, the difference can only drop
   a credential, never keep one. A Cline entry naming both a nested
