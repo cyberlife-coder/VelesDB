@@ -164,12 +164,36 @@ $WindsurfConfig = "$env:USERPROFILE\.codeium\windsurf\mcp_config.json"
 # the mcpServers it finds in config.json, where they lived before, there.
 $DevinConfig = "$env:APPDATA\devin\mcp_config.json"
 $DevinLegacyConfig = "$env:APPDATA\devin\config.json"
-$script:CodexWiringStatus = 'not attempted'
+# One outcome record per client (wired -> ..., refused: ..., skipped (...),
+# not wired (...), with a stale entry left or removed appended), written when
+# its wiring ends and printed by Show-Summary: the log line and the summary
+# line are the same record, so a refused client is never summed up as wired.
+$script:ClientOutcomes = @{}
 
 function Write-Info { param([string]$Message) Write-Host $Message -ForegroundColor Blue }
 function Write-Success { param([string]$Message) Write-Host $Message -ForegroundColor Green }
 function Write-Warn { param([string]$Message) Write-Host $Message -ForegroundColor Yellow }
 function Write-ErrorMsg { param([string]$Message) Write-Host $Message -ForegroundColor Red }
+
+function Set-ClientOutcome {
+    param([string]$Client, [string]$Outcome)
+    $script:ClientOutcomes[$Client] = $Outcome
+    $line = "-> $Client`: $Outcome"
+    if ($Outcome -like '*stale entry left*' -or $Outcome -like 'skipped*') {
+        Write-Warn $line
+    } elseif ($Outcome -like 'wired*') {
+        Write-Success $line
+    } else {
+        Write-ErrorMsg $line
+    }
+}
+
+# A client that recorded no outcome was not wired.
+function Get-ClientOutcome {
+    param([string]$Client)
+    if ($script:ClientOutcomes.ContainsKey($Client)) { return $script:ClientOutcomes[$Client] }
+    return 'not wired (no outcome recorded)'
+}
 
 function Show-Usage {
     # Reprint the flag block from this file's own header — keeps `-Help`
@@ -656,11 +680,11 @@ function Enable-LocalCaTrust {
 # ---- 6. Client wiring ---------------------------------------------------------
 function Set-ClaudeCodeClient {
     if (Test-ShouldSkip 'claude-code') {
-        Write-Warn "Skipping Claude Code ($script:SkipFlag)."
+        Set-ClientOutcome 'claude-code' "skipped ($script:SkipFlag)"
         return
     }
     if (-not (Get-Command claude -ErrorAction SilentlyContinue)) {
-        Write-Warn "'claude' CLI not found — skipping Claude Code wiring."
+        Set-ClientOutcome 'claude-code' "skipped ('claude' CLI not found)"
         return
     }
 
@@ -680,13 +704,13 @@ function Set-ClaudeCodeClient {
         if ($LASTEXITCODE -ne 0) { $addExit = $LASTEXITCODE }
     }
     if ($addExit -eq 0) {
-        Write-Success "Claude Code wired (user scope) -> https://127.0.0.1:$Port/mcp"
+        Set-ClientOutcome 'claude-code' "wired (user scope) -> https://127.0.0.1:$Port/mcp"
         Write-Warn '   Note: project/local-scope entries (if any) are not touched — check with `claude mcp list`.'
         Write-Warn '   Note: Node-based tools don''t always consult the Windows certificate store for TLS'
         Write-Warn '   trust. If Claude Code reports a certificate error despite the CA trust step above, set:'
         Write-Warn "     `$env:NODE_EXTRA_CA_CERTS = `"$script:TlsDir\ca-cert.pem`""
     } else {
-        Write-ErrorMsg 'Failed to wire Claude Code.'
+        Set-ClientOutcome 'claude-code' 'failed: `claude mcp add` did not succeed'
     }
 }
 
@@ -695,13 +719,11 @@ function Set-ClaudeCodeClient {
 # instead of being swallowed by a stdio bridge.
 function Set-CodexClient {
     if (Test-ShouldSkip 'codex') {
-        $script:CodexWiringStatus = "skipped ($script:SkipFlag)"
-        Write-Warn "Skipping Codex ($script:SkipFlag)."
+        Set-ClientOutcome 'codex' "skipped ($script:SkipFlag)"
         return
     }
     if (-not (Get-Command codex -ErrorAction SilentlyContinue)) {
-        $script:CodexWiringStatus = 'not wired (CLI not detected)'
-        Write-Warn "'codex' CLI not found — skipping Codex wiring."
+        Set-ClientOutcome 'codex' 'not wired (CLI not detected)'
         return
     }
 
@@ -709,12 +731,12 @@ function Set-CodexClient {
         $versionOutput = ((& codex --version 2>&1) | Out-String).Trim()
         $versionExit = $LASTEXITCODE
     } catch {
-        $script:CodexWiringStatus = 'not wired (version check failed)'
+        Set-ClientOutcome 'codex' 'not wired (version check failed)'
         Write-Warn 'Could not read the Codex version — leaving its MCP configuration untouched.'
         return
     }
     if ($versionExit -ne 0) {
-        $script:CodexWiringStatus = 'not wired (version check failed)'
+        Set-ClientOutcome 'codex' 'not wired (version check failed)'
         Write-Warn 'Could not read the Codex version — leaving its MCP configuration untouched.'
         return
     }
@@ -725,13 +747,13 @@ function Set-CodexClient {
         $major = [int]$Matches[1]
         $minor = [int]$Matches[2]
     } else {
-        $script:CodexWiringStatus = 'not wired (unrecognized version)'
+        Set-ClientOutcome 'codex' 'not wired (unrecognized version)'
         Write-Warn "Unrecognized Codex version ('$versionOutput') — native HTTP requires Codex 0.113 or newer; skipping safely."
         return
     }
 
     if ($major -eq 0 -and $minor -lt 113) {
-        $script:CodexWiringStatus = 'not wired (requires >= 0.113)'
+        Set-ClientOutcome 'codex' 'not wired (requires >= 0.113)'
         Write-Warn "Codex $major.$minor is too old for reliable native HTTP session recovery (minimum 0.113) — skipping."
         return
     }
@@ -747,10 +769,10 @@ function Set-CodexClient {
         if ($LASTEXITCODE -ne 0) { $addExit = $LASTEXITCODE }
     }
     if ($addExit -eq 0) {
-        $script:CodexWiringStatus = 'wired (native HTTP)'
+        Set-ClientOutcome 'codex' 'wired (native HTTP)'
         Write-Success "Codex wired through native Streamable HTTP -> $url"
     } else {
-        $script:CodexWiringStatus = 'not wired (add failed)'
+        Set-ClientOutcome 'codex' 'not wired (add failed)'
         Write-ErrorMsg 'Failed to wire Codex; no existing velesdb-memory entry was removed first.'
     }
 }
@@ -771,13 +793,13 @@ function Set-CodexClient {
 # `.ps1` shim would fail to launch.
 function Set-ClaudeDesktopClient {
     if (Test-ShouldSkip 'claude-desktop') {
-        Write-Warn "Skipping Claude Desktop ($script:SkipFlag)."
+        Set-ClientOutcome 'claude-desktop' "skipped ($script:SkipFlag)"
         return
     }
 
     $configDir = Split-Path -Path $DesktopConfig -Parent
     if (-not (Test-Path $configDir)) {
-        Write-Warn "Claude Desktop not detected (no $configDir) — skipping."
+        Set-ClientOutcome 'claude-desktop' "skipped (not detected: no $configDir)"
         return
     }
 
@@ -803,6 +825,7 @@ function Set-ClaudeDesktopClient {
         Write-Host "        $url"
         Write-Warn '      (no API key needed — but this path requires the CA-trust step above to have'
         Write-Warn '      succeeded, and Desktop''s own TLS stack may still refuse a local CA).'
+        Set-ClientOutcome 'claude-desktop' 'skipped (no npx.cmd/node.exe on PATH for the mcp-remote bridge)'
         return
     }
 
@@ -816,6 +839,7 @@ function Set-ClaudeDesktopClient {
     if ($nodeVersionExit -ne 0 -or $nodeVersion -notmatch '^v?([0-9]+)\.([0-9]+)\.([0-9]+)') {
         Write-Warn 'Could not establish the Node.js version — leaving Claude Desktop untouched.'
         Write-Warn '   mcp-remote@0.1.38 currently requires Node.js >=20.18.1.'
+        Set-ClientOutcome 'claude-desktop' 'skipped (Node.js version unknown)'
         return
     }
     $nodeMajor = [int]$Matches[1]
@@ -827,12 +851,14 @@ function Set-ClaudeDesktopClient {
     if ($nodeTooOld) {
         Write-Warn "Node.js $nodeVersion is too old for mcp-remote@0.1.38 (minimum 20.18.1)."
         Write-Warn '   Upgrade Node.js and re-run with -WireOnly; Claude Desktop was left untouched.'
+        Set-ClientOutcome 'claude-desktop' "skipped (Node.js $nodeVersion is older than 20.18.1)"
         return
     }
 
     if ($env:NODE_TLS_REJECT_UNAUTHORIZED -eq '0') {
         Write-ErrorMsg 'Refusing to wire Claude Desktop while NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS verification.'
         Write-Warn '   Remove that variable and re-run with -WireOnly; NODE_EXTRA_CA_CERTS is the supported trust path.'
+        Set-ClientOutcome 'claude-desktop' 'refused: NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS verification'
         return
     }
 
@@ -915,13 +941,13 @@ function Set-JsonClient {
         [bool]$RequireExistingDir
     )
     if (Test-ShouldSkip $Name) {
-        Write-Warn "Skipping $Name ($script:SkipFlag)."
+        Set-ClientOutcome $Name "skipped ($script:SkipFlag)"
         return
     }
 
     $configDir = Split-Path -Path $ConfigPath -Parent
     if ($RequireExistingDir -and -not (Test-Path $configDir)) {
-        Write-Warn "$Name not detected (no $configDir) — skipping."
+        Set-ClientOutcome $Name "skipped (not detected: no $configDir)"
         return
     }
     New-Item -ItemType Directory -Force -Path $configDir | Out-Null
@@ -931,7 +957,7 @@ function Set-JsonClient {
         $raw = if ($existed) { Get-Content -Path $ConfigPath -Raw } else { '{}' }
         $json = $raw | ConvertFrom-Json -ErrorAction Stop
     } catch {
-        Write-ErrorMsg "$ConfigPath is not valid JSON — fix or remove it manually, then re-run."
+        Set-ClientOutcome $Name "refused: $ConfigPath is not valid JSON — fix or remove it manually, then re-run"
         return
     }
 
@@ -943,9 +969,9 @@ function Set-JsonClient {
     try {
         $json = & $Mutator $json
         Write-JsonFile -Path $ConfigPath -Json $json
-        Write-Success "$Name wired -> $ConfigPath"
+        Set-ClientOutcome $Name "wired -> $ConfigPath"
     } catch {
-        Write-ErrorMsg "Failed to update $ConfigPath`: $($_.Exception.Message)"
+        Set-ClientOutcome $Name "refused: $($_.Exception.Message)"
     }
 }
 
@@ -1010,7 +1036,7 @@ function Remove-StaleDevinEntry {
     try {
         $legacy = Get-Content -Path $DevinLegacyConfig -Raw | ConvertFrom-Json -ErrorAction Stop
     } catch {
-        Write-Warn "devin: stale entry left in $DevinLegacyConfig, if it holds one — it is not valid JSON; remove its velesdb-memory entry by hand."
+        Set-ClientOutcome 'devin' "$(Get-ClientOutcome 'devin'); stale entry left in $DevinLegacyConfig, if it holds one — it is not valid JSON; remove its velesdb-memory entry by hand"
         return
     }
     if ($null -eq (Get-OurEntry $legacy)) { return }
@@ -1019,10 +1045,10 @@ function Remove-StaleDevinEntry {
     try {
         Write-JsonFile -Path $DevinLegacyConfig -Json $legacy
     } catch {
-        Write-Warn "devin: stale entry left in $DevinLegacyConfig — $($_.Exception.Message)"
+        Set-ClientOutcome 'devin' "$(Get-ClientOutcome 'devin'); stale entry left in $DevinLegacyConfig — $($_.Exception.Message)"
         return
     }
-    Write-Success "devin: stale entry removed from $DevinLegacyConfig"
+    Set-ClientOutcome 'devin' "$(Get-ClientOutcome 'devin'); its stale entry removed from $DevinLegacyConfig"
 }
 
 # ---- 7. Uninstall --------------------------------------------------------------
@@ -1113,15 +1139,7 @@ function Show-Summary {
     }
 
     foreach ($client in @('claude-code', 'codex', 'claude-desktop', 'windsurf', 'devin')) {
-        if ($client -eq 'codex') {
-            Write-Host "  codex: $script:CodexWiringStatus"
-            continue
-        }
-        if (Test-ShouldSkip $client) {
-            Write-Host "  $client`: skipped ($script:SkipFlag)"
-        } else {
-            Write-Host "  $client`: wired (see log above for details/warnings)"
-        }
+        Write-Host "  $client`: $(Get-ClientOutcome $client)"
     }
     Write-Host ''
 }

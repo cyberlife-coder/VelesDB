@@ -1504,6 +1504,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   config is no longer created before it is known to be writable. Both
   installers report a Devin `config.json` they cannot parse by name (`devin:
   stale entry left in …`).
+- **`install-memory-daemon.sh|.ps1` sum up each client as it ended**
+  (2026-12-18). The summary printed `<client>: wired` for every client not
+  skipped, also one whose config was refused (not valid JSON, too deep to
+  write whole), whose write failed, or whose Claude Desktop bridge was not
+  written for want of Node.js. Each client now has one outcome record —
+  `wired → <path>`, `refused: <reason>`, `skipped (<reason>)`, `not wired
+  (<reason>)`, with `stale entry left in <path>` or `its stale entry removed
+  from <path>` appended for Devin — printed in the log when its wiring ends
+  and again by the summary; a client that recorded none is `not wired`.
 - **Cline's entry is written to its shared settings file** (install wizard,
   2026-12-18). Cline v4.0.0 reads its MCP servers only from its shared
   `cline_mcp_settings.json`, found in Cline's own order: the file

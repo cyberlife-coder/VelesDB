@@ -21,6 +21,7 @@ import textwrap
 import time
 import unittest
 from pathlib import Path
+from typing import Callable
 from unittest import mock
 
 from scripts.tests.fresh_executable import write_warm_executable
@@ -458,7 +459,7 @@ class PowerShellClaudeWiringTests(InstallerHarness):
                 "https://127.0.0.1:18090/mcp",
             ],
         )
-        self.assertIn("Claude Code wired", result.stdout)
+        self.assertIn("claude-code: wired (user scope)", result.stdout)
 
 
 class PowerShellUninstallTests(InstallerHarness):
@@ -565,7 +566,7 @@ class PowerShellJsonWriteTests(InstallerHarness):
         (self.devin_dir / "config.json").write_text("{not json", encoding="utf-8")
         result = self.run_powershell(self.environment())
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn("devin: stale entry left in ", result.stdout)
+        self.assertIn("; stale entry left in ", result.stdout)
         self.assertIn("config.json", result.stdout.split("stale entry left in ", 1)[1])
         self.assertEqual((self.devin_dir / "config.json").read_text(encoding="utf-8"), "{not json")
 
@@ -577,8 +578,79 @@ class PowerShellJsonWriteTests(InstallerHarness):
         legacy.write_text("{not json", encoding="utf-8")
         result = self.run_shell(self.environment())
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn(f"devin: stale entry left in {legacy}, if it holds one", result.stdout)
+        self.assertIn(f"; stale entry left in {legacy}, if it holds one", result.stdout)
         self.assertEqual(legacy.read_text(encoding="utf-8"), "{not json")
+
+
+class ClientOutcomeSummaryTests(InstallerHarness):
+    """Both installers keep one outcome record per client, written when the
+    client's wiring ends and printed again by the summary: a client whose
+    write was refused, or whose stale entry was left, is never summed up as
+    "wired"."""
+
+    @staticmethod
+    def skipped_clients() -> list[str]:
+        return ["claude-code", "codex", "claude-desktop"]
+
+    @staticmethod
+    def summary(stdout: str) -> "dict[str, str]":
+        """The summary's line for each client: what follows `<client>: `."""
+        tail = stdout.split("velesdb-memory daemon — summary", 1)[1]
+        lines = (line.strip() for line in tail.splitlines())
+        return dict(line.split(": ", 1) for line in lines
+                    if line.split(":", 1)[0] in ("claude-code", "codex", "claude-desktop", "windsurf", "devin"))
+
+    def run_both(self, prepare: "Callable[[Path, Path], None]") -> "dict[str, dict[str, str]]":
+        """The summary of each installer run over a config tree PREPARE
+        writes: (Windsurf's config, Devin's folder), where that installer looks."""
+        if shutil.which("jq") is None or os.name == "nt":
+            self.skipTest("the shell installer needs bash and jq")
+        runs = {"sh": (self.run_shell, self.home / ".config" / "devin"),
+                "ps1": (self.run_powershell, self.root / "appdata" / "devin")}
+        summaries = {}
+        for name, (run, devin) in runs.items():
+            windsurf = self.home / ".codeium" / "windsurf" / "mcp_config.json"
+            windsurf.parent.mkdir(parents=True, exist_ok=True)
+            devin.mkdir(parents=True, exist_ok=True)
+            prepare(windsurf, devin)
+            result = run(self.environment())
+            self.assertEqual(result.returncode, 0, result.stdout)
+            summaries[name] = self.summary(result.stdout)
+        return summaries
+
+    def test_a_refused_write_is_summed_up_as_refused(self) -> None:
+        def prepare(windsurf: Path, devin: Path) -> None:
+            windsurf.write_text("{not json", encoding="utf-8")
+            (devin / "mcp_config.json").write_text(json.dumps({"deep": nested(120)}), encoding="utf-8")
+        for installer, summary in self.run_both(prepare).items():
+            with self.subTest(installer=installer):
+                self.assertTrue(summary["windsurf"].startswith("refused: "), summary)
+                self.assertIn("not valid JSON", summary["windsurf"])
+                self.assertEqual(summary["codex"], "skipped (--skip-client)" if installer == "sh"
+                                 else "skipped (-SkipClient)")
+                if installer == "ps1":
+                    self.assertTrue(summary["devin"].startswith("refused: "), summary)
+                    self.assertIn("nests deeper than 100 levels", summary["devin"])
+
+    def test_a_stale_entry_left_behind_is_in_the_summary(self) -> None:
+        def prepare(windsurf: Path, devin: Path) -> None:
+            windsurf.write_text("{}", encoding="utf-8")
+            (devin / "config.json").write_text("{not json", encoding="utf-8")
+        for installer, summary in self.run_both(prepare).items():
+            with self.subTest(installer=installer):
+                self.assertTrue(summary["windsurf"].startswith("wired "), summary)
+                self.assertIn("mcp_config.json", summary["windsurf"])
+                self.assertTrue(summary["devin"].startswith("wired "), summary)
+                self.assertIn("stale entry left in ", summary["devin"])
+                self.assertIn("config.json", summary["devin"].split("stale entry left in ", 1)[1])
+
+    def test_a_client_not_detected_is_skipped_with_the_reason(self) -> None:
+        def prepare(windsurf: Path, devin: Path) -> None:
+            devin.rmdir()
+        for installer, summary in self.run_both(prepare).items():
+            with self.subTest(installer=installer):
+                self.assertTrue(summary["devin"].startswith("skipped (not detected"), summary)
+                self.assertTrue(summary["claude-desktop"].startswith("skipped ("), summary)
 
 
 class DesktopBridgeContractTests(InstallerHarness):
