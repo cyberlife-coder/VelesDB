@@ -219,3 +219,54 @@ fn a_cross_collection_property_is_projected_by_both_match_apis() {
         serde_json::from_str(result.rows_ref()[0].data_json_ref()).expect("test: row json");
     assert_eq!(row["b"]["email"], json!("bob@example.com"));
 }
+
+/// The MATCH of one collection (`executeCollectionMatch`, the TS SDK's
+/// `matchQuery`) reads that collection alone, as core's collection handle
+/// does: a node `@collection` naming another one is core's `VELES-010`
+/// refusal, before `other` is read — where it used to merge `other`'s
+/// properties into the rows.
+#[test]
+fn a_collection_match_never_reads_another_collection() {
+    let mut db = DatabaseInner::new();
+    docs(&mut db);
+    db.create_metadata_collection("other")
+        .expect("test: create other");
+    execute(
+        &mut db,
+        "INSERT INTO other (id, secret) VALUES (2, 's')",
+        None,
+    )
+    .expect("test: seed other");
+
+    let err = crate::velesql_match_core::execute_collection_match_rows(
+        &mut db,
+        "docs",
+        "MATCH (a:Doc)-[:CITES]->(b@other) RETURN b.secret",
+        None,
+        None,
+    )
+    .expect_err("another collection's rows");
+    match err {
+        crate::exec_error::ExecError::Core(velesdb_core::Error::Query(message)) => {
+            assert!(message.contains("'other'"), "{message}");
+        }
+        other => panic!("expected core's VELES-010 refusal, got {other:?}"),
+    }
+
+    // Its own collection named by `@docs`, or by nothing, reads as before;
+    // a `_collection` naming another collection does not move the walk.
+    for sql in [
+        "MATCH (a:Doc)-[:CITES]->(b@docs) RETURN b.title",
+        "MATCH (a:Doc)-[:CITES]->(b) RETURN b.title",
+    ] {
+        let rows = crate::velesql_match_core::execute_collection_match_rows(
+            &mut db,
+            "docs",
+            sql,
+            Some(r#"{"_collection": "other"}"#),
+            None,
+        )
+        .expect("test: own collection");
+        assert_eq!(rows.len(), 2, "{sql}: {rows:?}");
+    }
+}

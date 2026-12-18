@@ -582,6 +582,39 @@ impl WasmDatabase {
         serde_json::to_string(&rows).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    /// Runs a VelesQL `MATCH` on collection `name` alone, as REST
+    /// `POST /collections/{name}/match` does: `executeMatch`'s rows, with
+    /// core's collection-handle rule in front
+    /// (`velesdb_core::velesql::scope_to_collection`). The MATCH walks
+    /// `name` whatever a `_collection` parameter says, and a node
+    /// `@collection` naming another collection is refused before anything is
+    /// read — a collection's MATCH never answers with another's rows.
+    ///
+    /// # Errors
+    /// `executeMatch`'s errors, and an `Error` whose `code` is `VELES-010`
+    /// for a MATCH that reads another collection.
+    #[wasm_bindgen(js_name = executeCollectionMatch)]
+    pub fn execute_collection_match(
+        &mut self,
+        name: &str,
+        sql: &str,
+        params_json: Option<String>,
+        vector: Option<Vec<f32>>,
+        threshold: Option<f32>,
+    ) -> Result<String, JsValue> {
+        let scoring = crate::velesql_match_core::MatchScoring::from_request(vector, threshold)
+            .map_err(ExecError::into_js_value)?;
+        let rows = crate::velesql_match_core::execute_collection_match_rows(
+            &mut self.inner,
+            name,
+            sql,
+            params_json.as_deref(),
+            scoring,
+        )
+        .map_err(ExecError::into_js_value)?;
+        serde_json::to_string(&rows).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
     /// Adds an edge to collection `name` and returns its id (a decimal
     /// string, as `getEdges` lists it), as REST
     /// `POST /collections/{name}/graph/edges` does. `edge_json` is a JSON

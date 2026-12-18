@@ -143,7 +143,7 @@ export class WasmBackend implements IVelesDBBackend {
   // (`wasm-velesql.ts`); `null` on velesdb-wasm 8.2.0 and older.
   private velesql: WasmVelesQL | null = null;
   // Graph operations and matchQuery over the same database, when the binding
-  // has the edge API and executeMatch (`wasm-graph.ts`).
+  // has the edge API and executeCollectionMatch (`wasm-graph.ts`).
   private graph: WasmGraph | null = null;
   private _initialized = false;
   // Memoized single-shot init promise. Subsequent concurrent calls to init()

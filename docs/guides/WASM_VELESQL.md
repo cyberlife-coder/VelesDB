@@ -123,11 +123,17 @@ const rows = JSON.parse(db.executeMatch(
 //    "projected": { "cited": "world", "b.id": 2 } }]
 ```
 
-Before any collection is looked up, `executeQuery` and `executeMatch` ask a
-registered observer about every collection the statement reads — compound
-operands, `JOIN`s, scalar subqueries, a MATCH's target and `@collection`s,
-the read an `EXPLAIN` carries — through core's `Query::gate_reads`, the walk
-core's own gate uses.
+`executeCollectionMatch(name, sql, params, vector, threshold)` is the same
+call on one collection, as REST `POST /collections/{name}/match` is: it reads
+`name` alone, scoped by core's `velesql::scope_to_collection`, so a node
+`@other` naming another collection is refused with `VELES-010` instead of
+reading it. The TypeScript SDK's WASM backend runs `matchQuery` through it.
+
+Before any collection is looked up, `executeQuery`, `executeMatch` and
+`executeCollectionMatch` ask a registered observer about every collection the
+statement reads — compound operands, `JOIN`s, scalar subqueries, a MATCH's
+target and `@collection`s, the read an `EXPLAIN` carries — through core's
+`Query::gate_reads`, the walk core's own gate uses.
 
 Each `bindings` node id is its exact decimal string, as REST `/match` sends it
 (a JSON number rounds a `u64` past 2^53). `projected` keeps core's VelesQL row

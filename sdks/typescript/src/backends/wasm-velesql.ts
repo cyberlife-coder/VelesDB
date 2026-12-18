@@ -119,7 +119,7 @@ export class WasmVelesQL {
   /**
    * Graph operations over this executor's database — the graph store a
    * MATCH on each attached collection reads — or `null` when the binding
-   * lacks the edge API or `executeMatch`.
+   * lacks the edge API or `executeCollectionMatch`.
    */
   graph(mod: WasmModule, hasCollection: (name: string) => boolean): WasmGraph | null {
     return WasmGraph.create(mod, this.db, hasCollection);

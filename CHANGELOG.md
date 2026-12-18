@@ -1689,6 +1689,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   included. `SHOW COLLECTIONS` and `listCollections` stay ungated, as in
   core.
 
+- **TypeScript SDK: `matchQuery` over WASM reads the collection it names,
+  nothing else** (WASM, TypeScript SDK, 2026-12-18). The WASM backend ran
+  `matchQuery(collection, …)` through the database-level `executeMatch`
+  with `_collection` set, so a node `@other` in the pattern read and merged
+  the rows of `other`, which REST's `POST /collections/{name}/match`
+  refuses. After: the new `WasmDatabase.executeCollectionMatch(name, sql,
+  params, vector, threshold)` (additive) scopes the statement with core's
+  `velesql::scope_to_collection`, the owner of core's collection-handle
+  reads, and refuses a read of another collection with `VELES-010`; the
+  TypeScript SDK calls it and surfaces that refusal as a `QueryError`. A
+  binding without `executeCollectionMatch` (one built before this change)
+  gets the WASM backend's graph methods refused with `NOT_SUPPORTED`, as
+  any binding without the graph API is.
+
 - **The WASM read gate is asked before a collection's rows, counts or edges
   are read, and before it is looked up** (WASM, 2026-12-13). The `EXPLAIN`
   of a `SELECT` or of a set operation, and `ANALYZE`, ran no gate at all:

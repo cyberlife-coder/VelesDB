@@ -50,23 +50,65 @@ pub(crate) fn execute_match_rows(
     params_json: Option<&str>,
     scoring: Option<MatchScoring>,
 ) -> Result<Vec<serde_json::Value>, ExecError> {
+    let query = parse_match(sql)?;
+    let params = parse_params(params_json)?;
+    match_rows(db, &query, &params, scoring.as_ref())
+}
+
+/// [`execute_match_rows`] on the handle of `collection`: the MATCH of REST
+/// `POST /collections/{name}/match`, which reads that collection alone.
+/// Core's handle rule decides it ([`velesdb_core::velesql::scope_to_collection`],
+/// the rule core's collection handles read by): a node `@collection` naming
+/// another collection is refused before anything is read, and the MATCH
+/// walks `collection` whatever a `_collection` parameter names.
+///
+/// # Errors
+///
+/// [`execute_match_rows`]'s errors, and core's `VELES-010` refusal of a
+/// MATCH that reads another collection.
+pub(crate) fn execute_collection_match_rows(
+    db: &mut DatabaseInner,
+    collection: &str,
+    sql: &str,
+    params_json: Option<&str>,
+    scoring: Option<MatchScoring>,
+) -> Result<Vec<serde_json::Value>, ExecError> {
+    let parsed = parse_match(sql)?;
+    let query = velesdb_core::velesql::scope_to_collection(&parsed, collection)?;
+    let mut params = parse_params(params_json)?;
+    params.insert(
+        velesdb_core::velesql::COLLECTION_PARAM.to_string(),
+        serde_json::json!(collection),
+    );
+    match_rows(db, &query, &params, scoring.as_ref())
+}
+
+/// `sql` parsed and validated as core validates it.
+fn parse_match(sql: &str) -> Result<velesdb_core::velesql::Query, ExecError> {
     let query = Parser::parse(sql).map_err(velesdb_core::Error::from)?;
     QueryValidator::validate(&query).map_err(velesdb_core::Error::from)?;
+    Ok(query)
+}
+
+/// The rows of the MATCH `query`, behind its read gate, in core's shape.
+fn match_rows(
+    db: &mut DatabaseInner,
+    query: &velesdb_core::velesql::Query,
+    params: &crate::velesql_value::Params,
+    scoring: Option<&MatchScoring>,
+) -> Result<Vec<serde_json::Value>, ExecError> {
     let Some(clause) = query.match_clause.as_ref() else {
         return Err(ExecError::refused(
             "executeMatch runs MATCH statements only; use executeQuery",
         ));
     };
-    let params = parse_params(params_json)?;
-    let candidates =
-        crate::velesql_graph::match_candidates_gated(db, &query, &params, scoring.as_ref())?;
+    let candidates = crate::velesql_graph::match_candidates_gated(db, query, params, scoring)?;
     Ok(candidates
         .iter()
         .map(|c| core_row(c, &clause.return_clause))
         .collect())
 }
 
-/// One row in core's shape.
 fn core_row(candidate: &MatchCandidate, return_clause: &ReturnClause) -> serde_json::Value {
     let binding = &candidate.binding;
     let bindings: serde_json::Map<String, serde_json::Value> = binding

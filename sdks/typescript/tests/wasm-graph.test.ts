@@ -4,14 +4,14 @@
  *
  * Before: `addEdge`, `getEdges`, `removeEdge`, `getEdgeCount` and
  * `matchQuery` threw `NOT_SUPPORTED`. A binding that exposes the
- * `WasmDatabase` edge API and `executeMatch` now answers them with REST's
+ * `WasmDatabase` edge API and `executeCollectionMatch` now answers them with REST's
  * shapes, `similarity()` scores included; an older binding keeps the old
  * refusal.
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { WasmBackend } from '../src/backends/wasm';
-import { NodeNotFoundError, QueryParameterError } from '../src/errors';
+import { NodeNotFoundError, QueryError, QueryParameterError } from '../src/errors';
 import { VelesDBError } from '../src/types';
 
 class MockVectorStore {
@@ -65,10 +65,12 @@ class MockWasmDatabase {
     this.edges = this.edges.filter((e) => !gone.has(e.source) && !gone.has(e.target));
     return ids.length;
   });
-  executeMatch = vi.fn((_sql: string, _params: string | null, _vector?: Float32Array, _threshold?: number) => {
-    if (this.matchError) { throw this.matchError; }
-    return JSON.stringify(this.matchRows);
-  });
+  executeCollectionMatch = vi.fn(
+    (_name: string, _sql: string, _params: string | null, _vector?: Float32Array, _threshold?: number) => {
+      if (this.matchError) { throw this.matchError; }
+      return JSON.stringify(this.matchRows);
+    }
+  );
   constructor() {
     MockWasmDatabase.last = this;
   }
@@ -206,13 +208,13 @@ describe('WASM backend graph operations through the WasmDatabase edge API', () =
   });
 });
 
-describe('WASM backend matchQuery through executeMatch', () => {
+describe('WASM backend matchQuery through executeCollectionMatch', () => {
   beforeEach(() => {
     MockWasmDatabase.last = null;
     wasmModule = binding;
   });
 
-  it('when a MATCH runs, then the collection is named by _collection and the rows come back REST-shaped', async () => {
+  it('when a MATCH runs, then it runs on the collection alone and the rows come back REST-shaped', async () => {
     const backend = await backendWithDocs();
     const db = MockWasmDatabase.last!;
     // The binding writes each binding's node id as its decimal string, as REST /match.
@@ -220,7 +222,10 @@ describe('WASM backend matchQuery through executeMatch', () => {
 
     const response = await backend.matchQuery('docs', 'MATCH (a)-[:CITES]->(b) RETURN b.title', { min: 1 });
 
-    expect(JSON.parse(db.executeMatch.mock.calls[0]![1] as string)).toEqual({ min: 1, _collection: 'docs' });
+    const [name, sql, params] = db.executeCollectionMatch.mock.calls[0]! as unknown[];
+    expect(name).toBe('docs');
+    expect(sql).toBe('MATCH (a)-[:CITES]->(b) RETURN b.title');
+    expect(JSON.parse(params as string)).toEqual({ min: 1 });
     expect(response.results).toEqual([
       { bindings: { a: '1', b: '9007199254740993' }, depth: 1, projected: { 'b.title': 'doc 2' } },
     ]);
@@ -251,7 +256,20 @@ describe('WASM backend matchQuery through executeMatch', () => {
     expect(error).toMatchObject({ code: 'VELES-038', message: '[VELES-038] Query parameter $v: not bound' });
   });
 
-  it('when a query vector and threshold are passed, then they reach executeMatch and rows keep their score', async () => {
+  it('when the MATCH reads another collection, then the binding refusal surfaces as QueryError (VELES-010)', async () => {
+    const backend = await backendWithDocs();
+    MockWasmDatabase.last!.matchError = Object.assign(
+      new Error("[VELES-010] Query error: the handle of collection 'docs' reads its own rows only, and this statement reads 'other'"),
+      { code: 'VELES-010' }
+    );
+
+    const error = await backend.matchQuery('docs', 'MATCH (a@other) RETURN a').catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(QueryError);
+    expect(error).toMatchObject({ code: 'VELES-010' });
+  });
+
+  it('when a query vector and threshold are passed, then they reach the binding and rows keep their score', async () => {
     const backend = await backendWithDocs();
     const db = MockWasmDatabase.last!;
     db.matchRows = [{ bindings: { d: '3' }, depth: 1, projected: {}, score: 0.97 }];
@@ -261,7 +279,7 @@ describe('WASM backend matchQuery through executeMatch', () => {
       threshold: 0.7,
     });
 
-    const [, , vector, threshold] = db.executeMatch.mock.calls[0]! as unknown[];
+    const [, , , vector, threshold] = db.executeCollectionMatch.mock.calls[0]! as unknown[];
     expect(Array.from(vector as Float32Array)).toEqual([1, 0]);
     expect(threshold).toBe(0.7);
     expect(response.results[0]!.score).toBe(0.97);

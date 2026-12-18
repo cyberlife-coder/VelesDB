@@ -5,7 +5,8 @@
  * collection's name — the store a `MATCH` on that collection reads, with the
  * collection's points as its nodes. A binding that exposes the
  * `WasmDatabase` edge API (`addEdge`, `getEdges`, `removeEdge`, `edgeCount`)
- * and `executeMatch` answers the backend's graph methods with REST's shapes;
+ * and `executeCollectionMatch` answers the backend's graph methods with REST's
+ * shapes;
  * {@link WasmGraph.create} returns `null` on an older binding, whose graph
  * methods keep refusing with `NOT_SUPPORTED`.
  *
@@ -30,7 +31,10 @@ import type { WasmModule, WasmVelesQLDatabase } from './wasm-types';
 
 /** The binding methods a `WasmGraph` drives, all present. */
 type GraphDatabase = Required<
-  Pick<WasmVelesQLDatabase, 'addEdge' | 'getEdges' | 'removeEdge' | 'edgeCount' | 'executeMatch'>
+  Pick<
+    WasmVelesQLDatabase,
+    'addEdge' | 'getEdges' | 'removeEdge' | 'edgeCount' | 'executeCollectionMatch'
+  >
 >;
 
 /**
@@ -57,7 +61,7 @@ export class WasmGraph {
 
   /**
    * Graph operations over `db`, or `null` when the binding lacks the edge API
-   * or `executeMatch`. `hasCollection` tells which collections the backend
+   * or `executeCollectionMatch`. `hasCollection` tells which collections the backend
    * owns, so an unknown one is `NOT_FOUND` exactly as on REST.
    */
   static create(
@@ -65,7 +69,13 @@ export class WasmGraph {
     db: WasmVelesQLDatabase,
     hasCollection: (name: string) => boolean
   ): WasmGraph | null {
-    const methods = ['addEdge', 'getEdges', 'removeEdge', 'edgeCount', 'executeMatch'] as const;
+    const methods = [
+      'addEdge',
+      'getEdges',
+      'removeEdge',
+      'edgeCount',
+      'executeCollectionMatch',
+    ] as const;
     if (methods.some((m) => typeof db[m] !== 'function')) { return null; }
     if (!('velesqlContractVersion' in mod) || typeof mod.velesqlContractVersion !== 'function') {
       return null;
@@ -105,8 +115,9 @@ export class WasmGraph {
 
   /**
    * Run a `MATCH` on `collection`, shaped as REST's `POST /match`. The
-   * collection is named by the `_collection` param, as core and the server
-   * name a MATCH target.
+   * binding reads `collection` alone, as REST's collection route does: a node
+   * `@collection` naming another collection is the binding's refusal
+   * (`VELES-010`), surfaced here as it is thrown. The SDK decides nothing.
    */
   match(
     collection: string,
@@ -118,9 +129,10 @@ export class WasmGraph {
     const vector = options?.vector === undefined ? undefined : Float32Array.from(options.vector);
     const started = performance.now();
     const json = call(() =>
-      this.db.executeMatch(
+      this.db.executeCollectionMatch(
+        collection,
         queryString,
-        paramsJson({ ...params, _collection: collection }) ?? null,
+        paramsJson(params) ?? null,
         vector,
         options?.threshold
       )
