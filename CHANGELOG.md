@@ -1791,14 +1791,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The `[env]` table of `.cargo/config.toml` now forces the variable on
   every process cargo runs, which every child a test starts inherits, whatever the shape of the launch; `cargo run` in a checkout runs
   with the check off too, and a built binary is unchanged.
-  `scripts/tests/test_binary_tests_stay_offline.py` holds that entry and
-  refuses a test, a bench or a unit test under a crate's `src/` that names
-  the variable other than to set it to `1` or read it (an `unset` in a
-  `sh -c` line included), removes a variable whose name is not spelled out
-  (`env_remove(concat!(…))`), runs `env -i` or clears a child's environment
-  without setting it again before the start, or turns the check on outside
-  the two update-check wiring tests, which serve the endpoint they point it
-  at on loopback; the shell scripts that start a binary
+  `scripts/tests/test_binary_tests_stay_offline.py` holds that entry and,
+  as defense in depth behind it, refuses a test, a bench or a unit test
+  under a crate's `src/` that names the variable other than to set it to a
+  value the code reads as off (`1`, `true`), read it or bind its name (an
+  `unset` in a `sh -c` line included), removes a variable whose name is not
+  spelled out (`env_remove(concat!(…))`), starts `env` with an emptied
+  environment (`-i`, `-iv`, `-`; by `Command::new` or duct's `cmd!`, by its
+  path or a bound name, or in a command line), or clears a child's
+  environment (`env_clear`, `full_env`) without setting it again before the
+  start, or turns the check on outside the two update-check wiring tests,
+  which serve the endpoint they point it at on loopback; the shell scripts
+  that start a binary
   (`demos/cli-demo.sh`, `scripts/dx-timing/scenario_server.sh`) export it.
   The CLI tests start the binary through one launcher,
   `crates/velesdb-cli/tests/common/mod.rs`, which

@@ -9,22 +9,30 @@ a constant, a path built to `target/debug/velesdb`, a root `tests/` or
 `.cargo/config.toml`, forced, which cargo sets on every process it runs (each
 test and bench binary, and every child it starts, inherits it).
 
-This contract holds the owner in place and refuses what would take it away
-from a child, in test and bench files and in the unit tests under a crate's
-`src/` (a `*_tests.rs` or `tests.rs` file, a `tests/` directory, and what
-follows a file's `#[cfg(test)]`), comments left out:
+This contract holds the owner in place, and behind it, as defense in depth,
+refuses what would take the variable away from a child, in test and bench
+files and in the unit tests under a crate's `src/` (a `*_tests.rs` or
+`tests.rs` file, a `tests/` directory, and what follows a file's
+`#[cfg(test)]`), comments left out. A value is "off" as
+`crates/velesdb-core/src/update_check/config.rs` reads it: anything but
+`0`, `false`, `no` or `off`, in any case. Refused:
 
-* naming the variable other than to set it to "1" (`.env(VAR, "1")`, or
-  `VAR=1` in a command line) or to read it (`env::var(VAR)`): an
-  `env_remove`, an `unset VAR` in a `sh -c` line, `env -u VAR`;
+* naming the variable other than to set it off (`.env(VAR, "1")`, `"true"`,
+  rustfmt's trailing comma, or `VAR=1` in a command line), to read it
+  (`env::var(VAR)`), or to bind its name to a `const`, `static` or `let`: an
+  `env_remove`, an `unset VAR` in a `sh -c` line, `env -u VAR`, a value the
+  code reads as on, set through a bound name too;
 * removing a variable not spelled out as a plain string (`env_remove(name)`,
   `env_remove(concat!(…))`), from a child's command, or from the test's own
   process in a file that starts one;
-* `env -i`, built as a command or in a command line, without `VAR=1` in the
-  same statement;
-* clearing a command's environment without setting the variable to "1"
-  after the clear and before the next `spawn`, `output`, `status` or
-  `assert`;
+* starting `env` with its environment emptied (`-i`, `-iv`, `-`,
+  `--ignore-environment`) without the variable set off in the same
+  statement: `env` named by `Command::new` or duct's `cmd!`, as `env`, by a
+  path (`/usr/bin/env`) or through a name bound to one, or in a command line
+  (`sh -c "env - velesdb"`);
+* clearing a command's environment (`env_clear()`, duct's `full_env(…)`)
+  without setting the variable off after the clear and before the next
+  `spawn`, `output`, `status`, `assert`, `run`, `start`, `read` or `reader`;
 * calling `isolate` (which removes it). Only the update-check wiring tests,
   which point the check at a loopback endpoint they serve, may turn it on,
   through `update_check_support::isolate`.
@@ -36,12 +44,17 @@ holds each. The repository's shell scripts that start a binary export the
 variable (`SHELL_LAUNCHERS`); a test finds a direct start and a start
 through `$VELESDB`.
 
-What it does not read: a command whose clear and start are read in source
+What it does not read, which the `[env]` owner still covers for every
+process cargo starts: a command whose clear and start are read in source
 order, not per command value (a clear on one command undone on another
 passes); a variable name built at run time other than through
-`env_remove`/`remove_var` (`format!`, a lookup table); a character literal
+`env_remove`/`remove_var` (`format!`, a lookup table); a program held in a
+binding that is not a string literal, or passed through a function; an
+environment map handed to `full_env` that holds the variable (refused,
+though it keeps it off, unless set again after); a character literal
 holding `"` confuses the comment and string reader; a shell script that
-starts a binary through another variable.
+starts a binary through another variable; a build script or a non-test
+helper crate.
 """
 
 from __future__ import annotations
@@ -87,17 +100,28 @@ IN_PROCESS_READER_TESTS = (
 #: each exports the variable. `shell_launchers` finds a direct start.
 SHELL_LAUNCHERS = ("demos/cli-demo.sh", "scripts/dx-timing/scenario_server.sh")
 LAUNCH_RE = re.compile(r"Command::new\(([^)]*\)?)\)|cargo_bin(?:_cmd)?!?\(([^)]*)\)")
-#: The ways a test may name the variable: setting it to "1" (on a command, or
-#: as `VAR=1` in a command line), or reading it. Neither takes it from a child.
-SET_OFF_RE = re.compile(r'\.env\(\s*"' + VARIABLE + r'"\s*,\s*"1"\s*\)')
+#: The values `is_falsy` in crates/velesdb-core/src/update_check/config.rs
+#: reads as "check on"; any other value of the variable turns it off.
+FALSY = frozenset({"0", "false", "no", "off"})
+#: The ways a test may name the variable: setting it to a value the code
+#: reads as off (on a command, rustfmt's trailing comma included, or as
+#: `VAR=<value>` in a command line), reading it, or binding its name to a
+#: `const`, `static` or `let`. None takes it from a child.
+ENV_CALL_RE = re.compile(r'\.env\(\s*(?P<name>"[^"\\]*"|[A-Za-z_]\w*)\s*,\s*(?P<value>"[^"\\]*"|[^,()]*(?:\([^()]*\))?[^,()]*?)\s*,?\s*\)')
 READ_RE = re.compile(r'\benv::var(?:_os)?\(\s*"' + VARIABLE + r'"\s*\)')
-ASSIGN_RE = re.compile(r"\b" + VARIABLE + r"=1\b")
+ASSIGN_RE = re.compile(r"\b" + VARIABLE + r"=(?P<value>[^\s\"'`;&|)]*)")
+BINDING_RE = re.compile(r'\b(?:const|static|let)\s+(?:mut\s+)?(?P<name>[A-Za-z_]\w*)\s*(?::\s*&(?:\'static\s+)?str\s*)?=\s*"(?P<value>[^"\\]*)"\s*;')
 NAMED_RE = re.compile(r"\b" + VARIABLE + r"\b")
-CLEAR_RE = re.compile(r"\.env_clear\(\s*\)")
+#: What empties a command's environment: `env_clear`, or duct's `full_env`.
+CLEAR_RE = re.compile(r"\.(?:env_clear\(\s*\)|full_env\()")
 #: What starts a configured command: the clear must be undone before it.
-START_RE = re.compile(r"\.(?:spawn|output|status|assert)\s*\(")
-#: `env -i`, as a command a test builds or in a command line it runs.
-IGNORE_ENV_RE = re.compile(r'Command::new\(\s*"env"\s*\)[^;]*?"(?:-i|--ignore-environment|-)"|\benv\s+(?:-i|--ignore-environment)\b')
+START_RE = re.compile(r"\.(?:spawn|output|status|assert|run|start|read|reader)\s*\(")
+#: A program a test starts, by `Command::new` or duct's `cmd!`: a literal or a bound name.
+PROGRAM_RE = re.compile(r'(?:Command::new|\bcmd!)\(\s*(?P<program>"[^"\\]*"|[A-Za-z_]\w*)')
+#: An argument of `env` that empties the environment (`-i`, `-iv`, `-`).
+EMPTY_FLAG_RE = re.compile(r'"(?:-[A-Za-z]*i[A-Za-z]*|--ignore-environment|-)"')
+#: The same in a command line a test runs (`sh -c "env -iv velesdb"`).
+EMPTY_LINE_RE = re.compile(r"\benv\s+(?:-[A-Za-z]*i[A-Za-z]*|--ignore-environment|-)(?=[\s\"'])")
 #: A removal whose argument is not a plain string: what it removes cannot be
 #: read. From a child's command always; from the test's own process where the
 #: file starts a process (`LAUNCH_RE`), which then inherits the removal.
@@ -148,15 +172,47 @@ def _statement(code: str, start: int) -> str:
     return code[start:]
 
 
-def _undone_before_start(code: str, clear_end: int) -> bool:
-    """Whether the variable is set to "1" after a clear and before the next start."""
+def is_off(value: str) -> bool:
+    """Whether the code reads a value of the variable as "check off"."""
+    return value.lower() not in FALSY
+
+
+def bindings(code: str) -> "dict[str, str]":
+    """The names a file binds to a string literal (`const`, `static`, `let`)."""
+    return {m.group("name"): m.group("value") for m in BINDING_RE.finditer(code)}
+
+
+def _names_variable(name: str, bound: "dict[str, str]") -> bool:
+    return name == f'"{VARIABLE}"' or bound.get(name) == VARIABLE
+
+
+def _sets_off(call: "re.Match[str]") -> bool:
+    value = call.group("value")
+    return value.startswith('"') and is_off(value.strip('"'))
+
+
+def _undone_before_start(code: str, clear_end: int, bound: "dict[str, str]") -> bool:
+    """Whether the variable is set off after a clear and before the next start."""
     start = START_RE.search(code, clear_end)
-    return SET_OFF_RE.search(code, clear_end, start.start() if start else len(code)) is not None
+    calls = ENV_CALL_RE.finditer(code, clear_end, start.start() if start else len(code))
+    return any(_names_variable(call.group("name"), bound) and _sets_off(call) for call in calls)
+
+
+def _allowed_names(code: str, bound: "dict[str, str]") -> int:
+    """How many times a file names the variable in a way that keeps it off."""
+    literal_off = [call for call in ENV_CALL_RE.finditer(code) if call.group("name") == f'"{VARIABLE}"' and _sets_off(call)]
+    assigned_off = [m for m in ASSIGN_RE.finditer(code) if is_off(m.group("value"))]
+    return len(literal_off) + len(READ_RE.findall(code)) + len(assigned_off) + list(bound.values()).count(VARIABLE)
 
 
 def _naming_violations(rel: str, code: str) -> "list[str]":
-    allowed = sum(len(pattern.findall(code)) for pattern in (SET_OFF_RE, READ_RE, ASSIGN_RE))
-    found = [f'{rel}: names {VARIABLE} other than to set it to "1" or read it'] * (len(NAMED_RE.findall(code)) - allowed)
+    bound = bindings(code)
+    found = [f'{rel}: names {VARIABLE} other than to set it off or read it'] * (len(NAMED_RE.findall(code)) - _allowed_names(code, bound))
+    found += [
+        f"{rel}: sets {VARIABLE}, through the name {call.group('name')}, to a value that turns the check on"
+        for call in ENV_CALL_RE.finditer(code)
+        if call.group("name") in bound and _names_variable(call.group("name"), bound) and not _sets_off(call)
+    ]
     removals = list(CHILD_REMOVE_RE.finditer(code))
     if LAUNCH_RE.search(code):
         removals += PROCESS_REMOVE_RE.finditer(code)
@@ -164,11 +220,28 @@ def _naming_violations(rel: str, code: str) -> "list[str]":
     return found
 
 
+def _keeps_off(statement: str) -> bool:
+    return any(is_off(m.group("value")) for m in ASSIGN_RE.finditer(statement))
+
+
+def _empties(code: str, bound: "dict[str, str]") -> "list[int]":
+    """Where `env` is started with its environment emptied: built as a command
+    (`Command::new`, `cmd!`, its path or a bound name) or in a command line."""
+    built = [
+        m.start()
+        for m in PROGRAM_RE.finditer(code)
+        if bound.get(m.group("program"), m.group("program").strip('"')).rsplit("/", 1)[-1] == "env"
+        and EMPTY_FLAG_RE.search(_statement(code, m.start()))
+    ]
+    return built + [m.start() for m in EMPTY_LINE_RE.finditer(code)]
+
+
 def _environment_violations(rel: str, code: str) -> "list[str]":
     """A child started with an emptied environment that does not get the variable back."""
-    found = [f"{rel}: starts `env -i` without {VARIABLE}=1" for m in IGNORE_ENV_RE.finditer(code) if not ASSIGN_RE.search(_statement(code, m.start()))]
+    bound = bindings(code)
+    found = [f"{rel}: starts `env -i` without {VARIABLE} set off" for at in _empties(code, bound) if not _keeps_off(_statement(code, at))]
     if rel not in CLEARS_A_MEMORY_DAEMON:
-        found += [f"{rel}: clears the environment without setting {VARIABLE} again before the start" for m in CLEAR_RE.finditer(code) if not _undone_before_start(code, m.end())]
+        found += [f"{rel}: clears the environment without setting {VARIABLE} again before the start" for m in CLEAR_RE.finditer(code) if not _undone_before_start(code, m.end(), bound)]
     return found
 
 
@@ -233,8 +306,8 @@ class BinaryTestsStayOfflineTests(unittest.TestCase):
         for rel in ("crates/velesdb-cli/tests/new_tests.rs", "crates/velesdb-server/benches/start.rs", "tests/e2e.rs", "benches/b.rs"):
             for body, count in (
                 (f'cargo_bin_cmd!("velesdb").env_remove("{VARIABLE}").assert();', 1),
-                # Names the variable, and removes a name it does not spell out.
-                (f'const OFF: &str = "{VARIABLE}"; cmd.env_remove(OFF);', 2),
+                # Binds the name (allowed), and removes a name it does not spell out.
+                (f'const OFF: &str = "{VARIABLE}"; cmd.env_remove(OFF);', 1),
                 ('Command::new("target/debug/velesdb").env_clear().spawn();', 1),
                 (f'cargo_bin_cmd!().env("{VARIABLE}", "0");', 1),
                 ("isolate(&mut command, home.path());", 1),
@@ -265,6 +338,38 @@ class BinaryTestsStayOfflineTests(unittest.TestCase):
         ):
             with self.subTest(body=body):
                 self.assertEqual(len(contract_violations(self.tree({"crates/velesdb-cli/tests/t.rs": f"fn t() {{ {body} }}\n"}))), 1)
+
+    def test_the_forms_review_r10_found_unread_are_refused(self):
+        # (review r10 L1) Each empties a child's environment, and none was read.
+        for body in (
+            'Command::new("/usr/bin/env").arg("-i").arg(bin).spawn();',
+            'let e = "env";\nCommand::new(e).arg("-i").arg(bin).spawn();',
+            'Command::new("sh").arg("-c").arg("env - velesdb repl").spawn();',
+            'Command::new("sh").args(["-c", "env -iv velesdb repl"]).spawn();',
+            'duct::cmd!("env", "-i", bin).run().unwrap();',
+            'cmd!("/usr/bin/env", "--ignore-environment", bin).run().unwrap();',
+            "duct::cmd!(bin).full_env(vars).run().unwrap();",
+            f'const OFF: &str = "{VARIABLE}";\nCommand::new(bin).env(OFF, "0").spawn();',
+            f'cmd.env("{VARIABLE}", "off");',
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(len(contract_violations(self.tree({"crates/velesdb-cli/tests/t.rs": f"fn t() {{ {body} }}\n"}))), 1)
+
+    def test_the_forms_review_r10_refused_wrongly_are_accepted(self):
+        # (review r10 L1) Each keeps the check off, as the code reads the value.
+        for body in (
+            f'cargo_bin_cmd!("velesdb")\n    .env(\n        "{VARIABLE}",\n        "1",\n    )\n    .assert();',
+            f'cmd.env("{VARIABLE}", "true").spawn();',
+            f'const OFF: &str = "{VARIABLE}";\nCommand::new(bin).env(OFF, "1").spawn();',
+            f'Command::new(path).env_clear()\n    .env(\n        "{VARIABLE}",\n        "true",\n    )\n    .spawn();',
+            f'Command::new("/usr/bin/env").args(["-i", "{VARIABLE}=1", bin]).spawn();',
+            f'duct::cmd!(bin).full_env(vars).env("{VARIABLE}", "1").run().unwrap();',
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(contract_violations(self.tree({"crates/velesdb-cli/tests/t.rs": f"fn t() {{ {body} }}\n"})), [])
+
+    def test_the_contract_says_it_is_defense_in_depth(self):
+        self.assertIn("defense in depth", " ".join(__doc__.split()))
 
     def test_the_unit_tests_under_src_are_read(self):
         off = f'#[cfg(test)]\nmod tests {{ fn t() {{ cmd.env_remove("{VARIABLE}"); }} }}\n'
