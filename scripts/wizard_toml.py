@@ -45,6 +45,9 @@ _STRING = re.compile(r'"""(?:[^"\\]|\\.|"(?!""))*"{3,5}'
                      r"|'[^'\n]*'", re.S)
 _DEPTH = {"[": 1, "{": 1, "]": -1, "}": -1}
 _INLINE_ARRAY = re.compile(r"""(?m)^[ \t]*(?:mcp_servers|"mcp_servers"|'mcp_servers')[ \t]*=[ \t]*\[""")
+#: A line, its "\n" included: TOML ends a line there only, where str.splitlines also
+#: ends one at U+2028, U+0085 and other characters a comment may hold.
+_LINES = re.compile(r"[^\n]*\n?")
 _TABLES = "[[mcp_servers]]"
 _CODEX = ("mcp_servers", SERVER)
 
@@ -116,7 +119,7 @@ def _with_body(text: str, header: "_Header", end: int, entry: dict) -> str:
 
 def _trivia_start(text: str, start: int, end: int) -> int:
     """Where the blank and comment-only lines that end TEXT[START:END] begin."""
-    lines = text[start:end].splitlines(keepends=True)
+    lines = _LINES.findall(text, start, end)[:-1]
     while lines and (not lines[-1].strip() or lines[-1].lstrip().startswith("#")):
         end -= len(lines.pop())
     return max(end, start)

@@ -247,6 +247,17 @@ class ByteRewriteTests(_Rewrites):
         self.assertNotIn("\n", after.replace("\r\n", ""))
 
 
+    @NEEDS_TOMLLIB
+    def test_a_comment_holding_a_unicode_line_break_stays_after_the_entry(self):
+        """Only \\n ends a TOML line: a comment holding U+2028 or U+0085 is one
+        comment, kept where it is."""
+        for char in ("\u2028", "\x85"):
+            with self.subTest(char=repr(char)):
+                tail = f"\n# keep{char} this\n[other]\nk = 1\n"
+                before = '[mcp_servers.velesdb-memory]\ncommand = "/old"\n' + tail
+                after = self.wire("codex-toml", before, name="codex.toml").decode("utf-8")
+                self.assertOnlyReplaced(before, after, "[mcp_servers.velesdb-memory]\n", tail)
+
     def test_an_entry_that_cannot_be_written_as_utf8_refuses_its_harness_by_name(self):
         """A variable or path that is not UTF-8 (a lone surrogate, as Python
         reads undecodable bytes) refuses that harness, its config untouched."""

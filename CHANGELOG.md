@@ -1429,7 +1429,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to be refused), and Vibe's is the server whose parsed name is
   `velesdb-memory`, in `[[mcp_servers]]` tables or an inline array. A UTF-8
   BOM, CRLF line endings and the comments and blank lines around the entry are
-  kept. The wizard owns the entry's transport fields only: a rewire drops the
+  kept, a TOML comment holding U+2028 or U+0085 included (only `\n` ends a TOML
+  line; such a comment used to be dropped). The wizard owns the entry's transport fields only: a rewire drops the
   fields of the transport it leaves and keeps the user's own (`enabled`,
   timeouts, `cwd` while the entry stays stdio, `autoApprove`, ...), and a stdio
   rewire keeps the user's arguments and environment variables. Every rewrite
