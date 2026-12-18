@@ -1520,8 +1520,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `${CLINE_DIR:-~/.cline}/data/settings/`, each value trimmed. The VS Code
   extension moves its globalStorage `cline_mcp_settings.json` there once and
   no longer reads it. The wizard writes the shared file, created if missing,
-  and removes a velesdb-memory entry left in the extension's file, the rest of
-  that file kept; an entry left only there is the one it rewires. Cline before
+  and removes a velesdb-memory entry left in every extension file that holds
+  one (on Windows both the VS Code and the Cursor globalStorage), the rest of
+  each file kept; when the shared file has no entry, the first of those is the
+  one it rewires. Cline before
   v4.0.0 reads only the extension's file and is not supported: upgrade it
   before running the wizard.
 - **A home directory whose path contains `%` or `$` is scanned as it is**

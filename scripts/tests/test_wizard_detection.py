@@ -574,6 +574,26 @@ class ClineSharedSettingsTests(unittest.TestCase):
         self.assertEqual(json.loads(self.extension.read_text(encoding="utf-8")), legacy)
         self.assertEqual(mod._harness_actions([self.cline()], "daemon", 18090), [])
 
+    def test_an_entry_left_in_both_the_code_and_the_cursor_files_is_removed_from_each(self):
+        storage = self.home / "AppData" / "Roaming"
+        rest = Path("User") / "globalStorage" / "saoudrizwan.claude-dev" / "settings" / self.NAME
+        code, cursor = storage / "Code" / rest, storage / "Cursor" / rest
+        left = {code: {"velesdb-memory": {"type": "streamableHttp", "url": self.URL}, "other": {"command": "o"}},
+                cursor: {"velesdb-memory": {"command": "/old"}, "kept": {"command": "k"}}}
+        for path, servers in left.items():
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"mcpServers": servers}, indent=2), encoding="utf-8")
+        cline = next(h for h in mod.detect_harnesses(self.home, "windows", scan_cli=False) if h["name"] == "cline")
+        self.assertEqual(cline["velesdb_memory_entry"], "http")  # the first file holding ours decides
+        self.assertTrue(mod._action_line(mod._harness_actions([cline], "daemon", 18090)[0]).endswith(
+            f"; its stale entry in {code} removed; its stale entry in {cursor} removed"))
+        status = mod.wire_harness(cline, "daemon", None, 18090, {}, dry=False)
+        self.assertEqual(status, f"cline: wired http ({cline['config']}); its stale entry removed from {code}"
+                                 f"; its stale entry removed from {cursor}")
+        for path, servers in left.items():
+            del servers["velesdb-memory"]
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"mcpServers": servers}, path)
+
 
 if __name__ == "__main__":
     unittest.main()

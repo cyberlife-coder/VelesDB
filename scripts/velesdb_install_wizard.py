@@ -163,8 +163,14 @@ def _harness_config(harness: dict, home: Path, os_name: str, which: str = "confi
     """The first of the harness's config files for OS_NAME that exists: an
     existing opencode.jsonc is the config, never a second file beside it.
     WHICH is `legacy` for the file the harness read before."""
+    return next(iter(_existing_configs(harness, home, os_name, which)), None)
+
+
+def _existing_configs(harness: dict, home: Path, os_name: str, which: str) -> "list[Path]":
+    """Every one of the harness's WHICH files for OS_NAME that exists, in
+    candidate order."""
     found = (_expand(candidate, home) for candidate in wizard_paths.candidates(harness.get(which, {}), os_name))
-    return next((path for path in found if path.exists()), None)
+    return [path for path in found if path.exists()]
 
 
 def default_config(harness: dict, home: Path, os_name: str) -> "Path | None":
@@ -180,10 +186,10 @@ def _detected_harness(harness: dict, home: Path, os_name: str, scan_cli: bool) -
     file: nothing to wire. An installed harness without a config file gets
     the path apply creates it at."""
     existing = _harness_config(harness, home, os_name)
-    legacy = _harness_config(harness, home, os_name, "legacy")
+    legacies = _existing_configs(harness, home, os_name, "legacy")
     claude_json = _claude_json(harness, home)
     read_path = claude_json or existing
-    installed = _is_installed(harness, read_path or legacy, scan_cli)
+    installed = _is_installed(harness, read_path or next(iter(legacies), None), scan_cli)
     if not installed and harness["cli"] is None:
         return None
     config_path = existing or (default_config(harness, home, os_name) if installed else None)
@@ -193,7 +199,7 @@ def _detected_harness(harness: dict, home: Path, os_name: str, scan_cli: bool) -
         "skills": harness["skills"],
         "installed": installed,
         "config": str(config_path) if config_path else None,
-        **_read_fields(harness["kind"], read_path, legacy),
+        **_read_fields(harness["kind"], read_path, legacies),
         **_claude_fields(claude_json),
     }
 
@@ -221,20 +227,33 @@ def _local_scope_projects(claude_json: Path) -> "list[str]":
         return []
 
 
-def _read_fields(kind: str, read_path: "Path | None", legacy: "Path | None") -> dict:
-    """_entry_fields of the config, and of LEGACY, the file the harness read
-    before: an entry of ours there is `legacy_config`, removed by apply, and
-    the entry rewired when the config has none; an unreadable one refuses
-    the harness, as an unreadable config does."""
+def _read_fields(kind: str, read_path: "Path | None", legacies: "list[Path]") -> dict:
+    """_entry_fields of the config, and of LEGACIES, the files the harness
+    read before: those holding an entry of ours are `legacy_configs`, each
+    removed by apply, and the first one's entry is rewired when the config
+    has none; an unreadable one refuses the harness, as an unreadable
+    config does."""
     fields = _entry_fields(kind, read_path)
-    old = _entry_fields(kind, legacy) if legacy else _UNREAD
-    if old["config_error"] or old["config_skipped"]:
-        return {**fields, "config_error": fields["config_error"] or old["config_error"],
-                "config_skipped": fields["config_skipped"] or old["config_skipped"]}
-    if old["velesdb_memory_entry"] is None:
+    olds = {path: _entry_fields(kind, path) for path in legacies}
+    unread = next(filter(_is_unread, olds.values()), None)
+    if unread:
+        return _refused_by(fields, unread)
+    ours = {path: old for path, old in olds.items() if old["velesdb_memory_entry"] is not None}
+    if not ours:
         return fields
-    return {**(fields if fields["velesdb_memory_entry"] else {**fields, **_mode_of(old)}),
-            "legacy_config": str(legacy)}
+    mode = {} if fields["velesdb_memory_entry"] else _mode_of(next(iter(ours.values())))
+    return {**fields, **mode, "legacy_configs": [str(path) for path in ours]}
+
+
+def _is_unread(fields: dict) -> bool:
+    return bool(fields["config_error"] or fields["config_skipped"])
+
+
+def _refused_by(fields: dict, unread: dict) -> dict:
+    """FIELDS with the refusal of UNREAD, an unreadable legacy file; the
+    config's own refusal comes first."""
+    return {**fields, "config_error": fields["config_error"] or unread["config_error"],
+            "config_skipped": fields["config_skipped"] or unread["config_skipped"]}
 
 
 def _mode_of(fields: dict) -> dict:
@@ -525,13 +544,13 @@ def _claude_verdict(h: dict, target: "wizard_entries.Target") -> dict:
 
 def _writes(h: dict, target: "wizard_entries.Target") -> "list[tuple[Path, Callable[[], bytes]]]":
     """The files apply writes for harness H, each with how its bytes are
-    built: its config, and the file it read before when an entry of ours is
-    left there (removed: the harness would read it back)."""
-    path, legacy = Path(h["config"]), Path(h["legacy_config"]) if h.get("legacy_config") else None
+    built: its config, and each file it read before where an entry of ours
+    is left (removed: the harness would read it back); the first of those
+    is the entry rewired."""
+    path, stale = Path(h["config"]), [Path(file) for file in h.get("legacy_configs", [])]
+    legacy = next(iter(stale), None)
     writes = [(path, lambda: wizard_entries.rewrite(h["kind"], path, target, legacy))]
-    if legacy:
-        writes.append((legacy, lambda: wizard_entries.unwired(h["kind"], legacy)))
-    return writes
+    return writes + [(file, lambda file=file: wizard_entries.unwired(h["kind"], file)) for file in stale]
 
 
 def _rewritten(h: dict, url: "str | None") -> bool:
@@ -550,7 +569,7 @@ def _harness_action(h: dict, target: str, url: "str | None") -> "dict | None":
     if reason:
         return {"step": "skip", "harness": h["name"], "detail": reason}
     action = {"step": "wire", "harness": h["name"], "from": h["velesdb_memory_entry"] or "absent", "to": target,
-              "from_url": h.get("velesdb_memory_url"), "to_url": url, "stale": h.get("legacy_config")}
+              "from_url": h.get("velesdb_memory_url"), "to_url": url, "stale": h.get("legacy_configs")}
     if h.get("config") and not Path(h["config"]).exists():
         return {**action, "step": "create", "path": h["config"]}
     return action
@@ -608,7 +627,7 @@ def is_wired_to(harness: dict, target: "str | None") -> bool:
     in stdio mode). An http entry on another port or path is rewired, and a
     stdio entry always is: it carries the embedder in its environment."""
     return target is not None and harness["velesdb_memory_entry"] == "http" \
-        and harness.get("velesdb_memory_url") == target and not harness.get("legacy_config")
+        and harness.get("velesdb_memory_url") == target and not harness.get("legacy_configs")
 
 
 def _embedder_actions(chosen: dict) -> list[dict]:
@@ -656,7 +675,7 @@ def _action_line(action: dict) -> str:
     if action.get("from"):
         line += f" {_endpoint(action['from'], action.get('from_url'))}->{_endpoint(action['to'], action.get('to_url'))}"
         line += f" — {action['path']}" if action.get("path") else ""
-        line += f"; its stale entry in {action['stale']} removed" if action.get("stale") else ""
+        line += "".join(f"; its stale entry in {file} removed" for file in action.get("stale") or ())
     elif action.get("harness") and action.get("detail"):
         line += f" — {action['detail']}"
     return line.strip()
