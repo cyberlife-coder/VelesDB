@@ -1708,6 +1708,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through one setup (`scripts/utf8_console.py`), escaping what it cannot
   carry, so a refusal holding `—` is printed under an ASCII-only locale
   instead of crashing.
+- **Every script parses on the oldest Python the workflows set up**
+  (tooling, 2026-12-18). `scripts/tests/test_tooling_python_floor.py`
+  reads the oldest `python-version` of `.github/workflows/` (3.11: the
+  propagation guard runs the docs contract on it) and parses every tracked
+  `scripts/**/*.py` with a real interpreter of that version
+  (`VELES_TOOLING_PYTHON`, the `PATH`, the runner's tool cache, or one `uv`
+  already has; skipped, saying so, when there is none): `ast.parse` on a
+  newer Python does not refuse a 3.12-only f-string.
 - **Every line in a stamp's shape is a stamp** (tooling, 2026-12-18). Five
   rules of the workspace bumper rewrote only the first match on their page
   (the `**VelesDB version:**` label, the `# Version:` header of a TOML
