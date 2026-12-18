@@ -244,48 +244,96 @@ class VerdictTests(unittest.TestCase):
 
 
 class TranscriptTests(unittest.TestCase):
-    """What `execute` reports, runs, copies, holds and kills, in order, for
-    every kind of step: the whole transcript, so a refactor of it is pure."""
+    """What `execute` reports, runs, copies, kills, and holds (entering and
+    leaving the hold), in order, for every plan: the whole transcript,
+    compared event for event, so a refactor of it is pure."""
 
-    def transcript(self, steps, outputs=None):
-        fake, events = FakeProcesses(outputs), []
-        run, kill, hold = fake.run, fake.kill_cycle, fake.hold
+    RATE = "INFO  retrieval_rate=0.9300 (x)\nOK"
+    #: The steps before the crash rounds, with the control's rate 0.93: every
+    #: later step that takes the floor takes 0.93 less the margin, 0.9000.
+    STEPS = [
+        ("report", "== seed with the previous version"),
+        ("run", "old", "seed", "/work/store-old", "/work/m1.json", "30"),
+        ("report", "OK"),
+        ("report", "== control: the previous version reads its own store"),
+        ("run", "old", "verify", "/work/store-old", "/work/m1.json"),
+        ("report", RATE),
+        ("report", "== upgrade: this tree opens the previous version's store"),
+        ("copy", "/work/store-old", "/work/store-up"),
+        ("run", "new", "verify", "/work/store-up", "/work/m1.json", "0.9000"),
+        ("report", "OK"),
+        ("report", "== write with this tree"),
+        ("copy", "/work/m1.json", "/work/m2.json"),
+        ("run", "new", "append", "/work/store-up", "/work/m2.json"),
+        ("report", "OK"),
+        ("report", "== reopen: this tree reads what it wrote"),
+        ("run", "new", "verify", "/work/store-up", "/work/m2.json", "0.9000"),
+        ("report", "OK"),
+        ("report", "== rollback: the previous version opens this tree's store"),
+        ("copy", "/work/store-up", "/work/store-down"),
+        ("run", "old", "verify", "/work/store-down", "/work/m2.json", "0.9000"),
+        ("report", RATE),
+        ("report", "== lock: a second opener is refused"),
+        ("hold", "new", "/work/store-lock"),
+        ("run", "new", "probe-lock", "/work/store-lock"),
+        ("release", "new", "/work/store-lock"),
+        ("report", "OK"),
+    ]
+    DONE = ("report", "OK — the store survived every step")
 
-        def logged(name, call):
-            def wrapper(*args):
-                events.append((name, *map(str, args)))
-                return call(*args)
-            return wrapper
+    @staticmethod
+    def crash_round(n: int) -> list:
+        fresh, old = f"/work/store-crash-{n}-new", f"/work/store-crash-{n}-old"
+        return [
+            ("report", f"== crash {n}: kill -9 while this tree writes to a fresh store"),
+            ("kill", "new", fresh, fresh + ".acks"),
+            ("run", "new", "check", fresh, fresh + ".acks"),
+            ("report", "OK"),
+            ("report", f"== crash {n}: kill -9 while this tree writes to the previous version's store"),
+            ("copy", "/work/store-old", old),
+            ("kill", "new", old, old + ".acks"),
+            ("run", "new", "check", old, old + ".acks"),
+            ("report", "OK"),
+        ]
+
+    def transcript(self, steps, outputs):
+        events = []
+
+        def run(binary, args):
+            events.append(("run", binary, *args))
+            return outputs.get(f"{binary} {args[0]}", (0, "OK"))
+
+        @contextlib.contextmanager
+        def hold(binary, store):
+            events.append(("hold", binary, store))
+            yield
+            events.append(("release", binary, store))
 
         code = guard.execute(
-            steps, work=Path("/work"), run=logged("run", run), kill_cycle=logged("kill", kill),
-            hold=logged("hold", hold), copy_store=logged("copy", lambda src, dst: None),
+            steps, work=Path("/work"), run=run, kill_cycle=lambda *args: events.append(("kill", *args)), hold=hold,
+            copy_store=lambda src, dst: events.append(("copy", str(src), str(dst))),
             report=lambda line: events.append(("report", line)),
         )
         return code, events
 
-    def test_a_clean_run_of_every_kind_of_step(self) -> None:
-        code, events = self.transcript(guard.plan(facts=30, crashes=2), {"old verify": (0, "INFO  retrieval_rate=0.9300 (x)\nOK")})
-        self.assertEqual(code, 0)
-        self.assertEqual(events[-1], ("report", "OK — the store survived every step"))
-        self.assertEqual([e[0] for e in events].count("kill"), 4)
-        self.assertEqual(events[:4], [("report", "== seed with the previous version"), ("run", "old", str(events[1][2])), ("report", "OK"),
-                                      ("report", "== control: the previous version reads its own store")])
-        first_crash = [e[1][:8] for e in events].index("== crash")
-        crash = [e for e in events[first_crash:] if e[0] in ("copy", "kill", "run")]
-        self.assertEqual([e[0] for e in crash], ["kill", "run", "copy", "kill", "run"] * 2)
-        self.assertIn(("copy", "/work/store-old", "/work/store-crash-1-old"), crash)
-        self.assertIn(("kill", "new", "/work/store-crash-2-new", "/work/store-crash-2-new.acks"), crash)
-        lock = events.index(("report", "== lock: a second opener is refused"))
-        self.assertEqual([e[0] for e in events[lock:lock + 4]], ["report", "hold", "run", "report"])
+    def test_a_clean_run_of_every_plan(self) -> None:
+        for crashes in (0, 1, 2):
+            with self.subTest(crashes=crashes):
+                code, events = self.transcript(guard.plan(facts=30, crashes=crashes), {"old verify": (0, self.RATE)})
+                expected = self.STEPS + [e for n in range(1, crashes + 1) for e in self.crash_round(n)] + [self.DONE]
+                self.assertEqual((code, events), (0, expected))
 
-    def test_a_failed_step_of_each_kind_is_reported_and_ends_the_run(self) -> None:
-        for failing, name in (("old seed", "seed with the previous version"), ("new probe-lock", "lock: a second opener is refused"),
-                              ("new check", "crash 1: kill -9 while this tree writes to a fresh store")):
+    def test_a_failed_step_of_each_kind_ends_the_run_where_it_failed(self) -> None:
+        clean = self.STEPS + self.crash_round(1)
+        for failing, name, last in (
+            ("old seed", "seed with the previous version", clean[1]),
+            ("new probe-lock", "lock: a second opener is refused", ("release", "new", "/work/store-lock")),
+            ("new check", "crash 1: kill -9 while this tree writes to a fresh store", self.crash_round(1)[2]),
+        ):
             with self.subTest(failing=failing):
-                code, events = self.transcript(guard.plan(facts=30, crashes=1), {failing: (3, "boom\n")})
-                self.assertEqual(code, 1)
-                self.assertEqual(events[-2:], [("report", "boom"), ("report", f"FAILED at: {name} (exit 3)")])
+                code, events = self.transcript(guard.plan(facts=30, crashes=1), {"old verify": (0, self.RATE), failing: (3, "boom\n")})
+                expected = clean[: clean.index(last) + 1] + [("report", "boom"), ("report", f"FAILED at: {name} (exit 3)")]
+                self.assertEqual((code, events), (1, expected))
 
     def test_an_unknown_kind_is_an_error_after_its_heading_and_its_copy(self) -> None:
         step = guard.Step("odd", "new", kind="odd", copy_from="a", copy_to="b")
