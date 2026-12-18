@@ -1177,17 +1177,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only its own pre-release tag. `release-mcpb.yml`, which shares its
   caller's run, downloads only the `mcpb-*` bundles, not every artifact of
   that run. Before any push, every publisher of a version runs
-  `scripts/check-release-version.py`, which refuses a version with a leading
-  `v` or whose `X.Y.Z` is not the checked-out tree's, for a pre-release too:
+  `scripts/check-release-version.py`, and every push needs it to have
+  succeeded. It ties the version to a commit: the checked-out commit must be
+  the one the version's own tag names (`vX.Y.Z`, `velesdb-memory-vX.Y.Z`,
+  annotated tags followed), and it refuses when that tag is absent, when the
+  tag list is empty or unreadable, or when the tag names another commit --
   a manual `docker-publish.yml` dispatch could tag any tree as an
-  already-released version, and a `-rc` could be cut from any tree. The GHCR
+  already-released version, `develop` right after a release included. It
+  also refuses a version that is not strict SemVer (a leading `v`, a leading
+  zero) or whose `X.Y.Z` is not the checked-out tree's, for a pre-release
+  too. A memory pre-release's GitHub Release is created as a pre-release and
+  publishes no daemon or wizard archive. The GHCR
   `latest` tag and the GitHub Release's "latest" move only to the highest
   final release, never to a backport, and a publish is queued, never
   cancelled midway. The suite also reads `on:` in its scalar and list forms,
   counts a `create` event as following a release, follows local composite
   actions, takes a remote reusable workflow as a publisher, counts more
   registry and release writers, and refuses a `continue-on-error` or `if:`
-  on the gate jobs and their steps.
+  on the gate jobs and their steps. A publisher is any job holding a publish
+  credential -- a write permission on `contents`, `packages`, `id-token`,
+  `attestations`, `pages` or `deployments`, a secret other than
+  `GITHUB_TOKEN`, or an `environment:` -- with the recognised publish
+  commands as a second signal only, and every workflow must declare its
+  `permissions:`; `registry_package` and `repository_dispatch` count as
+  following a release.
 
 ### Added
 

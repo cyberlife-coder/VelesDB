@@ -11,9 +11,9 @@ The release path runs on these GitHub Actions workflows:
 | `ci.yml` | Push/PR to main | Tests, lint, security audit |
 | `tag-release.yml` | Manual dispatch on develop/main | Guarded tag creation when direct git push is impossible |
 | `release.yml` | Tag `v*` | Full publication |
-| `docker-publish.yml` | Called by `release.yml` (after `validate-all`, with the validated version); manual dispatch re-pushes a version, from the tree of that version only | Multi-arch image to GHCR |
+| `docker-publish.yml` | Called by `release.yml` (after `validate-all`, with the validated version); manual dispatch re-pushes a version, from that version's tag only | Multi-arch image to GHCR |
 | `release-memory.yml` | Tag `velesdb-memory-v*` | Independent `velesdb-memory` publication |
-| `release-mcpb.yml` | Called by `release-memory.yml` (final version, after its upgrade guard); manual dispatch re-packages an existing release, from the tree of that version only | MCPB bundles + publication to the MCP registry |
+| `release-mcpb.yml` | Called by `release-memory.yml` (final version, after its upgrade guard); manual dispatch re-packages an existing release, from that version's tag only | MCPB bundles + publication to the MCP registry |
 | `bench-regression.yml` | Pull request to `main` or `develop` | Regression benchmarks |
 
 ## Publishing a Release
@@ -133,13 +133,30 @@ crates.io, PyPI, npm, GHCR and the GitHub Release alike
 Every workflow that publishes a given version -- `release.yml` and
 `release-memory.yml` in `validate`, `docker-publish.yml` and
 `release-mcpb.yml` in their first job -- runs
-`scripts/check-release-version.py` before anything is pushed. It refuses a
-version that is not `X.Y.Z` or `X.Y.Z-<pre-release>` (a leading `v`
-included), or whose `X.Y.Z` is not the checked-out tree's: the workspace
-version for `vX.Y.Z`, the `velesdb-memory` crate's for
-`velesdb-memory-vX.Y.Z`. A manual dispatch from another tree, or a
-pre-release cut from a tree that is not its release, stops there. Publishers
-queue behind one another; none is cancelled halfway through a push.
+`scripts/check-release-version.py` before anything is pushed, and every push
+needs that check to have succeeded. The check ties the version to a commit,
+not to a string: the checked-out commit must be the commit the version's own
+tag names (`vX.Y.Z` for the workspace, `velesdb-memory-vX.Y.Z` for the memory
+crate; an annotated tag is followed to its commit, read with
+`git ls-remote --tags`). It refuses when that tag is absent, when the tag list
+is empty or unreadable, or when the tag names another commit -- so `develop`
+right after a release, whose manifest says the same version, cannot be
+published as it. It also refuses a version that is not strict SemVer
+(`X.Y.Z` or `X.Y.Z-<pre-release>`, no leading zeros), or whose `X.Y.Z` is not
+the checked-out tree's. The tag push and the `tag-release.yml` dispatch
+(`--ref <tag>`) both check out the tagged commit. The `version` input of a
+manual dispatch is given without a leading `v` (`8.2.0`, not `v8.2.0`); the
+tag names keep theirs. Publishers queue behind one another; none is
+cancelled halfway through a push.
+
+`scripts/tests/test_release_publish_gates.py` decides what a publisher is by
+what a job can do, not by how it is written: a job holding a publish
+credential -- a write permission on `contents`, `packages`, `id-token`,
+`attestations`, `pages` or `deployments`, a secret other than
+`GITHUB_TOKEN`, or an `environment:` -- is a publisher, and every workflow
+must declare its `permissions:`. Recognised publish commands are a second
+signal only; a step that publishes with a credential obtained at run time
+from outside GitHub is seen only by them.
 
 `release.yml` calls `docker-publish.yml` itself (`publish-docker`), passing
 the version `validate` checked: every image tag comes from that version,
@@ -207,6 +224,11 @@ The workflow automatically detects pre-releases and:
 - Creates a GitHub Release marked "Pre-release"
 - Does **NOT** publish to crates.io/PyPI/npm
 - Pushes the GHCR image under its own pre-release tag (`X.Y.Z-beta.1`) only, never `X.Y` or `latest`
+
+A `velesdb-memory-vX.Y.Z-rc.1` pre-release is cut from a tree whose crate is
+`X.Y.Z` (or that exact pre-release); its GitHub Release is marked
+"Pre-release", and like the crate and the npm package, the daemon and wizard
+archives and the MCP registry are not published for it.
 
 ## Required Secrets
 

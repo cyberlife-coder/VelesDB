@@ -19,6 +19,7 @@ import unittest
 from scripts.tests.test_release_publish_gates import (
     WORKFLOW_DIR,
     ancestors,
+    jobs_of,
     load,
     publishes,
     triggers,
@@ -35,6 +36,16 @@ VERSION_TAKERS = {
 CHECK = re.compile(r"python3 scripts/check-release-version\.py --train (?P<train>\w+)\b")
 
 
+def check_steps(workflow: str) -> "list[tuple[str, dict]]":
+    """Each (job, step) of `workflow` that runs the release-version check."""
+    return [
+        (name, step)
+        for name, job in load(workflow)["jobs"].items()
+        for step in job.get("steps") or []
+        if CHECK.search(str(step.get("run", "")))
+    ]
+
+
 def runs_check(job: dict, train: str) -> bool:
     return any(
         (m := CHECK.search(str(step.get("run", "")))) is not None and m.group("train") == train
@@ -47,7 +58,7 @@ class EveryVersionIsCheckedBeforeAnyPush(unittest.TestCase):
 
     def test_every_publishing_job_needs_the_check(self) -> None:
         for workflow, train in VERSION_TAKERS.items():
-            jobs = load(workflow)["jobs"]
+            jobs = jobs_of(load(workflow))
             checkers = {name for name, job in jobs.items() if runs_check(job, train)}
             with self.subTest(workflow=workflow):
                 self.assertTrue(checkers, "no job runs the release-version check")
@@ -64,23 +75,60 @@ class EveryVersionIsCheckedBeforeAnyPush(unittest.TestCase):
                 self.assertNotRegex(text, r"WORKSPACE_VERSION|CRATE_VERSION")
 
     def test_a_publish_is_queued_never_cancelled(self) -> None:
-        for path in sorted(WORKFLOW_DIR.glob("*.yml")):
-            document = load(path.name)
-            if not any(publishes(job) for job in document["jobs"].values()):
-                continue
+        # Each has its own group, so the rule is never satisfied by absence.
+        for workflow in VERSION_TAKERS:
+            document = load(workflow)
+            with self.subTest(workflow=workflow):
+                self.assertIsInstance(document.get("concurrency"), dict, "no concurrency group")
             blocks = [document.get("concurrency")] + [job.get("concurrency") for job in document["jobs"].values()]
             for block in blocks:
                 if isinstance(block, dict):
-                    with self.subTest(workflow=path.name, group=block.get("group")):
+                    with self.subTest(workflow=workflow, group=block.get("group")):
                         self.assertIn(block.get("cancel-in-progress", False), (False, "false"))
 
+    def test_every_check_step_reads_the_tags_and_cannot_be_swallowed(self) -> None:
+        # The tags tie the version to a commit; `-euo pipefail` makes a failed
+        # `git ls-remote` fail the step; an `||` would turn a refusal green.
+        for workflow in VERSION_TAKERS:
+            steps = check_steps(workflow)
+            with self.subTest(workflow=workflow):
+                self.assertTrue(steps)
+            for job, step in steps:
+                with self.subTest(workflow=workflow, job=job):
+                    run = step["run"]
+                    self.assertIn("--tags-file", run)
+                    self.assertIn("set -euo pipefail", run)
+                    self.assertNotIn("||", run)
+                    self.assertNotIn("continue-on-error", step)
+
     def test_the_workspace_latest_follows_the_check(self) -> None:
-        validate = load("release.yml")["jobs"]["validate"]
-        self.assertIn("latest", validate["outputs"])
+        # Pinned by expression, from the output to the step that computed it.
+        for workflow, job, step_id in (("release.yml", "validate", "release-version"), ("docker-publish.yml", "check", "check")):
+            with self.subTest(workflow=workflow):
+                found = load(workflow)["jobs"][job]
+                self.assertEqual(found["outputs"]["latest"], f"${{{{ steps.{step_id}.outputs.latest }}}}")
+                (step,) = [s for s in found["steps"] if s.get("id") == step_id]
+                self.assertRegex(step["run"], CHECK.pattern + r".*--tags-file")
         steps = load("release.yml")["jobs"]["github-release"]["steps"]
         (create,) = [s for s in steps if str(s.get("uses", "")).startswith("softprops/action-gh-release@")]
         self.assertEqual(create["with"].get("make_latest"), "${{ needs.validate.outputs.latest }}")
-        self.assertIn("latest", load("docker-publish.yml")["jobs"]["check"]["outputs"])
+
+
+class APreReleasePublishesWhatCratesDo(unittest.TestCase):
+    """A memory pre-release is marked as one, and ships no daemon or wizard archives."""
+
+    def test_the_memory_release_is_created_as_a_pre_release(self) -> None:
+        steps = load("release-memory.yml")["jobs"]["publish-release-notes"]["steps"]
+        (create,) = [s for s in steps if "gh release create" in str(s.get("run", ""))]
+        (line,) = [line for line in create["run"].splitlines() if "gh release create" in line]
+        self.assertIn('--prerelease="$IS_PRERELEASE"', line)
+        self.assertEqual(create["env"]["IS_PRERELEASE"], "${{ needs.validate.outputs.is_prerelease }}")
+
+    def test_the_archives_are_for_a_final_release_only(self) -> None:
+        jobs = load("release-memory.yml")["jobs"]
+        for name in ("build-daemon-archive", "publish-daemon-archive", "build-wizard", "build-wizard-source", "publish-wizard"):
+            with self.subTest(job=name):
+                self.assertIn("needs.validate.outputs.is_prerelease == 'false'", " ".join(str(jobs[name].get("if")).split()))
 
 
 class DockerTagsComeFromTheTrainVersion(unittest.TestCase):

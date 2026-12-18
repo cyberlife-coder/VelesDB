@@ -11,7 +11,20 @@ and published to the MCP registry whatever it said. On the workspace train,
 The rule, one owner per train:
 
 * `release-memory.yml`: `upgrade-guard`;
-* `release.yml`: `validate-all`.
+* `release.yml`: `validate-all`;
+* `docker-publish.yml` and `release-mcpb.yml`, called by those trains: their
+  release-version check job, so every push waits for its SUCCESS, not merely
+  for it to have run.
+
+A publisher is, first, a job that holds a publish credential: a write
+permission on contents, packages, id-token, attestations, pages or
+deployments, a secret other than GITHUB_TOKEN, or an `environment:`. Publish
+commands and actions are a second signal only: a marker list never converges,
+while nothing publishes without a credential. The limit, in one sentence: a
+step that publishes with a credential it obtains at run time without any of
+these -- a token fetched from outside GitHub -- is seen only by the markers.
+Every workflow declares its permissions, so no job runs on the repository's
+default token.
 
 Every job of a train, apart from the declared non-publishing ones, needs the
 gate directly or through a job that does; a job whose `if:` uses a status
@@ -20,9 +33,11 @@ the gate or of a need that is gated, as a top-level `&&` term -- and so must
 every job a publisher needs on its way to the gate, publishing or not. The
 conditions are read by `workflow_conditions`, the reader the schedule-gate
 suite shares. The non-publishing list cannot hide a publisher: a job on it
-that carries a publish command fails the suite. And no workflow outside the
-two trains may publish on anything that follows a release: a tag push, a
-`release` event, or a `workflow_run` of a workflow that publishes or tags.
+that holds a credential or carries a publish command fails the suite (one
+declared job may write to this repository only, with its reason). And no
+workflow outside the trains may publish on anything that follows a release: a
+tag push, a `create`, `release`, `registry_package` or `repository_dispatch`
+event, or a `workflow_run` of a workflow that publishes or tags.
 """
 
 from __future__ import annotations
@@ -56,7 +71,21 @@ TRAINS = {
         # back-merge opens a pull request; summary writes a table.
         {"validate", "validate-all", "build", "package-skills", "back-merge", "summary"},
     ),
+    "docker-publish.yml": ("check", {"check"}),
+    # Nothing of a side publisher runs past its check, a build included.
+    "release-mcpb.yml": ("version", {"version"}),
 }
+# Declared non-publishing jobs that may write to THIS repository, and why that
+# is not a publish. `contents: write` is all they may hold.
+REPO_WRITERS = {
+    ("release.yml", "back-merge"): (
+        "pushes a chore/ branch and opens a pull request into develop; nothing leaves the "
+        "repository, and #2748 keeps it off the release jobs so develop never diverges"
+    ),
+}
+REPO_WRITE = {"contents: write"}
+WRITE_SCOPES = ("contents", "packages", "id-token", "attestations", "pages", "deployments")
+SECRET = re.compile(r"secrets\.([A-Za-z0-9_-]+)|secrets\[\s*'([^']+)'\s*\]")
 
 # A rehearsal flag counts only before a shell comment: `cargo publish  # --dry-run`
 # publishes.
@@ -97,6 +126,35 @@ def load(name: str) -> dict:
     return yaml.safe_load((WORKFLOW_DIR / name).read_text(encoding="utf-8"))
 
 
+def jobs_of(document: dict) -> dict:
+    """The jobs, each with the permissions it runs with: its own, else the workflow's."""
+    granted = document.get("permissions")
+    return {
+        name: job if "permissions" in job or granted is None else {**job, "permissions": granted}
+        for name, job in document["jobs"].items()
+    }
+
+
+def credentials(job: dict) -> "set[str]":
+    """What the job holds that can publish: a write scope, a secret, an environment."""
+    found = write_scopes(job.get("permissions")) | secrets_held(job)
+    return found | {"environment"} if "environment" in job else found
+
+
+def write_scopes(granted: object) -> "set[str]":
+    if granted == "write-all":
+        return {"write-all"}
+    if not isinstance(granted, dict):
+        return set()
+    return {f"{scope}: write" for scope in WRITE_SCOPES if granted.get(scope) == "write"}
+
+
+def secrets_held(job: dict) -> "set[str]":
+    names = {a or b for a, b in SECRET.findall(yaml.safe_dump(job))}
+    found = {f"secrets.{name}" for name in names if name.upper() != "GITHUB_TOKEN"}
+    return found | {"secrets: inherit"} if job.get("secrets") == "inherit" else found
+
+
 def as_list(value: object) -> "list[str]":
     if value is None:
         return []
@@ -104,11 +162,16 @@ def as_list(value: object) -> "list[str]":
 
 
 def publishes(job: dict) -> bool:
+    """Whether the job holds a publish credential or carries a publish marker."""
+    return bool(credentials(job)) or marked(job)
+
+
+def marked(job: dict) -> bool:
     """Whether the job, or a workflow it calls, carries a publish marker."""
     uses = str(job.get("uses", ""))
     called = LOCAL_CALL.match(uses)
     if called:
-        return any(publishes(inner) for inner in load(called.group("name"))["jobs"].values())
+        return any(publishes(inner) for inner in jobs_of(load(called.group("name"))).values())
     if REMOTE_CALL.match(uses):
         return uses.split("@")[0] not in DECLARED_REMOTE_CALLS
     return bool(PUBLISH_MARKERS.search(step_text(job.get("steps") or [])))
@@ -177,14 +240,14 @@ def release_workflow_names() -> "set[str]":
     names = {load("tag-release.yml")["name"]}
     for path in sorted(WORKFLOW_DIR.glob("*.yml")):
         document = load(path.name)
-        if any(publishes(job) for job in document["jobs"].values()):
+        if any(publishes(job) for job in jobs_of(document).values()):
             names.add(document["name"])
     return names
 
 
 def release_trigger(on: dict, releases: "set[str]") -> "str | None":
     """The trigger that starts a workflow after a release, if it has one."""
-    for event in ("release", "create"):
+    for event in ("release", "create", "registry_package", "repository_dispatch"):
         if event in on:
             return event
     if "push" in on and pushes_tags(on["push"] or {}):
@@ -201,16 +264,20 @@ def pushes_tags(push: dict) -> bool:
     return not (push.get("branches") or push.get("branches-ignore"))
 
 
-def gate_problems(jobs: dict, gate: str, not_publishing: "set[str]") -> "list[str]":
+def gate_problems(
+    jobs: dict, gate: str, not_publishing: "set[str]", writers: "frozenset[str]" = frozenset()
+) -> "list[str]":
     """Why a train's jobs can publish past its gate; empty when they cannot."""
-    problems = (job_problem(jobs, name, gate, not_publishing) for name in jobs)
+    problems = (job_problem(jobs, name, gate, not_publishing, writers) for name in jobs)
     return [f"{name}: {problem}" for name, problem in zip(jobs, problems) if problem]
 
 
-def job_problem(jobs: dict, name: str, gate: str, not_publishing: "set[str]") -> "str | None":
+def job_problem(
+    jobs: dict, name: str, gate: str, not_publishing: "set[str]", writers: "frozenset[str]"
+) -> "str | None":
     job = jobs[name]
     if name in not_publishing:
-        return "declared non-publishing, but it publishes" if publishes(job) else None
+        return declared_problem(job, REPO_WRITE if name in writers else set())
     if gated(jobs, name, gate):
         return None
     if gate not in ancestors(jobs, name):
@@ -218,14 +285,43 @@ def job_problem(jobs: dict, name: str, gate: str, not_publishing: "set[str]") ->
     return f"a status function runs it, or a job it needs, past a failed `{gate}`"
 
 
+def declared_problem(job: dict, allowed: "set[str]") -> "str | None":
+    """Why a job declared non-publishing is one after all."""
+    held = credentials(job) - allowed
+    if held:
+        return f"declared non-publishing, but it holds {sorted(held)}"
+    return "declared non-publishing, but it publishes" if marked(job) else None
+
+
+def writers_of(workflow: str) -> "frozenset[str]":
+    return frozenset(job for train, job in REPO_WRITERS if train == workflow)
+
+
 class TrainsPublishOnlyPastTheirGate(unittest.TestCase):
     def test_every_publishing_job_waits_for_the_gate(self) -> None:
         for workflow, (gate, not_publishing) in TRAINS.items():
             with self.subTest(workflow=workflow):
-                jobs = load(workflow)["jobs"]
+                jobs = jobs_of(load(workflow))
                 self.assertIn(gate, jobs)
                 self.assertEqual(not_publishing - set(jobs), set(), "a declared job no longer exists")
-                self.assertEqual(gate_problems(jobs, gate, not_publishing), [])
+                self.assertEqual(gate_problems(jobs, gate, not_publishing, writers_of(workflow)), [])
+
+    def test_every_workflow_declares_its_permissions(self) -> None:
+        # Undeclared, a job runs on the repository's default token, which may
+        # write: the credential predicate above could not see it.
+        for path in sorted(WORKFLOW_DIR.glob("*.yml")):
+            document = load(path.name)
+            if "permissions" in document:
+                continue
+            for name, job in document["jobs"].items():
+                with self.subTest(workflow=path.name, job=name):
+                    self.assertIn("permissions", job)
+
+    def test_each_repository_writer_is_declared_non_publishing(self) -> None:
+        for (workflow, job), reason in REPO_WRITERS.items():
+            with self.subTest(workflow=workflow, job=job):
+                self.assertIn(job, TRAINS[workflow][1])
+                self.assertTrue(reason)
 
     def test_the_trains_do_publish(self) -> None:
         # The phenomenon first: a marker list that matched nothing would make
@@ -233,12 +329,15 @@ class TrainsPublishOnlyPastTheirGate(unittest.TestCase):
         expected = {
             "release-memory.yml": {"publish-crate", "publish-npm", "publish-mcpb", "publish-release-notes"},
             "release.yml": {"publish-crates", "publish-npm", "publish-docker", "github-release"},
+            "docker-publish.yml": {"build-push", "merge-manifest"},
+            "release-mcpb.yml": {"release-and-publish"},
         }
         for workflow, names in expected.items():
-            jobs = load(workflow)["jobs"]
+            jobs = jobs_of(load(workflow))
             for name in names:
                 with self.subTest(workflow=workflow, job=name):
-                    self.assertTrue(publishes(jobs[name]))
+                    self.assertTrue(credentials(jobs[name]), "no credential: the predicate sees nothing")
+                    self.assertTrue(marked(jobs[name]), "no marker")
 
     def test_no_other_workflow_publishes_after_a_release(self) -> None:
         releases = release_workflow_names()
@@ -251,7 +350,7 @@ class TrainsPublishOnlyPastTheirGate(unittest.TestCase):
                 continue
             with self.subTest(workflow=path.name, trigger=trigger):
                 self.assertFalse(
-                    any(publishes(job) for job in document["jobs"].values()),
+                    any(publishes(job) for job in jobs_of(document).values()),
                     f"publishes on `{trigger}`, outside both trains' gates",
                 )
 
@@ -418,6 +517,39 @@ class GateProblemsRefusesEachShape(unittest.TestCase):
         with mock.patch(f"{__name__}.REPO_ROOT", root):
             self.assertTrue(self.problems(build={"steps": [{"uses": "./.github/actions/pub"}]}))
 
+    def test_a_credential_makes_a_publisher_without_any_marker(self) -> None:
+        for credential in (
+            {"environment": "npm"},
+            {"permissions": {"contents": "write"}},
+            {"permissions": {"id-token": "write"}},
+            {"permissions": {"pages": "write"}},
+            {"permissions": "write-all"},
+            {"env": {"TOKEN": "${{ secrets.NPM_TOKEN }}"}},
+            {"steps": [{"run": "./publish.sh", "env": {"T": "${{ secrets['PYPI_TOKEN'] }}"}}]},
+            {"uses": "./.github/workflows/x.yml", "secrets": "inherit"},
+        ):
+            with self.subTest(credential=credential):
+                # No marker anywhere: the declared non-publishing build holds it.
+                self.assertTrue(self.problems(build=credential))
+
+    def test_a_read_only_job_or_the_github_token_is_no_credential(self) -> None:
+        for job in (
+            {"permissions": {"contents": "read", "checks": "read"}},
+            {"permissions": {}},
+            {"env": {"GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}"}},
+            {"env": {"GH_TOKEN": "${{ github.token }}"}},
+        ):
+            with self.subTest(job=job):
+                self.assertEqual(self.problems(build=job), [])
+
+    def test_a_repository_writer_may_hold_contents_write_only(self) -> None:
+        jobs = {name: dict(job) for name, job in self.JOBS.items()}
+        jobs["build"]["permissions"] = {"contents": "write", "pull-requests": "write"}
+        self.assertEqual(gate_problems(jobs, self.GATE, self.NOT_PUBLISHING, frozenset({"build"})), [])
+        self.assertTrue(gate_problems(jobs, self.GATE, self.NOT_PUBLISHING))
+        jobs["build"]["permissions"] = {"contents": "write", "packages": "write"}
+        self.assertTrue(gate_problems(jobs, self.GATE, self.NOT_PUBLISHING, frozenset({"build"})))
+
     def test_a_remote_reusable_workflow_counts_as_a_publisher(self) -> None:
         # Its steps cannot be read from here: unless declared, it is assumed to publish.
         remote = {"uses": "other/repo/.github/workflows/release.yml@v1"}
@@ -443,6 +575,8 @@ class EveryTriggerThatFollowsARelease(unittest.TestCase):
             {"workflow_run": {"workflows": ["Release"], "types": ["completed"]}},
             # A tag created by any means, a push or the API.
             {"create": None},
+            {"registry_package": {"types": ["published"]}},
+            {"repository_dispatch": None},
         ):
             with self.subTest(on=on):
                 self.assertIsNotNone(self.trigger(on))
@@ -475,7 +609,7 @@ TOLERANCE_KEYS = ("if", "continue-on-error")
 def gate_integrity_problems(jobs: dict, gate: str) -> "list[str]":
     """Why the gate job, or a job of the workflow it calls, may not run in full."""
     called = LOCAL_CALL.match(str(jobs[gate].get("uses", "")))
-    inner = load(called.group("name"))["jobs"] if called else {}
+    inner = jobs_of(load(called.group("name"))) if called else {}
     return [problem for name, job in [(gate, jobs[gate]), *inner.items()] for problem in tolerance(name, job)]
 
 
@@ -499,7 +633,7 @@ class TheGatesThemselvesAlwaysRun(unittest.TestCase):
     def test_the_train_gates_carry_no_skip_and_no_tolerance(self) -> None:
         for workflow, (gate, _) in TRAINS.items():
             with self.subTest(workflow=workflow):
-                self.assertEqual(gate_integrity_problems(load(workflow)["jobs"], gate), [])
+                self.assertEqual(gate_integrity_problems(jobs_of(load(workflow)), gate), [])
 
     def test_the_guard_workflow_is_read_through_the_call(self) -> None:
         jobs = {"guard": {"uses": "./.github/workflows/memory-upgrade-guard.yml"}}

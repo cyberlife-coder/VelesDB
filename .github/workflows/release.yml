@@ -126,16 +126,18 @@ jobs:
 
       # The one release-version check every publisher of a version runs
       # (scripts/check-release-version.py): the version is this tree's
-      # workspace version, for a pre-release too -- an rc is cut from the
-      # tree of its release, never from any other -- and it moves `latest`
-      # only when it is the highest final v* tag (a backport never does).
+      # workspace version, for a pre-release too, and its v-tag names the
+      # checked-out commit -- a tree that merely says the same version (develop
+      # right after a release) is refused. It moves `latest` only when it is
+      # the highest final v* tag (a backport never does). `ls-remote` without
+      # --refs, so an annotated tag's peeled commit is listed.
       - name: Check the version against this tree
         id: release-version
         env:
           TAG_VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          git ls-remote --tags --refs "https://github.com/${GITHUB_REPOSITORY}.git" 'refs/tags/v*' > "$RUNNER_TEMP/tags.txt"
+          git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" 'refs/tags/v*' > "$RUNNER_TEMP/tags.txt"
           python3 scripts/check-release-version.py --train workspace --version "$TAG_VERSION" --tags-file "$RUNNER_TEMP/tags.txt"
 
   # ===========================================================================
@@ -321,13 +323,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: "publish-crates"
-
-      # Same tree as `validate`, which ran scripts/check-release-version.py;
-      # re-run here so this job never trusts the version it is handed.
-      - name: Validate workspace version
-        env:
-          VERSION: ${{ needs.validate.outputs.version }}
-        run: python3 scripts/check-release-version.py --train workspace --version "$VERSION"
 
       - name: Publish crates in dependency order
         env:

@@ -29,9 +29,15 @@ on:
         description: 'velesdb-memory version to (re)package as mcpb, e.g. 0.2.0 (a velesdb-memory-vVERSION tag/release must exist)'
         required: true
 
+# Read-only by default: only release-and-publish holds the write credentials.
 permissions:
-  contents: write   # create/update the GitHub Release and upload .mcpb assets
-  id-token: write   # GitHub OIDC for mcp-publisher (proves io.github.cyberlife-coder/*)
+  contents: read
+
+# A publish of a version is queued behind another of the same version, never
+# cancelled halfway through.
+concurrency:
+  group: release-mcpb-${{ inputs.version }}
+  cancel-in-progress: false
 
 env:
   # rustup never installs a toolchain on its own: a Rust call reached before the
@@ -60,9 +66,12 @@ jobs:
         run: |
           set -euo pipefail
           # Before anything is built or pushed: the version is this tree's
-          # memory crate version (a manual dispatch from another tree, or
-          # with a leading v, stops here).
-          python3 scripts/check-release-version.py --train memory --version "$VERSION"
+          # memory crate version and its velesdb-memory-v tag names the
+          # checked-out commit (a manual dispatch from any other commit, or
+          # with a leading v, stops here). Every push waits for this job's
+          # success (scripts/tests/test_release_publish_gates.py).
+          git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" 'refs/tags/velesdb-memory-v*' > "$RUNNER_TEMP/tags.txt"
+          python3 scripts/check-release-version.py --train memory --version "$VERSION" --tags-file "$RUNNER_TEMP/tags.txt"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=velesdb-memory-v$VERSION" >> "$GITHUB_OUTPUT"
           echo "Resolved velesdb-memory version: $VERSION"
@@ -175,6 +184,9 @@ jobs:
     name: Release bundles + publish server.json
     needs: [version, build]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # create/update the GitHub Release and upload .mcpb assets
+      id-token: write   # GitHub OIDC for mcp-publisher (proves io.github.cyberlife-coder/*)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

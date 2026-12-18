@@ -9,8 +9,8 @@ name: Docker Publish
 # Every image tag comes from the `version` input -- release.yml passes the
 # version its `validate` job checked -- never from the ref: a dispatch of the
 # release from a branch would otherwise tag the image after the branch, or
-# not at all. The `check` job refuses, before any push, a version that is not
-# the checked-out tree's (scripts/check-release-version.py). A pre-release
+# not at all. The `check` job refuses, before any push, a version whose own
+# v-tag does not name the checked-out commit (scripts/check-release-version.py). A pre-release
 # gets only its own pre-release tag (X.Y.Z-beta.1): metadata-action extends
 # nothing but `{{version}}` for a pre-release, and `latest` is off. The
 # dispatch stays for a manual re-push: run it from the release tag, with that
@@ -43,9 +43,11 @@ env:
   IMAGE_NAME: cyberlife-coder/velesdb
 
 jobs:
-  # Before any push: the version is this tree's workspace version (a manual
-  # dispatch from another tree, or with a leading v, stops here), and it moves
-  # `latest` only when it is the highest final v* tag -- a backport never does.
+  # Before any push: the version is this tree's workspace version and its
+  # v-tag names the checked-out commit (a manual dispatch from any other
+  # commit, or with a leading v, stops here); it moves `latest` only when it
+  # is the highest final v* tag -- a backport never does. Every push needs
+  # this job to have SUCCEEDED (scripts/tests/test_release_publish_gates.py).
   check:
     name: Check the version against this tree
     runs-on: ubuntu-latest
@@ -65,7 +67,7 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          git ls-remote --tags --refs "https://github.com/${GITHUB_REPOSITORY}.git" 'refs/tags/v*' > "$RUNNER_TEMP/tags.txt"
+          git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" 'refs/tags/v*' > "$RUNNER_TEMP/tags.txt"
           python3 scripts/check-release-version.py --train workspace --version "$VERSION" --tags-file "$RUNNER_TEMP/tags.txt"
 
   build-push:
