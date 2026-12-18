@@ -491,7 +491,7 @@ Cursor-based pagination over all points of a collection (ascending ID order).
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| batch_size | integer | No | Points per batch (1–10 000, default: 100) |
+| batch_size | integer | No | Points per batch: at least 1, at most the database's `search.max_results` (a larger page is refused with `VELES-027`, naming the ceiling); default 100 |
 | cursor | string \| integer \| null | No | Resume **after** this point ID (exclusive); echo back the `next_cursor` string. Omit or send `null` to start from the beginning. The integer form is also accepted |
 | filter | object | No | Optional canonical filter expression |
 

@@ -54,8 +54,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   aggregation in the WASM executor returns every group, past 100,000 too.
   The `batch_size` of a scroll page (`scroll_batch` on every collection
   type, the Python SDK's `scroll` and `scroll_batch`, the LangChain and
-  LlamaIndex `scroll()`, REST scroll) above `search.max_results` is
-  refused too; it used to be cut to it. The CLI `data export` and the
+  LlamaIndex `scroll()`, REST scroll, the TypeScript SDK's `scroll`) above
+  `search.max_results` is refused too, with core's `VELES-027` at every
+  size; it used to be cut to it. Core owns that bound alone: the REST
+  server's own (a 400 `batch_size must be between 1 and 10000`) and the
+  TypeScript SDK's (a `ValidationError` outside 1 to 10,000) are gone, and
+  a `batch_size` of 0 is core's refusal too. The CLI `data export` and the
   velesdb-memory embedding migration scroll in pages of at most the
   ceiling.
   An `AgentMemory` read on a `Database` (`semantic().query` and its

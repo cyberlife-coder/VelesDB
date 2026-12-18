@@ -1,0 +1,96 @@
+//! The result ceiling (`search.max_results`) over REST: one owner, core,
+//! answers every request above it with its own `VELES-027`, whatever the
+//! size; the server keeps no copy of the bound.
+
+mod common;
+
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+    Router,
+};
+use common::create_full_app;
+use serde_json::{json, Value};
+use tempfile::TempDir;
+use tower::ServiceExt;
+use velesdb_core::{Database, Point, VelesConfig};
+
+const ROWS: u64 = 60;
+
+/// The production router over a database whose ceiling is `cap`, holding a
+/// collection `c` of [`ROWS`] points.
+fn ceiled_app(cap: usize) -> (TempDir, Router) {
+    let dir = TempDir::new().expect("test: tempdir");
+    let mut config = VelesConfig::default();
+    config.search.max_results = cap;
+    let db = Database::open_with_config(dir.path(), config).expect("test: open");
+    db.create_vector_collection("c", 4, velesdb_core::DistanceMetric::Cosine)
+        .expect("test: create");
+    let points = (1..=ROWS).map(|id| {
+        let x = f32::from(u16::try_from(id).expect("test: small"));
+        Point::new(id, vec![1.0, x, 0.5, 0.25], Some(json!({"n": id})))
+    });
+    db.get_vector_collection("c")
+        .expect("test: collection")
+        .upsert(points.collect::<Vec<_>>())
+        .expect("test: upsert");
+    let (router, _state) = create_full_app(db);
+    (dir, router)
+}
+
+async fn post(app: &Router, uri: &str, body: Value) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("Content-Type", "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("test: request");
+    let response = app.clone().oneshot(request).await.expect("test: response");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("test: body");
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// `body` is core's ceiling refusal: `VELES-027`, naming the ceiling.
+fn assert_ceiling_refusal(context: &str, status: StatusCode, body: &Value) {
+    assert_eq!(body["code"], "VELES-027", "{context}: {status} {body}");
+    let message = body.to_string();
+    assert!(message.contains("search.max_results"), "{context}: {body}");
+}
+
+/// A scroll page above the ceiling is core's refusal at every size: the
+/// server keeps no bound of its own (it used to answer above 10 000 with
+/// its own message, and core above the ceiling).
+#[tokio::test]
+async fn a_scroll_page_above_the_ceiling_is_cores_refusal_at_every_size() {
+    let (_dir, app) = ceiled_app(50);
+    for batch_size in [51_u64, 10_000, 10_001, 200_000] {
+        let (status, body) = post(
+            &app,
+            "/collections/c/points/scroll",
+            json!({"batch_size": batch_size}),
+        )
+        .await;
+        assert_ceiling_refusal(&format!("batch_size {batch_size}"), status, &body);
+    }
+    let (status, body) = post(
+        &app,
+        "/collections/c/points/scroll",
+        json!({"batch_size": 50}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["points"].as_array().map(Vec::len), Some(50));
+    let (status, body) = post(
+        &app,
+        "/collections/c/points/scroll",
+        json!({"batch_size": 0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}

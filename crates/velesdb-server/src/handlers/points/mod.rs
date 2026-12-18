@@ -95,7 +95,7 @@ fn merge_named_sparse_vectors(
 
 /// Maximum number of points in a single JSON upsert request.
 ///
-/// Consistent with `MAX_BULK_DELETE_SIZE` and `MAX_SCROLL_BATCH_SIZE`.
+/// Consistent with `MAX_BULK_DELETE_SIZE`.
 /// The 100 MB body limit on the route already bounds bytes; this constant
 /// bounds the point *count* to prevent memory amplification from metadata-only
 /// or tiny-vector collections where 100 MB of JSON can represent millions of points.
@@ -285,10 +285,11 @@ pub async fn delete_point(
     }
 }
 
-/// Maximum allowed batch size for scroll requests.
-const MAX_SCROLL_BATCH_SIZE: u32 = 10_000;
-
 /// Scroll through collection points with cursor-based pagination.
+///
+/// The page size is core's to bound: a `batch_size` of 0, or one above the
+/// database's `search.max_results`, is refused with core's own error
+/// (`VELES-027` for the ceiling, naming it and how to raise it).
 #[utoipa::path(
     post,
     path = "/collections/{name}/points/scroll",
@@ -308,13 +309,6 @@ pub async fn scroll_points(
     Path(name): Path<String>,
     Json(req): Json<ScrollRequest>,
 ) -> impl IntoResponse {
-    if req.batch_size == 0 || req.batch_size > MAX_SCROLL_BATCH_SIZE {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "batch_size must be between 1 and 10000".to_string(),
-        );
-    }
-
     let collection = match get_vector_collection_or_404(&state, &name) {
         Ok(c) => c,
         Err(resp) => return resp,
