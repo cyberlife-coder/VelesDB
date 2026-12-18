@@ -91,7 +91,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   under one sort key or several (`ORDER BY similarity() DESC, id ASC` reads
   the same scores as `ORDER BY similarity() DESC`). The Jaccard page above
   starts with its two non-zero rows. Two cases still return the graph's
-  score, as before: `WITH (rerank=false)`, and an index built without exact
+  score, as before: `WITH (rerank=false)` — on every path: a filtered
+  `NEAR` the planner runs metadata first ignored the option and scored the
+  stored vector — and an index built without exact
   distances (`HnswIndex::new_fast_insert`, `with_params_full(.., false)`)
   outside `mode='perfect'`. Under `perfect` such an index scans every
   stored vector, on every path, as an index with exact distances does: in

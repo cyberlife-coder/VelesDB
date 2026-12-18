@@ -235,7 +235,8 @@ impl Collection {
     ) -> Result<Vec<SearchResult>> {
         match cbo_strategy {
             crate::velesql::ExecutionStrategy::GraphFirst => {
-                Ok(self.scan_and_score_by_vector(filter, vector, execution_limit))
+                let scores = self.native_row_scores(search_opts);
+                Ok(self.scan_and_score_by_vector(filter, vector, execution_limit, scores))
             }
             _ => self.search_with_filter_and_opts(vector, cbo_search_k, filter, search_opts),
         }

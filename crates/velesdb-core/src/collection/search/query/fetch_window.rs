@@ -360,6 +360,18 @@ impl Collection {
         {
             return self.filtered_row_scores(bitmap, opts, quality);
         }
+        self.native_row_scores(opts)
+    }
+
+    /// The score a `NEAR` row carries under `opts` on a search that reads
+    /// every row it admits: the one decision every strategy arm of a
+    /// filtered `NEAR` takes its scores from (the graph's under
+    /// `rerank = false`, else the stored vector's).
+    pub(crate) fn native_row_scores(
+        &self,
+        opts: &QuerySearchOptions,
+    ) -> crate::index::hnsw::index::IndexRowScores {
+        let quality = opts.resolved_quality(self.runtime_search_quality());
         self.storage
             .index
             .full_depth_row_scores(quality, opts.force_rerank)

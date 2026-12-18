@@ -4,7 +4,9 @@
 
 use crate::collection::expiry::{is_payload_expired, now_unix_secs};
 use crate::collection::types::Collection;
+use crate::index::hnsw::index::IndexRowScores;
 use crate::point::{Point, SearchResult};
+use crate::scored_result::ScoredResult;
 use crate::storage::{PayloadStorage, VectorStorage};
 
 use super::row_universe::{RowScope, RowUniverse};
@@ -349,19 +351,20 @@ impl Collection {
     /// so a row carries the same score whichever strategy read it:
     /// Euclidean/Hamming distances and raw dot products legitimately exceed
     /// 1, and a bounded metric stays in its range.
+    ///
+    /// Each row carries the score `scores` names
+    /// ([`Collection::native_row_scores`]): its stored vector's, or the
+    /// graph's under `rerank = false` — the score every other arm of a
+    /// filtered `NEAR` gives it under the same options.
     pub(crate) fn scan_and_score_by_vector(
         &self,
         metadata_filter: &crate::filter::Filter,
         query: &[f32],
         limit: usize,
+        scores: IndexRowScores,
     ) -> Vec<SearchResult> {
-        // #901: bound the scored candidate set with a top-k heap instead of
-        // materializing every metadata match and full-sorting. `SCAN_CAP`
-        // caps how many *matches* we score (pathological-query guard); the
-        // heap caps retained memory to O(limit). Results and ordering are
-        // identical to the previous full sort + truncate.
         const SCAN_CAP: usize = 100_000;
-        self.scan_and_score_by_vector_capped(metadata_filter, query, limit, SCAN_CAP)
+        self.scan_and_score_by_vector_capped(metadata_filter, query, limit, SCAN_CAP, scores)
     }
 
     /// Cap-parameterized body of [`Self::scan_and_score_by_vector`] (WO-D2).
@@ -376,6 +379,7 @@ impl Collection {
         query: &[f32],
         limit: usize,
         scan_cap: usize,
+        scores: IndexRowScores,
     ) -> Vec<SearchResult> {
         let config = self.config();
         let metric = config.metric;
@@ -399,22 +403,8 @@ impl Collection {
             );
         }
 
-        // Each row is scored as the index scores it (#2101: in the metric's
-        // own range, never a clamp to [-1, 1], which tied every Euclidean or
-        // Hamming distance and every dot product above 1; a NaN takes the
-        // metric's worst key).
-        let index = &self.storage.index;
         let mut topk = super::bounded_top_k::BoundedTopK::new(limit, higher_is_better);
-        for mut r in scan.results {
-            // The stored vector's score, in the form the index holds it:
-            // the score the index path this scan stands in for gives the
-            // row. The scope admits only stored vectors, of the collection's
-            // dimension, as `query` is checked to be; a vector that still
-            // cannot be compared is no candidate rather than a kernel panic.
-            let Some(score) = index.near_score_as_stored(query, &r.point.vector) else {
-                continue;
-            };
-            r.score = score;
+        for r in self.scored_rows(scan.results, query, scores) {
             topk.offer(r);
         }
 
@@ -423,6 +413,44 @@ impl Collection {
         let mut results = topk.into_sorted_vec();
         crate::collection::search::tag_vector_component_scores(&mut results);
         results
+    }
+}
+
+impl Collection {
+    /// `rows`, each scored as the index scores it (#2101: in the metric's
+    /// own range, never a clamp to [-1, 1], which tied every Euclidean or
+    /// Hamming distance and every dot product above 1; a NaN takes the
+    /// metric's worst key): its stored vector's score, in the form the index
+    /// holds it, or the graph's when `scores` names it — a row not indexed
+    /// yet keeps its stored vector's. The scope admits only stored vectors,
+    /// of the collection's dimension, as `query` is checked to be; a vector
+    /// that still cannot be compared is no candidate rather than a kernel
+    /// panic.
+    fn scored_rows(
+        &self,
+        rows: Vec<SearchResult>,
+        query: &[f32],
+        scores: IndexRowScores,
+    ) -> Vec<SearchResult> {
+        let index = &self.storage.index;
+        let mut rows: Vec<SearchResult> = rows
+            .into_iter()
+            .filter_map(|mut r| {
+                r.score = index.near_score_as_stored(query, &r.point.vector)?;
+                Some(r)
+            })
+            .collect();
+        if scores == IndexRowScores::Graph {
+            let mut graph: Vec<ScoredResult> = rows
+                .iter()
+                .map(|r| ScoredResult::new(r.point.id, r.score))
+                .collect();
+            index.score_admitted_rows(query, &mut graph, IndexRowScores::Graph);
+            for (row, scored) in rows.iter_mut().zip(graph) {
+                row.score = scored.score;
+            }
+        }
+        rows
     }
 }
 

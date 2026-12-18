@@ -10,6 +10,7 @@
 
 #![cfg(all(test, feature = "persistence"))]
 
+use crate::index::hnsw::index::IndexRowScores::Arena;
 use crate::point::Point;
 use crate::test_fixtures::fixtures::{capture_warns, make_point_with_payload, setup_collection};
 
@@ -58,7 +59,7 @@ fn test_scan_cap_truncation_emits_single_structured_warn() {
     let query = [1.0, 0.0, 0.0, 0.0];
 
     let (results, warns) =
-        capture_warns(|| col.scan_and_score_by_vector_capped(&filter, &query, 5, 8));
+        capture_warns(|| col.scan_and_score_by_vector_capped(&filter, &query, 5, 8, Arena));
 
     assert_eq!(results.len(), 5, "limit must still be respected");
     let cap_warns: Vec<&String> = warns.iter().filter(|w| w.contains("scan_cap=8")).collect();
@@ -93,7 +94,7 @@ fn test_scan_cap_truncated_results_stay_correct_and_ordered() {
     let (limit, cap) = (5usize, 8usize);
 
     let (results, _warns) =
-        capture_warns(|| col.scan_and_score_by_vector_capped(&filter, &query, limit, cap));
+        capture_warns(|| col.scan_and_score_by_vector_capped(&filter, &query, limit, cap, Arena));
 
     // Ground truth: the exact same first-`cap` matches the scan visits,
     // rescored by exact cosine and sorted best-first.
@@ -141,7 +142,7 @@ fn test_scan_cap_not_hit_emits_no_warn() {
 
     // Cap (32) far above the 20 available matches: nothing is truncated.
     let (results, warns) =
-        capture_warns(|| col.scan_and_score_by_vector_capped(&filter, &query, 5, 32));
+        capture_warns(|| col.scan_and_score_by_vector_capped(&filter, &query, 5, 32, Arena));
 
     assert_eq!(results.len(), 5);
     // Global best matches: ids 20, 19, 18, 17, 16 (similarity increases with id).
@@ -169,7 +170,7 @@ fn test_scan_cap_no_matches_emits_no_warn() {
     let query = [1.0f32, 0.0, 0.0, 0.0];
 
     let (results, warns) =
-        capture_warns(|| col.scan_and_score_by_vector_capped(&filter, &query, 5, 8));
+        capture_warns(|| col.scan_and_score_by_vector_capped(&filter, &query, 5, 8, Arena));
 
     assert!(results.is_empty());
     assert!(
@@ -186,7 +187,8 @@ fn test_public_wrapper_unchanged_no_warn_on_small_collection() {
     let filter = tech_filter();
     let query = [1.0f32, 0.0, 0.0, 0.0];
 
-    let (results, warns) = capture_warns(|| col.scan_and_score_by_vector(&filter, &query, 3));
+    let (results, warns) =
+        capture_warns(|| col.scan_and_score_by_vector(&filter, &query, 3, Arena));
 
     assert_eq!(
         results.iter().map(|r| r.point.id).collect::<Vec<_>>(),

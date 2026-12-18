@@ -11,6 +11,7 @@ mod scan_score_semantics {
     use crate::collection::Collection;
     use crate::distance::DistanceMetric;
     use crate::filter::{Condition, Filter};
+    use crate::index::hnsw::index::IndexRowScores;
     use crate::point::Point;
     use std::path::PathBuf;
     use tempfile::TempDir;
@@ -52,7 +53,8 @@ mod scan_score_semantics {
             ],
         );
 
-        let results = col.scan_and_score_by_vector(&cat_filter(), &[0.0, 0.0], 3);
+        let results =
+            col.scan_and_score_by_vector(&cat_filter(), &[0.0, 0.0], 3, IndexRowScores::Arena);
 
         let ids: Vec<u64> = results.iter().map(|r| r.point.id).collect();
         assert_eq!(ids, vec![2, 1, 3], "ascending true distance 3 < 7 < 10");
@@ -78,7 +80,8 @@ mod scan_score_semantics {
             ],
         );
 
-        let results = col.scan_and_score_by_vector(&cat_filter(), &[1.0, 0.0], 2);
+        let results =
+            col.scan_and_score_by_vector(&cat_filter(), &[1.0, 0.0], 2, IndexRowScores::Arena);
 
         let ids: Vec<u64> = results.iter().map(|r| r.point.id).collect();
         assert_eq!(ids, vec![2, 1], "descending raw dot 5.0 > 2.0");
@@ -116,7 +119,8 @@ mod scan_score_semantics {
                 .expect("test: seed a stored NaN");
         }
 
-        let results = col.scan_and_score_by_vector(&cat_filter(), &[0.0, 0.0], 3);
+        let results =
+            col.scan_and_score_by_vector(&cat_filter(), &[0.0, 0.0], 3, IndexRowScores::Arena);
 
         let ids: Vec<u64> = results.iter().map(|r| r.point.id).collect();
         assert_eq!(

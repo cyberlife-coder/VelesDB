@@ -4,6 +4,7 @@
 #![cfg(all(test, feature = "persistence"))]
 
 use crate::collection::search::query::QuerySearchOptions;
+use crate::index::hnsw::index::IndexRowScores;
 use crate::point::{Point, SearchResult};
 use crate::test_fixtures::fixtures::{make_point_with_payload, setup_collection};
 use crate::velesql::ExecutionStrategy;
@@ -64,7 +65,7 @@ fn test_graph_first_strategy_matches_exhaustive_scan_reference() {
         )
         .expect("test: graph-first dispatch");
 
-    let expected = col.scan_and_score_by_vector(&filter, &query, limit);
+    let expected = col.scan_and_score_by_vector(&filter, &query, limit, IndexRowScores::Arena);
 
     assert_eq!(
         ids_of(&graph_first),
@@ -397,4 +398,45 @@ fn test_both_strategies_give_a_row_the_same_score() {
     let graph_first = scores(ExecutionStrategy::GraphFirst);
     assert_eq!(graph_first.len(), 20, "the scan reads every matching row");
     assert_eq!(graph_first, scores(ExecutionStrategy::VectorFirst));
+}
+
+/// GIVEN a filtered collection and a `rerank` option
+/// WHEN the same rows are read under `GraphFirst` and under `VectorFirst`
+/// THEN each row carries the score the option names on both: the
+///      metadata-first scan honours the search options as every other arm
+///      does (`rerank = false`: the graph's score, which it used to replace
+///      with the stored vector's).
+#[test]
+fn test_both_strategies_honour_the_rerank_option() {
+    let (_dir, col) = setup_parallel_fixture();
+    let filter = tech_filter();
+    let query = [0.7, 0.3, 0.2, 0.1];
+    let scores = |strategy, rerank| -> Vec<(u64, u32)> {
+        let opts = QuerySearchOptions {
+            force_rerank: rerank,
+            ..QuerySearchOptions::default()
+        };
+        let mut rows: Vec<(u64, u32)> = col
+            .dispatch_vector_with_strategy(&query, &filter, strategy, 20, 20, &opts)
+            .expect("test: dispatch")
+            .iter()
+            .map(|r| (r.point.id, r.score.to_bits()))
+            .collect();
+        rows.sort_unstable();
+        rows
+    };
+    for rerank in [None, Some(true), Some(false)] {
+        let graph_first = scores(ExecutionStrategy::GraphFirst, rerank);
+        assert_eq!(graph_first.len(), 20, "{rerank:?}: every matching row");
+        assert_eq!(
+            graph_first,
+            scores(ExecutionStrategy::VectorFirst, rerank),
+            "{rerank:?}"
+        );
+    }
+    assert_ne!(
+        scores(ExecutionStrategy::VectorFirst, Some(false)),
+        scores(ExecutionStrategy::VectorFirst, None),
+        "premise: the graph's score is not the stored vector's"
+    );
 }
