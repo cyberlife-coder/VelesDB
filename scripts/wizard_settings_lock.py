@@ -43,7 +43,7 @@ def stale_warnings(harness: dict) -> "list[str]":
     one beside a legacy file, which it no longer writes."""
     client = CLIENTS.get(harness["kind"])
     tails = {harness["config"]: f" — {client} takes it over on its next write"} if harness.get("config") else {}
-    tails.update({file: " beside a file it no longer reads — the wizard cleans that file; remove the lock by hand"
+    tails.update({file: f" beside a file it no longer writes — {client} never takes it over; remove it by hand"
                   for file in harness.get("legacy_configs", [])})
     found = [(held(Path(file), harness["kind"]), tail) for file, tail in tails.items()]
     return [f"{harness['name']}: {lock[0]} is older than {STALE_S} s, left by a {client} that stopped mid-write{tail}"

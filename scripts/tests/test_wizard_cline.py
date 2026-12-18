@@ -178,7 +178,7 @@ class ClineSharedSettingsTests(unittest.TestCase):
         self.assertEqual(action["stale"], [str(self.extension)])
         self.assertEqual(mod._plan_warnings([cline]), [
             f"cline: {lock} is older than 10 s, left by a Cline that stopped mid-write beside a file it no longer "
-            f"reads — the wizard cleans that file; remove the lock by hand"])
+            f"writes — Cline never takes it over; remove it by hand"])
 
     def test_a_lock_beside_a_legacy_file_leaves_only_that_file_s_cleanup(self):
         self.extension.parent.mkdir(parents=True)

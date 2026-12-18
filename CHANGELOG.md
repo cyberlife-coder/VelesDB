@@ -1461,10 +1461,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Cursor's OAuth settings, OpenCode's `identity` (whose token it sends as a
   bearer token) — so the local daemon is never sent a foreign credential; a
   rewire within the same origin keeps them. The origin is read strictly:
-  an authority of `scheme://host[:port]` alone, with a valid host and port,
-  then any path, query or fragment. An old URL with anything else in its
-  authority (userinfo, percent-encoding) or a backslash, whitespace or control
-  character anywhere has none and loses its credentials. Where the wizard and a
+  an `http` or `https` authority of `host[:port]` alone, with a valid host and
+  port, then any path, query or fragment. An old URL with another scheme,
+  anything else in its authority (userinfo, percent-encoding), or a backslash,
+  whitespace, ASCII control character or DEL anywhere has none and loses its
+  credentials. Where the wizard and a
   WHATWG parser (Node, Electron, Zed) could read a URL apart, as with
   `https://evil.example\@127.0.0.1:18090/mcp`, the difference can only drop
   a credential, never keep one. A Cline entry naming both a nested
@@ -1580,8 +1581,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leaves only that file's cleanup, a named warning of the plan. A lock older
   than Cline's 10 s stale window was left by a crash and holds nothing back:
   beside the shared file it is named, and Cline takes it over on its next
-  write; beside a legacy file, which Cline no longer writes, the wizard cleans
-  the file and names the lock to remove by hand. Cline before v4.0.0 reads
+  write; beside a legacy file, which Cline no longer writes and so never
+  takes over, it is named to remove by hand. Cline before v4.0.0 reads
   only the extension's file and is not supported: upgrade it
   before running the wizard.
 - **A home directory whose path contains `%` or `$` is scanned as it is**
