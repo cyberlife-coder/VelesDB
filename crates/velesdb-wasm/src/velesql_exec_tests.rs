@@ -20,7 +20,7 @@ use crate::velesql_result::QueryResultKind;
 // =========================================================================
 
 /// Database pre-seeded with a metadata-only `docs` collection (no vectors).
-fn db_with_metadata() -> DatabaseInner {
+pub(super) fn db_with_metadata() -> DatabaseInner {
     let mut db = DatabaseInner::new();
     db.create_metadata_collection("docs")
         .expect("test: metadata create");
@@ -36,7 +36,7 @@ fn db_with_vectors() -> DatabaseInner {
 }
 
 /// Seeds `docs` with 3 rows via the executor itself.
-fn seed_metadata_docs(db: &mut DatabaseInner) {
+pub(super) fn seed_metadata_docs(db: &mut DatabaseInner) {
     let sql = concat!(
         "INSERT INTO docs (id, title, category) VALUES ",
         "(1, 'Rust Programming', 'tech'), ",
@@ -411,21 +411,6 @@ fn test_invalid_sql_returns_parse_error() {
         .expect_err("test: err")
         .to_string()
         .contains("at position"));
-}
-
-/// A `LIMIT` above `MAX_SELECT_LIMIT` is refused (`V024`), not capped to
-/// it; a `LIMIT` at the ceiling runs.
-#[test]
-fn a_limit_above_the_select_ceiling_is_refused() {
-    let mut db = db_with_metadata();
-    seed_metadata_docs(&mut db);
-    let max = velesdb_core::velesql::MAX_SELECT_LIMIT;
-    let sql = format!("SELECT * FROM docs LIMIT {}", max + 1);
-    let err = execute(&mut db, &sql, None).expect_err("test: refused");
-    assert!(err.to_string().contains("V024"), "{err}");
-    let sql = format!("SELECT * FROM docs LIMIT {max}");
-    let at_ceiling = execute(&mut db, &sql, None).expect("test: at the ceiling");
-    assert_eq!(at_ceiling.row_count(), 3);
 }
 
 #[test]

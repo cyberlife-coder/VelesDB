@@ -10,7 +10,6 @@ use crate::collection::graph::{GraphSchema, NodeType};
 use crate::collection::Collection;
 use crate::distance::DistanceMetric;
 use crate::filter::{Condition, Filter};
-use crate::index::hnsw::index::IndexRowScores;
 use crate::index::sparse::SparseVector;
 use crate::point::Point;
 use crate::storage::VectorStorage;
@@ -188,24 +187,6 @@ fn rows_where_reads_every_kind_of_node() {
     assert_eq!(ids(Some(&named)), vec![2]);
     graph.create_index("name").expect("test: index");
     assert_eq!(ids(Some(&name_is("x"))), vec![1, 2]);
-}
-
-/// The metadata-first `NEAR` scan reads only the nodes that store an
-/// embedding: it used to score a payload-only node's empty vector, and the
-/// cosine kernel's length assertion panicked.
-#[test]
-fn the_metadata_first_near_scan_skips_nodes_without_an_embedding() {
-    let (_dir, graph) = graph(Some(2));
-    graph
-        .upsert([
-            Point::metadata_only(1, json!({"name": "x"})),
-            Point::new(3, vec![1.0, 0.0], Some(json!({"name": "x"}))),
-        ])
-        .expect("test: upsert");
-    let ranked =
-        graph.scan_and_score_by_vector(&name_is("x"), &[1.0, 0.0], 5, IndexRowScores::Arena);
-    let ids: Vec<u64> = ranked.iter().map(|r| r.point.id).collect();
-    assert_eq!(ids, vec![3]);
 }
 
 /// `get` reads a graph's rows: a payload-only node with an empty vector, as
@@ -758,3 +739,6 @@ fn write_back_resolves_a_repeated_id_as_sequential_writes_do() {
         assert_eq!(collection.len(), 1, "{kind}");
     }
 }
+
+#[path = "rows_scan_tests.rs"]
+mod scan;

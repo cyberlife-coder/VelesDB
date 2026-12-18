@@ -157,7 +157,9 @@ mod validation;
 mod validation_anchor;
 #[cfg(test)]
 mod validation_anchor_tests;
+mod validation_compound;
 mod validation_fusion;
+mod validation_limit;
 mod validation_match_order;
 #[cfg(test)]
 mod validation_match_order_tests;

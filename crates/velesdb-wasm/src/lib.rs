@@ -211,6 +211,10 @@ mod tests;
 mod velesql_exec_tests;
 
 #[cfg(test)]
+#[path = "velesql_exec_ceiling_tests.rs"]
+mod velesql_exec_ceiling_tests;
+
+#[cfg(test)]
 #[path = "velesql_exec_aggregate_tests.rs"]
 mod velesql_exec_aggregate_tests;
 

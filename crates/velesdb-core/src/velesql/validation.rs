@@ -2,8 +2,10 @@
 //!
 //! Type definitions (`ValidationError`, `ValidationErrorKind`, `ValidationConfig`,
 //! `ComplexityStats`) live in `validation_types.rs`, the V011 MATCH anchor
-//! rule in `validation_anchor.rs` and the V015 MATCH `ORDER BY` rule in
-//! `validation_match_order.rs`, to keep each file under the 500 NLOC limit.
+//! rule in `validation_anchor.rs`, the V015 MATCH `ORDER BY` rule in
+//! `validation_match_order.rs`, the V024 row bounds in `validation_limit.rs`
+//! and the compound operand rules in `validation_compound.rs`, to keep each
+//! file under the 500 NLOC limit.
 
 use super::ast::{ArithmeticExpr, Condition, DmlStatement, OrderByExpr, Query, SelectColumns};
 use super::error::{ParseError, ParseErrorKind};
@@ -24,49 +26,6 @@ pub use super::validation_types::{
 /// - Compound query validation across UNION/INTERSECT/EXCEPT operands
 /// - Complexity budget enforcement (AST depth, LIKE/ILIKE terms, graph hops)
 pub struct QueryValidator;
-
-/// Refuses (`V024`) a `LIMIT` above [`MAX_SELECT_LIMIT`](super::MAX_SELECT_LIMIT):
-/// no engine returns more rows, and a larger `LIMIT` used to be cut to it
-/// without a word. Every engine validates, the WASM executor included.
-fn validate_limit(limit: Option<u64>) -> Result<(), ValidationError> {
-    match limit {
-        Some(limit) if limit > super::MAX_SELECT_LIMIT => Err(ValidationError::new(
-            ValidationErrorKind::LimitAboveCeiling,
-            None,
-            format!("LIMIT {limit}"),
-            format!(
-                "LIMIT {limit} asks for more; ask for at most {} rows (MAX_SELECT_LIMIT)",
-                super::MAX_SELECT_LIMIT
-            ),
-        )),
-        _ => Ok(()),
-    }
-}
-
-/// Refuses (`V024`) a page that reads past row
-/// [`MAX_SELECT_LIMIT`](super::MAX_SELECT_LIMIT): an `OFFSET` plus its
-/// `LIMIT` (the default `LIMIT 10` when none is written) above it. No engine
-/// reads deeper, and the page used to come back short or empty without a
-/// word.
-fn validate_page_depth(offset: Option<u64>, limit: Option<u64>) -> Result<(), ValidationError> {
-    let Some(offset) = offset else {
-        return Ok(());
-    };
-    let limit = limit.unwrap_or(super::DEFAULT_SELECT_LIMIT);
-    if offset.saturating_add(limit) <= super::MAX_SELECT_LIMIT {
-        return Ok(());
-    }
-    Err(ValidationError::new(
-        ValidationErrorKind::LimitAboveCeiling,
-        None,
-        format!("OFFSET {offset} LIMIT {limit}"),
-        format!(
-            "OFFSET {offset} with LIMIT {limit} reads past row {}, the deepest row any engine \
-             reads (MAX_SELECT_LIMIT): page with a filter or an ordered key instead",
-            super::MAX_SELECT_LIMIT
-        ),
-    ))
-}
 
 impl QueryValidator {
     /// Validates a query with default configuration.
@@ -101,42 +60,7 @@ impl QueryValidator {
         }
 
         Self::validate_select(&query.select, config)?;
-        Self::validate_compound_operands(query, config)
-    }
-
-    /// Validates each later operand of a compound as the SELECT it is, then
-    /// refuses (`V019`) a compound one of whose operands is an aggregation
-    /// ([`SelectStatement::is_aggregation_query`]): an aggregate's rows are
-    /// no points for the compound to combine, and the aggregate engine runs
-    /// one SELECT — routed there, a compound used to answer for its first
-    /// operand alone and drop the others. One rule for every entry point
-    /// that validates, `execute_query` and `execute_aggregate` alike.
-    ///
-    /// [`SelectStatement::is_aggregation_query`]: super::SelectStatement::is_aggregation_query
-    fn validate_compound_operands(
-        query: &Query,
-        config: &ValidationConfig,
-    ) -> Result<(), ValidationError> {
-        let Some(compound) = &query.compound else {
-            return Ok(());
-        };
-        let rest = compound.operations.iter().map(|(_, select)| select);
-        for select in rest.clone() {
-            Self::validate_select(select, config)?;
-        }
-        if !std::iter::once(&query.select)
-            .chain(rest)
-            .any(super::SelectStatement::is_aggregation_query)
-        {
-            return Ok(());
-        }
-        Err(ValidationError::new(
-            ValidationErrorKind::CompoundAggregation,
-            None,
-            "UNION / INTERSECT / EXCEPT",
-            "an aggregation (COUNT, SUM, AVG, MIN, MAX or GROUP BY) cannot be an operand of a \
-             compound query: run each aggregate as its own statement",
-        ))
+        super::validation_compound::validate_compound_operands(query, config)
     }
 
     /// Validates a bare MATCH clause: the rules [`validate`](Self::validate)
@@ -152,18 +76,17 @@ impl QueryValidator {
     /// an `ORDER BY` the MATCH executor cannot sort by (the rule lives in
     /// `validation_match_order.rs`).
     pub fn validate_match_clause(clause: &super::MatchClause) -> Result<(), ValidationError> {
-        validate_limit(clause.return_clause.limit)?;
+        super::validation_limit::validate_limit(clause.return_clause.limit)?;
         super::validation_match_order::validate_match_order_by(clause)
     }
 
     /// Validates a single SELECT statement (main or compound operand): its
     /// `LIMIT` against the ceiling, then its clauses.
-    fn validate_select(
+    pub(super) fn validate_select(
         stmt: &super::ast::SelectStatement,
         config: &ValidationConfig,
     ) -> Result<(), ValidationError> {
-        validate_limit(stmt.limit)?;
-        validate_page_depth(stmt.offset, stmt.limit)?;
+        super::validation_limit::validate_select_window(stmt)?;
         Self::validate_select_clauses(stmt, config)
     }
 
