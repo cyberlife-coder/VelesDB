@@ -233,8 +233,8 @@ STAMP_SHAPES: "dict[str, StampShape]" = {
             dated=True, swept=True,
         ),
         # `applies to vN.x (workspace X.Y.Z)`: the workspace version, and the
-        # major it names, written at the major of the release.
-        stamp_shape("workspace_stamp", WORKSPACE, r"\bworkspace\s+{V}", "`workspace X.Y.Z` doc stamp", "(workspace {V})", swept=True),
+        # major it names, written at the major of the release; each in any case.
+        stamp_shape("workspace_stamp", WORKSPACE, r"(?i)\bworkspace\s+{V}", "`workspace X.Y.Z` doc stamp, in any case", "(workspace {V})", swept=True),
         stamp_shape(
             "workspace_major", WORKSPACE, r"(?i)\bapplies to v(?P<version>\d+)\.x(?=[ \t]*\(workspace\b)",
             "`applies to vN.x (workspace ...)` major", "applies to v{V}.x (workspace 1.0.0)", swept=True, exact=False,
@@ -469,10 +469,10 @@ def _reads(claim: VersionClaim, kind: str, stamps_only: bool) -> bool:
 
 #: A version as the readers take it: its release parts (`X.Y.Z`, or the
 #: `X.Y` / `X` a dependency pin or a container tag names), then a PEP 440
-#: label (`.postN`, `.devN`, `aN`, `bN`, `rcN`, `+local`) or a semver one
-#: (`-rc.1`, `+build`).
+#: label in any case (`.postN`, `.devN`, `aN`, `bN`, `rcN`, `+local`;
+#: `.POST1` normalizes to `.post1`) or a semver one (`-rc.1`, `+build`).
 RELEASE_RE = re.compile(
-    r"(?P<release>\d+(?:\.\d+){0,2})"
+    r"(?i)(?P<release>\d+(?:\.\d+){0,2})"
     r"(?:(?:\.?(?:post|dev|a|b|rc)\d+)*(?:\+[\w.]+)?|-[0-9A-Za-z.-]+(?:\+[0-9A-Za-z.-]+)?)"
 )
 

@@ -310,7 +310,7 @@ def claim_matches(text: str, claim, rel: str = "") -> "list[re.Match[str]]":
     return [
         m
         for m in claims.claim_matches(claim, text, rel)
-        if not claims.claim_is_historical(claim, text, m, rel)
+        if not claims.claim_is_historical(claim, text, m, rel) and getattr(m, "writable", True)
     ]
 
 
@@ -500,7 +500,7 @@ def _bump_pins(kind: str, script: bool = False) -> "Callable[[str, _Bump], tuple
     on a page, or in a whole script: the install reader's own spans."""
     def rewrite(text: str, bump: _Bump) -> "tuple[str, int]":
         pins = [pin for pin in load_claims().install_pins(text, script) if pin.kind == kind and pin.train == load_claims().WORKSPACE]
-        current = [pin for pin in pins if load_claims().stamp_is_current(text, pin, bump.path)]
+        current = [pin for pin in pins if pin.writable and load_claims().stamp_is_current(text, pin, bump.path)]
         for pin in reversed(current):
             start, end = pin.span("version")
             text = text[:start] + load_claims().written_version(pin.group("version"), bump.ver) + text[end:]

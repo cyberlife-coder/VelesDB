@@ -13,11 +13,13 @@ pattern over its text. What it reads, exactly:
   `uv tool install`. Each requirement `<package>[extras]==X` (or `===X`, and
   `<package>@X` for `uv tool install`) it names is a pin, whatever its
   position and whatever options stand before it; a post-, dev- or
-  pre-release and a local label (`X.post1`, `X+local`) are part of the
-  version, compared whole. `~=X`, `>=X` and any other specifier is a floor
+  pre-release and a local label (`X.post1`, `X+local`, in any case:
+  `X.POST1`) are part of the version, compared whole. `~=X`, `>=X` and any other specifier is a floor
   or a range, not a pin, and is not read;
 * a crate install, `cargo install`, `cargo binstall` or `cargo add`:
-  `<crate>@X` for each crate of a train it names, and `--version X` (or
+  `<crate>@X` (or `<crate>@=X`, and a semver pre-release or build label,
+  `@X-rc.1`, part of the version, compared whole) for each crate of a
+  train it names, and `--version X` (or
   `--version=X`, `--vers`, and `--version =X` with the requirement's `=`
   operator) only when every crate it names is a crate of one train. The
   crates are its words less its options and their values (`--features
@@ -31,7 +33,10 @@ pattern over its text. What it reads, exactly:
   code: the tag of each image of `IMAGES` it names, matched by its exact
   name: `X.Y.Z`, or the `X.Y` release line, which agrees with every release
   it is a prefix of (`Pin.exact` is False); a suffix after it (`-alpine`)
-  is kept by the release.
+  is kept by the release. A tag a digest follows (`:X.Y.Z@sha256:…`) is
+  read, so a stale or a future one is refused, and written by no release
+  (`Pin.writable` is False): the digest of the image it would name is not
+  known before that image is built, so a person moves both.
 
 The train of a pin is its package's: `velesdb-memory`, its Node addon
 `velesdb-node` and the npm `@wiscale/velesdb-memory-node` version with the
@@ -43,8 +48,8 @@ item. Text after the closing backtick of a command is not read: `` `pip
 install velesdb==X` or later `` pins X. Not read: a requirement split
 around its `==` (`velesdb == X`), a range or a floor (`--version ^X`,
 `velesdb>=X`), a major alone (a `:8` tag, `<crate>@8`: it agrees with every
-release of that major, so it names none), an image by `@sha256:` digest (no
-version to compare), a command built from variables, a requirements file,
+release of that major, so it names none), an image named by its `@sha256:`
+digest alone (`velesdb@sha256:…`: no version to compare), a command built from variables, a requirements file,
 an install command outside code, and an image under another name (a local
 build tagged `velesdb:X`, a mirror).
 """
@@ -83,8 +88,12 @@ PYTHON_VERSION = r"(\d+\.\d+\.\d+(?:\.?(?:post|dev|a|b|rc)\d+)*(?:\+[\w.]+)?)"
 REQUIREMENT_RE = re.compile(r"(?i)" + PACKAGE + r"(?:\[[^\]]*\])?===?" + PYTHON_VERSION)
 #: `uv tool install` also takes `<package>@X`.
 TOOL_REQUIREMENT_RE = re.compile(r"(?i)" + PACKAGE + r"(?:\[[^\]]*\])?(?:===?|@)" + PYTHON_VERSION)
-#: A crate's `@X.Y.Z`, or its `@X.Y` release line (a prefix).
-CRATE_RE = re.compile(r"(?P<name>velesdb-[\w-]+|tauri-plugin-velesdb)(?:@(\d+\.\d+(?:\.\d+)?))?")
+#: A crate's `@X.Y.Z` (a semver pre-release or build label part of it), or
+#: its `@X.Y` release line (a prefix), each with the `=` operator or none.
+CRATE_RE = re.compile(
+    r"(?P<name>velesdb-[\w-]+|tauri-plugin-velesdb)"
+    r"(?:@=?(?P<version>\d+\.\d+(?:\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)?))?"
+)
 #: The crates and the npm packages that version with the memory crate.
 MEMORY_PACKAGES = frozenset({"velesdb-memory", "velesdb-node", "velesdb-memory-node"})
 NPM_RE = re.compile(r"@wiscale/(?P<name>[\w.-]*velesdb[\w.-]*)@" + VERSION)
@@ -93,10 +102,11 @@ VERSION_OPTION_RE = re.compile(r"--vers(?:ion)?(?:==?" + VERSION + r")?")
 OPTION_VALUE_RE = re.compile(r"=?" + VERSION)
 #: The images the workspace publishes or is pulled as, by their exact name.
 IMAGES = ("ghcr.io/cyberlife-coder/velesdb", "velesdb/velesdb", "docker.io/velesdb/velesdb")
-#: An image tag: the release (`X.Y.Z`) or its `X.Y` line, and a suffix
-#: (`-alpine`) the release keeps.
+#: An image tag: the release (`X.Y.Z`) or its `X.Y` line, a suffix
+#: (`-alpine`) the release keeps, and a digest after it (`@sha256:…`).
 IMAGE_RE = re.compile(
     "(?:" + "|".join(re.escape(image) for image in IMAGES) + r"):(\d+\.\d+(?:\.\d+)?)(?:-[\w.-]+)?"
+    r"(?P<digest>@sha256:[0-9a-fA-F]+)?"
 )
 #: The options of `cargo install` that take the next word as their value.
 CARGO_VALUE_OPTIONS = frozenset(
@@ -131,6 +141,9 @@ class Pin:
         self.exact = version.count(".") >= 2
         #: The kind of command that pins it: `pip`, `crate`, `npm` or `image`.
         self.kind = ""
+        #: False for a tag a digest follows: no release knows the digest of
+        #: the image it would name, so none writes it.
+        self.writable = True
 
     def span(self, group: "int | str" = 0) -> "tuple[int, int]":
         return self._spans[1 if group == "version" else group]
@@ -237,7 +250,7 @@ def _one_train(named: "list[tuple[Word, re.Match[str] | None]]") -> "str | None"
 def _crates(text: str, words: "list[Word]") -> "Iterator[Pin]":
     """`<crate>@X` of each crate of a train, and `--version X` when every crate the command names is of one train."""
     named = [(word, CRATE_RE.fullmatch(word.value)) for word in _positional(words)]
-    yield from (_pin(text, word, m.group(2), train_of(m.group("name"))) for word, m in named if m and m.group(2))
+    yield from (_pin(text, word, m.group("version"), train_of(m.group("name"))) for word, m in named if m and m.group("version"))
     train = _one_train(named)
     if train:
         yield from _crate_option(text, words, train)
@@ -254,7 +267,9 @@ def _images(text: str, words: "list[Word]") -> "Iterator[Pin]":
     for word in words:
         m = IMAGE_RE.fullmatch(word.value)
         if m:
-            yield _pin(text, word, m.group(1))
+            pin = _pin(text, word, m.group(1))
+            pin.writable = not m.group("digest")
+            yield pin
 
 
 READERS = {"pip": _requirements, "tool": _tool, "crate": _crates, "npm": _npm, "image": _images, "compose": _images}

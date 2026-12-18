@@ -61,16 +61,20 @@ the number of places it changed:
   command in code is read as a command, token by token
   ([`scripts/doc_install_pins.py`](../../scripts/doc_install_pins.py)): every
   requirement it pins (`velesdb[all]==X`, a second package, `X.post1` and
-  `X+local` current only when whole, ordered on their release parts by the
+  `X+local` in any case current only when whole, ordered on their release parts by the
   one comparison of `doc_version_claims.release_parts`), each `crate@X` of `cargo install`, `binstall`
-  or `add` (`crate@X.Y` a release line, read as a prefix), the crate
+  or `add` (`crate@=X` too, a pre-release `crate@X-rc.1` compared whole,
+  `crate@X.Y` a release line, read as a prefix), the crate
   version `--version` (or `--version =X`) gives the crates of one train,
   each `@wiscale/<package>@X` of `npm install`, `pnpm add`, `yarn add` or
   `npx`, the tag of each declared image a container pull or run, or a
   compose file's `image:` key in code, names (`X.Y.Z`, or the `X.Y` release
   line read as a prefix and written at its precision; a `-suffix` is
-  kept). A `@sha256:` digest, a major alone (`:8`, `crate@8`) and a range
-  are not pins.
+  kept). A tag a digest follows (`:X.Y.Z@sha256:…`) is read and refused
+  when stale or future, and written by no release: the digest of the image
+  it would name is not known before that image is built, so a person moves
+  both. An image named by its digest alone, a major alone (`:8`,
+  `crate@8`) and a range are not pins.
   `check-version-sync.py` reads the `X.Y.Z` tags only. A command continues
   across a `\` before LF or CRLF, a fence may open in a blockquote or a
   list item, and the floor grammar of a stamp or a pin stops at the closing
@@ -158,7 +162,7 @@ header of each train (right after its date: `(vX.Y.Z` or `VelesDB
 vX.Y.Z` for the workspace, `velesdb-memory X.Y.Z` in that parenthesis for
 the memory crate; a version later on the line is no header; the release
 dates the line it moves), the `workspace X.Y.Z` stamp and the `applies to vN.x` major before
-it (a major alone, read as a prefix), and the
+it (a major alone, read as a prefix; each in any case), and the
 `velesdb-memory-vX.Y.Z` tag where a reader is told to fetch it, in code
 only (a fenced block or an inline span): a `git` command that checks the
 tag out, switches to it, clones, fetches it or adds a worktree on it

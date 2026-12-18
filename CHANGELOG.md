@@ -1737,20 +1737,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`scripts/doc_install_pins.py`): `pip`, `python -m pip`, `uv pip`,
   `pipx`, `uv add` and `uv tool install` (`pkg@X.Y.Z` too) with a quoted
   requirement, extras (`velesdb[server]==X.Y.Z`), flags or a second
-  package, a post-release or local label (`X.Y.Z.post1`, `X.Y.Z+local`)
-  part of the version (current only when it is the version, ordered on its
+  package, a post-release or local label (`X.Y.Z.post1`, `X.Y.Z+local`,
+  in any case) part of the version (current only when it is the version, ordered on its
   release parts: `8.2.0.post1` is not after 8.2.0; one comparison,
   `doc_version_claims.release_parts`, serves every tool, and a value with
   no release parts is refused by name, never a traceback); `cargo install`, `cargo binstall` and
-  `cargo add` with `crate@X.Y.Z` (or `crate@X.Y`, a release line read as a
-  prefix), or `--version` anywhere (`--version =X.Y.Z` too) when every
+  `cargo add` with `crate@X.Y.Z` (`crate@=X.Y.Z` too, a pre-release
+  `crate@X.Y.Z-rc.1` part of the version; or `crate@X.Y`, a release line
+  read as a prefix), or `--version` anywhere (`--version =X.Y.Z` too) when every
   crate it names is of one train; `npm install`, `pnpm add`, `yarn add`
   and `npx` of `@wiscale/<package>@X.Y.Z`; `docker` or `podman`
   `pull`/`run` (`container run` too), and a compose file's `image:` key in
   code, of a declared image, matched by its exact name, at `X.Y.Z` or at
   its `X.Y` release line (read as a prefix, written at its precision), a
-  suffix such as `-alpine` kept. An image by `@sha256:` digest, a
-  major-only tag (`:8`) or crate requirement (`@8`) and a range
+  suffix such as `-alpine` kept, and a tag a digest follows
+  (`:X.Y.Z@sha256:…`), refused when stale or future and written by no
+  release, which cannot know the digest of the image it would name. An
+  image named by its digest alone, a major-only tag (`:8`) or crate requirement (`@8`) and a range
   (`--version ^X`) name no release and are not pins. A command continues across a `\` before LF or CRLF, and
   a fence may open in a blockquote or a list item. A `~=` or `>=`
   specifier is a floor, not a pin, and the floor grammar of a stamp or a
@@ -1772,7 +1775,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   date, dated by the release on the line it moves, read on every page the
   sweep reads, a target or not) and the `applies to vN.x (workspace X.Y.Z)` stamp
   (`workspace_stamp`, and `workspace_major` for the major, read as a
-  prefix) are shapes of that table too: the version-sync check and the
+  prefix; each in any case, `Workspace X.Y.Z` too) are shapes of that table too: the version-sync check and the
   bumper read and write them there, with no locator or substitution of
   their own. Both bumpers write every shape of their train;
   `check-version-sync.py` reads every shape but the two memory sweeps
