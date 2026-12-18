@@ -241,6 +241,14 @@ impl ParsedQuery {
         self.inner.is_dml_write()
     }
 
+    /// Check if this is a `SELECT EDGES` statement: a read of a graph's
+    /// edges, which `isDml` is false for (core's
+    /// `Query::is_select_edges_query`).
+    #[wasm_bindgen(getter, js_name = isSelectEdges)]
+    pub fn is_select_edges(&self) -> bool {
+        self.inner.is_select_edges_query()
+    }
+
     /// Every collection the statement reads rows from, on the engine's own
     /// parse (core's `Query::read_collections`): the `FROM` of the statement
     /// and of every compound operand, each `JOIN`'s table, every scalar

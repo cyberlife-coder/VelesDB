@@ -284,3 +284,15 @@ fn test_select_edges_is_no_dml() {
     }
     assert!(parsed("DELETE FROM own WHERE id = 1").is_dml());
 }
+
+// ParsedQuery.isSelectEdges — core's `Query::is_select_edges_query`: how a
+// JS caller finds the `SELECT EDGES` read now that `isDml` is false for it.
+#[test]
+fn test_select_edges_has_its_own_getter() {
+    for sql in ["SELECT EDGES FROM own", "SELECTEDGES FROM own"] {
+        assert!(parsed(sql).is_select_edges(), "{sql}");
+    }
+    for sql in ["SELECT * FROM own", "DELETE EDGE 7 FROM own"] {
+        assert!(!parsed(sql).is_select_edges(), "{sql}");
+    }
+}

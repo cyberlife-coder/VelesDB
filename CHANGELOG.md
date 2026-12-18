@@ -1501,6 +1501,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Python: `ParsedStatement.is_aggregation()`, core's aggregation verdict**
+  (python, 2026-12-18). Core's `Query::is_aggregation` — the test
+  `Database.execute_query` refuses an aggregation by and every surface
+  routes one to the aggregate engine by — is a method on the parsed
+  statement, with its stub: `COUNT` / `SUM` / `AVG` / `MIN` / `MAX`, a
+  `GROUP BY` or a `HAVING` is one; a column named `count`, an aggregate in
+  a subquery only, a vector `GROUP BY` over a `NEAR` search (it groups
+  search hits) and a `MATCH … RETURN count(…)` are not. WASM's
+  `ParsedQuery.isAggregation` reads the same verdict.
+
 - **`velesql::{parse_projection_item, ProjectionItem, parse_property_path}`** (#2797):
   the MATCH RETURN item parser is also exported from `velesdb_core::velesql`,
   and builds without `persistence`, so the WASM executor projects RETURN
