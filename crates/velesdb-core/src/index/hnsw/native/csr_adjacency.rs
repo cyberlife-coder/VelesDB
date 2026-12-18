@@ -44,19 +44,25 @@
 //! the slots up to the highest one ever given a non-empty list, never the
 //! capacity the base layer is presized to. Liveness follows content, not
 //! calls: a write that leaves an empty list empty changes nothing and
-//! stamps nothing. A build copies exactly the live slots, so each
-//! O(live + E) rebuild is preceded by Ω(live) distinct node writes and total
-//! rebuild work stays linear in the writes — Overmars's global rebuilding
-//! (see `docs/decisions/hnsw-csr-amortized-rebuild.md`). The end of
-//! `insert_batch_parallel` applies the same threshold, so a bulk load
+//! stamps nothing. A build copies exactly the live slots, so each published
+//! O(live + E) rebuild is preceded by Ω(live) distinct dirtied nodes and the
+//! published rebuild work stays linear in them — Overmars's global
+//! rebuilding (see `docs/decisions/hnsw-csr-amortized-rebuild.md`). The end
+//! of `insert_batch_parallel` applies the same threshold, so a bulk load
 //! publishes its snapshot there and a small batch into a large graph pays
-//! nothing. A build that fails on a contended list leaves the next attempt
-//! to another `due` worth of writes or [`CSR_RETRY_AFTER_REFRESHES`]
-//! refreshes, whichever comes first, never to the very next search. A build
-//! that can never succeed — an id past `u32`, or no epoch left — stops the
-//! attempts until the next reset. A forced rebuild runs only where the
-//! caller already pays O(N + E) itself: `remap_ids` and graph load, which
-//! both first reset the epochs and stamps under exclusive access.
+//! nothing.
+//!
+//! An attempt abandoned on a contended list has copied at most
+//! O(live + E) too, and it is not paid for by its writes: their count goes
+//! back for the next attempt. What bounds it is the backoff: after one, the
+//! next attempt waits for another threshold's worth of dirtied nodes or
+//! [`CSR_RETRY_AFTER_REFRESHES`] refreshes, whichever comes first, so there
+//! is at most one abandoned attempt per window, never one per search. An
+//! attempt that can never succeed — an id past `u32`, or no epoch left —
+//! stops the attempts until the next reset; the lock path serves. A forced
+//! rebuild runs only where the caller already pays O(N + E) itself:
+//! `remap_ids` and graph load, which both first reset the epochs and stamps
+//! under exclusive access.
 //!
 //! Stamps are allocated in chunks of [`STAMP_CHUNK`] nodes on a chunk's first
 //! write, so their memory follows the live nodes too. Anchors stay out of the
@@ -116,8 +122,8 @@ pub(crate) struct CsrAdjacency {
 
 impl CsrAdjacency {
     /// Flattens `lists` into one CSR snapshot of `epoch`. `observe` sees
-    /// each node once its list has been copied and released (a test seam;
-    /// production passes a no-op).
+    /// each node, and the length of its list, once that list has been
+    /// copied and released: the copy accounting, and a test seam.
     ///
     /// Every per-node lock is taken with `try_read`, never `read`: a build
     /// that *waits* on a neighbor list while the caller holds the `Layers`
@@ -130,21 +136,22 @@ impl CsrAdjacency {
     fn build(
         lists: &[RwLock<Vec<NodeId>>],
         epoch: u32,
-        mut observe: impl FnMut(NodeId),
+        mut observe: impl FnMut(NodeId, usize),
     ) -> Result<Self, BuildError> {
         let mut offsets = Vec::with_capacity(lists.len() + 1);
         let mut neighbors = Vec::new();
         offsets.push(0u32);
         for (node, lock) in lists.iter().enumerate() {
-            {
+            let copied = {
                 let list = lock.try_read().ok_or(BuildError::Contended)?;
                 neighbors.reserve(list.len());
                 for &id in list.iter() {
                     neighbors.push(u32::try_from(id).map_err(|_| BuildError::Overflow)?);
                 }
-            }
+                list.len()
+            };
             offsets.push(u32::try_from(neighbors.len()).map_err(|_| BuildError::Overflow)?);
-            observe(node);
+            observe(node, copied);
         }
         Ok(Self {
             offsets,
@@ -161,12 +168,6 @@ impl CsrAdjacency {
         let &start = self.offsets.get(node)?;
         let &end = self.offsets.get(node + 1)?;
         Some(&self.neighbors[start as usize..end as usize])
-    }
-
-    /// Slots the build copied: offsets plus neighbor ids.
-    #[cfg(test)]
-    fn slots(&self) -> u64 {
-        (self.offsets.len() + self.neighbors.len()) as u64
     }
 }
 
@@ -248,10 +249,13 @@ impl NeighborSlice<'_> {
 pub(crate) struct CsrStats {
     /// Snapshots published.
     pub(crate) builds: u64,
-    /// Slots copied by all of them (offsets plus neighbor ids).
+    /// Slots copied by every attempt, published or abandoned (offsets
+    /// plus neighbor ids).
     pub(crate) work: u64,
     /// Writes stamped on a node.
     pub(crate) writes: u64,
+    /// Distinct nodes dirtied: the writes that brought a rebuild closer.
+    pub(crate) dirtied: u64,
     /// Builds started, published or not.
     pub(crate) attempts: u64,
 }
@@ -282,6 +286,7 @@ struct StatCounters {
     builds: AtomicU64,
     work: AtomicU64,
     writes: AtomicU64,
+    dirtied: AtomicU64,
     attempts: AtomicU64,
 }
 
@@ -407,6 +412,8 @@ impl CsrState {
         let epoch = self.epoch.load(Ordering::Acquire);
         if stamp.swap(epoch, Ordering::AcqRel) < epoch {
             self.dirty_nodes.fetch_add(1, Ordering::Relaxed);
+            #[cfg(test)]
+            self.stats.dirtied.fetch_add(1, Ordering::Relaxed);
         }
         #[cfg(test)]
         self.stats.writes.fetch_add(1, Ordering::Relaxed);
@@ -476,23 +483,33 @@ impl CsrState {
     }
 
     /// [`Self::rebuild`], with `observe` called after each list is copied.
-    fn rebuild_observed(&self, lists: &[RwLock<Vec<NodeId>>], observe: impl FnMut(NodeId)) -> bool {
+    fn rebuild_observed(
+        &self,
+        lists: &[RwLock<Vec<NodeId>>],
+        mut observe: impl FnMut(NodeId),
+    ) -> bool {
         let Some(guard) = self.build.try_lock() else {
             return false;
         };
         if self.stopped.load(Ordering::Acquire) {
             return false;
         }
-        #[cfg(test)]
-        self.stats.attempts.fetch_add(1, Ordering::Relaxed);
         // The count is taken before the epoch opens: a write in between
         // stamps the old epoch, so it is counted toward the next build
         // rather than lost with this one.
         let dirty = self.dirty_nodes.swap(0, Ordering::AcqRel);
+        // Slots copied, published or not: the leading offset, then one
+        // offset and the neighbor ids per node read.
+        let mut copied = 0_u64;
         let built = self.open_epoch().and_then(|epoch| {
+            copied = 1;
             let live = self.live.load(Ordering::Acquire).min(lists.len());
-            CsrAdjacency::build(&lists[..live], epoch, observe)
+            CsrAdjacency::build(&lists[..live], epoch, |node, len| {
+                copied += 1 + len as u64;
+                observe(node);
+            })
         });
+        self.record_attempt(copied);
         let published = match built {
             Ok(snapshot) => {
                 self.publish(snapshot);
@@ -518,6 +535,19 @@ impl CsrState {
             .map_err(|_| BuildError::Exhausted)
     }
 
+    /// Counts an attempt and the slots it copied, published or abandoned
+    /// (tests).
+    #[inline]
+    fn record_attempt(&self, copied: u64) {
+        #[cfg(test)]
+        {
+            self.stats.attempts.fetch_add(1, Ordering::Relaxed);
+            self.stats.work.fetch_add(copied, Ordering::Relaxed);
+        }
+        #[cfg(not(test))]
+        let _ = (self, copied);
+    }
+
     /// A build failed: its dirty count goes back once, and the next attempt
     /// waits — for more writes or refreshes after contention, for a reset
     /// when no build can succeed.
@@ -536,12 +566,7 @@ impl CsrState {
     /// Publishes a snapshot built under the epoch [`Self::open_epoch`] gave.
     fn publish(&self, snapshot: CsrAdjacency) {
         #[cfg(test)]
-        {
-            self.stats.builds.fetch_add(1, Ordering::Relaxed);
-            self.stats
-                .work
-                .fetch_add(snapshot.slots(), Ordering::Relaxed);
-        }
+        self.stats.builds.fetch_add(1, Ordering::Relaxed);
         self.retry_dirty.store(0, Ordering::Relaxed);
         self.retry_skip.store(0, Ordering::Relaxed);
         self.snapshot.store(Some(Arc::new(snapshot)));
@@ -580,6 +605,7 @@ impl CsrState {
             builds: self.stats.builds.load(Ordering::Relaxed),
             work: self.stats.work.load(Ordering::Relaxed),
             writes: self.stats.writes.load(Ordering::Relaxed),
+            dirtied: self.stats.dirtied.load(Ordering::Relaxed),
             attempts: self.stats.attempts.load(Ordering::Relaxed),
         }
     }

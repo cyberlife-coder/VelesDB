@@ -1358,15 +1358,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   since the last build reach an eighth of the live nodes (those holding a
   neighbour list, not the capacity the index is presized to — a reloaded
   index included, whose file holds every presized slot), and so does the end
-  of a batch insert, so the total rebuild work stays linear in the writes and
-  a build copies only the live nodes. Whether a read may use the snapshot is
-  now decided node by node, by an epoch stamp each write leaves under its
-  list lock, and every build attempt opens its own epoch, so the nodes
-  written around one abandoned on a contended list are served by the next;
-  this also closes a race in which a write landing between a rebuild's read
-  of its list and the publish was marked clean while missing from the
-  snapshot. Search results and the persisted format are unchanged. Decision
-  note: `docs/decisions/hnsw-csr-amortized-rebuild.md`.
+  of a batch insert, so the published rebuild work stays linear in the
+  distinct nodes written and a build copies only the live nodes; a build
+  abandoned on a contended list backs off, so at most one is abandoned per
+  window. Whether a read may use the snapshot is now decided node by node,
+  by an epoch stamp each write leaves under its list lock, and every build
+  attempt opens its own epoch, so the nodes written around an abandoned one
+  are served by the next; this also closes a race in which a write landing
+  between a rebuild's read of its list and the publish was marked clean
+  while missing from the snapshot. Search results and the persisted format
+  are unchanged. Decision note:
+  `docs/decisions/hnsw-csr-amortized-rebuild.md`.
 
 - **A vector write behind an unreplayable WAL survives the next open** (core,
   2026-12-13). A `vectors.wal` in which the scan from its first byte

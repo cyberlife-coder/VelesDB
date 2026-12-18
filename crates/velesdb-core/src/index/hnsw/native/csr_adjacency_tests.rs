@@ -207,6 +207,12 @@ fn nodes_written_after_a_contended_build_are_served_by_the_next_due_one() {
     state.refresh(&lists);
     drop(held);
     assert_eq!((state.stats().attempts, state.stats().builds), (1, 0));
+    // The leading offset, then an offset and one id for each of nodes 0..5.
+    assert_eq!(
+        state.stats().work,
+        11,
+        "the abandoned attempt's copy went uncounted"
+    );
 
     // Every node is written again between the abandoned attempt and the
     // next one: a retry that reused the abandoned epoch stamped them all

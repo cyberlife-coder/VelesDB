@@ -46,28 +46,32 @@ list lock after the build had opened that epoch and released the list.
   proportional to its size keeps the total rebuild work linear in the
   updates: Overmars's global rebuilding. (Bentley and Saxe's logarithmic
   method, which splits the structure into geometrically sized parts, is not
-  what is done here: there is one snapshot.) Each rebuild waits for
+  what is done here: there is one snapshot.) Each published rebuild waits for
   `live / 8` distinct dirtied nodes (`CSR_REBUILD_DIRTY_DIVISOR`, floored at
   `CSR_REBUILD_MIN_DIRTY`) and copies only the `live` slots, so it copies at
-  most `(1 + max degree) * 9` slots per write that caused it — and the first
-  build of a presized layer costs O(live + E), not O(capacity). Measuring the
-  presized slot count instead would set the threshold at an eighth of the
-  capacity and freeze the snapshot of any graph below it. `live` is derived
-  from content: a graph load writes every presized slot back, the empty ones
-  included, then resets the CSR state over the nodes its lists actually hold
-  before it builds, as `remap_ids` does.
-- A build abandoned on a contended list puts its dirty count back once; the
-  next attempt waits for another threshold's worth of dirtied nodes or a
-  bounded number of refreshes, so a busy writer does not turn every search
-  into a failed O(live) copy. Every attempt opens its own epoch, published or
-  abandoned: a node written after an abandoned attempt carries that
-  attempt's epoch, older than the next one's, so the next published build
-  serves it. (Reusing the abandoned epoch instead would publish the snapshot
-  under the very epoch those writes were stamped with, and serve none of
-  them until the following build.) A build that cannot succeed (an id past
-  `u32`, no epoch left) stops the attempts and leaves every read to the lock
-  path; `remap_ids` and graph load reset the epochs and stamps under
-  exclusive access, so a reordered or reloaded graph builds again.
+  most `(1 + max degree) * 9` slots per distinct dirtied node that caused it
+  — and the first build of a presized layer costs O(live + E), not
+  O(capacity). Measuring the presized slot count instead would set the
+  threshold at an eighth of the capacity and freeze the snapshot of any graph
+  below it. `live` is derived from content: a graph load writes every presized
+  slot back, the empty ones included, then resets the CSR state over the
+  nodes its lists actually hold before it builds, as `remap_ids` does.
+- A build abandoned on a contended list puts its dirty count back once. Its
+  copy is not paid for by those writes — they still count toward the next
+  attempt — so the bound above covers published builds only. The abandoned
+  ones are bounded by the backoff instead: the next attempt waits for another
+  threshold's worth of dirtied nodes or a bounded number of refreshes, so
+  there is at most one abandoned attempt per window, each copying at most
+  O(live + E), and a busy writer does not turn every search into a failed
+  copy. Every attempt opens its own epoch, published or abandoned: a node
+  written after an abandoned attempt carries that attempt's epoch, older than
+  the next one's, so the next published build serves it. (Reusing the
+  abandoned epoch instead would publish the snapshot under the very epoch
+  those writes were stamped with, and serve none of them until the following
+  build.) A build that cannot succeed (an id past `u32`, no epoch left)
+  stops the attempts and leaves every read to the lock path; `remap_ids`
+  and graph load reset the epochs and stamps under exclusive access, so a
+  reordered or reloaded graph builds again.
 
 **What it costs.** Four bytes per live base-layer node for the stamp,
 allocated by chunk on a chunk's first write — a chunk no non-empty list ever
@@ -79,17 +83,18 @@ run reads its new nodes through their locks, as every read did before #2674.
 
 **Evidence.** `index/hnsw/native/graph/csr_freshness_tests.rs`: sequential
 inserts perform no rebuild; with a search after every insert the rebuild work
-stays under the bound above; snapshot reads equal the locked lists under
-interleaved and concurrent inserts and searches, and after a reorder; a graph
-presized for 100 000 or 2 000 000 nodes keeps at least seven eighths of its
-populated nodes on the snapshot. `index/hnsw/index/csr_refresh_tests.rs` pins
-the refresh at the end of every batch, at each search entry and on load; that
-a reloaded presized index derives `live`, its stamps and its first build from
-its real nodes; and that read-only searches after an ingest raced by a
-searcher serve seven eighths of the nodes.
-`index/hnsw/native/csr_adjacency_tests.rs` replays the publish race step by
-step, pins that nodes written after an abandoned attempt are served by the
-next one, and pins the retry, overflow and reset paths.
+stays under the bound above, per distinct dirtied node and counting every
+attempt; snapshot reads equal the locked lists under interleaved and
+concurrent inserts and searches, and after a reorder; a graph presized for
+100 000 or 2 000 000 nodes keeps at least seven eighths of its populated nodes
+on the snapshot. `index/hnsw/index/csr_refresh_tests.rs` pins the refresh at
+the end of every batch, at each search entry and on load; that a reloaded
+presized index derives `live`, its stamps and its first build from its real
+nodes; and that read-only searches after an ingest raced by a searcher serve
+seven eighths of the nodes. `index/hnsw/native/csr_adjacency_tests.rs`
+replays the publish race step by step, pins that nodes written after an
+abandoned attempt are served by the next one, and pins the retry, overflow
+and reset paths.
 
 **Sources.**
 

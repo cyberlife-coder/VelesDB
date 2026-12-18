@@ -119,13 +119,14 @@ fn interleaved_insert_and_search_rebuild_work_is_amortized() {
         stats.builds > 0,
         "no search ever built a snapshot: {stats:?}"
     );
-    // Each rebuild copies at most `(1 + max degree)` slots per node, and is
-    // preceded by at least `nodes / divisor` newly dirtied nodes, each one a
-    // recorded write: total work is linear in the writes.
-    let per_write = (1 + hnsw.max_connections_0 as u64) * (CSR_REBUILD_DIRTY_DIVISOR + 1);
+    // Each rebuild copies at most `1 + (1 + max degree)` slots per live
+    // node and is preceded by at least `live / divisor` distinct dirtied
+    // nodes: total work is linear in those, not merely in the raw writes.
+    let per_dirtied = (1 + hnsw.max_connections_0 as u64) * (CSR_REBUILD_DIRTY_DIVISOR + 1);
     assert!(
-        stats.work <= per_write * stats.writes + stats.builds,
-        "rebuild work is not amortized over the writes: {stats:?}, bound {per_write} per write"
+        stats.work <= per_dirtied * stats.dirtied + stats.builds,
+        "rebuild work is not amortized over the dirtied nodes: {stats:?}, \
+         bound {per_dirtied} per dirtied node"
     );
     assert!(stale_nodes(&hnsw).is_empty());
 }
