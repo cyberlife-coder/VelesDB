@@ -4,6 +4,7 @@ and the apply sequence."""
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -201,6 +202,27 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(data["mcpServers"]["velesdb-memory"]["url"], "https://127.0.0.1:18090/mcp")
         self.assertIn("other", data["mcpServers"])  # foreign entries preserved
         self.assertTrue(list(home.glob("mcp.json.bak.*")))  # backup kept
+
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_a_created_config_gets_the_user_s_normal_mode(self):
+        cfg = self._home() / "new" / "mcp.json"
+        old = os.umask(0o022)
+        try:
+            self.assertIn("wired http", self._wire(cfg))
+        finally:
+            os.umask(old)
+        self.assertEqual(cfg.stat().st_mode & 0o777, 0o644)
+
+    def test_only_the_newest_backup_is_kept(self):
+        home = self._home()
+        cfg = home / "mcp.json"
+        cfg.write_text('{"mcpServers": {}}', encoding="utf-8")
+        for port in (18091, 18092, 18093):
+            harness = {"name": "cursor", "kind": "mcp-json", "config": str(cfg), "installed": True}
+            mod.wire_harness(harness, "daemon", None, port, {}, dry=False)
+        backups = list(home.glob("mcp.json.bak.*"))
+        self.assertEqual(len(backups), 1, backups)
+        self.assertIn("18092", backups[0].read_text(encoding="utf-8"))
 
     def test_wiring_refuses_malformed(self):
         home = self._home()

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import glob
 import importlib.util
 import io
 import json
@@ -855,9 +856,10 @@ def config_write_refusal(path: Path) -> "str | None":
 
 def _atomic_write(path: Path, data: bytes, dry: bool, kind: str) -> "str | None":
     """Backup + unique tmp (mkstemp, O_EXCL, same dir) + fsync + os.replace +
-    post-write re-read through the reader. Preserves the original file mode;
-    refuses what config_write_refusal refuses. Returns an error string, or
-    None on success."""
+    post-write re-read through the reader. Preserves the original file mode
+    (a created config gets the user's normal one) and keeps only the newest
+    backup; refuses what config_write_refusal refuses. Returns an error
+    string, or None on success."""
     refusal = config_write_refusal(path)
     if refusal or dry:
         return refusal
@@ -869,19 +871,32 @@ def _atomic_write(path: Path, data: bytes, dry: bool, kind: str) -> "str | None"
         return failed
     # post-write validation: what landed on disk reads as the harness reads it
     err = _validate_written(path, kind)
-    return _restore_backup(path, backup, err) if err else None
+    if err:
+        return _restore_backup(path, backup, err)
+    _drop_older_backups(path, backup)
+    return None
 
 
-def _back_up(path: Path, backup: Path) -> "int | None":
-    """Copy PATH to BACKUP; the original file mode, or None when PATH is new."""
+def _drop_older_backups(path: Path, newest: Path) -> None:
+    """Delete PATH's backups but NEWEST: one rewire, one backup to go back to."""
+    for backup in path.parent.glob(glob.escape(path.name) + ".bak.*"):
+        if backup != newest and backup.is_file():
+            backup.unlink()
+
+
+def _back_up(path: Path, backup: Path) -> int:
+    """Copy PATH to BACKUP; the mode the rewrite gets: PATH's, or for a new
+    config the user's normal one (0666 less the umask)."""
     if not path.exists():
-        return None
+        umask = os.umask(0)
+        os.umask(umask)
+        return 0o666 & ~umask
     import stat as _stat
     shutil.copy2(path, backup)
     return _stat.S_IMODE(path.stat().st_mode)
 
 
-def _replace_through_tmp(path: Path, data: bytes, mode: "int | None") -> "str | None":
+def _replace_through_tmp(path: Path, data: bytes, mode: int) -> "str | None":
     """Write DATA to a unique temporary file beside PATH, fsync it, give it
     MODE and swap it in with os.replace. The error, or None."""
     fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
@@ -890,8 +905,7 @@ def _replace_through_tmp(path: Path, data: bytes, mode: "int | None") -> "str | 
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        if mode is not None:
-            os.chmod(tmp_name, mode)
+        os.chmod(tmp_name, mode)
         os.replace(tmp_name, path)
     except OSError as e:
         try:
