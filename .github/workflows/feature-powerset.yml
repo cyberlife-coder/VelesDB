@@ -38,7 +38,17 @@ env:
   RUSTUP_AUTO_INSTALL: "0"
 
 jobs:
+  # Skips every other job on a scheduled run whose commit the last scheduled
+  # run already passed (scripts/ci_schedule_skip.py owns the rule).
+  schedule-gate:
+    uses: ./.github/workflows/schedule-gate.yml
+    permissions:
+      actions: read
+      contents: read
+
   memory-powerset:
+    needs: schedule-gate
+    if: ${{ !cancelled() && needs.schedule-gate.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

@@ -56,8 +56,11 @@ python3 scripts/velesdb_install_wizard.py --json     # machine-readable plan
 
 The wizard detects the platform (macOS / Linux / Windows) and which agent
 harnesses are installed on the machine (Claude Code, Codex, Cursor, Cline,
-Zed, opencode, Claude Desktop, Windsurf, Devin, Vibe — config paths resolved
-per OS, `~` / `%APPDATA%` / `%USERPROFILE%`), checks whether the memory store
+Zed, opencode, Claude Desktop, Windsurf, Devin, Vibe — each config where that
+client reads it on the OS: `XDG_CONFIG_HOME`, `CODEX_HOME`,
+`OPENCODE_CONFIG_DIR` and `%APPDATA%` are honoured for the account running the
+wizard, an explicit `--home` derives every path from that home, and an
+existing `opencode.jsonc` is the config written), checks whether the memory store
 is currently **locked** by a live process (see below), and proposes the right
 mode: single-harness `stdio`, or one shared HTTPS `daemon` when several
 harnesses — or an already-running direct `velesdb-memory` — would otherwise
@@ -66,9 +69,13 @@ latest `velesdb-memory-v*` release archive (sha256-verified against its
 sidecar, `cargo install velesdb-memory` as fallback) before any harness is
 wired. In daemon mode `--apply` runs `scripts/install-memory-daemon.sh|.ps1`
 (launchd on macOS, a systemd user unit on Linux, a Scheduled Task on
-Windows) and only rewires the
-harnesses once `https://127.0.0.1:18090/health` answers. It then installs the
-skills and the [agent hooks](../../integrations/agent-hooks/README.md) —
+Windows) with `--no-wire` (`-NoWire`), so the wizard stays the only writer of
+the harness configs, and only rewires the harnesses once
+`https://127.0.0.1:18090/health` answers. Each harness gets the entry it
+reads, the one the daemon installer writes: Claude Desktop, which runs stdio
+servers only, the pinned `mcp-remote` bridge (it needs Node.js 20.18.1+, and
+is skipped with the reason without it), Windsurf a `serverUrl`, Devin a
+`url` with `transport: "http"`, Cline `type: "streamableHttp"`, Cursor a `url`. It then installs the skills and the [agent hooks](../../integrations/agent-hooks/README.md) —
 working-context load/save, recall-before-edit and the context compiler — for
 every installed harness that has them (Claude Code, Codex, Windsurf, Devin),
 after checking `bash` and `jq`: without them it installs no hook and says
@@ -89,8 +96,9 @@ carry `VELESDB_MEMORY_EMBEDDER`/`_MODEL`; the daemon installer gets
 `--ollama-url` (or the `VELESDB_MEMORY_EMBEDDER_URL` the server reads), an
 http(s) URL with a host; anything else is refused. A
 rewired stdio entry keeps every variable the wizard does not own — an
-extractor, a TTL, a log filter — and its arguments. Every config write is backed up and
-atomic (unique tmp + rename + post-write validation, original file mode kept,
+extractor, a TTL, a log filter — and its arguments. Every config write is backed up
+(`<config>.velesdb-wizard.bak.<ns>`, the newest kept; no other backup is
+touched) and atomic (unique tmp + rename + post-write validation, original file mode kept,
 symlinks refused). See #2759.
 
 **Release assets (no Python needed to run them):** each `velesdb-memory-v*`
@@ -174,14 +182,23 @@ claude mcp add velesdb-memory \
 } } }
 ```
 
-**Cline** — `cline_mcp_settings.json` — the same `mcpServers` block as Cursor.
+**Cline** (v4.0.0 or later) — `~/.cline/data/settings/cline_mcp_settings.json`
+— the same `mcpServers` block as Cursor. Cline reads its servers only from this
+shared file, the CLI and the VS Code extension alike: the file
+`CLINE_MCP_SETTINGS_PATH` names, else `$CLINE_DATA_DIR/settings/`, else
+`${CLINE_DIR:-~/.cline}/data/settings/`. The extension moves its old files
+there once (the globalStorage `cline_mcp_settings.json` of VS Code or Cursor,
+and `~/Documents/Cline/MCP/cline_mcp_settings.json`); the wizard writes the
+shared file and removes a velesdb-memory entry left in any of the old ones.
+Upgrade a Cline older than v4.0.0 first: it reads only the old file.
 
 **Zed** — `settings.json`
 
 ```json
 { "context_servers": { "velesdb-memory": {
-  "command": { "path": "/home/you/.cargo/bin/velesdb-memory", "args": [],
-    "env": { "VELESDB_MEMORY_PATH": "/home/you/.velesdb-memory" } }
+  "command": "/home/you/.cargo/bin/velesdb-memory",
+  "args": [],
+  "env": { "VELESDB_MEMORY_PATH": "/home/you/.velesdb-memory" }
 } } }
 ```
 
@@ -209,10 +226,15 @@ env = { VELESDB_MEMORY_PATH = "/home/you/.velesdb-memory" }
 { "mcp": { "velesdb-memory": {
   "type": "local",
   "command": ["/home/you/.cargo/bin/velesdb-memory"],
-  "enabled": true,
   "environment": { "VELESDB_MEMORY_PATH": "/home/you/.velesdb-memory" }
 } } }
 ```
+
+This is the `mcp.<name>` form every opencode version reads. A config in
+opencode's native V2 form keeps the entry under `mcp.servers` instead, where
+the wizard rewires it. The daemon's remote entry is
+`{ "type": "remote", "url": "https://127.0.0.1:18090/mcp", "oauth": false }`:
+opencode turns OAuth on for a remote server by default, and the daemon has none.
 
 **Claude Desktop** — `claude_desktop_config.json` (macOS:
 `~/Library/Application Support/Claude/claude_desktop_config.json`)
@@ -235,11 +257,14 @@ env = { VELESDB_MEMORY_PATH = "/home/you/.velesdb-memory" }
 
 **Vibe** — `~/.vibe/config.toml` (`mcp_servers = [ { name = "velesdb-memory", url|command, … } ]`, Windows: `%USERPROFILE%\.vibe\config.toml`)
 
-**Devin CLI** — `~/.config/devin/config.json`. Its `mcpServers` block sits
-inside a top-level `{"version": 1, …}` envelope, unlike every client above:
+**Devin CLI** — `~/.config/devin/mcp_config.json` (`%APPDATA%\devin\mcp_config.json`
+on Windows), where Devin reads its servers since v3000.3, moving those it finds
+in `config.json` there at startup. The installers and the wizard write
+`mcp_config.json` and remove a velesdb-memory entry left in `config.json`.
+Upgrade a Devin older than v3000.3 first: it reads only `config.json`.
 
 ```json
-{ "version": 1, "mcpServers": { "velesdb-memory": {
+{ "mcpServers": { "velesdb-memory": {
   "command": "/home/you/.cargo/bin/velesdb-memory",
   "env": { "VELESDB_MEMORY_PATH": "/home/you/.velesdb-memory" }
 } } }
@@ -632,32 +657,27 @@ certutil -delstore -user Root "VelesDB Memory Local CA"
 claude mcp add --transport http velesdb-memory https://127.0.0.1:18090/mcp
 ```
 
-**Cursor** / **Cline** — the same `mcpServers` files as above, with `type:
-"http"` instead of `command`:
+Every other client gets the entry it reads, in the config file of its stdio
+section above, under `velesdb-memory` in the section named (Vibe: the
+`[[mcp_servers]]` table with that `name`; the TOML entries are shown as
+JSON). This table is the wizard's (`wizard_entries.SHAPES`), each client
+named as the wizard names it; a test checks every row against it.
 
-```json
-{ "mcpServers": { "velesdb-memory": {
-  "type": "http",
-  "url": "https://127.0.0.1:18090/mcp"
-} } }
-```
+| Client | Section | Daemon entry |
+|---|---|---|
+| Codex CLI (`codex`) | `mcp_servers` | `{"url": "https://127.0.0.1:18090/mcp"}` |
+| Cursor (`cursor`) | `mcpServers` | `{"url": "https://127.0.0.1:18090/mcp"}` |
+| Cline (`cline`) | `mcpServers` | `{"type": "streamableHttp", "url": "https://127.0.0.1:18090/mcp"}` |
+| Windsurf (`windsurf`) | `mcpServers` | `{"serverUrl": "https://127.0.0.1:18090/mcp"}` |
+| Devin CLI (`devin`) | `mcpServers` | `{"url": "https://127.0.0.1:18090/mcp", "transport": "http"}` |
+| Zed (`zed`) | `context_servers` | `{"url": "https://127.0.0.1:18090/mcp"}` |
+| opencode (`opencode`) | `mcp` | `{"type": "remote", "url": "https://127.0.0.1:18090/mcp", "oauth": false}` |
+| Vibe (`vibe`) | `mcp_servers` | `{"name": "velesdb-memory", "transport": "streamable-http", "url": "https://127.0.0.1:18090/mcp"}` |
 
-**Windsurf** — `~/.codeium/windsurf/mcp_config.json`
-
-```json
-{ "mcpServers": { "velesdb-memory": {
-  "serverUrl": "https://127.0.0.1:18090/mcp"
-} } }
-```
-
-**Devin CLI** — `~/.config/devin/config.json`
-
-```json
-{ "version": 1, "mcpServers": { "velesdb-memory": {
-  "url": "https://127.0.0.1:18090/mcp",
-  "transport": "http"
-} } }
-```
+Cline needs `type: "streamableHttp"`: a URL entry without a type is Cline's
+legacy SSE transport, which the daemon does not speak. Windsurf reads
+`serverUrl`, never `url`. Claude Desktop reads no URL at all: it gets the
+`mcp-remote` bridge of [its own section](#claude-desktop-macos--windows).
 
 [`scripts/install-memory-daemon.sh`](../../scripts/install-memory-daemon.sh)
 automates all of this end to end: building with the right features, running
@@ -666,8 +686,8 @@ trusting the local CA (macOS login keychain; on Linux it prints the commands,
 which need root), and wiring Claude Code / Codex CLI / Claude Desktop /
 Windsurf / Devin CLI. See
 `--help` for the flags (`--embedder`, `--port`, `--store`, `--tls-dir`,
-`--ttl`, `--skip-client`, `--skip-ca-trust`, `--wire-only`, `--from-release`,
-`--uninstall`, …). On Linux the unit is
+`--ttl`, `--skip-client`, `--no-wire`, `--skip-ca-trust`, `--wire-only`,
+`--from-release`, `--uninstall`, …). On Linux the unit is
 `~/.config/systemd/user/velesdb-memory.service` (`systemctl --user status
 velesdb-memory`); it runs while you are logged in, and `loginctl enable-linger
 "$USER"` keeps it running after logout. A Linux host without a systemd user
@@ -770,9 +790,11 @@ exists to avoid. This gives Desktop its own separate memory.
 ## Windows
 
 [`scripts/install-memory-daemon.ps1`](../../scripts/install-memory-daemon.ps1)
-(`pwsh -File scripts/install-memory-daemon.ps1`, PowerShell 7+ on Windows
-10/11) is the same automation with the same flags, PowerShell-cased
-(`-Embedder`, `-Port`, `-Store`, `-TlsDir`, `-Ttl`, `-SkipClient`,
+(`pwsh -File scripts/install-memory-daemon.ps1`, PowerShell 7+ only on Windows
+10/11: the script says `#Requires -Version 7.0`, and the wizard runs it with
+`pwsh`, never with Windows PowerShell 5.1) is the same automation with the
+same flags, PowerShell-cased
+(`-Embedder`, `-Port`, `-Store`, `-TlsDir`, `-Ttl`, `-SkipClient`, `-NoWire`,
 `-SkipCaTrust`, `-WireOnly`, `-FromRelease`, `-Uninstall`, …), adapted in three
 places:
 
@@ -790,7 +812,8 @@ places:
   `mcp-remote` stdio→HTTPS bridge as macOS; `npx.cmd` resolved explicitly
   because Desktop spawns the command without a shell), Windsurf
   `%USERPROFILE%\.codeium\windsurf\mcp_config.json`, Devin CLI
-  `%APPDATA%\devin\config.json`.
+  `%APPDATA%\devin\mcp_config.json` (a velesdb-memory entry left in
+  `%APPDATA%\devin\config.json` is removed).
 
 ## Installing the daemon without a Rust toolchain
 

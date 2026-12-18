@@ -217,6 +217,8 @@ SCRIPT_TOOL_RE = re.compile(
 )
 # Another script a script's text names, followed whether it calls it or only mentions it.
 SCRIPT_NAME_RE = re.compile(r"[\w./-]*[\w-]" + SCRIPT_SUFFIX + r"(?![\w.-])")
+# A module a Python script imports by name: `import a, b as c` or `from a import ...`.
+PYTHON_IMPORT_RE = re.compile(r"^[ \t]*(?:from[ \t]+(\w+)[ \t]+import\b|import[ \t]+([\w \t,]+))", re.MULTILINE)
 # Scripts whose text names a tool (or a script that does) without running it. Each
 # entry is checked to still name one, so it cannot outlive its reason.
 SCRIPTS_THAT_ONLY_NAME_A_TOOL = {
@@ -228,7 +230,8 @@ SCRIPTS_THAT_ONLY_NAME_A_TOOL = {
                                           "daemon error, and `cross` is a variable and a word of prose",
     "scripts/check-ai-attribution.py": "runs git only; it names the refusal-vector test in its help text",
     "scripts/package_wizard.py": "runs PyInstaller, tar and the bundled wizard's `--version` only; it names "
-                                 "velesdb_install_wizard.py, whose `cargo install` fallback runs under `--apply` alone",
+                                 "velesdb_install_wizard.py, whose wizard_binary.py `cargo install` fallback runs "
+                                 "under `--apply` alone",
     "scripts/check-doc-contract.sh": "runs grep only; it names run-production-gates.sh in its header comment",
     "scripts/check-mcp-doc-contract.py": "runs `git ls-files` only; the scripts it names are files it reads",
     "integrations/agent-hooks/test/hooks.test.sh": "names cargo in comments and in a hook payload it feeds as data",
@@ -756,21 +759,33 @@ def script_builds(root: Path, path: str, exempt: dict[str, str] = SCRIPTS_THAT_O
 
     Every script name its text holds is followed where it resolves, against the
     script's directory or the root, whether the script calls it or only mentions
-    it; a name that resolves nowhere is no file of the repository.
+    it; a name that resolves nowhere is no file of the repository. A Python
+    script's sibling modules are part of it: each module it imports that is a
+    `.py` file of its own directory is followed too.
     """
     if path in exempt or path in seen:
         return False
     text = (root / path).read_text(encoding="utf-8", errors="replace")
     if SCRIPT_TOOL_RE.search(text):
         return True
-    for name in dict.fromkeys(SCRIPT_NAME_RE.findall(text)):
-        for base in (posixpath.dirname(path), ""):
-            candidate = posixpath.normpath(posixpath.join(base, name.lstrip("/")))
-            if not candidate.startswith(("..", "/")) and (root / candidate).is_file():
-                if script_builds(root, candidate, exempt, seen | {path}):
-                    return True
-                break
-    return False
+    return any(script_builds(root, candidate, exempt, seen | {path}) for candidate in _followed(root, path, text))
+
+
+def _followed(root: Path, path: str, text: str) -> list[str]:
+    """The repository files the script at `path` names or imports, each once."""
+    named = [posixpath.normpath(posixpath.join(base, name.lstrip("/")))
+             for name in dict.fromkeys(SCRIPT_NAME_RE.findall(text)) for base in (posixpath.dirname(path), "")]
+    return [candidate for candidate in dict.fromkeys(named + _sibling_imports(path, text))
+            if not candidate.startswith(("..", "/")) and (root / candidate).is_file()]
+
+
+def _sibling_imports(path: str, text: str) -> list[str]:
+    """The sibling `.py` files a Python script's imports could name (not yet checked to exist)."""
+    if not path.endswith(".py"):
+        return []
+    modules = [name.split()[0] for match in PYTHON_IMPORT_RE.finditer(text)
+               for name in (match.group(1) or match.group(2)).split(",") if name.strip()]
+    return [posixpath.join(posixpath.dirname(path), f"{module}.py") for module in modules]
 
 
 # --- the walk: what each job installs, and what each call needs ------------------------
@@ -1878,6 +1893,25 @@ class ScriptAndConditionTests(unittest.TestCase):
                      "python3 -c 'print(1)'", "/tmp/venv/bin/pip install x"):
             with self.subTest(form=form):
                 self.assertEqual([], _in_repository(f"      - run: {form}\n"))
+
+    def test_a_python_script_s_sibling_import_is_followed(self) -> None:
+        """A module a Python script imports from its own directory is part of it: the
+        wizard's `cargo install` fallback lives in wizard_binary.py, which the entry imports."""
+        for line in ("import helper", "import json, helper as h", "from helper import install",
+                     "    from helper import (install,\n        other)"):
+            with self.subTest(line=line), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                (root / "scripts").mkdir()
+                (root / "scripts" / "entry.py").write_text(f"{line}\n", encoding="utf-8")
+                (root / "scripts" / "helper.py").write_text("subprocess.run(['cargo', 'install'])\n", encoding="utf-8")
+                self.assertTrue(script_builds(root, "scripts/entry.py"))
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "scripts").mkdir()
+            (root / "scripts" / "entry.py").write_text("import json\nimport helper\n", encoding="utf-8")
+            (root / "scripts" / "helper.sh").write_text("cargo build\n", encoding="utf-8")
+            self.assertFalse(script_builds(root, "scripts/entry.py"), "only a sibling .py module is imported")
+        self.assertTrue(script_builds(REPO_ROOT, "scripts/velesdb_install_wizard.py"))
 
     def test_an_exempt_script_is_not_followed(self) -> None:
         with mock.patch.dict(SCRIPTS_THAT_ONLY_NAME_A_TOOL, {"scripts/gates.sh": "test"}):

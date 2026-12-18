@@ -217,18 +217,15 @@ class ReleaseTagWorkflowContractTests(unittest.TestCase):
         self.assertIn("velesdb-memory-v*)", self.workflow)
         self.assertIn('VERSION="${TAG#velesdb-memory-v}"', self.workflow)
         self.assertIn("gh workflow run release-memory.yml", self.workflow)
-        self.assertIn("gh workflow run release-mcpb.yml", self.workflow)
         self.assertIn('version="$VERSION"', self.workflow)
 
-    def test_workflow_skips_mcpb_for_a_memory_prerelease(self) -> None:
-        """release-mcpb.yml has no prerelease tag trigger; the dispatch mirrors it."""
-        self.assertIn("skipping release-mcpb.yml", self.workflow)
-        memory_arm = self.workflow.find("velesdb-memory-v*)")
-        guard = self.workflow.find("*-*)", memory_arm)
-        mcpb = self.workflow.find("gh workflow run release-mcpb.yml", memory_arm)
-        self.assertNotEqual(-1, guard, "no prerelease guard in the memory arm")
-        self.assertNotEqual(-1, mcpb, "no release-mcpb.yml dispatch in the memory arm")
-        self.assertLess(guard, mcpb, "the mcpb dispatch is not behind the prerelease guard")
+    def test_workflow_leaves_mcpb_to_the_memory_train(self) -> None:
+        """release-memory.yml calls release-mcpb.yml behind its upgrade guard.
+
+        Dispatching it here as well would publish to the MCP registry a second
+        time, in parallel with the guard, whatever the guard said.
+        """
+        self.assertNotIn("gh workflow run release-mcpb.yml", self.workflow)
 
     def test_release_guide_keeps_direct_push_primary_and_documents_fallback(self) -> None:
         self.assertIn("git push origin vX.Y.Z", self.release_doc)
