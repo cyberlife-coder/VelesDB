@@ -1347,6 +1347,7 @@ paths:
       tags:
       - points
       summary: Scroll through collection points with cursor-based pagination.
+      description: "The page size is core's to bound: a `batch_size` of 0, or one above the\ndatabase's `search.max_results`, is refused with core's own error\n(`VELES-027` for the ceiling, naming it and how to raise it)."
       operationId: scroll_points
       parameters:
       - name: name
@@ -4093,7 +4094,7 @@ components:
         batch_size:
           type: integer
           format: int32
-          description: Maximum points per batch (1–10 000, default 100).
+          description: "Points per batch: at least 1, at most the database's\n`search.max_results` (core refuses a larger page). Default 100."
           minimum: 0
         cursor:
           oneOf:

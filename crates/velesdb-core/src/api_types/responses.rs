@@ -356,7 +356,8 @@ pub struct ScrollRequest {
     )]
     #[cfg_attr(feature = "openapi", schema(schema_with = scroll_cursor_schema))]
     pub cursor: Option<u64>,
-    /// Maximum points per batch (1–10 000, default 100).
+    /// Points per batch: at least 1, at most the database's
+    /// `search.max_results` (core refuses a larger page). Default 100.
     #[serde(default = "default_scroll_batch_size")]
     pub batch_size: u32,
     /// Optional filter expression.
