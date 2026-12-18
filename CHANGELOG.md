@@ -53,8 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Every refusal names the argument.
   - `contains_text_search` checks `k` with `validate_k`.
 
-  Some public arguments still reached a validator late, or never reached one
-  (review r3). Pydantic turned `True` into `1` and `2.0` into `2` before
+  Some public arguments reached a validator late, or never reached one.
+  Pydantic turned `True` into `1` and `2.0` into `2` before
   LangChain's `GraphRetriever` checked `seed_k`, `expand_k` and `max_depth`.
   It never checked `score_threshold` or `timeout_ms`, and LlamaIndex's
   retriever never checked `timeout_ms`. The memory classes compared `top_k < 1`, so
@@ -542,7 +542,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   event at the end of a traversal stream, `{ "status": "ok" }` from
   `/health`, ...), and code that relied on the default catches
   `INVALID_RESPONSE`.
-  Two fields still bypassed the reader (review r3). `query` returned the
+  Two fields of `query` bypassed the reader: it returned the
   SELECT answer's `took_ms` and `meta` as the body held them, cast but
   unread: an answer without them came back with `tookMs` and `meta`
   undefined, and a `took_ms` of `"1"` came back as a string. They are now
@@ -555,8 +555,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   must send the server's whole `QueryResponse`: `results`, `timing_ms`,
   `took_ms`, `rows_returned` and `meta` with `velesql_contract_version` and
   `count`.
-  The aggregation answer of `query()` read its duration only (review r4
-  F4): `result` was cast as read, so `null` or `'oops'` came back as the
+  The aggregation answer of `query()` read its duration only: `result`
+  was cast as read, so `null` or `'oops'` came back as the
   aggregation's result; the answer's `meta` was dropped; and
   `stats.scannedNodes` was a fixed `0`, though the server counts no scanned
   node for an aggregation. `result` must now be an object (one row) or a
@@ -2221,8 +2221,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `delete_collection()`: it drops the store's collection and the store's
   handle to it, so the next write creates the collection again with the
   store's settings and a streaming request is applied to it. Dropping the
-  collection through the database (`store.client.delete_collection(...)`,
-  which LangChain's `delete()` refusal used to prescribe) left the store
+  collection through the database (`store.client.delete_collection(...)`)
+  left the store
   bound to the dropped collection: `is_empty()` said `False`, `get_by_ids`
   read the old points, a search raised `CollectionNotFoundError` and the
   next write failed with `VELES-007`. Returns whether a collection was
@@ -2542,7 +2542,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a streaming insert with no streaming request on a store with no
   collection raises `RuntimeError` before anything is created (and, in
   LangChain's `stream_insert` and `add_texts_streaming`, before the texts
-  are embedded: the refusal came after `embed_documents` until review r3);
+  are embedded);
   every
   vector of a write must have the first one's length and the stored
   collection's (`velesdb.DimensionMismatchError`, nothing sent, on both
@@ -2666,8 +2666,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `VelesConfigOptions` with the same values share the database, and one
   that sets nothing (`VelesConfigOptions()`, or one whose sections set
   nothing) is no configuration, as `config=None` is: it shares a database
-  opened without one, and the reverse (it was "another engine
-  configuration" until review r3). A
+  opened without one, and the reverse. A
   directory has one owner of one kind: a `MemoryService` (the LangGraph
   tools) on a directory a store holds open, or a store on the tools'
   directory, is refused with a `ValueError` that names both kinds and asks
