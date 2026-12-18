@@ -465,7 +465,7 @@ Contributors are recognized in:
 
 ## Release Process
 
-CI spans 29 workflow files; the merge gate is the **`CI Success`** summary job,
+CI spans 31 workflow files; the merge gate is the **`CI Success`** summary job,
 whose `needs:` list in [`ci.yml`](.github/workflows/ci.yml) is the authoritative
 inventory (mapped guard-by-guard in [`scripts/guards.json`](scripts/guards.json)).
 The three you interact with most:

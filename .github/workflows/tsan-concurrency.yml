@@ -11,6 +11,12 @@
 # other deep-quality suites (see quality-deep.yml). TSan needs a nightly
 # toolchain with rust-src so std can be rebuilt with the sanitizer via
 # `-Z build-std`; the sanitizer is x86_64-unknown-linux-gnu only.
+#
+# A scheduled run is skipped when its `develop` commit already passed the last
+# scheduled run (schedule-gate.yml). TSan only reports the interleavings a run
+# happens to execute, so another night on the same commit could sample one
+# more; that sampling is given up on an unchanged commit, and
+# `workflow_dispatch` forces a run.
 # =============================================================================
 
 name: TSan Concurrency
@@ -37,11 +43,21 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  # Skips every other job on a scheduled run whose commit the last scheduled
+  # run already passed (scripts/ci_schedule_skip.py owns the rule).
+  schedule-gate:
+    uses: ./.github/workflows/schedule-gate.yml
+    permissions:
+      actions: read
+      contents: read
+
   # ===========================================================================
   # ThreadSanitizer - data-race and lock-order violation detection
   # ===========================================================================
   tsan:
     name: ThreadSanitizer Concurrency Suite
+    needs: schedule-gate
+    if: ${{ !cancelled() && needs.schedule-gate.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:

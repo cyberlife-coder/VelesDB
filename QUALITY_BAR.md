@@ -39,12 +39,12 @@ A pull request that breaks gate 1, 3 or 4 **cannot be merged**. Gate 2 is held i
   Must pass with recall ≥ 0.95 on 10K vectors.
 
 - **CI (authoritative):**
-  - The `perf-gate-e2e` job in [`ci.yml`](.github/workflows/ci.yml) (part of the required `CI Success` check) gates **recall@10 ≥ 0.95** on the 10K/384D benchmark for every PR touching the search hot path (also gates Gate 2's p50 — same job, single source of truth). [`perf-gate-e2e.yml`](.github/workflows/perf-gate-e2e.yml) re-validates recall at 100K scale nightly.
+  - The `perf-gate-e2e` job in [`ci.yml`](.github/workflows/ci.yml) (part of the required `CI Success` check) gates **recall@10 ≥ 0.95** on the 10K/384D benchmark for every PR touching the search hot path (also gates Gate 2's p50 — same job, single source of truth). [`perf-gate-e2e.yml`](.github/workflows/perf-gate-e2e.yml) re-validates recall at 100K scale each night, unless the last scheduled run on the branch was on this commit and succeeded (`workflow_dispatch` forces a run).
   - The 100K-vector ≥ 0.90 floor is **not a pull-request gate**: the tests in
     [`crates/velesdb-core/tests/scale_recall_100k.rs`](crates/velesdb-core/tests/scale_recall_100k.rs)
     are `#[ignore]` (long-running). The `recall-100k-rust` job of
-    [`perf-gate-e2e.yml`](.github/workflows/perf-gate-e2e.yml) runs them every
-    night and on `workflow_dispatch`; that workflow is outside `CI Success`,
+    [`perf-gate-e2e.yml`](.github/workflows/perf-gate-e2e.yml) runs them on
+    that workflow's nightly run (above) and on `workflow_dispatch`; it is outside `CI Success`,
     so a regression at that scale shows on the nightly run, after the merge.
     The job's command, to run them before:
     ```bash

@@ -124,18 +124,27 @@ SCRIPT_TOOL_RE = re.compile(
 )
 # Another script a script's text names, followed whether it calls it or only mentions it.
 SCRIPT_NAME_RE = re.compile(r"[\w./-]*[\w-]" + SCRIPT_SUFFIX + r"(?![\w.-])")
+# A module a Python script imports by name: `import a, b as c` or `from a import ...`.
+PYTHON_IMPORT_RE = re.compile(r"^[ \t]*(?:from[ \t]+(\w+)[ \t]+import\b|import[ \t]+([\w \t,]+))", re.MULTILINE)
 # Scripts whose text names a tool (or a script that does) without running it. Each
 # entry is checked to still name one, so it cannot outlive its reason.
 SCRIPTS_THAT_ONLY_NAME_A_TOOL = {
     "scripts/check-version-sync.py": "runs no command: it names the cargo registry in a docstring and reads "
                                      "version pins out of the dx-timing scenarios it names",
+    "scripts/doc_version_claims.py": "runs no command: it reads install commands (`cargo install --git … --tag`) "
+                                     "out of pages as data, the version tools' one claim reader",
+    "scripts/doc_install_pins.py": "runs no command: it reads install pins (`cargo add`, `cargo install`) out of "
+                                   "pages as data",
+    "scripts/bump_version.py": "runs no command: it rewrites files, and names the release's next steps "
+                               "(`cargo test …` for the OpenAPI snapshot) in its docstring and output",
     "scripts/check-promise-contract.py": "names `cargo bench` as a documentary claim it skips; the executable "
                                          "claims it runs name no tool, which a test holds",
     "scripts/bench-memory-extraction.py": "runs no Rust tool: it names `cargo build` in the rebuild hint of a "
                                           "daemon error, and `cross` is a variable and a word of prose",
     "scripts/check-ai-attribution.py": "runs git only; it names the refusal-vector test in its help text",
     "scripts/package_wizard.py": "runs PyInstaller, tar and the bundled wizard's `--version` only; it names "
-                                 "velesdb_install_wizard.py, whose `cargo install` fallback runs under `--apply` alone",
+                                 "velesdb_install_wizard.py, whose wizard_binary.py `cargo install` fallback runs "
+                                 "under `--apply` alone",
     "scripts/check-doc-contract.sh": "runs grep only; it names run-production-gates.sh in its header comment",
     "scripts/check-mcp-doc-contract.py": "runs `git ls-files` only; the scripts it names are files it reads",
     "integrations/agent-hooks/test/hooks.test.sh": "names cargo in comments and in a hook payload it feeds as data",

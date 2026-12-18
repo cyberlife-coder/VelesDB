@@ -90,6 +90,25 @@ class ScriptAndConditionTests(unittest.TestCase):
             with self.subTest(form=form):
                 self.assertEqual([], _in_repository(f"      - run: {form}\n"))
 
+    def test_a_python_script_s_sibling_import_is_followed(self) -> None:
+        """A module a Python script imports from its own directory is part of it: the
+        wizard's `cargo install` fallback lives in wizard_binary.py, which the entry imports."""
+        for line in ("import helper", "import json, helper as h", "from helper import install",
+                     "    from helper import (install,\n        other)"):
+            with self.subTest(line=line), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                (root / "scripts").mkdir()
+                (root / "scripts" / "entry.py").write_text(f"{line}\n", encoding="utf-8")
+                (root / "scripts" / "helper.py").write_text("subprocess.run(['cargo', 'install'])\n", encoding="utf-8")
+                self.assertTrue(script_builds(root, "scripts/entry.py"))
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "scripts").mkdir()
+            (root / "scripts" / "entry.py").write_text("import json\nimport helper\n", encoding="utf-8")
+            (root / "scripts" / "helper.sh").write_text("cargo build\n", encoding="utf-8")
+            self.assertFalse(script_builds(root, "scripts/entry.py"), "only a sibling .py module is imported")
+        self.assertTrue(script_builds(REPO_ROOT, "scripts/velesdb_install_wizard.py"))
+
     def test_an_exempt_script_is_not_followed(self) -> None:
         with mock.patch.dict(SCRIPTS_THAT_ONLY_NAME_A_TOOL, {"scripts/gates.sh": "test"}):
             self.assertEqual([], _in_repository("      - run: bash scripts/gates.sh\n"))

@@ -16,7 +16,7 @@ import yaml
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from scripts.tests.ci_toolchain_workflow import ALLOWED, ASSIGNMENT_WORD_RE, ASSIGN_RE, COMMENT_RE, FOREIGN, INLINE_CODE_FLAGS, INSTALL_VERBS, INTERPRETER_RE, MODULE_FLAG, NIGHTLY_REASON_RE, PINS_UNEXPLAINED, PLUS_RE, REACH, RUSTUP_RE, RUST_VERSION_RE, SCRIPTS_THAT_ONLY_NAME_A_TOOL, SCRIPT_NAME_RE, SCRIPT_SUFFIX_RE, SCRIPT_TOOL_RE, SEPARATORS, SHELL_KEYWORDS, TOOLCHAIN_KEY_RE, UNKNOWN_DIR, VALUE_FLAGS, Workflow, _job_needs, _mapping_pairs, _needs, _scalar, _scalar_lines, _unquote, _value_scalars
+from scripts.tests.ci_toolchain_workflow import ALLOWED, ASSIGNMENT_WORD_RE, ASSIGN_RE, COMMENT_RE, FOREIGN, INLINE_CODE_FLAGS, INSTALL_VERBS, INTERPRETER_RE, MODULE_FLAG, NIGHTLY_REASON_RE, PINS_UNEXPLAINED, PLUS_RE, PYTHON_IMPORT_RE, REACH, RUSTUP_RE, RUST_VERSION_RE, SCRIPTS_THAT_ONLY_NAME_A_TOOL, SCRIPT_NAME_RE, SCRIPT_SUFFIX_RE, SCRIPT_TOOL_RE, SEPARATORS, SHELL_KEYWORDS, TOOLCHAIN_KEY_RE, UNKNOWN_DIR, VALUE_FLAGS, Workflow, _job_needs, _mapping_pairs, _needs, _scalar, _scalar_lines, _unquote, _value_scalars
 
 
 class _Reasons:
@@ -371,21 +371,30 @@ def script_builds(root: Path, path: str, exempt: dict[str, str] = SCRIPTS_THAT_O
 
     Every script name its text holds is followed where it resolves, against the
     script's directory or the root, whether the script calls it or only mentions
-    it; a name that resolves nowhere is no file of the repository.
+    it; a name that resolves nowhere is no file of the repository. A Python
+    script's sibling modules are part of it: each module it imports that is a
+    `.py` file of its own directory is followed too.
     """
     if path in exempt or path in seen:
         return False
     text = (root / path).read_text(encoding="utf-8", errors="replace")
     if SCRIPT_TOOL_RE.search(text):
         return True
-    named = (_repository_file(root, path, name) for name in dict.fromkeys(SCRIPT_NAME_RE.findall(text)))
-    return any(script_builds(root, candidate, exempt, seen | {path}) for candidate in named if candidate)
+    return any(script_builds(root, candidate, exempt, seen | {path}) for candidate in _followed(root, path, text))
 
 
-def _repository_file(root: Path, path: str, name: str) -> str | None:
-    """The file of the repository `name` resolves to, against the directory of `path` first, then the root."""
-    for base in (posixpath.dirname(path), ""):
-        candidate = posixpath.normpath(posixpath.join(base, name.lstrip("/")))
-        if not candidate.startswith(("..", "/")) and (root / candidate).is_file():
-            return candidate
-    return None
+def _followed(root: Path, path: str, text: str) -> list[str]:
+    """The repository files the script at `path` names or imports, each once."""
+    named = [posixpath.normpath(posixpath.join(base, name.lstrip("/")))
+             for name in dict.fromkeys(SCRIPT_NAME_RE.findall(text)) for base in (posixpath.dirname(path), "")]
+    return [candidate for candidate in dict.fromkeys(named + _sibling_imports(path, text))
+            if not candidate.startswith(("..", "/")) and (root / candidate).is_file()]
+
+
+def _sibling_imports(path: str, text: str) -> list[str]:
+    """The sibling `.py` files a Python script's imports could name (not yet checked to exist)."""
+    if not path.endswith(".py"):
+        return []
+    modules = [name.split()[0] for match in PYTHON_IMPORT_RE.finditer(text)
+               for name in (match.group(1) or match.group(2)).split(",") if name.strip()]
+    return [posixpath.join(posixpath.dirname(path), f"{module}.py") for module in modules]
