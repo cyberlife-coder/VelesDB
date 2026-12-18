@@ -299,10 +299,7 @@ pub fn print_help() {
     println!("  {} 16-4096 (or auto from mode)", "ef_search".cyan());
     println!("  {} Query timeout in ms", "timeout_ms".cyan());
     println!("  {} Enable reranking (true/false)", "rerank".cyan());
-    println!(
-        "  {} Default LIMIT of a read without one",
-        "max_results".cyan()
-    );
+    println!("  {} Default LIMIT when none is set", "max_results".cyan());
     println!();
     println!("{}", "VelesQL (type any SQL directly):".bold().underline());
     println!();
