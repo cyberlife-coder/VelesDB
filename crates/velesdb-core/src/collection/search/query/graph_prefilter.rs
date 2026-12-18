@@ -308,6 +308,7 @@ impl Collection {
         }
         scored.sort_unstable_by(|a, b| {
             crate::distance::rank_scores(a.score, b.score, higher_is_better)
+                .then(a.point.id.cmp(&b.point.id))
         });
         scored.truncate(limit);
         crate::collection::search::tag_vector_component_scores(&mut scored);

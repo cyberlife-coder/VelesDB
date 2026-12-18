@@ -365,9 +365,10 @@ impl DistanceMetric {
     ///
     /// Same as [`sort_results`](Self::sort_results) but operates on
     /// [`ScoredResult`](crate::scored_result::ScoredResult) slices.
+    /// A score tie ranks by ascending id.
     pub fn sort_scored_results(&self, results: &mut [crate::scored_result::ScoredResult]) {
         let higher_is_better = self.higher_is_better();
-        results.sort_unstable_by(|a, b| rank_scores(a.score, b.score, higher_is_better));
+        results.sort_unstable_by(|a, b| a.rank(b, higher_is_better));
     }
 
     /// Top-k twin of [`Self::sort_scored_results`]: O(n + k log k) partial
@@ -384,9 +385,7 @@ impl DistanceMetric {
         k: usize,
     ) {
         let higher_is_better = self.higher_is_better();
-        crate::index::top_k_partial_sort(results, k, |a, b| {
-            rank_scores(a.score, b.score, higher_is_better)
-        });
+        crate::index::top_k_partial_sort(results, k, |a, b| a.rank(b, higher_is_better));
     }
 }
 

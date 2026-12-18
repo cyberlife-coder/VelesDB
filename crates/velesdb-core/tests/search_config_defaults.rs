@@ -501,10 +501,19 @@ fn a_configured_ef_search_reaches_hybrid_search_with_filter() {
     );
 }
 
+/// The page of the score-level fusion test; see below.
+const FUSED_PAGE: usize = 200;
+
 /// The score-level fusion strategies (`maximum`, `average`, `rsf`) draw their
 /// vector stream from `hybrid_streams`, at their own depth
 /// (`fusion::dense_sparse_candidate_k`). It is private and reached through a
 /// `NEAR` + `MATCH` query carrying `USING FUSION`.
+///
+/// That depth never falls below twice the candidate floor (100 rows), and a
+/// search never explores fewer candidates than it returns, so a `K`-row page
+/// reads the same 200 candidates at `LOW_EF` as at `HIGH_EF` and agrees under
+/// both. The page is therefore `FUSED_PAGE` rows deep: its candidate depth is
+/// twice that, and the comparison covers every row of it.
 ///
 /// The `MATCH` term is absent from the corpus on purpose, unlike the
 /// `"common"` of the other hybrid tests: here a shared term makes the BM25
@@ -521,7 +530,7 @@ fn a_configured_ef_search_reaches_score_level_hybrid_fusion() {
         |collection, q| {
             let sql = format!(
                 "SELECT * FROM docs WHERE vector NEAR $v AND content MATCH 'absent' \
-                 LIMIT {K} USING FUSION(strategy = 'maximum')"
+                 LIMIT {FUSED_PAGE} USING FUSION(strategy = 'maximum')"
             );
             let params = HashMap::from([("v".to_string(), serde_json::json!(q))]);
             ids(&collection

@@ -281,20 +281,6 @@ fn a_near_read_in_another_order_ranks_every_admitted_row() {
     );
 }
 
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-#[cfg_attr(not(target_arch = "wasm32"), test)]
-fn a_fused_order_reads_beyond_the_small_windows_branch_depth() {
-    let mut db = docs();
-    let shallow = velesdb_core::fusion::branch_depth(1);
-    assert!(usize::try_from(ROWS).expect("test: row count") > shallow);
-    let sql = "SELECT * FROM docs WHERE vector NEAR_FUSED [$q, $q] \
-               ORDER BY similarity() ASC LIMIT 1";
-    assert_eq!(
-        ids(&mut db, sql, QUERY),
-        expected(1..=ROWS, |_| true, false, 0, 1)
-    );
-}
-
 #[test]
 fn a_threshold_read_least_similar_first_ranks_every_admitted_row() {
     assert_windows(
@@ -556,3 +542,6 @@ fn vector_groups_publish_dotted_keys_counts_and_window_ranks() {
         );
     }
 }
+
+#[path = "velesql_fused_depth_tests.rs"]
+mod fused_depth;

@@ -37,6 +37,28 @@ fn sort_scored_by_metric_empty_slice_is_noop() {
     assert!(results.is_empty());
 }
 
+/// A score tie ranks by ascending id, whatever order the rows came in: one
+/// order for every page that cuts through the tie.
+#[test]
+fn sort_scored_by_metric_breaks_a_tie_by_ascending_id() {
+    for higher_is_better in [true, false] {
+        let mut results: Vec<ScoredResult> = [7_u64, 3, 9, 1, 5, 2]
+            .into_iter()
+            .map(|id| ScoredResult::new(id, if id == 9 { 0.9 } else { 0.5 }))
+            .collect();
+        sort_scored_by_metric(&mut results, higher_is_better);
+        let ids: Vec<u64> = results.iter().map(|r| r.id).collect();
+        let tied = [1, 2, 3, 5, 7];
+        if higher_is_better {
+            assert_eq!(ids[0], 9);
+            assert_eq!(ids[1..], tied);
+        } else {
+            assert_eq!(ids[..5], tied);
+            assert_eq!(ids[5], 9);
+        }
+    }
+}
+
 // --- hydrate_accepted ---
 
 /// Vector storage holding `[id as f32]` for every id, counting the vectors

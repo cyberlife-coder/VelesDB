@@ -979,9 +979,13 @@ fn test_importance_recency_field_recent_memory_leads_over_older_one() {
 }
 
 #[test]
-fn test_importance_zero_weights_output_is_byte_identical_to_0_8_0_golden() {
-    // Given the exact scenario the committed 0.8.0 golden was captured on:
-    // dated memories, a relate chain, and a heavily reinforced fact
+fn test_importance_zero_weights_output_is_byte_identical_to_the_committed_golden() {
+    // Given the scenario the 0.8.0 golden was captured on: dated memories,
+    // a relate chain, and a heavily reinforced fact. The two deploy facts
+    // tie on the vector score (same length, the same three query words),
+    // and a tie goes to the lower id, here the older fact's, so that fact
+    // seeds the graph walk and leads; 0.8.0 left that order unspecified,
+    // and the golden was captured again for the stated one
     let (_dir, svc) = service();
     let old_id = svc
         .remember(
@@ -1024,7 +1028,7 @@ fn test_importance_zero_weights_output_is_byte_identical_to_0_8_0_golden() {
     let compiler = ContextCompiler::new(CompilePolicy::default());
     let out = svc.compile_context(&compiler, &req).expect("compile");
 
-    // Then the serialized output matches the pre-blend golden byte for byte
+    // Then the serialized output matches the committed golden byte for byte
     let actual = serde_json::to_value(&out).expect("serialize");
     let golden: serde_json::Value =
         serde_json::from_str(include_str!("golden/context/compile_importance_zero.json"))
@@ -1032,7 +1036,7 @@ fn test_importance_zero_weights_output_is_byte_identical_to_0_8_0_golden() {
     assert_eq!(
         actual,
         golden,
-        "zero importance weights must reproduce the 0.8.0 output exactly — actual:\n{}",
+        "zero importance weights must reproduce the golden output exactly — actual:\n{}",
         serde_json::to_string_pretty(&actual).expect("pretty")
     );
 }

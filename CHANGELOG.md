@@ -209,6 +209,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Jaccard a rounded `1 - distance`; drop the option to keep the stored
   vector's score.
 
+- **A hybrid, fused or product-quantized page within the candidate floor
+  is a window of one ranking** (core, WASM, velesdb-memory, 2026-12-18).
+  Each such read took candidates at its own depth: a dense + sparse hybrid
+  twice its `OFFSET + LIMIT` (at least ten more), a `NEAR_FUSED` branch
+  twenty to two times it by tier, a product-quantized pool `oversampling`
+  times it (at least 32 more), and score ties fell in no defined order. So
+  `LIMIT 5 OFFSET 5` and rows 5 to 9 of `LIMIT 40` ranked different
+  candidates and returned different rows, and one-row pages over tied rows
+  repeated some and skipped others. One rule now sets every such depth:
+  the larger of `OFFSET + LIMIT` (or `k`) and 100, times the path's
+  oversampling (2 for a hybrid branch, 5 for a fused branch, the
+  collection's for a product-quantized pool); a score tie ranks by
+  ascending id on every `NEAR` read and typed search. velesdb-memory's
+  fused recall seeds its graph walk from the first such row, so of two
+  equally similar memories the one with the lower id is the seed. Every
+  page whose `OFFSET + LIMIT` is at most 100 is a window of one ranking; a
+  deeper page ranks the candidates of its own depth, and the search stays
+  approximate. Cost: a small page reads more candidates than before.
+
 - **BREAKING (core, REST server, CLI, Tauri, Python, mobile): a
   product-quantized row carries the score of its full-precision vector**
   (core, 2026-12-14). On a collection created with
@@ -222,11 +241,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `OFFSET` pages could repeat a row. After: a `NEAR` that names none of
   `mode`, `ef_search` and `rerank` and is not restricted by a filter's
   index bitmap (unfiltered, or filtered after the search), and a typed
-  `search`, gather a candidate pool of `oversampling` times
-  `OFFSET + LIMIT` rows (at least `OFFSET + LIMIT + 32`), and the pool is
+  `search`, gather a candidate pool of `oversampling` times the larger of
+  `OFFSET + LIMIT` and 100 rows (the candidate floor), and the pool is
   ranked, cut and paged by one score — the score of the vector the
-  collection keeps at full precision — which each row returned carries. A
-  page is a window of that one ranking. Every other read (a `WITH` search
+  collection keeps at full precision — which each row returned carries, a
+  tie broken by ascending id. Every page whose `OFFSET + LIMIT` is at most
+  100 is a window of that one ranking; a deeper page is a window of the
+  ranking of its own, deeper pool, which can surface a row a shallower
+  pool missed (the search stays approximate). Every other read (a `WITH` search
   option, a bitmap-restricted filter, a page sorted after the search, an
   ordered scan) runs the index's own search over the full-precision
   vectors with no code pool: its rows carry the stored vector's score, or

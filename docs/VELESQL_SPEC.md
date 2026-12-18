@@ -1011,6 +1011,18 @@ Sparse vectors use `{index: weight}` format where `index` is a non-negative
 integer (dimension) and `weight` is a float value. Scoring uses inner product
 with MaxScore DAAT for efficient top-K retrieval.
 
+**The candidate depth of a ranked page.** Every ranked, approximate or
+fused read takes its candidates at one depth: the rows its page reads down
+to (`OFFSET + LIMIT`), at least 100 (the candidate floor), times the path's
+oversampling — twice that for each branch of a dense + sparse hybrid, five
+times for each branch of a `NEAR_FUSED`, the collection's `oversampling`
+for a product-quantized pool. Rows tied on their score rank by ascending
+id. So every page whose `OFFSET + LIMIT` is at most 100 is a window of one
+ranking: `LIMIT 5 OFFSET 5` returns rows 5 to 9 of `LIMIT 10` and of
+`LIMIT 40`. A deeper page ranks the candidates of its own depth; the search
+stays approximate, so a deeper page can surface a row a shallower one
+missed.
+
 ### Multi-Vector Fusion (NEAR_FUSED, v2.2+)
 
 `NEAR_FUSED` combines multiple embedding vectors into a single similarity search
@@ -1750,11 +1762,16 @@ same bits.
 On a product-quantized collection a `NEAR` that names none of `mode`,
 `ef_search` and `rerank` and is not restricted by an index bitmap —
 unfiltered, or filtered after the search — gathers a candidate pool of
-`oversampling` times `OFFSET + LIMIT` rows (at least
-`OFFSET + LIMIT + 32`), and the pool is ranked, cut and paged by one score:
-the score of the vector the collection keeps at full precision for each
-row, which the row carries. A page is a window of that ranking; the codes'
-own scores are never returned. Every other read of such a collection — a
+`oversampling` times the larger of `OFFSET + LIMIT` and 100 rows (the
+candidate floor), and the pool is ranked, cut and paged by one score: the
+score of the vector the collection keeps at full precision for each row,
+which the row carries, a tie broken by ascending id. Every page whose
+`OFFSET + LIMIT` is at most 100 ranks the same pool, so it is a window of
+one ranking: no row repeats or goes missing from one such page to the
+next. A deeper page is a window of the full-precision ranking of the pool
+of its own depth: the search stays approximate, and a deeper pool can
+surface a row a shallower one missed. The codes' own scores are never
+returned. Every other read of such a collection — a
 `NEAR` with a `WITH` search option or restricted by an index bitmap, a page
 whose `ORDER BY` is sorted after the search, an ordered scan — reads the
 index's own search over the full-precision vectors, with no code pool, and
