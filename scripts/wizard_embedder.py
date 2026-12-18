@@ -137,17 +137,29 @@ def _read_json(path: Path) -> "dict | None":
 
 
 def read_store(store: Path) -> StoreProfile:
-    configs = [c for c in (_read_json(store / name / "config.json") for name in COLLECTIONS) if c]
+    configs = _collection_configs(store)
     if not configs:
         return StoreProfile(exists=False)
     provenance = _read_json(store / PROVENANCE_FILE) or {}
-    dims = [c["dimension"] for c in configs if isinstance(c.get("dimension"), int)]
-    return StoreProfile(
-        exists=True,
-        dimension=dims[0] if dims else provenance.get("dimension"),
-        model=provenance.get("model"),
-        has_facts=any(int(c.get("point_count") or 0) > 0 for c in configs),
-    )
+    return StoreProfile(exists=True, dimension=_dimension(configs, provenance), model=provenance.get("model"),
+                        has_facts=any(_point_count(config) > 0 for config in configs))
+
+
+def _collection_configs(store: Path) -> "list[dict]":
+    """The config of each of the store's collections that has a readable,
+    non-empty one."""
+    found = (_read_json(store / name / "config.json") for name in COLLECTIONS)
+    return [config for config in found if config]
+
+
+def _dimension(configs: "list[dict]", provenance: dict) -> "int | None":
+    """The first collection's dimension, else the one the provenance records."""
+    dimensions = (config["dimension"] for config in configs if isinstance(config.get("dimension"), int))
+    return next(dimensions, provenance.get("dimension"))
+
+
+def _point_count(config: dict) -> int:
+    return int(config.get("point_count") or 0)
 
 
 def compatibility(store: StoreProfile, model: str, dimension: "int | None") -> str:
@@ -514,13 +526,29 @@ def reconcile_store(embedder: Embedder, store_dir: Path, binary: "str | None", s
     recorded = f"{store.model or 'unrecorded'} ({store.dimension}d)"
     if s.dry:
         return True, [f"embedder: would migrate the store from {recorded} to {embedder.model} (migrate-embeddings)"]
+    refusal = _migration_refusal(embedder, recorded, binary, s, locked)
+    if refusal is not None:
+        return False, [refusal]
+    return _migrate(embedder, store_dir, binary, s)
+
+
+def _migration_refusal(embedder: Embedder, recorded: str, binary: "str | None", s: Session,
+                       locked: bool) -> "str | None":
+    """Why the store, holding vectors from RECORDED, is not migrated, or None
+    once the user agreed: it is locked, there is no binary, or the user
+    declines."""
     if locked:
-        return False, [f"embedder: REFUSED — the store ({recorded}) needs migrate-embeddings but is locked by a "
-                       "running process; stop it, or migrate online (docs/guides/MIGRATE_EMBEDDINGS.md)"]
+        return (f"embedder: REFUSED — the store ({recorded}) needs migrate-embeddings but is locked by a "
+                "running process; stop it, or migrate online (docs/guides/MIGRATE_EMBEDDINGS.md)")
     if binary is None:
-        return False, ["embedder: REFUSED — the store needs migrate-embeddings and no velesdb-memory binary is on disk"]
+        return "embedder: REFUSED — the store needs migrate-embeddings and no velesdb-memory binary is on disk"
     if not s.agree(f"The store holds vectors from {recorded}; re-embed it with {embedder.model}?"):
-        return False, [f"embedder: REFUSED — store left on {recorded} (migration declined; --yes to accept)"]
+        return f"embedder: REFUSED — store left on {recorded} (migration declined; --yes to accept)"
+    return None
+
+
+def _migrate(embedder: Embedder, store_dir: Path, binary: str, s: Session) -> "tuple[bool, list[str]]":
+    """Run migrate-embeddings on the store with the embedder's environment."""
     cmd = migration_cmd(binary, store_dir)
     code = s.ops.run(cmd, server_env(embedder))
     if code != 0:

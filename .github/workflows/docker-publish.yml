@@ -1,18 +1,42 @@
 name: Docker Publish
 
+# Called by release.yml (`publish-docker`) once the workspace release has passed
+# its pre-publish validation (`validate-all`). It used to start on the tag push
+# itself, in parallel with release.yml, so an image reached GHCR whatever that
+# gate said -- and a tag created by tag-release.yml (a GITHUB_TOKEN push, which
+# starts no `push.tags` workflow) published no image at all.
+#
+# Every image tag comes from the `version` input -- release.yml passes the
+# version its `validate` job checked -- never from the ref: a dispatch of the
+# release from a branch would otherwise tag the image after the branch, or
+# not at all. The `check` job refuses, before any push, a version whose own
+# v-tag does not name the checked-out commit
+# (scripts/check-release-version.py). A pre-release gets only its own
+# pre-release tag (X.Y.Z-beta.1): metadata-action extends nothing but
+# `{{version}}` for a pre-release, and `latest` is off. The dispatch stays for
+# a manual re-push: run it from the release tag, with that tag's version, once
+# the train's successful run for this tag on this commit exists -- a
+# release.yml run of that very tag (the check's --train-run). Every push
+# reads the version the check wrote.
 on:
-  push:
-    tags:
-      # v3.12.0-style workspace tags only. A bare "v*" also matches the
-      # velesdb-memory-vX.Y.Z tag series (it starts with a "v" too), which
-      # triggered this workflow with an empty semver tag list and failed
-      # every run since velesdb-memory-v0.8.0.
-      - "v[0-9]*"
+  workflow_call:
+    inputs:
+      version:
+        description: 'Release version without the leading v, e.g. 1.2.3 (release.yml passes the validated one)'
+        required: true
+        type: string
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without the leading v, e.g. 1.2.3; dispatch from the vVERSION tag'
+        required: true
+        type: string
 
+# A publish is queued behind another of the same version, never cancelled
+# halfway through a push.
 concurrency:
-  group: docker-publish-${{ github.ref }}
-  cancel-in-progress: true
+  group: docker-publish-${{ inputs.version }}
+  cancel-in-progress: false
 
 env:
   # rustup never installs a toolchain on its own: a Rust call reached before the
@@ -22,14 +46,50 @@ env:
   IMAGE_NAME: cyberlife-coder/velesdb
 
 jobs:
+  # Before any push: the version is this tree's workspace version and its
+  # v-tag names the checked-out commit (a manual dispatch from any other
+  # commit, or with a leading v, stops here); it moves `latest` only when it
+  # is the highest final v* tag -- a backport never does. Every push needs
+  # this job to have SUCCEEDED (scripts/tests/test_release_publish_gates.py).
+  check:
+    name: Check the version against this tree
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    # Only what the check wrote, on a pass only: every push reads these.
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      latest: ${{ steps.check.outputs.latest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the version and whether it moves latest
+        id: check
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" 'refs/tags/v*' > "$RUNNER_TEMP/tags.txt"
+          # --train-run: dispatched alone, the image follows only the train's
+          # successful run for this tag on this commit (release.yml).
+          python3 scripts/check-release-version.py --train workspace --version "$VERSION" --tags-file "$RUNNER_TEMP/tags.txt" --train-run
+
   build-push:
     name: Build & Push (${{ matrix.platform }})
+    needs: check
+    if: needs.check.outputs.version != ''
     runs-on: ${{ matrix.runner }}
+    # `packages: write` pushes the image and its BuildKit provenance and SBOM
+    # attestations, which travel in the image index: no OIDC token and no
+    # GitHub artifact attestation is used, so neither is granted.
     permissions:
       contents: read
       packages: write
-      id-token: write
-      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -58,10 +118,14 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          # `latest` only from the line below, never from the semver lines,
+          # and only when the check found this the highest final release.
+          flavor: |
+            latest=false
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-') }}
+            type=semver,pattern={{version}},value=v${{ needs.check.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=v${{ needs.check.outputs.version }}
+            type=raw,value=latest,enable=${{ needs.check.outputs.latest == 'true' }}
 
       - name: Build and push by digest
         id: build
@@ -93,12 +157,11 @@ jobs:
   merge-manifest:
     name: Merge multi-arch manifest
     runs-on: ubuntu-latest
-    needs: build-push
+    needs: [check, build-push]
+    if: needs.check.outputs.version != ''
     permissions:
       contents: read
       packages: write
-      id-token: write
-      attestations: write
 
     steps:
       - name: Download digests
@@ -123,10 +186,14 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          # `latest` only from the line below, never from the semver lines,
+          # and only when the check found this the highest final release.
+          flavor: |
+            latest=false
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-') }}
+            type=semver,pattern={{version}},value=v${{ needs.check.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=v${{ needs.check.outputs.version }}
+            type=raw,value=latest,enable=${{ needs.check.outputs.latest == 'true' }}
 
       - name: Create and push manifest
         working-directory: /tmp/digests
@@ -136,5 +203,7 @@ jobs:
             $(printf '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@sha256:%s ' *)
 
       - name: Inspect manifest
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
         run: |
-          docker buildx imagetools inspect ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}
+          docker buildx imagetools inspect "${REGISTRY}/${IMAGE_NAME}:${VERSION}"

@@ -7,7 +7,9 @@
 #     velesdb-memory-vX.Y.Z          (e.g. velesdb-memory-v0.1.0)
 #     velesdb-memory-vX.Y.Z-<pre>    (prerelease; crates.io publish skipped)
 #
-# The tag version must match `crates/velesdb-memory/Cargo.toml` exactly. The
+# The tag version must be `crates/velesdb-memory/Cargo.toml`'s version, or a
+# pre-release of it (`0.18.0-rc.1` on a crate at 0.18.0 or 0.18.0-rc.1), and the
+# tag must name the commit being released (scripts/check-release-version.py). The
 # crate depends on velesdb-core ^3.3.0, which is already on crates.io, so the
 # package is dry-run validated up front (unlike workspace dependents, which
 # cannot be dry-run before core is published).
@@ -50,6 +52,10 @@ on:
         description: 'Build and attach the packaged install wizard (per-target binaries + source bundle) to the GitHub Release'
         type: boolean
         default: true
+      publish_mcpb:
+        description: 'Build the .mcpb bundles, attach them to the GitHub Release and publish server.json to the MCP registry'
+        type: boolean
+        default: true
 
 concurrency:
   group: release-memory-${{ github.ref }}
@@ -73,9 +79,12 @@ jobs:
   validate:
     name: Validate
     runs-on: ubuntu-latest
+    # Only what the release-version check wrote, which it writes on a pass
+    # only: a refusal leaves every publisher of the train without a version.
     outputs:
-      version: ${{ steps.version.outputs.version }}
-      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
+      version: ${{ steps.release-version.outputs.version }}
+      tag: ${{ steps.release-version.outputs.tag }}
+      is_prerelease: ${{ steps.release-version.outputs.is_prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the toolchain rust-toolchain.toml pins
@@ -96,26 +105,9 @@ jobs:
             # Tag form: refs/tags/velesdb-memory-vX.Y.Z[-pre]
             VERSION=${GITHUB_REF#refs/tags/velesdb-memory-v}
           fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          [[ "$VERSION" == *"-"* ]] && echo "is_prerelease=true" >> "$GITHUB_OUTPUT" || echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
-          echo "Version: $VERSION"
-
-      - name: Verify tag matches crate version
-        env:
-          TAG_VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          CRATE_VERSION=$(python - <<'PY'
-          import tomllib
-          with open('crates/velesdb-memory/Cargo.toml', 'rb') as f:
-              data = tomllib.load(f)
-          print(data['package']['version'])
-          PY
-          )
-          if [ "$CRATE_VERSION" != "$TAG_VERSION" ]; then
-            echo "::error::Tag version ($TAG_VERSION) does not match crates/velesdb-memory/Cargo.toml ($CRATE_VERSION). Bump the crate version and re-tag."
-            exit 1
-          fi
-          echo "✅ velesdb-memory version: $CRATE_VERSION"
+          # A candidate only: the release-version check below decides.
+          echo "candidate=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Candidate version: $VERSION"
 
       - name: Verify CI passed on tagged commit (REL-06)
         env:
@@ -149,6 +141,20 @@ jobs:
           cargo publish --dry-run --locked -p velesdb-memory
           echo "✅ velesdb-memory packaging validated"
 
+      # The one release-version check every publisher of a version runs
+      # (scripts/check-release-version.py): the version is the memory
+      # crate's X.Y.Z or that exact pre-release, with no leading v, and its
+      # velesdb-memory-v tag names the checked-out commit. It runs last, so
+      # REL-06 and the packaging dry-run hold before a version is declared.
+      - name: Verify tag matches crate version
+        id: release-version
+        env:
+          TAG_VERSION: ${{ steps.version.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" 'refs/tags/velesdb-memory-v*' > "$RUNNER_TEMP/tags.txt"
+          python3 scripts/check-release-version.py --train memory --version "$TAG_VERSION" --tags-file "$RUNNER_TEMP/tags.txt"
+
   # ===========================================================================
   # 2. Put the CHANGELOG on the GitHub Release
   # ===========================================================================
@@ -164,12 +170,15 @@ jobs:
   # the create, the body ends up being the crate's own CHANGELOG section. This
   # is what release.yml already does for the workspace train.
   #
-  # `needs: [validate]` only — the notes must not ride on the optional
-  # daemon-archive build, which a dispatch can turn off.
+  # `needs: [validate, upgrade-guard]` — the notes must not ride on the
+  # optional daemon-archive build, which a dispatch can turn off, and nothing
+  # is published before the upgrade guard has passed (see upgrade-guard).
   publish-release-notes:
     name: Publish release notes
     runs-on: ubuntu-latest
-    needs: [validate]
+    needs: [validate, upgrade-guard]
+    # Only on the version the release-version check wrote (on a pass only).
+    if: needs.validate.outputs.version != ''
     permissions:
       contents: write
     steps:
@@ -203,14 +212,16 @@ jobs:
       - name: Publish them on the release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: velesdb-memory-v${{ needs.validate.outputs.version }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.validate.outputs.is_prerelease }}
         run: |
           set -euo pipefail
           # --latest=false: same reasoning as everywhere else in this train —
           # the velesdb-memory release must never steal "Latest release" from
           # the workspace vX.Y.Z release the README download link points at.
+          # A pre-release is created as one.
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "$TAG" --latest=false --notes-file RELEASE_NOTES.md || true
+            gh release create "$TAG" --title "$TAG" --latest=false --prerelease="$IS_PRERELEASE" --notes-file RELEASE_NOTES.md || true
           fi
           gh release edit "$TAG" --notes-file RELEASE_NOTES.md
 
@@ -220,6 +231,12 @@ jobs:
   #
   # Publishing is irreversible, so the crate is replayed against the last
   # published release (upgrade, rollback, kill mid-write) before it ships.
+  #
+  # The one owner of "may this release publish": every job that publishes
+  # anything -- crates.io, npm, the MCP registry, an asset or the notes of the
+  # GitHub Release -- needs it, directly or through a job that does. A red
+  # guard holds the whole release, not only the crate
+  # (scripts/tests/test_release_publish_gates.py).
   upgrade-guard:
     name: Upgrade Guard
     needs: validate
@@ -397,7 +414,7 @@ jobs:
   publish-npm:
     name: Publish npm
     runs-on: ubuntu-latest
-    needs: [validate, build-node]
+    needs: [validate, build-node, upgrade-guard]
     if: |
       needs.validate.outputs.is_prerelease == 'false' &&
       (github.event_name == 'push' || inputs.publish_npm)
@@ -507,6 +524,31 @@ jobs:
           exit 1
 
   # ===========================================================================
+  # 6b. MCPB bundles + MCP registry (release-mcpb.yml), behind the guard
+  # ===========================================================================
+  #
+  # release-mcpb.yml used to start on the same tag push, in parallel with this
+  # pipeline, so the MCP registry received a release whose upgrade guard had
+  # not run -- or had failed. It is now called from here and only from here
+  # (its own dispatch re-packages an existing release by hand). Final versions
+  # only, as its tag filter always was.
+  publish-mcpb:
+    name: Publish MCPB
+    needs: [validate, upgrade-guard]
+    if: |
+      needs.validate.outputs.is_prerelease == 'false' &&
+      (github.event_name == 'push' || inputs.publish_mcpb)
+    # What release-mcpb's jobs ask; `actions: read` is its check's (it reads
+    # this workflow's runs when dispatched alone). A call asking more fails whole.
+    permissions:
+      contents: write
+      id-token: write
+      actions: read
+    uses: ./.github/workflows/release-mcpb.yml
+    with:
+      version: ${{ needs.validate.outputs.version }}
+
+  # ===========================================================================
   # 7. Build the daemon binary for each platform (--features ollama,http,extract)
   # ===========================================================================
   #
@@ -520,7 +562,8 @@ jobs:
   build-daemon-archive:
     name: Build daemon archive (${{ matrix.target }})
     needs: validate
-    if: github.event_name == 'push' || inputs.publish_daemon_archive
+    # A pre-release ships no archive, as it ships no crate and no npm package.
+    if: needs.validate.outputs.is_prerelease == 'false' && (github.event_name == 'push' || inputs.publish_daemon_archive)
     runs-on: ${{ matrix.host }}
     strategy:
       fail-fast: false
@@ -613,10 +656,11 @@ jobs:
   # 8. Attach the daemon archives to the GitHub Release
   # ===========================================================================
   #
-  # release-mcpb.yml separately creates/updates the SAME velesdb-memory-vX.Y.Z
-  # release for its .mcpb bundles, triggered by the same tag push — so this
+  # release-mcpb.yml (called by publish-mcpb, in parallel with this job once
+  # the upgrade guard has passed) separately creates/updates the SAME
+  # velesdb-memory-vX.Y.Z release for its .mcpb bundles — so this
   # job's "create if missing, `|| true` on the race" is not optional
-  # defensiveness, it is load-bearing: both workflows can hit `gh release
+  # defensiveness, it is load-bearing: both jobs can hit `gh release
   # create` for the same tag within moments of each other. Whichever loses
   # that race gets a harmless "already exists" failure (swallowed by
   # `|| true`) and both proceed straight to `gh release upload`, which is
@@ -627,8 +671,9 @@ jobs:
   # CHANGELOG section, so the race no longer decides what the release says.
   publish-daemon-archive:
     name: Attach daemon archives to release
-    needs: [validate, build-daemon-archive]
-    if: github.event_name == 'push' || inputs.publish_daemon_archive
+    needs: [validate, build-daemon-archive, upgrade-guard]
+    # A pre-release ships no archive, as it ships no crate and no npm package.
+    if: needs.validate.outputs.is_prerelease == 'false' && (github.event_name == 'push' || inputs.publish_daemon_archive)
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -645,7 +690,7 @@ jobs:
       - name: Attach archives to the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: velesdb-memory-v${{ needs.validate.outputs.version }}
+          TAG: ${{ needs.validate.outputs.tag }}
         run: |
           set -euo pipefail
           # --latest=false: same reasoning as release-mcpb.yml — the
@@ -670,7 +715,8 @@ jobs:
   build-wizard:
     name: Build install wizard (${{ matrix.target }})
     needs: validate
-    if: github.event_name == 'push' || inputs.publish_wizard
+    # A pre-release ships no archive, as it ships no crate and no npm package.
+    if: needs.validate.outputs.is_prerelease == 'false' && (github.event_name == 'push' || inputs.publish_wizard)
     runs-on: ${{ matrix.host }}
     strategy:
       fail-fast: false
@@ -717,7 +763,8 @@ jobs:
   build-wizard-source:
     name: Build install wizard (source bundle)
     needs: validate
-    if: github.event_name == 'push' || inputs.publish_wizard
+    # A pre-release ships no archive, as it ships no crate and no npm package.
+    if: needs.validate.outputs.is_prerelease == 'false' && (github.event_name == 'push' || inputs.publish_wizard)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -738,8 +785,9 @@ jobs:
   # Same release, same create-if-missing race as publish-daemon-archive above.
   publish-wizard:
     name: Attach install wizard to release
-    needs: [validate, build-wizard, build-wizard-source]
-    if: github.event_name == 'push' || inputs.publish_wizard
+    needs: [validate, build-wizard, build-wizard-source, upgrade-guard]
+    # A pre-release ships no archive, as it ships no crate and no npm package.
+    if: needs.validate.outputs.is_prerelease == 'false' && (github.event_name == 'push' || inputs.publish_wizard)
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -756,7 +804,7 @@ jobs:
       - name: Attach them to the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: velesdb-memory-v${{ needs.validate.outputs.version }}
+          TAG: ${{ needs.validate.outputs.tag }}
         run: |
           set -euo pipefail
           if ! gh release view "$TAG" >/dev/null 2>&1; then
@@ -777,7 +825,9 @@ jobs:
     name: Back-merge main into develop
     runs-on: ubuntu-latest
     needs: [validate, publish-crate]
-    if: needs.publish-crate.result == 'success'
+    # publish-crate runs for a final release only; the term says so here too,
+    # where the pre-release rule reads it.
+    if: needs.validate.outputs.is_prerelease == 'false' && needs.publish-crate.result == 'success'
     permissions:
       contents: write
       pull-requests: write
@@ -788,7 +838,7 @@ jobs:
       - name: Ouvrir la PR de back-merge
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ github.ref_name }}
+          TAG: ${{ needs.validate.outputs.tag }}
         run: |
           set -eu
           git config user.name  "$(git log -1 --format='%an' origin/main)"
@@ -797,7 +847,7 @@ jobs:
             echo "::notice::develop contient deja main — rien a reporter."
             exit 0
           fi
-          branch="chore/back-merge-${VERSION:-$GITHUB_REF_NAME}"
+          branch="chore/back-merge-$TAG"
           git checkout -B "$branch" origin/main
           git push -u origin "$branch" --force-with-lease
 
@@ -809,7 +859,7 @@ jobs:
           #        ici recreerait exactement l'oubli que ce job corrige.
           set +e
           out=$(gh pr create --base develop --head "$branch" \
-            --title "chore: reporter la release ${VERSION:-$GITHUB_REF_NAME} de main vers develop" \
+            --title "chore: reporter la release $TAG de main vers develop" \
             --body "Back-merge automatique, ouvert par le pipeline de release.
 
           \`main\` porte des commits que \`develop\` n'a pas. Sans ce report, la prochaine branche de release rencontre des conflits sans raison d'etre — et resoudre un conflit est le moment ou l'on perd du travail sans le voir.
