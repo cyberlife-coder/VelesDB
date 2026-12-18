@@ -617,10 +617,20 @@ def _marker_refusals(number: int, held: "list[tuple[str, str]]", versions: "dict
     if not held:
         return [f"{number}: the history marker holds no stamp shape, pin or version claim; remove it"]
     return [
-        f"{number}: the history marker marks the current version {version} as history; "
+        f"{number}: the history marker marks {_as_current(version, current)} as history; "
         "a line at the current version is a stamp"
-        for version in sorted({version for train, version in held if versions.get(train) == version})
+        for version, current in sorted({(version, versions.get(train)) for train, version in held if _is_current(version, versions.get(train))})
     ]
+
+
+def _is_current(version: str, current: "str | None") -> bool:
+    """Whether `version` is the current release, under any label (`8.2.0.post1`
+    and `8.2.0+cpu` are 8.2.0): the release parts compared, as `above` does."""
+    return current is not None and release_parts(version) is not None and release_parts(version) == release_parts(current)
+
+
+def _as_current(version: str, current: str) -> str:
+    return f"the current version {version}" if version == current else f"{version}, the release of the current version {current},"
 
 
 def _code_marker_refusals(number: int, held: "list[tuple[str, str]]") -> "list[str]":

@@ -1877,8 +1877,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same set. A line that names an older release on purpose carries
   `<!-- veles:history -->`, a line of prose or a dependency pin's included,
   as the migration guides' footers and the timing report's measured
-  commands now do; nothing above the current version of its train is
-  history, marked or not. Marking such a line is no edit of its stamp in
+  commands now do; nothing at or above the current version of its train
+  is history, marked or not, a label of the current release included
+  (`8.2.0.post1`, `8.2.0+cpu`: the release parts are compared). Marking such a line is no edit of its stamp in
   the stamp guard's diff mode: the marker guard judges it.
 - **One registry of the pages that carry stamps; the history marker is
   Markdown only** (tooling, 2026-12-18). The stamp guard read the history

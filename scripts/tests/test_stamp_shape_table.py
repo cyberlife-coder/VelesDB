@@ -209,6 +209,16 @@ class MarkerTests(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("marks the current version 8.2.0 as history", out)
 
+    def test_a_marker_on_a_label_of_the_current_release_is_refused(self):
+        """`8.2.0.post1` and `8.2.0+cpu` are the release 8.2.0 under a label:
+        no older than the current version, so no history (review r14 nit a)."""
+        for label in ("8.2.0.post1", "8.2.0+cpu"):
+            line = f"`pip install velesdb=={label}` {MARK}\n"
+            code, out = stamp_guard({SWEPT: PAGE}, {SWEPT: PAGE + line})
+            with self.subTest(label=label):
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"marks {label}, the release of the current version 8.2.0, as history", out)
+
     def test_a_marker_on_a_line_without_a_stamp_shape_is_refused(self):
         line = f"This line names no release. {MARK}\n"
         code, out = stamp_guard({SWEPT: PAGE}, {SWEPT: PAGE + line})
