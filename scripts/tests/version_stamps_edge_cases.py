@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unittest
 
-from scripts.tests.version_stamps_fixture import SCRIPT_PATH, StampRepo, bump, mod
+from scripts.tests.version_stamps_fixture import ROOT, SCRIPT_PATH, StampRepo, bump, mod
 
 #: A locale that decodes nothing but ASCII, with Python's UTF-8 overrides off:
 #: the guard must not lean on it to read a page holding `·` or `—`.
@@ -89,6 +89,55 @@ class DiagnosticTests(unittest.TestCase):
         )
         self.assertIn("the memory train goes back from 0.18.0 to 0.17.0: no bumper writes a version below the base's", out)
         self.assertNotIn(mod.NOTHING_MOVED, out)
+
+
+class TargetTableTests(unittest.TestCase):
+    """r8 L3: the stamp rules come from the head, so a diff could drop a page from them and edit its stamp."""
+
+    PAGE = "docs/reference/VELESQL_CHEATSHEET.md"
+    ENTRY = '    ("docs/reference/VELESQL_CHEATSHEET.md", "md_version_label"),\n'
+    LABEL = "# Cheat sheet\n\n> **VelesDB version:** {}\n"
+    TABLES = ("scripts/bump_version.py", "scripts/check-version-sync.py")
+
+    def repo(self) -> StampRepo:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        files = {name: (ROOT / name).read_text(encoding="utf-8") for name in self.TABLES}
+        return StampRepo(directory.name, {**files, self.PAGE: self.LABEL.format("8.2.0")})
+
+    def drop_entry(self, repo: StampRepo) -> None:
+        for name in self.TABLES:
+            text = (repo.root / name).read_text(encoding="utf-8")
+            self.assertEqual(text.count(self.ENTRY), 1, name)
+            repo.write({name: text.replace(self.ENTRY, "")})
+
+    def test_an_entry_dropped_while_its_page_carries_the_stamp_is_refused_by_name(self):
+        # The reviewer's case: the entry out of both tables, the label set to 8.1.0.
+        repo = self.repo()
+        self.drop_entry(repo)
+        repo.write({self.PAGE: self.LABEL.format("8.1.0")})
+        code, out = repo.verdict()
+        self.assertEqual(code, 1, out)
+        for name, table in (("scripts/bump_version.py", "TARGETS"), ("scripts/check-version-sync.py", "TARGETS")):
+            self.assertIn(f"{name}: {table} drops ('{self.PAGE}', 'md_version_label') while the page still carries that stamp", out)
+
+    def test_the_tables_of_the_tree_are_read_whole(self):
+        # A table the guard cannot read as a literal would fail every diff.
+        tables = {name: mod.target_tables((ROOT / name).read_text(encoding="utf-8")) for name in self.TABLES}
+        self.assertEqual(set(tables["scripts/bump_version.py"]), {"TARGETS"})
+        self.assertEqual(set(tables["scripts/check-version-sync.py"]), {"TARGETS", "MINOR_TARGETS", "MEMORY_TARGETS"})
+        self.assertEqual(tables["scripts/bump_version.py"]["TARGETS"], set(bump.TARGETS))
+
+    def test_an_entry_dropped_with_its_stamp_or_its_page_is_accepted(self):
+        for change in ({self.PAGE: "# Cheat sheet\n\nNo version here.\n"}, None):
+            with self.subTest(change=change):
+                repo = self.repo()
+                self.drop_entry(repo)
+                if change is None:
+                    repo.git("rm", "-q", self.PAGE)
+                else:
+                    repo.write(change)
+                self.assertEqual(mod.target_violations(repo.root, "HEAD"), [])
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ from pathlib import Path
 from scripts.tests.version_stamps_fixture import ROOT, StampRepo, bump, mod
 from scripts.tests.version_stamps_bumper_cases import BumperLineTests  # noqa: F401  (collected by discovery)
 from scripts.tests.version_stamps_policy_cases import BumperPolicyTests  # noqa: F401  (collected by discovery)
-from scripts.tests.version_stamps_edge_cases import GuardEdgeTests  # noqa: F401  (collected by discovery)
+from scripts.tests.version_stamps_edge_cases import DiagnosticTests, GuardEdgeTests, TargetTableTests  # noqa: F401  (collected by discovery)
 from scripts.tests.version_stamps_prose_cases import ProseRuleTests  # noqa: F401  (collected by discovery)
 
 

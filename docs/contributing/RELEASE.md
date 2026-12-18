@@ -115,7 +115,11 @@ guard reads the page), and runs each rule alone, so a stamp is known by its
 train and its rule. The train is the rule's, never a name read on the line:
 a `velesdb-memory-vX.Y.Z` tag after a `velesdb-core` name is the memory
 train's. A rule added to the script is a stamp the guard holds, with nothing
-else to edit.
+else to edit. The rules are read from the head, so an entry may leave a
+`TARGETS` table (`MINOR_TARGETS` and `MEMORY_TARGETS` too) only with its
+stamp or its page: a diff that drops an entry while its file still carries a
+line that rule writes is refused by name, as dropping the cheat sheet's
+entry and editing its label in the same diff would otherwise pass.
 
 **One rule for both trains: a version named in prose is prose.** Only a
 stamp's shape is owned: a footer, a label, a header, a pin, an install

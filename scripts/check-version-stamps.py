@@ -50,6 +50,7 @@ CI of #2749; tests must read env!("CARGO_PKG_VERSION").
 from __future__ import annotations
 
 import argparse
+import ast
 import datetime
 import difflib
 import importlib.util
@@ -562,10 +563,61 @@ def stale_violations(root: Path, verdict: Verdict, swept: "set[str]") -> "list[s
     return violations
 
 
+#: The scripts whose module-level `*TARGETS` tables list what a release writes.
+TARGET_TABLES = ("scripts/bump_version.py", "scripts/check-version-sync.py")
+
+
+def target_tables(source: str) -> "dict[str, set[tuple[str, str]]]":
+    """Each module-level `*TARGETS` list of literal (path, format) pairs in `source`, by name."""
+    tables: "dict[str, set[tuple[str, str]]]" = {}
+    for node in ast.parse(source).body:
+        for name in _assigned_tables(node):
+            tables[name] = {tuple(entry) for entry in ast.literal_eval(node.value)}
+    return tables
+
+
+def _assigned_tables(node: ast.stmt) -> "list[str]":
+    """The `*TARGETS` names a module-level statement assigns."""
+    named = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
+    return [n.id for n in named if isinstance(n, ast.Name) and n.id.endswith("TARGETS")]
+
+
+def _carries(root: Path, rel: str, fmt: str) -> bool:
+    """Whether the head file `rel` holds a line the rule `fmt` writes (an unknown rule is assumed to)."""
+    path = root / rel
+    if not path.is_file():
+        return False
+    try:
+        return bool(Page(path, {}).rule_lines(path.read_text(encoding="utf-8"), fmt))
+    except RuntimeError:
+        return True
+
+
+def target_violations(root: Path, base: str) -> "list[str]":
+    """Each entry a diff drops from a target table while its file still carries that stamp.
+
+    The rules this guard applies are the head's: a diff that drops a page
+    from the tables and edits its stamp would be judged by rules that no
+    longer read it. An entry leaves with its stamp or its page.
+    """
+    violations: "list[str]" = []
+    for script in TARGET_TABLES:
+        head = (root / script).read_text(encoding="utf-8") if (root / script).is_file() else ""
+        now = target_tables(head)
+        for table, entries in target_tables(_base_text(root, base, script)).items():
+            violations += [
+                f"{script}: {table} drops {entry!r} while the page still carries that stamp; "
+                "an entry leaves the table with its stamp or its page"
+                for entry in sorted(entries - now.get(table, set()))
+                if _carries(root, *entry)
+            ]
+    return violations
+
+
 def diff_violations(root: Path, base: str) -> list[str]:
     verdict = owning_versions(root, base)
     swept = BUMPER.swept_pages(root)
-    violations: list[str] = []
+    violations: list[str] = target_violations(root, base)
     for names in changed_pages(root, base):
         if not VERSIONED_MD_EXCLUDE.search(names[-1]):
             violations += page_violations(root, base, names, verdict, swept)
