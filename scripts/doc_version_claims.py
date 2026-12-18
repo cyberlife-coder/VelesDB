@@ -123,6 +123,11 @@ class StampShape(NamedTuple):
     exact: bool = True
 
 
+#: A `Last updated:` header up to the end of its date (`2026-11-09`,
+#: `May 1, 2026`), bold or not.
+LAST_UPDATED = r"(?i)last updated\*{0,2}:\*{0,2}[ \t]*(?:\d{4}-\d{2}-\d{2}|[a-z]+[ \t]+\d{1,2},[ \t]*\d{4})[ \t]*"
+
+
 def stamp_shape(name: str, train: str, regex: str, description: str, example: str, **options: object) -> StampShape:
     """A shape from a pattern where `{V}` stands for the version (`swept`, `scope`, `dated`, `exact` as `StampShape`)."""
     return StampShape(name, train, re.compile(regex.replace("{V}", f"(?P<version>{VERSION})")), description, example, **options)
@@ -203,18 +208,23 @@ STAMP_SHAPES: "dict[str, StampShape]" = {
             "release_memory_cadence", MEMORY, r"(?m)^\|[^\n]*\|[ \t]*velesdb-memory \({V} cadence, via",
             "`velesdb-memory (X.Y.Z cadence, via ...)` row", "| crates.io | velesdb-memory ({V} cadence, via cargo) |",
         ),
-        # The version a `Last updated:` header names, dated by the release
-        # that moves it: `VelesDB vX.Y.Z` where the line names one (the
-        # conformance matrix's `(v3.9.0 / VelesDB v1.14.2)` opens with the
-        # grammar's version), else its first `(vX.Y.Z`.
+        # The version a `Last updated:` header names right after its date,
+        # dated by the release that moves it: in the parenthesis that follows
+        # the date, `VelesDB vX.Y.Z` where it names one (the conformance
+        # matrix's `(v3.9.0 / VelesDB v1.14.2)` opens with the grammar's
+        # version), else its opening `vX.Y.Z`; or `— VelesDB vX.Y.Z` after a
+        # dash. A version later on the line (`· Applies to: …`, `feature
+        # introduced: VelesDB v2.0.0`) is no header. Swept: a page that
+        # carries one is read whether or not it is a target.
         stamp_shape(
             "last_updated_core", WORKSPACE,
-            r"(?i)last updated\*{0,2}:(?:(?=[^\n]*VelesDB v\d)[^\n]*?VelesDB v|(?![^\n]*VelesDB v\d)[^\n]*?\(v){V}",
-            "`Last updated: ... (vX.Y.Z` header", "Last updated: 2026-01-01 (v{V})", dated=True,
+            LAST_UPDATED + r"(?:\((?:(?=[^\n)]*\bVelesDB[ \t]+v\d)[^\n)]*?\bVelesDB[ \t]+v|v)|[—–-][ \t]*(?:VelesDB[ \t]+)?v){V}",
+            "`Last updated: <date> (vX.Y.Z` header", "Last updated: 2026-01-01 (v{V})", dated=True, swept=True,
         ),
         stamp_shape(
-            "last_updated_memory", MEMORY, r"Last updated:[^\n]*?velesdb-memory[ \t]+{V}",
-            "`Last updated: ... velesdb-memory X.Y.Z` header", "Last updated: 2026-01-01 (v1.0.0; velesdb-memory {V})", dated=True,
+            "last_updated_memory", MEMORY, LAST_UPDATED + r"\([^\n)]*?\bvelesdb-memory[ \t]+{V}",
+            "`Last updated: <date> (...; velesdb-memory X.Y.Z)` header", "Last updated: 2026-01-01 (v1.0.0; velesdb-memory {V})",
+            dated=True, swept=True,
         ),
         # `applies to vN.x (workspace X.Y.Z)`: the workspace version, and the
         # major it names, written at the major of the release.

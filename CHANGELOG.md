@@ -1768,8 +1768,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/doc_version_claims.py`, now holds every stamp shape with a
   named `version` group, and the bumper keeps no pattern of its own for
   those shapes. The `Last updated:` header of each train
-  (`last_updated_core`, `last_updated_memory`, dated by the release on the
-  line it moves) and the `applies to vN.x (workspace X.Y.Z)` stamp
+  (`last_updated_core`, `last_updated_memory`: the version right after its
+  date, dated by the release on the line it moves, read on every page the
+  sweep reads, a target or not) and the `applies to vN.x (workspace X.Y.Z)` stamp
   (`workspace_stamp`, and `workspace_major` for the major, read as a
   prefix) are shapes of that table too: the version-sync check and the
   bumper read and write them there, with no locator or substitution of
@@ -1780,7 +1781,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   freshness guard reads the swept shapes (`applies_to_core`,
   `wasm_cdn_url`, `applies_to_memory`, `node_readme_crate`,
   `node_readme_npm`, `memory_git_tag`, `workspace_stamp`,
-  `workspace_major`) as claims, and
+  `workspace_major`, `last_updated_core`, `last_updated_memory`) as
+  claims, and
   every other shape only to keep prose claims off its spans; the stamp
   guard reads every shape through the bumpers' rules, and for the marker
   and the floor. A line in one is current except a

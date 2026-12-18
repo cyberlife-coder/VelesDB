@@ -285,7 +285,9 @@ class GuardedClaimParityTests(unittest.TestCase):
     }
 
     def test_the_stale_fixtures_fail_the_guard_before_the_bump(self) -> None:
-        self.assertEqual(len(self._guard_failures(self.FIXTURES)), 7)
+        # ARCHITECTURE.md's stamp is two spans (the workspace version and its
+        # `v6.x` major), and the api-reference header is read as a header.
+        self.assertEqual(len(self._guard_failures(self.FIXTURES)), 8)
 
     def test_the_guard_is_satisfied_after_the_bump(self) -> None:
         bumped = {rel: self._bump_swept(rel, text) for rel, text in self.FIXTURES.items()}
