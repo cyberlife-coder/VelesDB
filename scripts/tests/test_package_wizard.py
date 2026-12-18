@@ -174,6 +174,38 @@ class SourceBundleTests(unittest.TestCase):
         self.assertIn("crates/velesdb-memory/skill/velesdb-memory/SKILL.md", names)
         self.assertFalse(any("/test/" in n or "__pycache__" in n for n in names), names)
 
+    def test_bundle_carries_the_config_reader_and_the_toml_writer(self):
+        names = {arc for _, arc in pkg.source_members()}
+        for module in ("wizard_mcp_config", "wizard_toml"):
+            self.assertIn(f"scripts/{module}.py", names)
+
+    @unittest.skipIf(sys.version_info < (3, 11), "Vibe's config is read with the stdlib TOML parser")
+    def test_the_extracted_bundle_reads_configs_through_its_own_modules(self):
+        """--version only imports them: a plan reads a JSON and a TOML config,
+        through wizard_mcp_config, from the bundle alone."""
+        import json
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            with tarfile.open(pkg.build_source_bundle("0.18.0", Path(d))) as tar:
+                tar.extractall(Path(d) / "x", filter="data")
+            home = Path(d) / "home"
+            old = "https://127.0.0.1:18090/mcp"
+            (home / ".vibe").mkdir(parents=True)
+            (home / ".vibe" / "config.toml").write_text(f'[[mcp_servers]]\nname = "velesdb-memory"\nurl = "{old}"\n',
+                                                        encoding="utf-8")
+            (home / ".cursor").mkdir()
+            (home / ".cursor" / "mcp.json").write_text(json.dumps({"mcpServers": {"velesdb-memory": {"url": old}}}),
+                                                       encoding="utf-8")
+            wizard = Path(d) / "x" / "velesdb-install-wizard" / "scripts" / "velesdb_install_wizard.py"
+            # -E -s and a cwd outside the checkout: only the bundle's own modules can be imported
+            run = subprocess.run([sys.executable, "-E", "-s", str(wizard), "--home", str(home), "--no-cli-scan",
+                                  "--json", "--mode", "daemon", "--port", "18091", "--store", str(home / "store")],
+                                 capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, cwd=d)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        plan = json.loads(run.stdout)
+        urls = {h["name"]: h["velesdb_memory_url"] for h in plan["harnesses"] if h["installed"]}
+        self.assertEqual(urls, {"cursor": old, "vibe": old})
+
     def test_extracted_bundle_runs_and_verifies(self):
         import subprocess
         with tempfile.TemporaryDirectory() as d:
