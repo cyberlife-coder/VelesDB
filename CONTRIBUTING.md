@@ -274,6 +274,12 @@ cargo clippy --workspace --all-targets --features persistence,update-check,inter
 cargo run --bin velesdb-server -- --data-dir ./data
 ```
 
+A `cargo run` in this checkout never sends the update check: the `[env]`
+table of `.cargo/config.toml` forces `VELESDB_NO_UPDATE_CHECK=1` on every
+process cargo starts, over `VELESDB_UPDATE_CHECK=1` too. To exercise the
+check, build the binary and start it yourself:
+`cargo build -p velesdb-server && ./target/debug/velesdb-server`.
+
 ### Running Benchmarks
 
 ```bash
