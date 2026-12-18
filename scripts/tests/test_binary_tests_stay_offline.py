@@ -53,7 +53,8 @@ files and in the unit tests under a crate's `src/` (a `*_tests.rs` or
   literal read with the escapes Rust reads (`"-\\x69"` is `-i`);
 * starting `env` with an argument the source does not spell out where an
   option can stand (a binding to anything but a string literal, a
-  function's result, `"$OPTS"`, a `format!` placeholder): it could be
+  function's result, `"$OPTS"`, a `format!` placeholder, the list of an
+  `.args(…)` held in a variable): it could be
   `-i`, so it is refused, never taken for the program; `--` before it ends
   the options (`env -u RUST_LOG -- bin`);
 * clearing a command's environment (`env_clear()`, duct's `full_env(…)`)
@@ -80,8 +81,8 @@ environment map handed to `full_env` that holds the variable (refused,
 though it keeps it off, unless set again after); a character literal
 holding `"` confuses the comment and string reader; a shell script that
 starts a binary through another variable; the
-arguments of `env` given in another statement than the one that starts it,
-or by `.args(list)` of a variable; a command line held other than in a
+arguments of `env` given in another statement than the one that starts it;
+a command line held other than in a
 string literal or a `format!` template (`concat!`, a concatenation), split
 by a line continuation, or run through a shell construct the reader does
 not follow (`xargs env`, an alias, a function, `$(…)` holding quotes); a build script
@@ -563,6 +564,8 @@ class BinaryTestsStayOfflineTests(unittest.TestCase):
             'Command::new("env").arg(format!("-{opt}")).arg("velesdb").spawn();',
             'Command::new("env").args(["-S", "${OPTS} velesdb"]).spawn();',
             'Command::new("sh").args(["-c", "env \\"$OPTS\\" velesdb"]).spawn();',
+            # The list of `.args(…)` held in a variable: its items are unread.
+            'Command::new("env").args(opts).arg("velesdb").spawn();',
         ):
             with self.subTest(body=body):
                 found = contract_violations(self.tree({"crates/velesdb-cli/tests/t.rs": f"fn t() {{ {body} }}\n"}))
