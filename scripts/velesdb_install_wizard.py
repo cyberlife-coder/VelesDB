@@ -239,22 +239,30 @@ def _detected_harness(harness: dict, home: Path, scan_cli: bool) -> "dict | None
     """HARNESS as detected under HOME, or None when it has no CLI and no config
     file: nothing to wire."""
     config_path = _harness_config(harness, home)
-    installed = config_path is not None or (scan_cli and _cli_on_path(harness))
+    claude_json = _claude_json(harness, home)
+    read_path = claude_json or config_path
+    installed = (read_path is not None and read_path.exists()) or (scan_cli and _cli_on_path(harness))
     if not installed and harness["cli"] is None:
         return None
-    claude_json = _claude_json(harness, home)
-    entry = {
+    return {
         "name": harness["name"],
         "kind": harness["kind"],
         "skills": harness["skills"],
         "installed": installed,
         "config": str(config_path) if config_path else None,
-        **_config_fields(harness["kind"], claude_json or config_path, config_path),
+        **_config_fields(harness["kind"], read_path, config_path),
+        **_claude_fields(claude_json),
     }
-    if claude_json is not None:
-        entry["claude_json"] = str(claude_json)
-        entry["local_scope_projects"] = _local_scope_projects(claude_json)
-    return entry
+
+
+def _claude_fields(claude_json: "Path | None") -> dict:
+    """Claude Code's own fields: the file its entry is read from, the projects
+    that override that entry, and whether the CLI that wires it is missing
+    (looked up whatever the CLI scan: apply needs it all the same)."""
+    if claude_json is None:
+        return {}
+    return {"claude_json": str(claude_json), "local_scope_projects": _local_scope_projects(claude_json),
+            "cli_missing": claude_cli_missing()}
 
 
 def _local_scope_projects(claude_json: Path) -> "list[str]":
@@ -279,6 +287,14 @@ def _entry_fields(kind: str, config_path: "Path | None") -> dict:
 
 def _cli_on_path(harness: dict) -> bool:
     return harness["cli"] is not None and shutil.which(harness["cli"]) is not None
+
+
+#: Why Claude Code is not wired: the plan's words and apply's.
+NO_CLAUDE_CLI = "the claude CLI is not on PATH, and Claude Code is wired through it — install it, then re-run"
+
+
+def claude_cli_missing() -> bool:
+    return shutil.which("claude") is None
 
 
 def _claude_json(harness: dict, home: Path) -> "Path | None":
@@ -481,15 +497,19 @@ def _harness_actions(harnesses: "list[dict]", mode: str, port: int) -> "list[dic
     a refusal for each whose config is refused: apply then changes nothing
     at all."""
     target, url = ("http", daemon_url(port)) if mode == "daemon" else ("stdio", None)
-    actions = []
-    for h in (h for h in harnesses if h["installed"]):
-        if h.get("config_error"):
-            actions.append({"step": "refuse", "harness": h["name"],
-                            "detail": f"{h['config_error']} — nothing is applied until it is fixed"})
-        elif not is_wired_to(h, url):
-            actions.append({"step": "wire", "harness": h["name"],
-                            "from": h["velesdb_memory_entry"] or "absent", "to": target})
-    return actions
+    found = (_harness_action(h, target, url) for h in harnesses if h["installed"])
+    return [action for action in found if action is not None]
+
+
+def _harness_action(h: dict, target: str, url: "str | None") -> "dict | None":
+    if h.get("config_error"):
+        return {"step": "refuse", "harness": h["name"],
+                "detail": f"{h['config_error']} — nothing is applied until it is fixed"}
+    if is_wired_to(h, url):
+        return None
+    if h.get("cli_missing"):
+        return {"step": "skip", "harness": h["name"], "detail": NO_CLAUDE_CLI}
+    return {"step": "wire", "harness": h["name"], "from": h["velesdb_memory_entry"] or "absent", "to": target}
 
 
 def daemon_url(port: int) -> str:
@@ -955,8 +975,8 @@ def _on_disk(bin_path: "str | None") -> bool:
 def _wire_claude(harness: dict, target: str, bin_path: str, port: int, env: "dict[str, str]", dry: bool) -> str:
     """Claude Code is wired through its CLI, in the user scope."""
     name = harness["name"]
-    if shutil.which("claude") is None:
-        return f"{name}: claude CLI not found — skipped"
+    if claude_cli_missing():
+        return f"{name}: {NO_CLAUDE_CLI} — skipped"
     if dry:
         return f"{name}: would run `claude mcp add --transport {target} --scope user velesdb-memory`"
     old = _claude_stdio_entry(harness)

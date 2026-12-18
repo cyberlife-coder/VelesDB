@@ -597,6 +597,57 @@ class ClaudeLocalScopeTests(unittest.TestCase):
         self.assertEqual(self._plan()["warnings"], [])
 
 
+class ClaudeInstalledTests(unittest.TestCase):
+    """Claude Code is installed when HOME's .claude.json exists, with or
+    without a CLI scan: its entry is read from there, an unreadable one is
+    refused, and the plan says when the CLI that wires it is missing."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+
+    def _claude(self, cli: "str | None", scan_cli: bool) -> "tuple[dict, dict]":
+        found = lambda name: cli if name == "claude" else None  # noqa: E731
+        with unittest.mock.patch.object(mod.shutil, "which", side_effect=found):
+            plan = mod.build_plan(self.home, self.home / "store", "stdio", 18090, scan_cli=scan_cli)
+        actions = [a for a in plan["actions"] if a.get("harness") == "claude-code"]
+        return next(h for h in plan["harnesses"] if h["name"] == "claude-code"), (actions or [{}])[0]
+
+    def test_a_claude_json_makes_claude_code_installed_without_a_cli_scan(self):
+        (self.home / ".claude.json").write_text('{"mcpServers": {}}', encoding="utf-8")
+        for cli, scan_cli in ((None, True), (None, False), ("/usr/bin/claude", False)):
+            with self.subTest(cli=cli, scan_cli=scan_cli):
+                self.assertTrue(self._claude(cli, scan_cli)[0]["installed"])
+
+    def test_without_a_claude_json_only_the_cli_scan_finds_claude_code(self):
+        self.assertFalse(self._claude("/usr/bin/claude", scan_cli=False)[0]["installed"])
+        self.assertFalse(self._claude(None, scan_cli=True)[0]["installed"])
+        self.assertTrue(self._claude("/usr/bin/claude", scan_cli=True)[0]["installed"])
+
+    def test_an_unreadable_claude_json_is_refused_without_a_cli_scan(self):
+        (self.home / ".claude.json").write_bytes(b"{not json")
+        claude, action = self._claude(None, scan_cli=False)
+        self.assertIn("is not valid JSON", claude["config_error"])
+        self.assertEqual(action["step"], "refuse")
+
+    def test_the_plan_says_when_the_cli_that_wires_claude_code_is_missing(self):
+        (self.home / ".claude.json").write_text('{"mcpServers": {}}', encoding="utf-8")
+        claude, action = self._claude(None, scan_cli=True)
+        self.assertEqual((action["step"], claude["cli_missing"]), ("skip", True))
+        self.assertIn("claude CLI is not on PATH", action["detail"])
+        self.assertIn("claude CLI is not on PATH", mod._action_line(action))
+        claude, action = self._claude("/usr/bin/claude", scan_cli=False)
+        self.assertEqual((action["step"], claude["cli_missing"]), ("wire", False))
+
+    def test_apply_reports_the_missing_cli_in_the_plan_own_words(self):
+        harness = {"name": "claude-code", "kind": "claude-cli", "config": None, "installed": True,
+                   "claude_json": str(self.home / ".claude.json")}
+        with unittest.mock.patch.object(mod.shutil, "which", return_value=None):
+            status = mod.wire_harness(harness, "daemon", None, 18090, {}, dry=False)
+        self.assertEqual(status, f"claude-code: {mod.NO_CLAUDE_CLI} — skipped")
+
+
 class WiredToThisDaemonTests(unittest.TestCase):
     """An http entry counts as wired only when it points at this daemon's
     `https://127.0.0.1:<port>/mcp`: a port change rewires every harness."""

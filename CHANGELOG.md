@@ -1358,7 +1358,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   top-level `mcpServers`, the user scope `claude mcp add --scope user` writes
   and the same file the stdio rewire already merges from; a project's own
   servers (under `projects`) are not the user scope. Detection runs no
-  program. What changes for a Claude Code user: the plan shows the entry
+  program. Claude Code counts as installed when that file exists, also under
+  `--no-cli-scan`, so an unreadable one is refused like any other config.
+  When the `claude` CLI that wires it is not on `PATH`, the plan says so
+  instead of planning a wiring that apply would skip. What changes for a Claude Code user: the plan shows the entry
   Claude Code really has, and in daemon mode an `http` entry already wired to
   this daemon is left untouched instead of being removed and re-added. When
   `--home` is the home of the account running the wizard and
