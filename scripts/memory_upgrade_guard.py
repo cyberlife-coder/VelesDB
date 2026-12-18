@@ -46,6 +46,7 @@ import urllib.request
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DRIVER_SOURCE = REPO_ROOT / "scripts" / "memory-upgrade-guard" / "driver.rs"
@@ -251,6 +252,52 @@ def retrieval_rate(output: str) -> float | None:
 Runner = Callable[[str, tuple[str, ...]], tuple[int, str]]
 
 
+class _Processes(NamedTuple):
+    """What a step may do: run a driver, kill one mid-write, hold a store, copy one, report."""
+
+    work: Path
+    run: Runner
+    kill_cycle: Callable[[str, str, str], None]
+    hold: Callable[[str, str], contextlib.AbstractContextManager[None]]
+    copy_store: Callable[[Path, Path], None]
+
+    def resolve(self, args: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(str(self.work / a[1:]) if a.startswith("@") else a for a in args)
+
+
+def _run_step(step: Step, procs: _Processes, floor: float) -> tuple[int, str, float]:
+    """One driver call; a control step's rate sets the floor of the next."""
+    args = procs.resolve(step.args) + ((f"{floor:.4f}",) if step.uses_floor else ())
+    code, output = procs.run(step.binary, args)
+    if step.records_rate:
+        baseline = retrieval_rate(output)
+        floor = relative_floor(baseline) if baseline is not None else ABSOLUTE_FLOOR
+    return code, output, floor
+
+
+def _lock_step(step: Step, procs: _Processes, floor: float) -> tuple[int, str, float]:
+    """A second opener probes the store while a writer holds it."""
+    (store,) = procs.resolve(step.args[1:])
+    with procs.hold(step.binary, store):
+        code, output = procs.run(step.binary, ("probe-lock", store))
+    return code, output, floor
+
+
+def _crash_step(step: Step, procs: _Processes, floor: float) -> tuple[int, str, float]:
+    """Write, kill mid-write, then check every acknowledged write."""
+    store = str(procs.work / step.args[0])
+    acks = store + ".acks"
+    if step.source:
+        procs.copy_store(procs.work / step.source, procs.work / step.args[0])
+    procs.kill_cycle(step.binary, store, acks)
+    code, output = procs.run(step.binary, ("check", store, acks))
+    return code, output, floor
+
+
+#: Step kind -> what runs it: (exit code, output, the floor after it).
+STEP_KINDS = {"run": _run_step, "lock": _lock_step, "crash": _crash_step}
+
+
 def execute(
     steps: list[Step],
     *,
@@ -262,46 +309,19 @@ def execute(
     report: Callable[[str], None],
 ) -> int:
     """Run the steps in order; stop at the first failure. 0 = the store survived."""
+    procs = _Processes(work, run, kill_cycle, hold, copy_store)
     floor = ABSOLUTE_FLOOR
-
-    def resolve(args: tuple[str, ...]) -> tuple[str, ...]:
-        return tuple(str(work / a[1:]) if a.startswith("@") else a for a in args)
-
     for step in steps:
         report(f"== {step.name}")
         if step.copy_from and step.copy_to:
             copy_store(work / step.copy_from, work / step.copy_to)
-        if step.kind == "run":
-            args = resolve(step.args) + ((f"{floor:.4f}",) if step.uses_floor else ())
-            code, output = run(step.binary, args)
-            report(output.strip())
-            if step.records_rate:
-                baseline = retrieval_rate(output)
-                floor = relative_floor(baseline) if baseline is not None else ABSOLUTE_FLOOR
-            if code != 0:
-                report(f"FAILED at: {step.name} (exit {code})")
-                return 1
-        elif step.kind == "lock":
-            (store,) = resolve(step.args[1:])
-            with hold(step.binary, store):
-                code, output = run(step.binary, ("probe-lock", store))
-            report(output.strip())
-            if code != 0:
-                report(f"FAILED at: {step.name} (exit {code})")
-                return 1
-        elif step.kind == "crash":
-            store = str(work / step.args[0])
-            acks = store + ".acks"
-            if step.source:
-                copy_store(work / step.source, work / step.args[0])
-            kill_cycle(step.binary, store, acks)
-            code, output = run(step.binary, ("check", store, acks))
-            report(output.strip())
-            if code != 0:
-                report(f"FAILED at: {step.name} (exit {code})")
-                return 1
-        else:
+        if step.kind not in STEP_KINDS:
             raise GuardError(f"unknown step kind {step.kind!r}")
+        code, output, floor = STEP_KINDS[step.kind](step, procs, floor)
+        report(output.strip())
+        if code != 0:
+            report(f"FAILED at: {step.name} (exit {code})")
+            return 1
     report("OK — the store survived every step")
     return 0
 
