@@ -17,12 +17,13 @@ use std::path::{Path, PathBuf};
 
 /// The forms a traversal default was copied in, each followed by the number:
 /// a Rust fallback, a clap flag default, a TypeScript fallback, a Python
-/// parameter default (annotated or not).
-const COPIED_FORMS: [&str; 6] = [
+/// parameter default (annotated, `Optional[int]` included, or not).
+const COPIED_FORMS: [&str; 7] = [
     "unwrap_or(",
     "default_value = \"",
     "?? ",
     "int = ",
+    "int] = ",
     "max_depth=",
     "limit=",
 ];
@@ -155,6 +156,7 @@ fn the_guard_sees_each_form_a_default_was_copied_in() {
         "        #[arg(short = 'l', long, default_value = \"100\")]\n        limit: usize,\n        max_depth: u32,",
         "    def bfs(self, start_id: int, max_depth: int = 3, limit: int = 100) -> list:",
         "        max_depth: int = 3,\n        limit: int = 100,",
+        "        max_depth: Optional[int] = 3,\n        limit: Optional[int] = 100,",
         "      max_depth: request.maxDepth ?? 3,\n      limit: request.limit ?? 100,",
     ] {
         assert!(!copied_defaults(copied).is_empty(), "{copied}");

@@ -1527,6 +1527,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default reintroduced beside a `max_depth` — a fallback, a parameter
   default or a clap flag default. `StreamingConfig(max_depth=None)` is
   accepted and means core's default; every call of 8.2.0 behaves as before.
+  The Python stubs (`__init__.pyi`) declare the graph collection's
+  traversal `max_depth` / `limit` as `None`, as the binding's signature
+  does, and the docstrings quote each default by core's name and value; the
+  guard reads an `Optional[int]` default too.
 
 - **CLI: `.help` lists the session settings from the settings table**
   (cli, 2026-12-17). The `\set` settings `.help` printed were written out

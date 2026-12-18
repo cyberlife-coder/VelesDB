@@ -1888,7 +1888,8 @@ class StreamingConfig:
     """Configuration for streaming BFS/DFS traversal.
 
     Args:
-        max_depth: Maximum traversal depth (default: 3)
+        max_depth: Maximum traversal depth (default: core's
+            ``DEFAULT_MAX_DEPTH``, 3)
         max_visited: Visited-set memory bound, and the result cap when
             ``limit`` is unset (default: 10000)
         relationship_types: Optional filter by relationship types
@@ -2293,8 +2294,8 @@ class _GraphCollectionMembers:
     def traverse_bfs(
         self,
         source_id: int,
-        max_depth: Optional[int] = 3,
-        limit: Optional[int] = 100,
+        max_depth: Optional[int] = None,
+        limit: Optional[int] = None,
         rel_types: Optional[List[str]] = None,
         relationship_types: Optional[List[str]] = None,
         min_depth: Optional[int] = None,
@@ -2302,7 +2303,11 @@ class _GraphCollectionMembers:
     ) -> List[TraversalResultDict]:
         """Perform BFS traversal from a source node.
 
-        ``min_depth`` is the minimum hop count included (default: 1);
+        ``max_depth`` is the maximum traversal depth (default: core's
+        ``DEFAULT_MAX_DEPTH``, 3), ``limit`` the maximum results returned
+        (default: core's ``DEFAULT_TRAVERSAL_LIMIT``, 100), ``min_depth`` the
+        minimum hop count included (default: core's
+        ``TraversalConfig::default``, 1);
         ``timeout_ms`` is a wall-clock budget after which the partial result
         accumulated so far is returned (default: none).
         """
@@ -2311,8 +2316,8 @@ class _GraphCollectionMembers:
     def traverse_dfs(
         self,
         source_id: int,
-        max_depth: Optional[int] = 3,
-        limit: Optional[int] = 100,
+        max_depth: Optional[int] = None,
+        limit: Optional[int] = None,
         rel_types: Optional[List[str]] = None,
         relationship_types: Optional[List[str]] = None,
         min_depth: Optional[int] = None,
@@ -2325,8 +2330,8 @@ class _GraphCollectionMembers:
     def traverse_bfs_parallel(
         self,
         source_ids: List[int],
-        max_depth: Optional[int] = 3,
-        limit: Optional[int] = 100,
+        max_depth: Optional[int] = None,
+        limit: Optional[int] = None,
         rel_types: Optional[List[str]] = None,
         relationship_types: Optional[List[str]] = None,
         min_depth: Optional[int] = None,
@@ -2336,11 +2341,11 @@ class _GraphCollectionMembers:
 
         Args:
             source_ids: List of starting node IDs
-            max_depth: Maximum traversal depth (default: 3)
-            limit: Maximum results to return (default: 100)
+            max_depth: Maximum traversal depth (default: core's ``DEFAULT_MAX_DEPTH``, 3)
+            limit: Maximum results to return (default: core's ``DEFAULT_TRAVERSAL_LIMIT``, 100)
             rel_types: Optional relationship type filter
             relationship_types: Alias for rel_types
-            min_depth: Minimum hops included (default: 1)
+            min_depth: Minimum hops included (default: core's ``TraversalConfig::default``, 1)
             timeout_ms: Wall-clock budget in milliseconds (default: none)
         """
         ...
