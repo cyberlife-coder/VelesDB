@@ -263,11 +263,21 @@ class VibeTomlTests(unittest.TestCase):
                 self.assertEqual((len(ours), others_after, rest_after), (1, others, rest))
                 self.assertIn(form, self.cfg.read_text(encoding="utf-8"))
 
-    def test_two_entries_are_refused_not_merged(self):
-        self.cfg.write_text('[[mcp_servers]]\nname = "velesdb-memory"\nurl = "a"\n\n'
-                            "[[mcp_servers]]\nname = 'velesdb-memory'\ncommand = \"b\"\n", encoding="utf-8")
-        with self.assertRaisesRegex(mod.wizard_mcp_config.Unreadable, "2 velesdb-memory entries"):
+    def test_two_entries_skip_vibe_untouched_and_the_others_are_wired(self):
+        """Like a JSON key written twice: which one Vibe runs is not ours to
+        pick, so Vibe is skipped with the reason and nothing is refused."""
+        text = ('[[mcp_servers]]\nname = "velesdb-memory"\nurl = "a"\n\n'
+                "[[mcp_servers]]\nname = 'velesdb-memory'\ncommand = \"b\"\n")
+        self.cfg.write_text(text, encoding="utf-8")
+        with self.assertRaisesRegex(mod.wizard_mcp_config.Unrewritable, "2 velesdb-memory entries"):
             mod.wizard_mcp_config.read_entry("vibe-toml", self.cfg)
+        (self.root / ".cursor").mkdir()
+        (self.root / ".cursor" / "mcp.json").write_text("{}", encoding="utf-8")
+        plan = mod.build_plan(self.root, self.root / "store", "daemon", 18090, scan_cli=False)
+        steps = {a["harness"]: a["step"] for a in plan["actions"] if a.get("harness")}
+        self.assertEqual(steps, {"vibe": "skip", "cursor": "wire"})
+        self.assertIn("vibe: skipped — ", self._wire("http"))
+        self.assertEqual(self.cfg.read_text(encoding="utf-8"), text)
 
     def test_an_entry_the_writer_cannot_locate_is_skipped_and_left_untouched(self):
         text = '"mcp\\u005Fservers" = [ { name = "velesdb-memory", url = "a" } ]\n'

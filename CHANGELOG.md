@@ -1386,7 +1386,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     crash the wizard, read as `absent`, or be refused only when its turn to be
     written came.
   - `skip`, with the reason: a config the wizard reads but cannot rewrite in
-    place (a JSON key written twice, a Codex server written as an inline table),
+    place (a JSON key written twice, two velesdb-memory servers in Vibe's config,
+    which used to refuse the whole plan, a Codex server written as an inline table),
     found by building the rewrite in memory when the plan is made; a TOML
     config where Python has no TOML parser (before 3.11; the packaged wizard
     has one), with the remedy; a missing `claude` CLI. The other harnesses are

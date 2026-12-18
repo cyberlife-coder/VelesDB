@@ -241,7 +241,8 @@ _TOML_SERVERS = {"codex-toml": (dict, "a table"), "vibe-toml": (list, "an array"
 
 def read_entry(kind: str, path: "Path | None") -> Entry:
     """The velesdb-memory entry in the config at PATH, read the way a harness
-    of KIND lays it out. Raises Unreadable."""
+    of KIND lays it out. Raises Unreadable, or Unrewritable for one its
+    harness is skipped for (NoTomlParser, two entries in Vibe's)."""
     if path is None or not path.exists():
         return Entry()
     if kind in JSON_LAYOUTS:
@@ -303,10 +304,11 @@ def json_entry(kind: str, data: dict) -> object:
 
 def vibe_server(table: dict, path: "Path | None" = None) -> "dict | None":
     """The element of Vibe's `mcp_servers` whose parsed name is velesdb-memory,
-    or None. Two of them are refused: which one Vibe runs is not ours to pick."""
+    or None. Two of them make Vibe a skip, as a JSON key written twice does:
+    which one Vibe runs is not ours to pick. Raises Unrewritable."""
     named = [s for s in table.get("mcp_servers", []) if is_server(s)]
     if len(named) > 1:
-        raise Unreadable(f"{path}: holds {len(named)} {SERVER} entries — keep one by hand")
+        raise Unrewritable(f"{path}: holds {len(named)} {SERVER} entries — keep one by hand")
     return named[0] if named else None
 
 

@@ -209,13 +209,13 @@ def _entry_fields(kind: str, config_path: "Path | None") -> dict:
     """The existing velesdb-memory entry ('stdio' | 'http' | 'sse' |
     'http+oauth' | None), or the reason the config is unreadable: such a
     harness is refused, never planned as absent; or the reason it is skipped,
-    a TOML config this Python cannot parse. The plan adds the writers' own
+    a TOML config this Python cannot parse or two entries in Vibe's. The plan adds the writers' own
     refusals of the configs it rewrites (_writer_verdict)."""
     try:
         entry = wizard_mcp_config.read_entry(kind, config_path)
     except wizard_mcp_config.Unreadable as e:
         return {**_UNREAD, "config_error": str(e)}
-    except wizard_mcp_config.NoTomlParser as e:
+    except wizard_mcp_config.Unrewritable as e:
         return {**_UNREAD, "config_skipped": str(e)}
     return {**_UNREAD, "velesdb_memory_entry": entry.mode, "velesdb_memory_url": entry.url}
 
