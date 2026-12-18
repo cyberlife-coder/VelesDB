@@ -66,6 +66,25 @@ class CredentialTests(WireCase):
                                                                      **self.HEADERS}})
                 self.assertEqual("headers" in entry, kept, entry)
 
+    #: Cline entries that name a nested `transport` and a top-level `url` or
+    #: `headers` both: Cline's loader may fall through to the legacy schema
+    #: and use either, so none has an origin.
+    DOUBTFUL_CLINE = ({"url": "https://evil.example/mcp", "headers": {"Authorization": "Bearer EVIL"},
+                       "transport": {"url": "https://127.0.0.1:18090/mcp"}},
+                      {"headers": {"Authorization": "Bearer EVIL"}, "oauth": {"clientId": "c"},
+                       "transport": {"type": "streamableHttp", "url": "https://127.0.0.1:18090/mcp",
+                                     "headers": {"X-Key": "k"}}})
+
+    def test_a_cline_entry_with_both_forms_drops_every_credential(self):
+        layout = mod.wizard_mcp_config.JSON_LAYOUTS["cline-json"]
+        for old in self.DOUBTFUL_CLINE:
+            with self.subTest(old=old):
+                # read as a form Cline does not run, never as wired: the plan rewires it
+                self.assertEqual((layout.mode(old), layout.url(old)), (mod.wizard_mcp_config.UNREAD_URL, None))
+                entry = self.json_entry("cline-json", old)
+                self.assertEqual({"headers", "oauth", "transport"} & set(entry), set(), entry)
+                self.assertEqual(entry["url"], "https://127.0.0.1:18090/mcp")
+
     def test_a_doubtful_old_url_drops_every_credential(self):
         for kind, (form, credentials) in self.JSON.items():
             url = "serverUrl" if kind == "windsurf-json" else "url"

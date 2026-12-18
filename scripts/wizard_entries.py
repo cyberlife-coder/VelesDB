@@ -31,8 +31,8 @@ import wizard_bridge
 import wizard_embedder
 import wizard_json
 import wizard_toml
-from wizard_mcp_config import (JSON_LAYOUTS, SERVER, Unreadable, Unrewritable, entry_section, entry_url,
-                               json_document, json_entry, read_config, toml_document, vibe_server)
+from wizard_mcp_config import (JSON_LAYOUTS, SERVER, Unreadable, Unrewritable, cline_both_forms, entry_section,
+                               entry_url, json_document, json_entry, read_config, toml_document, vibe_server)
 
 
 class Target(NamedTuple):
@@ -93,11 +93,14 @@ def _opencode_stdio(old: dict, bin_path: str, env: "dict[str, str]") -> dict:
 
 def _cline_flat(old: dict) -> dict:
     """A Cline entry in its nested `{"transport": {...}}` form read as the
-    flat one: the transport's fields over the entry's own."""
+    flat one: the transport's fields over the entry's own. One in both
+    forms (cline_both_forms) is read with no URL: it has no origin, so a
+    rewire keeps none of its credentials."""
     nested = old.get("transport")
     if not isinstance(nested, dict):
         return old
-    return {**{key: value for key, value in old.items() if key != "transport"}, **nested}
+    flat = {**{key: value for key, value in old.items() if key != "transport"}, **nested}
+    return {key: value for key, value in flat.items() if key != "url"} if cline_both_forms(old) else flat
 
 
 def _cline_stdio(old: dict, bin_path: str, env: "dict[str, str]") -> dict:

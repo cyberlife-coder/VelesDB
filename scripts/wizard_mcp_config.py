@@ -83,9 +83,19 @@ def _cline_transport(entry: dict) -> dict:
     return nested if isinstance(nested, dict) else entry
 
 
+def cline_both_forms(entry: dict) -> bool:
+    """Whether a Cline ENTRY names a nested `transport` and a top-level `url`
+    or `headers` both: Cline's loader may fall through to its legacy schema
+    and use the top-level fields, so which URL it runs is in doubt."""
+    return isinstance(entry.get("transport"), dict) and ("url" in entry or "headers" in entry)
+
+
 def _cline_mode(entry: dict) -> "str | None":
     """Cline runs a URL entry as streamable HTTP only with `type:
-    streamableHttp`: without a type it is legacy SSE."""
+    streamableHttp`: without a type it is legacy SSE. An entry in both
+    forms is one Cline may not run as it reads: rewired."""
+    if cline_both_forms(entry):
+        return UNREAD_URL
     entry = _cline_transport(entry)
     if "url" not in entry:
         return _command(entry)
@@ -141,7 +151,8 @@ class JsonLayout(NamedTuple):
 JSON_LAYOUTS = {
     "claude-cli": JsonLayout("mcpServers", _url_or_command),
     "cursor-json": JsonLayout("mcpServers", _url_or_command),
-    "cline-json": JsonLayout("mcpServers", _cline_mode, lambda entry: _field("url")(_cline_transport(entry))),
+    "cline-json": JsonLayout("mcpServers", _cline_mode,
+                             lambda entry: None if cline_both_forms(entry) else _field("url")(_cline_transport(entry))),
     "claude-desktop-json": JsonLayout("mcpServers", _desktop_mode,
                                       lambda entry: wizard_bridge.url_of(entry) or _field("url")(entry)),
     "windsurf-json": JsonLayout("mcpServers", _windsurf_mode,
