@@ -173,7 +173,9 @@ def keep_user_fields(kind: str, target: str, old: object, new: dict) -> dict:
     leaving = (shape.stdio if target == "http" else shape.http) | shape.stale
     if isinstance(old, dict) and not same_origin(entry_url(kind, old), entry_url(kind, new)):
         leaving |= shape.credentials
-    kept = {key: value for key, value in old.items() if key not in leaving} if isinstance(old, dict) else {}
+    # a field NEW sets again keeps its place: a rewire of our own entry gives back the same bytes
+    kept = {key: value for key, value in old.items() if key in new or key not in leaving} \
+        if isinstance(old, dict) else {}
     return {**kept, **new}
 
 

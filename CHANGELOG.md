@@ -1439,7 +1439,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wizard owns the entry's transport fields only: a rewire drops the fields of
   the transport it leaves and keeps the user's own (`enabled`, timeouts, `cwd`
   while the entry stays stdio, `autoApprove`, ...), and a stdio rewire keeps the
-  user's arguments and environment variables. Every rewrite is parsed back and
+  user's arguments and environment variables; a field the rewire sets again
+  keeps its place, so rewiring an entry the wizard wrote gives back the same
+  bytes (Cline's, OpenCode's and Vibe's moved a field on a second run). Every
+  rewrite is parsed back and
   written only when it is the intended entry with the rest unchanged (a `NaN`
   or TOML `nan` elsewhere in the config counts as unchanged); one backup, the newest, is kept beside the config, as
   `<name>.velesdb-wizard.bak.<ns>`: the wizard prunes its own backups only,

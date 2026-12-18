@@ -542,6 +542,22 @@ class UserFieldsTests(_Rewrites):
         self.assertEqual(len(written), len(mod.HARNESSES) - 1)
 
 
+class IdempotentRewriteTests(_Rewrites):
+    """A rewire of an entry the wizard wrote gives back the same bytes, in
+    every client's format: the fields keep their order."""
+
+    START = {"codex-toml": "", "vibe-toml": "", "zed-context-servers": "{}", "opencode-mcp": "{}"}
+
+    @NEEDS_TOMLLIB
+    def test_a_second_rewire_gives_the_same_bytes(self):
+        with unittest.mock.patch.object(mod, "desktop_bridge", return_value=BRIDGE):
+            for kind in mod.wizard_entries.SHAPES:
+                for mode in ("daemon", "stdio"):
+                    with self.subTest(kind=kind, mode=mode):
+                        first = self.wire(kind, self.START.get(kind, "{}"), mode=mode)
+                        self.assertEqual(self.wire(kind, first, mode=mode).decode(), first.decode())
+
+
 class CredentialTests(_Rewrites):
     """One rule for every client: a rewire to another origin (scheme, host,
     port) drops every credential bound to the old URL — the local daemon is
