@@ -1,4 +1,10 @@
-"""A required dependency that is missing fails a suite; it never skips it (review r7 N2).
+"""A lint: no test is written to skip for want of a required dependency.
+
+The guarantee that a missing one fails the suite is the presence check
+every package's conftest runs at session start
+(``velesdb_common.testing.require_installed``, ``test_required_presence``);
+this reads the tests for the skip spellings it knows, so that a test reads
+as what it needs.
 
 Every package's suite runs with its own dependencies installed
 (``scripts/run-integration-suite.py``). A test module that skips when one
@@ -10,7 +16,7 @@ decides that. This reads every package's tests, in every directory, and the
 ``pyproject.toml`` of the package and of every dependency built in this
 repository: ``velesdb`` requires ``numpy``, so a test cannot skip without it.
 
-A skip is read in every form it takes: ``importorskip`` however it is
+The spellings read: ``importorskip`` however it is
 reached (``from pytest import importorskip``, an alias, ``modname=``), an
 import of any kind (``import``, ``from``, ``importlib.import_module``,
 ``__import__``, nested in the ``try``) under a handler that catches an

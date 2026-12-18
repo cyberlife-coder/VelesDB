@@ -1,4 +1,9 @@
-"""What the integration test suites share: the import of an extra's package.
+"""What the integration test suites share: their required distributions, and an extra's package.
+
+Every package's ``tests/conftest.py`` calls :func:`require_installed` in
+``pytest_sessionstart``: a required distribution that is missing or does
+not import stops the session by name before any test is collected, so a
+test cannot skip for want of one, however the skip is spelled.
 
 Each package's suite runs in an environment that holds the extras the
 package declares (``scripts/run-integration-suite.py`` installs them and
@@ -11,10 +16,21 @@ Nothing here is imported by the adapters at run time.
 from __future__ import annotations
 
 import importlib
+import importlib.metadata
 import os
+import sys
+import warnings
+from pathlib import Path
 from types import ModuleType
+from typing import TYPE_CHECKING, Dict, Iterable, List, Optional, Tuple
 
-__all__ = ["require_extra"]
+if TYPE_CHECKING:  # pragma: no cover
+    from packaging.requirements import Requirement
+
+__all__ = ["require_extra", "require_installed"]
+
+#: Top-level names a distribution may ship that are not its code.
+_NOT_CODE = frozenset({"tests", "test", "docs", "examples", "benchmarks"})
 
 
 def require_extra(module: str, extra: str) -> ModuleType:
@@ -41,3 +57,157 @@ def require_extra(module: str, extra: str) -> ModuleType:
             f"which does not import ({exc}): the tests that need it would be skipped, so "
             "the suite does not run"
         ) from exc
+
+
+def require_installed(pyproject: Path) -> List[str]:
+    """Import every distribution the project at ``pyproject`` requires, transitively.
+
+    The project's ``dependencies`` are read from ``pyproject``; each
+    distribution they name, and each one those require, from its installed
+    metadata (``importlib.metadata.requires``): extras are left out and
+    environment markers evaluated. A project of this repository run from
+    its source tree, with no installed metadata, is read from its own
+    ``pyproject.toml``. Every distribution found is imported: each
+    top-level package or module it installs (the portion of a namespace
+    package, such as ``llama_index.core``).
+
+    Returns:
+        The names of the distributions imported, sorted.
+
+    Raises:
+        pytest.UsageError: naming every required distribution that is not
+            installed or does not import, with what requires it.
+    """
+    import pytest
+
+    found, failures = _walk(pyproject)
+    if failures:
+        raise pytest.UsageError(
+            f"{_project(pyproject)['name']} cannot be tested: "
+            + "; ".join(failures)
+            + ". Install the package's dependencies (scripts/run-integration-suite.py does)"
+        )
+    return sorted(found)
+
+
+def _walk(pyproject: Path) -> Tuple[Dict[str, str], List[str]]:
+    """Every required distribution, by what requires it, and every failure."""
+    from packaging.requirements import Requirement
+
+    root = _project(pyproject)
+    local = _local_projects(pyproject.resolve().parents[1])
+    pending = [(Requirement(spec), root["name"]) for spec in root.get("dependencies", [])]
+    found: Dict[str, str] = {}
+    failures: List[str] = []
+    while pending:
+        requirement, owner = pending.pop(0)
+        name = _required_name(requirement, found)
+        if name is None:
+            continue
+        found[name] = owner
+        requires, modules, failure = _distribution(name, local)
+        failure = failure or _import_failure(modules)
+        if failure is not None:
+            failures.append(f"{name} (required by {owner}) {failure}")
+        pending += [(Requirement(spec), name) for spec in requires]
+    return found, failures
+
+
+def _required_name(requirement: "Requirement", found: Dict[str, str]) -> Optional[str]:
+    """The distribution ``requirement`` names, unless already found or not
+    required here (an extra's, or a marker this environment does not meet)."""
+    from packaging.utils import canonicalize_name
+
+    name = canonicalize_name(requirement.name)
+    if name in found or (requirement.marker is not None and not requirement.marker.evaluate({"extra": ""})):
+        return None
+    return name
+
+
+def _distribution(name: str, local: Dict[str, Path]) -> Tuple[List[str], List[str], Optional[str]]:
+    """``(requires, modules, failure)`` of one distribution."""
+    try:
+        dist = importlib.metadata.distribution(name)
+    except importlib.metadata.PackageNotFoundError:
+        if name not in local:
+            return [], [], "is not installed"
+        source = local[name]
+        packages = sorted(path.parent.name for path in (source.parent / "src").glob("*/__init__.py"))
+        return list(_project(source).get("dependencies", [])), packages, None
+    return list(dist.requires or []), _modules(dist, name), None
+
+
+def _modules(dist: "importlib.metadata.Distribution", name: str) -> List[str]:
+    """The top-level code a distribution installs, read from its file list:
+    its outermost packages (a namespace package's portion, ``llama_index.core``)
+    and its top-level modules, the private ones (``_yaml``) left out."""
+    packages: set = set()
+    singles: set = set()
+    for parts in (file.parts for file in dist.files or ()):
+        package, single = _entry(parts)
+        packages |= package
+        singles |= single
+    public = sorted(module for module in _outermost(packages) | singles if _public(module))
+    return public or [name.replace("-", "_")]
+
+
+def _outermost(packages: set) -> set:
+    """The packages no other one of ``packages`` holds."""
+    return {package for package in packages if not _prefixes(package) & packages}
+
+
+def _entry(parts: Tuple[str, ...]) -> Tuple[set, set]:
+    """``({package}, set())`` for a package's ``__init__.py``,
+    ``(set(), {module})`` for a top-level module, else two empty sets."""
+    if not _is_code(parts):
+        return set(), set()
+    if parts[-1] == "__init__.py":
+        return {".".join(parts[:-1])}, set()
+    if len(parts) == 1 and parts[0].endswith(".py"):
+        return set(), {parts[0][: -len(".py")]}
+    return set(), set()
+
+
+def _public(module: str) -> bool:
+    return all(part.isidentifier() for part in module.split(".")) and not module.startswith("_")
+
+
+def _is_code(parts: Tuple[str, ...]) -> bool:
+    """Whether a file installed at ``parts`` may be code: inside site-packages,
+    under directories that are names, and not a test or documentation tree."""
+    return ".." not in parts and all(part.isidentifier() for part in parts[:-1]) and parts[0] not in _NOT_CODE
+
+
+def _prefixes(package: str) -> set:
+    """The packages ``package`` sits in: ``a`` and ``a.b`` for ``a.b.c``."""
+    parts = package.split(".")
+    return {".".join(parts[:end]) for end in range(1, len(parts))}
+
+
+def _import_failure(modules: Iterable[str]) -> Optional[str]:
+    """Why one of ``modules`` does not import, or ``None``."""
+    for module in modules:
+        try:
+            with warnings.catch_warnings():
+                # A dependency's import-time warning is not this suite's to raise.
+                warnings.simplefilter("ignore")
+                importlib.import_module(module)
+        except Exception as exc:  # noqa: BLE001 - any failure to import is named
+            return f"does not import: {module}: {exc}"
+    return None
+
+
+def _local_projects(integrations: Path) -> Dict[str, Path]:
+    """This repository's projects by distribution name, for a run from source."""
+    from packaging.utils import canonicalize_name
+
+    projects = [*integrations.glob("*/pyproject.toml"), integrations.parent / "crates" / "velesdb-python" / "pyproject.toml"]
+    return {canonicalize_name(_project(path)["name"]): path for path in projects if path.is_file()}
+
+
+def _project(pyproject: Path) -> dict:
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:  # pragma: no cover - pytest brings tomli below 3.11
+        import tomli as tomllib
+    return tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]

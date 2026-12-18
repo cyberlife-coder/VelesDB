@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+from pathlib import Path
 from typing import List
 
 import pytest
+
+from velesdb_common.testing import require_installed
 
 DIMENSION = 8
 
@@ -32,3 +35,9 @@ def make_store(tmp_path):
         )
 
     return _make
+
+
+def pytest_sessionstart(session):
+    """Stop before any test is collected when a distribution the package
+    requires, directly or not, is missing or does not import."""
+    require_installed(Path(__file__).resolve().parents[1] / "pyproject.toml")

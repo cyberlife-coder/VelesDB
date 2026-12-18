@@ -458,10 +458,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   except ImportError: pytest.skip` blocks across the five suites (the
   connector itself, `velesdb`, `numpy`, `haystack-ai`, `langchain-core`,
   `llama-index-core`) turned a broken install into a green run with the
-  module unrun. A test reads every suite, in every directory, for a skip
-  in any form (`importorskip` however it is reached, an import of any kind
-  under a handler that catches `ImportError`, a `find_spec`, a module-level
-  `pytest.skip`). The
+  module unrun. Every package's `tests/conftest.py` now checks presence in
+  `pytest_sessionstart` (`velesdb_common.testing.require_installed`): every
+  distribution the package requires, read from its `pyproject.toml` and
+  then transitively from the installed metadata (extras left out, markers
+  evaluated), is imported, each top-level package it installs; one that is
+  missing or does not import stops the session before any test is
+  collected, with its name and what requires it (`numpy (required by
+  velesdb) does not import`). A package whose own conftest imports a
+  missing dependency (LangChain's imports `langchain-core`) stops on that
+  import first. A lint test also reads every suite, in every directory, for
+  the skip spellings it knows (`importorskip` however it is reached, an
+  import under a handler that catches `ImportError`, a `find_spec`, a
+  module-level `pytest.skip`), so that a test reads as what it needs. The
   LangChain config pass-through tests, which import the memory classes,
   now take the `dev` extra through `require_extra` like the other memory
   tests.

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+from pathlib import Path
 from typing import List
 
 import pytest
 from langchain_core.embeddings import Embeddings
+
+from velesdb_common.testing import require_installed
 
 DIMENSION = 8
 
@@ -58,3 +61,9 @@ def answers_aggregates(tmp_path_factory) -> bool:
     collection = database.get_collection("probe")
     collection.upsert([{"id": 1, "vector": [1.0, 0.0], "payload": {"cat": "a"}}])
     return all(is_aggregate_row(row) for row in collection.query("SELECT COUNT(*) FROM probe"))
+
+
+def pytest_sessionstart(session):
+    """Stop before any test is collected when a distribution the package
+    requires, directly or not, is missing or does not import."""
+    require_installed(Path(__file__).resolve().parents[1] / "pyproject.toml")
