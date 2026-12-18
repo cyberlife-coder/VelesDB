@@ -103,6 +103,14 @@ class ClineSharedSettingsTests(unittest.TestCase):
             del servers["velesdb-memory"]
             self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"mcpServers": servers}, path)
 
+    def test_an_unreadable_extension_file_is_a_named_warning_and_cline_is_wired(self):
+        self.extension.parent.mkdir(parents=True)
+        self.extension.write_text("{not json", encoding="utf-8")
+        cline = self.cline()
+        self.assertEqual([a["step"] for a in mod._harness_actions([cline], "daemon", 18090)], ["create"])
+        self.assertEqual([w.split(" — ")[0] for w in mod._plan_warnings([cline])],
+                         [f"cline: a stale velesdb-memory entry may remain in {self.extension}"])
+
     def wired_four_times(self, os_name: str, env: dict, config: Path) -> None:
         """Plan and apply four times over; each run leaves our entry wired in
         CONFIG and names no stale file, the runs after the first plan nothing."""

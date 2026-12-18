@@ -566,8 +566,8 @@ class PowerShellJsonWriteTests(InstallerHarness):
         (self.devin_dir / "config.json").write_text("{not json", encoding="utf-8")
         result = self.run_powershell(self.environment())
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn("; stale entry left in ", result.stdout)
-        self.assertIn("config.json", result.stdout.split("stale entry left in ", 1)[1])
+        self.assertIn("; a stale velesdb-memory entry may remain in ", result.stdout)  # under $env:APPDATA\devin
+        self.assertIn("config.json — it is not valid JSON; remove it by hand if it is there", result.stdout)
         self.assertEqual((self.devin_dir / "config.json").read_text(encoding="utf-8"), "{not json")
 
     def test_the_shell_installer_reports_an_unparsable_config_json_alike(self) -> None:
@@ -578,7 +578,8 @@ class PowerShellJsonWriteTests(InstallerHarness):
         legacy.write_text("{not json", encoding="utf-8")
         result = self.run_shell(self.environment())
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn(f"; stale entry left in {legacy}, if it holds one", result.stdout)
+        self.assertIn(f"; a stale velesdb-memory entry may remain in {legacy} — it is not valid JSON; "
+                      "remove it by hand if it is there", result.stdout)
         self.assertEqual(legacy.read_text(encoding="utf-8"), "{not json")
 
 
@@ -641,8 +642,8 @@ class ClientOutcomeSummaryTests(InstallerHarness):
                 self.assertTrue(summary["windsurf"].startswith("wired "), summary)
                 self.assertIn("mcp_config.json", summary["windsurf"])
                 self.assertTrue(summary["devin"].startswith("wired "), summary)
-                self.assertIn("stale entry left in ", summary["devin"])
-                self.assertIn("config.json", summary["devin"].split("stale entry left in ", 1)[1])
+                self.assertIn("; a stale velesdb-memory entry may remain in ", summary["devin"])
+                self.assertIn("config.json — it is not valid JSON", summary["devin"])
 
     def test_a_client_not_detected_is_skipped_with_the_reason(self) -> None:
         def prepare(windsurf: Path, devin: Path) -> None:

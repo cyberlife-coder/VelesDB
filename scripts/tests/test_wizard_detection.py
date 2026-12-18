@@ -498,10 +498,21 @@ class DevinMcpConfigTests(unittest.TestCase):
         self.assertEqual(json.loads(self.legacy.read_text(encoding="utf-8")), {"mcpServers": {}})
         self.assertTrue(mod.is_wired_to(self.devin(), self.URL))
 
-    def test_an_unreadable_config_json_refuses_devin(self):
+    def test_an_unreadable_config_json_is_a_named_warning_and_devin_is_wired(self):
+        """config.json cannot be shown to hold our entry: the plan warns by
+        name and wires Devin, as both installers do, never refusing the
+        whole plan."""
         self.current.write_text("{}", encoding="utf-8")
         self.legacy.write_text("{not json", encoding="utf-8")
-        self.assertIn(str(self.legacy), self.devin()["config_error"])
+        devin = self.devin()
+        self.assertIsNone(devin["config_error"])
+        self.assertEqual([a["step"] for a in mod._harness_actions([devin], "daemon", 18090)], ["wire"])
+        [warning] = mod._plan_warnings([devin])
+        self.assertTrue(warning.startswith(f"devin: a stale velesdb-memory entry may remain in {self.legacy} — "),
+                        warning)
+        self.assertEqual(mod.wire_harness(devin, "daemon", None, 18090, {}, dry=False),
+                         f"devin: wired http ({self.current})")
+        self.assertEqual(self.legacy.read_text(encoding="utf-8"), "{not json")
 
 
 if __name__ == "__main__":

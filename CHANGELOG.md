@@ -1498,8 +1498,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (its version, hooks and other servers) kept, so Devin does not move the stale
   copy back; uninstall removes it from both. The wizard reads both files: an
   entry left only in `config.json` is the one it rewires, its user fields kept,
-  the plan names the stale entry it removes, and an unreadable `config.json`
-  refuses Devin. Devin before v3000.3 reads only `config.json` and is not
+  the plan names the stale entry it removes, and a `config.json` it cannot
+  read (Devin's, or a Cline extension file) is a named warning of the plan
+  (`a stale velesdb-memory entry may remain in <path> — <reason>`) while the
+  client is wired, never a refusal of the plan. Devin before v3000.3 reads
+  only `config.json` and is not
   supported: upgrade it before running the wizard or the installers.
 - **`install-memory-daemon.ps1` writes a JSON config whole** (2026-12-18).
   Every JSON config it edits (Claude Desktop's, Windsurf's, Devin's, and on
@@ -1509,16 +1512,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is. It is written as UTF-8 without BOM on every PowerShell version (Windows
   PowerShell 5.1's `Set-Content` wrote the ANSI code page), and a missing
   config is no longer created before it is known to be writable. Both
-  installers report a Devin `config.json` they cannot parse by name (`devin:
-  stale entry left in …`).
+  installers report a Devin `config.json` they cannot parse by name, in the
+  wizard's words (`devin: wired …; a stale velesdb-memory entry may remain in
+  <path> — it is not valid JSON; remove it by hand if it is there`).
 - **`install-memory-daemon.sh|.ps1` sum up each client as it ended**
   (2026-12-18). The summary printed `<client>: wired` for every client not
   skipped, also one whose config was refused (not valid JSON, too deep to
   write whole), whose write failed, or whose Claude Desktop bridge was not
   written for want of Node.js. Each client now has one outcome record —
   `wired → <path>`, `refused: <reason>`, `skipped (<reason>)`, `not wired
-  (<reason>)`, with `stale entry left in <path>` or `its stale entry removed
-  from <path>` appended for Devin — printed in the log when its wiring ends
+  (<reason>)`, with `its stale entry removed from <path>`, `stale entry left
+  in <path>` or `a stale velesdb-memory entry may remain in <path>` appended
+  for Devin — printed in the log when its wiring ends
   and again by the summary; a client that recorded none is `not wired`.
 - **Cline's entry is written to its shared settings file** (install wizard,
   2026-12-18). Cline v4.0.0 reads its MCP servers only from its shared

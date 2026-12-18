@@ -995,7 +995,7 @@ trust_local_ca() {
 set_outcome() {
   local color="$GREEN"
   case "$2" in
-    *"stale entry left"*|skipped*) color="$YELLOW" ;;
+    *"stale entry left"*|*"entry may remain"*|skipped*) color="$YELLOW" ;;
     wired*) ;;
     *) color="$RED" ;;
   esac
@@ -1279,7 +1279,7 @@ drop_stale_devin_entry() {
   [ -f "$DEVIN_LEGACY_CONFIG" ] && [ -f "$DEVIN_CONFIG" ] || return 0
   jq -e "$entry" "$DEVIN_CONFIG" >/dev/null 2>&1 || return 0
   if ! jq empty "$DEVIN_LEGACY_CONFIG" >/dev/null 2>&1; then
-    set_outcome devin "$(outcome_of devin); stale entry left in $DEVIN_LEGACY_CONFIG, if it holds one — it is not valid JSON; remove its velesdb-memory entry by hand"
+    set_outcome devin "$(outcome_of devin); a stale velesdb-memory entry may remain in $DEVIN_LEGACY_CONFIG — it is not valid JSON; remove it by hand if it is there"
     return 0
   fi
   jq -e "$entry" "$DEVIN_LEGACY_CONFIG" >/dev/null 2>&1 || return 0

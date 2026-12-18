@@ -179,7 +179,7 @@ function Set-ClientOutcome {
     param([string]$Client, [string]$Outcome)
     $script:ClientOutcomes[$Client] = $Outcome
     $line = "-> $Client`: $Outcome"
-    if ($Outcome -like '*stale entry left*' -or $Outcome -like 'skipped*') {
+    if ($Outcome -like '*stale entry left*' -or $Outcome -like '*entry may remain*' -or $Outcome -like 'skipped*') {
         Write-Warn $line
     } elseif ($Outcome -like 'wired*') {
         Write-Success $line
@@ -1036,7 +1036,7 @@ function Remove-StaleDevinEntry {
     try {
         $legacy = Get-Content -Path $DevinLegacyConfig -Raw | ConvertFrom-Json -ErrorAction Stop
     } catch {
-        Set-ClientOutcome 'devin' "$(Get-ClientOutcome 'devin'); stale entry left in $DevinLegacyConfig, if it holds one — it is not valid JSON; remove its velesdb-memory entry by hand"
+        Set-ClientOutcome 'devin' "$(Get-ClientOutcome 'devin'); a stale velesdb-memory entry may remain in $DevinLegacyConfig — it is not valid JSON; remove it by hand if it is there"
         return
     }
     if ($null -eq (Get-OurEntry $legacy)) { return }

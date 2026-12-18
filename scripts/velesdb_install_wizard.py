@@ -251,13 +251,13 @@ def _read_fields(kind: str, read_path: "Path | None", legacies: "list[Path]") ->
     """_entry_fields of the config, and of LEGACIES, the files the harness
     read before: those holding an entry of ours are `legacy_configs`, each
     removed by apply, and the first one's entry is rewired when the config
-    has none; an unreadable one refuses the harness, as an unreadable
-    config does."""
+    has none. One that cannot be read cannot be shown to hold ours:
+    `legacy_unread`, its reason by path, is a warning of the plan
+    (_plan_warnings), never a refusal."""
     fields = _entry_fields(kind, read_path)
     olds = {path: _entry_fields(kind, path) for path in legacies}
-    unread = next(filter(_is_unread, olds.values()), None)
-    if unread:
-        return _refused_by(fields, unread)
+    unread = _unread_reasons(olds)
+    fields = {**fields, "legacy_unread": unread} if unread else fields
     ours = {path: old for path, old in olds.items() if old["velesdb_memory_entry"] is not None}
     if not ours:
         return fields
@@ -265,15 +265,11 @@ def _read_fields(kind: str, read_path: "Path | None", legacies: "list[Path]") ->
     return {**fields, **mode, "legacy_configs": [str(path) for path in ours]}
 
 
-def _is_unread(fields: dict) -> bool:
-    return bool(fields["config_error"] or fields["config_skipped"])
-
-
-def _refused_by(fields: dict, unread: dict) -> dict:
-    """FIELDS with the refusal of UNREAD, an unreadable legacy file; the
-    config's own refusal comes first."""
-    return {**fields, "config_error": fields["config_error"] or unread["config_error"],
-            "config_skipped": fields["config_skipped"] or unread["config_skipped"]}
+def _unread_reasons(olds: "dict[Path, dict]") -> "dict[str, str]":
+    """Why each of OLDS, _entry_fields by path, could not be read, for those
+    that could not."""
+    reasons = {str(path): old["config_error"] or old["config_skipped"] for path, old in olds.items()}
+    return {path: reason for path, reason in reasons.items() if reason}
 
 
 def _mode_of(fields: dict) -> dict:
@@ -507,11 +503,16 @@ def build_plan(home: Path, store: Path, mode: str | None, port: int, scan_cli: b
 def _plan_warnings(harnesses: "list[dict]") -> "list[str]":
     """What the plan leaves as it is and the user should know about: a Claude
     Code local-scope entry takes precedence over the user scope in its
-    project, and the wizard edits only the user scope."""
-    return [f"{h['name']}: a local-scope velesdb-memory entry in {', '.join(h['local_scope_projects'])} "
-            f"takes precedence there over the one the wizard writes (user scope), and the wizard does not "
-            f"edit project scopes — check with `claude mcp list` in that project"
-            for h in harnesses if h["installed"] and h.get("local_scope_projects")]
+    project, and the wizard edits only the user scope; a file the harness
+    read before that cannot be read may still hold our entry."""
+    installed = [h for h in harnesses if h["installed"]]
+    return [*(f"{h['name']}: a local-scope velesdb-memory entry in {', '.join(h['local_scope_projects'])} "
+              f"takes precedence there over the one the wizard writes (user scope), and the wizard does not "
+              f"edit project scopes — check with `claude mcp list` in that project"
+              for h in installed if h.get("local_scope_projects")),
+            *(f"{h['name']}: a stale velesdb-memory entry may remain in {path} — {reason}; "
+              f"remove it by hand if it is there"
+              for h in installed for path, reason in h.get("legacy_unread", {}).items())]
 
 
 def _harness_actions(harnesses: "list[dict]", mode: str, port: int,
