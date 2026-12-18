@@ -484,7 +484,7 @@ def run(root: Path, names: "list[str]", mode: str, verbose: bool) -> int:
         func, blurb = GUARDS[name]
         print(f"== guard '{name}': {blurb}")
         failures, info = func(root)
-        for line in info if verbose else [info[0]]:
+        for line in info if verbose else info[:1]:
             print(f"   {line}")
         failed_strict |= _report_failures(name, failures, mode)
     if failed_strict:

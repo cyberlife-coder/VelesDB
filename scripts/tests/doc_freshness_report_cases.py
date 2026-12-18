@@ -6,7 +6,8 @@ branch of each, output for output, so that their decomposition is a pure
 refactor: a tree that is no git work tree, one without an entry document, an
 entry document that is not tracked, and each kind of link (tracked, untracked,
 missing, a directory with and without a tracked file, one leaving the tree);
-then each mode of `run`, quiet and verbose, passing and failing.
+then each mode of `run`, quiet and verbose, passing and failing, and a
+guard that reports nothing it checked.
 """
 
 from __future__ import annotations
@@ -62,6 +63,13 @@ class TrackedGuardCases(unittest.TestCase):
         expected = ("no entry document found at the root: this guard would sweep nothing. "
                     "Expected one of AGENTS.md, CLAUDE.md, CONTRIBUTING.md, README.md, docs/README.md.")
         self.assertEqual(cdf.guard_tracked(self.root), ([expected], []))
+        # Through the command line too: a refusal, quiet or verbose, never an
+        # IndexError on a guard that reports nothing it checked.
+        for verbose in ([], ["-v"]):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), self.subTest(verbose=verbose):
+                self.assertEqual(cdf.main(["--root", str(self.root), "--guard", "tracked", *verbose]), 1)
+                self.assertIn(f"     - {expected}\n", out.getvalue())
 
     def test_every_kind_of_link_and_an_untracked_entry_document(self) -> None:
         self.git("init", "-q")

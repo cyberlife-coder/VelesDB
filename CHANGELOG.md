@@ -2234,6 +2234,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other line. A manifest without its table or its version, or whose memory
   version inherits the workspace's, is refused by its path (`cannot read
   crates/velesdb-memory/Cargo.toml: inherits the workspace version …`).
+- **The tracked-documents guard refuses a tree without an entry document
+  by name** (tooling, 2026-12-18). `check-doc-freshness.py --guard tracked`
+  on a work tree that holds none of the entry documents ended with an
+  `IndexError` traceback (exit 1) instead of printing its refusal; it now
+  prints `no entry document found at the root …` and exits 1.
 - **History has one owner, the marker; no version above the current one
   ships on any page** (tooling, 2026-12-18). History was still decided by
   file-name lists: the docs freshness guard skipped `MIGRATION_v*` pages,
