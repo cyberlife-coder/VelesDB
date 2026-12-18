@@ -252,5 +252,58 @@ class ApplyTests(unittest.TestCase):
         self.assertTrue(any("cursor" in s for s in statuses))
 
 
+
+class ClaudeRewireTests(unittest.TestCase):
+    """Claude Code is rewired through its CLI, launched by its resolved path
+    (claude.cmd on Windows): `remove` then `add`. A failed `add` puts the
+    previous entry back, and a CLI that times out or vanished is that
+    harness's failure, never a crash of the apply."""
+
+    PREVIOUS = {"type": "stdio", "command": "/old", "args": ["-q"], "env": {"K": "1"}, "alwaysLoad": True}
+    CLI = "/opt/claude/claude.cmd"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+        self.claude_json = home / ".claude.json"
+        self.claude_json.write_text(json.dumps({"mcpServers": {"velesdb-memory": self.PREVIOUS}}), encoding="utf-8")
+        self.harness = {"name": "claude-code", "kind": "claude-cli", "config": None, "installed": True,
+                        "claude_json": str(self.claude_json)}
+
+    def _wire(self, *results) -> "tuple[str, list[list[str]]]":
+        def run(cmd, **_kwargs):
+            outcome = results[min(len(calls), len(results) - 1)]
+            calls.append(cmd)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return unittest.mock.Mock(returncode=outcome, stdout="", stderr=f"exit {outcome}")
+        calls: "list[list[str]]" = []
+        with unittest.mock.patch.object(mod.shutil, "which", return_value=self.CLI), \
+             unittest.mock.patch.object(mod.subprocess, "run", side_effect=run):
+            status = mod.wire_harness(self.harness, "daemon", None, 18090, {}, dry=False)
+        return status, calls
+
+    def test_the_cli_is_launched_by_its_resolved_path(self):
+        status, calls = self._wire(0)
+        self.assertEqual(status, "claude-code: wired http")
+        self.assertEqual({cmd[0] for cmd in calls}, {self.CLI})
+
+    def test_a_failed_add_restores_the_previous_entry(self):
+        status, calls = self._wire(0, 1, 0)
+        self.assertEqual([cmd[2] for cmd in calls], ["remove", "add", "add-json"])
+        self.assertEqual(json.loads(calls[-1][4]), self.PREVIOUS)
+        self.assertEqual(calls[-1][5:], ["--scope", "user"])
+        self.assertIn("claude-code: FAILED", status)
+        self.assertIn("previous entry restored", status)
+
+    def test_a_cli_that_times_out_or_vanished_is_a_failure_not_a_crash(self):
+        for error in (mod.subprocess.TimeoutExpired(["claude"], 30), FileNotFoundError(2, "No such file")):
+            with self.subTest(error=type(error).__name__):
+                status, calls = self._wire(0, error, 0)
+                self.assertIn("claude-code: FAILED", status)
+                self.assertEqual(calls[-1][2], "add-json")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -920,13 +920,21 @@ def _validate_written(path: Path, kind: str) -> "str | None":
     return None
 
 
-def _claude_stdio_entry(harness: dict) -> dict:
+def _claude_user_entry(harness: dict) -> "dict | None":
     """The user-scope entry `claude mcp add` wrote, from the `.claude.json`
-    detection read (claude_json_path). Raises wizard_mcp_config.Unreadable."""
+    detection read (claude_json_path), or None. Raises
+    wizard_mcp_config.Unreadable."""
     claude_json = Path(harness.get("claude_json") or claude_json_path(Path.home()))
     servers = wizard_mcp_config.json_config(claude_json, "mcpServers").get("mcpServers", {})
     entry = servers.get(wizard_mcp_config.SERVER)
-    return entry if isinstance(entry, dict) and "url" not in entry else {}
+    return entry if isinstance(entry, dict) else None
+
+
+def _claude_stdio_entry(harness: dict) -> dict:
+    """The user-scope entry when it is a stdio one: its variables and
+    arguments are kept by a stdio rewire."""
+    entry = _claude_user_entry(harness) or {}
+    return entry if "url" not in entry else {}
 
 
 def _run_cli(cmd: "list[str]") -> "subprocess.CompletedProcess":
@@ -966,21 +974,45 @@ def _on_disk(bin_path: "str | None") -> bool:
 
 
 def _wire_claude(harness: dict, target: str, bin_path: str, port: int, env: "dict[str, str]", dry: bool) -> str:
-    """Claude Code is wired through its CLI, in the user scope."""
-    name = harness["name"]
-    if claude_cli_missing():
+    """Claude Code is wired through its CLI, in the user scope, launched by
+    its resolved path (claude.cmd on Windows): `remove`, then `add`. A
+    failed `add` puts the previous entry back with `add-json`; a CLI that
+    times out or vanished fails this harness, never the apply."""
+    name, cli = harness["name"], shutil.which("claude")
+    if cli is None:
         return skipped(name, NO_CLAUDE_CLI)
     if dry:
         return f"{name}: would run `claude mcp add --transport {target} --scope user velesdb-memory`"
-    old = _claude_stdio_entry(harness)
-    _run_cli(["claude", "mcp", "remove", "velesdb-memory", "-s", "user"])
-    cmd = ["claude", "mcp", "add", "--scope", "user", "velesdb-memory"]
+    previous = _claude_user_entry(harness)
+    add = [cli, "mcp", "add", "--scope", "user", wizard_mcp_config.SERVER]
     if target == "http":
-        cmd += ["--transport", "http", daemon_url(port)]
+        add += ["--transport", "http", daemon_url(port)]
     else:
-        cmd += _claude_stdio_args(old, bin_path, env)
-    r = _run_cli(cmd)
-    return f"{name}: {'wired ' + target if r.returncode == 0 else 'FAILED: ' + (r.stderr or '').strip()}"
+        add += _claude_stdio_args(_claude_stdio_entry(harness), bin_path, env)
+    _cli_result([cli, "mcp", "remove", wizard_mcp_config.SERVER, "-s", "user"])
+    ok, detail = _cli_result(add)
+    if ok:
+        return f"{name}: wired {target}"
+    return f"{name}: FAILED: {detail} — {_restore_claude(cli, previous)}"
+
+
+def _cli_result(cmd: "list[str]") -> "tuple[bool, str]":
+    """Whether a harness CLI command succeeded, and what it said; a CLI that
+    cannot be run or does not answer in time is a failure like any other."""
+    try:
+        r = _run_cli(cmd)
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, f"`claude mcp {cmd[2]}` did not complete ({e})"
+    return r.returncode == 0, (r.stderr or r.stdout or "").strip()
+
+
+def _restore_claude(cli: str, previous: "dict | None") -> str:
+    """Put PREVIOUS, the user-scope entry before the rewire, back."""
+    if previous is None:
+        return "there was no previous entry to restore"
+    ok, detail = _cli_result([cli, "mcp", "add-json", wizard_mcp_config.SERVER, json.dumps(previous),
+                              "--scope", "user"])
+    return "previous entry restored" if ok else f"the previous entry could NOT be restored ({detail})"
 
 
 def _claude_stdio_args(old: dict, bin_path: str, env: "dict[str, str]") -> "list[str]":
