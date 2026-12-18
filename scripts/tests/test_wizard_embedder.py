@@ -60,6 +60,41 @@ class StoreProfileTests(unittest.TestCase):
         profile = emb.read_store(make_store(self.root / "s", 1024, None))
         self.assertEqual((profile.dimension, profile.model, profile.has_facts), (1024, None, False))
 
+    def test_one_readable_collection_is_a_store(self):
+        store = make_store(self.root / "s", 768, None, points=2)
+        for name in ("_episodic_memory", "_procedural_memory"):
+            (store / name / "config.json").write_text("not json")
+        profile = emb.read_store(store)
+        self.assertEqual(profile, emb.StoreProfile(True, 768, None, True))
+
+    def test_a_config_that_is_no_object_is_no_collection(self):
+        store = make_store(self.root / "s", 768, "bge-m3", points=2)
+        for name in emb.COLLECTIONS:
+            (store / name / "config.json").write_text("[1]")
+        self.assertEqual(emb.read_store(store), emb.StoreProfile(False))
+
+    def test_the_dimension_falls_back_to_the_provenance_record(self):
+        store = make_store(self.root / "s", 1024, "bge-m3")
+        for name in emb.COLLECTIONS:
+            (store / name / "config.json").write_text(json.dumps({"dimension": "1024", "point_count": None}))
+        self.assertEqual(emb.read_store(store), emb.StoreProfile(True, 1024, "bge-m3", False))
+
+    def test_the_first_collection_with_a_dimension_gives_it(self):
+        store = make_store(self.root / "s", 384, None)
+        (store / "_semantic_memory" / "config.json").write_text(json.dumps({"point_count": 0}))
+        (store / "_episodic_memory" / "config.json").write_text(json.dumps({"dimension": 768, "point_count": 0}))
+        self.assertEqual(emb.read_store(store).dimension, 768)
+
+    def test_a_provenance_record_that_is_no_object_records_nothing(self):
+        store = make_store(self.root / "s", 384, None, points=1)
+        (store / emb.PROVENANCE_FILE).write_text(json.dumps(["bge-m3"]))
+        self.assertEqual(emb.read_store(store), emb.StoreProfile(True, 384, None, True))
+
+    def test_facts_in_any_collection_count(self):
+        store = make_store(self.root / "s", 384, "hash")
+        (store / "_procedural_memory" / "config.json").write_text(json.dumps({"dimension": 384, "point_count": "3"}))
+        self.assertTrue(emb.read_store(store).has_facts)
+
 
 class CompatibilityTests(unittest.TestCase):
     """VELES-004 (dimension) and provenance (same-dimension, other model)."""
@@ -364,6 +399,55 @@ class ReconcileTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(ops.ran, [])
         self.assertIn("locked", statuses[0])
+
+    BGE = emb.Embedder("ollama", "bge-m3", 1024)
+
+    def _hash_store(self) -> Path:
+        return make_store(self.root / "s", 384, "hash", 4)
+
+    def test_the_verdict_and_dimension_are_reported_when_no_migration_is_needed(self):
+        ok, statuses = emb.reconcile_store(emb.Embedder("ollama", "bge-m3", None), self.root / "none", None,
+                                           session(FakeOps()), True)
+        self.assertEqual((ok, statuses), (True, ["embedder: bge-m3 (?d) — store fresh"]))
+
+    def test_a_dry_run_only_says_it_would_migrate_even_a_locked_store(self):
+        ops = FakeOps()
+        dry = emb.Session(ops, confirm=lambda _q: False, dry=True, say=lambda _l: None)
+        ok, statuses = emb.reconcile_store(self.BGE, self._hash_store(), None, dry, True)
+        self.assertEqual((ok, statuses), (True, ["embedder: would migrate the store from hash (384d) to bge-m3 "
+                                                 "(migrate-embeddings)"]))
+        self.assertEqual(ops.ran, [])
+
+    def test_a_locked_store_is_refused_before_the_binary_is_asked_for(self):
+        ok, statuses = emb.reconcile_store(self.BGE, self._hash_store(), None, session(FakeOps()), True)
+        self.assertFalse(ok)
+        self.assertIn("is locked by a running process", statuses[0])
+
+    def test_no_binary_refuses_the_migration_without_asking(self):
+        asked = []
+        s = emb.Session(FakeOps(), confirm=asked.append, say=lambda _l: None)
+        ok, statuses = emb.reconcile_store(self.BGE, self._hash_store(), None, s, False)
+        self.assertEqual((ok, statuses), (False, ["embedder: REFUSED — the store needs migrate-embeddings and no "
+                                                  "velesdb-memory binary is on disk"]))
+        self.assertEqual(asked, [])
+
+    def test_an_unrecorded_store_is_named_so(self):
+        ok, statuses = emb.reconcile_store(self.BGE, make_store(self.root / "s", 384, None, 4), "/bin/vm",
+                                           session(FakeOps(), answer=False), False)
+        self.assertEqual((ok, statuses), (False, ["embedder: REFUSED — store left on unrecorded (384d) "
+                                                  "(migration declined; --yes to accept)"]))
+
+    def test_a_failed_migration_says_how_to_resume_it(self):
+        ops = FakeOps(rc=3)
+        ok, statuses = emb.reconcile_store(self.BGE, self._hash_store(), "/bin/vm", session(ops), False)
+        self.assertFalse(ok)
+        self.assertEqual(statuses, ["embedder: FAILED — migrate-embeddings exited 3; the store is unchanged or "
+                                    "resumable — resume with the same environment (VELESDB_MEMORY_EMBEDDER=ollama "
+                                    f"VELESDB_MEMORY_EMBEDDER_MODEL=bge-m3): {' '.join(ops.ran[0][0])}"])
+
+    def test_a_migrated_store_says_so(self):
+        ok, statuses = emb.reconcile_store(self.BGE, self._hash_store(), "/bin/vm", session(FakeOps()), False)
+        self.assertEqual((ok, statuses), (True, ["embedder: store migrated to bge-m3"]))
 
 
 if __name__ == "__main__":

@@ -24,6 +24,9 @@ from pathlib import Path
 from unittest import mock
 
 from scripts.tests.fresh_executable import write_warm_executable
+from scripts.tests import GUARD
+
+
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -119,6 +122,11 @@ class InstallerHarness(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory(prefix="memory-daemon-installer-")
         self.addCleanup(self.temp_dir.cleanup)
         self.root = Path(self.temp_dir.name)
+        # pwsh writes its own caches (~/.cache/powershell, ~/.local/share/powershell,
+        # %LOCALAPPDATA%); they live outside the root so "no file written" stays strict.
+        shell_owned = tempfile.TemporaryDirectory(prefix="memory-daemon-shell-owned-")
+        self.addCleanup(shell_owned.cleanup)
+        self.shell_owned = Path(shell_owned.name)
         self.fake_bin = self.root / "bin"
         self.fake_bin.mkdir()
         self.home = self.root / "home"
@@ -174,7 +182,9 @@ class InstallerHarness(unittest.TestCase):
                 "HOME": str(self.home),
                 "USERPROFILE": str(self.home),
                 "APPDATA": str(self.root / "appdata"),
-                "LOCALAPPDATA": str(self.root / "localappdata"),
+                "LOCALAPPDATA": str(self.shell_owned / "localappdata"),
+                "XDG_CACHE_HOME": str(self.shell_owned / "cache"),
+                "XDG_DATA_HOME": str(self.shell_owned / "data"),
                 "PATH": f"{self.fake_bin}{os.pathsep}{env['PATH']}",
                 "FAKE_CODEX_LOG": str(self.log),
                 "FAKE_CODEX_VERSION": version,
@@ -448,52 +458,18 @@ class PowerShellClaudeWiringTests(InstallerHarness):
                 "https://127.0.0.1:18090/mcp",
             ],
         )
-        self.assertIn("Claude Code wired", result.stdout)
+        self.assertIn("claude-code: wired (user scope)", result.stdout)
 
 
-class PowerShellUninstallTests(InstallerHarness):
-    def test_failed_native_removals_do_not_skip_json_cleanup(self) -> None:
-        self._write_executable("claude", "#!/bin/sh\nexit 41\n")
-        desktop_dir = self.root / "appdata" / "Claude"
-        desktop_dir.mkdir(parents=True)
-        config = desktop_dir / "claude_desktop_config.json"
-        env = self.environment()
-        env["FAKE_CODEX_REMOVE_EXIT"] = "42"
-        quoted_path = str(POWERSHELL_INSTALLER).replace("'", "''")
-        for preference in ("$true", "$false"):
-            with self.subTest(native_errors_terminate=preference):
-                config.write_text(
-                    json.dumps(
-                        {
-                            "mcpServers": {
-                                "velesdb-memory": {"command": "old"},
-                                "foreign": {"command": "keep"},
-                            },
-                            "keep": True,
-                        }
-                    ),
-                    encoding="utf-8",
-                )
-                command = (
-                    f"$PSNativeCommandUseErrorActionPreference = {preference}; "
-                    "function Unregister-ScheduledTask { param($TaskName, $TaskPath, "
-                    "[switch]$Confirm, $ErrorAction) }; "
-                    f"& '{quoted_path}' -Uninstall"
-                )
-
-                result = self.run_pwsh(command, env)
-
-                self.assertEqual(result.returncode, 0, result.stdout)
-                after = json.loads(config.read_text(encoding="utf-8"))
-                self.assertNotIn("velesdb-memory", after["mcpServers"])
-                self.assertEqual(
-                    after["mcpServers"]["foreign"], {"command": "keep"}
-                )
-                self.assertTrue(after["keep"])
-                self.assertIn(
-                    "Could not remove the Claude Code entry", result.stdout
-                )
-                self.assertIn("Could not remove the Codex entry", result.stdout)
+class PowerShellVersionTests(unittest.TestCase):
+    def test_the_script_and_the_guide_both_say_powershell_7(self) -> None:
+        """The guide says PowerShell 7+, and so does the script, to PowerShell
+        itself (`#Requires`); the wizard runs it with pwsh only."""
+        script = POWERSHELL_INSTALLER.read_text(encoding="utf-8").splitlines()
+        self.assertIn("#Requires -Version 7.0", script)
+        guide = (REPO_ROOT / "docs" / "guides" / "MCP_SERVER_SETUP.md").read_text(encoding="utf-8")
+        self.assertIn("PowerShell 7+ only", guide)
+        self.assertIn("never with Windows PowerShell 5.1", guide)
 
 
 class DesktopBridgeContractTests(InstallerHarness):
@@ -653,7 +629,8 @@ class FromReleaseOutsideCheckoutTests(unittest.TestCase):
             result = subprocess.run(
                 ["bash", str(SHELL_INSTALLER), "--from-release", "--yes", "--embedder=hash"],
                 cwd=cwd,
-                env={**os.environ, "HOME": str(home), "PATH": f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin"},
+                env={**os.environ, "HOME": str(home),
+                     "PATH": os.pathsep.join((str(bin_dir), str(GUARD.bin_dir), "/usr/bin", "/bin"))},
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,

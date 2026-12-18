@@ -115,14 +115,18 @@ def bundled_data() -> list[tuple[Path, str]]:
     """(source, destination dir) for --add-data: the wizard's runtime
     resources and the skills sync-skills.py installs, at repo-relative paths
     so RESOURCE_ROOT resolves them in the build exactly as in a checkout."""
-    if str(SCRIPT_DIR) not in sys.path:
-        sys.path.insert(0, str(SCRIPT_DIR))  # the wizard imports wizard_release
-    wizard = _load("velesdb_install_wizard_for_packaging", WIZARD)
+    resources = _wizard_resources()
     sync = _load("sync_skills_for_packaging", SCRIPT_DIR / "sync-skills.py")
-    data = [(REPO_ROOT / rel, Path(rel).parent.as_posix()) for rel in wizard.BUNDLED_RESOURCES]
-    data += [(REPO_ROOT / rel, rel) for rel in wizard.BUNDLED_TREES]
+    data = [(REPO_ROOT / rel, Path(rel).parent.as_posix()) for rel in resources.BUNDLED_RESOURCES]
+    data += [(REPO_ROOT / rel, rel) for rel in resources.BUNDLED_TREES]
     data += [(REPO_ROOT / source_rel, source_rel) for source_rel, _ in sync.SKILLS]
     return data
+
+
+def _wizard_resources():
+    """The wizard's wizard_resources module: the resources it reads at run
+    time, which it declares."""
+    return _load("wizard_resources_for_packaging", SCRIPT_DIR / "wizard_resources.py")
 
 
 def resource_imports() -> list[str]:
@@ -130,11 +134,8 @@ def resource_imports() -> list[str]:
     importlib at run time, so PyInstaller's analysis never sees their imports
     and a packaged build failed with `No module named 'shlex'` on the first
     one only a resource used: each is declared as a hidden import instead."""
-    if str(SCRIPT_DIR) not in sys.path:
-        sys.path.insert(0, str(SCRIPT_DIR))
-    wizard = _load("velesdb_install_wizard_for_packaging", WIZARD)
     modules: set[str] = set()
-    for rel in wizard.BUNDLED_RESOURCES:
+    for rel in _wizard_resources().BUNDLED_RESOURCES:
         if rel.endswith(".py"):
             modules |= _top_level_imports(REPO_ROOT / rel)
     return sorted(modules - {"__future__"})
@@ -372,7 +373,7 @@ def build(target: str, version: str, out: Path) -> int:
     return 0
 
 
-def main(argv: "list[str] | None" = None) -> int:
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--target", choices=sorted(set(_TARGETS.values())), default=None,
                         help="build target (default: this machine; PyInstaller cannot cross-compile)")
@@ -381,19 +382,25 @@ def main(argv: "list[str] | None" = None) -> int:
     parser.add_argument("--apply", action="store_true", help="really run PyInstaller (+hdiutil on macOS)")
     parser.add_argument("--source", action="store_true",
                         help=f"build {SOURCE_ASSET} instead (no PyInstaller, any machine)")
-    args = parser.parse_args(argv)
-    if args.source:
-        out = Path(args.out)
-        out.mkdir(parents=True, exist_ok=True)
-        version = args.version or memory_version()
-        asset = build_source_bundle(version, out)
-        problem = smoke_source_bundle(asset, version)
-        if problem:
-            print(f"source bundle REFUSED: {problem}", file=sys.stderr)
-            return 1
-        print(f"asset: {asset} ({write_sidecar(asset).name}, runs)")
-        return 0
+    return parser
 
+
+def _source(args: argparse.Namespace) -> int:
+    """--source: build the source bundle and refuse it unless it runs."""
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    version = args.version or memory_version()
+    asset = build_source_bundle(version, out)
+    problem = smoke_source_bundle(asset, version)
+    if problem:
+        print(f"source bundle REFUSED: {problem}", file=sys.stderr)
+        return 1
+    print(f"asset: {asset} ({write_sidecar(asset).name}, runs)")
+    return 0
+
+
+def _binary(args: argparse.Namespace) -> int:
+    """The PyInstaller build: its plan, then the build itself with --apply."""
     target = args.target or detect_target()
     version = args.version or memory_version()
     out = Path(args.out)
@@ -405,6 +412,11 @@ def main(argv: "list[str] | None" = None) -> int:
         print(f"cannot build {args.target} on this machine: PyInstaller does not cross-compile", file=sys.stderr)
         return 2
     return build(target, version, out)
+
+
+def main(argv: "list[str] | None" = None) -> int:
+    args = _parser().parse_args(argv)
+    return _source(args) if args.source else _binary(args)
 
 
 if __name__ == "__main__":
