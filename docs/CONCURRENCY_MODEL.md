@@ -1182,9 +1182,10 @@ neighbor access during BFS/DFS traversal.
 2. **Read**: `csr_snapshot().neighbors(source_id)` returns `&[u64]` -- a
    zero-copy slice into the contiguous target array.
 3. **Invalidate**: Every write operation (`add_edge`, `remove_edge`,
-   `remove_node_edges`) sets `csr_snapshot = None` and increments a
-   pending-write counter. Subsequent reads fall back to per-shard edge lookup
-   until the snapshot is rebuilt.
+   `remove_node_edges`) marks the CSR snapshot stale
+   (`SnapshotValidity::mark_stale`) and increments a pending-write counter.
+   The snapshot stays installed, but is not current: reads that need a
+   current one fall back to per-shard edge lookup until it is rebuilt.
 
 **Debounced rebuild** (#905): The actual O(N+E) CSR rebuild (which clones every
 edge into a fresh `EdgeStore`) is **debounced** rather than run on the first

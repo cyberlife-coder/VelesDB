@@ -70,15 +70,17 @@ impl SnapshotValidity {
     }
 
     /// Whether the installed snapshot holds every write that completed
-    /// before this call: as many rebuilds ended as started (the ended ones
-    /// read first, so one that ends in between is not taken for one that
-    /// never started), then the flag clear, then none started since.
+    /// before this call: as many rebuilds ended as started, then the flag
+    /// clear, then still none started since the count was read.
     ///
-    /// A rebuild clears the flag before it reads the shards, so the flag
-    /// alone is clear for as long as the rebuild runs while the snapshot is
-    /// still the old one. A clear flag read here belongs to a snapshot that
-    /// is installed, or to a rebuild that started after the first read,
-    /// which the last one sees.
+    /// The last check is what makes the answer safe. A rebuild clears the
+    /// flag before it reads the shards, so the flag alone is clear for as
+    /// long as the rebuild runs while the snapshot is still the old one;
+    /// but the rebuild counted itself started before it cleared the flag,
+    /// so a clear flag read here that such a rebuild left is seen together
+    /// with its start, and the recheck of `started` answers `false`. The
+    /// order of the first two reads decides only how often a reader that
+    /// races a rebuild falls back to the shards, not whether it is right.
     pub(crate) fn is_current(&self) -> bool {
         let ended = self.ended.load(Ordering::Acquire);
         let started = self.started.load(Ordering::Acquire);
