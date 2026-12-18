@@ -4051,9 +4051,6 @@ fn a_write_in_the_save_window_never_names_a_slot_the_graph_lacks() {
 /// long a vacuum runs on a slow runner.
 #[test]
 fn a_save_racing_a_vacuum_reloads_consistent() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc::sync_channel;
-
     const IDS: u64 = 1_000;
     const ROUNDS: usize = 10;
     const BACKLOG: usize = 8;
@@ -4061,56 +4058,22 @@ fn a_save_racing_a_vacuum_reloads_consistent() {
     // The most save directories ever on disk at once, counted on disk.
     let mut peak = 0_usize;
     let (made, inconsistent) = std::thread::scope(|outer| {
-        let (saves, received) =
-            sync_channel::<(usize, std::path::PathBuf, std::io::Result<()>)>(BACKLOG);
-        let checker = outer.spawn(move || {
-            let mut made = 0_usize;
-            let mut inconsistent = Vec::new();
-            for (round, path, saved) in received {
-                made += 1;
-                let own =
-                    |id, stored: Option<&[f32]>| stored == Some(racing_vector(id, 0).as_slice());
-                match saved.and_then(|()| check_reload(&path, 0..IDS, own)) {
-                    Ok((ids, (count, dead))) if ids.is_empty() && count == dead => {}
-                    outcome => {
-                        inconsistent
-                            .push((round, outcome.map(|(ids, counts)| (ids.len(), counts))));
-                    }
-                }
-                std::fs::remove_dir_all(&path).expect("test: remove a checked save");
-            }
-            (made, inconsistent)
-        });
+        let (saves, received) = std::sync::mpsc::sync_channel::<RacedSave>(BACKLOG);
+        let checker = outer.spawn(move || check_raced_saves(received, IDS));
         let mut next = 0_usize;
         for round in 0..ROUNDS {
             let index = HnswIndex::new(4, DistanceMetric::Euclidean).unwrap();
             for id in 0..IDS {
                 index.insert(id, &racing_vector(id, 0));
             }
-            let vacuumed = AtomicBool::new(false);
-            let vacuum = std::thread::scope(|scope| {
-                let vacuum = scope.spawn(|| {
-                    let result = index.vacuum();
-                    vacuumed.store(true, Ordering::Release);
-                    result
-                });
-                // Recorded, not asserted, like every check made while the
-                // vacuum runs.
-                while !vacuumed.load(Ordering::Acquire) {
-                    let path = dir.path().join(next.to_string());
-                    next += 1;
-                    let saved = index.save(&path);
-                    let on_disk = std::fs::read_dir(dir.path())
-                        .expect("test: list saves")
-                        .count();
-                    peak = peak.max(on_disk);
-                    saves
-                        .send((round, path, saved))
-                        .expect("test: the checker hung up");
-                }
-                vacuum.join()
-            });
-            let vacuum = vacuum.expect("test: the vacuuming thread panicked");
+            let mut saver = RacingSaver {
+                dir: dir.path(),
+                round,
+                next: &mut next,
+                peak: &mut peak,
+                saves: &saves,
+            };
+            let vacuum = saver.save_while_vacuuming(&index);
             assert_eq!(vacuum, Ok(IDS as usize), "round {round}");
             // The positive control: a fresh index maps id `n` to slot `n`, so
             // a vacuum that left every id there would give the race nothing
@@ -4137,6 +4100,81 @@ fn a_save_racing_a_vacuum_reloads_consistent() {
          {inconsistent:?}",
         inconsistent.len()
     );
+}
+
+/// One save made while a vacuum ran: its round, its directory, and whether
+/// it was written.
+type RacedSave = (usize, std::path::PathBuf, std::io::Result<()>);
+
+/// A save that reloaded inconsistent: its round, then its count of
+/// misresolved ids and (tombstone count, dead slots), or the error.
+type InconsistentSave = (usize, std::io::Result<(usize, (usize, usize))>);
+
+/// The checker of [`a_save_racing_a_vacuum_reloads_consistent`]: reloads each
+/// save it receives against ids `0..ids`, then deletes it, so the saves on
+/// disk stay bounded by the channel. Returns how many saves came and those
+/// that reloaded inconsistent.
+fn check_raced_saves(
+    received: std::sync::mpsc::Receiver<RacedSave>,
+    ids: u64,
+) -> (usize, Vec<InconsistentSave>) {
+    let mut made = 0_usize;
+    let mut inconsistent = Vec::new();
+    for (round, path, saved) in received {
+        made += 1;
+        let own = |id, stored: Option<&[f32]>| stored == Some(racing_vector(id, 0).as_slice());
+        match saved.and_then(|()| check_reload(&path, 0..ids, own)) {
+            Ok((misresolved, (count, dead))) if misresolved.is_empty() && count == dead => {}
+            outcome => {
+                inconsistent.push((round, outcome.map(|(ids, counts)| (ids.len(), counts))));
+            }
+        }
+        std::fs::remove_dir_all(&path).expect("test: remove a checked save");
+    }
+    (made, inconsistent)
+}
+
+/// The saving side of [`a_save_racing_a_vacuum_reloads_consistent`] for one
+/// round.
+struct RacingSaver<'a> {
+    dir: &'a std::path::Path,
+    round: usize,
+    next: &'a mut usize,
+    peak: &'a mut usize,
+    saves: &'a std::sync::mpsc::SyncSender<RacedSave>,
+}
+
+impl RacingSaver<'_> {
+    /// Saves `index` into a fresh directory after another while one vacuum
+    /// runs, hands each save to the checker, and records the most save
+    /// directories on disk at once. Returns the vacuum's result.
+    fn save_while_vacuuming(&mut self, index: &HnswIndex) -> Result<usize, VacuumError> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let vacuumed = AtomicBool::new(false);
+        let vacuum = std::thread::scope(|scope| {
+            let vacuum = scope.spawn(|| {
+                let result = index.vacuum();
+                vacuumed.store(true, Ordering::Release);
+                result
+            });
+            // Recorded, not asserted, like every check made while the vacuum
+            // runs.
+            while !vacuumed.load(Ordering::Acquire) {
+                let path = self.dir.join(self.next.to_string());
+                *self.next += 1;
+                let saved = index.save(&path);
+                let on_disk = std::fs::read_dir(self.dir)
+                    .expect("test: list saves")
+                    .count();
+                *self.peak = (*self.peak).max(on_disk);
+                self.saves
+                    .send((self.round, path, saved))
+                    .expect("test: the checker hung up");
+            }
+            vacuum.join()
+        });
+        vacuum.expect("test: the vacuuming thread panicked")
+    }
 }
 
 /// After deletes race a vacuum, the tombstone count is every slot of the new
