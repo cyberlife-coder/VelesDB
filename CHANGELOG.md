@@ -1221,15 +1221,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   depth. A publisher's YAML names no version but the check's output, which
   runs last in a job nothing skips: each reference it makes is a literal
   path its context allows (a status, a named output, a declared boolean
-  input, a variable the YAML defines, a scalar naming no ref), a version
-  written out is refused, and a call reaching a publisher reaches a workflow
-  with its own check. Another job's or a step's output reaches a publisher
+  input, a variable the YAML defines, a `github` scalar naming no commit,
+  ref or version); any X.Y.Z in its YAML text outside `uses:` is refused,
+  tool pins, comments and heredoc bodies included (a tool is pinned by
+  `uses:` SHA or installed in a build job); every job-level `uses:` is a call
+  in the one spelling the walker follows, and a call reaching a publisher
+  reaches a workflow with its own check. `secrets.*` is judged by the
+  credential rule. Another job's or a step's output reaches a publisher
   only from the check, from `docker/metadata-action` whose every tag rule
   takes that output, or where it is declared with the action producing it.
-  A download in a called workflow names one literal artifact or its declared
-  prefix, from its own run. Shell command substitution and `GITHUB_ENV`
-  indirection are not statically closed: the authority is the check, which
-  binds HEAD to the tag commit. The Docker image is pushed with `packages:
+  A download in a called workflow sets only `name`, `pattern`, `path` and
+  `merge-multiple`, and names one literal artifact or its declared prefix.
+  The rules read the YAML text: a version assembled by an expression or by
+  shell expansion (command substitution, parameter and arithmetic
+  expansion, quoting), or passed through `GITHUB_ENV`/`GITHUB_OUTPUT`, is
+  not read; the authority is the check, which binds HEAD to the tag commit.
+  The Docker image is pushed with `packages:
   write` alone: its BuildKit provenance and SBOM need no OIDC token and no
   artifact attestation. The workflow tests read YAML strictly, refusing a
   duplicate key and keys that differ only in case.

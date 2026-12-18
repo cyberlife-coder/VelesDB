@@ -220,6 +220,19 @@ def publish_markers(job: dict) -> "list[str]":
     return [match.group(0) for match in PUBLISH_MARKERS.finditer(step_text(job.get("steps") or []))]
 
 
+# The only spelling of a call to another repository's workflow the readers
+# accept: `owner/repo/.github/workflows/<file>@<ref>`, no `..` or `./`.
+REMOTE_CALL_SHAPE = re.compile(r"[\w-][\w.-]*/[\w.-]+/\.github/workflows/[\w-][\w.-]*\.ya?ml@[\w./-]+")
+
+
+def call_problem(uses: str) -> "str | None":
+    """Why a job's `uses:` is a call the walker would not follow: a local call
+    is `./.github/workflows/<file>`, a remote one has the shape above."""
+    if LOCAL_CALL.fullmatch(uses) or REMOTE_CALL_SHAPE.fullmatch(uses):
+        return None
+    return f"{uses!r} is neither a local nor a remote call in its one spelling"
+
+
 def walk(label: str, job: dict, seen: "tuple[str, ...]" = ()):
     """The job and, through each local call, every job it runs, at any depth:
     the one walker every reading of a call uses. A cycle ends at its repeat."""

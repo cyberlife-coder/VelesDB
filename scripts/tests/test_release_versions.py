@@ -469,6 +469,10 @@ class DockerTagsComeFromTheTrainVersion(unittest.TestCase):
         self.assertEqual(job.get("with"), {"version": "${{ needs.validate.outputs.version }}"})
 
 
+# The inputs a download in a called workflow may set (case-folded, as the
+# runner reads them); any other -- `run-id`, `github-token`, `repository`,
+# `artifact-ids` -- can take an artifact this run did not make.
+DOWNLOAD_INPUTS = frozenset({"name", "pattern", "path", "merge-multiple"})
 # The artifact family each called workflow may download by pattern, and why.
 DECLARED_DOWNLOAD_PREFIXES = {
     ("release-mcpb.yml", "mcpb-"): "its per-platform .mcpb bundles, uploaded by its own build job",
@@ -478,12 +482,12 @@ DECLARED_DOWNLOAD_PREFIXES = {
 
 def download_problem(step: dict, workflow: str) -> "str | None":
     """Why a download inside a called workflow may take an artifact it did
-    not make: another run's (`run-id`, `github-token`), or the caller's, for
-    want of one literal `name` or of the prefix declared for this workflow. A
+    not make: an input beyond DOWNLOAD_INPUTS, or the caller's, for want of
+    one literal `name` or of the prefix declared for this workflow. A
     catch-all pattern (`*`, `**`, empty) is no name."""
-    given = step.get("with") or {}
-    if given.keys() & {"run-id", "github-token"}:
-        return "it reads another run's artifacts"
+    given = {str(key).lower(): value for key, value in (step.get("with") or {}).items()}
+    if given.keys() - DOWNLOAD_INPUTS:
+        return f"{sorted(given.keys() - DOWNLOAD_INPUTS)} may read another run's or repository's artifacts"
     name, pattern = given.get("name"), given.get("pattern")
     if pattern is None and name is not None:
         return name_problem(str(name))
@@ -532,10 +536,12 @@ class CalledWorkflowsShareTheCallersRun(unittest.TestCase):
         for given in ({"pattern": "*"}, {"pattern": "**"}, {"pattern": ""}, {"name": ""}, {},
                       {"pattern": "m*"}, {"pattern": "bindings-*"}, {"pattern": "mcpb-*", "name": "x"},
                       {"pattern": "digests-*"}, {"name": "${{ inputs.a }}"}, {"name": "${{ '' }}"},
-                      {"name": "lcov-report", "run-id": "1"}, {"pattern": "mcpb-*", "github-token": "t"}):
+                      {"name": "lcov-report", "run-id": "1"}, {"pattern": "mcpb-*", "github-token": "t"},
+                      {"pattern": "mcpb-*", "artifact-ids": "123"}, {"name": "x", "Run-Id": "1", "GitHub-Token": "t"},
+                      {"name": "x", "repository": "o/r"}):
             with self.subTest(given=given):
                 self.assertIsNotNone(download_problem({"with": given}, "release-mcpb.yml"))
-        for given in ({"name": "lcov-report"}, {"pattern": "mcpb-*"}, {"pattern": "mcpb-*", "path": "b"}):
+        for given in ({"name": "lcov-report"}, {"pattern": "mcpb-*"}, {"pattern": "mcpb-*", "path": "b", "merge-multiple": True}):
             with self.subTest(given=given):
                 self.assertIsNone(download_problem({"with": given}, "release-mcpb.yml"))
         self.assertIsNone(download_problem({"with": {"pattern": "digests-*"}}, "docker-publish.yml"))

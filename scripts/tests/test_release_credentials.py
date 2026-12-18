@@ -295,6 +295,22 @@ class OneWalkerReachesEveryDepth(unittest.TestCase):
         self.assertEqual(gates.publish_markers(job), ["remote call other/repo/.github/workflows/pub.yml"])
         self.assertIs(gates.own_marker({"steps": [{"run": "echo hi"}]}), False)
 
+    def test_every_call_has_a_shape_the_walker_reads(self) -> None:
+        # A path the walker cannot follow is a call no reading sees.
+        for uses in ("./.github/workflows/../workflows/x.yml", "./.github/workflows/./x.yml",
+                     ".github/workflows/x.yml", "./.github/workflows/sub/x.yml",
+                     "other/repo/.github/workflows/../x.yml@0123", "other/repo/.github/workflows/x.yml"):
+            with self.subTest(uses=uses):
+                self.assertIsNotNone(gates.call_problem(uses))
+        for uses in ("./.github/workflows/docker-publish.yml", "other/repo/.github/workflows/pub.yml@0123abc"):
+            with self.subTest(uses=uses):
+                self.assertIsNone(gates.call_problem(uses))
+        for path in sorted(gates.WORKFLOW_DIR.glob("*.yml")):
+            for name, job in gates.load(path.name)["jobs"].items():
+                if "uses" in job:
+                    with self.subTest(workflow=path.name, job=name):
+                        self.assertIsNone(gates.call_problem(str(job["uses"])))
+
 
 class AReleaseWorkflowPublishesOnARelease(unittest.TestCase):
     def test_ci_is_no_release_and_cla_follows_none(self) -> None:

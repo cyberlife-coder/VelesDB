@@ -629,8 +629,8 @@ jobs:
           node -e "const p=require('./package.json'); p.name='@wiscale/velesdb-wasm'; p.version='$VERSION'; require('fs').writeFileSync('package.json',JSON.stringify(p,null,2))"
           # Publish, but only tolerate a genuine "already published" (same version
           # on npm). Any other failure (auth/E404-on-PUT, registry) MUST fail the
-          # job — do not swallow it (regression guard: v1.16.0 npm publish failed
-          # silently on an expired token and shipped nothing).
+          # job — do not swallow it (regression guard: an earlier npm publish
+          # failed silently on an expired token and shipped nothing).
           if npm publish --access public; then
             echo "✅ published @wiscale/velesdb-wasm@$VERSION"
           elif npm view "@wiscale/velesdb-wasm@$VERSION" version >/dev/null 2>&1; then

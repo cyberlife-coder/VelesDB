@@ -4,22 +4,29 @@ The companion of `test_release_versions`. Positive rules, not a blacklist:
 every reference a publisher makes is a literal dotted path its context allows
 -- a job's `result` or a step's `outcome`/`conclusion`, a named output, a
 declared boolean input, a variable or matrix key the YAML defines (its value
-read by the same rule), a `github`/`runner`/`strategy` scalar that names no
-commit, ref or version. A whole context, an object handed to a function, a
-`*` filter, an index or `vars` is opaque, and refused. Every other job of a
-release workflow reads `github`, `inputs` and `vars` by the same rule. An
-output reaches a publisher only from the check, from an allowed producer
-whose own rule passes (`docker/metadata-action`, every tag rule taking the
-checked version), or where it is declared with the action producing it and
-its reason (the docker build's digest). A shell variable naming a version is
-the check's only through the step's `env:`; a version written out is refused;
-a call that reaches a publisher reaches a workflow judged against its own
-check.
+read by the same rule), a `runner`/`strategy` scalar, and of `github` only
+the scalars that name no commit, ref or version: `event_name`, `actor`,
+`token`, `repository`, `repository_owner`, `run_id`, `run_attempt`,
+`server_url`, `workspace`, `job`, `action`. A whole context, an object handed
+to a function, a `*` filter, an index or `vars` is opaque, and refused. Every
+other job of a release workflow reads `github`, `inputs` and `vars` by the
+same rule. `secrets.*` is judged by the credential rule
+(test_release_publish_gates), not by this one. An output reaches a publisher
+only from the check, from an allowed producer whose own rule passes
+(`docker/metadata-action`, every tag rule taking the checked version), or
+where it is declared with the action producing it and its reason (the docker
+build's digest). A shell variable naming a version is the check's only
+through the step's `env:`. Any X.Y.Z written in a publisher's YAML text is
+refused, outside `uses:` -- tool pins, shell comments and heredoc bodies
+included: a tool is pinned by `uses:` SHA or installed in a build job. A call
+that reaches a publisher reaches a workflow judged against its own check.
 
-The limit: shell command substitution and `GITHUB_ENV`/`GITHUB_OUTPUT`
-indirection inside a script are not statically closed. The authority is the
-check binding HEAD to the tag commit; this rule keeps the publishers on what
-it wrote.
+The limit: the rules read the YAML text. A version written contiguously is
+read; one assembled by an expression (`${{ 9 }}`, `format()`) or by shell
+expansion (command substitution, parameter and arithmetic expansion,
+quoting), or passed through `GITHUB_ENV`/`GITHUB_OUTPUT`, is not. The
+authority is the check binding HEAD to the tag commit; these rules keep the
+publishers on what it wrote.
 """
 
 from __future__ import annotations
@@ -58,7 +65,10 @@ DECLARED_OUTPUTS = {
 # other reference -- a whole context, an object handed to a function, a `*`
 # filter, an index, a member read after a call -- is opaque, and refused.
 # `github`: scalars that name no commit, ref or version.
-GITHUB_READABLE = frozenset({"event_name", "actor", "token"})
+GITHUB_READABLE = frozenset({
+    "event_name", "actor", "token", "repository", "repository_owner", "run_id", "run_attempt",
+    "server_url", "workspace", "job", "action",
+})
 RUNNER_READABLE = frozenset({"os", "arch", "temp", "tool_cache", "name", "debug", "environment"})
 STRATEGY_READABLE = frozenset({"job-index", "job-total", "fail-fast", "max-parallel"})
 # `needs.<job>.<status>` / `steps.<id>.<status>`, or `<...>.outputs.<name>`,
@@ -305,14 +315,14 @@ def declared_output(ref: str, steps: "list[dict] | tuple", where: "tuple[str, st
 
 
 def literal_problems(job: dict) -> "list[str]":
-    """Each version written out in the job, outside `uses:` (an action's own
-    version) and outside a shell comment."""
+    """Each version written out in the job's YAML text, outside `uses:` (an
+    action's own version), shell comments and heredoc bodies included."""
     return [f"{key}: {m.group(0)}" for key, text in job_texts(job) for m in SEMVER_LITERAL.finditer(text)]
 
 
 def job_texts(node: object, key: str = "") -> "list[tuple[str, str]]":
     if not isinstance(node, (dict, list)):
-        return [(key, line) for line in scalar_lines(key, str(node))]
+        return [(key, str(node))]
     return [found for name, value in children(node, key) for found in job_texts(value, name)]
 
 
@@ -322,13 +332,6 @@ def children(node: "dict | list", key: str) -> "list[tuple[str, object]]":
     if isinstance(node, list):
         return [(key, value) for value in node]
     return [(str(name), value) for name, value in node.items() if name != "uses"]
-
-
-def scalar_lines(key: str, text: str) -> "list[str]":
-    """A value, or a `run:` script's lines that are not comments."""
-    if key != "run":
-        return [text]
-    return [line for line in text.splitlines() if not line.strip().startswith("#")]
 
 
 def call_problems(document: dict) -> "list[str]":
@@ -442,9 +445,17 @@ class APublisherReadsTheChecksVersion(unittest.TestCase):
             "strategy": {"matrix": {"os": ["a"], "include": [{"target": "t"}]}},
             "steps": [{"id": "s", "run": "true"}, {"if": "steps.s.outcome == 'success'", "run": "true", "with": {
                 "a": "${{ env.IMAGE }} ${{ matrix.os }} ${{ matrix.target }} ${{ runner.os }} ${{ github.token }}",
-                "b": "${{ strategy.job-index }} ${{ needs.validate.outputs.version }}"}}],
+                "b": "${{ strategy.job-index }} ${{ needs.validate.outputs.version }}",
+                "c": "${{ github.repository }} ${{ github.repository_owner }} ${{ github.run_id }}"
+                     " ${{ github.run_attempt }} ${{ github.server_url }} ${{ github.workspace }}"
+                     " ${{ github.job }} ${{ github.action }}"}}],
         }
         self.assertEqual(job_problems(fine, "validate", where), [])
+
+    def test_the_docs_list_the_readable_github_scalars(self) -> None:
+        for name in GITHUB_READABLE:
+            with self.subTest(name=name):
+                self.assertIn(f"`{name}`", __doc__)
 
     def test_no_job_reads_an_entry_point_but_a_flag(self) -> None:
         # Every job of a release workflow, publisher or not: the version comes
@@ -465,11 +476,15 @@ class APublisherReadsTheChecksVersion(unittest.TestCase):
             {"env": {"VERSION": "1.2.3"}, "steps": [{"run": "true"}]},
             {"steps": [{"run": 'gh release upload v1.2.3-rc.1 "$F"'}]},
             {"uses": "./.github/workflows/x.yml", "with": {"version": "2.0.0"}},
+            # A heredoc body is data, whatever its first character.
+            {"steps": [{"run": "cat <<EOF > t\n#9.9.9\nEOF\nnpm dist-tag add \"p@$(cat t)\" latest"}]},
+            {"steps": [{"run": "# v1.16.0 failed once\ntrue"}]},
+            {"steps": [{"run": "pip install maturin==1.7.4"}]},
         ):
             with self.subTest(job=job):
                 self.assertNotEqual(job_problems(job, "validate", where), [])
-        comment = {"steps": [{"uses": "x/y@0123", "run": "# v1.16.0 failed once\ntrue"}]}
-        self.assertEqual(job_problems(comment, "validate", where), [])
+        pinned = {"steps": [{"uses": "x/y@v1.2.3", "run": "true"}]}
+        self.assertEqual(job_problems(pinned, "validate", where), [])
 
     def test_a_call_reaching_a_publisher_is_a_checked_workflow(self) -> None:
         documents = {
