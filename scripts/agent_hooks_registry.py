@@ -19,6 +19,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import re
 import shlex
 import stat
 import sys
@@ -461,33 +462,35 @@ def _windsurf_handler_problem(where: str, handler: object) -> "str | None":
 
 
 def is_ours(hook: dict, client: str = "claude") -> bool:
+    """Whether HOOK is a handler of ours (`_ours`)."""
+    return _ours(hook, client)[0]
+
+
+def _ours(hook: dict, client: str) -> "tuple[bool, set[str]]":
+    """Whether HOOK is ours, and the files of CLIENT's installed tree its
+    command names: one read of the command, so `is_ours` and
+    `registered_scripts` never disagree on a handler.
+
+    A command that names a file under the installed tree is ours, and runs
+    that file, however it is written (`bash <tree>/x.sh`, an environment
+    prefix, quotes, `bash -c '…'`). `<client>/hooks/velesdb-memory/`
+    appears inside every installed path — `.claude/hooks/…`,
+    `.codex/hooks/…` and `.codeium/windsurf/hooks/…` alike, this tree's
+    included — so it says what is ours, and a command naming another
+    HOME's tree is ours too, and runs none of this one.
+    """
     command = hook.get("command", "")
-    # `<client>/hooks/velesdb-memory/` appears inside every installed path —
-    # `.claude/hooks/…`, `.codex/hooks/…` and `.codeium/windsurf/hooks/…` alike.
-    legacy = f"{client}/hooks/{INSTALL_DIR}/"
-    return _installed_script(hook, client) is not None or marker_for(client) in command or legacy in command
-
-
-def _installed_script(hook: dict, client: str) -> "str | None":
-    """The name of the file in CLIENT's installed tree that HOOK's command
-    runs (`bash <tree>/<name>`), or `None`."""
-    try:
-        arguments = shlex.split(hook.get("command", ""))
-    except ValueError:
-        return None
-    if len(arguments) >= 2 and Path(arguments[1]).parent == hooks_target(client):
-        return Path(arguments[1]).name
-    return None
+    named = set(re.findall(re.escape(marker_for(client)) + r"([^\s'\"`;&|<>()]+)", command))
+    return f"{client}/hooks/{INSTALL_DIR}/" in command, named
 
 
 def registered_scripts(document: dict, client: str = "claude") -> "set[str]":
     """The files of CLIENT's installed tree a handler of ours in DOCUMENT runs."""
-    found = (
-        _installed_script(hook, client)
-        for entries in document.get("hooks", {}).values()
-        for _group, hook in owned_hooks(entries, client)
-    )
-    return {name for name in found if name is not None}
+    found: "set[str]" = set()
+    for entries in document.get("hooks", {}).values():
+        for _group, hook in owned_hooks(entries, client):
+            found |= _ours(hook, client)[1]
+    return found
 
 
 def owned_hooks(entries: list, client: str = "claude") -> "list[tuple[dict | None, dict]]":

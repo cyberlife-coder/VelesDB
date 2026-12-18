@@ -157,6 +157,16 @@ python3 scripts/sync-agent-hooks.py --install --dry-run # say what would change,
 python3 scripts/sync-agent-hooks.py --uninstall         # remove ours, and only ours
 ```
 
+Two runs never interleave: a run that writes takes an exclusive `flock` on
+HOME (and on a client root outside it), a check a shared one, and a run that
+finds the lock held says `waiting for another run of sync-agent-hooks` and
+waits; Ctrl-C there releases what it locked and exits 130. **On Windows,
+which has no `flock`, runs are not locked against each other**: do not run
+two at once there. Nothing is said about it on each run; `not locked:
+<reason> (<path>)` is said only when a lock that should have worked cannot be
+taken (a directory that cannot be opened, `flock` refused by a network
+filesystem), and the run goes on unlocked.
+
 An installed copy that drifts from this repository is the failure mode this
 exists for: the hooks a session runs live outside any repository, and measured
 on 2026-08-02 they had diverged in *both* directions at once — the repository

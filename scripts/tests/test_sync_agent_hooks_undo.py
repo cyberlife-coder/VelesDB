@@ -5,8 +5,9 @@
   path name one directory, and locking it twice in one process waited on
   itself for ever.
 * A lock that cannot be taken (the directory cannot be opened, `flock`
-  answers `EBADF`, `ENOLCK`, `EOPNOTSUPP`, or the platform has none) never
-  ends the run in a traceback: the run goes on unlocked and says so once.
+  answers `EBADF`, `ENOLCK`, `EOPNOTSUPP`) never ends the run in a
+  traceback: the run goes on unlocked and says so once. A platform with no
+  `flock` runs unlocked without a word (test_sync_agent_hooks_wait.py).
   A lock another run holds is waited for, and the run says it waits.
 * Every undo step is checked: a staging tree, a staged registry, a backup
   placeholder or a `--stage` staging directory that cannot be removed is
@@ -146,12 +147,6 @@ class ALockThatCannotBeTakenRunsUnlocked(_Run):
             code, out, err = self.main("--install", "--client", "codex")
         self.assertEqual(code, 0, out + err)
         self.assertEqual(err, f"not locked: Permission denied ({self.home})\n")
-
-    def test_a_platform_without_flock_runs_unlocked_and_says_so(self) -> None:
-        with mock.patch.object(_staging_module(), "fcntl", None):
-            code, out, err = self.main("--check", "--client", "codex")
-        self.assertEqual(code, 0, out + err)
-        self.assertEqual(err, "not locked: this platform has no flock\n")
 
     def test_a_run_that_waits_for_another_says_so(self) -> None:
         staging = _staging_module()

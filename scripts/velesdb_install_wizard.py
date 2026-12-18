@@ -1160,19 +1160,48 @@ def _deploy_hooks(sync: types.ModuleType, client: str, plan: dict) -> str:
     """Install CLIENT's hooks in process; a refusal's own words are its status
     (a malformed registry is named by the installer's one reader), and an
     install that succeeded shows every line the installer said under it (a
-    file it left behind, a run it was not locked against)."""
-    told, said = io.StringIO(), io.StringIO()
+    file it left behind, a run it was not locked against), stdout and
+    stderr in the order it said them. A run that waits for another says so
+    on the wizard's own stderr while it waits; a given lock line is shown
+    once per wizard run (the installer module is loaded once per run)."""
+    shown = vars(sync).setdefault("_wizard_lock_lines", set())
+    terminal = sys.stderr
+
+    def once(line: str) -> bool:
+        fresh = not line.startswith(("not locked:", "waiting for another run")) or line not in shown
+        shown.add(line)
+        return fresh
+
+    def on_wait(line: str) -> None:
+        if once(line):
+            print(line, file=terminal, flush=True)
+
+    emitted: list[str] = []
+    told, said = _Emitted(emitted), _Emitted(emitted)
     try:
         with _hook_root_env(client, plan), contextlib.redirect_stdout(told), \
                 contextlib.redirect_stderr(said):
-            rc = sync.main(["--install", "--client", client])
+            rc = sync.main(["--install", "--client", client], on_wait=on_wait)
     except (OSError, SystemExit, ValueError) as e:
         return f"hooks {client}: FAILED: {e}"
     if rc == 0:
-        lines = (line.strip() for line in (told.getvalue() + said.getvalue()).splitlines())
-        return "\n".join([f"hooks {client}: ok", *(f"    {line}" for line in lines if line)])
+        lines = [line.strip() for line in "".join(emitted).splitlines()]
+        return "\n".join([f"hooks {client}: ok", *(f"    {line}" for line in lines if line and once(line))])
     detail = " ".join(said.getvalue().split())
     return f"hooks {client}: FAILED (exit {rc})" + (f": {detail}" if detail else "")
+
+
+class _Emitted(io.StringIO):
+    """A captured stream that also records what it is written, in one list
+    shared with the other stream: stdout and stderr as they were emitted."""
+
+    def __init__(self, record: list[str]) -> None:
+        super().__init__()
+        self._record = record
+
+    def write(self, text: str) -> int:
+        self._record.append(text)
+        return super().write(text)
 
 
 def install_hooks(plan: dict) -> list[str]:

@@ -424,8 +424,23 @@ def leftover_report(left: Leftovers) -> "list[str]":
     return [f"  left behind, could not be removed: {describe_failure(error, path)}" for path, error in left]
 
 
+#: What a run says when another run holds a lock it needs, before it waits.
+WAITING = "waiting for another run of sync-agent-hooks"
+
+
+class LockWaitInterrupted(Exception):
+    """Ctrl-C while a run waited for a lock: every lock it took is released."""
+
+
+def say_waiting(line: str) -> None:
+    """The default `on_wait`: say LINE on stderr."""
+    print(line, file=sys.stderr, flush=True)
+
+
 @contextlib.contextmanager
-def held(directories: "Iterable[Path]", exclusive: bool) -> Iterator[None]:
+def held(
+    directories: "Iterable[Path]", exclusive: bool, on_wait: "Callable[[str], None]" = say_waiting
+) -> Iterator[None]:
     """Hold an advisory lock on each of DIRECTORIES for the block: exclusive
     for a run that writes, shared for one that reads.
 
@@ -435,36 +450,46 @@ def held(directories: "Iterable[Path]", exclusive: bool) -> Iterator[None]:
     it, its resolved path: one `(st_dev, st_ino)`), and the locks are taken
     in one order, so a run never waits on itself and two runs cannot each
     hold one the other waits for. A lock another run holds is waited for,
-    and the run says so. A lock that cannot be taken — the platform has no
-    `flock` (Windows), a directory cannot be read or opened, `flock` is
-    refused (`ENOLCK`, `EOPNOTSUPP`, `EBADF` on some network filesystems) —
-    leaves the whole run unlocked, and it says so once (`_lock_all`).
+    and `on_wait` is told so (`WAITING`), once, before the wait: the install
+    wizard, which captures what the run says, shows it while the run waits.
+    Ctrl-C during the wait releases every lock already taken and raises
+    `LockWaitInterrupted`. The platform without `flock` (Windows) runs
+    unlocked and says nothing: that is a property of the platform, stated
+    once in `--help`, the hooks README and the CHANGELOG. A lock that
+    should have worked and cannot be taken — a directory that cannot be
+    read or opened, `flock` refused (`ENOLCK`, `EOPNOTSUPP`, `EBADF` on some
+    network filesystems) — leaves the whole run unlocked, and it says so
+    once (`_lock_all`).
     """
-    descriptors = _lock_all(directories, exclusive)
+    descriptors: "list[int]" = []
     try:
+        try:
+            _lock_all(directories, exclusive, descriptors, on_wait)
+        except KeyboardInterrupt:
+            raise LockWaitInterrupted() from None
         yield
     finally:
         _release(descriptors)
 
 
-def _lock_all(directories: "Iterable[Path]", exclusive: bool) -> "list[int]":
-    """The descriptors holding the lock on each distinct directory of
-    DIRECTORIES; none, said once on stderr, when one cannot be taken."""
+def _lock_all(
+    directories: "Iterable[Path]", exclusive: bool, taken: "list[int]", on_wait: "Callable[[str], None]"
+) -> None:
+    """Fill TAKEN with the descriptors holding the lock on each distinct
+    directory of DIRECTORIES; empty it, said once on stderr, when one that
+    should have been taken cannot be."""
     if fcntl is None:
-        print("not locked: this platform has no flock", file=sys.stderr)
-        return []
-    taken: "list[int]" = []
+        return
     waiting = [False]
     directory = None
     try:
         for directory in _distinct(directories):
             taken.append(os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)))
-            _lock(taken[-1], exclusive, waiting)
+            _lock(taken[-1], exclusive, waiting, on_wait)
     except OSError as exc:
         _release(taken)
+        taken.clear()
         print(f"not locked: {describe_failure(exc, directory or _named(exc))}", file=sys.stderr)
-        return []
-    return taken
 
 
 def _named(exc: OSError) -> Path:
@@ -482,14 +507,14 @@ def _distinct(directories: "Iterable[Path]") -> "list[Path]":
     return [found[identity] for identity in sorted(found)]
 
 
-def _lock(descriptor: int, exclusive: bool, waiting: "list[bool]") -> None:
-    """Lock DESCRIPTOR; when another run holds it, say so (once) and wait."""
+def _lock(descriptor: int, exclusive: bool, waiting: "list[bool]", on_wait: "Callable[[str], None]") -> None:
+    """Lock DESCRIPTOR; when another run holds it, tell ON_WAIT (once) and wait."""
     operation = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
     try:
         fcntl.flock(descriptor, operation | fcntl.LOCK_NB)
     except BlockingIOError:
         if not waiting[0]:
-            print("waiting for another run of sync-agent-hooks", file=sys.stderr)
+            on_wait(WAITING)
             waiting[0] = True
         fcntl.flock(descriptor, operation)
 

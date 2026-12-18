@@ -62,6 +62,11 @@ Usage:
     python3 scripts/sync-agent-hooks.py --uninstall --client codex # remove ours, only ours
     python3 scripts/sync-agent-hooks.py --stage "$(mktemp -d)"     # installable trees, nowhere near HOME
     python3 scripts/sync-agent-hooks.py --stage DIR --client codex --dry-run # one host's tree, said, not written
+
+A run that writes locks HOME (and a client root outside it) against every
+other run; a check takes a shared lock. On Windows, which has no flock, runs
+are not locked against each other: do not run two at once there. Ctrl-C
+while a run waits for another releases what it locked and exits 130.
 """
 
 from __future__ import annotations
@@ -107,8 +112,10 @@ from agent_hooks_registry import (  # noqa: E402,F401
 )
 from agent_hooks_staging import (  # noqa: E402
     Leftovers,
+    LockWaitInterrupted,
     WriteFailed,
     held,
+    say_waiting,
     leftover_report,
     gone,
     nearest_existing,
@@ -756,13 +763,18 @@ def parse_arguments(argv: "list[str] | None") -> argparse.Namespace:
     return args
 
 
-def main(argv: "list[str] | None" = None) -> int:
+def main(argv: "list[str] | None" = None, on_wait: "Callable[[str], None]" = say_waiting) -> int:
+    """Run the mode ARGV names; ON_WAIT is told when the run waits for another (`held`)."""
     args = parse_arguments(argv)
     if args.mode == "stage":
         return run_stage(args.stage, chosen_clients(args.client, "all"), args.dry_run)
     clients = chosen_clients(args.client, "claude")
-    with held(lock_directories(clients), exclusive=args.mode != "check"):
-        return _run_clients(args, clients)
+    try:
+        with held(lock_directories(clients), exclusive=args.mode != "check", on_wait=on_wait):
+            return _run_clients(args, clients)
+    except LockWaitInterrupted:
+        print("interrupted while waiting for another run", file=sys.stderr)
+        return 130
 
 
 def lock_directories(clients: "tuple[str, ...]") -> "set[Path]":

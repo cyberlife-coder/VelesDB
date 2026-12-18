@@ -2906,7 +2906,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     tree that this repository does not ship — the files `--check` reports
     as `unexpected` — and remove one only when a handler of ours in the
     registry runs it from that tree (`removed <name> from <tree>: not
-    shipped by this repository, registered as ours`); any other is left
+    shipped by this repository, registered as ours`). Whether a handler is
+    ours and which files it runs are read from its command once, so a
+    handler written with an environment prefix, quotes or `bash -c` that
+    the uninstall removes has its file removed too; any other is left
     where it is and named (`left <name> in <tree>: not shipped by this
     repository, not registered as ours`). `LOCAL.md` is kept, as before.
   - `--stage DIR` names a staging directory it could not remove once the
@@ -2924,15 +2927,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     symbolic-link HOME and a `CODEX_HOME` spelled with the resolved path
     are one directory), so a run never waits on itself. A run that finds
     the lock held says `waiting for another run of sync-agent-hooks` on
-    stderr and waits for the other to finish. A run is not locked, and
-    says `not locked: <reason> (<path>)` once on stderr before going on,
-    in exactly these cases: the platform has no `flock` (Windows: `not
-    locked: this platform has no flock`), a lock directory cannot be read
-    or opened, or `flock` refuses it (`EBADF`, `ENOLCK`, `EOPNOTSUPP`, as
-    some network filesystems do); it never ends in a traceback.
+    stderr and waits for the other to finish; Ctrl-C while it waits
+    releases every lock it took and exits 130 with one line, `interrupted
+    while waiting for another run`, never a traceback. On Windows, which
+    has no `flock`, runs are not locked against each other: `--help` and
+    the agent-hooks README say so, and a run says nothing about it. A run
+    whose lock should have worked and cannot be taken — a lock directory
+    that cannot be read or opened, `flock` refused (`EBADF`, `ENOLCK`,
+    `EOPNOTSUPP`, as some network filesystems do) — goes on unlocked and
+    says `not locked: <reason> (<path>)` once on stderr; it never ends in
+    a traceback.
   - The install wizard shows every line the hooks installer printed under
-    `hooks <client>: ok` — what it installed, a file it left behind, a run
-    it was not locked against — instead of a bare `ok`.
+    `hooks <client>: ok`, stdout and stderr in the order it printed them —
+    what it installed, a file it left behind, a run it was not locked
+    against (once per wizard run, not once per client) — instead of a bare
+    `ok`. A run that waits for another says so on the wizard's own stderr
+    while it waits.
 
 - **Integrations: the tables and test commands say what the packages do**
   (integrations, 2026-12-14). `integrations/README.md` described payloads
