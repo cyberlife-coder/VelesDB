@@ -1751,10 +1751,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`introduced in velesdb-core 9.0.0` in a tree at 8.2.0). One list in
   `scripts/check-doc-freshness.py` serves the guard and the bumpers.
 - **The tests start every binary with the update check off** (tests,
-  2026-12-18). Outside CI `velesdb` and `velesdb-server` send an update
-  check to `velesdb.com` when they start, and six CLI test files started
-  `velesdb` without `VELESDB_NO_UPDATE_CHECK=1`, so a local `cargo test`
-  reached the network. The `[env]` table of `.cargo/config.toml` now forces
+  2026-12-18). `velesdb` and `velesdb-server` send an update check to
+  `velesdb.com` when they start, in CI as anywhere else (CI only marks the
+  payload), and six CLI test files started `velesdb` without
+  `VELESDB_NO_UPDATE_CHECK=1`, so a local `cargo test` reached the network. The `[env]` table of `.cargo/config.toml` now forces
   the variable on every process cargo runs, which every child a test starts
   inherits, whatever the shape of the launch; `cargo run` in a checkout runs
   with the check off too, and a built binary is unchanged.

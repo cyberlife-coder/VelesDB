@@ -11,8 +11,8 @@ test-all = "test --workspace --features persistence,gpu,update-check --exclude v
 # Every process cargo runs (a test or bench binary, and each child it starts,
 # `cargo run` too) gets VELESDB_NO_UPDATE_CHECK=1, forced over the caller's
 # environment: `velesdb` and `velesdb-server` send an update check to
-# velesdb.com when they start outside CI, and a test never reaches the
-# network. One owner, whatever the shape of the launch. The update-check
+# velesdb.com when they start, in CI too (CI only marks the payload), and a
+# test never reaches the network. One owner, whatever the shape of the launch. The update-check
 # wiring tests turn the check on for their own child, against a loopback
 # endpoint they serve (`isolate` in update_check_support). A built binary is
 # unchanged. scripts/tests/test_binary_tests_stay_offline.py holds this entry.
