@@ -1,15 +1,15 @@
 //! Tests for the base-layer CSR state: per-node freshness and the reader-side
-//! rebuild threshold.
+//! rebuild threshold over live nodes.
 
 use super::{CsrAdjacency, CsrState, NodeId, CSR_REBUILD_DIRTY_DIVISOR, CSR_REBUILD_MIN_DIRTY};
 use parking_lot::RwLock;
 use std::sync::atomic::Ordering;
 
-/// A ring: node `i` links to `i + 1`.
-fn ring(nodes: usize) -> Vec<RwLock<Vec<NodeId>>> {
-    (0..nodes)
-        .map(|i| RwLock::new(vec![(i + 1) % nodes]))
-        .collect()
+type Lists = Vec<RwLock<Vec<NodeId>>>;
+
+/// `nodes` empty lists, as a presized base layer holds them.
+fn empty(nodes: usize) -> Lists {
+    (0..nodes).map(|_| RwLock::new(Vec::new())).collect()
 }
 
 /// A write as `Layer` performs it: mutate, then stamp, under the list lock.
@@ -20,6 +20,17 @@ fn write(lists: &[RwLock<Vec<NodeId>>], state: &CsrState, node: NodeId, push: No
     drop(list);
 }
 
+/// A ring of `nodes` written through the write path (node `i` links to
+/// `i + 1`), so every node is live.
+fn ring(nodes: usize) -> (Lists, CsrState) {
+    let lists = empty(nodes);
+    let state = CsrState::with_nodes(nodes);
+    for node in 0..nodes {
+        write(&lists, &state, node, (node + 1) % nodes);
+    }
+    (lists, state)
+}
+
 fn served(state: &CsrState, node: NodeId) -> Option<Vec<u32>> {
     let snapshot = state.snapshot()?;
     state.serve(&snapshot, node).map(<[u32]>::to_vec)
@@ -27,18 +38,17 @@ fn served(state: &CsrState, node: NodeId) -> Option<Vec<u32>> {
 
 #[test]
 fn a_write_landing_during_a_build_is_never_served_stale() {
-    let lists = ring(4);
-    let state = CsrState::with_nodes(4);
+    let (lists, state) = ring(4);
     // A build opens its epoch and reads every list...
     let epoch = state.open_epoch().expect("an epoch is available");
     let snapshot = CsrAdjacency::build(&lists, epoch).expect("uncontended build");
     // ...a writer lands on a list it already read...
-    write(&lists, &state, 2, 0);
+    write(&lists, &state, 0, 3);
     // ...and only then does the build publish.
     state.publish(snapshot);
 
     assert_eq!(
-        served(&state, 2),
+        served(&state, 0),
         None,
         "the missed write must not be served"
     );
@@ -46,49 +56,8 @@ fn a_write_landing_during_a_build_is_never_served_stale() {
 }
 
 #[test]
-fn a_write_after_publish_sends_only_that_node_to_the_lock_path() {
-    let lists = ring(8);
-    let state = CsrState::with_nodes(8);
-    assert!(state.rebuild(&lists));
-    write(&lists, &state, 3, 7);
-
-    assert_eq!(served(&state, 3), None);
-    for node in (0..8).filter(|&n| n != 3) {
-        assert_eq!(served(&state, node), Some(vec![((node + 1) % 8) as u32]));
-    }
-}
-
-#[test]
-fn a_node_appended_after_the_build_is_not_served() {
-    let mut lists = ring(4);
-    let mut state = CsrState::with_nodes(4);
-    assert!(state.rebuild(&lists));
-    lists.push(RwLock::new(vec![0]));
-    state.ensure_nodes(5);
-
-    assert_eq!(served(&state, 4), None);
-}
-
-#[test]
-fn an_exhausted_epoch_refuses_to_build_and_keeps_judging_by_stamp() {
-    let lists = ring(4);
-    let state = CsrState::with_nodes(4);
-    assert!(state.rebuild(&lists));
-    state.epoch.store(u32::MAX, Ordering::Release);
-    write(&lists, &state, 1, 3);
-
-    assert!(!state.rebuild(&lists), "no epoch is left to open");
-    assert_eq!(served(&state, 1), None);
-    assert_eq!(served(&state, 0), Some(vec![1]));
-}
-
-#[test]
 fn a_contended_list_fails_the_build_and_keeps_the_dirty_count() {
-    let lists = ring(CSR_REBUILD_MIN_DIRTY as usize);
-    let state = CsrState::with_nodes(lists.len());
-    for node in 0..lists.len() {
-        write(&lists, &state, node, 0);
-    }
+    let (lists, state) = ring(CSR_REBUILD_MIN_DIRTY as usize);
     let held = lists[5].write();
     state.refresh(&lists);
     assert!(state.snapshot().is_none());
@@ -102,10 +71,44 @@ fn a_contended_list_fails_the_build_and_keeps_the_dirty_count() {
 }
 
 #[test]
+fn a_write_after_publish_sends_only_that_node_to_the_lock_path() {
+    let (lists, state) = ring(8);
+    assert!(state.rebuild(&lists));
+    write(&lists, &state, 3, 7);
+
+    assert_eq!(served(&state, 3), None);
+    for node in (0..8).filter(|&n| n != 3) {
+        assert_eq!(served(&state, node), Some(vec![((node + 1) % 8) as u32]));
+    }
+}
+
+#[test]
+fn a_node_appended_after_the_build_is_not_served() {
+    let (mut lists, mut state) = ring(4);
+    assert!(state.rebuild(&lists));
+    lists.push(RwLock::new(Vec::new()));
+    state.ensure_nodes(5);
+    write(&lists, &state, 4, 0);
+
+    assert_eq!(served(&state, 4), None);
+}
+
+#[test]
+fn an_exhausted_epoch_refuses_to_build_and_keeps_judging_by_stamp() {
+    let (lists, state) = ring(4);
+    assert!(state.rebuild(&lists));
+    state.epoch.store(u32::MAX, Ordering::Release);
+    write(&lists, &state, 1, 3);
+
+    assert!(!state.rebuild(&lists), "no epoch is left to open");
+    assert_eq!(served(&state, 1), None);
+    assert_eq!(served(&state, 0), Some(vec![1]));
+}
+
+#[test]
 fn readers_rebuild_only_past_the_dirty_fraction() {
     let nodes = 1_024;
-    let lists = ring(nodes);
-    let state = CsrState::with_nodes(nodes);
+    let (lists, state) = ring(nodes);
     assert!(state.rebuild(&lists));
     let due = nodes as u64 / CSR_REBUILD_DIRTY_DIVISOR;
     assert!(
@@ -129,11 +132,41 @@ fn readers_rebuild_only_past_the_dirty_fraction() {
 
 #[test]
 fn writes_below_the_floor_do_not_rebuild() {
-    let lists = ring(16);
-    let state = CsrState::with_nodes(16);
-    for node in 0..16 {
+    let (lists, state) = ring(16);
+    state.refresh(&lists);
+    assert!(state.snapshot().is_none());
+}
+
+#[test]
+fn a_presized_capacity_neither_raises_the_threshold_nor_the_build_cost() {
+    // The default `HnswParams` presize: 100 000 slots, a few of them live.
+    let capacity = 100_000;
+    let lists = empty(capacity);
+    let state = CsrState::with_nodes(capacity);
+    let floor = CSR_REBUILD_MIN_DIRTY as usize;
+    for node in 0..floor {
         write(&lists, &state, node, 0);
     }
     state.refresh(&lists);
-    assert!(state.snapshot().is_none());
+    let first = state.stats();
+    assert_eq!(first.builds, 1);
+    // One offset plus one neighbor per live node, plus the leading offset.
+    assert_eq!(
+        first.work,
+        2 * floor as u64 + 1,
+        "the build copied dead slots"
+    );
+
+    for node in floor..2 * floor {
+        write(&lists, &state, node, 0);
+    }
+    state.refresh(&lists);
+    assert_eq!(
+        state.stats().builds,
+        2,
+        "the threshold followed the capacity, not the live nodes"
+    );
+    assert_eq!(state.served_nodes(), (2 * floor, 2 * floor));
+    let chunks = state.stamps.chunks.iter().filter(|c| c.get().is_some());
+    assert_eq!(chunks.count(), 1, "stamps were allocated for dead slots");
 }

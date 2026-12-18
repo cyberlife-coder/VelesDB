@@ -609,6 +609,19 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         }
     }
 
+    /// Base-layer CSR accounting (tests).
+    #[cfg(test)]
+    pub(in crate::index::hnsw) fn base_csr_stats(&self) -> super::CsrStats {
+        self.layers.read()[0].csr_stats()
+    }
+
+    /// Of the base layer's live nodes, how many a read takes from the CSR
+    /// snapshot now: `(served, live)` (tests).
+    #[cfg(test)]
+    pub(in crate::index::hnsw) fn base_csr_served(&self) -> (usize, usize) {
+        self.layers.read()[0].csr_served()
+    }
+
     /// Executes a closure with a layers read snapshot and tracked lock rank.
     // Its callers are crash recovery's `unlinked_nodes` (`persistence`) and the
     // GPU search (`gpu`); a build with neither has none.

@@ -4,14 +4,15 @@ Status: accepted
 
 The flat CSR snapshot of the HNSW base layer (#2075, #2674) is never rebuilt
 by a write. A reader rebuilds it once the nodes written since the last build
-reach a fixed fraction of the nodes the snapshot covers. Whether a read may use
+reach a fixed fraction of the live nodes — the slots up to the highest one ever
+written, not the capacity the base layer is presized to. Whether a read may use
 the snapshot is decided node by node, by an epoch stamp each write leaves on
 its node under that node's list lock.
 
 **Why.** #2674 rebuilt the whole snapshot — O(N + E) — whenever a reader found
 64 or more writes pending, and an insert is such a reader: its own traversal
 reads layer 0. Every insert records its own neighbour writes, so a run of
-sequential inserts rebuilt the snapshot every second insert and building a
+sequential inserts rebuilt the snapshot every few inserts and building a
 graph became quadratic. The scheduled scalability and SIFT1M benches exceeded
 their time limits from the first run after it. A smaller threshold change
 would only move the constant: any fixed write count between rebuilds is
@@ -39,15 +40,21 @@ list lock after the build had opened that epoch and released the list.
   read-only graph index plus in-memory delta indices and merges once the
   deltas pass a size threshold. The per-node stamp is the smallest delta that
   works here: the live lists already are the write-optimised side.
-- Rebuilding a static structure only after a number of updates proportional to
-  its size keeps the total rebuild work linear in the updates — the
-  static-to-dynamic transformations of Bentley and Saxe, and Overmars's global
-  rebuilding. Each rebuild here waits for `covered / 8` distinct dirtied
-  nodes (`CSR_REBUILD_DIRTY_DIVISOR`, floored at `CSR_REBUILD_MIN_DIRTY`), so
-  it copies at most `(1 + max degree) * 9` slots per write that caused it.
+- Rebuilding a static structure whole only after a number of updates
+  proportional to its size keeps the total rebuild work linear in the
+  updates: Overmars's global rebuilding. (Bentley and Saxe's logarithmic
+  method, which splits the structure into geometrically sized parts, is not
+  what is done here: there is one snapshot.) Each rebuild waits for
+  `live / 8` distinct dirtied nodes (`CSR_REBUILD_DIRTY_DIVISOR`, floored at
+  `CSR_REBUILD_MIN_DIRTY`) and copies only the `live` slots, so it copies at
+  most `(1 + max degree) * 9` slots per write that caused it — and the first
+  build of a presized layer costs O(live + E), not O(capacity). Measuring the
+  presized slot count instead would set the threshold at an eighth of the
+  capacity and freeze the snapshot of any graph below it.
 
-**What it costs.** Four bytes per base-layer node for the stamp, and one
-atomic load per expanded node on the read path. A read-mostly graph reads at
+**What it costs.** Four bytes per live base-layer node for the stamp,
+allocated by chunk on a chunk's first write, and one atomic load per expanded
+node on the read path. A read-mostly graph reads at
 most an eighth of its nodes through their locks between rebuilds; an
 insert-only run reads its new nodes through their locks, as every read did
 before #2674.
@@ -55,7 +62,10 @@ before #2674.
 **Evidence.** `index/hnsw/native/graph/csr_freshness_tests.rs`: sequential
 inserts perform no rebuild; with a search after every insert the rebuild work
 stays under the bound above; snapshot reads equal the locked lists under
-interleaved and concurrent inserts and searches, and after a reorder.
+interleaved and concurrent inserts and searches, and after a reorder; a
+graph presized for 100 000 or 2 000 000 nodes keeps at least seven eighths of
+its live nodes on the snapshot. `index/hnsw/index/csr_refresh_tests.rs` pins
+the refresh at the end of every batch.
 `index/hnsw/native/csr_adjacency_tests.rs` replays the publish race step by
 step.
 
@@ -73,7 +83,5 @@ step.
 - A. Singh, S. J. Subramanya, R. Krishnaswamy, H. V. Simhadri,
   *FreshDiskANN: A Fast and Accurate Graph-Based ANN Index for Streaming
   Similarity Search*, arXiv:2105.09613.
-- J. L. Bentley, J. B. Saxe, *Decomposable searching problems I:
-  Static-to-dynamic transformation*, J. Algorithms 1(4), 301–358, 1980.
 - M. H. Overmars, *The Design of Dynamic Data Structures*, LNCS 156,
   Springer, 1983.

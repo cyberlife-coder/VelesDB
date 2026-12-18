@@ -1352,12 +1352,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Since the layer-0 CSR snapshot (#2674), an insert's own traversal rebuilt
   the whole snapshot whenever 64 writes were pending, and every insert
   records its own neighbour writes, so building an index one vector at a
-  time rebuilt it every second insert; the same held for any batch insert,
+  time rebuilt it every few inserts; the same held for any batch insert,
   which forced a full rebuild at its end whatever its size. After: a write
   never rebuilds the snapshot. A search rebuilds it once the nodes written
-  since the last build reach an eighth of the nodes it covers, and so does
-  the end of a batch insert, so the total rebuild work stays linear in the
-  writes. Whether a read may use the snapshot is now decided node by node,
+  since the last build reach an eighth of the live nodes (those written so
+  far, not the capacity the index is presized to), and so does the end of a
+  batch insert, so the total rebuild work stays linear in the writes and a
+  build copies only the live nodes. Whether a read may use the snapshot is now decided node by node,
   by an epoch stamp each write leaves under its list lock; this also closes
   a race in which a write landing between a rebuild's read of its list and
   the publish was marked clean while missing from the snapshot. Search

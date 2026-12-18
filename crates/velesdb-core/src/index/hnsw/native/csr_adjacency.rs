@@ -30,30 +30,33 @@
 //! publish time, so a write landing between a build's read and its publish
 //! cannot be forgotten — the race a global "clean" flag had.
 //!
-//! # Rebuild cost: never per write, amortized
+//! # Rebuild cost: never per write, amortized over live nodes
 //!
 //! A write never rebuilds: an insert's own traversal consumes whatever
 //! snapshot exists and reads its dirtied nodes through their locks, as every
 //! read did before #2075 — so a run of inserts costs what it did then. A
 //! reader ([`CsrState::refresh`], called at query entry) rebuilds once the
-//! nodes dirtied since the last build reach a fixed fraction of the nodes the
-//! snapshot covers ([`CSR_REBUILD_DIRTY_DIVISOR`], floored by
-//! [`CSR_REBUILD_MIN_DIRTY`]). Each O(N + E) rebuild is therefore preceded by
-//! Ω(N) distinct node writes, and total rebuild work stays linear in the
-//! writes — the geometric-threshold rebuilding of Bentley–Saxe and Overmars
+//! nodes dirtied since the last build reach a fixed fraction of the *live*
+//! nodes ([`CSR_REBUILD_DIRTY_DIVISOR`], floored by [`CSR_REBUILD_MIN_DIRTY`]):
+//! the slots up to the highest one ever written, never the capacity the
+//! base layer is presized to. A build copies exactly those slots, so each
+//! O(live + E) rebuild is preceded by Ω(live) distinct node writes and total
+//! rebuild work stays linear in the writes — Overmars's global rebuilding
 //! (see `docs/decisions/hnsw-csr-amortized-rebuild.md`). The end of
 //! `insert_batch_parallel` applies the same threshold, so a bulk load
 //! publishes its snapshot there and a small batch into a large graph pays
-//! nothing; a forced rebuild runs only where the caller
-//! already pays O(N + E) itself: `remap_ids`, graph load.
+//! nothing; a forced rebuild runs only where the caller already pays
+//! O(N + E) itself: `remap_ids`, graph load.
 //!
-//! Anchors stay out of the snapshot on purpose (#2259): `Vec<AtomicU32>` is
-//! a separate mutation channel, already 4 B per node.
+//! Stamps are allocated in chunks of [`STAMP_CHUNK`] nodes on a chunk's first
+//! write, so their memory follows the live nodes too. Anchors stay out of the
+//! snapshot on purpose (#2259): `Vec<AtomicU32>` is a separate mutation
+//! channel.
 
 use arc_swap::ArcSwapOption;
 use parking_lot::{Mutex, RwLock};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use super::layer::NodeId;
 
@@ -62,10 +65,13 @@ use super::layer::NodeId;
 pub(crate) const CSR_REBUILD_MIN_DIRTY: u64 = 64;
 
 /// A reader rebuilds once the nodes dirtied since the last build reach
-/// `covered / CSR_REBUILD_DIRTY_DIVISOR`, `covered` being the nodes the
-/// current snapshot holds: at most that fraction of a read-mostly graph is
+/// `live / CSR_REBUILD_DIRTY_DIVISOR`, `live` being the slots up to the
+/// highest one ever written: at most that fraction of a read-mostly graph is
 /// read through its locks, and each rebuild is paid for by that many writes.
 pub(crate) const CSR_REBUILD_DIRTY_DIVISOR: u64 = 8;
+
+/// Nodes per stamp chunk, allocated on the chunk's first write.
+pub(crate) const STAMP_CHUNK: usize = 1_024;
 
 /// The epoch open before the first build. Stamps start at 0, below it, so a
 /// node never written is clean against every snapshot.
@@ -123,11 +129,6 @@ impl CsrAdjacency {
         let &start = self.offsets.get(node)?;
         let &end = self.offsets.get(node + 1)?;
         Some(&self.neighbors[start as usize..end as usize])
-    }
-
-    /// Number of nodes the snapshot covers.
-    fn nodes(&self) -> usize {
-        self.offsets.len().saturating_sub(1)
     }
 
     /// Slots the build copied: offsets plus neighbor ids.
@@ -231,6 +232,54 @@ struct StatCounters {
     writes: AtomicU64,
 }
 
+/// Per-node epoch stamps, allocated by chunk on the chunk's first write: a
+/// presized base layer pays for the nodes it holds, not for its capacity.
+#[derive(Debug, Default)]
+struct Stamps {
+    chunks: Vec<OnceLock<Box<[AtomicU32]>>>,
+    nodes: usize,
+}
+
+impl Stamps {
+    fn with_nodes(nodes: usize) -> Self {
+        let mut stamps = Self::default();
+        stamps.grow(nodes);
+        stamps
+    }
+
+    fn grow(&mut self, nodes: usize) {
+        if nodes > self.nodes {
+            self.nodes = nodes;
+            self.chunks
+                .resize_with(nodes.div_ceil(STAMP_CHUNK), OnceLock::new);
+        }
+    }
+
+    /// `node`'s stamp, 0 when its chunk was never written, `None` past the
+    /// nodes stamped.
+    #[inline]
+    fn load(&self, node: NodeId) -> Option<u32> {
+        if node >= self.nodes {
+            return None;
+        }
+        let chunk = self.chunks[node / STAMP_CHUNK].get();
+        Some(chunk.map_or(0, |stamps| {
+            stamps[node % STAMP_CHUNK].load(Ordering::Acquire)
+        }))
+    }
+
+    /// `node`'s stamp cell, allocating its chunk on first use.
+    #[inline]
+    fn cell(&self, node: NodeId) -> Option<&AtomicU32> {
+        if node >= self.nodes {
+            return None;
+        }
+        let chunk = self.chunks[node / STAMP_CHUNK]
+            .get_or_init(|| (0..STAMP_CHUNK).map(|_| AtomicU32::new(0)).collect());
+        Some(&chunk[node % STAMP_CHUNK])
+    }
+}
+
 /// Snapshot, epoch and per-node stamps of one layer. Upper layers hold no
 /// stamps and never build, so every call on them is a no-op.
 #[derive(Debug)]
@@ -239,7 +288,10 @@ pub(crate) struct CsrState {
     /// The epoch writes stamp now; a build opens the next one.
     epoch: AtomicU32,
     /// The epoch of each node's last write, stored under its list lock.
-    stamps: Vec<AtomicU32>,
+    stamps: Stamps,
+    /// One past the highest node ever written: the nodes a build copies and
+    /// the size the rebuild threshold is a fraction of.
+    live: AtomicUsize,
     /// Nodes first written since the last build opened its epoch — a
     /// rebuild heuristic only; no read relies on it.
     dirty_nodes: AtomicU64,
@@ -256,7 +308,8 @@ impl CsrState {
         Self {
             snapshot: ArcSwapOption::empty(),
             epoch: AtomicU32::new(FIRST_EPOCH),
-            stamps: (0..nodes).map(|_| AtomicU32::new(0)).collect(),
+            stamps: Stamps::with_nodes(nodes),
+            live: AtomicUsize::new(0),
             dirty_nodes: AtomicU64::new(0),
             build_lock: Mutex::new(()),
             #[cfg(test)]
@@ -264,11 +317,9 @@ impl CsrState {
         }
     }
 
-    /// Grows the stamps to cover `nodes` nodes; a new node is never written.
+    /// Lets the stamps cover `nodes` nodes; a new node is never written.
     pub(crate) fn ensure_nodes(&mut self, nodes: usize) {
-        while self.stamps.len() < nodes {
-            self.stamps.push(AtomicU32::new(0));
-        }
+        self.stamps.grow(nodes);
     }
 
     /// Stamps `node` as written in the current epoch. The caller holds
@@ -276,9 +327,12 @@ impl CsrState {
     /// concurrent build (see the module doc).
     #[inline]
     pub(crate) fn mark_written(&self, node: NodeId) {
-        let Some(stamp) = self.stamps.get(node) else {
+        let Some(stamp) = self.stamps.cell(node) else {
             return;
         };
+        if self.live.load(Ordering::Relaxed) <= node {
+            self.live.fetch_max(node + 1, Ordering::AcqRel);
+        }
         let epoch = self.epoch.load(Ordering::Acquire);
         if stamp.swap(epoch, Ordering::AcqRel) < epoch {
             self.dirty_nodes.fetch_add(1, Ordering::Relaxed);
@@ -299,8 +353,7 @@ impl CsrState {
     /// The single owner of "may a read use the snapshot".
     #[inline]
     pub(crate) fn serve<'a>(&self, snapshot: &'a CsrAdjacency, node: NodeId) -> Option<&'a [u32]> {
-        let stamp = self.stamps.get(node)?.load(Ordering::Acquire);
-        if stamp < snapshot.epoch {
+        if self.stamps.load(node)? < snapshot.epoch {
             snapshot.neighbors(node)
         } else {
             None
@@ -308,15 +361,10 @@ impl CsrState {
     }
 
     /// Reader-side rebuild, when the nodes dirtied since the last build
-    /// reach the amortization threshold; otherwise a snapshot load and a
-    /// counter load.
+    /// reach the amortization threshold; otherwise two atomic loads.
     pub(crate) fn refresh(&self, lists: &[RwLock<Vec<NodeId>>]) {
-        let covered = self
-            .snapshot
-            .load()
-            .as_deref()
-            .map_or(0, CsrAdjacency::nodes);
-        let due = (covered as u64 / CSR_REBUILD_DIRTY_DIVISOR).max(CSR_REBUILD_MIN_DIRTY);
+        let due = (self.live.load(Ordering::Relaxed) as u64 / CSR_REBUILD_DIRTY_DIVISOR)
+            .max(CSR_REBUILD_MIN_DIRTY);
         if self.dirty_nodes.load(Ordering::Relaxed) >= due {
             self.rebuild(lists);
         }
@@ -334,7 +382,8 @@ impl CsrState {
             return false;
         };
         let dirty = self.dirty_nodes.swap(0, Ordering::AcqRel);
-        if let Some(snapshot) = CsrAdjacency::build(lists, epoch) {
+        let live = self.live.load(Ordering::Acquire).min(lists.len());
+        if let Some(snapshot) = CsrAdjacency::build(&lists[..live], epoch) {
             self.publish(snapshot);
             true
         } else {
@@ -380,6 +429,20 @@ impl CsrState {
             work: self.stats.work.load(Ordering::Relaxed),
             writes: self.stats.writes.load(Ordering::Relaxed),
         }
+    }
+
+    /// Of the live nodes, how many a read would take from the snapshot now:
+    /// `(served, live)`.
+    #[cfg(test)]
+    pub(crate) fn served_nodes(&self) -> (usize, usize) {
+        let live = self.live.load(Ordering::Acquire);
+        let snapshot = self.snapshot();
+        let served = snapshot.as_deref().map_or(0, |csr| {
+            (0..live)
+                .filter(|&node| self.serve(csr, node).is_some())
+                .count()
+        });
+        (served, live)
     }
 }
 

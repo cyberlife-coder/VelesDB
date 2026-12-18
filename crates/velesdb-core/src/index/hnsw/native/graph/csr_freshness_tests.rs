@@ -37,12 +37,29 @@ fn vector(seed: u64) -> Vec<f32> {
 }
 
 fn graph() -> NativeHnsw<CpuDistance> {
+    graph_presized(0)
+}
+
+/// A graph whose base layer is presized for `max_elements`, as
+/// `HnswParams::auto` does by default.
+fn graph_presized(max_elements: usize) -> NativeHnsw<CpuDistance> {
     NativeHnsw::new(
         CpuDistance::new(DistanceMetric::Euclidean),
         M,
         EF_CONSTRUCTION,
-        0,
+        max_elements,
     )
+}
+
+/// At most `1 / CSR_REBUILD_DIRTY_DIVISOR` of the live nodes go to the lock
+/// path right after a refresh.
+fn assert_mostly_served(served: usize, live: usize, context: &str) {
+    let divisor = super::super::csr_adjacency::CSR_REBUILD_DIRTY_DIVISOR as usize;
+    assert!(live > 0, "{context}: no live node");
+    assert!(
+        served * divisor >= live * (divisor - 1),
+        "{context}: only {served} of {live} live nodes served from the snapshot"
+    );
 }
 
 /// Nodes whose neighbour list, as a search would read it now, differs from
@@ -164,4 +181,39 @@ fn concurrent_inserts_and_searches_never_leave_a_stale_snapshot() {
     }
     assert!(hnsw.layers.read()[0].csr_stats().builds > 0);
     assert_eq!(stale_nodes(&hnsw), Vec::<NodeId>::new());
+}
+
+#[test]
+fn a_presized_graph_keeps_its_snapshot_fresh_under_interleaving() {
+    // The production default (`HnswParams::auto`) and the presize cap.
+    for max_elements in [100_000, 2_000_000] {
+        let hnsw = graph_presized(max_elements);
+        for i in 0..2_000 {
+            hnsw.insert(&vector(i)).expect("insert");
+            let _ = hnsw.search(&vector(i + 3_000_000), 5, 32);
+            if i % 250 == 249 {
+                let (served, live) = hnsw.base_csr_served();
+                assert_mostly_served(served, live, &format!("{max_elements} after {i}"));
+            }
+        }
+        assert!(stale_nodes(&hnsw).is_empty());
+    }
+}
+
+#[test]
+fn a_first_build_costs_the_live_nodes_not_the_capacity() {
+    let hnsw = graph_presized(2_000_000);
+    for i in 0..200 {
+        hnsw.insert(&vector(i)).expect("insert");
+    }
+    let _ = hnsw.search(&vector(4_000_000), 5, 32);
+    let stats = hnsw.base_csr_stats();
+    let (_, live) = hnsw.base_csr_served();
+    assert_eq!(stats.builds, 1);
+    let bound = (1 + hnsw.max_connections_0 as u64) * live as u64 + 1;
+    assert!(
+        stats.work <= bound,
+        "the first build copied {} slots for {live} live nodes",
+        stats.work
+    );
 }

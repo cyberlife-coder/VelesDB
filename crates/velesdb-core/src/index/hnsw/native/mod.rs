@@ -55,6 +55,8 @@ pub(crate) mod sq8_precision;
 /// dedicated pool, so both read one constant.
 pub(crate) use backend_adapter::PARALLEL_BATCH_MIN;
 pub use backend_adapter::{NativeHnswBackend, NativeNeighbour};
+#[cfg(test)]
+pub(crate) use csr_adjacency::{CsrStats, CSR_REBUILD_DIRTY_DIVISOR};
 pub use distance::{CachedSimdDistance, CpuDistance, DistanceEngine};
 pub(crate) use graph::ResumableSearch;
 pub use graph::{NativeHnsw, DEFAULT_ALPHA, NO_ENTRY_POINT};

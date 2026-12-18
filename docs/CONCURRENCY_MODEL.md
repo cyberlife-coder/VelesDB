@@ -968,12 +968,13 @@ The HNSW base layer publishes a flat CSR copy of its per-node neighbour lists
 store, it has no dirty flag: freshness is judged per node.
 
 - **Write**: every mutation of a node's list stamps the node with the current
-  epoch (`AtomicU32` per node) *while holding that list's write lock*.
+  epoch (`AtomicU32` per live node, allocated by chunk on first write)
+  *while holding that list's write lock*.
 - **Build**: takes the non-blocking `build_lock`, opens the next epoch
-  **before** reading any list, reads each list with `try_read` (any
-  contention abandons the build, so it never waits on a neighbour lock while
-  the caller holds `Layers`), and publishes the snapshot tagged with that
-  epoch. Nothing is cleared at publish time.
+  **before** reading any list, copies the live nodes' lists with `try_read`
+  (any contention abandons the build, so it never waits on a neighbour lock
+  while the caller holds `Layers`), and publishes the snapshot tagged with
+  that epoch. Nothing is cleared at publish time.
 - **Read**: a node is read from the snapshot only when its stamp is older
   than the snapshot's epoch (`CsrState::serve`, the single owner of that
   decision); otherwise, and for nodes appended after the build, the reader
@@ -982,8 +983,8 @@ store, it has no dirty flag: freshness is judged per node.
   the new epoch: no completed write is ever served stale.
 - **Who rebuilds**: never a write. A search at entry, and the end of a batch
   insert, rebuild once the nodes written since the last build reach an
-  eighth of the nodes the snapshot covers; `remap_ids` drops the snapshot
-  and rebuilds, and graph load builds once. The decision and its sources:
+  eighth of the live nodes. `remap_ids` drops the snapshot and rebuilds,
+  and graph load builds once. The decision and its sources:
   [`hnsw-csr-amortized-rebuild.md`](decisions/hnsw-csr-amortized-rebuild.md).
 
 ## Performance vs Safety Tradeoffs

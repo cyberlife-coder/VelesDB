@@ -166,7 +166,7 @@ impl Layer {
     /// Reader-side CSR rebuild (base layer only), taken at query entry: a
     /// rebuild runs once the nodes written since the last one reach the
     /// amortization threshold, otherwise this costs a few loads. Writers
-    /// never call it, so a write never pays the O(N + E) rebuild.
+    /// never call it, so a write never pays the O(live + E) rebuild.
     pub(crate) fn refresh_csr(&self) {
         if self.base {
             self.csr.refresh(&self.neighbors);
@@ -326,6 +326,12 @@ impl Layer {
     /// Rebuild accounting of this layer's CSR.
     pub(crate) fn csr_stats(&self) -> super::csr_adjacency::CsrStats {
         self.csr.stats()
+    }
+
+    /// Of this layer's live nodes, how many a read takes from the snapshot
+    /// now: `(served, live)`.
+    pub(crate) fn csr_served(&self) -> (usize, usize) {
+        self.csr.served_nodes()
     }
 
     /// Drops the snapshot, so every read takes the lock path.

@@ -464,6 +464,18 @@ impl NativeHnswInner {
         }
     }
 
+    /// Base-layer CSR accounting and `(served, live)` nodes of the Standard
+    /// backend (tests); `None` on the quantized backends.
+    #[cfg(test)]
+    pub(crate) fn base_csr_probe(
+        &self,
+    ) -> Option<(crate::index::hnsw::native::CsrStats, (usize, usize))> {
+        match &self.backend {
+            HnswBackend::Standard(hnsw) => Some((hnsw.base_csr_stats(), hnsw.base_csr_served())),
+            _ => None,
+        }
+    }
+
     /// [`Self::refresh_base_csr`] conditioned on the batch having placed —
     /// keeps the branch out of `try_insert_batch`'s complexity budget.
     pub(crate) fn refresh_base_csr_when(&self, placed_ok: bool) {
