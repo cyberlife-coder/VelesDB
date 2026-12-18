@@ -18,7 +18,7 @@ import type {
 } from '../types';
 import type { FilterInput } from '../filter';
 import { normalizeFilter } from '../filter';
-import { DimensionMismatchError, QueryError } from '../errors';
+import { DimensionMismatchError } from '../errors';
 import { NotFoundError, VelesDBError } from '../types';
 import { wasmNotSupported } from './shared';
 import {
@@ -770,9 +770,11 @@ const LARGEST_U64 = 2n ** 64n - 1n;
 
 /**
  * Parse `queryString` against the pure-NEAR shape: `BAD_REQUEST` for a
- * LIMIT value core's u64 parser refuses, a `QueryError` (`V024`) for one
- * above core's ceiling, `NOT_SUPPORTED` for every other clause beyond the
- * shape.
+ * LIMIT value core's u64 parser refuses, `NOT_SUPPORTED` for every other
+ * clause beyond the shape. A LIMIT above core's `MAX_SELECT_LIMIT` is the
+ * VelesQL executor's to refuse (`V024`, surfaced as a `QueryError` by
+ * `wasm-velesql.ts`); this path runs only on a binding without one
+ * (velesdb-wasm 8.2.0 and older), which takes the LIMIT as its `k`.
  */
 function parsePureNearQuery(queryString: string): PureNearQuery {
   const match = PURE_NEAR_QUERY.exec(queryString);
@@ -801,7 +803,6 @@ function parsePureNearQuery(queryString: string): PureNearQuery {
         'BAD_REQUEST'
       );
     }
-    refuseLimitAboveCeiling(match[3]);
     parsed.limit = Number(match[3]);
   }
   return parsed;
@@ -814,27 +815,6 @@ function parsePureNearQuery(queryString: string): PureNearQuery {
  * an unused parameter.
  */
 const DEFAULT_SELECT_LIMIT = 10;
-
-/**
- * The most rows a statement returns: core's `MAX_SELECT_LIMIT`
- * (`crates/velesdb-core/src/velesql/ast/select.rs`). Core's validator refuses
- * a larger `LIMIT` (`V024`) on every engine, as this backend does.
- */
-const MAX_LIMIT = 100_000;
-
-/**
- * Refuse a `LIMIT` above {@link MAX_LIMIT} as core's validator refuses it: a
- * `QueryError` (`VELES-010`) carrying `[V024]`, never a page cut to the
- * ceiling. `limit` is the statement's digits, read exactly.
- */
-function refuseLimitAboveCeiling(limit: string): void {
-  if (BigInt(limit) > BigInt(MAX_LIMIT)) {
-    throw new QueryError(
-      `[V024] LIMIT is above the most rows any engine returns: LIMIT ${limit} asks for more; ` +
-        `ask for at most ${MAX_LIMIT} rows (MAX_SELECT_LIMIT)`
-    );
-  }
-}
 
 export async function wasmQuery(
   ctx: WasmContext,

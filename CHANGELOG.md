@@ -46,8 +46,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   aggregation through `Database::execute_aggregate` and a collection's
   `execute_aggregate` (REST `/query`, the CLI, Python, Tauri: a `LIMIT`
   above the ceiling, or more groups than it, is refused), and the
-  WASM executor and the TypeScript SDK's WASM-backend `query()` (`V024`
-  only, a `QueryError` in the SDK: neither has `search.max_results`). A LIMIT-less
+  WASM executor (`V024` only: it has no `search.max_results`), whose
+  refusal the TypeScript SDK's WASM-backend `query()` relays as a
+  `QueryError` and keeps no copy of; on a binding without the executor
+  (velesdb-wasm 8.2.0 and older) its pure-`NEAR` path hands the `LIMIT` to
+  the binding as its `k`, where 8.2.0 cut it to 100,000. A LIMIT-less
   aggregation in the WASM executor returns every group, past 100,000 too.
   The `batch_size` of a scroll page (`scroll_batch` on every collection
   type) above `search.max_results` is refused too; it used to be cut to
