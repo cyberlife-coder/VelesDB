@@ -44,6 +44,7 @@
 #   --ttl=SECONDS            Default TTL for new facts (default: prompted, empty = permanent)
 #   --yes                    Assume yes to interactive prompts (e.g. `ollama pull`)
 #   --skip-client=NAME       Skip wiring a client (repeatable): claude-code|codex|claude-desktop|windsurf|devin
+#   --no-wire                Wire no client at all (the install wizard wires them itself)
 #   --skip-ca-trust          Skip trusting the local CA in the login keychain
 #   --wire-only              Skip build/daemon setup: only (re-)verify CA trust and re-wire the
 #                            clients against an already-installed daemon (no prompts, fast)
@@ -105,12 +106,12 @@ ASSUME_YES=0
 FORCE_RESTART=0
 UNINSTALL=0
 SKIP_CLIENTS=""
+NO_WIRE=0
 SKIP_CA_TRUST=0
 WIRE_ONLY=0
 FROM_RELEASE=0
 FROM_RELEASE_TAG=""
 SKIP_CHECKSUM=0
-CODEX_WIRING_STATUS="not attempted"
 
 PLIST_LABEL="com.velesdb.memory"
 PLIST_PATH="$HOME/Library/LaunchAgents/${PLIST_LABEL}.plist"
@@ -123,11 +124,13 @@ DAEMON_SUPPORTED=0
 BIN_PATH="$HOME/.cargo/bin/velesdb-memory"
 DESKTOP_CONFIG="$HOME/Library/Application Support/Claude/claude_desktop_config.json"
 WINDSURF_CONFIG="$HOME/.codeium/windsurf/mcp_config.json"
-DEVIN_CONFIG="$HOME/.config/devin/config.json"
+DEVIN_CONFIG="$HOME/.config/devin/mcp_config.json"
+# Where Devin kept its servers before v3000.3; it moves them to DEVIN_CONFIG at startup.
+DEVIN_LEGACY_CONFIG="$HOME/.config/devin/config.json"
 RELEASE_REPO="cyberlife-coder/VelesDB"
 
 print_usage() {
-  sed -n '2,58p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,59p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 # ---- 0. Parse flags ---------------------------------------------------
@@ -143,6 +146,7 @@ for arg in "$@"; do
     --ttl=*) TTL="${arg#*=}"; TTL_SET=1 ;;
     --yes) ASSUME_YES=1 ;;
     --skip-client=*) SKIP_CLIENTS="$SKIP_CLIENTS ${arg#*=}" ;;
+    --no-wire) NO_WIRE=1 ;;
     --skip-ca-trust) SKIP_CA_TRUST=1 ;;
     --wire-only) WIRE_ONLY=1 ;;
     --force-restart) FORCE_RESTART=1 ;;
@@ -159,11 +163,28 @@ for arg in "$@"; do
   esac
 done
 
+# --no-wire leaves every client alone; --uninstall removes their wiring and
+# --wire-only does nothing but wire them: together they contradict each other.
+refuse_no_wire_with() {
+  echo -e "${RED}❌ --no-wire contradicts $1: $1 $2, which --no-wire leaves alone — pass one of them${NC}"
+  exit 1
+}
+if [ "$NO_WIRE" = "1" ]; then
+  [ "$UNINSTALL" = "1" ] && refuse_no_wire_with --uninstall "removes the client wiring"
+  [ "$WIRE_ONLY" = "1" ] && refuse_no_wire_with --wire-only "only wires the clients"
+fi
+
 should_skip() {
+  [ "$NO_WIRE" = "1" ] && return 0
   case " $SKIP_CLIENTS " in
     *" $1 "*) return 0 ;;
     *) return 1 ;;
   esac
+}
+
+# The flag that made should_skip skip a client, for its messages.
+skip_flag() {
+  if [ "$NO_WIRE" = "1" ]; then echo "--no-wire"; else echo "--skip-client"; fi
 }
 
 # ---- 1. Preflight -------------------------------------------------------
@@ -965,25 +986,48 @@ trust_local_ca() {
 }
 
 # ---- 6. Client wiring -------------------------------------------------
+# set_outcome CLIENT OUTCOME: CLIENT's one outcome record (wired → …,
+# refused: …, skipped (…), not wired (…), with a stale entry left or removed
+# appended), written when its wiring ends and printed by the summary: the
+# log line and the summary line are the same record, so a refused client is
+# never summed up as wired. bash 3.2 (macOS) has no associative arrays: one
+# CLIENT_OUTCOME_<name> variable per client.
+set_outcome() {
+  local color="$GREEN"
+  case "$2" in
+    *"stale entry left"*|*"entry may remain"*|skipped*) color="$YELLOW" ;;
+    wired*) ;;
+    *) color="$RED" ;;
+  esac
+  printf -v "CLIENT_OUTCOME_${1//-/_}" '%s' "$2"
+  echo -e "${color}→ $1: $2${NC}"
+}
+
+# outcome_of CLIENT: its record; a client that recorded none was not wired.
+outcome_of() {
+  local var="CLIENT_OUTCOME_${1//-/_}"
+  echo "${!var:-not wired (no outcome recorded)}"
+}
+
 wire_claude_code() {
   if should_skip "claude-code"; then
-    echo -e "${YELLOW}⏭  Skipping Claude Code (--skip-client).${NC}"
+    set_outcome claude-code "skipped ($(skip_flag))"
     return 0
   fi
   if ! command -v claude >/dev/null 2>&1; then
-    echo -e "${YELLOW}⏭  'claude' CLI not found — skipping Claude Code wiring.${NC}"
+    set_outcome claude-code "skipped ('claude' CLI not found)"
     return 0
   fi
 
   claude mcp remove velesdb-memory -s user >/dev/null 2>&1 || true
   if claude mcp add --transport http --scope user velesdb-memory "https://127.0.0.1:$PORT/mcp" >/dev/null; then
-    echo -e "${GREEN}✅ Claude Code wired (user scope) → https://127.0.0.1:$PORT/mcp${NC}"
+    set_outcome claude-code "wired (user scope) → https://127.0.0.1:$PORT/mcp"
     echo -e "${YELLOW}   Note: project/local-scope entries (if any) are not touched — check with \`claude mcp list\`.${NC}"
     echo -e "${YELLOW}   Note: Node-based tools don't always consult the macOS keychain for TLS trust. If Claude${NC}"
     echo -e "${YELLOW}   Code reports a certificate error despite the CA trust step above, set:${NC}"
     echo -e "${YELLOW}     export NODE_EXTRA_CA_CERTS=\"$TLS_DIR/ca-cert.pem\"${NC}"
   else
-    echo -e "${RED}❌ Failed to wire Claude Code.${NC}"
+    set_outcome claude-code "failed: \`claude mcp add\` did not succeed"
   fi
 }
 
@@ -993,19 +1037,17 @@ wire_claude_code() {
 # expired-session handling this installer is meant to avoid.
 wire_codex() {
   if should_skip "codex"; then
-    CODEX_WIRING_STATUS="skipped (--skip-client)"
-    echo -e "${YELLOW}⏭  Skipping Codex (--skip-client).${NC}"
+    set_outcome codex "skipped ($(skip_flag))"
     return 0
   fi
   if ! command -v codex >/dev/null 2>&1; then
-    CODEX_WIRING_STATUS="not wired (CLI not detected)"
-    echo -e "${YELLOW}⏭  'codex' CLI not found — skipping Codex wiring.${NC}"
+    set_outcome codex "not wired (CLI not detected)"
     return 0
   fi
 
   local version_output
   if ! version_output="$(codex --version 2>&1)"; then
-    CODEX_WIRING_STATUS="not wired (version check failed)"
+    set_outcome codex "not wired (version check failed)"
     echo -e "${YELLOW}⚠️  Could not read the Codex version — leaving its MCP configuration untouched.${NC}"
     return 0
   fi
@@ -1017,13 +1059,13 @@ wire_codex() {
     major="${BASH_REMATCH[1]}"
     minor="${BASH_REMATCH[2]}"
   else
-    CODEX_WIRING_STATUS="not wired (unrecognized version)"
+    set_outcome codex "not wired (unrecognized version)"
     echo -e "${YELLOW}⚠️  Unrecognized Codex version ('$version_output') — native HTTP requires Codex 0.113 or newer; skipping safely.${NC}"
     return 0
   fi
 
   if [ "$major" -eq 0 ] && [ "$minor" -lt 113 ]; then
-    CODEX_WIRING_STATUS="not wired (requires >= 0.113)"
+    set_outcome codex "not wired (requires >= 0.113)"
     echo -e "${YELLOW}⚠️  Codex $major.$minor is too old for reliable native HTTP session recovery (minimum 0.113) — skipping.${NC}"
     return 0
   fi
@@ -1033,12 +1075,27 @@ wire_codex() {
   # remove it first: if validation or the write fails, the user's existing
   # configuration remains available.
   if codex mcp add velesdb-memory --url "$url" >/dev/null 2>&1; then
-    CODEX_WIRING_STATUS="wired (native HTTP)"
+    set_outcome codex "wired (native HTTP)"
     echo -e "${GREEN}✅ Codex wired through native Streamable HTTP → $url${NC}"
   else
-    CODEX_WIRING_STATUS="not wired (add failed)"
+    set_outcome codex "not wired (add failed)"
     echo -e "${RED}❌ Failed to wire Codex; no existing velesdb-memory entry was removed first.${NC}"
   fi
+}
+
+# rewrite_json FILE FILTER [JQ ARGS...]: FILE replaced by jq's FILTER of it,
+# through a temporary file beside it that already has FILE's mode (cp -p):
+# the replace keeps the mode, and never crosses a filesystem. Non-zero, FILE
+# as it was, when jq fails. A symlinked FILE is the caller's to refuse.
+rewrite_json() {
+  local file="$1" filter="$2" tmp
+  shift 2
+  tmp="$(mktemp "$(dirname "$file")/.velesdb-memory.XXXXXX")" || return 1
+  if cp -p "$file" "$tmp" && jq "$@" "$filter" "$file" > "$tmp" && mv "$tmp" "$file"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
 }
 
 # wire_json_client NAME CONFIG_PATH JQ_FILTER REQUIRE_EXISTING_DIR [JQ_ARGS...]
@@ -1052,17 +1109,21 @@ wire_json_client() {
   local name="$1" config_path="$2" jq_filter="$3" require_existing_dir="$4"
   shift 4
   if should_skip "$name"; then
-    echo -e "${YELLOW}⏭  Skipping $name (--skip-client).${NC}"
+    set_outcome "$name" "skipped ($(skip_flag))"
     return 0
   fi
 
   local config_dir
   config_dir="$(dirname "$config_path")"
   if [ "$require_existing_dir" = "1" ] && [ ! -d "$config_dir" ]; then
-    echo -e "${YELLOW}⏭  $name not detected (no $config_dir) — skipping.${NC}"
+    set_outcome "$name" "skipped (not detected: no $config_dir)"
     return 0
   fi
   mkdir -p "$config_dir"
+  if [ -L "$config_path" ]; then
+    set_outcome "$name" "refused: $config_path is a symlink — refusing to touch it"
+    return 0
+  fi
 
   require_jq
   local existed=0
@@ -1071,21 +1132,17 @@ wire_json_client() {
     echo '{}' > "$config_path"
   fi
   if ! jq -e . "$config_path" >/dev/null 2>&1; then
-    echo -e "${RED}❌ $config_path is not valid JSON — fix or remove it manually, then re-run.${NC}"
+    set_outcome "$name" "refused: $config_path is not valid JSON — fix or remove it manually, then re-run"
     return 0
   fi
   if [ "$existed" = "1" ]; then
     cp "$config_path" "${config_path}.bak.$(date +%s)"
   fi
 
-  local tmp
-  tmp="$(mktemp)"
-  if jq "$@" "$jq_filter" "$config_path" > "$tmp"; then
-    mv "$tmp" "$config_path"
-    echo -e "${GREEN}✅ $name wired → $config_path${NC}"
+  if rewrite_json "$config_path" "$jq_filter" "$@"; then
+    set_outcome "$name" "wired → $config_path"
   else
-    rm -f "$tmp"
-    echo -e "${RED}❌ failed to update $config_path${NC}"
+    set_outcome "$name" "refused: jq could not update $config_path"
   fi
 }
 
@@ -1102,14 +1159,14 @@ wire_json_client() {
 # the store itself, so there is no flock conflict.
 wire_claude_desktop() {
   if should_skip "claude-desktop"; then
-    echo -e "${YELLOW}⏭  Skipping Claude Desktop (--skip-client).${NC}"
+    set_outcome claude-desktop "skipped ($(skip_flag))"
     return 0
   fi
 
   local config_dir
   config_dir="$(dirname "$DESKTOP_CONFIG")"
   if [ ! -d "$config_dir" ]; then
-    echo -e "${YELLOW}⏭  Claude Desktop not detected (no $config_dir) — skipping.${NC}"
+    set_outcome claude-desktop "skipped (not detected: no $config_dir)"
     return 0
   fi
 
@@ -1139,6 +1196,7 @@ wire_claude_desktop() {
     echo "        $url"
     echo -e "${YELLOW}      (no API key needed — but this path requires the CA-trust step above to have${NC}"
     echo -e "${YELLOW}      succeeded, and Desktop's own TLS stack may still refuse a local CA).${NC}"
+    set_outcome claude-desktop "skipped (no npx/node on PATH for the mcp-remote bridge)"
     return 0
   fi
 
@@ -1146,11 +1204,13 @@ wire_claude_desktop() {
   if ! node_version="$("$node_bin" --version 2>&1)"; then
     echo -e "${YELLOW}⚠️  Could not establish the Node.js version — leaving Claude Desktop untouched.${NC}"
     echo -e "${YELLOW}   mcp-remote@0.1.38 currently requires Node.js >=20.18.1.${NC}"
+    set_outcome claude-desktop "skipped (Node.js version unknown)"
     return 0
   fi
   if [[ ! "$node_version" =~ ^v?([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
     echo -e "${YELLOW}⚠️  Could not establish the Node.js version — leaving Claude Desktop untouched.${NC}"
     echo -e "${YELLOW}   mcp-remote@0.1.38 currently requires Node.js >=20.18.1.${NC}"
+    set_outcome claude-desktop "skipped (Node.js version unknown)"
     return 0
   fi
   node_major=$((10#${BASH_REMATCH[1]}))
@@ -1161,12 +1221,14 @@ wire_claude_desktop() {
     || (node_major == 20 && node_minor == 18 && node_patch < 1) )); then
     echo -e "${YELLOW}⚠️  Node.js $node_version is too old for mcp-remote@0.1.38 (minimum 20.18.1).${NC}"
     echo -e "${YELLOW}   Upgrade Node.js and re-run $0 --wire-only; Claude Desktop was left untouched.${NC}"
+    set_outcome claude-desktop "skipped (Node.js $node_version is older than 20.18.1)"
     return 0
   fi
 
   if [ "${NODE_TLS_REJECT_UNAUTHORIZED:-}" = "0" ]; then
     echo -e "${RED}❌ Refusing to wire Claude Desktop while NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS verification.${NC}"
     echo -e "${YELLOW}   Unset it and re-run $0 --wire-only; NODE_EXTRA_CA_CERTS is the supported trust path.${NC}"
+    set_outcome claude-desktop "refused: NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS verification"
     return 0
   fi
 
@@ -1214,14 +1276,38 @@ wire_windsurf() {
     0
 }
 
-# Devin CLI's config wraps mcpServers in a top-level {"version": 1, ...}
-# envelope (unlike every other client here) — `.version //= 1` sets it only
-# if absent, so a re-run never clobbers a newer schema version Devin itself
-# might have written.
+# Devin CLI reads its MCP servers from mcp_config.json since v3000.3 (its
+# "MCP Configuration" docs), and moves the `mcpServers` it finds in config.json
+# there at startup: the entry goes to mcp_config.json, and an entry of ours
+# left in config.json is removed, or Devin would move the stale copy back.
 wire_devin() {
   wire_json_client "devin" "$DEVIN_CONFIG" \
-    '.version //= 1 | .mcpServers["velesdb-memory"] = {"url":"https://127.0.0.1:'"$PORT"'/mcp","transport":"http"}' \
+    '.mcpServers["velesdb-memory"] = {"url":"https://127.0.0.1:'"$PORT"'/mcp","transport":"http"}' \
     1
+  should_skip devin || drop_stale_devin_entry
+}
+
+# Removes the velesdb-memory entry from Devin's config.json, once mcp_config.json
+# holds ours; the rest of config.json (its version, hooks, other servers) is kept.
+drop_stale_devin_entry() {
+  local entry='.mcpServers["velesdb-memory"]'
+  [ -f "$DEVIN_LEGACY_CONFIG" ] && [ -f "$DEVIN_CONFIG" ] || return 0
+  jq -e "$entry" "$DEVIN_CONFIG" >/dev/null 2>&1 || return 0
+  if ! jq empty "$DEVIN_LEGACY_CONFIG" >/dev/null 2>&1; then
+    set_outcome devin "$(outcome_of devin); a stale velesdb-memory entry may remain in $DEVIN_LEGACY_CONFIG — it is not valid JSON; remove it by hand if it is there"
+    return 0
+  fi
+  jq -e "$entry" "$DEVIN_LEGACY_CONFIG" >/dev/null 2>&1 || return 0
+  if [ -L "$DEVIN_LEGACY_CONFIG" ]; then
+    set_outcome devin "$(outcome_of devin); stale entry left in $DEVIN_LEGACY_CONFIG — it is a symlink, refusing to touch it"
+    return 0
+  fi
+  cp "$DEVIN_LEGACY_CONFIG" "${DEVIN_LEGACY_CONFIG}.bak.$(date +%s)"
+  if rewrite_json "$DEVIN_LEGACY_CONFIG" "del($entry)"; then
+    set_outcome devin "$(outcome_of devin); its stale entry removed from $DEVIN_LEGACY_CONFIG"
+  else
+    set_outcome devin "$(outcome_of devin); stale entry left in $DEVIN_LEGACY_CONFIG — jq could not rewrite it"
+  fi
 }
 
 # ---- 7. Uninstall -----------------------------------------------------
@@ -1248,11 +1334,12 @@ do_uninstall() {
   fi
 
   if command -v jq >/dev/null 2>&1; then
-    for cfg in "$DESKTOP_CONFIG" "$WINDSURF_CONFIG" "$DEVIN_CONFIG"; do
-      if [ -f "$cfg" ] && jq -e . "$cfg" >/dev/null 2>&1; then
-        local tmp
-        tmp="$(mktemp)"
-        jq 'del(.mcpServers["velesdb-memory"])' "$cfg" > "$tmp" && mv "$tmp" "$cfg"
+    for cfg in "$DESKTOP_CONFIG" "$WINDSURF_CONFIG" "$DEVIN_CONFIG" "$DEVIN_LEGACY_CONFIG"; do
+      [ -f "$cfg" ] && jq -e '.mcpServers["velesdb-memory"]' "$cfg" >/dev/null 2>&1 || continue
+      if [ -L "$cfg" ]; then
+        echo -e "${YELLOW}⚠️  $cfg is a symlink — remove its velesdb-memory entry by hand${NC}"
+      else
+        rewrite_json "$cfg" 'del(.mcpServers["velesdb-memory"])' || true
       fi
     done
   fi
@@ -1288,15 +1375,7 @@ print_summary() {
     echo -e "  Daemon:    ${YELLOW}not started (no service manager)${NC}"
   fi
   for client in claude-code codex claude-desktop windsurf devin; do
-    if [ "$client" = "codex" ]; then
-      echo "  codex: $CODEX_WIRING_STATUS"
-      continue
-    fi
-    if should_skip "$client"; then
-      echo "  $client: skipped (--skip-client)"
-    else
-      echo "  $client: wired (see log above for details/warnings)"
-    fi
+    echo "  $client: $(outcome_of "$client")"
   done
   echo ""
 }

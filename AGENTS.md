@@ -198,7 +198,13 @@ doctests that include the README, which documents the default build. Every
 `cargo install` in CI takes `--locked`. Every scheduled job gets a
 `workflow_dispatch` input: `careful` was the only one without, so a repair to
 it could not be verified without waiting a week — which is how it stayed
-broken.
+broken. The converse holds too: a scheduled run never re-tests a commit that
+already passed. Every scheduled workflow but `codeql.yml` starts with the
+`schedule-gate` job (`schedule-gate.yml`, rule in
+`scripts/ci_schedule_skip.py`), which skips the run when its commit is the
+head of the workflow's last scheduled run and that run was green; a red, a
+re-run and a dispatch always run. A new scheduled workflow gets the same job,
+or `scripts/tests/test_ci_schedule_skip.py` fails.
 
 **17. A gate that has never returned a verdict is decoration; audit before
 keeping, as method 9 audits before adding.** The `mutants` job ran on every

@@ -33,6 +33,10 @@ from pathlib import Path
 from unittest import mock
 
 from scripts.tests.test_sync_agent_hooks_rollback import SCRIPT, _Run
+from scripts.tests.wizard_test_support import SCRATCH
+
+# drives the install wizard's hooks step: the wizard tests' shared scratch HOME
+setUpModule, tearDownModule = SCRATCH.enter, SCRATCH.leave
 
 WAITING = "waiting for another run of sync-agent-hooks\n"
 
@@ -98,7 +102,7 @@ class TheWaitingLineReachesTheUserWhileTheRunWaits(_Run):
         self.assertEqual(said.getvalue(), "")
 
     def test_the_wizard_prints_it_to_the_terminal_during_the_wait(self) -> None:
-        from scripts.tests.test_velesdb_install_wizard import mod as wizard
+        from scripts.tests.wizard_test_support import wizard_skills_hooks as wizard
 
         _needs_flock(self)
         holder = _Holder(self.home)
@@ -121,7 +125,7 @@ class TheWaitingLineReachesTheUserWhileTheRunWaits(_Run):
         self.assertNotIn("waiting", statuses[0])
 
     def test_the_wizard_keeps_the_order_the_installer_spoke_in(self) -> None:
-        from scripts.tests.test_velesdb_install_wizard import mod as wizard
+        from scripts.tests.wizard_test_support import wizard_skills_hooks as wizard
 
         def main(argv, on_wait=None):
             print("first, on stdout")
@@ -151,7 +155,7 @@ class APlatformWithoutFlockSaysItOnceInTheDocumentation(_Run):
         self.assertIn("On Windows, which has no flock, runs are not locked", " ".join(result.stdout.split()))
 
     def test_the_wizard_shows_a_lock_line_once_per_run(self) -> None:
-        from scripts.tests.test_velesdb_install_wizard import mod as wizard
+        from scripts.tests.wizard_test_support import wizard_skills_hooks as wizard
 
         _needs_flock(self)
         plan = {
@@ -164,7 +168,7 @@ class APlatformWithoutFlockSaysItOnceInTheDocumentation(_Run):
         def flock(descriptor, operation):
             raise OSError(errno.ENOLCK, os.strerror(errno.ENOLCK))
 
-        real = wizard._load_resource_script
+        real = wizard.wizard_resources.load_script
 
         def load(name):
             loaded = real(name)
@@ -173,7 +177,7 @@ class APlatformWithoutFlockSaysItOnceInTheDocumentation(_Run):
             self.addCleanup(patcher.stop)
             return loaded
 
-        with mock.patch.object(wizard, "_load_resource_script", load):
+        with mock.patch.object(wizard.wizard_resources, "load_script", load):
             statuses = wizard.install_hooks(plan)
         line = f"not locked: {os.strerror(errno.ENOLCK)} ({self.home})"
         self.assertEqual([status.splitlines()[0] for status in statuses], ["hooks claude: ok", "hooks codex: ok"])

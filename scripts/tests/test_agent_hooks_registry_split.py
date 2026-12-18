@@ -5,7 +5,7 @@ root, hook table and JSON registry moved to `scripts/agent_hooks_registry.py`,
 and later (review r6) the path checks and the `--stage` build moved to
 `scripts/agent_hooks_staging.py`.
 The installer is loaded by path everywhere it runs — `python3
-scripts/sync-agent-hooks.py`, the install wizard's `_load_resource_script`
+scripts/sync-agent-hooks.py`, the install wizard's `wizard_resources.load_script`
 in a checkout and in the extracted source bundle, and the PyInstaller build —
 so each of those must find the siblings, and the packaged builds must carry
 them.
@@ -34,8 +34,9 @@ LOAD_THROUGH_THE_WIZARD = """
 import sys
 scripts, target = sys.argv[1], sys.argv[2]
 sys.path.insert(0, scripts)
-import velesdb_install_wizard as wizard
-sync = wizard._load_resource_script("sync-agent-hooks.py")
+import velesdb_install_wizard  # noqa: F401 - the wizard's own imports resolve too
+import wizard_resources
+sync = wizard_resources.load_script("sync-agent-hooks.py")
 for name in ("agent_hooks_registry", "agent_hooks_staging"):
     print(sys.modules[name].__file__)
 sys.exit(sync.main(["--stage", target, "--dry-run"]))
@@ -101,11 +102,11 @@ class ThePackagedBuildCarriesTheRegistry(unittest.TestCase):
         self.pkg = _load("package_wizard_for_split", "package_wizard.py")
 
     def test_it_is_a_bundled_resource_at_its_repo_path(self) -> None:
-        wizard = _load("velesdb_install_wizard_for_split", "velesdb_install_wizard.py")
+        resources = _load("wizard_resources_for_split", "wizard_resources.py")
         bundled = {(src.relative_to(self.pkg.REPO_ROOT).as_posix(), dest) for src, dest in self.pkg.bundled_data()}
         for name in SIBLINGS:
             with self.subTest(name=name):
-                self.assertIn(f"scripts/{name}.py", wizard.BUNDLED_RESOURCES)
+                self.assertIn(f"scripts/{name}.py", resources.BUNDLED_RESOURCES)
                 self.assertIn((f"scripts/{name}.py", "scripts"), bundled)
 
     def test_it_and_its_imports_are_hidden_imports(self) -> None:

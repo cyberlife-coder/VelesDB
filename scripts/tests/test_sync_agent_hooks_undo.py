@@ -39,6 +39,10 @@ from unittest import mock
 
 from scripts.tests.test_sync_agent_hooks_prechecks import ROOT_VARIABLES
 from scripts.tests.test_sync_agent_hooks_rollback import OLD_BACKUP, SCRIPT, _broken, _failing, _full, _Run
+from scripts.tests.wizard_test_support import SCRATCH
+
+# drives the install wizard's hooks step: the wizard tests' shared scratch HOME
+setUpModule, tearDownModule = SCRATCH.enter, SCRATCH.leave
 
 WAITING = "waiting for another run of sync-agent-hooks\n"
 
@@ -400,7 +404,7 @@ class ASingleClientSaysWhereItStands(_Run):
 
 class TheWizardShowsWhatTheInstallerSaid(_Run):
     def test_a_leftover_is_forwarded_under_the_client(self) -> None:
-        from scripts.tests.test_velesdb_install_wizard import mod as wizard
+        from scripts.tests.wizard_test_support import wizard_skills_hooks as wizard
 
         if shutil.which("bash") is None:
             self.skipTest("bash is not installed")

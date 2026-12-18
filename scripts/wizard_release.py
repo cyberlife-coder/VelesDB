@@ -106,7 +106,7 @@ def install_path(plat: Mapping[str, str], home: Path, env: Mapping[str, str]) ->
     """Per-user location, no admin rights needed. Harness configs get the
     absolute path, so it does not have to be on PATH."""
     if plat["os"] == "windows":
-        local = Path(env.get("LOCALAPPDATA") or home / "AppData" / "Local")
+        local = Path(env.get("LOCALAPPDATA", "").strip() or home / "AppData" / "Local")
         return local / "Programs" / "velesdb-memory" / "velesdb-memory.exe"
     return home / ".local" / "bin" / "velesdb-memory"
 

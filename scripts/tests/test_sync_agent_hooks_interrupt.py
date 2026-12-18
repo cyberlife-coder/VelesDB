@@ -30,6 +30,10 @@ from unittest import mock
 from scripts.tests.test_sync_agent_hooks_prechecks import ROOT_VARIABLES
 from scripts.tests.test_sync_agent_hooks_rollback import SCRIPT, _Run
 from scripts.tests.test_sync_agent_hooks_wait import WAITING, _Holder, _needs_flock, _staging
+from scripts.tests.wizard_test_support import SCRATCH
+
+# drives the install wizard's hooks step: the wizard tests' shared scratch HOME
+setUpModule, tearDownModule = SCRATCH.enter, SCRATCH.leave
 
 REPO = Path(__file__).resolve().parents[2]
 NOTHING_CHANGED = "interrupted; nothing changed\n"
@@ -205,7 +209,7 @@ _WIZARD = textwrap.dedent(
     """
     import sys
     sys.path.insert(0, sys.argv[1])
-    from scripts.tests.test_velesdb_install_wizard import mod as wizard
+    from scripts.tests.wizard_test_support import wizard_skills_hooks as wizard
     plan = {"platform": {"os": "linux"}, "harnesses": [{"name": n, "installed": True} for n in sys.argv[2:]]}
     for status in wizard.install_hooks(plan):
         print("STATUS", status, flush=True)
@@ -241,7 +245,7 @@ class TheWizardStopsAtCtrlC(_Run):
         self.assertFalse((self.home / ".claude" / "hooks").exists())
 
     def test_the_clients_done_are_named_with_their_status(self) -> None:
-        from scripts.tests.test_velesdb_install_wizard import mod as wizard
+        from scripts.tests.wizard_test_support import wizard_skills_hooks as wizard
 
         calls: "list[list[str]]" = []
 
@@ -256,7 +260,7 @@ class TheWizardStopsAtCtrlC(_Run):
         plan = {"platform": {"os": "linux"}, "harnesses": [{"name": name, "installed": True} for name in THREE]}
         terminal = io.StringIO()
         try:
-            with mock.patch.object(wizard, "_load_resource_script", lambda name: types.SimpleNamespace(main=main)), \
+            with mock.patch.object(wizard.wizard_resources, "load_script", lambda name: types.SimpleNamespace(main=main)), \
                     mock.patch.object(wizard, "_missing_tools", lambda tools: []), \
                     mock.patch.object(sys, "stderr", terminal):
                 wizard.install_hooks(plan)
@@ -274,7 +278,7 @@ class TheWizardStopsAtCtrlC(_Run):
         )
 
     def test_the_waiting_line_is_shown_on_every_wait(self) -> None:
-        from scripts.tests.test_velesdb_install_wizard import mod as wizard
+        from scripts.tests.wizard_test_support import wizard_skills_hooks as wizard
 
         def main(argv, on_wait=None):
             on_wait(WAITING.rstrip("\n"))
@@ -283,7 +287,7 @@ class TheWizardStopsAtCtrlC(_Run):
 
         plan = {"platform": {"os": "linux"}, "harnesses": [{"name": name, "installed": True} for name in THREE]}
         terminal = io.StringIO()
-        with mock.patch.object(wizard, "_load_resource_script", lambda name: types.SimpleNamespace(main=main)), \
+        with mock.patch.object(wizard.wizard_resources, "load_script", lambda name: types.SimpleNamespace(main=main)), \
                 mock.patch.object(wizard, "_missing_tools", lambda tools: []), \
                 mock.patch.object(sys, "stderr", terminal):
             statuses = wizard.install_hooks(plan)

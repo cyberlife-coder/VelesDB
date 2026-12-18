@@ -10,6 +10,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 import zlib
 from pathlib import Path
 
@@ -25,6 +26,10 @@ def _load(name: str, filename: str):
     spec.loader.exec_module(module)
     return module
 
+
+from scripts.tests.wizard_test_support import SCRATCH  # noqa: E402
+
+setUpModule, tearDownModule = SCRATCH.enter, SCRATCH.leave  # the shared scratch HOME, for the wizards it runs
 
 pkg = _load("package_wizard", "package_wizard.py")
 ver = _load("validate_package", "validate_package.py")
@@ -150,6 +155,45 @@ class PackagePlanTests(unittest.TestCase):
             self.assertEqual(pkg.main(["--target", "x86_64-unknown-linux-gnu", "--out", d]), 0)
             self.assertEqual(list(Path(d).iterdir()), [])
 
+    def test_apply_builds_the_planned_target(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(pkg, "detect_target", return_value="x86_64-unknown-linux-gnu"), \
+                mock.patch.object(pkg, "build", side_effect=lambda *a: calls.append(a) or 0):
+            self.assertEqual(pkg.main(["--apply", "--version", "1.2.3", "--out", d]), 0)
+        self.assertEqual(calls, [("x86_64-unknown-linux-gnu", "1.2.3", Path(d))])
+
+    def test_apply_refuses_another_machine_s_target(self):
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(pkg, "detect_target", return_value="x86_64-unknown-linux-gnu"), \
+                mock.patch.object(pkg, "build") as build, mock.patch.object(sys, "stderr", err):
+            self.assertEqual(pkg.main(["--apply", "--target", "aarch64-apple-darwin", "--out", d]), 2)
+        build.assert_not_called()
+        self.assertIn("cannot build aarch64-apple-darwin on this machine", err.getvalue())
+
+    def test_source_refuses_a_bundle_that_does_not_run(self):
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(pkg, "build_source_bundle", return_value=Path(d) / "a.tar.gz"), \
+                mock.patch.object(pkg, "smoke_source_bundle", return_value="exit 1"), \
+                mock.patch.object(pkg, "write_sidecar") as sidecar, mock.patch.object(sys, "stderr", err):
+            self.assertEqual(pkg.main(["--source", "--version", "1.2.3", "--out", d]), 1)
+        sidecar.assert_not_called()
+        self.assertIn("source bundle REFUSED: exit 1", err.getvalue())
+
+    def test_source_names_a_bundle_that_runs(self):
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as d:
+            asset = Path(d) / "a.tar.gz"
+            with mock.patch.object(pkg, "build_source_bundle", return_value=asset) as bundle, \
+                    mock.patch.object(pkg, "smoke_source_bundle", return_value=None), \
+                    mock.patch.object(pkg, "write_sidecar", return_value=Path(d) / "a.tar.gz.sha256"), \
+                    mock.patch.object(sys, "stdout", out):
+                self.assertEqual(pkg.main(["--source", "--version", "1.2.3", "--out", d]), 0)
+            bundle.assert_called_once_with("1.2.3", Path(d))
+        self.assertIn(f"asset: {asset} (a.tar.gz.sha256, runs)", out.getvalue())
+
 
 
 class SourceBundleTests(unittest.TestCase):
@@ -166,6 +210,13 @@ class SourceBundleTests(unittest.TestCase):
             names = [p.name for p in pkg.wizard_modules(root / "entry.py")]
         self.assertEqual(names, ["entry.py", "helper_a.py", "helper_b.py"])
 
+    def test_every_wizard_module_is_found_through_the_entry_s_imports(self):
+        found = {path.name for path in pkg.wizard_modules()}
+        self.assertLessEqual({path.name for path in pkg.SCRIPT_DIR.glob("wizard_*.py")}, found)
+        self.assertLessEqual({"wizard_harnesses.py", "wizard_store_lock.py", "wizard_plan.py", "wizard_write.py",
+                              "wizard_render.py", "wizard_menu.py", "wizard_apply.py", "wizard_binary.py",
+                              "wizard_skills_hooks.py", "wizard_resources.py"}, found)
+
     def test_bundle_carries_the_wizard_and_everything_it_reads(self):
         names = {arc for _, arc in pkg.source_members()}
         self.assertIn("scripts/velesdb_install_wizard.py", names)
@@ -174,6 +225,38 @@ class SourceBundleTests(unittest.TestCase):
         self.assertIn("integrations/agent-hooks/shared/hooks/lib/common.sh", names)
         self.assertIn("crates/velesdb-memory/skill/velesdb-memory/SKILL.md", names)
         self.assertFalse(any("/test/" in n or "__pycache__" in n for n in names), names)
+
+    def test_bundle_carries_the_config_reader_and_the_writers(self):
+        names = {arc for _, arc in pkg.source_members()}
+        for module in ("wizard_mcp_config", "wizard_toml", "wizard_entries", "wizard_json"):
+            self.assertIn(f"scripts/{module}.py", names)
+
+    @unittest.skipIf(sys.version_info < (3, 11), "Vibe's config is read with the stdlib TOML parser")
+    def test_the_extracted_bundle_reads_configs_through_its_own_modules(self):
+        """--version only imports them: a plan reads a JSON and a TOML config,
+        through wizard_mcp_config, from the bundle alone."""
+        import json
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            with tarfile.open(pkg.build_source_bundle("0.18.0", Path(d))) as tar:
+                tar.extractall(Path(d) / "x", filter="data")
+            home = Path(d) / "home"
+            old = "https://127.0.0.1:18090/mcp"
+            (home / ".vibe").mkdir(parents=True)
+            (home / ".vibe" / "config.toml").write_text(f'[[mcp_servers]]\nname = "velesdb-memory"\nurl = "{old}"\n',
+                                                        encoding="utf-8")
+            (home / ".cursor").mkdir()
+            (home / ".cursor" / "mcp.json").write_text(json.dumps({"mcpServers": {"velesdb-memory": {"url": old}}}),
+                                                       encoding="utf-8")
+            wizard = Path(d) / "x" / "velesdb-install-wizard" / "scripts" / "velesdb_install_wizard.py"
+            # -E -s and a cwd outside the checkout: only the bundle's own modules can be imported
+            run = subprocess.run([sys.executable, "-E", "-s", str(wizard), "--home", str(home), "--no-cli-scan",
+                                  "--json", "--mode", "daemon", "--port", "18091", "--store", str(home / "store")],
+                                 capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, cwd=d)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        plan = json.loads(run.stdout)
+        urls = {h["name"]: h["velesdb_memory_url"] for h in plan["harnesses"] if h["installed"]}
+        self.assertEqual(urls, {"cursor": old, "vibe": old})
 
     def test_extracted_bundle_runs_and_verifies(self):
         import subprocess
