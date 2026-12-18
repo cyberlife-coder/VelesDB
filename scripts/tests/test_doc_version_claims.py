@@ -46,7 +46,24 @@ def modules_read_by(path: Path) -> "set[str]":
     return seen
 
 
+#: A workflow whose `paths:` filter starts a guard, and the script it runs:
+#: the filter names every module of scripts/ the script reads, or an edit to
+#: one of them leaves the guard asleep on a push.
+GUARDED_BY_FILTER = {
+    "doc-contract.yml": "check-doc-freshness.py",
+    "promise-contract.yml": "check-promise-contract.py",
+}
+
+
 class WorkflowCoverageTests(unittest.TestCase):
+    def test_each_path_filter_names_every_module_its_guard_reads(self):
+        for workflow, script in GUARDED_BY_FILTER.items():
+            text = (ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
+            listed = set(re.findall(r"^\s*-\s*'([^']+)'", text, re.M))
+            for name in sorted(modules_read_by(SCRIPTS / script)):
+                with self.subTest(workflow=workflow, module=name):
+                    self.assertIn(f"scripts/{name}.py", listed)
+
     def test_the_doc_contract_push_filter_names_every_module_the_guard_reads(self):
         text = WORKFLOW.read_text(encoding="utf-8")
         listed = set(re.findall(r"^\s*-\s*'([^']+)'", text, re.M))

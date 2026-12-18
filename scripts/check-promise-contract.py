@@ -58,6 +58,8 @@ import sys
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from doc_sources import UnreadableSource, owned_version
+from doc_version_claims import WORKSPACE
 from promise_contract_families import check_claim_families
 
 #: Default tree to check. `--root` overrides it so the guard can be pointed at a
@@ -510,12 +512,14 @@ def _waiver_for(claim: dict, ws_major: int) -> "dict | None":
 
 
 def workspace_version(root: pathlib.Path) -> str:
-    """The `[workspace.package]` version, the single source of truth."""
-    manifest = (root / "Cargo.toml").read_text(encoding="utf-8")
-    match = re.search(
-        r'(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"', manifest
-    )
-    return match.group(1) if match else "unknown"
+    """The `[workspace.package]` version, the single source of truth, read
+    by the one manifest reader. A manifest it cannot read is refused by
+    name, never read as "unknown": no claim is stale against "unknown", so
+    the major check would pass on a tree it could not read."""
+    try:
+        return owned_version(root, WORKSPACE)
+    except UnreadableSource as error:
+        raise RuntimeError(f"cannot read {error}") from None
 
 
 def unsourced_claims(claims: list[dict]) -> list[str]:
@@ -794,9 +798,9 @@ def main(argv: "list[str] | None" = None) -> int:
     parser = argparse.ArgumentParser(description="Check the promise contract registry.")
     parser.add_argument("--root", default=str(ROOT), help="repository root to scan")
     args = parser.parse_args(argv)
-    # A tree this guard cannot read answers 2, never 1: `Cargo.toml` is read
-    # unguarded by workspace_version, and a malformed registry raises a
-    # ValueError. Both exit 1 through a traceback otherwise, which the refusal
+    # A tree this guard cannot read answers 2, never 1: a `Cargo.toml`
+    # workspace_version cannot read is a RuntimeError, and a malformed
+    # registry raises a ValueError. Both exit 1 through a traceback otherwise, which the refusal
     # harness cannot tell apart from a refusal.
     try:
         return run(pathlib.Path(args.root).resolve())
