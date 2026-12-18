@@ -1422,9 +1422,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without its comments. A comment belongs to the member whose line it ends:
   removing a stale entry keeps every other comment and every byte outside the
   entry (the user's trailing comma, a one-line object's spacing), and a new
-  entry goes after the previous member's own comment. An empty JSON config, or one
-  of comments only, is an empty document: read as holding no entry (it used to
-  be refused) and written with its comments kept. An entry that cannot be
+  entry goes after the previous member's own comment. An empty JSON config, or
+  one of comments only, is an empty document: read as holding no entry (it used
+  to be refused) and written with its comments kept. An entry that cannot be
   written as UTF-8 (a variable or path of undecodable bytes) refuses its harness
   by name, where it used to stop the wizard with a traceback. TOML tables are
   found by their parsed header, however it is spelled and never inside a string:
@@ -1435,32 +1435,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   blank lines around the entry are kept, where a TOML rewrite dropped the
   comments and blank lines between the entry and the next table: a comment
   holding U+2028 or U+0085 included (only `\n` ends a TOML line), and never a
-  line of a multi-line string that starts with `#`. The
-  wizard owns the entry's transport fields only: a rewire drops the fields of
-  the transport it leaves and keeps the user's own (`enabled`, timeouts, `cwd`
-  while the entry stays stdio, `autoApprove`, ...), and a stdio rewire keeps the
-  user's arguments and environment variables; a field the rewire sets again
-  keeps its place, so rewiring an entry the wizard wrote gives back the same
-  bytes (Cline's, OpenCode's and Vibe's moved a field on a second run). Every
-  rewrite is parsed back and
-  written only when it is the intended entry with the rest unchanged (a `NaN`
-  or TOML `nan` elsewhere in the config counts as unchanged); one backup, the newest, is kept beside the config, as
-  `<name>.velesdb-wizard.bak.<ns>`: the wizard prunes its own backups only,
-  never the installer's `<name>.bak.<epoch>` or the user's. TOML values come
-  from one renderer, which quotes a key that is not bare and escapes control
-  characters. Zed gets its documented flat `command`/`args`/`env` entry.
-  OpenCode's entry is read and rewritten where it lives: in its native V2
-  `mcp.servers` when that holds it (V2 wins over V1, and a stale V1 copy of it
-  is removed in the same write), else in the V1 `mcp.<name>` form every OpenCode
-  version reads, where a new entry goes too. OpenCode's remote entry says
-  `oauth: false`: OpenCode turns OAuth on for remote servers by default and the
-  daemon has none, so an entry with OAuth on is rewired (`http+oauth->http`).
-  One rule holds for every client, both Cline forms included: a rewire to
-  another origin (scheme, host, port) drops every credential bound to the old
-  URL — `headers`, Codex's `bearer_token_env_var` and `http_headers`, Vibe's
-  `api_key_*`, Cline's and Cursor's OAuth settings, OpenCode's `identity`
-  (whose token it sends as a bearer token) — so the local daemon is never sent
-  a foreign credential; a rewire within the same origin keeps them.
+  line of a multi-line string that starts with `#`. The wizard owns the entry's
+  transport fields only: a rewire drops the fields of the transport it leaves
+  and keeps the user's own (`enabled`, timeouts, `cwd` while the entry stays
+  stdio, `autoApprove`, ...), and a stdio rewire keeps the user's arguments and
+  environment variables; a field the rewire sets again keeps its place, so
+  rewiring an entry the wizard wrote gives back the same bytes (Cline's,
+  OpenCode's and Vibe's moved a field on a second run). Every rewrite is parsed
+  back and written only when it is the intended entry with the rest unchanged (a
+  `NaN` or TOML `nan` elsewhere in the config counts as unchanged); one backup,
+  the newest, is kept beside the config, as `<name>.velesdb-wizard.bak.<ns>`:
+  the wizard prunes its own backups only, never the installer's
+  `<name>.bak.<epoch>` or the user's. TOML values come from one renderer, which
+  quotes a key that is not bare and escapes control characters. Zed gets its
+  documented flat `command`/`args`/`env` entry. OpenCode's entry is read and
+  rewritten where it lives: in its native V2 `mcp.servers` when that holds it
+  (V2 wins over V1, and a stale V1 copy of it is removed in the same write),
+  else in the V1 `mcp.<name>` form every OpenCode version reads, where a new
+  entry goes too. OpenCode's remote entry says `oauth: false`: OpenCode turns
+  OAuth on for remote servers by default and the daemon has none, so an entry
+  with OAuth on is rewired (`http+oauth->http`). One rule holds for every
+  client, both Cline forms included: a rewire to another origin (scheme, host,
+  port) drops every credential bound to the old URL — `headers`, Codex's
+  `bearer_token_env_var` and `http_headers`, Vibe's `api_key_*`, Cline's and
+  Cursor's OAuth settings, OpenCode's `identity` (whose token it sends as a
+  bearer token) — so the local daemon is never sent a foreign credential; a
+  rewire within the same origin keeps them.
 - **Each client gets the entry it reads** (install wizard, 2026-12-18). Every
   JSON client used to get `{"url", "type": "http"}` in daemon mode. Claude
   Desktop never reads a URL entry, so the wizard replaced the working
@@ -1472,16 +1472,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checks it ran (`Vérifié: claude-desktop: ...`), and apply wires with the
   bridge the plan found. Windsurf gets `serverUrl`, Devin `transport: "http"`,
   Cline `type: "streamableHttp"` or `type: "stdio"`, the two shapes its loader
-  accepts, Cursor its documented `url`. Cline's nested
-  `{"transport": {"type", "url"|"command"}}` form is read as the flat one: a
-  stdio rewire keeps the arguments, environment and `cwd` set in either, and
-  the rewired entry is flat, never the nested form beside it; `transportType`,
-  the form before `type`, is dropped by either rewire. A bridge to this
-  daemon counts as wired and is left as it is; an entry in a form its client
-  does not run is rewired (`unread-url`), its stale fields dropped. A contract
-  test pins the wizard's entries to the shell installer's, and another to the
-  one table of daemon entries in `MCP_SERVER_SETUP.md`, which showed Cline a
-  `type: "http"` entry it reads as legacy SSE.
+  accepts, Cursor its documented `url`. Cline's nested `{"transport": {"type",
+  "url"|"command"}}` form is read as the flat one: a stdio rewire keeps the
+  arguments, environment and `cwd` set in either, and the rewired entry is flat,
+  never the nested form beside it; `transportType`, the form before `type`, is
+  dropped by either rewire. A bridge to this daemon counts as wired and is left
+  as it is; an entry in a form its client does not run is rewired
+  (`unread-url`), its stale fields dropped. A contract test pins the wizard's
+  entries to the shell installer's, and another to the one table of daemon
+  entries in `MCP_SERVER_SETUP.md`, which showed Cline a `type: "http"` entry it
+  reads as legacy SSE.
 - **Each config is found where its client reads it** (install wizard,
   2026-12-18). The config paths were one list for every OS, and the variables
   that move a config were not read: Codex's `CODEX_HOME`, Zed's and OpenCode's
@@ -1497,34 +1497,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `install-memory-daemon.sh|.ps1`, 2026-12-18). Since v3000.3 Devin reads its
   MCP servers from `~/.config/devin/mcp_config.json`
   (`%APPDATA%\devin\mcp_config.json`) and moves the `mcpServers` it finds in
-  `config.json` there at startup; both writers wrote `config.json`. They
-  now write `mcp_config.json`, without `config.json`'s `version` envelope, and
+  `config.json` there at startup; both writers wrote `config.json`. They now
+  write `mcp_config.json`, without `config.json`'s `version` envelope, and
   remove a velesdb-memory entry left in `config.json`, the rest of that file
   (its version, hooks and other servers) kept, so Devin does not move the stale
   copy back; uninstall removes it from both. The wizard reads both files: an
   entry left only in `config.json` is the one it rewires, its user fields kept,
-  the plan names the stale entry it removes, and a `config.json` it cannot
-  read (Devin's, or a Cline extension file) is a named warning of the plan
-  (`a stale velesdb-memory entry may remain in <path> — <reason>`) while the
-  client is wired, never a refusal of the plan. Devin before v3000.3 reads
-  only `config.json` and is not
-  supported: upgrade it before running the wizard or the installers.
+  the plan names the stale entry it removes, and a `config.json` it cannot read
+  (Devin's, or a Cline extension file) is a named warning of the plan (`a stale
+  velesdb-memory entry may remain in <path> — <reason>`) while the client is
+  wired, never a refusal of the plan. Devin before v3000.3 reads only
+  `config.json` and is not supported: upgrade it before running the wizard or
+  the installers.
 - **`install-memory-daemon.ps1` needs PowerShell 7, as its guide says**
   (2026-12-18). The guide asks for PowerShell 7+, but the wizard fell back to
   Windows PowerShell 5.1 when `pwsh` was missing. The script now says
   `#Requires -Version 7.0`, which PowerShell enforces by name, and the wizard
   runs it with `pwsh` only, saying so when it is missing.
-- **`install-memory-daemon.ps1` writes a JSON config whole** (2026-12-18).
-  Every JSON config it edits (Claude Desktop's, Windsurf's, Devin's, and on
-  uninstall) goes through one writer: `ConvertTo-Json -Depth 100`, where
-  `-Depth 10` turned anything nested deeper into a flattened string, and a
-  document nested deeper than 100 levels is refused by name and left as it
-  is, with no `.bak` beside it: the backup is made once the document is known
-  to be written whole. It is written as UTF-8 without BOM, and a missing
-  config is no longer created before it is known to be writable. Both
-  installers report a Devin `config.json` they cannot parse by name, in the
-  wizard's words (`devin: wired …; a stale velesdb-memory entry may remain in
-  <path> — it is not valid JSON; remove it by hand if it is there`).
+- **`install-memory-daemon.ps1` writes a JSON config whole** (2026-12-18). Every
+  JSON config it edits (Claude Desktop's, Windsurf's, Devin's, and on uninstall)
+  goes through one writer: `ConvertTo-Json -Depth 100`, where `-Depth 10` turned
+  anything nested deeper into a flattened string, and a document nested deeper
+  than 100 levels is refused by name and left as it is, with no `.bak` beside
+  it: the backup is made once the document is known to be written whole. It is
+  written as UTF-8 without BOM, and a missing config is no longer created before
+  it is known to be writable. Both installers report a Devin `config.json` they
+  cannot parse by name, in the wizard's words (`devin: wired …; a stale
+  velesdb-memory entry may remain in <path> — it is not valid JSON; remove it by
+  hand if it is there`).
 - **`install-memory-daemon.sh` keeps a JSON config's mode and refuses a
   symlinked one** (2026-12-18). It replaced Windsurf's, Claude Desktop's and
   Devin's config with a file `mktemp` created in `/tmp`: the config came back
