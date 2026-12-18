@@ -1540,7 +1540,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one it rewires. An extension file that is the shared file itself
   (`CLINE_MCP_SETTINGS_PATH` or `CLINE_DATA_DIR` pointing at it, any case on
   Windows) is no legacy file, as Cline's migration skips it: the entry the
-  wizard writes there stays. Cline before
+  wizard writes there stays. While Cline holds the `<file>.lock` directory it
+  writes its settings under, the plan refuses Cline by name (`Cline is writing
+  its settings`) and apply writes nothing there. Cline before
   v4.0.0 reads only the extension's file and is not supported: upgrade it
   before running the wizard.
 - **A home directory whose path contains `%` or `$` is scanned as it is**

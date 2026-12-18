@@ -540,7 +540,7 @@ def _writer_verdict(h: dict, target: "wizard_entries.Target") -> dict:
     if not _rewritten(h, target.url):
         return {}
     for path, build in _writes(h, target):
-        refusal = config_write_refusal(path)
+        refusal = config_write_refusal(path, h["kind"])
         if refusal:
             return {"config_error": refusal}
         try:
@@ -906,14 +906,28 @@ def probe_health(port: int, attempts: int = 10) -> "tuple[bool, str]":
     return False, last
 
 
-def config_write_refusal(path: Path) -> "str | None":
-    """Why the writers would refuse to replace PATH, or None: a symlink or a
+def config_write_refusal(path: Path, kind: str = "") -> "str | None":
+    """Why the writers would refuse to replace PATH, a config of KIND, or
+    None: its client writing it now (_lock_refusal), a symlink or a
     hard-linked file (the replace would cut the link), a file they cannot
     write, or a directory in which they cannot create the temporary file the
     replace swaps in. The plan asks the same question of each config it
     rewrites, so apply refuses such a config before any step instead of when
     it gets to write it."""
-    return _file_refusal(path) or _folder_refusal(path)
+    return _lock_refusal(path, kind) or _file_refusal(path) or _folder_refusal(path)
+
+
+#: The clients that hold a `<file>.lock` directory while they write their
+#: settings (Cline, through proper-lockfile), by kind.
+_SETTINGS_LOCKS = {"cline-json": "Cline"}
+
+
+def _lock_refusal(path: Path, kind: str) -> "str | None":
+    """Why PATH cannot be written while its client holds its lock, or None."""
+    lock = path.with_name(f"{path.name}.lock")
+    if kind not in _SETTINGS_LOCKS or not lock.is_dir():
+        return None
+    return f"{_SETTINGS_LOCKS[kind]} is writing its settings ({lock} exists) — let it finish, then re-run"
 
 
 def _file_refusal(path: Path) -> "str | None":
@@ -943,7 +957,7 @@ def _atomic_write(path: Path, data: bytes, dry: bool, kind: str) -> "str | None"
     backup; refuses what config_write_refusal refuses. Returns an error
     string, or None on success; raises the OSError of any step (mkdir, the
     backup copy, the temporary file, the replace), PATH as it was."""
-    refusal = config_write_refusal(path)
+    refusal = config_write_refusal(path, kind)
     if refusal or dry:
         return refusal
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -103,6 +103,22 @@ class ClineSharedSettingsTests(unittest.TestCase):
             del servers["velesdb-memory"]
             self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"mcpServers": servers}, path)
 
+    def test_while_cline_holds_its_settings_lock_the_plan_refuses_cline_by_name(self):
+        """Cline writes its settings under a `<file>.lock` directory: a write
+        of ours then would race its own."""
+        self.shared.parent.mkdir(parents=True)
+        self.shared.write_text('{"mcpServers": {}}', encoding="utf-8")
+        lock = self.shared.with_name(self.NAME + ".lock")
+        lock.mkdir()
+        [action] = mod._harness_actions([self.cline()], "daemon", 18090)
+        self.assertEqual(action["step"], "refuse")
+        self.assertTrue(action["detail"].startswith(f"Cline is writing its settings ({lock} exists)"), action)
+        self.assertIn("Cline is writing its settings", mod.wire_harness(self.cline(), "daemon", None, 18090, {},
+                                                                        dry=False))
+        self.assertEqual(self.shared.read_text(encoding="utf-8"), '{"mcpServers": {}}')
+        lock.rmdir()
+        self.assertEqual(mod._harness_actions([self.cline()], "daemon", 18090)[0]["step"], "wire")
+
     def test_an_unreadable_extension_file_is_a_named_warning_and_cline_is_wired(self):
         self.extension.parent.mkdir(parents=True)
         self.extension.write_text("{not json", encoding="utf-8")
