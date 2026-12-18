@@ -291,7 +291,7 @@ fn test_every_setting_reaches_set_show_reset_and_the_messages() {
 /// used to be written out in `repl_output.rs` beside the table.
 #[test]
 fn test_the_help_lists_every_settable_setting_from_the_table() {
-    let help: Vec<(String, &str)> = settable_help().collect();
+    let help: Vec<(String, String)> = settable_help().collect();
     let names: Vec<&str> = help.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(
         names,
@@ -307,6 +307,20 @@ fn test_the_help_lists_every_settable_setting_from_the_table() {
     let ef_search = help.iter().find(|(name, _)| name == "ef_search");
     assert!(
         ef_search.is_some_and(|(_, text)| text.contains("wins over mode")),
+        "{ef_search:?}"
+    );
+}
+
+/// The `ef_search` help states the range core enforces, read from core's
+/// bounds, so the text cannot drift from `validate_ef_search`.
+#[test]
+fn test_the_ef_search_help_states_cores_range() {
+    use velesdb_core::api_types::{MAX_EF_SEARCH, MIN_EF_SEARCH};
+    let help: Vec<(String, String)> = settable_help().collect();
+    let ef_search = help.iter().find(|(name, _)| name == "ef_search");
+    let range = format!("{MIN_EF_SEARCH}-{MAX_EF_SEARCH},");
+    assert!(
+        ef_search.is_some_and(|(_, text)| text.starts_with(&range)),
         "{ef_search:?}"
     );
 }

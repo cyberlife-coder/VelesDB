@@ -278,7 +278,32 @@ pub(crate) struct Setting {
     /// The value as `\show` prints it, given the configured search quality.
     shown: fn(&SessionSettings, SearchQuality) -> String,
     /// What `\help` says the setting takes.
-    pub(crate) help: &'static str,
+    help: Help,
+}
+
+/// What `\help` says a setting takes.
+#[derive(Clone, Copy)]
+enum Help {
+    /// A fixed text.
+    Says(&'static str),
+    /// A text built from core's values, so it cannot drift from them.
+    Reads(fn() -> String),
+}
+
+impl Help {
+    fn text(self) -> String {
+        match self {
+            Self::Says(text) => text.to_owned(),
+            Self::Reads(text) => text(),
+        }
+    }
+}
+
+/// The `ef_search` range, read from the bounds core's
+/// `validate_ef_search` enforces.
+fn ef_search_help() -> String {
+    use velesdb_core::api_types::{MAX_EF_SEARCH, MIN_EF_SEARCH};
+    format!("{MIN_EF_SEARCH}-{MAX_EF_SEARCH}, which wins over mode (unset: the mode's)")
 }
 
 /// Every setting. Each one is read: `mode`, `ef_search`, `timeout_ms` and
@@ -291,7 +316,7 @@ pub(crate) const SETTINGS: [Setting; 6] = [
         set: Some(SessionSettings::set_mode),
         reset: |s| s.mode = None,
         shown: SessionSettings::shown_mode,
-        help: "fast, balanced, accurate, perfect (unset: [search] of the --config file)",
+        help: Help::Says("fast, balanced, accurate, perfect (unset: [search] of the --config file)"),
     },
     Setting {
         name: "ef_search",
@@ -299,7 +324,7 @@ pub(crate) const SETTINGS: [Setting; 6] = [
         set: Some(SessionSettings::set_ef_search),
         reset: |s| s.ef_search = None,
         shown: SessionSettings::shown_ef_search,
-        help: "16-4096, which wins over mode (unset: the mode's)",
+        help: Help::Reads(ef_search_help),
     },
     Setting {
         name: "timeout_ms",
@@ -307,7 +332,7 @@ pub(crate) const SETTINGS: [Setting; 6] = [
         set: Some(SessionSettings::set_timeout),
         reset: |s| s.timeout_ms = None,
         shown: |s, _| s.shown_timeout(),
-        help: "Time budget in ms for every SELECT that returns rows (unset: the collection's limit)",
+        help: Help::Says("Time budget in ms for every SELECT that returns rows (unset: the collection's limit)"),
     },
     Setting {
         name: "rerank",
@@ -315,7 +340,7 @@ pub(crate) const SETTINGS: [Setting; 6] = [
         set: Some(SessionSettings::set_rerank),
         reset: |s| s.rerank = None,
         shown: |s, _| s.shown_rerank(),
-        help: "Force reranking of a NEAR / similarity() search (true/false; unset: the engine decides)",
+        help: Help::Says("Force reranking of a NEAR / similarity() search (true/false; unset: the engine decides)"),
     },
     Setting {
         name: "max_results",
@@ -323,7 +348,7 @@ pub(crate) const SETTINGS: [Setting; 6] = [
         set: Some(SessionSettings::set_max_results),
         reset: |s| s.max_results = DEFAULT_MAX_RESULTS,
         shown: |s, _| s.shown_max_results(),
-        help: "Max results per query",
+        help: Help::Says("Max results per query"),
     },
     Setting {
         name: "collection",
@@ -331,7 +356,7 @@ pub(crate) const SETTINGS: [Setting; 6] = [
         set: None,
         reset: |s| s.active_collection = None,
         shown: |s, _| s.shown_collection(),
-        help: "The collection \\use chose",
+        help: Help::Says("The collection \\use chose"),
     },
 ];
 
@@ -360,11 +385,11 @@ impl Setting {
 
 /// The settings `\set` takes, each with what it takes, as `\help` prints
 /// them: `("timeout_ms (or timeout)", "Time budget ...")`.
-pub(crate) fn settable_help() -> impl Iterator<Item = (String, &'static str)> {
+pub(crate) fn settable_help() -> impl Iterator<Item = (String, String)> {
     SETTINGS
         .iter()
         .filter(|setting| setting.settable())
-        .map(|setting| (setting.shown_name(), setting.help))
+        .map(|setting| (setting.shown_name(), setting.help.text()))
 }
 
 /// The settings `\set` takes, as a list to print: `mode, ef_search,
