@@ -450,7 +450,7 @@ def build_plan(home: Path, store: Path, mode: str | None, port: int, scan_cli: b
     profile = wizard_embedder.read_store(store)
     chosen = wizard_embedder.describe(wizard_embedder.select_embedder(*embedder, profile, url=ollama_url), profile)
     actions += _embedder_actions(chosen)
-    actions += _harness_actions(harnesses, proposed, port)
+    actions += _harness_actions(harnesses, proposed, port, server_env(store, wizard_embedder.from_plan(chosen)))
     return {
         "platform": plat,
         "store": str(store),
@@ -475,12 +475,14 @@ def _plan_warnings(harnesses: "list[dict]") -> "list[str]":
             for h in harnesses if h["installed"] and h.get("local_scope_projects")]
 
 
-def _harness_actions(harnesses: "list[dict]", mode: str, port: int) -> "list[dict]":
+def _harness_actions(harnesses: "list[dict]", mode: str, port: int,
+                     env: "dict[str, str] | None" = None) -> "list[dict]":
     """A wire action per installed harness not yet wired to this target, a
     skip for each the writer would not rewrite, and a refusal for each whose
-    config is refused: apply then changes nothing at all."""
+    config is refused: apply then changes nothing at all. ENV is a stdio
+    entry's environment (server_env)."""
     installed = [h for h in harnesses if h["installed"]]
-    target = wire_target(mode, port, installed)
+    target = wire_target(mode, port, installed, env=env)
     for h in installed:
         h.update(_writer_verdict(h, target), **_planned_bridge(h, target))
     found = (_harness_action(h, target.transport, target.url) for h in installed)
@@ -493,6 +495,8 @@ def _writer_verdict(h: dict, target: "wizard_entries.Target") -> dict:
     rewrite apply would write, built dry and in memory. The plan shows it,
     and apply skips or refuses as planned. The binary and the environment
     do not change whether a config can be rewritten."""
+    if h["kind"] == "claude-cli":
+        return _claude_verdict(h, target)
     if not _rewritten(h, target.url):
         return {}
     for path, build in _writes(h, target):
@@ -506,6 +510,17 @@ def _writer_verdict(h: dict, target: "wizard_entries.Target") -> dict:
         except wizard_mcp_config.Unrewritable as e:
             return {"config_skipped": str(e)}
     return {}
+
+
+def _claude_verdict(h: dict, target: "wizard_entries.Target") -> dict:
+    """Claude Code refused when its CLI would mangle a value of the entry
+    apply passes it (wizard_claude.refusal), for each binary apply may wire."""
+    if h.get("config_error") or is_wired_to(h, target.url):
+        return {}
+    targets = [target] if target.transport == "http" else \
+        [target._replace(bin_path=str(path)) for path in planned_binaries()]
+    refusal = next(filter(None, (wizard_claude.refusal(h, each) for each in targets)), None)
+    return {"config_error": refusal} if refusal else {}
 
 
 def _writes(h: dict, target: "wizard_entries.Target") -> "list[tuple[Path, Callable[[], bytes]]]":
@@ -713,19 +728,30 @@ BUNDLED_TREES: tuple[str, ...] = (
 )
 
 
+_EXE = ".exe" if sys.platform == "win32" else ""
+
+
+def _install_destinations() -> "list[Path]":
+    """Where apply installs a missing binary: cargo's bin dir, the release's."""
+    return [Path.home() / ".cargo" / "bin" / f"velesdb-memory{_EXE}",
+            wizard_release.install_path(detect_platform(), Path.home(), os.environ)]
+
+
+def planned_binaries() -> "list[Path]":
+    """The binary a stdio apply wires: the installed one, else each place
+    it may install one."""
+    existing = find_binary()
+    return [existing] if existing else _install_destinations()
+
+
 def find_binary() -> Path | None:
     """An already-installed velesdb-memory binary, if any (velesdb-memory.exe
     on Windows): PATH, cargo's bin dir, the wizard's own release install
     location, then a checkout's release build."""
-    exe = ".exe" if sys.platform == "win32" else ""
-    on_path = shutil.which(f"velesdb-memory{exe}")
+    on_path = shutil.which(f"velesdb-memory{_EXE}")
     if on_path:
         return Path(on_path)
-    candidates = [
-        Path.home() / ".cargo" / "bin" / f"velesdb-memory{exe}",
-        wizard_release.install_path(detect_platform(), Path.home(), os.environ),
-        REPO_ROOT / "target" / "release" / f"velesdb-memory{exe}",
-    ]
+    candidates = [*_install_destinations(), REPO_ROOT / "target" / "release" / f"velesdb-memory{_EXE}"]
     for c in candidates:
         if c.exists():
             return c

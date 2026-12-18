@@ -415,6 +415,54 @@ class PlanTimeRewriteTests(unittest.TestCase):
 
 
 
+class CmdShimRefusalTests(unittest.TestCase):
+    """A `claude.cmd` shim runs through cmd.exe, which mangles % & ^ | < > " !:
+    the plan refuses Claude Code by name when a value apply would pass it
+    holds one (the store path, the binary path, the user's variables and
+    arguments), with the same function apply uses, so apply never meets a
+    refusal the plan did not show."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        (self.home / ".claude.json").write_text("{}", encoding="utf-8")
+        self.binary = self.home / "bin" / "velesdb-memory"
+
+    def _plan(self, store: Path, mode: str = "stdio") -> dict:
+        shim = lambda cli: "C:/npm/claude.cmd" if cli == "claude" else None  # noqa: E731
+        with unittest.mock.patch.object(mod.shutil, "which", side_effect=shim), \
+             unittest.mock.patch.object(mod, "find_binary", return_value=self.binary):
+            return mod.build_plan(self.home, store, mode, 18090, scan_cli=False)
+
+    def _claude_action(self, plan: dict) -> "dict | None":
+        return next((a for a in plan["actions"] if a.get("harness") == "claude-code"), None)
+
+    def test_the_plan_refuses_claude_code_for_a_store_path_cmd_exe_would_mangle(self):
+        plan = self._plan(self.home / "a&b")
+        action = self._claude_action(plan)
+        self.assertEqual(action["step"], "refuse")
+        self.assertIn("variable VELESDB_MEMORY_PATH holds a cmd.exe metacharacter", action["detail"])
+        self.assertIn("claude.exe", action["detail"])
+        with unittest.mock.patch.object(mod.subprocess, "run") as run, \
+             unittest.mock.patch.object(mod.wizard_claude, "_run_cli") as cli:
+            statuses = mod.apply_plan(plan, dry=False)
+        run.assert_not_called()
+        cli.assert_not_called()
+        self.assertTrue(statuses[0].startswith("claude-code: REFUSED — variable VELESDB_MEMORY_PATH holds a "),
+                        statuses)
+
+    def test_the_binary_path_apply_would_pass_is_checked_too(self):
+        self.binary = self.home / "x%y" / "velesdb-memory"
+        action = self._claude_action(self._plan(self.home / "store"))
+        self.assertEqual(action["step"], "refuse")
+        self.assertIn("the binary path holds a cmd.exe metacharacter", action["detail"])
+
+    def test_a_clean_store_or_the_daemon_url_is_planned_as_a_wiring(self):
+        self.assertEqual(self._claude_action(self._plan(self.home / "store"))["step"], "wire")
+        self.assertEqual(self._claude_action(self._plan(self.home / "a&b", "daemon"))["step"], "wire")
+
+
 class PlannedCreateTests(unittest.TestCase):
     """A harness found by its CLI, with no config file yet: the plan says
     where its config is created, and apply creates it there, in every

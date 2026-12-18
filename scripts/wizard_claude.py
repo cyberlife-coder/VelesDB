@@ -63,10 +63,10 @@ def wire(harness: dict, target: "wizard_entries.Target", dry: bool) -> str:
     name, cli = harness["name"], shutil.which("claude")
     if cli is None:
         raise wizard_mcp_config.Unrewritable(NO_CLAUDE_CLI)
+    refused = refusal(harness, target)
+    if refused:
+        return f"{name}: REFUSED — {refused}"
     parts = _add_parts(harness, target)
-    unsafe = _cmd_unsafe(cli, [(label, fragment[-1]) for label, fragment in parts])
-    if unsafe:
-        return f"{name}: REFUSED — {unsafe} — remove it, or put Claude Code's native claude.exe first on PATH, then re-run"
     add = [cli, "mcp", "add", "--scope", "user", wizard_mcp_config.SERVER, *(a for _, f in parts for a in f)]
     if dry:
         return f"{name}: would run `{shlex.join(add)}`"
@@ -76,6 +76,18 @@ def wire(harness: dict, target: "wizard_entries.Target", dry: bool) -> str:
     if ok:
         return f"{name}: wired {target.transport}"
     return f"{name}: FAILED: {detail} — {_restore(cli, previous)}"
+
+
+def refusal(harness: dict, target: "wizard_entries.Target") -> "str | None":
+    """Why Claude Code cannot be wired to TARGET through the CLI PATH
+    resolves: a cmd.exe shim and a value of the `add` command it would
+    mangle. The plan's verdict and apply's; None without a CLI (skipped).
+    Raises wizard_mcp_config.Unreadable for a `.claude.json` the reader refuses."""
+    cli = shutil.which("claude")
+    if cli is None:
+        return None
+    unsafe = _cmd_unsafe(cli, [(label, fragment[-1]) for label, fragment in _add_parts(harness, target)])
+    return unsafe and f"{unsafe} — remove it, or put Claude Code's native claude.exe first on PATH, then re-run"
 
 
 def _run_cli(cmd: "list[str]") -> "subprocess.CompletedProcess":
