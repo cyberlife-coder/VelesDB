@@ -1988,6 +1988,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Docs: the plan cache guide says what the cache does** (core docs,
+  2026-12-18). `docs/guides/CORE_QUERY_PLAN_CACHE.md` and the guides index
+  said repeated queries skip parsing and planning, and that `cache_hit:
+  true` meant both were skipped; a miss was said to insert the plan. No
+  execution reads the cache: every run plans its statement. After: the guide
+  states that a SELECT run stores its plan, that `EXPLAIN` reads it
+  (`cache_hit`, `plan_reuse_count` — the `EXPLAIN` lookups that found it)
+  and caches nothing, that the hit and miss metrics count `EXPLAIN` lookups,
+  what increments each generation in the key, and that the parse cache is a
+  separate per-collection cache behind `execute_query_str`; the
+  micro-benchmark it pointed to is labelled as the parse cache's. Tests in
+  `tests/plan_cache_key.rs` pin what fills the cache, what reads it and
+  what its counters count.
+
 - **`EXPLAIN` of a MATCH that names its collection through `_collection`
   is planned on that collection** (core, REST, Python, 2026-12-18). The
   planner read the statistics of the statement's empty `FROM`, so a MATCH

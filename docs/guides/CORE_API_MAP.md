@@ -147,7 +147,7 @@ Usage: [Core: operations API](./CORE_OPERATIONS_API.md#guard-rails).
 use velesdb_core::cache::{
     CompiledPlanCache,  // two-tier LRU cache for compiled plans
     PlanCacheMetrics,   // hit/miss counters with hit_rate()
-    PlanKey,            // deterministic key (query hash + write generation)
+    PlanKey,            // deterministic key (canonical statement + schema version + generations)
 };
 ```
 

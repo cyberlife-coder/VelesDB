@@ -11,6 +11,8 @@
 //!   (`Database::scope_handle_read`), keeping the name its `FROM` was written
 //!   with as an alias; the plan never reads that alias, so the handle's read
 //!   and the same read through the database are one plan.
+//! - A SELECT run fills the cache and `EXPLAIN` reads it; a run counts no
+//!   lookup, and a MATCH or an aggregation run stores none.
 #![cfg(feature = "persistence")]
 
 use std::collections::HashMap;
@@ -156,4 +158,62 @@ fn a_qualified_column_is_still_part_of_the_plan() {
         .explain_query(&parse("SELECT * FROM docs WHERE x > 2 LIMIT 3"))
         .expect("test: plan");
     assert_eq!(plan.cache_hit, Some(false));
+}
+
+/// What `docs/guides/CORE_QUERY_PLAN_CACHE.md` states: a SELECT run fills
+/// the cache and counts nothing; `EXPLAIN` reads it, counts its lookup and
+/// caches nothing; `plan_reuse_count` counts the `EXPLAIN` lookups that found
+/// the plan.
+#[test]
+fn a_select_run_fills_the_cache_and_explain_reads_it() {
+    let (_dir, db) = fixture();
+    let statement = parse("SELECT * FROM docs WHERE x > 2 LIMIT 3");
+    let explain = || db.explain_query(&statement).expect("test: plan");
+    let metrics = db.plan_cache().metrics();
+    assert_eq!(explain().cache_hit, Some(false));
+    assert_eq!(explain().cache_hit, Some(false), "EXPLAIN caches nothing");
+    let lookups = (metrics.hits(), metrics.misses());
+    for _ in 0..2 {
+        db.execute_query(&statement, &Params::new())
+            .expect("test: execute");
+    }
+    assert_eq!(
+        (metrics.hits(), metrics.misses()),
+        lookups,
+        "a run counts no lookup"
+    );
+    let first = explain();
+    assert_eq!(
+        (first.cache_hit, first.plan_reuse_count),
+        (Some(true), Some(1))
+    );
+    assert_eq!(explain().plan_reuse_count, Some(2));
+    assert_eq!(metrics.hits(), lookups.0 + 2);
+}
+
+#[test]
+fn explain_analyze_runs_the_select_and_so_caches_its_plan() {
+    let (_dir, db) = fixture();
+    let statement = parse("SELECT * FROM docs WHERE x > 2 LIMIT 3");
+    db.explain_analyze_query(&statement, &Params::new())
+        .expect("test: analyze");
+    let plan = db.explain_query(&statement).expect("test: plan");
+    assert_eq!(plan.cache_hit, Some(true));
+}
+
+#[test]
+fn a_match_or_an_aggregation_run_caches_no_plan() {
+    let (_dir, db) = fixture();
+    let walk = parse("MATCH (a)-[:R0]->(b) RETURN a LIMIT 2");
+    db.execute_query(&walk, &params(Some("dense")))
+        .expect("test: match");
+    let plan = db
+        .explain_query_with_params(&walk, &params(Some("dense")))
+        .expect("test: plan");
+    assert_eq!(plan.cache_hit, Some(false), "a MATCH run caches nothing");
+    let count = parse("SELECT COUNT(*) FROM docs");
+    db.execute_aggregate(&count, &Params::new())
+        .expect("test: aggregate");
+    let plan = db.explain_query(&count).expect("test: plan");
+    assert_eq!(plan.cache_hit, Some(false), "an aggregation caches nothing");
 }

@@ -2717,8 +2717,10 @@ passes the same read gate as the statement: a denied read refuses the plan
 before any statistics are looked up.
 
 Plan cache: running a SELECT caches its plan, and `cache_hit` says whether
-EXPLAIN found the plan there (EXPLAIN caches nothing, and neither does a
-MATCH or an aggregation). A plan is
+EXPLAIN found the plan there. A plan-only EXPLAIN caches nothing, nor does a
+MATCH or an aggregation; EXPLAIN ANALYZE of a SELECT runs it, and that run
+caches its plan as any run does. Execution never reads the cache: every run
+plans its statement. A plan is
 cached under what it depends on: the statement as the planner reads it, the
 schema, and the write and analyze generations of the collections it reads.
 A parameter is no part of a plan, except the `_collection` that names the

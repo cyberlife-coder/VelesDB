@@ -388,8 +388,10 @@ impl Database {
     /// Executes a `VelesQL` query with database-level JOIN resolution.
     ///
     /// This method resolves JOIN target collections from the database registry
-    /// and executes JOIN runtime in sequence. Query plans are cached and
-    /// reused for identical queries against unchanged collections (CACHE-02).
+    /// and executes JOIN runtime in sequence. A SELECT stores its plan in the
+    /// compiled plan cache when its key holds none, for `EXPLAIN` to report
+    /// (`cache_hit`, CACHE-02); the run itself plans its statement and reads
+    /// no cached plan.
     ///
     /// An aggregation ([`Query::is_aggregation`]) is no row read: it runs
     /// through [`Self::execute_statement`], which routes it to
