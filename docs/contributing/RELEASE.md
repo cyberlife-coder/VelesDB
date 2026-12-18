@@ -94,8 +94,9 @@ is expected, a root manifest without its `[workspace.package]` section,
 a manifest whose version is no version) is one refusal naming
 the path (and the key, for a JSON document in another shape), `bump_version: cannot read …`,
 exit 1, and nothing is written. A file it writes keeps its line ends (a
-CRLF page stays CRLF): a release changes the version and nothing else. The stamp guard, the sync check and the
-docs freshness guard refuse such a file the same way, through the one
+CRLF page stays CRLF): a release changes the version and nothing else. The stamp guard, the sync check, the
+docs freshness guard and the release check (`scripts/check-release-version.py`,
+for the train's manifest) refuse such a file the same way, through the one
 reader `scripts/doc_sources.py`. The script does not write `docs/openapi.{json,yaml}`, which the next
 command regenerates, nor the versions of `velesdb-memory` and of its Node
 addon, which move on their own cadence: a memory release runs the same script

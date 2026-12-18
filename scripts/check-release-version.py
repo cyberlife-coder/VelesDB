@@ -10,7 +10,10 @@ have SUCCEEDED. A version passes only when all of these hold:
   metadata, no leading zero in a number (pre-release numbers included);
 * the train's manifest says that exact version or its `X.Y.Z` -- the
   workspace's `[workspace.package]` for `vX.Y.Z` tags, the
-  `velesdb-memory` crate's `[package]` for `velesdb-memory-vX.Y.Z`;
+  `velesdb-memory` crate's `[package]` for `velesdb-memory-vX.Y.Z`; the
+  manifest is read through `doc_sources.py`, as every version tool reads
+  it, so one it cannot read (missing, a directory, not UTF-8, not TOML,
+  without its section or version) is refused by its path;
 * the version's tag exists in `--tags-file` (the output of `git ls-remote
   --tags`, peeled entries included) and names, peeled through an annotated
   tag, the checked-out commit (`--head`, by default `git rev-parse HEAD`).
@@ -55,6 +58,11 @@ import sys
 import tomllib
 from pathlib import Path
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import doc_sources  # noqa: E402  (a sibling module, not a package)
+
 NUMBER = r"(?:0|[1-9][0-9]*)"
 # A pre-release identifier: a number without a leading zero, or alphanumerics
 # with at least one non-digit (SemVer 2.0 section 9).
@@ -63,10 +71,11 @@ VERSION = re.compile(rf"(?P<core>{NUMBER}\.{NUMBER}\.{NUMBER})(?:-{IDENTIFIER}(?
 FINAL = re.compile(rf"(?P<major>{NUMBER})\.(?P<minor>{NUMBER})\.(?P<patch>{NUMBER})")
 PEELED = "^{}"
 
-# train -> (manifest, the table holding its version, tag prefix, train workflow)
+# train -> (its manifest's key in doc_sources.MANIFESTS, the table holding its
+# version, tag prefix, train workflow)
 TRAINS = {
-    "workspace": ("Cargo.toml", ("workspace", "package"), "v", "release.yml"),
-    "memory": ("crates/velesdb-memory/Cargo.toml", ("package",), "velesdb-memory-v", "release-memory.yml"),
+    "workspace": ("velesdb-core", ("workspace", "package"), "v", "release.yml"),
+    "memory": ("velesdb-memory", ("package",), "velesdb-memory-v", "release-memory.yml"),
 }
 # owner/repo/.github/workflows/<file>@<ref>: the workflow the run belongs to.
 CALLER = re.compile(r"/\.github/workflows/(?P<file>[^/@]+)@")
@@ -83,11 +92,22 @@ def version_problem(version: str, manifest: str) -> "str | None":
 
 
 def manifest_version(root: Path, train: str) -> str:
-    path, table, _, _ = TRAINS[train]
-    data = tomllib.loads((root / path).read_text(encoding="utf-8"))
+    """The version the train's manifest declares, read through `doc_sources`,
+    the reader of every version tool: a manifest that is missing, a directory,
+    not UTF-8, not TOML or without its version is refused by its path."""
+    owner, table, _, _ = TRAINS[train]
+    path = root / doc_sources.MANIFESTS[owner]
+    try:
+        data = tomllib.loads(doc_sources.read_page(path))
+    except tomllib.TOMLDecodeError as error:
+        raise doc_sources.UnreadableSource(path, f"is not TOML ({error})") from None
     for key in table:
+        if not isinstance(data.get(key), dict):
+            raise doc_sources.UnreadableSource(path, f"has no [{'.'.join(table)}] section")
         data = data[key]
-    return str(data["version"])
+    if not isinstance(data.get("version"), str):
+        raise doc_sources.UnreadableSource(path, "declares no version")
+    return data["version"]
 
 
 def read_refs(text: str) -> "dict[str, str]":
@@ -205,7 +225,11 @@ def refusal(args: argparse.Namespace) -> "tuple[str | None, dict[str, str]]":
 
 def release_problem(args: argparse.Namespace) -> "str | None":
     """Why the version itself is refused, before any tag is read."""
-    problem = version_problem(args.version, manifest_version(args.root, args.train))
+    try:
+        manifest = manifest_version(args.root, args.train)
+    except doc_sources.UnreadableSource as error:
+        return f"cannot read {error}"
+    problem = version_problem(args.version, manifest)
     if problem is None and args.final and not FINAL.fullmatch(args.version):
         problem = f"{args.version!r} is a pre-release: this publisher takes final versions only"
     return problem
