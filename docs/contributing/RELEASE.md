@@ -143,7 +143,11 @@ sample, the `*Version X.Y.Z` guide banner, the `# Title — vX.Y.Z` H1
 banner of the TypeScript SDK README, the two halves of the Node addon's
 README footer, the `"version": "X.Y.Z"` response bodies, the wasm CDN URL,
 the `.deb` asset and its release URL, the `covers vX.Y.Z (current)` header
-of `ROADMAP.md`, the memory train's cadence lines, and the
+of `ROADMAP.md`, the memory train's cadence lines, the `Last updated:`
+header of each train (`(vX.Y.Z` or `VelesDB vX.Y.Z` for the workspace,
+`velesdb-memory X.Y.Z` for the memory crate; the release dates the line it
+moves), the `workspace X.Y.Z` stamp and the `applies to vN.x` major before
+it (a major alone, read as a prefix), and the
 `velesdb-memory-vX.Y.Z` tag where a reader is told to fetch it, in code
 only (a fenced block or an inline span): a `git` command that checks the
 tag out, switches to it, clones, fetches it or adds a worktree on it
@@ -173,11 +177,12 @@ each tool that reads a shape takes that span.
   `md_title_version`, `ts_sdk_banner`, `applies_to_core`, `wasm_cdn_url`,
   `doc_health_snippet`, `deb_download_tag`, `deb_asset`,
   `roadmap_current`, `node_readme_crate`, `node_readme_npm`,
-  `memory_cadence`, `roadmap_memory_line`, `release_memory_cadence`; and
-  each crate README footer.
+  `memory_cadence`, `roadmap_memory_line`, `release_memory_cadence`,
+  `last_updated_core`, `last_updated_memory`; and each crate README footer.
 - The docs freshness guard reads, as claims on every page it sweeps, the
   swept shapes `applies_to_core`, `wasm_cdn_url`, `applies_to_memory`,
-  `node_readme_crate`, `node_readme_npm`, `memory_git_tag`, each crate
+  `node_readme_crate`, `node_readme_npm`, `memory_git_tag`,
+  `workspace_stamp`, `workspace_major`, each crate
   README footer and the install pins; every other shape only to keep prose
   claims off its spans.
 - `check-version-stamps.py` reads every shape and pin for the marker and

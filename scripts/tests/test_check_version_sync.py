@@ -180,7 +180,8 @@ class LastUpdatedMemoryVersionTests(unittest.TestCase):
         # r7 L-2: `\s+` crossed the line break, so a version opening the next
         # line was read as the stamp, and the bumper dated that line.
         text = "# Matrix\n\nLast updated: 2026-07-30 (v4.2.0) · see velesdb-memory\n0.18.0 is the crate, 2026-01-01.\n"
-        self.assertIsNone(cvs.last_updated_memory(text))
+        # The span is a shape of the one table (round 19, N1): read there.
+        self.assertEqual(cvs.doc_version_claims.shape_matches("last_updated_memory", text), [])
         spec = importlib.util.spec_from_file_location("bump_version_for_sync_l2", SCRIPT_PATH.parent / "bump_version.py")
         bump = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bump)

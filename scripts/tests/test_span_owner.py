@@ -249,6 +249,8 @@ class AboveTheCurrentVersionTests(unittest.TestCase):
     def test_a_marked_line_above_the_current_version_is_refused_for_every_shape(self):
         for shape in claims.page_shapes(CLI):
             version = "9.0.0" if shape.train == claims.WORKSPACE else "0.99.0"
+            # A non-exact shape (`applies to v8.x`) carries the major alone.
+            version = version if shape.exact else version.split(".")[0]
             line = shape.example.replace("{V}", version) + f" {MARK}\n"
             with self.subTest(shape=shape.name):
                 self.assertTrue(any("above the current" in r for r in self._refusals(line, CLI)), (line, self._refusals(line, CLI)))

@@ -148,10 +148,6 @@ TARGETS: "list[tuple[str, str]]" = [
 ]
 
 
-def _sub_all(text: str, pattern: str, repl: str, flags: int = 0) -> "tuple[str, int]":
-    return re.subn(pattern, repl, text, flags=flags)
-
-
 MONTHS = (
     "January", "February", "March", "April", "May", "June",
     "July", "August", "September", "October", "November", "December",
@@ -185,40 +181,16 @@ def stamp_date_of(line: str) -> "datetime.date | None":
     return None
 
 
-def _bump_last_updated(text: str, ver: str, date: "datetime.date") -> "tuple[str, int]":
-    """Move the workspace version of the single `Last updated: ...` stamp
-    line, and date it, at the place check-version-sync.py reads it
-    (`last_updated_core`: the disambiguated `VelesDB vX.Y.Z`, else the first
-    `(vX.Y.Z`).
+def _date_moved_lines(before: str, after: str, date: "datetime.date") -> str:
+    """`after`, each line whose version a dated shape moved from `before` dated `date`.
 
     A version-only rewrite used to produce stamps claiming a version that did
     not exist on the stamped date; moving both keeps the stamp meaning "doc
-    revision at bump time".
+    revision at bump time". One policy for both trains: a run at the version
+    the line already carries writes nothing, its day included.
     """
-    return _move_found(text, load_version_sync().last_updated_core(text), ver, date)
-
-
-def _bump_last_updated_memory(text: str, ver: str, date: "datetime.date") -> "tuple[str, int]":
-    """The same for the memory version a `Last updated:` line names, at the
-    place check-version-sync.py reads it (`last_updated_memory`)."""
-    return _move_found(text, load_version_sync().last_updated_memory(text), ver, date)
-
-
-def _move_found(text: str, found: "re.Match[str] | None", ver: str, date: "datetime.date") -> "tuple[str, int]":
-    """Move the version a reader's locator found (group 1) to `ver`; its line takes `date` only if the version moves.
-
-    One policy for both trains: a run at the version the line already carries
-    writes nothing, its day included. The count is the match, not the change:
-    a run to the version a line holds is a no-op, not a MISS.
-    """
-    if found is None:
-        return text, 0
-    start, end = found.span(1)
-    head, tail = text.rfind("\n", 0, start) + 1, text.find("\n", end)
-    tail = len(text) if tail < 0 else tail
-    old = text[head:tail]
-    new = old[: start - head] + ver + old[end - head :]
-    return text[:head] + (_stamp_date(new, date) if new != old else old) + text[tail:], 1
+    old, new = before.split("\n"), after.split("\n")
+    return "\n".join(_stamp_date(line, date) if line != was else line for was, line in zip(old, new))
 
 
 #: The guard's OWN claim name -> the rewrite rule that repairs it. The
@@ -230,14 +202,16 @@ def _move_found(text: str, found: "re.Match[str] | None", ver: str, date: "datet
 #: Every claim the guard compares EXACTLY to the workspace version must be
 #: here (pinned by `GuardedClaimParityTests`): measured on 7.0.0, the three
 #: below were missing and eleven `6.0.0` stamps survived the bump, one of them
-#: in a `workspace 6.0.0` line the guard reads and nobody had automated.
+#: in a `workspace 6.0.0` line the guard reads and nobody had automated
+#: (now the `workspace_stamp` and `workspace_major` shapes of the table).
 #: `velesdb-memory` claims move on their own cadence: `MEMORY_RULE_FOR_CLAIM`.
 RULE_FOR_CLAIM = {
     "applies-to-core": "swept_shapes",
     "wasm-cdn-url": "swept_shapes",
     "crate-footer-core": "swept_shapes",
+    "workspace-stamp": "swept_shapes",
+    "workspace-major": "swept_shapes",
     "cargo-pin-core": "cargo_dep_pin",
-    "workspace-version-stamp": "workspace_stamp",
     "published-packages-core": "published_packages_core",
     "prose-core-version": "prose_core_version",
     "install-command-core": "install_command_core",
@@ -262,7 +236,6 @@ GUARD_CLAIM_FORMATS = {
     "cargo_dep_pin": "cargo-pin-core",
     "cargo_dep_pin_memory": "cargo-pin-memory",
     "install_command_memory": "install-command-memory",
-    "workspace_stamp": "workspace-version-stamp",
     "published_packages_core": "published-packages-core",
     "prose_core_version": "prose-core-version",
     "prose_memory_version": "prose-memory-version",
@@ -429,6 +402,10 @@ SHAPE_RULES: "dict[str, tuple[str, ...]]" = {
     "ts_sdk_banner": ("ts_sdk_banner",),
     "node_readme_stamp": ("node_readme_crate", "node_readme_npm"),
     "memory_git_tag": ("memory_git_tag",),
+    # The version of a `Last updated:` header, its line dated when it moves.
+    "doc_last_updated_version": ("last_updated_core",),
+    "doc_last_updated_memory_version": ("last_updated_memory",),
+    "workspace_stamp": ("workspace_stamp", "workspace_major"),
 }
 
 
@@ -447,10 +424,13 @@ def _apply(text: str, sub: _Sub, ver: str) -> "tuple[str, int]":
 
 
 def _write_shapes(text: str, shapes: "tuple", bump: "_Bump") -> "tuple[str, int]":
-    """Every current stamp of `shapes` (names in the table, or shapes) on the page moved to the release."""
+    """Every current stamp of `shapes` (names in the table, or shapes) on the
+    page moved to the release; a line a dated shape moves takes its day."""
     n = 0
     for shape in shapes:
-        text, count = load_claims().write_stamps(shape, text, bump.ver, bump.path)
+        shape = load_claims().STAMP_SHAPES[shape] if isinstance(shape, str) else shape
+        written, count = load_claims().write_stamps(shape, text, bump.ver, bump.path)
+        text = _date_moved_lines(text, written, bump.date) if shape.dated else written
         n += count
     return text, n
 
@@ -504,19 +484,6 @@ def _bump_pins(kind: str, script: bool = False) -> "Callable[[str, _Bump], tuple
     return rewrite
 
 
-def _bump_workspace_stamp(text: str, bump: _Bump) -> "tuple[str, int]":
-    text, n = _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["workspace_stamp"], bump.ver, bump.path.as_posix())
-    if n:
-        # `applies to v6.x (workspace 6.0.0)`: the major marker is the same
-        # claim in another spelling, and the guard does not read it.
-        text, _ = _sub_all(
-            text,
-            r"(?i)(applies to v)\d+(\.x\s*\(workspace\s+" + re.escape(bump.ver) + r"\))",
-            r"\g<1>" + bump.ver.split(".")[0] + r"\g<2>",
-        )
-    return text, n
-
-
 #: Format -> the rule that moves it, for the formats one substitution cannot
 #: express: they read the guard, the path of the page, or the bump date.
 SPECIAL_RULES: "dict[str, Callable[[str, _Bump], tuple[str, int]]]" = {
@@ -529,7 +496,6 @@ SPECIAL_RULES: "dict[str, Callable[[str, _Bump], tuple[str, int]]]" = {
     "ghcr_image": _bump_pins("image"),
     "cargo_pin": _bump_pins("crate", script=True),
     "mcp_server_json": _bump_mcp_server_json,
-    "workspace_stamp": _bump_workspace_stamp,
     "published_packages_core": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["published_packages_core"], bump.ver, bump.path.as_posix()),
     "prose_core_version": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["prose_core_version"], bump.ver, bump.path.as_posix()),
     "prose_memory_version": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["prose_memory_version"], bump.ver, bump.path.as_posix()),
@@ -537,8 +503,6 @@ SPECIAL_RULES: "dict[str, Callable[[str, _Bump], tuple[str, int]]]" = {
         fmt: (lambda claim: lambda text, bump: _bump_guarded_claim(text, claim, bump.ver, bump.path.as_posix()))(GUARD_CLAIM_FORMATS[fmt])
         for fmt in ("install_command_core", "install_command_memory", "cargo_dep_pin", "cargo_dep_pin_memory")
     },
-    "doc_last_updated_version": lambda text, bump: _bump_last_updated(text, bump.ver, bump.date),
-    "doc_last_updated_memory_version": lambda text, bump: _bump_last_updated_memory(text, bump.ver, bump.date),
 }
 
 

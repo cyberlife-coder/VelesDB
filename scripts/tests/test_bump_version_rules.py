@@ -211,7 +211,7 @@ CASES = {
         '`fixture v9.8.7` · Last updated: 2026-01-01\n`other v1.2.3`\n',
     ),
     'workspace_stamp': Case(
-        2,
+        3,
         '> **Last updated:** 2026-01-01 — applies to v1.x (workspace 1.2.3).\nSince workspace 0.9.0 the layout changed.\n',
         '> **Last updated:** 2026-01-01 — applies to v9.x (workspace 9.8.7).\nSince workspace 9.8.7 the layout changed.\n',
     ),
@@ -234,10 +234,12 @@ CASES = {
         'cargo install velesdb-cli --version 9.8.7\n\npip install velesdb-memory==1.2.3\n```\n\n'
         'Since 0.9.0, `pip install velesdb==0.9.0` works. <!-- veles:history -->\n\npip install velesdb==1.2.3 in prose.\n',
     ),
+    # Every copy of the header is the shape's span: a stale second one moves
+    # and is dated like the first.
     'doc_last_updated_version': Case(
-        1,
+        2,
         'Last updated: 2026-01-01 (v1.2.3 + notes; velesdb-memory 0.1.0)\nLast updated: 2026-01-01 (v1.2.3)\n',
-        'Last updated: 2027-02-03 (v9.8.7 + notes; velesdb-memory 0.1.0)\nLast updated: 2026-01-01 (v1.2.3)\n',
+        'Last updated: 2027-02-03 (v9.8.7 + notes; velesdb-memory 0.1.0)\nLast updated: 2027-02-03 (v9.8.7)\n',
     ),
     'doc_last_updated_version#velesdb': Case(
         1,

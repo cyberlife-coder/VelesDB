@@ -235,16 +235,16 @@ class GuardedClaimParityTests(unittest.TestCase):
         return next(c for c in freshness.VERSION_CLAIMS if c.name == name)
 
     def test_every_exact_core_claim_the_guard_reads_has_a_bump_rule(self) -> None:
-        # A Cargo pin is non-exact (a prefix is a legal pin) but is rewritten
-        # all the same; the memory claims ride their own train. Everything else
-        # the guard compares exactly to the workspace version must be
-        # rewritable.
+        # A Cargo pin and the workspace major (`applies to v8.x`) are non-exact
+        # (a prefix is a legal value) but are rewritten all the same; the memory
+        # claims ride their own train. Everything else the guard compares
+        # exactly to the workspace version must be rewritable.
         exact_core = {
             c.name
             for c in freshness.VERSION_CLAIMS
             if c.crate == "velesdb-core" and c.exact
         }
-        self.assertEqual(exact_core | {"cargo-pin-core"}, set(bump.RULE_FOR_CLAIM))
+        self.assertEqual(exact_core | {"cargo-pin-core", "workspace-major"}, set(bump.RULE_FOR_CLAIM))
 
     def _guard_failures(self, files: "dict[str, str]") -> "list[str]":
         with tempfile.TemporaryDirectory() as tmp:

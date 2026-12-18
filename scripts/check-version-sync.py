@@ -409,30 +409,12 @@ def _read_every(path: Path, name: str) -> str:
     return found
 
 
-def last_updated_memory(text: str) -> "re.Match[str] | None":
-    """The memory version of a `Last updated:` line, group 1: the first
-    `velesdb-memory X.Y.Z` of the first such line. The one locator the reader
-    below and the bumper's writer share, so a line that names two memory
-    versions is written and read at the same place. Bounded to the line (the
-    blank is `[ \t]+`): a version opening the next line is not this stamp,
-    and the line the bumper dates is the `Last updated:` line."""
-    return re.search(r"Last updated:[^\n]*?velesdb-memory[ \t]+(\d+\.\d+\.\d+)", text)
-
-
 def _read_doc_last_updated_memory_version(path: Path) -> str:
-    """The `velesdb-memory X.Y.Z` half of a `Last updated: ... (vA.B.C;
-    velesdb-memory X.Y.Z)` header.
-
-    Separate from `_read_doc_last_updated_version`, which stops at the
-    workspace version in the same parenthetical: one reader can only return
-    one value, and the unread half is the one that drifts.
-    """
-    match = last_updated_memory(path.read_text(encoding="utf-8"))
-    if not match:
-        raise RuntimeError(
-            f"No `Last updated: ... (v...; velesdb-memory X.Y.Z)` header in {path}"
-        )
-    return match.group(1)
+    """The `velesdb-memory X.Y.Z` of a `Last updated: ... (vA.B.C;
+    velesdb-memory X.Y.Z)` header: the `last_updated_memory` shape, every
+    current copy. Separate from the workspace half (`last_updated_core`): one
+    reader returns one value, and the unread half is the one that drifts."""
+    return _read_every(path, "last_updated_memory")
 
 
 def _read_memory_cadence(path: Path) -> str:
@@ -594,31 +576,12 @@ def _read_doc_guide_version_header(path: Path) -> str:
     return _read_every(path, "doc_guide_version_header")
 
 
-def last_updated_core(text: str) -> "re.Match[str] | None":
-    """The workspace version of the first `Last updated:` line, group 1: the
-    one locator the reader below and the bumper's writer share. Prefer
-    `VelesDB vX.Y.Z` (the conformance matrix has a `(v3.9.0 / VelesDB
-    v1.14.2)` form whose first number is the VelesQL grammar version), else
-    the first `(vX.Y.Z` of the line. Case-insensitive and tolerant of
-    markdown bold (`**Last Updated**:`)."""
-    line = re.search(r"(?i)last updated\*{0,2}:[^\n]*", text)
-    if not line:
-        return None
-    explicit = re.compile(r"VelesDB v(\d+\.\d+\.\d+)").search(text, line.start(), line.end())
-    return explicit or re.compile(r"\(v(\d+\.\d+\.\d+)").search(text, line.start(), line.end())
-
-
 def _read_doc_last_updated_version(path: Path) -> str:
-    """The workspace version of a `Last updated: ... vX.Y.Z` line in a doc
-    (`last_updated_core`). Used by `docs/reference/ECOSYSTEM_PARITY.md` and
+    """The workspace version of a `Last updated: ... vX.Y.Z` header (the
+    `last_updated_core` shape, every current copy). Used by
+    `docs/reference/ECOSYSTEM_PARITY.md` and
     `docs/reference/VELESQL_CONFORMANCE_MATRIX.md`."""
-    text = path.read_text(encoding="utf-8")
-    if not re.search(r"(?i)last updated\*{0,2}:", text):
-        raise RuntimeError(f"No `Last updated:` stamp in {path}")
-    match = last_updated_core(text)
-    if not match:
-        raise RuntimeError(f"No version on the `Last updated:` stamp in {path}")
-    return match.group(1)
+    return _read_every(path, "last_updated_core")
 
 
 def _read_md_title_version(path: Path) -> str:

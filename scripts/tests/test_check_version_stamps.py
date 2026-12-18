@@ -110,15 +110,16 @@ class StampPatternTests(unittest.TestCase):
 
 #: Two releases no line carries both of, as the oracle of "a line the release writes".
 PROBES = (("0.0.0", datetime.date(1970, 1, 1)), ("1.1.1", datetime.date(2000, 2, 2)))
-#: One line each format of the sweep rewrites, on a page the docs freshness guard sweeps.
-SWEPT_SAMPLES = {
-    "swept_shapes": "Last updated: 2026-11-11 · Applies to: velesdb-core 8.2.0",
-    "cargo_dep_pin": 'velesdb-core = { version = "8.2.0", features = ["persistence"] }',
-    "workspace_stamp": "> **Last updated:** 2026-11-09 — applies to v8.x (workspace 8.2.0).",
-    "published_packages_core": "The published v8.2.0 packages carry it.",
-    "prose_core_version": "The velesdb-wasm 8.2.0 package loads it.",
-    "install_command_core": "Run `pip install velesdb==8.2.0`.",
-}
+#: Lines each format of the sweep rewrites, on a page the docs freshness guard
+#: sweeps; the workspace stamp is a shape of the table since round 19 (N1).
+SWEPT_SAMPLES = (
+    ("swept_shapes", "Last updated: 2026-11-11 · Applies to: velesdb-core 8.2.0"),
+    ("swept_shapes", "> **Last updated:** 2026-11-09 — applies to v8.x (workspace 8.2.0)."),
+    ("cargo_dep_pin", 'velesdb-core = { version = "8.2.0", features = ["persistence"] }'),
+    ("published_packages_core", "The published v8.2.0 packages carry it."),
+    ("prose_core_version", "The velesdb-wasm 8.2.0 package loads it."),
+    ("install_command_core", "Run `pip install velesdb==8.2.0`."),
+)
 #: Lines no rule of the release rewrites, on a page it sweeps.
 PROSE = (
     "The release is currently 8.2.0 here.",
@@ -183,10 +184,10 @@ class ReleaseLineTests(unittest.TestCase):
 
     def test_a_hand_edit_of_a_line_each_swept_rule_rewrites_is_refused(self):
         # A prose claim is rewritten by the sweep and owned by no diff (round 15, L4).
-        self.assertEqual(set(bump.SWEPT_FORMATS), set(SWEPT_SAMPLES))
-        for fmt, line in SWEPT_SAMPLES.items():
+        self.assertEqual(set(bump.SWEPT_FORMATS), {fmt for fmt, _ in SWEPT_SAMPLES})
+        for fmt, line in SWEPT_SAMPLES:
             text = f"# Guide\n\n{line}\n"
-            with self.subTest(fmt=fmt):
+            with self.subTest(fmt=fmt, line=line):
                 self.assertEqual({3}, rewritten(text, ROOT / "docs/GUIDE.md", [fmt]))
                 if fmt in mod.PROSE_FORMATS:
                     repo = self.repo({"docs/GUIDE.md": text})

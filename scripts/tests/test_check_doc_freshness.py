@@ -590,7 +590,7 @@ class WorkspaceStampClaimTests(FreshnessGuardTestCase):
         Asserted against the tracked files, not the fixture: both pages that
         carry this stamp today must be readable by it.
         """
-        claim = next(c for c in cdf.VERSION_CLAIMS if c.name == "workspace-version-stamp")
+        claim = next(c for c in cdf.VERSION_CLAIMS if c.name == "workspace-stamp")
         repo_root = SCRIPT_PATH.parent.parent
         seen = {
             name: claim.pattern.findall((repo_root / name).read_text(encoding="utf-8"))

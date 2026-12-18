@@ -116,14 +116,16 @@ class StampShape(NamedTuple):
     #: Where on a page a match is a stamp, if not everywhere: in code
     #: (`in_code_scope`), or outside it (`outside_code_scope`).
     scope: "Callable[[str, re.Match[str]], bool] | None" = None
+    #: A release dates the line (its first date) when it moves the version.
+    dated: bool = False
+    #: False for a shape that names a prefix of the version (the `vN.x`
+    #: major): it agrees with every release it is a prefix of.
+    exact: bool = True
 
 
-def stamp_shape(
-    name: str, train: str, regex: str, description: str, example: str, swept: bool = False,
-    scope: "Callable[[str, re.Match[str]], bool] | None" = None,
-) -> StampShape:
-    """A shape from a pattern where `{V}` stands for the version."""
-    return StampShape(name, train, re.compile(regex.replace("{V}", f"(?P<version>{VERSION})")), description, example, swept, scope)
+def stamp_shape(name: str, train: str, regex: str, description: str, example: str, **options: object) -> StampShape:
+    """A shape from a pattern where `{V}` stands for the version (`swept`, `scope`, `dated`, `exact` as `StampShape`)."""
+    return StampShape(name, train, re.compile(regex.replace("{V}", f"(?P<version>{VERSION})")), description, example, **options)
 
 
 def in_code_scope(text: str, match: "re.Match[str]") -> bool:
@@ -200,6 +202,26 @@ STAMP_SHAPES: "dict[str, StampShape]" = {
         stamp_shape(
             "release_memory_cadence", MEMORY, r"(?m)^\|[^\n]*\|[ \t]*velesdb-memory \({V} cadence, via",
             "`velesdb-memory (X.Y.Z cadence, via ...)` row", "| crates.io | velesdb-memory ({V} cadence, via cargo) |",
+        ),
+        # The version a `Last updated:` header names, dated by the release
+        # that moves it: `VelesDB vX.Y.Z` where the line names one (the
+        # conformance matrix's `(v3.9.0 / VelesDB v1.14.2)` opens with the
+        # grammar's version), else its first `(vX.Y.Z`.
+        stamp_shape(
+            "last_updated_core", WORKSPACE,
+            r"(?i)last updated\*{0,2}:(?:(?=[^\n]*VelesDB v\d)[^\n]*?VelesDB v|(?![^\n]*VelesDB v\d)[^\n]*?\(v){V}",
+            "`Last updated: ... (vX.Y.Z` header", "Last updated: 2026-01-01 (v{V})", dated=True,
+        ),
+        stamp_shape(
+            "last_updated_memory", MEMORY, r"Last updated:[^\n]*?velesdb-memory[ \t]+{V}",
+            "`Last updated: ... velesdb-memory X.Y.Z` header", "Last updated: 2026-01-01 (v1.0.0; velesdb-memory {V})", dated=True,
+        ),
+        # `applies to vN.x (workspace X.Y.Z)`: the workspace version, and the
+        # major it names, written at the major of the release.
+        stamp_shape("workspace_stamp", WORKSPACE, r"\bworkspace\s+{V}", "`workspace X.Y.Z` doc stamp", "(workspace {V})", swept=True),
+        stamp_shape(
+            "workspace_major", WORKSPACE, r"(?i)\bapplies to v(?P<version>\d+)\.x(?=[ \t]*\(workspace\b)",
+            "`applies to vN.x (workspace ...)` major", "applies to v{V}.x (workspace 1.0.0)", swept=True, exact=False,
         ),
     )
 }
@@ -324,7 +346,7 @@ def _covered(span: "tuple[int, int]", owned: "tuple[tuple[int, int], ...]") -> b
 def _shape_claim(shape: StampShape) -> VersionClaim:
     """The docs freshness guard's claim of a swept shape: its table pattern, read as a stamp."""
     return VersionClaim(
-        shape.name.replace("_", "-"), shape.train, shape.pattern, exact=True, description=shape.description,
+        shape.name.replace("_", "-"), shape.train, shape.pattern, exact=shape.exact, description=shape.description,
         allow_historical=True, stamp=True, reader=lambda text, _rel: shape_matches(shape, text),
     )
 
@@ -351,13 +373,6 @@ VERSION_CLAIMS: "tuple[VersionClaim, ...]" = (
     *(_shape_claim(shape) for shape in STAMP_SHAPES.values() if shape.swept),
     _footer_claim(WORKSPACE),
     _footer_claim(MEMORY),
-    VersionClaim(
-        "workspace-version-stamp",
-        "velesdb-core",
-        re.compile(r"workspace\s+(?P<version>\d+\.\d+\.\d+)"),
-        exact=True,
-        description="`workspace X.Y.Z` doc stamp",
-    ),
     VersionClaim(
         "cargo-pin-core",
         "velesdb-core",
