@@ -7,7 +7,7 @@ use super::persistence::{
     compact_named, finish_interrupted_move, load_for_open, move_index_aside, wal_append_upsert,
     wal_path_for_name,
 };
-use super::persistence_wal::shared;
+use super::persistence_wal::appender_in;
 use super::{load_hooks, SparseInvertedIndex, SparseVector};
 
 /// An index `title` with a published snapshot and an entry in its WAL.
@@ -30,7 +30,7 @@ fn names(dir: &Path) -> Vec<String> {
 }
 
 fn load(dir: &Path) -> Result<Option<SparseInvertedIndex>, LoadFault> {
-    load_for_open(&mut shared().lock(), dir, "title")
+    load_for_open(&mut appender_in(dir).lock(), dir, "title")
 }
 
 #[test]

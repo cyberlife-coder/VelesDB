@@ -171,9 +171,10 @@ impl WalTail<'_> {
     /// another, and the directory sync behind that failed. The next append
     /// to it syncs the directory first ([`Self::restore`]).
     pub(crate) fn directory_not_synced(&mut self, wal_path: &Path) {
+        let key = self.tail.key(wal_path);
         self.tail
             .unsettled
-            .entry(wal_path.to_path_buf())
+            .entry(key)
             .or_default()
             .directory_unsynced = true;
     }
@@ -279,7 +280,8 @@ impl WalTail<'_> {
     /// Returns [`Error::Index`] — the file refuses appends — while the
     /// truncation, its fsync or the directory sync still fails.
     pub(crate) fn restore(&mut self, wal_path: &Path, context: &str) -> Result<()> {
-        let Some(unsettled) = self.tail.unsettled.get_mut(wal_path) else {
+        let key = self.tail.key(wal_path);
+        let Some(unsettled) = self.tail.unsettled.get_mut(&key) else {
             return Ok(());
         };
         if let Some(acknowledged) = unsettled.cut_to {
@@ -301,7 +303,7 @@ impl WalTail<'_> {
                 ))
             })?;
         }
-        self.tail.unsettled.remove(wal_path);
+        self.tail.unsettled.remove(&key);
         Ok(())
     }
 
@@ -329,11 +331,8 @@ impl WalTail<'_> {
             "{context} refuses appends until it could be cut back to {start} bytes, or is \
              emptied: an append that was not acknowledged may have left bytes in it"
         );
-        let unsettled = self
-            .tail
-            .unsettled
-            .entry(wal_path.to_path_buf())
-            .or_default();
+        let key = self.tail.key(wal_path);
+        let unsettled = self.tail.unsettled.entry(key).or_default();
         unsettled.cut_to = Some(unsettled.cut_to.map_or(start, |known| known.min(start)));
         false
     }
@@ -354,7 +353,11 @@ impl WalTail<'_> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
             Err(e) => return Err(Error::Index(format!("{context} length: {e}"))),
         };
-        let cut_to = self.tail.unsettled.get(wal_path).and_then(|u| u.cut_to);
+        let cut_to = self
+            .tail
+            .unsettled
+            .get(&self.tail.key(wal_path))
+            .and_then(|u| u.cut_to);
         Ok(cut_to.map_or(len, |acknowledged| acknowledged.min(len)))
     }
 
@@ -418,12 +421,13 @@ impl WalTail<'_> {
     /// file does not put its name on disk. Only a directory sync does
     /// ([`Self::restore`]).
     pub(crate) fn emptied(&mut self, wal_path: &Path) {
-        let Some(unsettled) = self.tail.unsettled.get_mut(wal_path) else {
+        let key = self.tail.key(wal_path);
+        let Some(unsettled) = self.tail.unsettled.get_mut(&key) else {
             return;
         };
         unsettled.cut_to = None;
         if !unsettled.directory_unsynced {
-            self.tail.unsettled.remove(wal_path);
+            self.tail.unsettled.remove(&key);
         }
     }
 
@@ -432,7 +436,8 @@ impl WalTail<'_> {
     /// over it, the directory synced. Nothing remembered of the file it
     /// was holds of the one it is.
     pub(crate) fn replaced(&mut self, wal_path: &Path) {
-        self.tail.unsettled.remove(wal_path);
+        let key = self.tail.key(wal_path);
+        self.tail.unsettled.remove(&key);
     }
 }
 

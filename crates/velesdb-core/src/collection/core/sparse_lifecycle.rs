@@ -19,7 +19,7 @@ use std::path::Path;
 
 use crate::error::Result;
 use crate::index::sparse::load_fault::LoadFault;
-use crate::index::sparse::persistence_wal::shared;
+use crate::index::sparse::persistence_wal::appender_in;
 use crate::index::sparse::{persistence, SparseInvertedIndex};
 use crate::sparse_index::DEFAULT_SPARSE_INDEX_NAME;
 
@@ -56,7 +56,7 @@ fn load_one(path: &Path, name: &str) -> Result<Option<SparseInvertedIndex>> {
         );
     }
     // Bound first: the appender's guard is released before the move aside.
-    let loaded = persistence::load_for_open(&mut shared().lock(), path, name);
+    let loaded = persistence::load_for_open(&mut appender_in(path).lock(), path, name);
     let error = match loaded {
         Ok(loaded) => return Ok(loaded),
         Err(LoadFault::Failed(error) | LoadFault::Missing(error)) => return Err(error),

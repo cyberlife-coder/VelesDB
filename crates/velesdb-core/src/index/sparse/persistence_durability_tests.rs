@@ -7,7 +7,7 @@ use super::persistence::{
     capture_named, compact, keep_wal_after, load_from_disk, wal_append_upsert, wal_replay,
     write_captured,
 };
-use super::persistence_wal::shared;
+use super::persistence_wal::appender_in;
 use super::types::SparseVector;
 use crate::storage::atomic_write::{AtomicWriteBoundary, FaultGuard};
 
@@ -211,7 +211,8 @@ fn an_append_after_a_reset_whose_directory_sync_failed_syncs_the_directory_first
     assert_eq!(recovered.doc_count(), 3);
 }
 
-/// The functions that take only a path share one append lock: two appends
+/// The functions that take only a path share the append lock of the
+/// file's directory: two appends
 /// to one file made through them go one after the other, the second
 /// behind the first, whole.
 #[test]
@@ -269,16 +270,21 @@ fn assert_recovers(dir: &TempDir, ids: &[u64]) {
 fn a_compaction_in_steps_keeps_the_entries_appended_between_them() {
     let (dir, index, _) = recoverable_case();
     let wal_path = dir.path().join("sparse.wal");
-    let captured =
-        capture_named(&mut shared().lock(), dir.path(), "", &index).expect("test: the copy");
+    let captured = capture_named(&mut appender_in(dir.path()).lock(), dir.path(), "", &index)
+        .expect("test: the copy");
 
     wal_append_upsert(&wal_path, 3, &vector(3, 3.0)).expect("test: during the write");
     let generation = write_captured(dir.path(), &captured).expect("test: published");
     wal_append_upsert(&wal_path, 4, &vector(4, 4.0)).expect("test: before the rewrite");
     assert_recovers(&dir, &[1, 2, 3, 4]);
 
-    keep_wal_after(&mut shared().lock(), dir.path(), &captured, generation)
-        .expect("test: the WAL rewritten");
+    keep_wal_after(
+        &mut appender_in(dir.path()).lock(),
+        dir.path(),
+        &captured,
+        generation,
+    )
+    .expect("test: the WAL rewritten");
     assert_recovers(&dir, &[1, 2, 3, 4]);
     wal_append_upsert(&wal_path, 5, &vector(5, 5.0)).expect("test: after the rewrite");
     assert_recovers(&dir, &[1, 2, 3, 4, 5]);

@@ -5,7 +5,7 @@ use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::{Collection, CollectionConfig};
 use crate::error::Result;
 use crate::index::sparse::SparseInvertedIndex;
-use crate::index::wal_appender::WalAppender;
+use crate::index::wal_appender::{appender_for, WalKind};
 use crate::index::{Bm25Index, HnswIndex};
 use crate::storage::{LogPayloadStorage, MmapStorage, PayloadStorage};
 use crate::velesql::{QueryCache, QueryPlanner};
@@ -92,6 +92,8 @@ impl Collection {
         let deferred_indexer = Self::build_deferred_indexer(&parts.config);
 
         let async_index_builder = Self::build_async_index_builder(&parts.config);
+        let sparse_wal = appender_for(&parts.path, WalKind::Sparse);
+        let edge_wal_lock = appender_for(&parts.path, WalKind::Edge);
 
         Self {
             storage: Self::build_storage_state(
@@ -102,16 +104,19 @@ impl Collection {
                 parts.index,
                 parts.text_index,
             ),
-            graph: Self::build_graph_store(GraphParts {
-                property_index: parts.property_index,
-                label_index: parts.label_index,
-                graph_range_indexes: parts.graph_range_indexes,
-                range_index: parts.range_index,
-                edge_store: parts.edge_store,
-            }),
+            graph: Self::build_graph_store(
+                GraphParts {
+                    property_index: parts.property_index,
+                    label_index: parts.label_index,
+                    graph_range_indexes: parts.graph_range_indexes,
+                    range_index: parts.range_index,
+                    edge_store: parts.edge_store,
+                },
+                edge_wal_lock,
+            ),
             query: crate::collection::types::QueryState {
                 sparse_indexes: Arc::new(RwLock::new(parts.sparse_indexes)),
-                sparse_wal: Arc::new(WalAppender::new()),
+                sparse_wal,
                 sparse_snapshot: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 secondary_indexes: Arc::new(RwLock::new(HashMap::new())),
                 order_by_advisor: Arc::new(RwLock::new(
@@ -149,6 +154,7 @@ impl Collection {
         index: Arc<HnswIndex>,
         text_index: Arc<Bm25Index>,
     ) -> crate::collection::types::StorageState {
+        let text_wal = appender_for(&path, WalKind::Bm25);
         let held_vector_ids = vector_storage.read().held_ids();
         let held_payload_ids = payload_storage.read().held_ids();
         crate::collection::types::StorageState {
@@ -161,7 +167,7 @@ impl Collection {
             payload_storage,
             index,
             text_index,
-            text_wal: Arc::new(RwLock::new(WalAppender::new())),
+            text_wal: Arc::new(RwLock::new(text_wal)),
             node_locks: Arc::new(super::size::NodeLocks::new()),
             pq_cache: Arc::new(RwLock::new(HashMap::new())),
             pq_quantizer: Arc::new(RwLock::new(None)),
@@ -172,8 +178,12 @@ impl Collection {
 
     /// Builds the graph half of a `Collection` from its persisted indexes and
     /// the ones rebuilt from the payloads; the query-tracking indexes start
-    /// empty.
-    fn build_graph_store(parts: GraphParts) -> Arc<crate::collection::types::GraphStore> {
+    /// empty. `edge_wal_lock` is the append lock of its `edges.wal`
+    /// (`appender_for`).
+    fn build_graph_store(
+        parts: GraphParts,
+        edge_wal_lock: Arc<crate::index::wal_appender::WalAppender>,
+    ) -> Arc<crate::collection::types::GraphStore> {
         let GraphParts {
             property_index,
             label_index,
@@ -191,7 +201,7 @@ impl Collection {
             range_index_dirty: std::sync::atomic::AtomicBool::new(true),
             graph_range_indexes: Arc::new(RwLock::new(graph_range_indexes)),
             edge_store: Arc::new(edge_store),
-            edge_wal_lock: Arc::new(WalAppender::new()),
+            edge_wal_lock,
             edge_snapshot: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
@@ -238,6 +248,7 @@ impl Collection {
         config: CollectionConfig,
         hnsw_params: Option<crate::index::hnsw::HnswParams>,
     ) -> Result<CollectionParts> {
+        crate::index::wal_appender::forget_dir(&path);
         let (vector_storage, payload_storage) = Self::open_storages(&path, config.dimension)?;
         // Arena files from a run that never got to drop them are pure waste
         // and unreadable to anyone — sweep before handing the directory out.
@@ -340,8 +351,8 @@ impl Collection {
         index: Arc<Bm25Index>,
     ) -> Result<Arc<Bm25Index>> {
         let wal_path = crate::index::bm25_persistence_wal::wal_path_for_bm25(path);
-        // Nothing else appends to the WAL of a collection being opened.
-        let opening = WalAppender::new();
+        // The appender of the collection's `bm25.wal` (`appender_for`).
+        let opening = appender_for(path, WalKind::Bm25);
         let replayed =
             crate::index::bm25_persistence_wal::wal_replay(&mut opening.lock(), &wal_path, &index)?;
         tracing::debug!(

@@ -202,7 +202,7 @@ pub(crate) struct StorageState {
     /// holding them.
     ///
     /// Lock order position: **1a**.
-    pub(super) text_wal: Arc<RwLock<WalAppender>>,
+    pub(super) text_wal: Arc<RwLock<Arc<WalAppender>>>,
 
     /// PQ quantized vectors cache (for ProductQuantization storage mode).
     ///

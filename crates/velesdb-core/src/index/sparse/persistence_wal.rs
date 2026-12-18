@@ -7,12 +7,13 @@ use super::load_fault::LoadFault;
 use super::persistence_generation::{committed_generation_for_wal, WalBase};
 use super::types::SparseVector;
 use crate::error::{Error, Result};
-use crate::index::wal_appender::{WalAppender, WalTail};
+use crate::index::wal_appender::{appender_for, WalAppender, WalKind, WalTail};
 use crate::index::wal_framing;
 use crate::storage::atomic_write::{atomic_write, sync_parent_directory};
 
 use std::io::{BufWriter, Read, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 const WAL_OP_UPSERT: u8 = 0x01;
 const WAL_OP_DELETE: u8 = 0x02;
@@ -23,15 +24,21 @@ const WAL_HEADER_LEN: usize = 13;
 /// Error-message context of an append, shared with the framing helpers.
 const APPEND_CTX: &str = "sparse WAL";
 
-/// The append lock behind the functions of this module that take only a
-/// path: one for the process, since nothing else says which callers write
-/// the same file. A collection appends to the WALs of its sparse indexes
-/// under an appender of its own (the `*_in` functions).
-static SHARED: WalAppender = WalAppender::new();
+/// The append lock of the sparse WALs in `dir`: the one a collection of
+/// that directory appends under at runtime and at its open, so what a fault
+/// left unsettled in one of the files is seen by every writer of it
+/// (`index::wal_appender`). The functions of this module that take only a
+/// path take it for the file's directory; the `*_in` functions are given it.
+pub(crate) fn appender_in(dir: &Path) -> Arc<WalAppender> {
+    appender_for(dir, WalKind::Sparse)
+}
 
-/// The process-wide append lock of the path-only functions.
-pub(crate) fn shared() -> &'static WalAppender {
-    &SHARED
+/// [`appender_in`] the directory of the WAL at `wal_path`.
+fn appender_of(wal_path: &Path) -> Arc<WalAppender> {
+    match wal_path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => appender_in(dir),
+        _ => appender_in(Path::new(".")),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -74,7 +81,7 @@ pub(super) fn read_le_f32(data: &[u8], pos: usize, context: &str) -> Result<f32>
 /// buffered before the error are only durable up to the last completed
 /// `flush_wal`, exactly like a crash between single-entry appends.
 pub fn wal_append_upsert_batch(wal_path: &Path, entries: &[(u64, &SparseVector)]) -> Result<()> {
-    wal_append_upsert_batch_in(&mut shared().lock(), wal_path, entries)
+    wal_append_upsert_batch_in(&mut appender_of(wal_path).lock(), wal_path, entries)
 }
 
 /// [`wal_append_upsert_batch`] under the append lock the caller holds. The
@@ -123,7 +130,7 @@ fn write_upsert_entry(
 ///
 /// Returns an error if the WAL file cannot be opened or written.
 pub fn wal_append_delete_batch(wal_path: &Path, ids: &[u64]) -> Result<()> {
-    wal_append_delete_batch_in(&mut shared().lock(), wal_path, ids)
+    wal_append_delete_batch_in(&mut appender_of(wal_path).lock(), wal_path, ids)
 }
 
 /// [`wal_append_delete_batch`] under the append lock the caller holds. The
@@ -407,7 +414,11 @@ pub fn wal_append_delete(wal_path: &Path, point_id: u64) -> Result<()> {
 /// Returns an error if the WAL file cannot be read, or holds a whole entry
 /// that is no entry (named by file and offset, nothing changed).
 pub fn wal_replay(wal_path: &Path, index: &SparseInvertedIndex) -> Result<u64> {
-    Ok(wal_replay_in(&mut shared().lock(), wal_path, index)?)
+    Ok(wal_replay_in(
+        &mut appender_of(wal_path).lock(),
+        wal_path,
+        index,
+    )?)
 }
 
 /// [`wal_replay`] under the append lock the caller holds, its failure told

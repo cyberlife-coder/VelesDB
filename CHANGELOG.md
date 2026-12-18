@@ -1545,6 +1545,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Every writer of a sparse WAL sees what a failed append left in it**
+  (core, 2026-12-17). A sparse WAL that a failed append could not be cut
+  back on refuses appends until it is settled, but only through the lock
+  the failure happened under: a collection appended under one of its own,
+  and its open and the public functions that take only a path
+  (`index::sparse::persistence`) under one for the process, so an append
+  through the other went behind the bytes the failure left. Every writer
+  of a WAL file — a collection at runtime and at its open, and those
+  functions — now appends under one lock per directory and kind of WAL,
+  and the file refuses all of them until it is settled.
+
 - **A graph, BM25 or sparse WAL append that fails leaves nothing in the
   file** (core, 2026-12-14). An `add_edge`, `remove_edge`, a node delete's
   edge cascade, an upsert's BM25 terms or sparse vectors is appended to its

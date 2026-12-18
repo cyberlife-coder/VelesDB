@@ -77,8 +77,11 @@ impl Collection {
         let index = Arc::new(Bm25Index::new());
         Self::rebuild_bm25_index(payload_storage, &index);
         let wal_path = crate::index::bm25_persistence_wal::wal_path_for_bm25(path);
-        // Nothing else appends to the WAL of a collection being opened.
-        let opening = crate::index::wal_appender::WalAppender::new();
+        // The appender of the collection's `bm25.wal` (`appender_for`).
+        let opening = crate::index::wal_appender::appender_for(
+            path,
+            crate::index::wal_appender::WalKind::Bm25,
+        );
         crate::index::bm25_persistence_wal::wal_truncate(&mut opening.lock(), &wal_path)?;
         Self::save_graph_bm25(path, &index, payloads_from)?;
         tracing::info!(

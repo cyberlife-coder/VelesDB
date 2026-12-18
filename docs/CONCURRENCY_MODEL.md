@@ -609,9 +609,12 @@ its sparse indexes' WALs (`sparse_wal`, position **9a**, taken only under
 `sparse_indexes` held exclusively). Every append to one of these files,
 every cut of one and every reset goes through the guard of its appender
 (`WalTail`): the length an append starts from is read, and the file cut
-back to it when the append fails, with no other append in between. The
-sparse persistence functions that take only a path share one appender
-for the process.
+back to it when the append fails, with no other append in between.
+There is one appender per directory and kind of WAL for the process
+(`appender_for`, keyed by the directory's canonical path): a collection
+at runtime, its open, and the sparse persistence functions that take only
+a path all take the same one, so a file a fault left unsettled refuses
+the appends of every writer of it until it is settled.
 
 Three rules follow from it:
 

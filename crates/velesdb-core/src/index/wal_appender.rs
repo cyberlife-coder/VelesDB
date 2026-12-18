@@ -7,11 +7,13 @@
 //! was: the length it started from is read, and the file cut back to it,
 //! with no other append to the file in between.
 //!
-//! A [`WalAppender`] is shared by every writer of the files it covers: one
-//! per collection for its `edges.wal`, one per collection for its
-//! `bm25.wal`, one per collection for the WALs of its sparse indexes, and
-//! one for the process behind the sparse persistence functions that take
-//! only a path (`index::sparse::persistence`).
+//! A [`WalAppender`] is shared by every writer of the files it covers, and
+//! there is one per directory and kind of WAL for the process
+//! ([`appender_for`]): the `edges.wal` of a directory, its `bm25.wal`, and
+//! the WALs of its sparse indexes. A collection at runtime, its open, and
+//! the sparse persistence functions that take only a path
+//! (`index::sparse::persistence`) all take that one, whatever they call
+//! the directory: it is keyed by its canonical path.
 //!
 //! The lock also carries, per file, what a fault left unsettled
 //! ([`Unsettled`]): a tail that could not be cut back, a directory entry
@@ -21,9 +23,57 @@
 //! cuts what it cannot read.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::lock_audit::{Mutex, MutexGuard};
+
+/// Which WALs of a directory an appender covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum WalKind {
+    /// A collection's `edges.wal`.
+    Edge,
+    /// A collection's `bm25.wal`.
+    Bm25,
+    /// The WALs of the sparse indexes of a directory, every name's.
+    Sparse,
+}
+
+/// The appender of every `(directory, kind)` in use, by the directory's
+/// canonical path. An entry goes once nothing holds its appender but this
+/// map and its files have nothing to settle; one with something to settle
+/// stays, so a writer that comes after the one a fault failed still finds
+/// the file refusing appends.
+static REGISTRY: parking_lot::Mutex<BTreeMap<(PathBuf, WalKind), Arc<WalAppender>>> =
+    parking_lot::Mutex::new(BTreeMap::new());
+
+/// The append lock of the `kind` WALs in `dir`: the one every writer of
+/// those files takes — a collection at runtime and at its open, and the
+/// sparse persistence functions that take only a path — so what a fault
+/// left unsettled in a file is seen by all of them (module documentation).
+/// `dir` is canonicalized; one that cannot be (it is not there yet) is
+/// keyed as given.
+pub(crate) fn appender_for(dir: &Path, kind: WalKind) -> Arc<WalAppender> {
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut registry = REGISTRY.lock();
+    registry.retain(|_, appender| Arc::strong_count(appender) > 1 || !appender.is_settled());
+    let appender = Arc::clone(
+        registry
+            .entry((dir.clone(), kind))
+            .or_insert_with(|| Arc::new(WalAppender::in_dir(dir))),
+    );
+    drop(registry);
+    appender
+}
+
+/// Forgets what the process remembers of the WALs in `dir`: a create makes
+/// the directory, and no file a fault left in one there before is in it.
+/// A handle still holding an appender of the old files keeps it; the next
+/// writer of `dir` gets a new one.
+pub(crate) fn forget_dir(dir: &Path) {
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    REGISTRY.lock().retain(|(held, _), _| *held != dir);
+}
 
 /// What a fault left to settle in one WAL file before it takes an append.
 #[derive(Debug, Default)]
@@ -35,10 +85,26 @@ pub(super) struct Unsettled {
     pub(super) directory_unsynced: bool,
 }
 
-/// What the lock guards: the unsettled files, by path.
+/// What the lock guards: the unsettled files, by path ([`Tail::key`]).
 #[derive(Debug, Default)]
 pub(super) struct Tail {
     pub(super) unsettled: BTreeMap<PathBuf, Unsettled>,
+    /// The canonical directory of an appender of [`appender_for`]: its
+    /// files are all in it.
+    dir: Option<PathBuf>,
+}
+
+impl Tail {
+    /// The key of the file at `wal_path` in [`Self::unsettled`]: its name in
+    /// the appender's canonical directory, so that two spellings of one
+    /// file's path are one file; the path as given for an appender that is
+    /// not of one directory.
+    pub(super) fn key(&self, wal_path: &Path) -> PathBuf {
+        match (&self.dir, wal_path.file_name()) {
+            (Some(dir), Some(name)) => dir.join(name),
+            _ => wal_path.to_path_buf(),
+        }
+    }
 }
 
 /// The append lock of one or several WAL files. See the module
@@ -54,8 +120,26 @@ impl WalAppender {
         Self {
             tail: Mutex::new(Tail {
                 unsettled: BTreeMap::new(),
+                dir: None,
             }),
         }
+    }
+
+    /// The appender of the WALs in the canonical directory `dir`.
+    const fn in_dir(dir: PathBuf) -> Self {
+        Self {
+            tail: Mutex::new(Tail {
+                unsettled: BTreeMap::new(),
+                dir: Some(dir),
+            }),
+        }
+    }
+
+    /// Whether no file of this appender has anything to settle. Asked by
+    /// [`appender_for`] only of an appender nothing but the registry holds,
+    /// so its lock is free.
+    fn is_settled(&self) -> bool {
+        self.tail.lock().unsettled.is_empty()
     }
 
     /// Takes the append lock: the only way to append to a file this
@@ -91,6 +175,6 @@ pub(crate) struct WalTail<'a> {
 impl WalTail<'_> {
     /// Whether the file at `wal_path` refuses appends until it is settled.
     pub(crate) fn is_unsettled(&self, wal_path: &std::path::Path) -> bool {
-        self.tail.unsettled.contains_key(wal_path)
+        self.tail.unsettled.contains_key(&self.tail.key(wal_path))
     }
 }

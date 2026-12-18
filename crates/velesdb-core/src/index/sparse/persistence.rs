@@ -30,8 +30,8 @@ use super::persistence_generation::{
     active_snapshot, prepare_snapshot, publish_snapshot, SnapshotPaths, WalBase,
 };
 use super::persistence_wal::{
-    holds_an_entry, read_le_f32, read_le_u64, read_wal_generation, shared, sync_wal, wal_header,
-    wal_replay_for_generation,
+    appender_in, holds_an_entry, read_le_f32, read_le_u64, read_wal_generation, sync_wal,
+    wal_header, wal_replay_for_generation,
 };
 use super::types::PostingEntry;
 use crate::error::{Error, Result};
@@ -145,7 +145,7 @@ pub fn needs_compaction(dir: &Path, name: &str) -> bool {
 ///
 /// Returns an error if disk writes fail.
 pub fn compact_named(dir: &Path, name: &str, index: &SparseInvertedIndex) -> Result<()> {
-    compact_named_in(&mut shared().lock(), dir, name, index)
+    compact_named_in(&mut appender_in(dir).lock(), dir, name, index)
 }
 
 /// [`compact_named`] under the append lock the caller holds: a collection's,
@@ -172,7 +172,7 @@ pub(crate) fn compact_named_in(
 /// Returns an error if files exist but are corrupt.
 pub fn load_named_from_disk(dir: &Path, name: &str) -> Result<Option<SparseInvertedIndex>> {
     crate::validation::validate_sparse_index_name(name)?;
-    Ok(load_for_open(&mut shared().lock(), dir, name)?)
+    Ok(load_for_open(&mut appender_in(dir).lock(), dir, name)?)
 }
 
 /// Loads the index `name` of the collection directory `dir` for an open,
@@ -316,7 +316,7 @@ pub fn wal_path_for_name(dir: &Path, name: &str) -> std::path::PathBuf {
 ///
 /// Returns an error if disk writes fail or if an internal index invariant is violated.
 pub fn compact(dir: &Path, index: &SparseInvertedIndex) -> Result<()> {
-    compact_with_prefix(&mut shared().lock(), dir, "sparse", index)
+    compact_with_prefix(&mut appender_in(dir).lock(), dir, "sparse", index)
 }
 
 /// Compacts the in-memory index to disk using the given file prefix, under
@@ -594,7 +594,7 @@ impl Drop for PublicationFaultGuard {
 /// Returns an error if files exist but are corrupt.
 pub fn load_from_disk(dir: &Path) -> Result<Option<SparseInvertedIndex>> {
     Ok(load_from_disk_with_prefix(
-        &mut shared().lock(),
+        &mut appender_in(dir).lock(),
         dir,
         "sparse",
     )?)

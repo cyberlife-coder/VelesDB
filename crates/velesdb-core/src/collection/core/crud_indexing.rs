@@ -645,4 +645,4 @@ fn dropped_sparse_entries(
 /// `text_wal` held shared ([`Collection::text_wal_shared`]): the proof a
 /// BM25 change under a caller's guard asks for.
 pub(super) type TextWalShared<'a> =
-    crate::lock_audit::ReadGuard<'a, crate::index::wal_appender::WalAppender>;
+    crate::lock_audit::ReadGuard<'a, std::sync::Arc<crate::index::wal_appender::WalAppender>>;
