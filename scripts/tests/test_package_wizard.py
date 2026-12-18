@@ -10,6 +10,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 import zlib
 from pathlib import Path
 
@@ -152,6 +153,45 @@ class PackagePlanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(pkg.main(["--target", "x86_64-unknown-linux-gnu", "--out", d]), 0)
             self.assertEqual(list(Path(d).iterdir()), [])
+
+    def test_apply_builds_the_planned_target(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(pkg, "detect_target", return_value="x86_64-unknown-linux-gnu"), \
+                mock.patch.object(pkg, "build", side_effect=lambda *a: calls.append(a) or 0):
+            self.assertEqual(pkg.main(["--apply", "--version", "1.2.3", "--out", d]), 0)
+        self.assertEqual(calls, [("x86_64-unknown-linux-gnu", "1.2.3", Path(d))])
+
+    def test_apply_refuses_another_machine_s_target(self):
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(pkg, "detect_target", return_value="x86_64-unknown-linux-gnu"), \
+                mock.patch.object(pkg, "build") as build, mock.patch.object(sys, "stderr", err):
+            self.assertEqual(pkg.main(["--apply", "--target", "aarch64-apple-darwin", "--out", d]), 2)
+        build.assert_not_called()
+        self.assertIn("cannot build aarch64-apple-darwin on this machine", err.getvalue())
+
+    def test_source_refuses_a_bundle_that_does_not_run(self):
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(pkg, "build_source_bundle", return_value=Path(d) / "a.tar.gz"), \
+                mock.patch.object(pkg, "smoke_source_bundle", return_value="exit 1"), \
+                mock.patch.object(pkg, "write_sidecar") as sidecar, mock.patch.object(sys, "stderr", err):
+            self.assertEqual(pkg.main(["--source", "--version", "1.2.3", "--out", d]), 1)
+        sidecar.assert_not_called()
+        self.assertIn("source bundle REFUSED: exit 1", err.getvalue())
+
+    def test_source_names_a_bundle_that_runs(self):
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as d:
+            asset = Path(d) / "a.tar.gz"
+            with mock.patch.object(pkg, "build_source_bundle", return_value=asset) as bundle, \
+                    mock.patch.object(pkg, "smoke_source_bundle", return_value=None), \
+                    mock.patch.object(pkg, "write_sidecar", return_value=Path(d) / "a.tar.gz.sha256"), \
+                    mock.patch.object(sys, "stdout", out):
+                self.assertEqual(pkg.main(["--source", "--version", "1.2.3", "--out", d]), 0)
+            bundle.assert_called_once_with("1.2.3", Path(d))
+        self.assertIn(f"asset: {asset} (a.tar.gz.sha256, runs)", out.getvalue())
 
 
 
