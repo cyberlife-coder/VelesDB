@@ -118,7 +118,6 @@ class FloorTests(unittest.TestCase):
         ("doc_toml_header", "# Version: 8.1.0 or later\n"),
         ("doc_guide_version_header", "*Version 8.1.0 or later -- the legacy layout*\n"),
         ("memory_git_tag", "Requires velesdb-memory-v0.8.0 or later.\n"),
-        ("memory_git_tag", "Fetch it with `git checkout velesdb-memory-v0.8.0` or later.\n"),
     )
 
     def test_the_bumper_leaves_a_floor_at_any_version(self):

@@ -60,9 +60,16 @@ the number of places it changed:
   a stamp's shape is read otherwise: see "Stamp shapes" below. An install
   command in code is read as a command, token by token
   ([`scripts/doc_install_pins.py`](../../scripts/doc_install_pins.py)): every
-  requirement it pins (`velesdb[all]==X`, a second package), the crate
-  version `--version` gives a workspace crate, the tag of each declared
-  image a container pull or run names. A minimum or a history
+  requirement it pins (`velesdb[all]==X`, a second package, `X.post1` and
+  `X+local` compared whole), each `crate@X` of `cargo install`, `binstall`
+  or `add`, the crate version `--version` gives the crates of one train,
+  each `@wiscale/<package>@X` of `npm install`, the tag of each declared
+  image a container pull or run names (`X.Y.Z`, or the `X.Y` release line
+  read as a prefix and written at its precision; a `-suffix` is kept).
+  `check-version-sync.py` reads the `X.Y.Z` tags only. A command continues
+  across a `\` before LF or CRLF, a fence may open in a blockquote or a
+  list item, and the floor grammar of a stamp or a pin stops at the closing
+  backtick of its code. A minimum or a history
   above the current version of its train names a release that has not run:
   the guard flags it as false. A page therefore cannot announce an upcoming
   minimum (`requires X.Y.Z or later`) or an upcoming feature (`introduced in

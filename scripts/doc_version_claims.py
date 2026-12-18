@@ -71,11 +71,13 @@ HISTORICAL_VERSION_CONTEXT_RE = re.compile(
 # for the version in its sentence; the marks of code and bold around it, a
 # package scope before it, brackets and `X+` after it are the page's
 # formatting. `or higher-level` is no floor.
-MINIMUM_VERSION_RE = re.compile(
-    r"(?:\bat\s+least|>=|≥)[\s`*_]*(?:@[\w-]+/)?\0"
-    r"|\0[`*_]*(?:\+(?![\w.])|\s*\(?or\s+(?:later|newer|above|higher)(?![\w-]))",
-    re.IGNORECASE,
-)
+FLOOR_BEFORE = r"(?:\bat\s+least|>=|≥)[\s`*_]*(?:@[\w-]+/)?\0"
+FLOOR_AFTER = r"(?:\+(?![\w.])|\s*\(?or\s+(?:later|newer|above|higher)(?![\w-]))"
+MINIMUM_VERSION_RE = re.compile(FLOOR_BEFORE + r"|\0[`*_]*" + FLOOR_AFTER, re.IGNORECASE)
+#: The floor of a stamp or a pin: its grammar never crosses a closing
+#: backtick, since the code a reader copies ends there (`` `pip install
+#: velesdb==X` or later `` pins X; review r11 N2).
+STAMP_FLOOR_RE = re.compile(FLOOR_BEFORE + r"|\0[*_]*" + FLOOR_AFTER, re.IGNORECASE)
 
 # Sentence and paragraph boundaries, used to scope the search above. A version
 # number is `1.2.3`, never `1. 2. 3`, so a sentence break cannot fall inside
@@ -197,7 +199,7 @@ def _line_of_span(text: str, start: int, end: int) -> "tuple[str, str]":
 def is_floor(text: str, start: int, end: int) -> bool:
     """Whether the version at `text[start:end]` is stated as a floor, by the grammar right at it."""
     before, after = _line_of_span(text, start, end)
-    return MINIMUM_VERSION_RE.search(f"{before}\0{after}") is not None
+    return STAMP_FLOOR_RE.search(f"{before}\0{after}") is not None
 
 
 def _markers(text: str, position: int) -> "list[int]":

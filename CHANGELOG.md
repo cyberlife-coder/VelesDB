@@ -1732,13 +1732,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sweeps, in a fenced block or an inline code span, rewritten by the
   release. The command is read as the shell reads it, token by token
   (`scripts/doc_install_pins.py`): `pip`, `python -m pip`, `uv pip`,
-  `pipx`, `uv add` and `uv tool install` with a quoted requirement, extras
-  (`velesdb[server]==X.Y.Z`), flags or a second package; `cargo install`
-  with `crate@X.Y.Z`, or `--version` anywhere when every crate it installs
-  is a workspace crate; `docker` or `podman` `pull`/`run` (`container run`
-  too) of a declared image, matched by its exact name. A `~=` or `>=`
-  specifier is a floor, not a pin. A test holds that no page outside the
-  sweep pins an install command.
+  `pipx`, `uv add` and `uv tool install` (`pkg@X.Y.Z` too) with a quoted
+  requirement, extras (`velesdb[server]==X.Y.Z`), flags or a second
+  package, a post-release or local label (`X.Y.Z.post1`, `X.Y.Z+local`)
+  compared as part of the version; `cargo install`, `cargo binstall` and
+  `cargo add` with `crate@X.Y.Z`, or `--version` anywhere when every crate
+  it names is of one train; `npm install @wiscale/<package>@X.Y.Z`;
+  `docker` or `podman` `pull`/`run` (`container run` too) of a declared
+  image, matched by its exact name, at `X.Y.Z` or at its `X.Y` release
+  line (read as a prefix, written at its precision), a suffix such as
+  `-alpine` kept. A command continues across a `\` before LF or CRLF, and
+  a fence may open in a blockquote or a list item. A `~=` or `>=`
+  specifier is a floor, not a pin, and the floor grammar of a stamp or a
+  pin stops at the closing backtick of its code: `` `pip install
+  velesdb==X.Y.Z` or later `` pins X.Y.Z. A test holds that no page outside
+  the sweep pins an install command.
 - **A line in a stamp's shape is current whatever words surround it**
   (tooling, 2026-12-18). Whether such a line was history was inferred from
   the words around it, and each reading failed somewhere: a sentence beside

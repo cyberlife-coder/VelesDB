@@ -10,29 +10,35 @@ pattern over its text. What it reads, exactly:
 
 * a Python install: `pip install`, `pip3 install`, `python -m pip install`
   (`python3`, `python3.X`), `uv pip install`, `pipx install`, `uv add` and
-  `uv tool install`. Each requirement `<package>[extras]==X` (or `===X`) it
-  names is a pin, whatever its position and whatever options stand before
-  it. `~=X`, `>=X` and any other specifier is a floor or a range, not a pin,
-  and is not read;
-* a crate install, `cargo install` or `cargo add`: `<crate>@X` for each
-  crate of a train it names, and `--version X` (or `--version=X`, `--vers`)
-  only when every crate it names is a crate of one train. The crates are
-  its words less its options and their values (`--features velesdb-core`
-  names no crate);
+  `uv tool install`. Each requirement `<package>[extras]==X` (or `===X`, and
+  `<package>@X` for `uv tool install`) it names is a pin, whatever its
+  position and whatever options stand before it; a post-, dev- or
+  pre-release and a local label (`X.post1`, `X+local`) are part of the
+  version, compared whole. `~=X`, `>=X` and any other specifier is a floor
+  or a range, not a pin, and is not read;
+* a crate install, `cargo install`, `cargo binstall` or `cargo add`:
+  `<crate>@X` for each crate of a train it names, and `--version X` (or
+  `--version=X`, `--vers`) only when every crate it names is a crate of one
+  train. The crates are its words less its options and their values
+  (`--features velesdb-core` names no crate);
 * an npm install, `npm install` (`npm i`, `npm add`): `@wiscale/<package>@X`;
 * a container pull or run (`docker` or `podman`, `pull` or `run`, with
   `container` or `image` before it): the tag of each image of `IMAGES` it
-  names, matched by its exact name.
+  names, matched by its exact name: `X.Y.Z`, or the `X.Y` release line,
+  which agrees with every release it is a prefix of (`Pin.exact` is False);
+  a suffix after it (`-alpine`) is kept by the release.
 
 The train of a pin is its package's: `velesdb-memory`, its Node addon
 `velesdb-node` and the npm `@wiscale/velesdb-memory-node` version with the
 memory crate (`MEMORY`); every other package whose name holds `velesdb`, and
 the images, with the workspace (`WORKSPACE`). A command runs to the end of
-its line, across a trailing `\\`, and stops at `;`, `&`, `|`, a backtick or a
-`#` comment. Not read: a requirement split around its `==` (`velesdb == X`),
-a command built from variables, a requirements file, an install command
-outside code, and an image under another name (a local build tagged
-`velesdb:X`, a mirror).
+its line, across a trailing `\\` (before LF or CRLF), and stops at `;`, `&`,
+`|`, a backtick or a `#` comment. A fence may open in a blockquote or a list
+item. Text after the closing backtick of a command is not read: `` `pip
+install velesdb==X` or later `` pins X. Not read: a requirement split
+around its `==` (`velesdb == X`), a command built from variables, a
+requirements file, an install command outside code, and an image under
+another name (a local build tagged `velesdb:X`, a mirror).
 """
 
 from __future__ import annotations
@@ -46,20 +52,26 @@ from typing import Iterator, NamedTuple, Sequence
 WORKSPACE, MEMORY = "velesdb-core", "velesdb-memory"
 COMMAND_RE = re.compile(
     r"(?<![\w./-])(?:"
-    r"(?P<pip>(?:python(?:3(?:\.\d+)?)?\s+-m\s+|uv\s+)?pip3?\s+install|pipx\s+install|uv\s+(?:add|tool\s+install))"
-    r"|(?P<crate>cargo\s+(?:install|add))"
+    r"(?P<tool>uv\s+tool\s+install)"
+    r"|(?P<pip>(?:python(?:3(?:\.\d+)?)?\s+-m\s+|uv\s+)?pip3?\s+install|pipx\s+install|uv\s+add)"
+    r"|(?P<crate>cargo\s+(?:install|add|binstall))"
     r"|(?P<npm>npm\s+(?:install|i|add))"
     r"|(?P<image>(?:docker|podman)\s+(?:(?:container|image)\s+)?(?:pull|run))"
     r")(?![\w-])"
 )
 #: The rest of a command: up to the end of its line (a `\` continues it), a
 #: separator, a backtick, or a `#` that opens a comment.
-REST_RE = re.compile(r"(?:\\\n|[^\n;&|`#]|(?<=\S)#)*")
+REST_RE = re.compile(r"(?:\\\r?\n|[^\n;&|`#]|(?<=\S)#)*")
 #: One word, its quotes kept: they are taken off by `shlex`.
 WORD_RE = re.compile(r"(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"'\\])+")
 VERSION = r"(\d+\.\d+\.\d+)"
 PACKAGE = r"[\w.-]*velesdb(?![\w.-]*memory)[\w.-]*"
-REQUIREMENT_RE = re.compile(r"(?i)" + PACKAGE + r"(?:\[[^\]]*\])?===?" + VERSION)
+#: A Python version a requirement pins: a post-, dev- or pre-release and a
+#: local label are part of it, compared whole and written over by the release.
+PYTHON_VERSION = r"(\d+\.\d+\.\d+(?:\.?(?:post|dev|a|b|rc)\d+)*(?:\+[\w.]+)?)"
+REQUIREMENT_RE = re.compile(r"(?i)" + PACKAGE + r"(?:\[[^\]]*\])?===?" + PYTHON_VERSION)
+#: `uv tool install` also takes `<package>@X`.
+TOOL_REQUIREMENT_RE = re.compile(r"(?i)" + PACKAGE + r"(?:\[[^\]]*\])?(?:===?|@)" + PYTHON_VERSION)
 CRATE_RE = re.compile(r"(?P<name>velesdb-[\w-]+|tauri-plugin-velesdb)(?:@" + VERSION + r")?")
 #: The crates and the npm packages that version with the memory crate.
 MEMORY_PACKAGES = frozenset({"velesdb-memory", "velesdb-node", "velesdb-memory-node"})
@@ -67,7 +79,11 @@ NPM_RE = re.compile(r"@wiscale/(?P<name>[\w.-]*velesdb[\w.-]*)@" + VERSION)
 VERSION_OPTION_RE = re.compile(r"--vers(?:ion)?(?:=" + VERSION + r")?")
 #: The images the workspace publishes or is pulled as, by their exact name.
 IMAGES = ("ghcr.io/cyberlife-coder/velesdb", "velesdb/velesdb", "docker.io/velesdb/velesdb")
-IMAGE_RE = re.compile("(?:" + "|".join(re.escape(image) for image in IMAGES) + "):" + VERSION)
+#: An image tag: the release (`X.Y.Z`) or its `X.Y` line, and a suffix
+#: (`-alpine`) the release keeps.
+IMAGE_RE = re.compile(
+    "(?:" + "|".join(re.escape(image) for image in IMAGES) + r"):(\d+\.\d+(?:\.\d+)?)(?:-[\w.-]+)?"
+)
 #: The options of `cargo install` that take the next word as their value.
 CARGO_VALUE_OPTIONS = frozenset(
     {"--version", "--vers", "--features", "-F", "--git", "--branch", "--tag", "--rev", "--path", "--root",
@@ -96,6 +112,9 @@ class Pin:
         self._text = text
         self._spans = ((word.start, word.end), (version_start, version_start + len(version)))
         self.train = train
+        #: False for a tag that names a release line (`8.2`): it agrees with
+        #: every release it is a prefix of.
+        self.exact = version.count(".") >= 2
         #: The kind of command that pins it: `pip`, `crate`, `npm` or `image`.
         self.kind = ""
 
@@ -114,7 +133,12 @@ class Pin:
 
 
 #: A fenced code block, from its fence to the closing one (or the page's end).
-FENCE_RE = re.compile(r"(?ms)^[ \t]*(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t]*(?P=fence)[ \t]*$|\Z)")
+#: It may open in a blockquote or a list item (`> `, `- `, `1. `), and its
+#: line ends may be CRLF.
+FENCE_RE = re.compile(
+    r"(?ms)^[ \t]*(?:>[ \t]*)*(?:(?:[-*+]|\d+[.)])[ \t]+)?(?P<fence>`{3,}|~{3,})[^\n]*\n"
+    r".*?(?:^[ \t>]*(?P=fence)[ \t]*\r?$|\Z)"
+)
 #: An inline code span on one line.
 INLINE_CODE_RE = re.compile(r"(?<!`)(?P<ticks>`+)(?!`)[^\n]+?(?<!`)(?P=ticks)(?!`)")
 
@@ -155,11 +179,15 @@ def _pin(text: str, word: Word, version: str, train: str = WORKSPACE) -> Pin:
     return Pin(text, word, word.start + raw.rindex(version), version, train)
 
 
-def _requirements(text: str, words: "list[Word]") -> "Iterator[Pin]":
+def _requirements(text: str, words: "list[Word]", pattern: "re.Pattern[str]" = REQUIREMENT_RE) -> "Iterator[Pin]":
     for word in words:
-        m = REQUIREMENT_RE.fullmatch(word.value)
+        m = pattern.fullmatch(word.value)
         if m and not word.value.startswith("-"):
             yield _pin(text, word, m.group(1))
+
+
+def _tool(text: str, words: "list[Word]") -> "Iterator[Pin]":
+    return _requirements(text, words, TOOL_REQUIREMENT_RE)
 
 
 def _crate_option(text: str, words: "list[Word]", train: str) -> "Iterator[Pin]":
@@ -214,7 +242,7 @@ def _images(text: str, words: "list[Word]") -> "Iterator[Pin]":
             yield _pin(text, word, m.group(1))
 
 
-READERS = {"pip": _requirements, "crate": _crates, "npm": _npm, "image": _images}
+READERS = {"pip": _requirements, "tool": _tool, "crate": _crates, "npm": _npm, "image": _images}
 
 
 def install_pins(text: str, script: bool = False) -> "list[Pin]":

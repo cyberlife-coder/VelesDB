@@ -385,12 +385,14 @@ def _current_version(shape: "str | doc_version_claims.StampShape", text: str) ->
 
 def _read_pins(path: Path, kind: str, script: bool = False) -> str:
     """The version every current workspace pin of one kind of install command
-    carries (`doc_install_pins`), `/`-joined when they disagree."""
+    carries (`doc_install_pins`), `/`-joined when they disagree. A tag of a
+    release line (`:8.2`) names no release: the docs freshness guard reads it
+    as a prefix, and the bumper writes it at its precision."""
     text = path.read_text(encoding="utf-8")
     found = list(dict.fromkeys(
         pin.group("version")
         for pin in doc_version_claims.install_pins(text, script)
-        if pin.kind == kind and pin.train == doc_version_claims.WORKSPACE and doc_version_claims.stamp_is_current(text, pin)
+        if pin.kind == kind and pin.train == doc_version_claims.WORKSPACE and pin.exact and doc_version_claims.stamp_is_current(text, pin)
     ))
     if not found:
         raise RuntimeError(f"No pinned `{kind}` install command in {path}")
