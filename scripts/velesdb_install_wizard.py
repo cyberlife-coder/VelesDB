@@ -51,6 +51,7 @@ else:
     import fcntl
 
 import wizard_embedder
+import wizard_mcp_config
 import wizard_release
 
 DEFAULT_STORE = Path.home() / ".velesdb-memory"
@@ -228,11 +229,22 @@ def _detected_harness(harness: dict, home: Path, scan_cli: bool) -> "dict | None
         "skills": harness["skills"],
         "installed": installed,
         "config": str(config_path) if config_path else None,
-        "velesdb_memory_entry": read_mcp_entry(harness["kind"], claude_json or config_path),
+        **_entry_fields(harness["kind"], claude_json or config_path),
     }
     if claude_json is not None:
         entry["claude_json"] = str(claude_json)
     return entry
+
+
+def _entry_fields(kind: str, config_path: "Path | None") -> dict:
+    """The existing velesdb-memory entry ('stdio' | 'http' | None), or the
+    reason the config is unreadable: such a harness is refused, never planned
+    as absent."""
+    try:
+        entry = wizard_mcp_config.read_entry(kind, config_path)
+    except wizard_mcp_config.Unreadable as e:
+        return {"velesdb_memory_entry": None, "config_error": str(e)}
+    return {"velesdb_memory_entry": entry.mode, "config_error": None}
 
 
 def _cli_on_path(harness: dict) -> bool:
@@ -245,131 +257,6 @@ def _claude_json(harness: dict, home: Path) -> "Path | None":
     file: asking the CLI would answer for the account running it, whatever HOME
     was given, and run a program."""
     return _expand("~/.claude.json", home) if harness["kind"] == "claude-cli" else None
-
-
-def _read_text(path: Path) -> str:
-    """Read a config file tolerating a UTF-8 BOM (Windows editors add one)."""
-    return path.read_text(encoding="utf-8-sig")
-
-
-def _toml_section(text: str, header: str) -> "list[str] | None":
-    """Return the body lines of a TOML table section (until the next line
-    starting with '['), or None if absent. Line-scan: no tomllib dependency."""
-    lines = text.splitlines()
-    start = None
-    for i, ln in enumerate(lines):
-        if ln.strip() == header:
-            start = i
-            break
-    if start is None:
-        return None
-    body = []
-    for ln in lines[start + 1:]:
-        if ln.startswith("["):
-            break
-        body.append(ln)
-    return body
-
-
-def _toml_entry_mode(body: "list[str]") -> "str | None":
-    """'http' if the section sets url=, 'stdio' if command=, else None."""
-    has_url = has_cmd = False
-    for ln in body:
-        stripped = ln.strip()
-        if stripped.startswith("url"):
-            has_url = True
-        elif stripped.startswith("command"):
-            has_cmd = True
-    if has_url:
-        return "http"
-    if has_cmd:
-        return "stdio"
-    return None
-
-
-def read_mcp_entry(kind: str, config_path: Path | None) -> str | None:
-    """Return 'stdio' | 'http' | None for an existing velesdb-memory entry in
-    CONFIG_PATH, read the way a harness of KIND lays its config out."""
-    reader = _ENTRY_READERS.get(kind)
-    if reader is None or config_path is None or not config_path.exists():
-        return None
-    try:
-        return reader(config_path)
-    except (OSError, ValueError):  # unreadable, undecodable or malformed: no entry
-        return None
-
-
-def _json_entry(config_path: Path, section: str) -> "dict | None":
-    """The velesdb-memory object under the top-level SECTION of a JSON config,
-    or None when the file, the section or the entry is missing or not an
-    object."""
-    try:
-        data = json.loads(_read_text(config_path))
-    except (OSError, ValueError):
-        return None
-    servers = data.get(section) if isinstance(data, dict) else None
-    entry = servers.get("velesdb-memory") if isinstance(servers, dict) else None
-    return entry if isinstance(entry, dict) else None
-
-
-def _url_or_command(entry: "dict | None") -> "str | None":
-    if entry is None:
-        return None
-    return "http" if "url" in entry else "stdio" if "command" in entry else None
-
-
-def _mcp_servers_mode(config_path: Path) -> "str | None":
-    """`mcpServers` layout: Cursor, Windsurf, Devin, and the user scope of
-    Claude Code's ~/.claude.json (a project's own servers sit under
-    `projects`, not here)."""
-    return _url_or_command(_json_entry(config_path, "mcpServers"))
-
-
-def _zed_mode(config_path: Path) -> "str | None":
-    entry = _json_entry(config_path, "context_servers")
-    if entry is None:
-        return None
-    if "url" in entry:
-        return "http"
-    return "stdio" if "command" in entry or "path" in entry else None
-
-
-def _opencode_mode(config_path: Path) -> "str | None":
-    entry = _json_entry(config_path, "mcp")
-    if entry is None:
-        return None
-    if entry.get("type") == "remote" or "url" in entry:
-        return "http"
-    return "stdio" if entry.get("type") == "local" or "command" in entry else None
-
-
-def _codex_mode(config_path: Path) -> "str | None":
-    body = _toml_section(_read_text(config_path), "[mcp_servers.velesdb-memory]")
-    return _toml_entry_mode(body) if body is not None else None
-
-
-def _vibe_mode(config_path: Path) -> "str | None":
-    """The inline table that names velesdb-memory in Vibe's TOML."""
-    text = _read_text(config_path)
-    marker = text.find('name = "velesdb-memory"')
-    start = text.rfind("{", 0, marker) if marker != -1 else -1
-    end = text.find("}", marker) if marker != -1 else -1
-    if start == -1 or end == -1:
-        return None
-    obj = text[start:end]
-    return "http" if "url" in obj else "stdio" if "command" in obj else None
-
-
-#: How each harness kind's config is read for an existing entry.
-_ENTRY_READERS = {
-    "claude-cli": _mcp_servers_mode,
-    "mcp-json": _mcp_servers_mode,
-    "devin-envelope": _mcp_servers_mode,
-    "codex-toml": _codex_mode,
-    "vibe-toml": _vibe_mode,
-    "zed-context-servers": _zed_mode,
-    "opencode-mcp": _opencode_mode,
-}
 
 
 def detect_lock(store: Path) -> dict:
@@ -524,16 +411,7 @@ def build_plan(home: Path, store: Path, mode: str | None, port: int, scan_cli: b
     profile = wizard_embedder.read_store(store)
     chosen = wizard_embedder.describe(wizard_embedder.select_embedder(*embedder, profile, url=ollama_url), profile)
     actions += _embedder_actions(chosen)
-    for h in harnesses:
-        if not h["installed"]:
-            continue
-        current = h["velesdb_memory_entry"]
-        target = "http" if proposed == "daemon" else "stdio"
-        # a stdio entry carries the embedder in its env, so it is rewritten too
-        if current != target or target == "stdio":
-            actions.append(
-                {"step": "wire", "harness": h["name"], "from": current or "absent", "to": target}
-            )
+    actions += _harness_actions(harnesses, "http" if proposed == "daemon" else "stdio")
     return {
         "platform": plat,
         "store": str(store),
@@ -544,6 +422,21 @@ def build_plan(home: Path, store: Path, mode: str | None, port: int, scan_cli: b
         "embedder": chosen,
         "actions": actions,
     }
+
+
+def _harness_actions(harnesses: "list[dict]", target: str) -> "list[dict]":
+    """A wire action per installed harness that needs one, and a refusal for
+    each whose config is unreadable: apply then changes nothing at all."""
+    actions = []
+    for h in (h for h in harnesses if h["installed"]):
+        current = h["velesdb_memory_entry"]
+        if h.get("config_error"):
+            actions.append({"step": "refuse", "harness": h["name"],
+                            "detail": f"{h['config_error']} — nothing is applied until it is fixed"})
+        # a stdio entry carries the embedder in its env, so it is rewritten too
+        elif current != target or target == "stdio":
+            actions.append({"step": "wire", "harness": h["name"], "from": current or "absent", "to": target})
+    return actions
 
 
 def _embedder_actions(chosen: dict) -> list[dict]:
@@ -574,31 +467,49 @@ def _embedder_line(plan: dict) -> str:
     return f"{e['backend']}/{e['model']} ({dim}) — store : {stored} → {e['verdict']}"
 
 
+def _lock_holder_label(lock: dict, unknown: str) -> str:
+    return f"pid {lock['holder_pid']} ({lock['holder_cmd']})" if lock["holder_pid"] else unknown
+
+
+def _entry_label(harness: dict) -> str:
+    if harness.get("config_error"):
+        return "unreadable"
+    return harness["velesdb_memory_entry"] or "absent"
+
+
+def _action_line(action: dict) -> str:
+    line = f"{action['step']}: {action.get('harness', action.get('detail', ''))}"
+    if action.get("from"):
+        line += f" {action['from']}->{action['to']}"
+    elif action.get("harness") and action.get("detail"):
+        line += f" — {action['detail']}"
+    return line.strip()
+
+
+def _print_harnesses(plan: dict) -> None:
+    installed = [h for h in plan["harnesses"] if h["installed"]]
+    for h in installed:
+        print(f"  - {h['name']}: velesdb-memory = {_entry_label(h)}" + (f" ({h['config']})" if h["config"] else ""))
+    if not installed:
+        print("  (aucun)")
+
+
 def print_plan(plan: dict) -> None:
     p = plan["platform"]
     print(f"Platform: {p['os']}/{p['arch']}")
     print(f"Store:    {plan['store']}")
     lock = plan["lock"]
     if lock["locked"]:
-        holder = f"pid {lock['holder_pid']} ({lock['holder_cmd']})" if lock["holder_pid"] else "unknown pid"
-        print(f"Lock:     HELD by {holder} — a live process owns the store (VELES-031)")
+        print(f"Lock:     HELD by {_lock_holder_label(lock, 'unknown pid')} — a live process owns the store (VELES-031)")
     else:
         print("Lock:     free")
     print(f"Mode proposé: {plan['proposed_mode']}")
     print(f"Embeddings: {_embedder_line(plan)}")
     print("Harnais détectés:")
-    for h in plan["harnesses"]:
-        if h["installed"]:
-            entry = h["velesdb_memory_entry"] or "absent"
-            print(f"  - {h['name']}: velesdb-memory = {entry}" + (f" ({h['config']})" if h["config"] else ""))
-    if not any(h["installed"] for h in plan["harnesses"]):
-        print("  (aucun)")
+    _print_harnesses(plan)
     print("Actions prévues:")
     for a in plan["actions"]:
-        line = f"  - {a['step']}: {a.get('harness', a.get('detail', ''))}"
-        if a.get("from"):
-            line += f" {a['from']}->{a['to']}"
-        print(line.strip())
+        print(f"  - {_action_line(a)}")
     if not plan["actions"]:
         print("  (aucune — déjà à jour)")
 
@@ -794,7 +705,7 @@ def _atomic_write_text(path: Path, rendered: str, dry: bool, kind: str = "json")
 
 def _validate_written(path: Path, kind: str) -> "str | None":
     try:
-        text = _read_text(path)
+        text = wizard_mcp_config.read_text(path)
         if kind == "json":
             json.loads(text)
         elif kind == "toml":
@@ -807,20 +718,17 @@ def _validate_written(path: Path, kind: str) -> "str | None":
     return None
 
 
-def write_json_atomic(path: Path, mutate, dry: bool = True) -> bool:
+def write_json_atomic(path: Path, mutate, dry: bool = True, section: str = "mcpServers") -> bool:
     """Backup + tmp-write + rename + validate. Never destroys the existing
-    file: a backup `<name>.bak.<ns>` is kept; malformed pre-existing JSON is
-    refused untouched; the JSON root must be an object."""
-    original = _read_text(path) if path.exists() else "{}"
+    file: a backup `<name>.bak.<ns>` is kept; a config the reader refuses
+    (wizard_mcp_config.json_config: SECTION must be an object) is left
+    untouched."""
     try:
-        data = json.loads(original)
-    except json.JSONDecodeError:
-        print(f"  [!] {path} is not valid JSON — refusing to touch it (fix it by hand)", file=sys.stderr)
+        data = wizard_mcp_config.json_config(path, section)
+    except wizard_mcp_config.Unreadable as e:
+        print(f"  [!] {e} — refusing to touch it (fix it by hand)", file=sys.stderr)
         return False
-    if not isinstance(data, dict):
-        print(f"  [!] {path} is valid JSON but not an object — refusing to touch it", file=sys.stderr)
-        return False
-    mutated = mutate(json.loads(original))
+    mutated = mutate(data)
     if not isinstance(mutated, dict):
         return False
     rendered = json.dumps(mutated, indent=2, ensure_ascii=False) + "\n"
@@ -871,9 +779,11 @@ def _opencode_stdio_entry(bin_path: str, env: "dict[str, str]", old: object = No
 
 
 def _claude_stdio_entry(harness: dict) -> dict:
-    """The user-scope stdio entry `claude mcp add` wrote, from ~/.claude.json."""
+    """The user-scope stdio entry `claude mcp add` wrote, from ~/.claude.json.
+    Raises wizard_mcp_config.Unreadable."""
     claude_json = Path(harness.get("claude_json") or Path.home() / ".claude.json")
-    return _stdio_part(_json_entry(claude_json, "mcpServers"))
+    servers = wizard_mcp_config.json_config(claude_json, "mcpServers").get("mcpServers", {})
+    return _stdio_part(servers.get(wizard_mcp_config.SERVER))
 
 
 def _toml_table(text: str) -> dict:
@@ -904,65 +814,99 @@ def _run_cli(cmd: "list[str]") -> "subprocess.CompletedProcess":
 def wire_harness(harness: dict, mode: str, bin_path: "str | None", port: int, env: "dict[str, str]",
                  dry: bool = True) -> str:
     """Wire one harness to the chosen mode; `env` is a stdio entry's
-    environment (see server_env). Returns a status string."""
+    environment (see server_env). Returns a status string. A config the
+    reader refuses is never written: apply_plan refuses the whole plan before
+    any step, so this is the writers' own line of defense."""
+    try:
+        return _wire_harness(harness, mode, bin_path, port, env, dry)
+    except wizard_mcp_config.Unreadable as e:
+        return f"{harness['name']}: REFUSED — {e} — config untouched"
+
+
+def _wire_harness(harness: dict, mode: str, bin_path: "str | None", port: int, env: "dict[str, str]",
+                  dry: bool) -> str:
     kind = harness["kind"]
     name = harness["name"]
     target = "http" if mode == "daemon" else "stdio"
-    if target == "stdio" and (bin_path is None or not Path(bin_path).exists()):
+    if target == "stdio" and not _on_disk(bin_path):
         return f"{name}: REFUSED — no velesdb-memory binary on disk (the binary step failed)"
     if kind == "claude-cli":
-        if shutil.which("claude") is None:
-            return f"{name}: claude CLI not found — skipped"
-        if dry:
-            return f"{name}: would run `claude mcp add --transport {target} --scope user velesdb-memory`"
-        old = _claude_stdio_entry(harness)
-        _run_cli(["claude", "mcp", "remove", "velesdb-memory", "-s", "user"])
-        cmd = ["claude", "mcp", "add", "--scope", "user", "velesdb-memory"]
-        if target == "http":
-            cmd += ["--transport", "http", f"https://127.0.0.1:{port}/mcp"]
-        else:
-            merged = merge_env(old.get("env"), env)
-            cmd += [arg for key, value in merged.items() for arg in ("--env", f"{key}={value}")]
-            args = old.get("args") if isinstance(old.get("args"), list) else []
-            cmd += ["--", str(bin_path), *map(str, args)]
-        r = _run_cli(cmd)
-        return f"{name}: {'wired ' + target if r.returncode == 0 else 'FAILED: ' + (r.stderr or '').strip()}"
-
-    # file-based configs
+        return _wire_claude(harness, target, str(bin_path), port, env, dry)
     config = harness.get("config")
     if not config:
         return f"{name}: no config file found — skipped"
-    path = Path(config)
-
     if kind == "codex-toml":
-        return wire_codex_toml(path, target, str(bin_path), port, env, dry)
+        return wire_codex_toml(Path(config), target, str(bin_path), port, env, dry)
     if kind == "vibe-toml":
-        return wire_vibe_toml(path, target, str(bin_path), port, env, dry)
+        return wire_vibe_toml(Path(config), target, str(bin_path), port, env, dry)
+    return _wire_json(harness, Path(config), target,
+                      lambda old: _json_entry_for(kind, target, str(bin_path), port, env, old), dry)
+
+
+def _on_disk(bin_path: "str | None") -> bool:
+    return bin_path is not None and Path(bin_path).exists()
+
+
+def _wire_claude(harness: dict, target: str, bin_path: str, port: int, env: "dict[str, str]", dry: bool) -> str:
+    """Claude Code is wired through its CLI, in the user scope."""
+    name = harness["name"]
+    if shutil.which("claude") is None:
+        return f"{name}: claude CLI not found — skipped"
+    if dry:
+        return f"{name}: would run `claude mcp add --transport {target} --scope user velesdb-memory`"
+    old = _claude_stdio_entry(harness)
+    _run_cli(["claude", "mcp", "remove", "velesdb-memory", "-s", "user"])
+    cmd = ["claude", "mcp", "add", "--scope", "user", "velesdb-memory"]
+    if target == "http":
+        cmd += ["--transport", "http", f"https://127.0.0.1:{port}/mcp"]
+    else:
+        cmd += _claude_stdio_args(old, bin_path, env)
+    r = _run_cli(cmd)
+    return f"{name}: {'wired ' + target if r.returncode == 0 else 'FAILED: ' + (r.stderr or '').strip()}"
+
+
+def _claude_stdio_args(old: dict, bin_path: str, env: "dict[str, str]") -> "list[str]":
+    """`--env` pairs and the command, keeping the user's variables and args."""
+    merged = merge_env(old.get("env"), env)
+    args = old.get("args") if isinstance(old.get("args"), list) else []
+    return [*(arg for key, value in merged.items() for arg in ("--env", f"{key}={value}")),
+            "--", bin_path, *map(str, args)]
+
+
+#: The velesdb-memory entry each JSON layout gets: http(port), stdio(bin, env, old).
+_JSON_HTTP_ENTRY: "dict[str, Callable[[int], dict]]" = {
+    "mcp-json": _http_entry,
+    "devin-envelope": _http_entry,
+    "zed-context-servers": lambda port: {"url": f"https://127.0.0.1:{port}/mcp"},
+    "opencode-mcp": lambda port: {"type": "remote", "url": f"https://127.0.0.1:{port}/mcp"},
+}
+_JSON_STDIO_ENTRY: "dict[str, Callable[..., dict]]" = {
+    "mcp-json": _stdio_entry,
+    "devin-envelope": _stdio_entry,
+    "zed-context-servers": _zed_stdio_entry,
+    "opencode-mcp": _opencode_stdio_entry,
+}
+
+
+def _json_entry_for(kind: str, target: str, bin_path: str, port: int, env: "dict[str, str]",
+                    old: object) -> dict:
+    if target == "http":
+        return _JSON_HTTP_ENTRY[kind](port)
+    return _JSON_STDIO_ENTRY[kind](bin_path, env, old)
+
+
+def _wire_json(harness: dict, path: Path, target: str, new_entry: "Callable[[object], dict]", dry: bool) -> str:
+    """Replace the entry in place: a stdio entry is overwritten, never duplicated."""
+    section = wizard_mcp_config.JSON_LAYOUTS[harness["kind"]].section
 
     def mutate(data: dict) -> dict:
-        if kind in ("mcp-json", "devin-envelope"):
-            servers = data.setdefault("mcpServers", {})
-            # replace in place: the stdio entry is overwritten, never duplicated
-            old = servers.get("velesdb-memory")
-            servers["velesdb-memory"] = _http_entry(port) if target == "http" else _stdio_entry(str(bin_path), env, old)
-        elif kind == "zed-context-servers":
-            servers = data.setdefault("context_servers", {})
-            servers["velesdb-memory"] = (
-                {"url": f"https://127.0.0.1:{port}/mcp"} if target == "http"
-                else _zed_stdio_entry(str(bin_path), env, servers.get("velesdb-memory"))
-            )
-        elif kind == "opencode-mcp":
-            servers = data.setdefault("mcp", {})
-            servers["velesdb-memory"] = (
-                {"type": "remote", "url": f"https://127.0.0.1:{port}/mcp"} if target == "http"
-                else _opencode_stdio_entry(str(bin_path), env, servers.get("velesdb-memory"))
-            )
+        servers = data.setdefault(section, {})
+        servers[wizard_mcp_config.SERVER] = new_entry(servers.get(wizard_mcp_config.SERVER))
         return data
 
-    ok = write_json_atomic(path, mutate, dry=dry)
-    if not ok:
-        return f"{name}: REFUSED (see warning) — config untouched"
-    return f"{name}: wired {target} ({path})"
+    if not write_json_atomic(path, mutate, dry=dry, section=section):
+        return f"{harness['name']}: REFUSED (see warning) — config untouched"
+    return f"{harness['name']}: wired {target} ({path})"
 
 
 def _toml_escape(value: str) -> str:
@@ -1002,16 +946,17 @@ def _replace_toml_section(text: str, header: str, new_body_lines: "list[str]") -
 
 
 def wire_codex_toml(path: Path, target: str, bin_path: str, port: int, env: "dict[str, str]", dry: bool) -> str:
-    text = _read_text(path) if path.exists() else ""
+    """Raises wizard_mcp_config.Unreadable (wire_harness reports it)."""
+    text = wizard_mcp_config.toml_text(path, "codex-toml")
     if target == "http":
         body = [f'url = "https://127.0.0.1:{port}/mcp"']
     else:
-        section = _toml_section(text, "[mcp_servers.velesdb-memory]") or []
+        section = wizard_mcp_config.toml_section(text, wizard_mcp_config.CODEX_HEADER) or []
         old = _stdio_part(_toml_table("\n".join(section)))
         args = old.get("args") if isinstance(old.get("args"), list) else []
         body = [f'command = "{_toml_escape(bin_path)}"', f"args = {_toml_array(args)}",
                 f"env = {_toml_inline_table(merge_env(old.get('env'), env))}"]
-    new = _replace_toml_section(text, "[mcp_servers.velesdb-memory]", body)
+    new = _replace_toml_section(text, wizard_mcp_config.CODEX_HEADER, body)
     try:
         import tomllib
         tomllib.loads(new)  # validate before writing when the stdlib parser exists
@@ -1030,19 +975,14 @@ def wire_codex_toml(path: Path, target: str, bin_path: str, port: int, env: "dic
 def wire_vibe_toml(path: Path, target: str, bin_path: str, port: int, env: "dict[str, str]", dry: bool) -> str:
     """Vibe reads ~/.vibe/config.toml: mcp_servers is an inline array of objects
     { name = "velesdb-memory", url|command, transport? }. We replace the object
-    whose name matches by brace-matching, or append one before the closing ']'."""
-    text = _read_text(path) if path.exists() else "mcp_servers = []\n"
+    whose name matches by brace-matching, or append one before the closing ']'.
+    Raises wizard_mcp_config.Unreadable (wire_harness reports it)."""
+    text = wizard_mcp_config.toml_text(path, "vibe-toml") if path.exists() else "mcp_servers = []\n"
     if target == "http":
         obj = (f'{{ name = "velesdb-memory", url = "https://127.0.0.1:{port}/mcp", '
                f'transport = "streamable-http" }}')
     else:
-        servers = _toml_table(text).get("mcp_servers")
-        olds = [e for e in servers if isinstance(e, dict) and e.get("name") == "velesdb-memory"] \
-            if isinstance(servers, list) else []
-        old = _stdio_part(olds[0]) if olds else {}
-        args = old.get("args") if isinstance(old.get("args"), list) else []
-        obj = (f'{{ name = "velesdb-memory", command = "{_toml_escape(bin_path)}", '
-               f"args = {_toml_array(args)}, env = {_toml_inline_table(merge_env(old.get('env'), env))} }}")
+        obj = _vibe_stdio_obj(text, bin_path, env)
     new = _replace_vibe_mcp_entry(text, obj)
     if dry:
         return f"vibe: would update {path} ({target})"
@@ -1050,6 +990,17 @@ def wire_vibe_toml(path: Path, target: str, bin_path: str, port: int, env: "dict
     if err:
         return f"vibe: REFUSED — {err}"
     return f"vibe: wired {target} ({path})"
+
+
+def _vibe_stdio_obj(text: str, bin_path: str, env: "dict[str, str]") -> str:
+    """The stdio object, keeping the args and variables of the one it replaces."""
+    servers = _toml_table(text).get("mcp_servers")
+    olds = [e for e in servers if isinstance(e, dict) and e.get("name") == "velesdb-memory"] \
+        if isinstance(servers, list) else []
+    old = _stdio_part(olds[0]) if olds else {}
+    args = old.get("args") if isinstance(old.get("args"), list) else []
+    return (f'{{ name = "velesdb-memory", command = "{_toml_escape(bin_path)}", '
+            f"args = {_toml_array(args)}, env = {_toml_inline_table(merge_env(old.get('env'), env))} }}")
 
 
 def _match_brace(text: str, open_idx: int) -> int:
@@ -1249,6 +1200,28 @@ def _prepare_server(plan: dict, embedder: "wizard_embedder.Embedder",
     return None, statuses + [f"daemon: up — {detail}"], True
 
 
+def _wire_planned(plan: dict, bin_path: "str | None", env: "dict[str, str]", dry: bool) -> "list[str]":
+    """Wire every installed harness to the plan's mode."""
+    mode = plan["proposed_mode"]
+    target = "http" if mode == "daemon" else "stdio"
+    statuses = []
+    for h in (h for h in plan["harnesses"] if h["installed"]):
+        if target == "http" and h["velesdb_memory_entry"] == target:
+            statuses.append(f"{h['name']}: already {target} — untouched")
+        else:
+            statuses.append(wire_harness(h, mode, bin_path, plan.get("port", 18090), env, dry=dry))
+    return statuses
+
+
+_NOTHING_APPLIED = "nothing applied — fix or remove the config(s) above, then re-run the wizard"
+
+
+def _refused_configs(plan: dict) -> "list[str]":
+    """A REFUSED status per installed harness whose config is unreadable."""
+    return [f"{h['name']}: REFUSED — {h['config_error']}" for h in plan["harnesses"]
+            if h["installed"] and h.get("config_error")]
+
+
 def _decline(_question: str) -> bool:
     """--apply asks nothing: a step needing consent is refused unless --yes."""
     return False
@@ -1258,7 +1231,12 @@ def apply_plan(plan: dict, dry: bool = True, yes: bool = False,
                confirm: "Callable[[str], bool]" = _decline) -> list[str]:
     """Execute the plan's actions. Returns per-action status strings; any
     status containing FAILED or REFUSED means the apply did not fully succeed
-    (main() turns that into a non-zero exit code)."""
+    (main() turns that into a non-zero exit code). A planned harness whose
+    config is unreadable refuses the whole plan before any step runs: no
+    Ollama, no binary, no daemon, no harness."""
+    refused = _refused_configs(plan)
+    if refused:
+        return refused + [_NOTHING_APPLIED]
     wanted = plan_embedder(plan)
     session = wizard_embedder.Session(wizard_embedder.Ops(wanted.url or wizard_embedder.OLLAMA_URL), confirm,
                                       yes=yes, dry=dry)
@@ -1269,16 +1247,7 @@ def apply_plan(plan: dict, dry: bool = True, yes: bool = False,
     statuses += more
     if not ok:
         return statuses
-    mode = plan["proposed_mode"]
-    target = "http" if mode == "daemon" else "stdio"
-    env = server_env(Path(plan["store"]), embedder)
-    for h in plan["harnesses"]:
-        if not h["installed"]:
-            continue
-        if target == "http" and h["velesdb_memory_entry"] == target:
-            statuses.append(f"{h['name']}: already {target} — untouched")
-            continue
-        statuses.append(wire_harness(h, mode, bin_path, plan.get("port", 18090), env, dry=dry))
+    statuses += _wire_planned(plan, bin_path, server_env(Path(plan["store"]), embedder), dry)
     if not dry:
         statuses += install_skills(plan) + install_hooks(plan)
     return statuses
@@ -1341,8 +1310,7 @@ def print_plan_pretty(plan: dict) -> None:
     p = plan["platform"]
     lock = plan["lock"]
     if lock["locked"]:
-        holder = f"pid {lock['holder_pid']} ({lock['holder_cmd']})" if lock["holder_pid"] else "pid inconnu"
-        lock_line = _paint(f"VERROUILLÉ par {holder} (VELES-031)", "31", color)
+        lock_line = _paint(f"VERROUILLÉ par {_lock_holder_label(lock, 'pid inconnu')} (VELES-031)", "31", color)
     else:
         lock_line = _paint("libre", "32", color)
     lines = [
@@ -1356,16 +1324,12 @@ def print_plan_pretty(plan: dict) -> None:
     ]
     installed = [h for h in plan["harnesses"] if h["installed"]]
     for h in installed:
-        entry = h["velesdb_memory_entry"] or "absent"
-        lines.append(f"  • {h['name']} — velesdb-memory = {entry}")
+        lines.append(f"  • {h['name']} — velesdb-memory = {_entry_label(h)}")
     if not installed:
         lines.append("  (aucun)")
     lines += ["", "Actions prévues :"]
     for a in plan["actions"]:
-        line = f"  • {a['step']}: {a.get('harness', a.get('detail', ''))}"
-        if a.get("from"):
-            line += f" {a['from']}->{a['to']}"
-        lines.append(line.strip())
+        lines.append(f"  • {_action_line(a)}")
     if not plan["actions"]:
         lines.append("  (aucune — déjà à jour)")
     print(_box("velesdb-memory — assistant d'installation", lines, color))

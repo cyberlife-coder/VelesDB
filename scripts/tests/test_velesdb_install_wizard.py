@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -143,13 +145,14 @@ class HarnessDetectionTests(unittest.TestCase):
         found = {h["name"]: h for h in mod.detect_harnesses(home, "linux", scan_cli=False)}
         self.assertIsNone(found["cursor"]["velesdb_memory_entry"])
 
-    def test_malformed_config_is_none_not_crash(self):
+    def test_a_malformed_config_is_unreadable_not_absent(self):
         home = self._home()
         cfg = home / ".cursor"
         cfg.mkdir()
         (cfg / "mcp.json").write_text("{not json", encoding="utf-8")
         found = {h["name"]: h for h in mod.detect_harnesses(home, "linux", scan_cli=False)}
         self.assertIsNone(found["cursor"]["velesdb_memory_entry"])
+        self.assertIn("not valid JSON", found["cursor"]["config_error"])
 
     def _claude_json(self, home: Path, data: object) -> None:
         (home / ".claude.json").write_text(json.dumps(data), encoding="utf-8")
@@ -166,23 +169,15 @@ class HarnessDetectionTests(unittest.TestCase):
             "type": "http", "url": "https://127.0.0.1:18090/mcp"}}})
         self.assertEqual(self._claude_entry(home), "http")
 
-    def test_claude_code_entry_ignores_a_project_scope_and_an_unreadable_file(self):
+    def test_claude_code_entry_ignores_a_project_scope_and_refuses_an_unreadable_file(self):
         home = self._home()
         self.assertIsNone(self._claude_entry(home))
         self._claude_json(home, {"projects": {"/p": {"mcpServers": {"velesdb-memory": {"command": "/bin/vm"}}}}})
         self.assertIsNone(self._claude_entry(home))
         (home / ".claude.json").write_text("{not json", encoding="utf-8")
-        self.assertIsNone(self._claude_entry(home))
-
-    def test_a_server_section_that_is_not_an_object_is_no_entry(self):
-        """A hand-edited config whose server table is a list reads as no entry
-        for every JSON layout, not as a crash of the whole detection."""
-        home = self._home()
-        for kind, section in (("mcp-json", "mcpServers"), ("zed-context-servers", "context_servers"),
-                              ("opencode-mcp", "mcp"), ("claude-cli", "mcpServers")):
-            cfg = home / f"{kind}.json"
-            cfg.write_text(json.dumps({section: ["velesdb-memory"]}), encoding="utf-8")
-            self.assertIsNone(mod.read_mcp_entry(kind, cfg), kind)
+        found = {h["name"]: h for h in mod.detect_harnesses(home, "linux", scan_cli=False)}
+        self.assertIsNone(found["claude-code"]["velesdb_memory_entry"])
+        self.assertIn(".claude.json is not valid JSON", found["claude-code"]["config_error"])
 
     def test_detection_reads_the_given_home_and_runs_no_harness_cli(self):
         """A `claude` on PATH answers for the account running it, not for HOME:
@@ -195,6 +190,141 @@ class HarnessDetectionTests(unittest.TestCase):
         run.assert_not_called()
         self.assertTrue(found["claude-code"]["installed"])
         self.assertEqual(found["claude-code"]["velesdb_memory_entry"], "stdio")
+
+
+#: Each JSON layout and the top-level object that holds its servers.
+JSON_SECTIONS = (("mcp-json", "mcpServers"), ("devin-envelope", "mcpServers"), ("claude-cli", "mcpServers"),
+                 ("zed-context-servers", "context_servers"), ("opencode-mcp", "mcp"))
+NEEDS_TOMLLIB = unittest.skipIf(sys.version_info < (3, 11), "only the stdlib TOML parser sees it")
+
+
+class ConfigReaderTests(unittest.TestCase):
+    """A config is ABSENT of an entry, or UNREADABLE with a reason: never a
+    malformed file read as `absent` and then crashed on by the writer."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def reason(self, kind: str, data: bytes) -> "str | None":
+        cfg = self.root / f"{kind}.cfg"
+        cfg.write_bytes(data)
+        try:
+            mod.wizard_mcp_config.read_entry(kind, cfg)
+        except mod.wizard_mcp_config.Unreadable as e:
+            return str(e)
+        return None
+
+    def test_a_json_config_of_the_wrong_shape_is_unreadable_for_every_layout(self):
+        for kind, section in JSON_SECTIONS:
+            shapes = {b"{bad": "is not valid JSON", b"[1, 2]": "is valid JSON but not an object",
+                      ('{"%s": {"velesdb-memory": {"command": "caf\xe9"}}}' % section).encode("latin-1"):
+                          "is not UTF-8"}
+            shapes.update({json.dumps({section: v}).encode(): f"`{section}` is not an object"
+                           for v in ([], ["velesdb-memory"], "x", None, 3)})
+            for data, expected in shapes.items():
+                with self.subTest(kind=kind, data=data):
+                    self.assertIn(expected, self.reason(kind, data) or "absent")
+
+    def test_a_missing_section_or_entry_is_absent_not_unreadable(self):
+        for kind, section in JSON_SECTIONS:
+            for data in ({}, {section: {}}, {section: {"other": {"url": "u"}}},
+                         {section: {"velesdb-memory": ["not", "an", "object"]}}, {"other": {"velesdb-memory": {}}}):
+                with self.subTest(kind=kind, data=data):
+                    self.assertIsNone(self.reason(kind, b"\xef\xbb\xbf" + json.dumps(data).encode()))
+                    self.assertIsNone(mod.wizard_mcp_config.read_entry(kind, self.root / f"{kind}.cfg").mode)
+        self.assertIsNone(mod.wizard_mcp_config.read_entry("mcp-json", self.root / "missing.json").mode)
+
+    def test_a_toml_config_that_is_not_utf8_is_unreadable(self):
+        self.assertIn("is not UTF-8", self.reason("codex-toml", b'[mcp_servers.velesdb-memory]\ncommand = "caf\xe9"\n'))
+        self.assertIn("is not UTF-8", self.reason("vibe-toml", b'mcp_servers = [ { name = "velesdb-memory", '
+                                                               b'command = "caf\xe9" } ]\n'))
+        self.assertIsNone(self.reason("codex-toml", b'[mcp_servers.other]\ncommand = "x"\n'))
+        self.assertIsNone(self.reason("vibe-toml", b"mcp_servers = []\n"))
+
+    @NEEDS_TOMLLIB
+    def test_a_toml_config_of_the_wrong_shape_is_unreadable(self):
+        cases = {("codex-toml", b"[mcp_servers\n"): "is not valid TOML",
+                 ("codex-toml", b'mcp_servers = "x"\n'): "`mcp_servers` is not a table",
+                 ("codex-toml", b'mcp_servers = { velesdb-memory = { command = "x" } }\n'):
+                     "not a [mcp_servers.velesdb-memory] table",
+                 ("vibe-toml", b"mcp_servers = [\n"): "is not valid TOML",
+                 ("vibe-toml", b"[mcp_servers]\na = 1\n"): "`mcp_servers` is not an array"}
+        for (kind, data), expected in cases.items():
+            with self.subTest(kind=kind, data=data):
+                self.assertIn(expected, self.reason(kind, data) or "absent")
+
+    def _home_with_a_good_and_an_unreadable_config(self) -> Path:
+        home = self.root / "home"
+        (home / ".cursor").mkdir(parents=True)
+        (home / ".cursor" / "mcp.json").write_text('{"mcpServers": {}}', encoding="utf-8")
+        (home / ".config" / "zed").mkdir(parents=True)
+        (home / ".config" / "zed" / "settings.json").write_text('{"context_servers": ["x"]}', encoding="utf-8")
+        return home
+
+    def test_detection_and_the_plan_refuse_the_harness_with_its_reason(self):
+        home = self._home_with_a_good_and_an_unreadable_config()
+        plan = mod.build_plan(home, home / "store", "stdio", 18090, scan_cli=False)
+        zed = next(h for h in plan["harnesses"] if h["name"] == "zed")
+        self.assertIn("`context_servers` is not an object", zed["config_error"])
+        actions = {a.get("harness"): a for a in plan["actions"] if a.get("harness")}
+        self.assertEqual(actions["zed"]["step"], "refuse")
+        self.assertIn("`context_servers` is not an object", actions["zed"]["detail"])
+        self.assertEqual(actions["cursor"]["step"], "wire")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            mod.print_plan(plan)
+        self.assertIn("zed: velesdb-memory = unreadable", out.getvalue())
+        self.assertIn("refuse: zed —", out.getvalue())
+
+    def test_apply_refuses_before_any_step_when_a_planned_config_is_unreadable(self):
+        home = self._home_with_a_good_and_an_unreadable_config()
+        plan = mod.build_plan(home, home / "store", "daemon", 18090, scan_cli=False)
+        before = {p: p.read_bytes() for p in home.rglob("*.json")}
+        steps = ("ensure_binary", "run_daemon_installer", "wire_harness", "install_skills", "install_hooks")
+        with contextlib.ExitStack() as stack:
+            mocks = [stack.enter_context(unittest.mock.patch.object(mod, name)) for name in steps]
+            mocks.append(stack.enter_context(unittest.mock.patch.object(mod.wizard_embedder, "prepare_ollama")))
+            statuses = mod.apply_plan(plan, dry=False, yes=True)
+        for step in mocks:
+            step.assert_not_called()
+        self.assertTrue(mod._statuses_failed(statuses))
+        self.assertIn("zed: REFUSED", statuses[0])
+        self.assertIn("`context_servers` is not an object", statuses[0])
+        self.assertEqual({p: p.read_bytes() for p in home.rglob("*.json")}, before)
+
+    def test_the_writers_refuse_what_the_reader_refuses_and_leave_the_file_untouched(self):
+        bin_path = self.root / "velesdb-memory"
+        bin_path.write_bytes(b"bin")
+        env = mod.server_env(self.root / "store", mod.wizard_embedder.HASH)
+        cases = [(kind, json.dumps({section: ["x"]}).encode()) for kind, section in JSON_SECTIONS
+                 if kind != "claude-cli"]
+        cases += [("mcp-json", b'{"mcpServers": {"a": {"command": "caf\xe9"}}}'),
+                  ("codex-toml", b'[mcp_servers.velesdb-memory]\ncommand = "caf\xe9"\n'),
+                  ("vibe-toml", b'mcp_servers = [ { name = "velesdb-memory", command = "caf\xe9" } ]\n')]
+        for kind, data in cases:
+            for mode in ("stdio", "daemon"):
+                with self.subTest(kind=kind, data=data, mode=mode):
+                    cfg = self.root / f"{kind}.cfg"
+                    cfg.write_bytes(data)
+                    harness = {"name": kind, "kind": kind, "config": str(cfg), "installed": True}
+                    status = mod.wire_harness(harness, mode, str(bin_path), 18090, env, dry=False)
+                    self.assertIn("REFUSED", status)
+                    self.assertEqual(cfg.read_bytes(), data)
+
+    def test_claude_code_is_never_rewired_from_an_unreadable_claude_json(self):
+        claude_json = self.root / ".claude.json"
+        claude_json.write_bytes(b'{"mcpServers": {"velesdb-memory": {"command": "caf\xe9"}}}')
+        bin_path = self.root / "velesdb-memory"
+        bin_path.write_bytes(b"bin")
+        harness = {"name": "claude-code", "kind": "claude-cli", "config": None, "installed": True,
+                   "claude_json": str(claude_json)}
+        with unittest.mock.patch.object(mod, "_run_cli") as run:
+            status = mod.wire_harness(harness, "stdio", str(bin_path), 18090, {}, dry=False)
+        run.assert_not_called()
+        self.assertIn("claude-code: REFUSED", status)
+        self.assertIn("is not UTF-8", status)
 
 
 class LockTests(unittest.TestCase):
@@ -962,7 +1092,7 @@ class AuditFixRegressionTests(unittest.TestCase):
         cfg = home / ".cursor" / "mcp.json"
         cfg.parent.mkdir(parents=True)
         cfg.write_bytes(b'\xef\xbb\xbf{"mcpServers": {"velesdb-memory": {"url": "https://x/mcp"}}}')
-        self.assertEqual(mod.read_mcp_entry("mcp-json", cfg), "http")
+        self.assertEqual(mod.wizard_mcp_config.read_entry("mcp-json", cfg).mode, "http")
 
     # -- url vs command for toml/json kinds (xplat S7 / apply S8 / uxdocs S4)
     def test_codex_toml_url_detected_as_http(self):
@@ -970,28 +1100,29 @@ class AuditFixRegressionTests(unittest.TestCase):
         cfg = home / ".codex" / "config.toml"
         cfg.parent.mkdir(parents=True)
         cfg.write_text('[mcp_servers.velesdb-memory]\nurl = "https://127.0.0.1:18090/mcp"\n', encoding="utf-8")
-        self.assertEqual(mod.read_mcp_entry("codex-toml", cfg), "http")
+        self.assertEqual(mod.wizard_mcp_config.read_entry("codex-toml", cfg).mode, "http")
         cfg.write_text('[mcp_servers.velesdb-memory]\ncommand = "/x/velesdb-memory"\n', encoding="utf-8")
-        self.assertEqual(mod.read_mcp_entry("codex-toml", cfg), "stdio")
+        self.assertEqual(mod.wizard_mcp_config.read_entry("codex-toml", cfg).mode, "stdio")
 
     def test_zed_opencode_url_detected_as_http(self):
         home = self._home()
         zed = home / ".config" / "zed" / "settings.json"
         zed.parent.mkdir(parents=True)
         zed.write_text(json.dumps({"context_servers": {"velesdb-memory": {"url": "https://x/mcp"}}}), encoding="utf-8")
-        self.assertEqual(mod.read_mcp_entry("zed-context-servers", zed), "http")
+        self.assertEqual(mod.wizard_mcp_config.read_entry("zed-context-servers", zed).mode, "http")
         oc = home / ".config" / "opencode" / "opencode.json"
         oc.parent.mkdir(parents=True)
         oc.write_text(json.dumps({"mcp": {"velesdb-memory": {"type": "remote", "url": "https://x/mcp"}}}), encoding="utf-8")
-        self.assertEqual(mod.read_mcp_entry("opencode-mcp", oc), "http")
+        self.assertEqual(mod.wizard_mcp_config.read_entry("opencode-mcp", oc).mode, "http")
 
     # -- non-dict JSON root never crashes (sec S10 / xplat S16)
-    def test_non_dict_json_root_returns_none(self):
+    def test_non_dict_json_root_is_unreadable(self):
         home = self._home()
         cfg = home / ".cursor" / "mcp.json"
         cfg.parent.mkdir(parents=True)
         cfg.write_text("[1,2]", encoding="utf-8")
-        self.assertIsNone(mod.read_mcp_entry("mcp-json", cfg))
+        with self.assertRaisesRegex(mod.wizard_mcp_config.Unreadable, "not an object"):
+            mod.wizard_mcp_config.read_entry("mcp-json", cfg)
 
     # -- vibe config.toml detection + wiring (xplat S4)
     def test_vibe_toml_detection_and_wiring(self):
@@ -999,7 +1130,7 @@ class AuditFixRegressionTests(unittest.TestCase):
         cfg = home / ".vibe" / "config.toml"
         cfg.parent.mkdir(parents=True)
         cfg.write_text('mcp_servers = [ { url = "https://127.0.0.1:18090/mcp", name = "velesdb-memory", transport = "streamable-http" } ]\n', encoding="utf-8")
-        self.assertEqual(mod.read_mcp_entry("vibe-toml", cfg), "http")
+        self.assertEqual(mod.wizard_mcp_config.read_entry("vibe-toml", cfg).mode, "http")
         fake_bin = home / "bin" / "velesdb-memory"
         fake_bin.parent.mkdir(parents=True)
         fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")

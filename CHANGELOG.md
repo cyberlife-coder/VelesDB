@@ -1361,9 +1361,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the user scope. Detection runs no program. What changes for a Claude Code
   user: the plan shows the entry Claude Code really has, and in daemon mode
   an `http` entry already there is left untouched instead of being removed
-  and re-added. A server table that is not an object (a list in a
-  hand-edited Zed or OpenCode config) now reads as no entry, where it
-  crashed detection. The wizard's and the daemon installer's
+  and re-added. A harness config the wizard cannot read — not UTF-8, not
+  valid JSON or TOML, or whose root or server table has the wrong type (a
+  list in a hand-edited Zed or OpenCode config) — is shown in the plan as
+  refused, with the reason, and `--apply` then refuses the whole plan before
+  any step runs: no Ollama, no binary, no daemon, no other harness. Such a
+  file used to crash the wizard with a traceback, or read as `absent` and
+  be refused only when written, after the other steps had run. The wizard's and the daemon installer's
   test modules put a shim for every harness CLI first on `PATH` and fail when
   any test reaches one, through whatever API or child process; the
   installer's uninstall test unwires through fake `claude` and `codex`
