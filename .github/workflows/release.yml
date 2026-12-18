@@ -390,7 +390,7 @@ jobs:
           python-version: |
             3.10
             3.11
-      - uses: PyO3/maturin-action@db6a8bb8919fea9b7b595141a3ee507cfc65895f # v1
+      - uses: PyO3/maturin-action@df33f57bda205ba71610316652f545484b2cdb5c # v1
         env:
           # ring's pregenerated ARM assembly opens on a guard —
           # `#error "ARM assembler must define __ARM_ARCH"` (ring-core/asm_base.h:73)
@@ -452,7 +452,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
-      - uses: PyO3/maturin-action@db6a8bb8919fea9b7b595141a3ee507cfc65895f # v1
+      - uses: PyO3/maturin-action@df33f57bda205ba71610316652f545484b2cdb5c # v1
         with:
           command: sdist
           working-directory: crates/velesdb-python
