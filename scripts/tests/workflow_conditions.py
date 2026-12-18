@@ -1,0 +1,138 @@
+"""A job's `if:` expression, read the way the runner reads it.
+
+Two guard suites ask the same question of a job condition. The schedule gate
+(`test_ci_schedule_skip`) needs `!cancelled() && <gate clause>` to hold
+whatever else the condition says; the release trains
+(`test_release_publish_gates`) need a job that runs past a failed need to
+demand `success` of its gate by name. Both are answered by the same reading:
+the condition is a conjunction of top-level `&&` terms, or it is refused.
+
+A top-level `||` is refused outright: `a && b || c` binds as `(a && b) || c`,
+and `c` alone then runs the job. Each suite used to answer this with its own
+character scan, blind to string literals: `'('` and `')'` inside a quoted
+string moved its depth, so a top-level `||` could hide between two literals
+and a well-formed group could be refused. Here a literal is one token, with
+`''` as the escaped quote, and anything this reader cannot vouch for -- an
+unterminated literal, an unbalanced parenthesis, text mixed with `${{ }}` --
+raises `ConditionError` rather than being guessed at.
+"""
+
+from __future__ import annotations
+
+import re
+
+# A string literal (`''` escapes a quote), an operator, a parenthesis, or a run
+# of anything else. A lone `&`, `|` or `'` matches nothing and is refused.
+TOKEN = re.compile(r"'(?:[^']|'')*'|&&|\|\||[()]|[^'()&|]+")
+DEPTH = {"(": 1, ")": -1}
+# The tail of a token that calls a status function when a `(` follows it.
+STATUS_NAME = re.compile(r"(?:^|[^\w.-])(?:always|cancelled|failure|success)$")
+SUCCESS_DEMAND = re.compile(r"needs\.(?P<need>[A-Za-z0-9_-]+)\.result == 'success'")
+
+
+class ConditionError(ValueError):
+    """The expression is not a conjunction this reader can vouch for."""
+
+
+def unwrap(expression: str) -> str:
+    """The expression inside `${{ }}`; a bare `if:` is an expression already."""
+    text = expression.strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2]
+    if "${{" in text:
+        raise ConditionError(f"text mixed with `${{{{ }}}}`, always truthy: {expression!r}")
+    return text
+
+
+def tokens(expression: str) -> "list[str]":
+    """The expression's tokens, each literal whole, other runs space-normalized."""
+    text, found, position = unwrap(expression), [], 0
+    while position < len(text):
+        match = TOKEN.match(text, position)
+        if match is None:
+            raise ConditionError(f"cannot read the expression from {text[position:]!r}")
+        position = match.end()
+        token = match.group()
+        found.append(token if token.startswith("'") else " ".join(token.split()))
+    return [token for token in found if token]
+
+
+def split_top_level(found: "list[str]", operator: str) -> "list[list[str]]":
+    """`found` cut at each `operator` outside every parenthesis."""
+    parts: "list[list[str]]" = [[]]
+    depth = 0
+    for token in found:
+        depth += DEPTH.get(token, 0)
+        if depth < 0:
+            raise ConditionError("a `)` closes nothing")
+        if token == operator and depth == 0:
+            parts.append([])
+        else:
+            parts[-1].append(token)
+    if depth:
+        raise ConditionError("a `(` is never closed")
+    return parts
+
+
+def inner_group(part: "list[str]") -> "list[str] | None":
+    """The tokens inside `part` when one pair of parentheses encloses all of it."""
+    if len(part) < 2 or part[0] != "(" or part[-1] != ")":
+        return None
+    depth = 0
+    for token in part[:-1]:
+        depth += DEPTH.get(token, 0)
+        if depth == 0:
+            return None
+    return part[1:-1]
+
+
+def render(part: "list[str]") -> str:
+    text = ""
+    for token in part:
+        tight = not text or text.endswith("(") or token in DEPTH
+        text += token if tight else f" {token}"
+    return text
+
+
+def conjuncts(expression: str) -> "list[str]":
+    """The top-level `&&` terms; a group that is itself a conjunction is opened.
+
+    Raises `ConditionError` for a top-level `||` and for anything unreadable.
+    """
+    return _conjuncts(tokens(expression))
+
+
+def _conjuncts(found: "list[str]") -> "list[str]":
+    if len(split_top_level(found, "||")) > 1:
+        raise ConditionError("a top-level `||` runs the job on its right-hand side alone")
+    terms: "list[str]" = []
+    for part in split_top_level(found, "&&"):
+        terms.extend(_term(part))
+    return terms
+
+
+def _term(part: "list[str]") -> "list[str]":
+    if not part:
+        raise ConditionError("an `&&` with nothing on one side")
+    inner = inner_group(part)
+    if inner is not None and len(split_top_level(inner, "||")) == 1:
+        return _conjuncts(inner)
+    return [render(part)]
+
+
+def uses_status_function(expression: str) -> bool:
+    """Whether the expression calls `always`, `cancelled`, `failure` or `success`.
+
+    Without one the runner adds `success()`: a failed need skips the job. A
+    name inside a string literal calls nothing.
+    """
+    found = tokens(expression)
+    return any(
+        not token.startswith("'") and STATUS_NAME.search(token) is not None and following == "("
+        for token, following in zip(found, found[1:])
+    )
+
+
+def demanded_successes(terms: "list[str]") -> "set[str]":
+    """The needs a conjunction demands `success` of, each as a whole term."""
+    return {match.group("need") for match in map(SUCCESS_DEMAND.fullmatch, terms) if match}

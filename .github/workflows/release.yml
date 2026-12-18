@@ -725,6 +725,8 @@ jobs:
       id-token: write
       attestations: write
     uses: ./.github/workflows/docker-publish.yml
+    with:
+      version: ${{ needs.validate.outputs.version }}
 
   # ===========================================================================
   # 6. Create GitHub Release

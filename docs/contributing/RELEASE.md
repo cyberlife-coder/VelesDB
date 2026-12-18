@@ -4,13 +4,14 @@ Concise guide for publishing a new VelesDB version.
 
 ## Workflow Architecture
 
-VelesDB uses **6 GitHub Actions workflows**:
+The release path runs on these GitHub Actions workflows:
 
 | Workflow | Trigger | Function |
 |----------|---------|----------|
 | `ci.yml` | Push/PR to main | Tests, lint, security audit |
 | `tag-release.yml` | Manual dispatch on develop/main | Guarded tag creation when direct git push is impossible |
 | `release.yml` | Tag `v*` | Full publication |
+| `docker-publish.yml` | Called by `release.yml` (after `validate-all`, with the validated version); manual dispatch re-pushes a version | Multi-arch image to GHCR |
 | `release-memory.yml` | Tag `velesdb-memory-v*` | Independent `velesdb-memory` publication |
 | `release-mcpb.yml` | Called by `release-memory.yml` (final version, after its upgrade guard); manual dispatch re-packages an existing release | MCPB bundles + publication to the MCP registry |
 | `bench-regression.yml` | Pull request to `main` or `develop` | Regression benchmarks |
@@ -123,9 +124,25 @@ and the GitHub Release assets alike.
 
 ### 6. The `release.yml` workflow publishes automatically
 
+`validate-all` is the train's one pre-publish gate: every job that publishes
+needs it, directly or through a job that does, and `github-release`, which
+runs past a skipped build, demands its success by name. A failed gate holds
+crates.io, PyPI, npm, GHCR and the GitHub Release alike
+(`scripts/tests/test_release_publish_gates.py` pins it).
+
+`release.yml` calls `docker-publish.yml` itself (`publish-docker`), passing
+the version `validate` checked: every image tag comes from that version,
+never from the ref. A final version is tagged `X.Y.Z`, `X.Y` and `latest`; a
+pre-release only `X.Y.Z-rc.N`, never `X.Y` or `latest`. On a manual dispatch
+of `release.yml`, the `publish_docker` input chooses whether the image is
+pushed, as `publish_crates`, `publish_pypi`, `publish_npm` and
+`publish_github` do for theirs; on `release-memory.yml`, `publish_mcpb` does
+the same for the MCP registry.
+
 | Destination | Package |
 |-------------|---------|
 | **GitHub Release** | Binaries Linux/Windows/macOS + .deb |
+| **GHCR** | `ghcr.io/cyberlife-coder/velesdb` multi-arch image (`publish-docker`, also for a pre-release) |
 | **crates.io** | velesdb-core, velesdb-cli, velesdb-server, velesdb-migrate, velesdb-mobile, tauri-plugin-velesdb |
 | **crates.io (independent `velesdb-memory-v*` tag)** | velesdb-memory (0.1.0 cadence, via `release-memory.yml`) |
 | **PyPI** | velesdb |
@@ -175,6 +192,7 @@ git push origin vX.Y.Z-beta.1
 The workflow automatically detects pre-releases and:
 - Creates a GitHub Release marked "Pre-release"
 - Does **NOT** publish to crates.io/PyPI/npm
+- Pushes the GHCR image under its own `X.Y.Z-rc.N` tag only, never `X.Y` or `latest`
 
 ## Required Secrets
 

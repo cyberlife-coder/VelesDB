@@ -18,7 +18,6 @@ from __future__ import annotations
 import http.client
 import importlib.util
 import os
-import re
 import sys
 import tempfile
 import unittest
@@ -27,6 +26,8 @@ from pathlib import Path
 from unittest import mock
 
 import yaml
+
+from scripts.tests.workflow_conditions import ConditionError, conjuncts, uses_status_function
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPT_PATH = REPO_ROOT / "scripts" / "ci_schedule_skip.py"
@@ -264,32 +265,30 @@ def condition(job: dict) -> str:
     return " ".join(str(job.get("if", "")).split())
 
 
-GATE_CLAUSE_RE = re.compile(
-    r"^\$\{\{ (?:!cancelled\(\)|always\(\)) && needs\.schedule-gate\.outputs\.skip != 'true'(?P<rest>.*) \}\}$"
-)
+STATUS_TERMS = ("!cancelled()", "always()")
+GATE_TERM = f"needs.{GATE_JOB}.outputs.skip != 'true'"
 
 
 def gate_condition_problem(expression: str) -> "str | None":
-    """Why ``expression`` is not ``${{ <status> && <gate clause> [&& (<one group>)] }}``.
+    """Why ``expression`` is not ``<status> && <gate clause> [&& <term>]...``.
 
-    Whatever follows the gate clause must be one parenthesized group: an
-    unparenthesized `a || b` after `&&` binds as `(status && gate && a) || b`,
-    and `b` then runs the job on a run the gate skipped.
+    Read by `workflow_conditions`, the reader the release-gate suite uses too:
+    a top-level `||` is refused, since `status && gate && a || b` binds as
+    `(status && gate && a) || b` and `b` then runs the job on a run the gate
+    skipped. Every other term is ANDed with the gate clause, so it can only
+    narrow when the job runs; a second status function is refused, because
+    `success()` would skip the job when the gate itself failed.
     """
-    match = GATE_CLAUSE_RE.match(" ".join(expression.split()))
-    if match is None:
-        return "does not start with the status function and the gate clause"
-    rest = match.group("rest")
-    if not rest:
-        return None
-    if not rest.startswith(" && (") or not rest.endswith(")"):
-        return f"what follows the gate clause is not one parenthesized group: {rest!r}"
-    depth = 0
-    group = rest[len(" && "):]
-    for position, char in enumerate(group):
-        depth += {"(": 1, ")": -1}.get(char, 0)
-        if depth == 0 and position != len(group) - 1:
-            return f"the group closes before the end: {rest!r}"
+    try:
+        terms = conjuncts(expression)
+    except ConditionError as error:
+        return str(error)
+    if terms[0] not in STATUS_TERMS:
+        return f"does not start with one of {STATUS_TERMS}: {expression!r}"
+    if terms[1:2] != [GATE_TERM]:
+        return f"its second term is not `{GATE_TERM}`: {expression!r}"
+    if any(uses_status_function(term) for term in terms[2:]):
+        return f"a second status function would fail it closed: {expression!r}"
     return None
 
 
@@ -370,6 +369,12 @@ class GateConditionStructure(unittest.TestCase):
             self.PREFIX + " }}",
             self.PREFIX + " && (github.event_name == 'schedule' || inputs.run_miri) }}",
             "${{ always() && needs.schedule-gate.outputs.skip != 'true' && (a != 'b') }}",
+            # A conjunction needs no parentheses: no `||` can bind past it.
+            self.PREFIX + " && a != 'b' }}",
+            self.PREFIX + " && a != 'b' && (c || d) }}",
+            # A parenthesis inside a string is a character, not a group.
+            self.PREFIX + " && (contains(github.ref, ')')) }}",
+            self.PREFIX + " && (github.head_ref != '(' || inputs.it''s) }}",
         ):
             with self.subTest(expression=expression):
                 self.assertIsNone(gate_condition_problem(expression))
@@ -378,7 +383,12 @@ class GateConditionStructure(unittest.TestCase):
         for expression in (
             self.PREFIX + " && github.event_name == 'schedule' || inputs.run_miri }}",
             self.PREFIX + " && (github.event_name == 'schedule') || (inputs.run_miri) }}",
-            self.PREFIX + " && a != 'b' }}",
+            # Strings that balance the parentheses around a top-level `||`.
+            self.PREFIX + " && (github.ref == '(' ) || ( inputs.run_miri == ')' ) }}",
+            self.PREFIX + " && (github.ref == 'unterminated) }}",
+            # A second status function fails the job closed when the gate failed.
+            self.PREFIX + " && success() }}",
+            "${{ !cancelled() }} && ${{ needs.schedule-gate.outputs.skip != 'true' }}",
             "${{ needs.schedule-gate.outputs.skip != 'true' }}",
             "${{ github.event_name == 'schedule' || inputs.run_miri }}",
         ):

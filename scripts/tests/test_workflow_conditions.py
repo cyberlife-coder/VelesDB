@@ -1,0 +1,95 @@
+"""`workflow_conditions`: a job condition is a conjunction, read token by token."""
+
+from __future__ import annotations
+
+import unittest
+
+from scripts.tests.workflow_conditions import (
+    ConditionError,
+    conjuncts,
+    demanded_successes,
+    tokens,
+    uses_status_function,
+)
+
+
+class Tokens(unittest.TestCase):
+    def test_a_literal_is_one_token_with_its_escaped_quote(self) -> None:
+        self.assertEqual(tokens("a == 'it''s (x)'"), ["a ==", "'it''s (x)'"])
+
+    def test_the_braces_are_unwrapped(self) -> None:
+        self.assertEqual(tokens("${{ a &&  b }}"), ["a", "&&", "b"])
+
+    def test_what_cannot_be_read_is_refused(self) -> None:
+        for expression in (
+            "a == 'unterminated",
+            "a & b",
+            "a | b",
+            "${{ a }} && ${{ b }}",
+        ):
+            with self.subTest(expression=expression):
+                with self.assertRaises(ConditionError):
+                    tokens(expression)
+
+
+class Conjuncts(unittest.TestCase):
+    def test_the_top_level_terms(self) -> None:
+        self.assertEqual(
+            conjuncts("${{ !cancelled() && needs.a.result == 'success' && (b || c) }}"),
+            ["!cancelled()", "needs.a.result == 'success'", "(b || c)"],
+        )
+
+    def test_a_group_that_is_a_conjunction_is_opened(self) -> None:
+        self.assertEqual(conjuncts("a && (b && (c)) && !(d && e)"), ["a", "b", "c", "!(d && e)"])
+
+    def test_a_parenthesis_inside_a_literal_is_not_a_group(self) -> None:
+        self.assertEqual(conjuncts("a && contains(b, ')')"), ["a", "contains(b, ')')"])
+        self.assertEqual(conjuncts("(x == '(')"), ["x == '('"])
+
+    def test_a_top_level_or_is_refused(self) -> None:
+        for expression in (
+            "a && b || c",
+            "(a) || (b)",
+            # Literals that would balance a character scan around the `||`.
+            "(a == '(' ) || ( b == ')' )",
+        ):
+            with self.subTest(expression=expression):
+                with self.assertRaises(ConditionError):
+                    conjuncts(expression)
+
+    def test_an_unbalanced_or_empty_term_is_refused(self) -> None:
+        for expression in ("(a && b", "a) && (b", "a && && b", "", "a &&"):
+            with self.subTest(expression=expression):
+                with self.assertRaises(ConditionError):
+                    conjuncts(expression)
+
+
+class StatusFunctions(unittest.TestCase):
+    def test_each_status_function_is_found(self) -> None:
+        for expression in ("always()", "!cancelled()", "a && failure()", "(success() && b)"):
+            with self.subTest(expression=expression):
+                self.assertTrue(uses_status_function(expression))
+
+    def test_a_name_that_calls_nothing_is_not_one(self) -> None:
+        for expression in (
+            "contains(github.ref, 'always()')",
+            "needs.always.result == 'success'",
+            "inputs.success",
+            "my_always()",
+        ):
+            with self.subTest(expression=expression):
+                self.assertFalse(uses_status_function(expression))
+
+
+class DemandedSuccesses(unittest.TestCase):
+    def test_only_a_whole_term_is_a_demand(self) -> None:
+        terms = conjuncts(
+            "always() && needs.a.result == 'success'"
+            " && (needs.b.result == 'success' || needs.b.result == 'failure')"
+            " && needs.c.result != 'failure'"
+        )
+        self.assertEqual(demanded_successes(terms), {"a"})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1168,8 +1168,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docker-publish.yml` are called by their train behind that gate (each keeps
   a manual dispatch), `tag-release.yml` no longer dispatches
   `release-mcpb.yml` itself, and `scripts/tests/test_release_publish_gates.py`
-  refuses a publishing job, or a tag-triggered publisher outside the trains,
-  that can run past the gate.
+  refuses a publishing job that can run past the gate -- directly, or through
+  a job it needs that runs past it -- and a publisher outside the trains
+  started by a tag push, a `release` event or a `workflow_run` of a release
+  workflow. Image tags now come from the version `validate` checked, passed
+  as `docker-publish.yml`'s `version` input, never from the ref: a branch
+  dispatch of the release tags its image correctly. A pre-release image gets
+  its own `X.Y.Z-rc.N` tag only. `release-mcpb.yml`, which shares its
+  caller's run, downloads only the `mcpb-*` bundles, not every artifact of
+  that run.
 
 ### Added
 

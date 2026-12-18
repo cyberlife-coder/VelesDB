@@ -646,10 +646,11 @@ jobs:
   # 8. Attach the daemon archives to the GitHub Release
   # ===========================================================================
   #
-  # release-mcpb.yml separately creates/updates the SAME velesdb-memory-vX.Y.Z
-  # release for its .mcpb bundles, triggered by the same tag push — so this
+  # release-mcpb.yml (called by publish-mcpb, in parallel with this job once
+  # the upgrade guard has passed) separately creates/updates the SAME
+  # velesdb-memory-vX.Y.Z release for its .mcpb bundles — so this
   # job's "create if missing, `|| true` on the race" is not optional
-  # defensiveness, it is load-bearing: both workflows can hit `gh release
+  # defensiveness, it is load-bearing: both jobs can hit `gh release
   # create` for the same tag within moments of each other. Whichever loses
   # that race gets a harmless "already exists" failure (swallowed by
   # `|| true`) and both proceed straight to `gh release upload`, which is
