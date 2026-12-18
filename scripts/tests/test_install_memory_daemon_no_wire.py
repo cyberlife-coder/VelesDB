@@ -23,6 +23,9 @@ CLIENTS = ("claude-code", "codex", "claude-desktop", "windsurf", "devin")
 #: The daemon steps main() runs before wiring, stubbed: no build, no service.
 DAEMON_STEPS = ("preflight", "resolve_embedder", "resolve_ttl", "setup_ollama", "install_from_release",
                 "build_daemon", "setup_daemon")
+#: The same steps in the PowerShell installer's Main.
+PS_DAEMON_STEPS = ("Invoke-Preflight", "Resolve-Embedder", "Resolve-Ttl", "Initialize-Ollama", "Install-FromRelease",
+                   "Build-Daemon")
 
 
 class NoWireInstallerTests(InstallerHarness):
@@ -32,14 +35,14 @@ class NoWireInstallerTests(InstallerHarness):
         for name in ("claude", "codex", "node", "npx"):
             self._write_executable(name, f'#!/bin/sh\nprintf "{name} %s\\n" "$*" >> "{self.calls}"\nexit 0\n')
 
-    def assertNoClientTouched(self, result: subprocess.CompletedProcess) -> None:
+    def assertNoClientTouched(self, result: subprocess.CompletedProcess, flag: str = "--no-wire") -> None:
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertFalse(self.calls.exists(), self.calls.read_text() if self.calls.exists() else "")
         written = [str(p.relative_to(self.root)) for p in self.root.rglob("*")
                    if p.is_file() and p.parent != self.fake_bin and p != self.calls]
         self.assertEqual(written, [])
         for client in CLIENTS:
-            self.assertIn(f"{client}: skipped (--no-wire)", result.stdout)
+            self.assertIn(f"{client}: skipped ({flag})", result.stdout)
 
     def _run(self, argv: "list[str]") -> subprocess.CompletedProcess:
         return subprocess.run(argv, cwd=REPO_ROOT, env=self.environment(), text=True, stdout=subprocess.PIPE,
@@ -52,6 +55,20 @@ class NoWireInstallerTests(InstallerHarness):
         # sourced with $0 left to bash, the installer defines its functions without running main
         script = f'source "$1" --from-release --no-wire; {stubs}; main'
         self.assertNoClientTouched(self._run(["bash", "-c", script, "bash", str(SHELL_INSTALLER)]))
+
+    def test_the_powershell_install_path_wires_no_client(self) -> None:
+        """The real Main, its daemon steps stubbed after their definitions
+        (a copy of the script, beside the fakes): every wire step it runs
+        under -NoWire writes nothing."""
+        text = POWERSHELL_INSTALLER.read_text(encoding="utf-8").rstrip()
+        self.assertTrue(text.endswith("\nMain"), text[-80:])
+        stubs = "".join(f"function {step} {{ }}\n" for step in PS_DAEMON_STEPS)
+        stubbed = self.fake_bin / POWERSHELL_INSTALLER.name
+        stubbed.write_text(f"{text[:-len('Main')]}{stubs}function Set-Daemon {{ $script:DaemonAlreadyRunning = $true }}\n"
+                           "Main\n", encoding="utf-8")
+        quoted = str(stubbed).replace("'", "''")
+        result = self.run_pwsh(f"& '{quoted}' -FromRelease -NoWire", self.environment())
+        self.assertNoClientTouched(result, "-NoWire")
 
     def assertRefusedUntouched(self, result: subprocess.CompletedProcess, contradiction: str) -> None:
         self.assertNotEqual(result.returncode, 0, result.stdout)
