@@ -705,7 +705,7 @@ pub(crate) fn id_entry(rest: &[u8]) -> std::result::Result<u64, String> {
 /// file there. What it cuts is the only copy of whatever those bytes were,
 /// so they are first kept beside the file, durably, in
 /// `<file name>.unreadable-<unix milliseconds>`
-/// ([`keep_bytes_beside`](crate::storage::quarantine::keep_bytes_beside)).
+/// ([`keep_bytes_beside`]).
 ///
 /// The caller holds the WAL's append lock: no append lands between the
 /// read of `data` and the cut.

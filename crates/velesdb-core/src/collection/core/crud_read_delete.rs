@@ -320,7 +320,7 @@ impl Collection {
     /// `wal_append_batch`), mirroring the bulk-upsert discipline
     /// (`store_batch` + one sync, #1797): one barrier per touched store per
     /// batch, whatever its size — the edge WAL when an id has edges
-    /// ([`Self::cascade_delete_node_edges`]), the vector, payload and BM25
+    /// ([`Self::remove_rows_with_edges`]), the vector, payload and BM25
     /// WALs, and the WAL of each sparse index — with the rest of the lock
     /// hold being in-memory/mmap work.
     ///

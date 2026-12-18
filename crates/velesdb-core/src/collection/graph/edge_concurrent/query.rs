@@ -413,7 +413,7 @@ impl ConcurrentEdgeStore {
     /// While another thread's rebuild is in progress this returns the
     /// snapshot that rebuild is replacing, without waiting for it: it can
     /// lack the latest writes. A caller that needs every committed write
-    /// uses [`Self::authoritative_csr`] and falls back to the shards.
+    /// uses `authoritative_csr` and falls back to the shards.
     #[must_use]
     pub fn get_csr_snapshot(&self) -> Guard<Arc<CsrSnapshot>> {
         self.ensure_csr_fresh();
@@ -429,7 +429,7 @@ impl ConcurrentEdgeStore {
     /// While another thread's rebuild is in progress this returns the
     /// snapshot that rebuild is replacing, without waiting for it: it can
     /// lack the latest writes. A caller that needs every committed write
-    /// uses [`Self::authoritative_csr`] and falls back to the shards.
+    /// uses `authoritative_csr` and falls back to the shards.
     #[must_use]
     pub fn traverse_bfs_csr(&self, source: u64, config: &TraversalConfig) -> Vec<TraversalResult> {
         self.ensure_csr_fresh();
@@ -447,7 +447,7 @@ impl ConcurrentEdgeStore {
     /// While another thread's rebuild is in progress this returns the
     /// snapshot that rebuild is replacing, without waiting for it: it can
     /// lack the latest writes. A caller that needs every committed write
-    /// uses [`Self::authoritative_csr`] and falls back to the shards.
+    /// uses `authoritative_csr` and falls back to the shards.
     #[must_use]
     pub fn traverse_bfs_filtered<P: EdgePredicate>(
         &self,

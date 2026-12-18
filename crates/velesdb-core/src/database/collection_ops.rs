@@ -279,7 +279,7 @@ impl Database {
     /// # Ok::<(), velesdb_core::Error>(())
     /// ```
     ///
-    /// Returns [`Error::CollectionUnopenable`](crate::Error::CollectionUnopenable)
+    /// Returns [`Error::CollectionUnopenable`]
     /// if the name's directory holds a collection that could not be opened —
     /// the message says why, and [`Database::delete_collection`] is the way
     /// out — or is no collection: no `config.json`, no create's marker. The
@@ -300,7 +300,7 @@ impl Database {
     ///
     /// Returns an error if a collection with the same name already exists.
     ///
-    /// Returns [`Error::CollectionUnopenable`](crate::Error::CollectionUnopenable)
+    /// Returns [`Error::CollectionUnopenable`]
     /// if the name's directory holds a collection that could not be opened —
     /// the message says why, and [`Database::delete_collection`] is the way
     /// out — or is no collection: no `config.json`, no create's marker. The
@@ -618,7 +618,7 @@ impl Database {
     ///
     /// Returns an error if a collection with the same name already exists.
     ///
-    /// Returns [`Error::CollectionUnopenable`](crate::Error::CollectionUnopenable)
+    /// Returns [`Error::CollectionUnopenable`]
     /// if the name's directory holds a collection that could not be opened —
     /// the message says why, and [`Database::delete_collection`] is the way
     /// out — or is no collection: no `config.json`, no create's marker. The
