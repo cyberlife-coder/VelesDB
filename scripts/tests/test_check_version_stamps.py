@@ -112,7 +112,7 @@ class StampPatternTests(unittest.TestCase):
 PROBES = (("0.0.0", datetime.date(1970, 1, 1)), ("1.1.1", datetime.date(2000, 2, 2)))
 #: One line each format of the sweep rewrites, on a page the docs freshness guard sweeps.
 SWEPT_SAMPLES = {
-    "applies_to_stamp": "Last updated: 2026-11-11 · Applies to: velesdb-core 8.2.0",
+    "swept_shapes": "Last updated: 2026-11-11 · Applies to: velesdb-core 8.2.0",
     "cargo_dep_pin": 'velesdb-core = { version = "8.2.0", features = ["persistence"] }',
     "workspace_stamp": "> **Last updated:** 2026-11-09 — applies to v8.x (workspace 8.2.0).",
     "published_packages_core": "The published v8.2.0 packages carry it.",

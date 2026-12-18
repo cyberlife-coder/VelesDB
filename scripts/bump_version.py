@@ -185,23 +185,31 @@ def stamp_date_of(line: str) -> "datetime.date | None":
 
 
 def _bump_last_updated(text: str, ver: str, date: "datetime.date") -> "tuple[str, int]":
-    """Move the version of the single `Last updated: ...` stamp line, and date it.
+    """Move the workspace version of the single `Last updated: ...` stamp
+    line, and date it, at the place check-version-sync.py reads it
+    (`last_updated_core`: the disambiguated `VelesDB vX.Y.Z`, else the first
+    `(vX.Y.Z`).
 
     A version-only rewrite used to produce stamps claiming a version that did
     not exist on the stamped date; moving both keeps the stamp meaning "doc
-    revision at bump time". Prefer the disambiguated `VelesDB vX.Y.Z`;
-    otherwise the first `(vX.Y.Z`.
+    revision at bump time".
     """
-    # Case-insensitive and tolerant of markdown bold (`**Last Updated**:`).
-    line = re.search(r"(?i)last updated\*{0,2}:[^\n]*", text)
-    prefix = r"(VelesDB v)" if line and re.search(r"VelesDB v" + VERSION_RE, line.group(0)) else r"(\(v)"
-    return _move_dated_line(text, line, prefix + VERSION_RE, ver, date)
+    return _move_found(text, load_version_sync().last_updated_core(text), ver, date)
 
 
 def _bump_last_updated_memory(text: str, ver: str, date: "datetime.date") -> "tuple[str, int]":
     """The same for the memory version a `Last updated:` line names, at the
     place check-version-sync.py reads it (`last_updated_memory`)."""
-    found = load_version_sync().last_updated_memory(text)
+    return _move_found(text, load_version_sync().last_updated_memory(text), ver, date)
+
+
+def _move_found(text: str, found: "re.Match[str] | None", ver: str, date: "datetime.date") -> "tuple[str, int]":
+    """Move the version a reader's locator found (group 1) to `ver`; its line takes `date` only if the version moves.
+
+    One policy for both trains: a run at the version the line already carries
+    writes nothing, its day included. The count is the match, not the change:
+    a run to the version a line holds is a no-op, not a MISS.
+    """
     if found is None:
         return text, 0
     start, end = found.span(1)
@@ -210,22 +218,6 @@ def _bump_last_updated_memory(text: str, ver: str, date: "datetime.date") -> "tu
     old = text[head:tail]
     new = old[: start - head] + ver + old[end - head :]
     return text[:head] + (_stamp_date(new, date) if new != old else old) + text[tail:], 1
-
-
-def _move_dated_line(text: str, line: "re.Match[str] | None", pattern: str, ver: str, date: "datetime.date") -> "tuple[str, int]":
-    """Move the version `pattern` captures on a dated line; the line takes `date` only if its version moves.
-
-    One policy for both trains: a run at the version the line already carries
-    writes nothing, its day included. The count is the match, not the change:
-    a run to the version a line holds is a no-op, not a MISS.
-    """
-    if line is None:
-        return text, 0
-    old = line.group(0)
-    new, count = re.subn(pattern, r"\g<1>" + ver, old, count=1)
-    if new != old:
-        new = _stamp_date(new, date)
-    return text[: line.start()] + new + text[line.end() :], count
 
 
 #: The guard's OWN claim name -> the rewrite rule that repairs it. The
@@ -240,7 +232,9 @@ def _move_dated_line(text: str, line: "re.Match[str] | None", pattern: str, ver:
 #: in a `workspace 6.0.0` line the guard reads and nobody had automated.
 #: `velesdb-memory` claims move on their own cadence: `MEMORY_RULE_FOR_CLAIM`.
 RULE_FOR_CLAIM = {
-    "applies-to-core": "applies_to_stamp",
+    "applies-to-core": "swept_shapes",
+    "wasm-cdn-url": "swept_shapes",
+    "crate-footer-core": "swept_shapes",
     "cargo-pin-core": "cargo_dep_pin",
     "workspace-version-stamp": "workspace_stamp",
     "published-packages-core": "published_packages_core",
@@ -252,14 +246,21 @@ RULE_FOR_CLAIM = {
 #: version of `crates/velesdb-memory/Cargo.toml` (pinned by
 #: `MemoryTrainTests`). A reference the guard reads as history is left alone.
 MEMORY_RULE_FOR_CLAIM = {
-    "applies-to-memory": "applies_to_memory_stamp",
+    "applies-to-memory": "swept_shapes_memory",
+    "node-readme-crate": "swept_shapes_memory",
+    "node-readme-npm": "swept_shapes_memory",
+    "memory-git-tag": "swept_shapes_memory",
+    "crate-footer-memory": "swept_shapes_memory",
     "cargo-pin-memory": "cargo_dep_pin_memory",
-    "memory-git-tag": "memory_git_tag",
     "prose-memory-version": "prose_memory_version",
+    "install-command-memory": "install_command_memory",
 }
 
 #: Formats that rewrite a claim by delegating the detection to the guard.
 GUARD_CLAIM_FORMATS = {
+    "cargo_dep_pin": "cargo-pin-core",
+    "cargo_dep_pin_memory": "cargo-pin-memory",
+    "install_command_memory": "install-command-memory",
     "workspace_stamp": "workspace-version-stamp",
     "published_packages_core": "published-packages-core",
     "prose_core_version": "prose-core-version",
@@ -299,7 +300,7 @@ def load_claims():
     return doc_version_claims
 
 
-def claim_matches(text: str, claim) -> "list[re.Match[str]]":
+def claim_matches(text: str, claim, rel: str = "") -> "list[re.Match[str]]":
     """The matches of `claim` the guard treats as a CURRENT version claim.
 
     A reference the guard accepts as historical (`since VelesDB 6.0.0`,
@@ -311,32 +312,29 @@ def claim_matches(text: str, claim) -> "list[re.Match[str]]":
     claims = load_claims()
     return [
         m
-        for m in claims.claim_matches(claim, text)
+        for m in claims.claim_matches(claim, text, rel)
         if not claims.claim_is_historical(claim, text, m)
     ]
 
 
-def _bump_guarded_claim(text: str, claim_name: str, ver: str) -> "tuple[str, int]":
-    """Move the captured version of every current-version match to `ver`."""
+def _bump_guarded_claim(text: str, claim_name: str, ver: str, rel: str = "") -> "tuple[str, int]":
+    """Move the captured version of every current-version match on the page `rel` to `ver`."""
     claim = next(c for c in load_guard().VERSION_CLAIMS if c.name == claim_name)
     out, pos, n = [], 0, 0
-    for m in claim_matches(text, claim):
+    for m in claim_matches(text, claim, rel):
         start, end = m.span("version")
         out.append(text[pos:start])
-        out.append(ver)
+        out.append(load_claims().written_version(m.group("version"), ver))
         pos = end
         n += 1
     out.append(text[pos:])
     return "".join(out), n
 
 
-#: The header of ROADMAP.md, cut in three: up to the release it covers, the
-#: rest of that sentence, and the clause naming the packages published before.
-ROADMAP_HEADER_RE = re.compile(
-    r"(covers v)" + VERSION_RE + r"( \(current\)[^\n]*?)"
-    r"(?:; the packages published before it are [^\n]*?)?(?=\.\s|$)",
-    re.M,
-)
+#: The clause of the ROADMAP.md header (its `roadmap_current` stamp) that
+#: names the packages published before the release it covers, up to the end
+#: of that sentence.
+ROADMAP_CLAUSE_RE = re.compile(r"; the packages published before it are [^\n]*?(?=\.\s|\.?$)")
 
 
 def _bump_roadmap_current(text: str, ver: str) -> "tuple[str, int]":
@@ -352,7 +350,14 @@ def _bump_roadmap_current(text: str, ver: str) -> "tuple[str, int]":
     release the header already covers writes nothing: the clause goes when
     the release it was written for does.
     """
-    return ROADMAP_HEADER_RE.subn(lambda m: m.group(0) if m.group(0).startswith("covers v" + ver + " ") else m.group(1) + ver + m.group(2), text, count=1)
+    header = load_claims().current_stamps("roadmap_current", text)[:1]
+    if not header or header[0].group("version") == ver:
+        return text, len(header)
+    start, end = header[0].span("version")
+    line_end = text.find("\n", end)
+    line_end = len(text) if line_end < 0 else line_end
+    rest = ROADMAP_CLAUSE_RE.sub("", text[end:line_end], count=1)
+    return text[:start] + ver + rest + text[line_end:], 1
 
 
 class _Sub(NamedTuple):
@@ -367,7 +372,10 @@ class _Sub(NamedTuple):
 
 VER = VERSION_RE
 
-#: Format -> the substitutions that move it, their counts summed.
+#: Format -> the substitutions that move it, their counts summed. Manifests
+#: only: a manifest holds one version, no prose, no marker and no floor. A
+#: version span of a page a person reads is owned by a shape of
+#: `doc_version_claims.STAMP_SHAPES` (`SHAPE_RULES`) or by the install reader.
 PATTERN_RULES: "dict[str, tuple[_Sub, ...]]" = {
     "toml": (_Sub(r'(?m)^(\s*version\s*=\s*")' + VER + r'(")'),),
     "json": (_Sub(r'("version"\s*:\s*")' + VER + r'(")'),),
@@ -379,62 +387,17 @@ PATTERN_RULES: "dict[str, tuple[_Sub, ...]]" = {
         _Sub(r'(?m)(^\s*"version"\s*:\s*")' + VER + r'(")'),
         _Sub(r'("":\s*\{(?:[^{}])*?"version":\s*")' + VER + r'(")'),
     ),
-    # ALL `"version": "X.Y.Z"` snippets — a doc often has /health + /ready +
-    # /not_ready bodies; bumping only the first leaves the rest stale.
-    "doc_health_snippet": (_Sub(r'("version":\s*")' + VER + r'(")', every=True),),
-    # Four example-output strings that echo the current version.
-    "cli_repl_version": (
-        _Sub(r"(?m)^(# velesdb )" + VER, every=True),
-        _Sub(r"(│ Version\s+│ )" + VER, every=True),
-        _Sub(r"(VelesDB v)" + VER + r"( - Interactive REPL)", every=True),
-        _Sub(r"(Documentation VelesDB v)" + VER, every=True),
-    ),
     "py_init_version": (_Sub(r'(__version__\s*=\s*")' + VER + r'(")'),),
-    "wasm_cdn_url": (_Sub(r"(@wiscale/velesdb-wasm@)" + VER + r"(/)", every=True),),
-    "doc_version_badge": (_Sub(r"(version-)" + VER + r"(-blue)"),),
     # Replace EVERY `LABEL version="..."` — multi-stage Dockerfiles carry one
     # per stage and the runtime-stage label is what `docker inspect` shows.
     "dockerfile_label": (_Sub(r'(?m)^(LABEL\s+version=")[^"]+(")', every=True),),
-    "cargo_pin": (_Sub(r"(velesdb-(?:core|server|cli)@)" + VER, every=True),),
     "cargo_lock_core": (_Sub(r'(name = "velesdb-core"\nversion = ")' + VER + r'(")'),),
     "pip_common_floor": (_Sub(r'("velesdb-common>=)' + VER + r'(")'),),
-    # `velesdb-core = "X.Y.Z"` in a TOML snippet — a different shape from
-    # `cargo_pin`'s `velesdb-core@X.Y.Z`, which is the shell/cargo-install
-    # form. The guard checks both under `cargo-pin-core`; only one had a
-    # rewrite rule, so four doc snippets survived every bump.
-    # Both spellings the guard matches: the bare `velesdb-core = "X.Y.Z"`
-    # and the table `velesdb-core = { version = "X.Y.Z", features = [...] }`.
-    "cargo_dep_pin": (
-        _Sub(
-            r'((?:velesdb-(?:core|server|cli|migrate|mobile)|tauri-plugin-velesdb)'
-            r'\s*=\s*(?:\{[^}\n]*?version\s*=\s*)?")' + VER + r'(")',
-            every=True,
-        ),
-    ),
-    "ghcr_image": (_Sub(r"(ghcr\.io/cyberlife-coder/velesdb:)" + VER, every=True),),
     "fastapi_app_version": (_Sub(r'(\bversion\s*=\s*")' + VER + r'(")'),),
-    # Bump BOTH the asset filename AND the `releases/download/vX.Y.Z/` tag
-    # segment — a filename-only bump yields a 404 download URL.
-    "deb_release_tag": (
-        _Sub(r"(releases/download/v)" + VER + r"(/)", every=True),
-        _Sub(r"(velesdb-)" + VER + r"(-amd64\.deb)", every=True),
-    ),
-    # Canonical documentation footer: `Applies to: velesdb-core X.Y.Z`.
-    # Replace-all, since a long doc may repeat the stamp per part. Only the
-    # version moves: `Last updated:` records when the prose was revised, and
-    # a release does not revise the prose.
-    "applies_to_stamp": (_Sub(r"(Applies to:\s*velesdb-core\s+)" + VER, every=True),),
-    # The memory train. Each format is a reader of check-version-sync.py
-    # (MEMORY_TARGETS) or a memory claim of the docs freshness guard, and
-    # writes what that reader reads.
+    # The memory train's manifests.
     "npm_lock_pkg": (_Sub(r'("":\s*\{(?:[^{}])*?"version":\s*")' + VER + r'(")'),),
     "cargo_lock_memory": (_Sub(r'(name = "velesdb-memory"\nversion = ")' + VER + r'(")'),),
     "cargo_lock_node": (_Sub(r'(name = "velesdb-node"\nversion = ")' + VER + r'(")'),),
-    "memory_cadence": (_Sub(r"(?m)(^\|\s*\*\*`velesdb-memory`\*\*[^\n]*?cadence \(currently )" + VER + r"(\))"),),
-    "roadmap_memory_line": (_Sub(r"(?m)(^`velesdb-memory` \()" + VER + r"(\) versions and releases on its own)"),),
-    "release_memory_cadence": (_Sub(r"(?m)(^\|[^\n]*\|[ \t]*velesdb-memory \()" + VER + r"( cadence, via)"),),
-    "applies_to_memory_stamp": (_Sub(r"(Applies to:\s*velesdb-memory\s+)" + VER, every=True),),
-    "cargo_dep_pin_memory": (_Sub(r'(velesdb-memory\s*=\s*(?:\{[^}\n]*?version\s*=\s*)?")' + VER + r'(")', every=True),),
 }
 
 #: Format -> the shapes of `doc_version_claims.STAMP_SHAPES` it writes: every
@@ -443,6 +406,21 @@ PATTERN_RULES: "dict[str, tuple[_Sub, ...]]" = {
 #: these rules once rewrote the first match only, and a stale copy under the
 #: real stamp was read by no guard and left behind by every release.
 SHAPE_RULES: "dict[str, tuple[str, ...]]" = {
+    # `Applies to: velesdb-core X.Y.Z`, every copy: a long doc may repeat it
+    # per part. Only the version moves: `Last updated:` records when the
+    # prose was revised, and a release does not revise the prose.
+    "applies_to_stamp": ("applies_to_core",),
+    "applies_to_memory_stamp": ("applies_to_memory",),
+    "wasm_cdn_url": ("wasm_cdn_url",),
+    # Every `"version": "X.Y.Z"` body: a doc often has /health, /ready and
+    # /not_ready bodies, and bumping only the first left the rest stale.
+    "doc_health_snippet": ("doc_health_snippet",),
+    # BOTH the asset name AND the `releases/download/vX.Y.Z/` segment: a
+    # name-only bump yields a 404 download URL.
+    "deb_release_tag": ("deb_download_tag", "deb_asset"),
+    "memory_cadence": ("memory_cadence",),
+    "roadmap_memory_line": ("roadmap_memory_line",),
+    "release_memory_cadence": ("release_memory_cadence",),
     "md_version_label": ("md_version_label",),
     "doc_toml_header": ("doc_toml_header",),
     "doc_guide_version_header": ("doc_guide_version_header",),
@@ -497,11 +475,36 @@ def _bump_crate_footer(text: str, bump: _Bump) -> "tuple[str, int]":
     """`` `<crate> vX.Y.Z` `` where <crate> is the README's directory, as the
     guard reads it: another crate's stamp pasted into this file is left for
     the guard to flag rather than silently rewritten."""
-    return _write_shapes(text, (load_claims().crate_footer_shape(bump.path.parent.name),), bump.ver)
+    return _write_shapes(text, (load_claims().crate_footer_of(bump.path.parent.name),), bump.ver)
+
+
+def _bump_swept_shapes(train: str) -> "Callable[[str, _Bump], tuple[str, int]]":
+    """The sweep's rule of the shapes of `train` a page holds that are swept:
+    the shapes a prose claim could match, written on every page the docs
+    freshness guard reads them on."""
+    def rewrite(text: str, bump: _Bump) -> "tuple[str, int]":
+        shapes = tuple(shape for shape in load_claims().page_shapes(bump.path.as_posix()) if shape.swept and shape.train == train)
+        return _write_shapes(text, shapes, bump.ver)
+
+    return rewrite
+
+
+def _bump_pins(kind: str, script: bool = False) -> "Callable[[str, _Bump], tuple[str, int]]":
+    """The workspace pins of one kind of install command (`image`, `crate`)
+    on a page, or in a whole script: the install reader's own spans."""
+    def rewrite(text: str, bump: _Bump) -> "tuple[str, int]":
+        pins = [pin for pin in load_claims().install_pins(text, script) if pin.kind == kind and pin.train == load_claims().WORKSPACE]
+        current = [pin for pin in pins if load_claims().stamp_is_current(text, pin)]
+        for pin in reversed(current):
+            start, end = pin.span("version")
+            text = text[:start] + load_claims().written_version(pin.group("version"), bump.ver) + text[end:]
+        return text, len(current)
+
+    return rewrite
 
 
 def _bump_workspace_stamp(text: str, bump: _Bump) -> "tuple[str, int]":
-    text, n = _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["workspace_stamp"], bump.ver)
+    text, n = _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["workspace_stamp"], bump.ver, bump.path.as_posix())
     if n:
         # `applies to v6.x (workspace 6.0.0)`: the major marker is the same
         # claim in another spelling, and the guard does not read it.
@@ -518,12 +521,21 @@ def _bump_workspace_stamp(text: str, bump: _Bump) -> "tuple[str, int]":
 SPECIAL_RULES: "dict[str, Callable[[str, _Bump], tuple[str, int]]]" = {
     "roadmap_current": lambda text, bump: _bump_roadmap_current(text, bump.ver),
     "crate_footer_stamp": _bump_crate_footer,
+    "swept_shapes": _bump_swept_shapes("velesdb-core"),
+    "swept_shapes_memory": _bump_swept_shapes("velesdb-memory"),
+    # The pinned image of the install guide and the crates the DX timing
+    # scripts install: the install reader's pins, marker and floor read.
+    "ghcr_image": _bump_pins("image"),
+    "cargo_pin": _bump_pins("crate", script=True),
     "mcp_server_json": _bump_mcp_server_json,
     "workspace_stamp": _bump_workspace_stamp,
-    "published_packages_core": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["published_packages_core"], bump.ver),
-    "prose_core_version": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["prose_core_version"], bump.ver),
-    "prose_memory_version": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["prose_memory_version"], bump.ver),
-    "install_command_core": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["install_command_core"], bump.ver),
+    "published_packages_core": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["published_packages_core"], bump.ver, bump.path.as_posix()),
+    "prose_core_version": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["prose_core_version"], bump.ver, bump.path.as_posix()),
+    "prose_memory_version": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["prose_memory_version"], bump.ver, bump.path.as_posix()),
+    **{
+        fmt: (lambda claim: lambda text, bump: _bump_guarded_claim(text, claim, bump.ver, bump.path.as_posix()))(GUARD_CLAIM_FORMATS[fmt])
+        for fmt in ("install_command_core", "install_command_memory", "cargo_dep_pin", "cargo_dep_pin_memory")
+    },
     "doc_last_updated_version": lambda text, bump: _bump_last_updated(text, bump.ver, bump.date),
     "doc_last_updated_memory_version": lambda text, bump: _bump_last_updated_memory(text, bump.ver, bump.date),
 }
@@ -684,9 +696,9 @@ def _swept(rule_for_claim: "dict[str, str]", enumerated: "set[tuple[str, str]]")
             rule = rule_for_claim.get(claim.name)
             # Only a file with a CURRENT claim is a target: one holding nothing
             # but historical references would come back as a MISS.
-            if rule is not None and claim_matches(text, claim) and (rel, rule) not in enumerated:
+            if rule is not None and claim_matches(text, claim, rel) and (rel, rule) not in enumerated:
                 swept.append((rel, rule))
-    return sorted(swept)
+    return sorted(set(swept))
 
 
 USAGE = "usage: bump_version.py [--memory] X.Y.Z [YYYY-MM-DD]  ({})"

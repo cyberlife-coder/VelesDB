@@ -338,18 +338,11 @@ def _read_openapi_version(path: Path) -> str:
 
 
 def _read_doc_health_snippet(path: Path) -> str:
-    """Pull the version out of EVERY `"version": "X.Y.Z"` JSON snippet in a
-    docs/ markdown file (the /health, /ready and /not_ready response bodies all
-    echo the workspace version) and verify they agree. The first-match-only
-    reader let the /ready and /not_ready snippets drift to 1.16.0 while the
-    /health snippet was bumped — so check ALL of them now.
-    """
-    text = path.read_text(encoding="utf-8")
-    matches = re.findall(r'"version":\s*"(\d+\.\d+\.\d+)"', text)
-    if not matches:
-        raise RuntimeError(f'No `"version": "..."` snippet in {path}')
-    uniq = set(matches)
-    return matches[0] if len(uniq) == 1 else "/".join(matches)
+    """Every current `"version": "X.Y.Z"` JSON body of a docs page (the
+    /health, /ready and /not_ready response bodies all echo the workspace
+    version), `/`-joined when they disagree: a first-match reader let the
+    /ready and /not_ready bodies drift to 1.16.0 while /health was bumped."""
+    return _read_every(path, "doc_health_snippet")
 
 
 def _read_md_version_label(path: Path) -> str:
@@ -370,14 +363,9 @@ def _read_py_init_version(path: Path) -> str:
 
 
 def _read_wasm_cdn_url(path: Path) -> str:
-    """Pull the version out of the first `@wiscale/velesdb-wasm@X.Y.Z/` CDN URL.
-    The browser demo's <script type="module"> uses this to load wasm at runtime.
-    """
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"@wiscale/velesdb-wasm@(\d+\.\d+\.\d+)/", text)
-    if not match:
-        raise RuntimeError(f"No `@wiscale/velesdb-wasm@X.Y.Z/` URL in {path}")
-    return match.group(1)
+    """Every current `@wiscale/velesdb-wasm@X.Y.Z/` CDN URL: the browser demo's
+    <script type="module"> loads wasm at runtime from one of them."""
+    return _read_every(path, "wasm_cdn_url")
 
 
 def _read_doc_toml_header(path: Path) -> str:
@@ -393,6 +381,20 @@ def _current_version(shape: "str | doc_version_claims.StampShape", text: str) ->
     are not read); several, `/`-joined, when they disagree."""
     found = list(dict.fromkeys(m.group("version") for m in doc_version_claims.current_stamps(shape, text)))
     return "/".join(found) if found else None
+
+
+def _read_pins(path: Path, kind: str, script: bool = False) -> str:
+    """The version every current workspace pin of one kind of install command
+    carries (`doc_install_pins`), `/`-joined when they disagree."""
+    text = path.read_text(encoding="utf-8")
+    found = list(dict.fromkeys(
+        pin.group("version")
+        for pin in doc_version_claims.install_pins(text, script)
+        if pin.kind == kind and pin.train == doc_version_claims.WORKSPACE and doc_version_claims.stamp_is_current(text, pin)
+    ))
+    if not found:
+        raise RuntimeError(f"No pinned `{kind}` install command in {path}")
+    return "/".join(found)
 
 
 def _read_every(path: Path, name: str) -> str:
@@ -433,29 +435,17 @@ def _read_doc_last_updated_memory_version(path: Path) -> str:
 
 def _read_memory_cadence(path: Path) -> str:
     """The `currently X.Y.Z` of the `velesdb-memory` row of a component table."""
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"(?m)^\|\s*\*\*`velesdb-memory`\*\*[^\n]*?cadence \(currently (\d+\.\d+\.\d+)\)", text)
-    if not match:
-        raise RuntimeError(f"No `velesdb-memory` row with `cadence (currently X.Y.Z)` in {path}")
-    return match.group(1)
+    return _read_every(path, "memory_cadence")
 
 
 def _read_roadmap_memory_line(path: Path) -> str:
     """The `X.Y.Z` of the line that opens the memory section of the roadmap."""
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"(?m)^`velesdb-memory` \((\d+\.\d+\.\d+)\) versions and releases on its own", text)
-    if not match:
-        raise RuntimeError(f"No `velesdb-memory` (X.Y.Z) line opening the memory section in {path}")
-    return match.group(1)
+    return _read_every(path, "roadmap_memory_line")
 
 
 def _read_release_memory_cadence(path: Path) -> str:
     """The `X.Y.Z` of the `velesdb-memory` row of the release guide's channel table."""
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"(?m)^\|[^\n]*\|[ \t]*velesdb-memory \((\d+\.\d+\.\d+) cadence, via", text)
-    if not match:
-        raise RuntimeError(f"No `velesdb-memory (X.Y.Z cadence, via ...)` row in {path}")
-    return match.group(1)
+    return _read_every(path, "release_memory_cadence")
 
 
 def _read_node_readme_stamp(path: Path) -> str:
@@ -484,25 +474,15 @@ def _read_node_readme_stamp(path: Path) -> str:
 
 
 def _read_applies_to_stamp(path: Path) -> str:
-    """Pull the version out of the canonical documentation footer,
-    `Applies to: velesdb-core X.Y.Z`.
+    """Every current `Applies to: velesdb-core X.Y.Z` footer of the page.
 
     The documentation refactor standardised every doc on this stamp, replacing
-    the shields.io badge and the `(VelesDB vX.Y.Z)` parenthetical that the
-    readers above were written for. Reading the stamp keeps the gate pointed at
-    the form docs actually carry -- 60 files and counting -- instead of forcing
-    three of them back to a format nothing else uses.
-
-    Deliberately anchored on `velesdb-core`: a doc may name a second, unrelated
-    version on the same line (VELESQL_SPEC carries the VelesQL grammar version),
-    and only the workspace one must track the manifests.
+    the shields.io badge and the `(VelesDB vX.Y.Z)` parenthetical. Anchored on
+    `velesdb-core`: a doc may name a second, unrelated version on the same line
+    (VELESQL_SPEC carries the VelesQL grammar version), and only the workspace
+    one must track the manifests.
     """
-    text = path.read_text(encoding="utf-8")
-    matches = re.findall(r"Applies to:\s*velesdb-core\s+(\d+\.\d+\.\d+)", text)
-    if not matches:
-        raise RuntimeError(f"No `Applies to: velesdb-core X.Y.Z` stamp in {path}")
-    uniq = set(matches)
-    return matches[0] if len(uniq) == 1 else "/".join(matches)
+    return _read_every(path, "applies_to_core")
 
 
 def _read_crate_footer_stamp(path: Path) -> str:
@@ -510,29 +490,15 @@ def _read_crate_footer_stamp(path: Path) -> str:
 
     The 2026-08 audit found EIGHT of these footers announcing 4.0/4.1/0.11-era
     versions in a 4.3.0/0.12.0 tree: they are hand-maintained, they ship (the
-    README is the page crates.io/npm/PyPI renders), and nothing policed them —
-    `check-doc-freshness` sweeps `docs/**` plus the root README only, and this
-    script pinned just the python/node stamps. The crate name is taken from
-    the README's parent directory, so a copy-pasted footer naming the wrong
-    crate fails as loudly as a stale version.
+    README is the page crates.io/npm/PyPI renders), and nothing policed them.
+    The crate name is taken from the README's parent directory, so a
+    copy-pasted footer naming the wrong crate fails as loudly as a stale
+    version.
     """
-    crate = path.parent.name
-    text = path.read_text(encoding="utf-8")
-    version = _current_version(doc_version_claims.crate_footer_shape(crate), text)
+    version = _current_version(doc_version_claims.crate_footer_of(path.parent.name), path.read_text(encoding="utf-8"))
     if not version:
-        raise RuntimeError(f"No `{crate} vX.Y.Z` footer stamp in {path}")
+        raise RuntimeError(f"No `{path.parent.name} vX.Y.Z` footer stamp in {path}")
     return version
-
-
-def _read_doc_version_badge(path: Path) -> str:
-    """Pull the version out of a shields.io static badge of the form
-    `version-X.Y.Z-blue` (used in `crates/velesdb-python/README.md`).
-    """
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"version-(\d+\.\d+\.\d+)-blue", text)
-    if not match:
-        raise RuntimeError(f'No `version-X.Y.Z-blue` badge in {path}')
-    return match.group(1)
 
 
 def _read_dockerfile_label(path: Path) -> str:
@@ -604,12 +570,8 @@ def _read_pip_common_floor(path: Path) -> str:
 
 
 def _read_deb_download_path(path: Path) -> str:
-    """Read the `releases/download/vX.Y.Z/` tag segment of the DEB wget URL."""
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"releases/download/v(\d+\.\d+\.\d+)/", text)
-    if not match:
-        raise RuntimeError(f"No `releases/download/vX.Y.Z/` URL in {path}")
-    return match.group(1)
+    """Every current `releases/download/vX.Y.Z/` tag segment of the DEB URL."""
+    return _read_every(path, "deb_download_tag")
 
 
 def _read_yaml_openapi_version(path: Path) -> str:
@@ -630,32 +592,31 @@ def _read_doc_guide_version_header(path: Path) -> str:
     return _read_every(path, "doc_guide_version_header")
 
 
-def _read_doc_last_updated_version(path: Path) -> str:
-    """Pull the version out of a `Last updated: ... vX.Y.Z` line in a doc.
-    Used by `docs/BENCHMARKS.md`, `docs/reference/ECOSYSTEM_PARITY.md`,
-    `docs/reference/VELESQL_CONFORMANCE_MATRIX.md`.
+def last_updated_core(text: str) -> "re.Match[str] | None":
+    """The workspace version of the first `Last updated:` line, group 1: the
+    one locator the reader below and the bumper's writer share. Prefer
+    `VelesDB vX.Y.Z` (the conformance matrix has a `(v3.9.0 / VelesDB
+    v1.14.2)` form whose first number is the VelesQL grammar version), else
+    the first `(vX.Y.Z` of the line. Case-insensitive and tolerant of
+    markdown bold (`**Last Updated**:`)."""
+    line = re.search(r"(?i)last updated\*{0,2}:[^\n]*", text)
+    if not line:
+        return None
+    explicit = re.compile(r"VelesDB v(\d+\.\d+\.\d+)").search(text, line.start(), line.end())
+    return explicit or re.compile(r"\(v(\d+\.\d+\.\d+)").search(text, line.start(), line.end())
 
-    Prefer `VelesDB v X.Y.Z` if present (the conformance matrix has a
-    separate `(v3.9.0 / VelesDB v1.14.2)` form where the first number
-    is the VelesQL grammar version, NOT the workspace version). Fall
-    back to the first `(vX.Y.Z` for files where only one version
-    appears on the stamp line.
-    """
+
+def _read_doc_last_updated_version(path: Path) -> str:
+    """The workspace version of a `Last updated: ... vX.Y.Z` line in a doc
+    (`last_updated_core`). Used by `docs/reference/ECOSYSTEM_PARITY.md` and
+    `docs/reference/VELESQL_CONFORMANCE_MATRIX.md`."""
     text = path.read_text(encoding="utf-8")
-    # Case-insensitive and tolerant of markdown bold (`**Last Updated**:`).
-    line_match = re.search(r"(?i)last updated\*{0,2}:[^\n]*", text)
-    if not line_match:
+    if not re.search(r"(?i)last updated\*{0,2}:", text):
         raise RuntimeError(f"No `Last updated:` stamp in {path}")
-    line = line_match.group(0)
-    # Prefer `VelesDB v X.Y.Z` if explicitly disambiguated.
-    explicit = re.search(r"VelesDB v(\d+\.\d+\.\d+)", line)
-    if explicit:
-        return explicit.group(1)
-    # Otherwise use the first `(vX.Y.Z` on the line.
-    fallback = re.search(r"\(v(\d+\.\d+\.\d+)", line)
-    if not fallback:
+    match = last_updated_core(text)
+    if not match:
         raise RuntimeError(f"No version on the `Last updated:` stamp in {path}")
-    return fallback.group(1)
+    return match.group(1)
 
 
 def _read_md_title_version(path: Path) -> str:
@@ -665,12 +626,8 @@ def _read_md_title_version(path: Path) -> str:
 
 
 def _read_roadmap_current(path: Path) -> str:
-    """Pull the version out of `covers vX.Y.Z (current)` in ROADMAP.md."""
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"covers v(\d+\.\d+\.\d+) \(current\)", text)
-    if not match:
-        raise RuntimeError(f"No `covers vX.Y.Z (current)` marker in {path}")
-    return match.group(1)
+    """The `covers vX.Y.Z (current)` header of ROADMAP.md."""
+    return _read_every(path, "roadmap_current")
 
 
 def _read_supported_minor(path: Path) -> str:
@@ -687,26 +644,17 @@ def _read_ts_sdk_banner(path: Path) -> str:
 
 
 def _read_cargo_pin(path: Path) -> str:
-    """Pull the version out of a `velesdb-(core|server|cli)@X.Y.Z` cargo pin.
-    Used by `scripts/dx-timing/scenario_*.sh` to track the latest released
-    crate version on crates.io."""
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"velesdb-(?:core|server|cli)@(\d+\.\d+\.\d+)", text)
-    if not match:
-        raise RuntimeError(f"No `velesdb-(core|server|cli)@X.Y.Z` pin in {path}")
-    return match.group(1)
+    """The workspace crate versions a script installs (`cargo install` or
+    `cargo add` with `<crate>@X.Y.Z`), as the install reader reads them: the
+    DX timing scripts track the latest crate published on crates.io."""
+    return _read_pins(path, "crate", script=True)
 
 
 def _read_ghcr_image(path: Path) -> str:
-    """Pull the version out of a pinned `ghcr.io/cyberlife-coder/velesdb:X.Y.Z`
-    image reference. Added in v1.16.0 when the install guide started documenting
-    the pre-built multi-arch GHCR image; the adjacent `:latest` reference is
-    intentionally not matched (it never drifts)."""
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"ghcr\.io/cyberlife-coder/velesdb:(\d+\.\d+\.\d+)", text)
-    if not match:
-        raise RuntimeError(f"No `ghcr.io/cyberlife-coder/velesdb:X.Y.Z` pin in {path}")
-    return match.group(1)
+    """The workspace image tags a page's install commands pull or run
+    (`docker pull ghcr.io/cyberlife-coder/velesdb:X.Y.Z`), as the install
+    reader reads them; `:latest` is no pin."""
+    return _read_pins(path, "image")
 
 
 def _read_fastapi_app_version(path: Path) -> str:
@@ -722,17 +670,10 @@ def _read_fastapi_app_version(path: Path) -> str:
 
 
 def _read_deb_release_tag(path: Path) -> str:
-    """Pull the version out of the `velesdb-X.Y.Z-amd64.deb` release asset
-    referenced in the install guide. The asset filename carries the version, so
-    (unlike the version-agnostic zip/tarball which use `releases/latest/`) it
-    must track the workspace or the documented `wget` URL 404s. Found pinned at
-    v1.14.2 during the v1.16.0 audit.
-    """
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"velesdb-(\d+\.\d+\.\d+)-amd64\.deb", text)
-    if not match:
-        raise RuntimeError(f"No `velesdb-X.Y.Z-amd64.deb` reference in {path}")
-    return match.group(1)
+    """Every current `velesdb-X.Y.Z-amd64.deb` release asset the install guide
+    names: unlike the version-agnostic zip and tarball (`releases/latest/`),
+    the asset name carries the version, or the documented `wget` URL 404s."""
+    return _read_every(path, "deb_asset")
 
 
 _READERS = {
@@ -752,7 +693,6 @@ _READERS = {
     "py_init_version": _read_py_init_version,
     "wasm_cdn_url": _read_wasm_cdn_url,
     "doc_toml_header": _read_doc_toml_header,
-    "doc_version_badge": _read_doc_version_badge,
     "doc_guide_version_header": _read_doc_guide_version_header,
     "doc_last_updated_version": _read_doc_last_updated_version,
     "md_title_version": _read_md_title_version,

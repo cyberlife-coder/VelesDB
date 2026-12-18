@@ -417,7 +417,7 @@ def guard_versions(root: Path) -> "tuple[list[str], list[str]]":
         text = path.read_text(encoding="utf-8")
         for claim in VERSION_CLAIMS:
             actual = expected[claim.crate]
-            matches = claim_matches(claim, text)
+            matches = claim_matches(claim, text, rel(root, path))
             claims_seen += len(matches)
             failures += [
                 f"{rel(root, path)}:{line_of(text, m.start())}: {claim.description} says {m.group('version')}, but {claim.crate} "

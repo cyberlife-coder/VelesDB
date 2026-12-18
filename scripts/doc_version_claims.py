@@ -1,26 +1,31 @@
 """How a version named in the documentation reads: a stamp, a claim of the
 current version, history, or a floor.
 
-Two kinds of line hold a version, and they are read apart:
+A version span of a page has one owner, which reads it and writes it:
 
-* A line in a stamp's shape (`STAMP_SHAPES`): the one table of those shapes,
-  each with a named `version` group, which the stamp guard, the sync check,
-  the docs freshness guard and both release bumpers read. Such a line is
-  current whatever words surround it. It is not current only when its
-  version is a floor, by the grammar right at the version (`or later`, `+`,
-  `>=`, `at least`), or when the line carries `HISTORY_MARKER`. No word
-  around a stamp is read as history (docs round 17 item 18).
-* Prose: the claims of `VERSION_CLAIMS` that are no stamp, read with the
-  sentence around them, where a qualifier (`introduced in`, `since`) makes
-  a version history.
+* a stamp shape (`STAMP_SHAPES`, and a crate README's own footer): the one
+  table of those shapes, each with a named `version` group, which the stamp
+  guard, the sync check, the docs freshness guard and both release bumpers
+  read. Such a line is current whatever words surround it. It is not
+  current only when its version is a floor, by the grammar right at the
+  version (`or later`, `+`, `>=`, `at least`), or when the line carries
+  `HISTORY_MARKER` (docs round 17 item 18);
+* an install pin (`doc_install_pins`), read the same way, against the
+  version of its package's train;
+* else prose: the claims of `VERSION_CLAIMS` that are no stamp, read with
+  the sentence around them, where a qualifier (`introduced in`, `since`)
+  makes a version history. A prose claim never reads a span a stamp shape
+  or an install pin covers (`owned_spans`): no wording decides a stamp
+  (docs round 18 item 24).
 """
 
 from __future__ import annotations
 
+import functools
 import re
 from typing import Callable, NamedTuple
 
-from doc_install_pins import COMMAND_RE, install_pins
+from doc_install_pins import COMMAND_RE, MEMORY, WORKSPACE, install_pins
 
 
 class VersionClaim(NamedTuple):
@@ -37,9 +42,10 @@ class VersionClaim(NamedTuple):
     #: A stamp shape, not prose: history only by `HISTORY_MARKER` on its
     #: line, never by the words around it (`stamp_is_current`).
     stamp: bool = False
-    #: Reads the claim's matches when one pattern cannot (an install command
-    #: read token by token); `pattern` then locates the candidates only.
-    reader: "Callable[[str], list] | None" = None
+    #: Reads the claim's matches on a page (its text, its path) when one
+    #: pattern cannot: a stamp shape, an install command read token by
+    #: token. `pattern` then locates the candidates only.
+    reader: "Callable[[str, str], list] | None" = None
 
 
 # Old versions remain useful when the prose makes their historical role
@@ -79,8 +85,6 @@ PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t]*\n")
 
 #: A version, as every shape and claim names it.
 VERSION = r"\d+\.\d+\.\d+"
-#: The trains: the manifest each one's version is read from.
-WORKSPACE, MEMORY = "velesdb-core", "velesdb-memory"
 #: Written on a line in a stamp's shape that names an older release on
 #: purpose (a migration note, the last release before an API): the line is
 #: history, left by the release and read by no reader. The stamp guard
@@ -98,35 +102,53 @@ class StampShape(NamedTuple):
     train: str
     pattern: "re.Pattern[str]"
     description: str
+    #: A line in the shape, `{V}` standing for its version.
+    example: str
+    #: Read by the docs freshness guard and written by the release's sweep on
+    #: every page that guard sweeps; else on the pages the `*TARGETS` tables
+    #: name. A shape a prose claim could match is swept, so the span the
+    #: shape takes from prose keeps a reader on every page.
+    swept: bool = False
 
 
-def stamp_shape(name: str, train: str, regex: str, description: str) -> StampShape:
+def stamp_shape(name: str, train: str, regex: str, description: str, example: str, swept: bool = False) -> StampShape:
     """A shape from a pattern where `{V}` stands for the version."""
-    return StampShape(name, train, re.compile(regex.replace("{V}", f"(?P<version>{VERSION})")), description)
+    return StampShape(name, train, re.compile(regex.replace("{V}", f"(?P<version>{VERSION})")), description, example, swept)
 
 
 def crate_footer_shape(crate: str, train: str = WORKSPACE) -> StampShape:
     """The `` `<crate> vX.Y.Z` `` footer of a crate README, named by its directory."""
-    return stamp_shape("crate_footer_stamp", train, r"`" + re.escape(crate) + r" v{V}`", f"`{crate} vX.Y.Z` footer")
+    return stamp_shape(
+        "crate_footer_stamp", train, r"`" + re.escape(crate) + r" v{V}`", f"`{crate} vX.Y.Z` footer", f"`{crate} v{{V}}`", swept=True
+    )
 
 
-#: The one table of stamp shapes. The bumper's rules of these formats, the
-#: sync check's readers and the docs freshness guard's memory tag claim are
-#: these patterns; none keeps one of its own. A memory tag is a stamp only
-#: where a reader is told to fetch it (a `git` command, a release URL): a
-#: tag named in prose names a release, and is prose.
+#: The one table of stamp shapes: every version span of a page a person
+#: reads (Markdown, the HTML demo) that a release writes, with the shape a
+#: crate README's footer takes (`page_shapes`). The bumpers' rules of these
+#: formats, the sync check's readers and the docs freshness guard's stamp
+#: claims are these patterns; none keeps one of its own. A memory tag is a
+#: stamp only where a reader is told to fetch it (a `git` command, a release
+#: URL): a tag named in prose names a release, and is prose.
 STAMP_SHAPES: "dict[str, StampShape]" = {
     shape.name: shape
     for shape in (
-        stamp_shape("md_version_label", WORKSPACE, r"\*\*VelesDB version:\*\*[ \t]*{V}", "`**VelesDB version:** X.Y.Z` label"),
-        stamp_shape("doc_toml_header", WORKSPACE, r"(?m)^#[ \t]*Version:[ \t]*{V}", "`# Version: X.Y.Z` line"),
-        stamp_shape("doc_guide_version_header", WORKSPACE, r"(?m)^\*Version {V}", "`*Version X.Y.Z` banner"),
+        stamp_shape("md_version_label", WORKSPACE, r"\*\*VelesDB version:\*\*[ \t]*{V}", "`**VelesDB version:** X.Y.Z` label", "> **VelesDB version:** {V}"),
+        stamp_shape("doc_toml_header", WORKSPACE, r"(?m)^#[ \t]*Version:[ \t]*{V}", "`# Version: X.Y.Z` line", "# Version: {V}"),
+        stamp_shape("doc_guide_version_header", WORKSPACE, r"(?m)^\*Version {V}", "`*Version X.Y.Z` banner", "*Version {V}"),
         # The page's H1 only (a BOM before it kept): a `## …(historical —
         # vX.Y.Z)` heading further down is never the title.
-        stamp_shape("md_title_version", WORKSPACE, r"(?m)^\ufeff?#[ \t][^\n]*?[—-][ \t]*v{V}", "`# ... — vX.Y.Z` title"),
-        stamp_shape("ts_sdk_banner", WORKSPACE, r"(?m)^\*\*v{V}\*\*", "`**vX.Y.Z**` banner"),
-        stamp_shape("node_readme_crate", MEMORY, r"`velesdb-node v{V}`", "`velesdb-node vX.Y.Z` footer"),
-        stamp_shape("node_readme_npm", MEMORY, r"@wiscale/velesdb-memory-node@{V}", "`@wiscale/velesdb-memory-node@X.Y.Z` footer"),
+        stamp_shape("md_title_version", WORKSPACE, r"(?m)^\ufeff?#[ \t][^\n]*?[—-][ \t]*v{V}", "`# ... — vX.Y.Z` title", "# Title — v{V}"),
+        stamp_shape("ts_sdk_banner", WORKSPACE, r"(?m)^\*\*v{V}\*\*", "`**vX.Y.Z**` banner", "**v{V}**"),
+        stamp_shape("applies_to_core", WORKSPACE, r"Applies to:[ \t]*velesdb-core[ \t]+{V}", "`Applies to: velesdb-core X.Y.Z` footer", "Applies to: velesdb-core {V}", swept=True),
+        stamp_shape("wasm_cdn_url", WORKSPACE, r"@wiscale/velesdb-wasm@{V}/", "`@wiscale/velesdb-wasm@X.Y.Z/` CDN URL", "https://unpkg.com/@wiscale/velesdb-wasm@{V}/velesdb_wasm.js", swept=True),
+        stamp_shape("doc_health_snippet", WORKSPACE, r'"version":[ \t]*"{V}"', '`"version": "X.Y.Z"` response body', '{"status": "ok", "version": "{V}"}'),
+        stamp_shape("deb_download_tag", WORKSPACE, r"cyberlife-coder/VelesDB/releases/download/v{V}/", "`releases/download/vX.Y.Z/` URL", "https://github.com/cyberlife-coder/VelesDB/releases/download/v{V}/"),
+        stamp_shape("deb_asset", WORKSPACE, r"\bvelesdb-{V}-amd64\.deb\b", "`velesdb-X.Y.Z-amd64.deb` asset", "sudo dpkg -i velesdb-{V}-amd64.deb"),
+        stamp_shape("roadmap_current", WORKSPACE, r"\bcovers v{V} \(current\)", "`covers vX.Y.Z (current)` header", "This roadmap covers v{V} (current)."),
+        stamp_shape("applies_to_memory", MEMORY, r"Applies to:[ \t]*velesdb-memory[ \t]+{V}", "`Applies to: velesdb-memory X.Y.Z` footer", "Applies to: velesdb-memory {V}", swept=True),
+        stamp_shape("node_readme_crate", MEMORY, r"`velesdb-node v{V}`", "`velesdb-node vX.Y.Z` footer", "`velesdb-node v{V}`", swept=True),
+        stamp_shape("node_readme_npm", MEMORY, r"npm `@wiscale/velesdb-memory-node@{V}`", "(npm `@wiscale/velesdb-memory-node@X.Y.Z`) footer", "(npm `@wiscale/velesdb-memory-node@{V}`)", swept=True),
         stamp_shape(
             "memory_git_tag",
             MEMORY,
@@ -134,6 +156,20 @@ STAMP_SHAPES: "dict[str, StampShape]" = {
             r"|\bgit[ \t]+clone\b[^\n`]*?(?:--branch|-b)(?:[ \t]+|=)"
             r"|/releases/(?:tag|download)/)velesdb-memory-v{V}\b",
             "`velesdb-memory-vX.Y.Z` tag in a git command or a release URL",
+            "`git checkout velesdb-memory-v{V}`",
+            swept=True,
+        ),
+        stamp_shape(
+            "memory_cadence", MEMORY, r"(?m)^\|\s*\*\*`velesdb-memory`\*\*[^\n]*?cadence \(currently {V}\)",
+            "`velesdb-memory` row with `cadence (currently X.Y.Z)`", "| **`velesdb-memory`** | own cadence (currently {V}) |",
+        ),
+        stamp_shape(
+            "roadmap_memory_line", MEMORY, r"(?m)^`velesdb-memory` \({V}\) versions and releases on its own",
+            "`velesdb-memory` (X.Y.Z) line opening the memory section", "`velesdb-memory` ({V}) versions and releases on its own",
+        ),
+        stamp_shape(
+            "release_memory_cadence", MEMORY, r"(?m)^\|[^\n]*\|[ \t]*velesdb-memory \({V} cadence, via",
+            "`velesdb-memory (X.Y.Z cadence, via ...)` row", "| crates.io | velesdb-memory ({V} cadence, via cargo) |",
         ),
     )
 }
@@ -168,9 +204,19 @@ def _pattern(shape: "str | StampShape") -> "re.Pattern[str]":
     return (STAMP_SHAPES[shape] if isinstance(shape, str) else shape).pattern
 
 
+def shape_matches(shape: "str | StampShape", text: str) -> "list[re.Match[str]]":
+    """Every match of a shape on a page, current or not."""
+    return list(_pattern(shape).finditer(text))
+
+
 def current_stamps(shape: "str | StampShape", text: str) -> "list[re.Match[str]]":
     """Every current line of a shape on a page: the ones the bumpers write and the readers read."""
-    return [m for m in _pattern(shape).finditer(text) if stamp_is_current(text, m)]
+    return [m for m in shape_matches(shape, text) if stamp_is_current(text, m)]
+
+
+def written_version(found: str, version: str) -> str:
+    """What a release writes over `found`: `version`, to as many parts as `found` has (`8.2` -> `8.3`)."""
+    return ".".join(version.split(".")[: len(found.split("."))])
 
 
 def write_stamps(shape: "str | StampShape", text: str, version: str) -> "tuple[str, int]":
@@ -178,25 +224,77 @@ def write_stamps(shape: "str | StampShape", text: str, version: str) -> "tuple[s
     current = current_stamps(shape, text)
     for m in reversed(current):
         start, end = m.span("version")
-        text = text[:start] + version + text[end:]
+        text = text[:start] + written_version(m.group("version"), version) + text[end:]
     return text, len(current)
 
 
+def page_shapes(rel: str) -> "list[StampShape]":
+    """The stamp shapes a page holds: the table's, and a crate README's own
+    footer (`crates/<crate>/README.md`, read by the last three parts of its
+    path, so an absolute path is read too)."""
+    parts = rel.replace("\\", "/").split("/")[-3:]
+    shapes = list(STAMP_SHAPES.values())
+    if len(parts) == 3 and parts[0] == "crates" and parts[2] == "README.md":
+        footer = crate_footer_of(parts[1])
+        # The node addon's footer is a shape of the table already.
+        if not any(shape.pattern.search(footer.example.replace("{V}", "1.2.3")) for shape in shapes):
+            shapes.append(footer)
+    return shapes
+
+
+def crate_footer_of(crate: str) -> StampShape:
+    """The footer shape of the README of `crate`, of the train the crate versions with."""
+    return crate_footer_shape(crate, MEMORY if crate in ("velesdb-memory", "velesdb-node") else WORKSPACE)
+
+
+def footer_shape(rel: str) -> "StampShape | None":
+    """The crate footer shape of a crate README, or None for any other page."""
+    footers = [shape for shape in page_shapes(rel) if shape.name == "crate_footer_stamp"]
+    return footers[0] if footers else None
+
+
+@functools.lru_cache(maxsize=16)
+def owned_spans(text: str, rel: str) -> "tuple[tuple[int, int], ...]":
+    """The version spans of a page a stamp shape or an install pin owns:
+    no prose claim reads them, whatever the sentence around them says."""
+    shapes = [m.span("version") for shape in page_shapes(rel) for m in shape_matches(shape, text)]
+    return tuple(sorted(shapes + [pin.span("version") for pin in install_pins(text)]))
+
+
+def _covered(span: "tuple[int, int]", owned: "tuple[tuple[int, int], ...]") -> bool:
+    return any(start < span[1] and span[0] < end for start, end in owned)
+
+
+def _shape_claim(shape: StampShape) -> VersionClaim:
+    """The docs freshness guard's claim of a swept shape: its table pattern, read as a stamp."""
+    return VersionClaim(
+        shape.name.replace("_", "-"), shape.train, shape.pattern, exact=True, description=shape.description,
+        allow_historical=True, stamp=True, reader=lambda text, _rel: shape_matches(shape, text),
+    )
+
+
+def _footer_claim(train: str) -> VersionClaim:
+    """The claim of a crate README's own footer, on the README of a crate of `train`."""
+    def read(text: str, rel: str) -> list:
+        footer = footer_shape(rel)
+        return shape_matches(footer, text) if footer and footer.train == train else []
+
+    name = "crate-footer-core" if train == WORKSPACE else "crate-footer-memory"
+    return VersionClaim(name, train, re.compile(r"`[\w-]+ v(?P<version>\d+\.\d+\.\d+)`"), exact=True,
+                        description="`<crate> vX.Y.Z` crate README footer", allow_historical=True, stamp=True, reader=read)
+
+
+def _pin_claim(name: str, train: str, description: str) -> VersionClaim:
+    """An install command that pins a package of `train`: a stamp in its own shape (review r8 N5), read
+    as a command (review r9 L-a) on every page the guard sweeps; `doc_install_pins` is the one reader."""
+    return VersionClaim(name, train, COMMAND_RE, exact=True, description=description, allow_historical=True, stamp=True,
+                        reader=lambda text, _rel: [pin for pin in install_pins(text) if pin.train == train])
+
+
 VERSION_CLAIMS: "tuple[VersionClaim, ...]" = (
-    VersionClaim(
-        "applies-to-core",
-        "velesdb-core",
-        re.compile(r"Applies to:\s*velesdb-core\s+(?P<version>\d+\.\d+\.\d+)"),
-        exact=True,
-        description="`Applies to: velesdb-core X.Y.Z` doc stamp",
-    ),
-    VersionClaim(
-        "applies-to-memory",
-        "velesdb-memory",
-        re.compile(r"Applies to:\s*velesdb-memory\s+(?P<version>\d+\.\d+\.\d+)"),
-        exact=True,
-        description="`Applies to: velesdb-memory X.Y.Z` doc stamp",
-    ),
+    *(_shape_claim(shape) for shape in STAMP_SHAPES.values() if shape.swept),
+    _footer_claim(WORKSPACE),
+    _footer_claim(MEMORY),
     VersionClaim(
         "workspace-version-stamp",
         "velesdb-core",
@@ -225,15 +323,6 @@ VERSION_CLAIMS: "tuple[VersionClaim, ...]" = (
         ),
         exact=False,
         description="Cargo dependency pin `velesdb-memory = \"...\"` in a doc snippet",
-    ),
-    VersionClaim(
-        "memory-git-tag",
-        "velesdb-memory",
-        STAMP_SHAPES["memory_git_tag"].pattern,
-        exact=True,
-        description=STAMP_SHAPES["memory_git_tag"].description,
-        allow_historical=True,
-        stamp=True,
     ),
     VersionClaim(
         "published-packages-core",
@@ -269,20 +358,8 @@ VERSION_CLAIMS: "tuple[VersionClaim, ...]" = (
         description="current velesdb-memory product version in prose",
         allow_historical=True,
     ),
-    VersionClaim(
-        "install-command-core",
-        "velesdb-core",
-        # An install command that pins a workspace package is a stamp in its
-        # own shape (review r8 N5), read as a command (review r9 L-a): every
-        # requirement, image and crate version it pins, on every page
-        # `scanned_doc_files` sweeps. `doc_install_pins` is the one reader.
-        COMMAND_RE,
-        exact=True,
-        description="install command pinning a workspace package",
-        allow_historical=True,
-        stamp=True,
-        reader=install_pins,
-    ),
+    _pin_claim("install-command-core", WORKSPACE, "install command pinning a workspace package"),
+    _pin_claim("install-command-memory", MEMORY, "install command pinning a memory-train package"),
 )
 
 
@@ -330,9 +407,13 @@ def is_minimum_version_reference(text: str, match: "re.Match[str]") -> bool:
     return MINIMUM_VERSION_RE.search(f"{text[start : match.start()]}\0{text[match.end() : end]}") is not None
 
 
-def claim_matches(claim: VersionClaim, text: str) -> list:
-    """Every match of a claim on a page, current or not: its reader's, or its pattern's."""
-    return claim.reader(text) if claim.reader else list(claim.pattern.finditer(text))
+def claim_matches(claim: VersionClaim, text: str, rel: str = "") -> list:
+    """Every match of a claim on the page `rel`, current or not: its reader's,
+    or its pattern's outside the spans a stamp shape or an install pin owns."""
+    if claim.reader:
+        return claim.reader(text, rel)
+    owned = owned_spans(text, rel)
+    return [m for m in claim.pattern.finditer(text) if not _covered(m.span("version"), owned)]
 
 
 def claim_is_historical(claim: VersionClaim, text: str, match) -> bool:
@@ -352,7 +433,7 @@ def false_claim(claim: VersionClaim, text: str, match: "re.Match[str]", actual: 
     history or floor above the current version: a release that has not run
     introduced nothing, and a minimum no release up to now meets is false."""
     found = match.group("version")
-    if found == actual if claim.exact else pin_agrees(found, actual):
+    if found == actual if claim.exact and getattr(match, "exact", True) else pin_agrees(found, actual):
         return False
     if not claim_is_historical(claim, text, match):
         return True
@@ -360,19 +441,33 @@ def false_claim(claim: VersionClaim, text: str, match: "re.Match[str]", actual: 
     return parts > [int(part) for part in actual.split(".")][: len(parts)]
 
 
-def page_shapes(rel: str) -> "list[StampShape]":
-    """The stamp shapes a page holds: the table's, and a crate README's own footer."""
-    parts = rel.split("/")
-    shapes = list(STAMP_SHAPES.values())
-    if len(parts) == 3 and parts[0] == "crates" and parts[2] == "README.md":
-        shapes.append(crate_footer_shape(parts[1], MEMORY if parts[1] in ("velesdb-memory", "velesdb-node") else WORKSPACE))
-    return shapes
+def _stamps(text: str, rel: str) -> "list[tuple[str, object]]":
+    """Every stamp of a page, current or not: (train, the match of a shape or a pin)."""
+    return [(shape.train, m) for shape in page_shapes(rel) for m in shape_matches(shape, text)] + [
+        (pin.train, pin) for pin in install_pins(text)
+    ]
 
 
-def _stamps(text: str, rel: str) -> "list[tuple[str, int, str]]":
-    """Every match of a stamp shape on a page, current or not: (train, where its version is, the version)."""
-    found = [(shape.train, m.start("version"), m.group("version")) for shape in page_shapes(rel) for m in shape.pattern.finditer(text)]
-    return found + [(WORKSPACE, pin.start("version"), pin.group("version")) for pin in install_pins(text)]
+def _above(found: str, current: "str | None") -> bool:
+    """Whether a version is after the current one, compared to as many parts as it has."""
+    if current is None:
+        return False
+    parts = [int(part) for part in found.split(".")]
+    return parts > [int(part) for part in current.split(".")][: len(parts)]
+
+
+def _line_number(text: str, position: int) -> int:
+    return text.count("\n", 0, position) + 1
+
+
+def _above_refusals(text: str, stamps: "list[tuple[str, object]]", versions: "dict[str, str | None]") -> "list[tuple[int, str]]":
+    """A refusal for each floor or history line above the current version of its train (review r11 L2)."""
+    return [
+        (_line_number(text, m.start("version")), f"{m.group('version')} is {'a floor' if is_floor(text, *m.span('version')) else 'marked as history'} "
+         f"above the current {train} version {versions[train]}: it names a release that has not run")
+        for train, m in stamps
+        if not stamp_is_current(text, m) and _above(m.group("version"), versions.get(train))
+    ]
 
 
 def _marker_refusals(number: int, held: "list[tuple[str, str]]", versions: "dict[str, str | None]") -> "list[str]":
@@ -386,16 +481,19 @@ def _marker_refusals(number: int, held: "list[tuple[str, str]]", versions: "dict
     ]
 
 
-def history_marks(text: str, rel: str, versions: "dict[str, str | None]") -> "tuple[int, list[str]]":
-    """How many lines of a page carry `HISTORY_MARKER`, and a refusal
+def history_marks(text: str, rel: str, versions: "dict[str, str | None]") -> "tuple[list[int], list[str]]":
+    """The lines of a page that carry `HISTORY_MARKER`, and a refusal
     (`<line>: <why>`) for each marker that holds no stamp shape or marks a
-    stamp at the current version of its train as history."""
-    stamps, marked, refusals, start = _stamps(text, rel), 0, [], 0
+    stamp at the current version of its train as history, and for each
+    floor or history above the current version of its train."""
+    stamps = _stamps(text, rel)
+    at = [(train, m.start("version"), m.group("version")) for train, m in stamps]
+    marked, refusals, start = [], [], 0
     for number, line in enumerate(text.split("\n"), start=1):
         end = start + len(line)
         if HISTORY_MARKER_RE.search(line):
-            marked += 1
-            held = [(train, version) for train, at, version in stamps if start <= at <= end]
-            refusals += _marker_refusals(number, held, versions)
+            marked.append(number)
+            refusals += _marker_refusals(number, [(train, version) for train, where, version in at if start <= where <= end], versions)
         start = end + 1
+    refusals += [f"{number}: {why}" for number, why in sorted(_above_refusals(text, stamps, versions))]
     return marked, refusals

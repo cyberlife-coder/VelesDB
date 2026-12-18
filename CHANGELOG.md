@@ -1758,6 +1758,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   version or on one that holds no stamp shape. A `velesdb-memory-vX.Y.Z`
   tag is a stamp only in a `git` command or a release URL; named in prose,
   it is prose.
+- **A version span has one owner** (tooling, 2026-12-18). The prose claims
+  of the docs freshness guard also matched inside a crate README footer
+  (`` `velesdb-cli v8.1.0` ``), the Node addon's footer and an install
+  command (`cargo install velesdb-cli@8.1.0`), and read history from the
+  sentence: a stale `cargo install velesdb-memory@0.17.0` after "Before you
+  start" passed every tool, and a footer marked as history was refused,
+  rewritten by the release, then refused as a marker at the current
+  version. Patterns kept outside the table (the install guide's image, the
+  `Applies to:` footers, the `.deb` asset, the wasm CDN URL) ignored the
+  marker and the floor. A span a shape of `STAMP_SHAPES` or an install pin
+  covers is now never prose: no prose claim reads it, whatever the sentence
+  says, and its shape or the install reader is its one reader and writer in
+  the stamp guard, `check-version-sync.py`, the docs freshness guard and
+  both bumpers; the bumper keeps patterns of its own for manifests only. The
+  table holds every such span of a page a person reads (the footers,
+  labels, headers and banners, the response bodies, the wasm CDN URL, the
+  `.deb` asset and its release URL, the roadmap header, the memory cadence
+  lines); a crate README's footer and the shapes a prose claim could match
+  are read and written on every page the docs freshness guard sweeps. The
+  install reader reads the memory train's installs (`cargo install
+  velesdb-memory@X.Y.Z`, `npm install @wiscale/velesdb-memory-node@X.Y.Z`)
+  against the memory crate (`install-command-memory`), and `cargo add` and
+  `npm install` besides. A floor or a marked line above the current version
+  of its train is refused by the stamp guard on every shape and pin.
 - **The memory train has a bumper: `bump_version.py --memory X.Y.Z`**
   (tooling, 2026-12-18). `velesdb-memory` and its Node addon version on
   their own, and each memory release was done by hand. `scripts/bump_version.py

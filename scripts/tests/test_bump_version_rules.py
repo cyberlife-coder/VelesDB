@@ -107,11 +107,6 @@ CASES = {
         '**VelesDB version:** 1.2.3\n**VelesDB version:** 1.2.3\n**Grammar version:** 1.2.3\n',
         '**VelesDB version:** 9.8.7\n**VelesDB version:** 9.8.7\n**Grammar version:** 1.2.3\n',
     ),
-    'cli_repl_version': Case(
-        4,
-        '# velesdb 1.2.3\n│ Version   │ 1.2.3\nVelesDB v1.2.3 - Interactive REPL\nDocumentation VelesDB v1.2.3\nVelesDB v1.2.3 elsewhere\n',
-        '# velesdb 9.8.7\n│ Version   │ 9.8.7\nVelesDB v9.8.7 - Interactive REPL\nDocumentation VelesDB v9.8.7\nVelesDB v1.2.3 elsewhere\n',
-    ),
     'py_init_version': Case(
         1,
         '__version__ = "1.2.3"\n__version__ = "1.2.3"\nversion = "1.2.3"\n',
@@ -123,11 +118,6 @@ CASES = {
         'https://unpkg.com/@wiscale/velesdb-wasm@9.8.7/velesdb_wasm.js\nhttps://cdn/@wiscale/velesdb-wasm@9.8.7/x.js\n@wiscale/other@1.2.3/\n',
     ),
     'doc_toml_header': Case(2, '# Version: 1.2.3\n# Version: 1.2.3\nVersion: 1.2.3\n', '# Version: 9.8.7\n# Version: 9.8.7\nVersion: 1.2.3\n'),
-    'doc_version_badge': Case(
-        1,
-        '![v](https://img.shields.io/badge/version-1.2.3-blue)\nversion-1.2.3-blue\nversion-1.2.3-green\n',
-        '![v](https://img.shields.io/badge/version-9.8.7-blue)\nversion-1.2.3-blue\nversion-1.2.3-green\n',
-    ),
     'dockerfile_label': Case(
         2,
         'FROM a AS b\nLABEL version="1.2.3"\nFROM c\nLABEL version="old-label"\nLABEL maintainer="1.2.3"\n',
@@ -187,10 +177,16 @@ CASES = {
             'serde = "1.2.3"\n'
         ),
     ),
+    # The install reader's image pins: a pull or a run in code, by the
+    # image's exact name; a marked line and a name in prose are left.
     'ghcr_image': Case(
         2,
-        'docker pull ghcr.io/cyberlife-coder/velesdb:1.2.3\nimage: ghcr.io/cyberlife-coder/velesdb:1.2.3\nghcr.io/other/velesdb:1.2.3\n',
-        'docker pull ghcr.io/cyberlife-coder/velesdb:9.8.7\nimage: ghcr.io/cyberlife-coder/velesdb:9.8.7\nghcr.io/other/velesdb:1.2.3\n',
+        '```bash\ndocker pull ghcr.io/cyberlife-coder/velesdb:1.2.3\ndocker run -d \\\n  ghcr.io/cyberlife-coder/velesdb:1.2.3\n```\n'
+        '`docker pull ghcr.io/cyberlife-coder/velesdb:0.9.0` <!-- veles:history -->\nghcr.io/cyberlife-coder/velesdb:1.2.3 in prose\n'
+        '`docker pull ghcr.io/other/velesdb:1.2.3`\n',
+        '```bash\ndocker pull ghcr.io/cyberlife-coder/velesdb:9.8.7\ndocker run -d \\\n  ghcr.io/cyberlife-coder/velesdb:9.8.7\n```\n'
+        '`docker pull ghcr.io/cyberlife-coder/velesdb:0.9.0` <!-- veles:history -->\nghcr.io/cyberlife-coder/velesdb:1.2.3 in prose\n'
+        '`docker pull ghcr.io/other/velesdb:1.2.3`\n',
     ),
     'fastapi_app_version': Case(
         1,
@@ -199,8 +195,10 @@ CASES = {
     ),
     'deb_release_tag': Case(
         3,
-        'wget https://github.com/o/r/releases/download/v1.2.3/velesdb-1.2.3-amd64.deb\ndpkg -i velesdb-1.2.3-amd64.deb\nvelesdb-1.2.3-arm64.deb\n',
-        'wget https://github.com/o/r/releases/download/v9.8.7/velesdb-9.8.7-amd64.deb\ndpkg -i velesdb-9.8.7-amd64.deb\nvelesdb-1.2.3-arm64.deb\n',
+        'wget https://github.com/cyberlife-coder/VelesDB/releases/download/v1.2.3/velesdb-1.2.3-amd64.deb\n'
+        'dpkg -i velesdb-1.2.3-amd64.deb\nvelesdb-1.2.3-arm64.deb\nhttps://github.com/o/r/releases/download/v1.2.3/\n',
+        'wget https://github.com/cyberlife-coder/VelesDB/releases/download/v9.8.7/velesdb-9.8.7-amd64.deb\n'
+        'dpkg -i velesdb-9.8.7-amd64.deb\nvelesdb-1.2.3-arm64.deb\nhttps://github.com/o/r/releases/download/v1.2.3/\n',
     ),
     'applies_to_stamp': Case(
         2,
@@ -311,6 +309,25 @@ CASES = {
         'git checkout velesdb-memory-v9.8.7, then the velesdb-memory-v1.2.3 tag in prose; velesdb-v1.2.3 stays.\n'
         'https://github.com/cyberlife-coder/VelesDB/releases/tag/velesdb-memory-v9.8.7\n',
     ),
+    # The sweep's rule of the swept shapes of each train: the shapes a prose
+    # claim could match, on every page the docs freshness guard sweeps.
+    'swept_shapes': Case(
+        3,
+        'Applies to: velesdb-core 1.2.3\n`fixture v1.2.3`\nhttps://unpkg.com/@wiscale/velesdb-wasm@1.2.3/x.js\nApplies to: velesdb-memory 1.2.3\n',
+        'Applies to: velesdb-core 9.8.7\n`fixture v9.8.7`\nhttps://unpkg.com/@wiscale/velesdb-wasm@9.8.7/x.js\nApplies to: velesdb-memory 1.2.3\n',
+    ),
+    'swept_shapes_memory': Case(
+        4,
+        'Applies to: velesdb-memory 1.2.3\n`velesdb-node v1.2.3` (npm `@wiscale/velesdb-memory-node@1.2.3`)\n'
+        '`git checkout velesdb-memory-v1.2.3`\nApplies to: velesdb-core 1.2.3\n`fixture v1.2.3`\n',
+        'Applies to: velesdb-memory 9.8.7\n`velesdb-node v9.8.7` (npm `@wiscale/velesdb-memory-node@9.8.7`)\n'
+        '`git checkout velesdb-memory-v9.8.7`\nApplies to: velesdb-core 1.2.3\n`fixture v1.2.3`\n',
+    ),
+    'install_command_memory': Case(
+        2,
+        '`cargo install velesdb-memory@1.2.3`\n`npm install @wiscale/velesdb-memory-node@1.2.3`\n`cargo install velesdb-cli@1.2.3`\n',
+        '`cargo install velesdb-memory@9.8.7`\n`npm install @wiscale/velesdb-memory-node@9.8.7`\n`cargo install velesdb-cli@1.2.3`\n',
+    ),
     'prose_memory_version': Case(
         2,
         'Install velesdb-memory 1.2.3 or `@wiscale/velesdb-memory-node@1.2.3`.\n\nThe envelope came in velesdb-memory 1.2.3 (introduced).\n',
@@ -320,10 +337,10 @@ CASES = {
 
 
 def rewrite(fmt: str, text: str) -> "tuple[int, str]":
-    """Run one rule on a page named `fixture/README.md`."""
+    """Run one rule on a page named `crates/fixture/README.md`: a crate README, whose footer is `fixture vX.Y.Z`."""
     with tempfile.TemporaryDirectory() as tmp:
-        page = Path(tmp) / "fixture" / "README.md"
-        page.parent.mkdir()
+        page = Path(tmp) / "crates" / "fixture" / "README.md"
+        page.parent.mkdir(parents=True)
         page.write_text(text, encoding="utf-8")
         count = bump.bump_file(page, fmt, VERSION, DATE)
         return count, page.read_text(encoding="utf-8")

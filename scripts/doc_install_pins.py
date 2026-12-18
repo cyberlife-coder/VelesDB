@@ -1,10 +1,12 @@
-"""The workspace version an install command in the documentation pins.
+"""The version an install command in the documentation pins, and its train.
 
 The one reader of "a pinned VelesDB version in an install command", for the
-docs freshness guard's `install-command-core` claim and the release bumper
-that rewrites it. A command is read in code only (a fenced block, or an
-inline code span), as a command, token by token, with the quoting `shlex`
-applies, not by one pattern over its text. What it reads, exactly:
+docs freshness guard's `install-command-core` and `install-command-memory`
+claims, the release bumpers that rewrite them, and the sync check's readers
+of the pages it holds an install line on. A command is read in code only
+(a fenced block, or an inline code span; a script is code throughout), as a
+command, token by token, with the quoting `shlex` applies, not by one
+pattern over its text. What it reads, exactly:
 
 * a Python install: `pip install`, `pip3 install`, `python -m pip install`
   (`python3`, `python3.X`), `uv pip install`, `pipx install`, `uv add` and
@@ -12,21 +14,25 @@ applies, not by one pattern over its text. What it reads, exactly:
   names is a pin, whatever its position and whatever options stand before
   it. `~=X`, `>=X` and any other specifier is a floor or a range, not a pin,
   and is not read;
-* a crate install, `cargo install`: `<crate>@X` for each workspace crate it
-  installs, and `--version X` (or `--version=X`, `--vers`) only when every
-  crate it installs is a workspace crate. The crates are its words less
-  its options and their values (`--features velesdb-core` names no crate);
+* a crate install, `cargo install` or `cargo add`: `<crate>@X` for each
+  crate of a train it names, and `--version X` (or `--version=X`, `--vers`)
+  only when every crate it names is a crate of one train. The crates are
+  its words less its options and their values (`--features velesdb-core`
+  names no crate);
+* an npm install, `npm install` (`npm i`, `npm add`): `@wiscale/<package>@X`;
 * a container pull or run (`docker` or `podman`, `pull` or `run`, with
   `container` or `image` before it): the tag of each image of `IMAGES` it
   names, matched by its exact name.
 
-A package or a crate is a workspace one by its name: `velesdb` and the
-names that contain it, the memory train's excepted (it has its own
-version). A command runs to the end of its line, across a trailing `\\`,
-and stops at `;`, `&`, `|`, a backtick or a `#` comment. Not read: a
-requirement split around its `==` (`velesdb == X`), a command built from
-variables, a requirements file, an install command outside code, and an
-image under another name (a local build tagged `velesdb:X`, a mirror).
+The train of a pin is its package's: `velesdb-memory`, its Node addon
+`velesdb-node` and the npm `@wiscale/velesdb-memory-node` version with the
+memory crate (`MEMORY`); every other package whose name holds `velesdb`, and
+the images, with the workspace (`WORKSPACE`). A command runs to the end of
+its line, across a trailing `\\`, and stops at `;`, `&`, `|`, a backtick or a
+`#` comment. Not read: a requirement split around its `==` (`velesdb == X`),
+a command built from variables, a requirements file, an install command
+outside code, and an image under another name (a local build tagged
+`velesdb:X`, a mirror).
 """
 
 from __future__ import annotations
@@ -35,10 +41,13 @@ import re
 import shlex
 from typing import Iterator, NamedTuple
 
+#: The trains: the manifest each one's version is read from.
+WORKSPACE, MEMORY = "velesdb-core", "velesdb-memory"
 COMMAND_RE = re.compile(
     r"(?<![\w./-])(?:"
     r"(?P<pip>(?:python(?:3(?:\.\d+)?)?\s+-m\s+|uv\s+)?pip3?\s+install|pipx\s+install|uv\s+(?:add|tool\s+install))"
-    r"|(?P<crate>cargo\s+install)"
+    r"|(?P<crate>cargo\s+(?:install|add))"
+    r"|(?P<npm>npm\s+(?:install|i|add))"
     r"|(?P<image>(?:docker|podman)\s+(?:(?:container|image)\s+)?(?:pull|run))"
     r")(?![\w-])"
 )
@@ -50,7 +59,10 @@ WORD_RE = re.compile(r"(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"'\\])+")
 VERSION = r"(\d+\.\d+\.\d+)"
 PACKAGE = r"[\w.-]*velesdb(?![\w.-]*memory)[\w.-]*"
 REQUIREMENT_RE = re.compile(r"(?i)" + PACKAGE + r"(?:\[[^\]]*\])?===?" + VERSION)
-CRATE_RE = re.compile(r"(?:velesdb-(?!memory)[\w-]+|tauri-plugin-velesdb)(?:@" + VERSION + r")?")
+CRATE_RE = re.compile(r"(?P<name>velesdb-[\w-]+|tauri-plugin-velesdb)(?:@" + VERSION + r")?")
+#: The crates and the npm packages that version with the memory crate.
+MEMORY_PACKAGES = frozenset({"velesdb-memory", "velesdb-node", "velesdb-memory-node"})
+NPM_RE = re.compile(r"@wiscale/(?P<name>[\w.-]*velesdb[\w.-]*)@" + VERSION)
 VERSION_OPTION_RE = re.compile(r"--vers(?:ion)?(?:=" + VERSION + r")?")
 #: The images the workspace publishes or is pulled as, by their exact name.
 IMAGES = ("ghcr.io/cyberlife-coder/velesdb", "velesdb/velesdb", "docker.io/velesdb/velesdb")
@@ -59,8 +71,13 @@ IMAGE_RE = re.compile("(?:" + "|".join(re.escape(image) for image in IMAGES) + "
 CARGO_VALUE_OPTIONS = frozenset(
     {"--version", "--vers", "--features", "-F", "--git", "--branch", "--tag", "--rev", "--path", "--root",
      "--registry", "--index", "--target", "--target-dir", "--profile", "-j", "--jobs", "--bin", "--example",
-     "--config", "-Z", "--color"}
+     "--config", "-Z", "--color", "--rename", "--package", "-p", "--manifest-path"}
 )
+
+
+def train_of(name: str) -> str:
+    """The train a package of the given name versions with."""
+    return MEMORY if name in MEMORY_PACKAGES else WORKSPACE
 
 
 class Word(NamedTuple):
@@ -71,11 +88,15 @@ class Word(NamedTuple):
 
 class Pin:
     """A pinned version, read as the claim patterns' matches are: the group
-    `version` (or 1) is the version, group 0 the word that holds it."""
+    `version` (or 1) is the version, group 0 the word that holds it; `train`
+    is the train its package versions with."""
 
-    def __init__(self, text: str, word: Word, version_start: int, version: str) -> None:
+    def __init__(self, text: str, word: Word, version_start: int, version: str, train: str = WORKSPACE) -> None:
         self._text = text
         self._spans = ((word.start, word.end), (version_start, version_start + len(version)))
+        self.train = train
+        #: The kind of command that pins it: `pip`, `crate`, `npm` or `image`.
+        self.kind = ""
 
     def span(self, group: "int | str" = 0) -> "tuple[int, int]":
         return self._spans[1 if group == "version" else group]
@@ -121,10 +142,10 @@ def _words(text: str, start: int, end: int) -> "list[Word]":
     return words
 
 
-def _pin(text: str, word: Word, version: str) -> Pin:
+def _pin(text: str, word: Word, version: str, train: str = WORKSPACE) -> Pin:
     """The pin of `version` in `word`, at its place in the raw text."""
     raw = text[word.start : word.end]
-    return Pin(text, word, word.start + raw.rindex(version), version)
+    return Pin(text, word, word.start + raw.rindex(version), version, train)
 
 
 def _requirements(text: str, words: "list[Word]") -> "Iterator[Pin]":
@@ -134,14 +155,14 @@ def _requirements(text: str, words: "list[Word]") -> "Iterator[Pin]":
             yield _pin(text, word, m.group(1))
 
 
-def _crate_option(text: str, words: "list[Word]") -> "Iterator[Pin]":
+def _crate_option(text: str, words: "list[Word]", train: str) -> "Iterator[Pin]":
     """The version `--version X` or `--version=X` gives, wherever it stands."""
     for index, word in enumerate(words):
         m = VERSION_OPTION_RE.fullmatch(word.value)
         if m and m.group(1):
-            yield _pin(text, word, m.group(1))
+            yield _pin(text, word, m.group(1), train)
         elif m and index + 1 < len(words) and re.fullmatch(VERSION, words[index + 1].value):
-            yield _pin(text, words[index + 1], words[index + 1].value)
+            yield _pin(text, words[index + 1], words[index + 1].value, train)
 
 
 def _positional(words: "list[Word]") -> "list[Word]":
@@ -157,12 +178,26 @@ def _positional(words: "list[Word]") -> "list[Word]":
     return crates
 
 
+def _one_train(named: "list[tuple[Word, re.Match[str] | None]]") -> "str | None":
+    """The train every crate a command names is of, if there is one."""
+    trains = {train_of(m.group("name")) if m else None for _word, m in named}
+    return next(iter(trains)) if len(trains) == 1 else None
+
+
 def _crates(text: str, words: "list[Word]") -> "Iterator[Pin]":
-    """`<crate>@X` of each workspace crate, and `--version X` when every crate the command installs is one."""
+    """`<crate>@X` of each crate of a train, and `--version X` when every crate the command names is of one train."""
     named = [(word, CRATE_RE.fullmatch(word.value)) for word in _positional(words)]
-    yield from (_pin(text, word, m.group(1)) for word, m in named if m and m.group(1))
-    if named and all(m for _word, m in named):
-        yield from _crate_option(text, words)
+    yield from (_pin(text, word, m.group(2), train_of(m.group("name"))) for word, m in named if m and m.group(2))
+    train = _one_train(named)
+    if train:
+        yield from _crate_option(text, words, train)
+
+
+def _npm(text: str, words: "list[Word]") -> "Iterator[Pin]":
+    for word in words:
+        m = NPM_RE.fullmatch(word.value)
+        if m:
+            yield _pin(text, word, m.group(2), train_of(m.group("name")))
 
 
 def _images(text: str, words: "list[Word]") -> "Iterator[Pin]":
@@ -172,17 +207,20 @@ def _images(text: str, words: "list[Word]") -> "Iterator[Pin]":
             yield _pin(text, word, m.group(1))
 
 
-READERS = {"pip": _requirements, "crate": _crates, "image": _images}
+READERS = {"pip": _requirements, "crate": _crates, "npm": _npm, "image": _images}
 
 
-def install_pins(text: str) -> "list[Pin]":
-    """Every workspace version an install command in the code of `text` pins, in order."""
+def install_pins(text: str, script: bool = False) -> "list[Pin]":
+    """Every version an install command in the code of `text` pins, in order;
+    all of `text` is code when it is a `script`."""
     pins: "list[Pin]" = []
-    spans = code_spans(text)
+    spans = [(0, len(text))] if script else code_spans(text)
     for command in COMMAND_RE.finditer(text):
         if not _in_code(spans, command.start()):
             continue
         rest = REST_RE.match(text, command.end())
         words = _words(text, command.end(), rest.end())
-        pins += READERS[command.lastgroup](text, words)
+        for pin in READERS[command.lastgroup](text, words):
+            pin.kind = command.lastgroup
+            pins.append(pin)
     return sorted(pins, key=lambda pin: pin.start(1))

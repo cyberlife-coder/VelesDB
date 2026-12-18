@@ -124,23 +124,35 @@ entry and editing its label in the same diff would otherwise pass. Each
 table is written as a literal list of (path, format) pairs; one built at run
 time cannot be compared and is refused by name.
 
-**Stamp shapes.** One table,
-`STAMP_SHAPES` in [`scripts/doc_version_claims.py`](../../scripts/doc_version_claims.py),
-holds the shapes whose every line is a stamp: the `**VelesDB version:**`
-label, the `# Version:` header of a TOML sample, the `*Version X.Y.Z` guide
-banner, the `# Title — vX.Y.Z` H1, the `**vX.Y.Z**` banner of the TypeScript
-SDK README, the two halves of the Node addon's README footer, and the
+**Stamp shapes.** A version span of a page has one owner, which reads it
+and writes it. One table, `STAMP_SHAPES` in
+[`scripts/doc_version_claims.py`](../../scripts/doc_version_claims.py),
+holds the shapes of every such span a release writes on a page a person
+reads: the `Applies to: velesdb-core` and `Applies to: velesdb-memory`
+footers, the `**VelesDB version:**` label, the `# Version:` header of a TOML
+sample, the `*Version X.Y.Z` guide banner, the `# Title — vX.Y.Z` H1, the
+`**vX.Y.Z**` banner of the TypeScript SDK README, the two halves of the Node
+addon's README footer, the `"version": "X.Y.Z"` response bodies, the
+wasm CDN URL, the `.deb` asset and its release URL, the `covers vX.Y.Z
+(current)` header of `ROADMAP.md`, the memory train's cadence lines, and the
 `velesdb-memory-vX.Y.Z` tag where a reader is told to fetch it: a `git
 checkout`, `git switch` or `git clone --branch` command, or a
 `/releases/tag/` or `/releases/download/` URL. A crate README's
-`` `<crate> vX.Y.Z` `` footer and an install command in code (a fenced block
-or an inline span) are read the same way. Each shape names its version in
-a `version` group, and the bumpers, the readers of `check-version-sync.py`,
-the docs freshness guard and the stamp guard all take that span; none keeps
-a pattern of its own. A line in one of these shapes is current, whatever
-words surround it: a qualifier before it (`Since 8.0`, `Before you start`)
-or a sentence beside it changes nothing. It is not current in two cases
-only, and the release leaves it in both:
+`` `<crate> vX.Y.Z` `` footer is one more on that README. An install command
+in code (a fenced block or an inline span; a script throughout) has its own
+reader, [`scripts/doc_install_pins.py`](../../scripts/doc_install_pins.py),
+which reads each pin against the version of its package's train:
+`cargo install velesdb-memory@X.Y.Z` and `npm install
+@wiscale/velesdb-memory-node@X.Y.Z` against the memory crate, the workspace
+packages and images against the workspace. A span a shape or a pin covers is
+never prose: no prose claim reads it, whatever the sentence around it says,
+and no other pattern writes it (the bumper keeps patterns of its own for
+manifests only). Each shape names its version in a `version` group, and the
+bumpers, the readers of `check-version-sync.py`, the docs freshness guard and
+the stamp guard all take that span. A line in one of these shapes is
+current, whatever words surround it: a qualifier before it (`Since 8.0`,
+`Before you start`) or a sentence beside it changes nothing. It is not
+current in two cases only, and the release leaves it in both:
 
 - a floor, known by the grammar right at its version: `X or later`,
   `X or newer`, `X+`, `>= X`, `at least X`;
@@ -151,7 +163,9 @@ only, and the release leaves it in both:
 
 The marker is the author's word, so the stamp guard prints how many lines
 carry one, and refuses a marker on a line whose stamp is at the current
-version of its train, or on a line that holds no shape of the table. A
+version of its train, or on a line that holds no shape of the table. It
+refuses a floor or a marked line above the current version of its train
+too, on every shape and pin: it names a release that has not run. A
 `velesdb-memory-vX.Y.Z` tag named in prose (`the velesdb-memory-v0.14.0 tag
 introduced the facet split`) names a release: it is prose, no target, and
 needs no marker.

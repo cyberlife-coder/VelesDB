@@ -155,23 +155,24 @@ def iter_markdown(root: Path) -> list[Path]:
 
 
 def footer_violations(root: Path, expected: str | None) -> list[str]:
-    """Applies-to footers must match the workspace version."""
+    """Every current `Applies to: velesdb-core` footer of a Markdown page must
+    match the workspace version: the table's shape, read as every tool reads
+    it (a floor and a line marked as history are not current)."""
     if expected is None:
         return []
+    claims = BUMPER.load_claims()
     violations: list[str] = []
-    footer_re = re.compile(r"(?i)applies to:\s*velesdb-core\s+(\d+\.\d+\.\d+)")
     for path in iter_markdown(root):
         try:
             text = path.read_text(encoding="utf-8")
         except OSError:
             continue
-        for no, line in enumerate(text.splitlines(), start=1):
-            m = footer_re.search(line)
-            if m and m.group(1) != expected:
-                violations.append(
-                    f"{path.relative_to(root)}:{no}: footer says velesdb-core {m.group(1)} "
-                    f"but workspace version is {expected}"
-                )
+        violations += [
+            f"{path.relative_to(root)}:{text.count(chr(10), 0, m.start()) + 1}: footer says velesdb-core "
+            f"{m.group('version')} but workspace version is {expected}"
+            for m in claims.current_stamps("applies_to_core", text)
+            if m.group("version") != expected
+        ]
     return violations
 
 
@@ -666,7 +667,9 @@ def history_marker_violations(root: Path) -> "tuple[int, list[str]]":
     names an older release on purpose carries `<!-- veles:history -->`, and
     the release leaves it. A marker is the author's word, so the count is
     reported for review, and a marker is refused where it holds no stamp
-    shape or marks the current version of its train.
+    shape or marks the current version of its train. A floor or a history
+    above the current version of its train is refused too: it names a
+    release that has not run.
     """
     claims = BUMPER.load_claims()
     memory = root / OWNING_MANIFESTS[MEMORY]
@@ -674,14 +677,14 @@ def history_marker_violations(root: Path) -> "tuple[int, list[str]]":
         claims.WORKSPACE: workspace_version(root),
         claims.MEMORY: declared_version(memory.read_text(encoding="utf-8")) if memory.is_file() else None,
     }
-    count, violations = 0, []
+    marked, violations = [], []
     for rel in _tracked(root, "*.md"):
         if VERSIONED_MD_EXCLUDE.search(rel) or not (root / rel).is_file():
             continue
-        marked, refusals = claims.history_marks((root / rel).read_text(encoding="utf-8"), rel, versions)
-        count += marked
+        lines, refusals = claims.history_marks((root / rel).read_text(encoding="utf-8"), rel, versions)
+        marked += [f"{rel}:{number}" for number in lines]
         violations += [f"{rel}:{refusal}" for refusal in refusals]
-    return count, violations
+    return len(marked), violations
 
 
 def diff_violations(root: Path, base: str) -> list[str]:

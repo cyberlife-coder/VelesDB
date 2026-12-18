@@ -211,7 +211,7 @@ class MarkerTests(unittest.TestCase):
         self.assertIn("marks the current version 8.2.0 as history", out)
 
     def test_a_marker_on_a_line_without_a_stamp_shape_is_refused(self):
-        line = f"Applies to: velesdb-core 7.0.0 {MARK}\n"
+        line = f"VelesDB 7.0.0 was the last 7.x release. {MARK}\n"
         code, out = stamp_guard({SWEPT: PAGE}, {SWEPT: PAGE + line})
         self.assertEqual(code, 1, out)
         self.assertIn("holds no stamp shape", out)

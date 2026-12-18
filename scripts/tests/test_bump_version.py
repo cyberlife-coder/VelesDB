@@ -269,8 +269,6 @@ class GuardedClaimParityTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
             for fmt in sorted(set(bump.RULE_FOR_CLAIM.values())):
-                if fmt == "applies_to_stamp" or fmt == "cargo_dep_pin":
-                    continue
                 bump.bump_file(path, fmt, "7.0.0", datetime.date(2026, 10, 25))
             return path.read_text(encoding="utf-8")
 
@@ -434,7 +432,7 @@ class MemoryTrainTests(unittest.TestCase):
     def test_the_sweep_of_this_tree_reads_the_memory_footers_of_the_guides(self) -> None:
         swept = set(bump.memory_swept_targets())
         for rel in ("docs/guides/CONTEXT_COMPILER.md", "docs/guides/MCP_SERVER_SETUP.md", "docs/reference/MCP_TOOLS.md"):
-            self.assertIn((rel, "applies_to_memory_stamp"), swept)
+            self.assertIn((rel, "swept_shapes_memory"), swept)
 
     #: r5 M2: a line naming a memory version as history, beside the current
     #: line of the same format. Each writer moves the current one only. A
