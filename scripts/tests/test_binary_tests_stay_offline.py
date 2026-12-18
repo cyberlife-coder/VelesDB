@@ -25,11 +25,14 @@ files and in the unit tests under a crate's `src/` (a `*_tests.rs` or
 * removing a variable not spelled out as a plain string (`env_remove(name)`,
   `env_remove(concat!(…))`), from a child's command, or from the test's own
   process in a file that starts one;
-* starting `env` with its environment emptied (`-i`, `-iv`, `-`,
-  `--ignore-environment`) without the variable set off in the same
-  statement: `env` named by `Command::new` or duct's `cmd!`, as `env`, by a
-  path (`/usr/bin/env`) or through a name bound to one, or in a command line
-  (`sh -c "env - velesdb"`);
+* starting `env` with its environment emptied (`-i`, a cluster holding it
+  such as `-iv` or `-0i`, `-`, `--ignore-environment` or a prefix getopt
+  takes for it such as `--ignore-env`) without the variable set off in the
+  same statement: `env` named by `Command::new` or duct's `cmd!`, as `env`,
+  by a path (`/usr/bin/env`) or through a name bound to one, or in a command
+  line (`sh -c "env - velesdb"`);
+* starting `env` built as a command with `-u` (`--unset`, a prefix of it)
+  given a name that is not a plain string (a constant of another module);
 * clearing a command's environment (`env_clear()`, duct's `full_env(…)`)
   without setting the variable off after the clear and before the next
   `spawn`, `output`, `status`, `assert`, `run`, `start`, `read` or `reader`;
@@ -53,8 +56,10 @@ binding that is not a string literal, or passed through a function; an
 environment map handed to `full_env` that holds the variable (refused,
 though it keeps it off, unless set again after); a character literal
 holding `"` confuses the comment and string reader; a shell script that
-starts a binary through another variable; a build script or a non-test
-helper crate.
+starts a binary through another variable; `env -u "$NAME"` in a command
+line, its name expanded by the shell; a short option cluster that holds
+`u` with the name attached (`-uNAME` read as a literal); a build script
+or a non-test helper crate.
 """
 
 from __future__ import annotations
@@ -118,10 +123,18 @@ CLEAR_RE = re.compile(r"\.(?:env_clear\(\s*\)|full_env\()")
 START_RE = re.compile(r"\.(?:spawn|output|status|assert|run|start|read|reader)\s*\(")
 #: A program a test starts, by `Command::new` or duct's `cmd!`: a literal or a bound name.
 PROGRAM_RE = re.compile(r'(?:Command::new|\bcmd!)\(\s*(?P<program>"[^"\\]*"|[A-Za-z_]\w*)')
-#: An argument of `env` that empties the environment (`-i`, `-iv`, `-`).
-EMPTY_FLAG_RE = re.compile(r'"(?:-[A-Za-z]*i[A-Za-z]*|--ignore-environment|-)"')
+#: `--ignore-environment` and each prefix getopt takes for it (`--ignore-env`, `--i`).
+IGNORE_ENVIRONMENT = "|".join(re.escape("--ignore-environment"[:size]) for size in range(len("--ignore-environment"), 2, -1))
+#: An argument of `env` that empties the environment: a cluster of short
+#: options holding `i` (`-i`, `-iv`, `-0i`), the long option, or `-`.
+EMPTY_FLAG = r"(?:-[A-Za-z0-9]*i[A-Za-z0-9]*|" + IGNORE_ENVIRONMENT + r"|-)"
+EMPTY_FLAG_RE = re.compile(r'"' + EMPTY_FLAG + r'"')
 #: The same in a command line a test runs (`sh -c "env -iv velesdb"`).
-EMPTY_LINE_RE = re.compile(r"\benv\s+(?:-[A-Za-z]*i[A-Za-z]*|--ignore-environment|-)(?=[\s\"'])")
+EMPTY_LINE_RE = re.compile(r"\benv\s+" + EMPTY_FLAG + r"(?=[\s\"'])")
+#: `env -u` (`--unset`, a prefix of it) given a name that is not a plain
+#: string: what it removes cannot be read (`.args(["-u", NAME])`,
+#: `.arg("-u").arg(NAME)`, `cmd!("env", "--unset", NAME)`).
+UNSET_RE = re.compile(r'"(?:-u|--u(?:n(?:s(?:e(?:t)?)?)?)?)"\s*(?:,|\]?\s*\)\s*\.args?\(\s*\[?)\s*(?=[^\s"\]])')
 #: A removal whose argument is not a plain string: what it removes cannot be
 #: read. From a child's command always; from the test's own process where the
 #: file starts a process (`LAUNCH_RE`), which then inherits the removal.
@@ -224,22 +237,31 @@ def _keeps_off(statement: str) -> bool:
     return any(is_off(m.group("value")) for m in ASSIGN_RE.finditer(statement))
 
 
-def _empties(code: str, bound: "dict[str, str]") -> "list[int]":
-    """Where `env` is started with its environment emptied: built as a command
-    (`Command::new`, `cmd!`, its path or a bound name) or in a command line."""
-    built = [
+def _env_starts(code: str, bound: "dict[str, str]") -> "list[int]":
+    """Where `env` is built as a command: `Command::new`, `cmd!`, its path or a bound name."""
+    return [
         m.start()
         for m in PROGRAM_RE.finditer(code)
         if bound.get(m.group("program"), m.group("program").strip('"')).rsplit("/", 1)[-1] == "env"
-        and EMPTY_FLAG_RE.search(_statement(code, m.start()))
     ]
+
+
+def _empties(code: str, bound: "dict[str, str]") -> "list[int]":
+    """Where `env` is started with its environment emptied: built as a command or in a command line."""
+    built = [at for at in _env_starts(code, bound) if EMPTY_FLAG_RE.search(_statement(code, at))]
     return built + [m.start() for m in EMPTY_LINE_RE.finditer(code)]
+
+
+def _unsets(code: str, bound: "dict[str, str]") -> "list[int]":
+    """Where `env` is built to remove a variable it does not name in a plain string."""
+    return [at for at in _env_starts(code, bound) if UNSET_RE.search(_statement(code, at))]
 
 
 def _environment_violations(rel: str, code: str) -> "list[str]":
     """A child started with an emptied environment that does not get the variable back."""
     bound = bindings(code)
     found = [f"{rel}: starts `env -i` without {VARIABLE} set off" for at in _empties(code, bound) if not _keeps_off(_statement(code, at))]
+    found += [f"{rel}: starts `env -u` with a variable it does not name in a plain string" for _ in _unsets(code, bound)]
     if rel not in CLEARS_A_MEMORY_DAEMON:
         found += [f"{rel}: clears the environment without setting {VARIABLE} again before the start" for m in CLEAR_RE.finditer(code) if not _undone_before_start(code, m.end(), bound)]
     return found
@@ -354,6 +376,33 @@ class BinaryTestsStayOfflineTests(unittest.TestCase):
         ):
             with self.subTest(body=body):
                 self.assertEqual(len(contract_violations(self.tree({"crates/velesdb-cli/tests/t.rs": f"fn t() {{ {body} }}\n"}))), 1)
+
+    def test_the_forms_review_r11_found_unread_are_refused(self):
+        # (review r11 N4) `env` takes the variable away through a getopt
+        # prefix of --ignore-environment, a cluster holding -0, or -u given a
+        # name that is not a plain string.
+        for body in (
+            'Command::new("env").args(["--ignore-env", bin]).spawn();',
+            'Command::new("env").arg("--i").arg(bin).spawn();',
+            'Command::new("env").args(["-0i", bin]).spawn();',
+            'Command::new("sh").args(["-c", "env -0i velesdb repl"]).spawn();',
+            'Command::new("sh").args(["-c", "env --ignore-env velesdb repl"]).spawn();',
+            'Command::new("env").args(["-u", update_check::NO_CHECK, bin]).spawn();',
+            'Command::new("env").arg("-u").arg(NAME).arg(bin).spawn();',
+            'duct::cmd!("env", "--unset", NAME, bin).run().unwrap();',
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(len(contract_violations(self.tree({"crates/velesdb-cli/tests/t.rs": f"fn t() {{ {body} }}\n"}))), 1)
+
+    def test_the_env_forms_that_keep_the_variable_are_accepted(self):
+        for body in (
+            'Command::new("env").args(["-u", "RUST_LOG", bin]).spawn();',
+            'Command::new("env").args(["--ignore-signal", bin]).spawn();',
+            'Command::new("env").args(["-0", bin]).spawn();',
+            'Command::new(bin).arg("-u").arg(name).spawn();',
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(contract_violations(self.tree({"crates/velesdb-cli/tests/t.rs": f"fn t() {{ {body} }}\n"})), [])
 
     def test_the_forms_review_r10_refused_wrongly_are_accepted(self):
         # (review r10 L1) Each keeps the check off, as the code reads the value.

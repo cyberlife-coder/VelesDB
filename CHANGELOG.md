@@ -1724,8 +1724,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `check-version-sync.py` read only that one, so a stale second copy passed
   every check. They now rewrite every current match, and the sync readers
   read every one and report current copies that disagree (`8.2.0/8.1.0`).
-  The title rule reads the H1 only, so a `## … (historical — vX.Y.Z)`
-  heading is never moved by a release. An install command that pins a
+  The title rule reads an H1 outside code only, so a `## … (historical —
+  vX.Y.Z)` heading and a `# … — vX.Y.Z` comment in a fence are never moved
+  by a release. An install command that pins a
   workspace package (`pip install velesdb==X.Y.Z`, `docker pull
   …/velesdb:X.Y.Z`, `cargo install velesdb-cli --version X.Y.Z`) is a claim
   of the docs freshness guard (`install-command-core`) on every page it
@@ -1756,9 +1757,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   later`), and a memory tag named as history in prose was refused and then
   rewritten by the memory release. One table, `STAMP_SHAPES` in
   `scripts/doc_version_claims.py`, now holds every stamp shape with a
-  named `version` group, and the stamp guard, `check-version-sync.py`, the
-  docs freshness guard and both bumpers read it; the bumper keeps no
-  pattern of its own for those shapes. A line in one is current except a
+  named `version` group, and the bumper keeps no pattern of its own for
+  those shapes. Both bumpers write every shape of their train;
+  `check-version-sync.py` reads every shape but the two memory sweeps
+  (`applies_to_memory`, `memory_git_tag`); the docs freshness guard reads
+  the swept shapes (`applies_to_core`, `wasm_cdn_url`, `applies_to_memory`,
+  `node_readme_crate`, `node_readme_npm`, `memory_git_tag`) as claims, and
+  every other shape only to keep prose claims off its spans; the stamp
+  guard reads every shape through the bumpers' rules, and for the marker
+  and the floor. A line in one is current except a
   floor, known by the grammar at its version (`X or later`, `X+`, `>= X`,
   `at least X`), and a line marked `<!-- veles:history -->`, which a page
   writes outside code where it names an older release on purpose. The
@@ -1781,9 +1788,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Applies to:` footers, the `.deb` asset, the wasm CDN URL) ignored the
   marker and the floor. A span a shape of `STAMP_SHAPES` or an install pin
   covers is now never prose: no prose claim reads it, whatever the sentence
-  says, and its shape or the install reader is its one reader and writer in
-  the stamp guard, `check-version-sync.py`, the docs freshness guard and
-  both bumpers; the bumper keeps patterns of its own for manifests only. The
+  says, and its shape or the install reader is its one reader and writer;
+  the bumper keeps patterns of its own for manifests only. The
   table holds every such span of a page a person reads (the footers,
   labels, headers and banners, the response bodies, the wasm CDN URL, the
   `.deb` asset and its release URL, the roadmap header, the memory cadence
@@ -1844,8 +1850,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value the code reads as off (`1`, `true`), read it or bind its name (an
   `unset` in a `sh -c` line included), removes a variable whose name is not
   spelled out (`env_remove(concat!(…))`), starts `env` with an emptied
-  environment (`-i`, `-iv`, `-`; by `Command::new` or duct's `cmd!`, by its
-  path or a bound name, or in a command line), or clears a child's
+  environment (`-i`, a cluster holding it such as `-iv` or `-0i`, `-`,
+  `--ignore-environment` or a prefix of it such as `--ignore-env`; by
+  `Command::new` or duct's `cmd!`, by its path or a bound name, or in a
+  command line), builds `env -u` with a name that is not a plain string,
+  or clears a child's
   environment (`env_clear`, `full_env`) without setting it again before the
   start, or turns the check on outside the two update-check wiring tests,
   which serve the endpoint they point it at on loopback; the shell scripts

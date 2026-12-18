@@ -137,11 +137,12 @@ and writes it. One table, `STAMP_SHAPES` in
 holds the shapes of every such span a release writes on a page a person
 reads: the `Applies to: velesdb-core` and `Applies to: velesdb-memory`
 footers, the `**VelesDB version:**` label, the `# Version:` header of a TOML
-sample, the `*Version X.Y.Z` guide banner, the `# Title — vX.Y.Z` H1, the
-`**vX.Y.Z**` banner of the TypeScript SDK README, the two halves of the Node
-addon's README footer, the `"version": "X.Y.Z"` response bodies, the
-wasm CDN URL, the `.deb` asset and its release URL, the `covers vX.Y.Z
-(current)` header of `ROADMAP.md`, the memory train's cadence lines, and the
+sample, the `*Version X.Y.Z` guide banner, the `# Title — vX.Y.Z` H1
+(outside code: a `#` comment in a fence is no heading), the `**vX.Y.Z**`
+banner of the TypeScript SDK README, the two halves of the Node addon's
+README footer, the `"version": "X.Y.Z"` response bodies, the wasm CDN URL,
+the `.deb` asset and its release URL, the `covers vX.Y.Z (current)` header
+of `ROADMAP.md`, the memory train's cadence lines, and the
 `velesdb-memory-vX.Y.Z` tag where a reader is told to fetch it, in code
 only (a fenced block or an inline span): a `git` command that checks the
 tag out, switches to it, clones, fetches it or adds a worktree on it
@@ -157,9 +158,33 @@ which reads each pin against the version of its package's train:
 packages and images against the workspace. A span a shape or a pin covers is
 never prose: no prose claim reads it, whatever the sentence around it says,
 and no other pattern writes it (the bumper keeps patterns of its own for
-manifests only). Each shape names its version in a `version` group, and the
-bumpers, the readers of `check-version-sync.py`, the docs freshness guard and
-the stamp guard all take that span. A line in one of these shapes is
+manifests only). Each shape names its version in a `version` group, and
+each tool that reads a shape takes that span.
+
+**Who reads which shape.** The table's entries are named as in
+`STAMP_SHAPES`:
+
+- `bump_version.py` writes every workspace shape on the pages of its
+  targets, and the swept ones on every page the docs freshness guard
+  sweeps; `bump_version.py --memory` does the same for the memory shapes.
+- `check-version-sync.py` reads, on the pages of its targets:
+  `md_version_label`, `doc_toml_header`, `doc_guide_version_header`,
+  `md_title_version`, `ts_sdk_banner`, `applies_to_core`, `wasm_cdn_url`,
+  `doc_health_snippet`, `deb_download_tag`, `deb_asset`,
+  `roadmap_current`, `node_readme_crate`, `node_readme_npm`,
+  `memory_cadence`, `roadmap_memory_line`, `release_memory_cadence`; and
+  each crate README footer.
+- The docs freshness guard reads, as claims on every page it sweeps, the
+  swept shapes `applies_to_core`, `wasm_cdn_url`, `applies_to_memory`,
+  `node_readme_crate`, `node_readme_npm`, `memory_git_tag`, each crate
+  README footer and the install pins; every other shape only to keep prose
+  claims off its spans.
+- `check-version-stamps.py` reads every shape and pin for the marker and
+  the floor above the current version, the `Applies to: velesdb-core`
+  footers in its structural mode, and every rule of both bumpers in diff
+  mode.
+
+A line in one of these shapes is
 current, whatever words surround it: a qualifier before it (`Since 8.0`,
 `Before you start`) or a sentence beside it changes nothing. It is not
 current in two cases only, and the release leaves it in both:

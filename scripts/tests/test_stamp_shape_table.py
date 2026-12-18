@@ -15,12 +15,12 @@ shape was history was inferred from the words around it, and each reading
   rewritten by the memory release.
 
 The rule now: `doc_version_claims.STAMP_SHAPES` is the one table of shapes,
-each with a named `version` group, which the stamp guard, the sync check,
-the docs freshness guard and both bumpers read. A line in a stamp shape is
+each with a named `version` group (which tool reads which entry:
+docs/contributing/RELEASE.md, held by test_claims_made_true). A line in a stamp shape is
 current whatever words surround it, except a floor, known only by the
 grammar right at its version (`or later`, `+`, `>=`, `at least`), and a
-line marked `<!-- veles:history -->`. A memory tag is a stamp only in a
-command or a URL; named in prose, it is prose.
+line marked `<!-- veles:history -->` outside code. A memory tag is a stamp
+only in code, in a fetch command or a URL; outside code, it is prose.
 """
 
 from __future__ import annotations

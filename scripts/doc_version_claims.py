@@ -113,14 +113,27 @@ class StampShape(NamedTuple):
     #: name. A shape a prose claim could match is swept, so the span the
     #: shape takes from prose keeps a reader on every page.
     swept: bool = False
-    #: A stamp only in code (a fenced block, an inline code span): the scope
-    #: of the install pins.
-    in_code: bool = False
+    #: Where on a page a match is a stamp, if not everywhere: in code
+    #: (`in_code_scope`), or outside it (`outside_code_scope`).
+    scope: "Callable[[str, re.Match[str]], bool] | None" = None
 
 
-def stamp_shape(name: str, train: str, regex: str, description: str, example: str, swept: bool = False, code: bool = False) -> StampShape:
+def stamp_shape(
+    name: str, train: str, regex: str, description: str, example: str, swept: bool = False,
+    scope: "Callable[[str, re.Match[str]], bool] | None" = None,
+) -> StampShape:
     """A shape from a pattern where `{V}` stands for the version."""
-    return StampShape(name, train, re.compile(regex.replace("{V}", f"(?P<version>{VERSION})")), description, example, swept, code)
+    return StampShape(name, train, re.compile(regex.replace("{V}", f"(?P<version>{VERSION})")), description, example, swept, scope)
+
+
+def in_code_scope(text: str, match: "re.Match[str]") -> bool:
+    """A stamp in code only (a fenced block, an inline code span): the scope of the install pins."""
+    return in_code(text, match.start("version"))
+
+
+def outside_code_scope(text: str, match: "re.Match[str]") -> bool:
+    """A stamp outside code only: a `# … — vX.Y.Z` line in a fence is a comment, not an H1."""
+    return not in_code(text, match.start())
 
 
 def crate_footer_shape(crate: str, train: str = WORKSPACE) -> StampShape:
@@ -145,7 +158,10 @@ STAMP_SHAPES: "dict[str, StampShape]" = {
         stamp_shape("doc_guide_version_header", WORKSPACE, r"(?m)^\*Version {V}", "`*Version X.Y.Z` banner", "*Version {V}"),
         # The page's H1 only (a BOM before it kept): a `## …(historical —
         # vX.Y.Z)` heading further down is never the title.
-        stamp_shape("md_title_version", WORKSPACE, r"(?m)^\ufeff?#[ \t][^\n]*?[—-][ \t]*v{V}", "`# ... — vX.Y.Z` title", "# Title — v{V}"),
+        stamp_shape(
+            "md_title_version", WORKSPACE, r"(?m)^\ufeff?#[ \t][^\n]*?[—-][ \t]*v{V}",
+            "`# ... — vX.Y.Z` title, an H1 outside code", "# Title — v{V}", scope=outside_code_scope,
+        ),
         stamp_shape("ts_sdk_banner", WORKSPACE, r"(?m)^\*\*v{V}\*\*", "`**vX.Y.Z**` banner", "**v{V}**"),
         stamp_shape("applies_to_core", WORKSPACE, r"Applies to:[ \t]*velesdb-core[ \t]+{V}", "`Applies to: velesdb-core X.Y.Z` footer", "Applies to: velesdb-core {V}", swept=True),
         stamp_shape("wasm_cdn_url", WORKSPACE, r"@wiscale/velesdb-wasm@{V}/", "`@wiscale/velesdb-wasm@X.Y.Z/` CDN URL", "https://unpkg.com/@wiscale/velesdb-wasm@{V}/velesdb_wasm.js", swept=True),
@@ -171,7 +187,7 @@ STAMP_SHAPES: "dict[str, StampShape]" = {
             "`velesdb-memory-vX.Y.Z` tag in a fetch command or a release URL, in code",
             "`git checkout velesdb-memory-v{V}`",
             swept=True,
-            code=True,
+            scope=in_code_scope,
         ),
         stamp_shape(
             "memory_cadence", MEMORY, r"(?m)^\|\s*\*\*`velesdb-memory`\*\*[^\n]*?cadence \(currently {V}\)",
@@ -225,10 +241,10 @@ def _pattern(shape: "str | StampShape") -> "re.Pattern[str]":
 
 
 def shape_matches(shape: "str | StampShape", text: str) -> "list[re.Match[str]]":
-    """Every match of a shape on a page, current or not; in code only, for a shape that is a stamp in code."""
+    """Every match of a shape on a page, current or not, within the shape's scope."""
     shape = STAMP_SHAPES[shape] if isinstance(shape, str) else shape
     found = shape.pattern.finditer(text)
-    return [m for m in found if in_code(text, m.start("version"))] if shape.in_code else list(found)
+    return [m for m in found if shape.scope(text, m)] if shape.scope else list(found)
 
 
 def current_stamps(shape: "str | StampShape", text: str) -> "list[re.Match[str]]":
