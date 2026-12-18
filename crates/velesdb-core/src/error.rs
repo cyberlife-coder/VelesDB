@@ -342,6 +342,7 @@ impl Error {
     /// [`Error::CollectionUnopenable`] for a create of `name`, whose
     /// directory holds a collection that could not be opened for `reason`.
     #[must_use]
+    #[cfg(feature = "persistence")]
     pub(crate) fn create_over_unopenable(name: &str, reason: &str) -> Self {
         Self::CollectionUnopenable {
             name: name.to_string(),
@@ -359,6 +360,7 @@ impl Error {
     /// directory is a link to a collection that could not be opened for
     /// `reason`.
     #[must_use]
+    #[cfg(feature = "persistence")]
     pub(crate) fn delete_of_unopenable_link(name: &str, reason: &str) -> Self {
         Self::CollectionUnopenable {
             name: name.to_string(),

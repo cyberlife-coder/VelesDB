@@ -66,7 +66,11 @@ fn every_variant() -> Vec<Error> {
             name: "v".into(),
             reason: "not bound".into(),
         },
-        Error::create_over_unopenable("c", "why"),
+        Error::CollectionUnopenable {
+            name: "c".into(),
+            reason: "why".into(),
+            refused: "the create is refused".into(),
+        },
     ]
 }
 
@@ -421,6 +425,7 @@ fn test_query_parameter_is_its_own_caller_error() {
 }
 
 #[test]
+#[cfg(feature = "persistence")]
 fn test_collection_unopenable_is_its_own_conflict() {
     // A create of a name whose collection cannot be opened, and the delete
     // of such a collection behind a link, are refused by what is on disk,
