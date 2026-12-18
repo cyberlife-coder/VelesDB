@@ -1684,8 +1684,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   In `--base` mode the stamp guard also runs both bumpers at the head's own
   versions over every Markdown page of the tree (CHANGELOGs aside), in
   memory, and refuses each line they would rewrite, on a page the diff does
-  not touch too, naming the bumper run that fixes it. A local run also reads
-  the pages git does not track yet, ignored ones aside.
+  not touch too, naming the bumper run that fixes it for its train
+  (`python3 scripts/bump_version.py X.Y.Z`, or `--memory X.Y.Z`). A local
+  run also reads the pages git does not track yet, ignored ones aside.
 - **A target entry leaves its table only with its stamp or its page**
   (tooling, 2026-12-18). The stamp guard, the sync check and the bumpers
   read their rules from the head, so a diff that dropped a page from both
@@ -1693,12 +1694,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read it. In `--base` mode the stamp guard compares the `*TARGETS` tables of
   `scripts/bump_version.py` and `scripts/check-version-sync.py` at the base
   and at the head, and refuses by name an entry dropped while its file still
-  carries a line that rule writes.
+  carries a line that rule writes, and a table that is not a literal list of
+  (path, format) pairs, which it could not compare.
 - **The stamp guards decode git as UTF-8** (tooling, 2026-12-18). The stamp
   guard read `git show` and `git diff` with the locale's encoding: under the
   C locale it stopped on the `·` of a footer, and Windows' cp1252 would
   garble it into false refusals. Every git read of the stamp guard, and the
-  file listing of the docs freshness guard, now decodes UTF-8.
+  file listing of the docs freshness guard, now decodes UTF-8, and the stamp
+  guard, the sync check, the docs freshness guard and the bumper print UTF-8
+  through one setup (`scripts/utf8_console.py`), escaping what it cannot
+  carry, so a refusal holding `—` is printed under an ASCII-only locale
+  instead of crashing.
 - **Every line in a stamp's shape is a stamp** (tooling, 2026-12-18). Five
   rules of the workspace bumper rewrote only the first match on their page
   (the `**VelesDB version:**` label, the `# Version:` header of a TOML
@@ -1712,8 +1718,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   workspace package (`pip install velesdb==X.Y.Z`, `docker pull
   …/velesdb:X.Y.Z`, `cargo install velesdb-cli --version X.Y.Z`) is a claim
   of the docs freshness guard (`install-command-core`) on every page it
-  sweeps, rewritten by the release. A README that names a version as history
-  before its footer is read by its footer: one locator, `current_matches`,
+  sweeps, rewritten by the release. The command is read as the shell reads
+  it, token by token (`scripts/doc_install_pins.py`): a quoted requirement,
+  extras (`velesdb[server]==X.Y.Z`), flags, a second package on the line,
+  `--version` anywhere after `cargo install`, and the image of a
+  `docker run` are each read, and a test holds that no page outside the
+  sweep pins an install command. A stamp is history only by what its own
+  line says (`scripts/doc_version_claims.py`, one owner for the guard, the
+  sync check and the bumpers): a sentence written beside a stamp neither
+  hides it nor excuses a stale copy of it. One locator, `current_matches`,
   names the current occurrences for the writers and the readers.
 - **The memory train has a bumper: `bump_version.py --memory X.Y.Z`**
   (tooling, 2026-12-18). `velesdb-memory` and its Node addon version on
@@ -1749,21 +1762,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   X.Y.Z`) leaves a current claim. A floor or a history above the current
   version of its train names a release that has not run and is flagged
   (`introduced in velesdb-core 9.0.0` in a tree at 8.2.0). One list in
-  `scripts/check-doc-freshness.py` serves the guard and the bumpers.
+  `scripts/doc_version_claims.py`, which the docs freshness guard imports,
+  serves the guard and the bumpers.
 - **The tests start every binary with the update check off** (tests,
   2026-12-18). `velesdb` and `velesdb-server` send an update check to
   `velesdb.com` when they start, in CI as anywhere else (CI only marks the
   payload), and six CLI test files started `velesdb` without
-  `VELESDB_NO_UPDATE_CHECK=1`, so a local `cargo test` reached the network. The `[env]` table of `.cargo/config.toml` now forces
-  the variable on every process cargo runs, which every child a test starts
-  inherits, whatever the shape of the launch; `cargo run` in a checkout runs
+  `VELESDB_NO_UPDATE_CHECK=1`, so a local `cargo test` reached the network.
+  The `[env]` table of `.cargo/config.toml` now forces the variable on
+  every process cargo runs, which every child a test starts inherits, whatever the shape of the launch; `cargo run` in a checkout runs
   with the check off too, and a built binary is unchanged.
   `scripts/tests/test_binary_tests_stay_offline.py` holds that entry and
-  refuses a test or bench that names the variable other than to set it to
-  `1` or read it, clears a child's environment without setting it again,
-  or turns the check on outside the two update-check wiring tests, which
-  serve the endpoint they point it at on loopback. The CLI tests start the binary
-  through one launcher, `crates/velesdb-cli/tests/common/mod.rs`, which
+  refuses a test, a bench or a unit test under a crate's `src/` that names
+  the variable other than to set it to `1` or read it (an `unset` in a
+  `sh -c` line included), removes a variable whose name is not spelled out
+  (`env_remove(concat!(…))`), runs `env -i` or clears a child's environment
+  without setting it again before the start, or turns the check on outside
+  the two update-check wiring tests, which serve the endpoint they point it
+  at on loopback; the shell scripts that start a binary
+  (`demos/cli-demo.sh`, `scripts/dx-timing/scenario_server.sh`) export it.
+  The CLI tests start the binary through one launcher,
+  `crates/velesdb-cli/tests/common/mod.rs`, which
   gives it a home of its own under cargo's test scratch directory and drops
   `VELESDB_CONFIG`, so the REPL history and per-user files never land in the
   developer's home.

@@ -130,7 +130,9 @@ else to edit. The rules are read from the head, so an entry may leave a
 `TARGETS` table (`MINOR_TARGETS` and `MEMORY_TARGETS` too) only with its
 stamp or its page: a diff that drops an entry while its file still carries a
 line that rule writes is refused by name, as dropping the cheat sheet's
-entry and editing its label in the same diff would otherwise pass.
+entry and editing its label in the same diff would otherwise pass. Each
+table is written as a literal list of (path, format) pairs; one built at run
+time cannot be compared and is refused by name.
 
 **One rule for both trains: a version named in prose is prose.** Only a
 stamp's shape is owned: a footer, a label, a header, a pin, an install
@@ -211,7 +213,8 @@ bumpers at the head's own versions over every Markdown page of the head tree
 (CHANGELOGs aside), in memory, and refuses each line they would rewrite: a
 stale stamp is refused wherever it stands, on a page the diff does not touch
 too. A stamp found stale that way is fixed by running its bumper at the
-current version; history is left as it is.
+current version, which the refusal names (`python3 scripts/bump_version.py
+X.Y.Z`, or `--memory X.Y.Z` for the memory train); history is left as it is.
 
 ### 2. Update CHANGELOG.md
 
