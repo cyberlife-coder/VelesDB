@@ -141,9 +141,11 @@ fn an_edge_added_while_a_flush_writes_its_snapshot_is_added_at_once_and_kept() {
 /// Rows 1 and 2 hold the sparse term 7 in the default index. A delete of
 /// row 1 and a write of row 3 (term 9) made once a flush published its
 /// sparse snapshot, before the flush drops from the sparse WAL the entries
-/// the snapshot holds, complete at once — the flush holds no sparse index
-/// lock while it writes the snapshot — and are kept: the flush drops only
-/// what its snapshot holds, and the next open replays the rest.
+/// the snapshot holds, complete at once — the flush holds neither the
+/// sparse index lock nor the sparse WAL's append lock while it writes the
+/// snapshot — and are kept: the flush drops only what its snapshot holds,
+/// and the next open replays the rest. A WAL lock the delete or the write
+/// finds taken fails the test, where waiting on it would hang it.
 #[test]
 fn a_delete_completes_while_a_flush_writes_a_sparse_snapshot() {
     let dir = tempfile::tempdir().expect("test: tempdir");
@@ -158,8 +160,12 @@ fn a_delete_completes_while_a_flush_writes_a_sparse_snapshot() {
             other.sparse_indexes().try_read().is_some(),
             "the flush holds the sparse indexes across its snapshot write"
         );
+        let held = crate::index::wal_framing::fault::on_contended(|| {
+            panic!("the flush holds a WAL's append lock across its snapshot write")
+        });
         other.delete(&[1]).expect("test: delete");
         other.upsert([term_row(3, 9)]).expect("test: row 3");
+        drop(held);
     });
     collection.flush().expect("test: flush");
     drop(published);

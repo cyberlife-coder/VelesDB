@@ -239,3 +239,44 @@ fn a_delete_that_fails_after_its_rows_are_removed_runs_to_its_end() {
         "and the write generation moved"
     );
 }
+
+/// The second append after the delete's start fails: a cascade made of
+/// one append per node is refused at its second, its first one durable;
+/// the one append of a whole cascade goes through, and the probe append
+/// behind it takes the fault. Whatever the delete answers, it is whole —
+/// every node and edge gone, or every one kept — in memory and after a
+/// reopen.
+#[test]
+fn a_delete_of_several_nodes_is_whole_when_the_second_append_fails() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let graph = graph(dir.path());
+    graph.add_edge(edge(1, 1, 3)).expect("test: edge 1");
+    graph.add_edge(edge(2, 2, 3)).expect("test: edge 2");
+    graph
+        .store_node_payload(4, &serde_json::json!({}))
+        .expect("test: node 4");
+
+    let second = fault::fail_fsync_after(EDGE_WAL, 1);
+    let deleted = graph.delete(&[1, 2]);
+    let _ = graph.add_edge(edge(9, 3, 4));
+    drop(second);
+
+    let whole = |c: &Collection, when: &str| {
+        let ids = c.all_ids();
+        let (nodes, edges) = (
+            [1_u64, 2].iter().filter(|&&id| ids.contains(&id)).count(),
+            edge_ids(c)
+                .into_iter()
+                .filter(|&id| id != 9)
+                .collect::<Vec<_>>(),
+        );
+        match &deleted {
+            Ok(()) => assert_eq!((nodes, edges), (0, vec![]), "{when}: all gone"),
+            Err(_) => assert_eq!((nodes, edges), (2, vec![1, 2]), "{when}: all kept"),
+        }
+    };
+    whole(&graph, "in memory");
+    drop(graph);
+    let reopened = Collection::open(dir.path().to_path_buf()).expect("test: reopen");
+    whole(&reopened, "after a reopen");
+}

@@ -266,3 +266,7 @@ impl WalTail<'_> {
         self.tail.unsettled.contains_key(&self.tail.key(wal_path))
     }
 }
+
+#[cfg(test)]
+#[path = "wal_appender_tests.rs"]
+mod wal_appender_tests;
