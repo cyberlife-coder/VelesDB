@@ -1083,13 +1083,6 @@ wire_codex() {
   fi
 }
 
-# wire_json_client NAME CONFIG_PATH JQ_FILTER REQUIRE_EXISTING_DIR [JQ_ARGS...]
-# REQUIRE_EXISTING_DIR=1 skips (rather than creating) the client's config
-# directory when absent — used for Claude Desktop and Devin, whose directories
-# only exist if the app itself is installed; Windsurf's is created if missing.
-# Any extra arguments are passed straight to jq (e.g. --argjson entry '...'),
-# so a caller can build a value safely with jq -n instead of string-splicing
-# shell variables into the filter.
 # rewrite_json FILE FILTER [JQ ARGS...]: FILE replaced by jq's FILTER of it,
 # through a temporary file beside it that already has FILE's mode (cp -p):
 # the replace keeps the mode, and never crosses a filesystem. Non-zero, FILE
@@ -1105,6 +1098,13 @@ rewrite_json() {
   return 1
 }
 
+# wire_json_client NAME CONFIG_PATH JQ_FILTER REQUIRE_EXISTING_DIR [JQ_ARGS...]
+# REQUIRE_EXISTING_DIR=1 skips (rather than creating) the client's config
+# directory when absent — used for Claude Desktop and Devin, whose directories
+# only exist if the app itself is installed; Windsurf's is created if missing.
+# Any extra arguments are passed straight to jq (e.g. --argjson entry '...'),
+# so a caller can build a value safely with jq -n instead of string-splicing
+# shell variables into the filter.
 wire_json_client() {
   local name="$1" config_path="$2" jq_filter="$3" require_existing_dir="$4"
   shift 4
