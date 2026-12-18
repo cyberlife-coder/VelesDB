@@ -145,16 +145,6 @@ def detect_harnesses(home: Path, os_name: str, scan_cli: bool = True) -> list[di
     return [entry for entry in found if entry is not None]
 
 
-def _config_fields(kind: str, read_path: "Path | None", config_path: "Path | None") -> dict:
-    """The reader's fields for READ_PATH, plus the writers' own refusal of
-    CONFIG_PATH when the reader found nothing wrong: a config the wire step
-    would refuse to replace is refused in the plan, before any step runs."""
-    fields = _entry_fields(kind, read_path)
-    if config_path is not None and not (fields["config_error"] or fields["config_skipped"]):
-        fields["config_error"] = config_write_refusal(config_path)
-    return fields
-
-
 def _harness_config(harness: dict, home: Path, os_name: str) -> "Path | None":
     """The first of the harness's config files for OS_NAME that exists: an
     existing opencode.jsonc is the config, never a second file beside it."""
@@ -187,7 +177,7 @@ def _detected_harness(harness: dict, home: Path, os_name: str, scan_cli: bool) -
         "skills": harness["skills"],
         "installed": installed,
         "config": str(config_path) if config_path else None,
-        **_config_fields(harness["kind"], read_path, config_path),
+        **_entry_fields(harness["kind"], read_path),
         **_claude_fields(claude_json),
     }
 
@@ -219,8 +209,8 @@ def _entry_fields(kind: str, config_path: "Path | None") -> dict:
     """The existing velesdb-memory entry ('stdio' | 'http' | 'sse' |
     'http+oauth' | None), or the reason the config is unreadable: such a
     harness is refused, never planned as absent; or the reason it is skipped,
-    a TOML config this Python cannot parse. _config_fields adds the writers'
-    own refusals."""
+    a TOML config this Python cannot parse. The plan adds the writers' own
+    refusals of the configs it rewrites (_writer_verdict)."""
     try:
         entry = wizard_mcp_config.read_entry(kind, config_path)
     except wizard_mcp_config.Unreadable as e:
@@ -470,12 +460,16 @@ def _harness_actions(harnesses: "list[dict]", mode: str, port: int) -> "list[dic
 
 
 def _writer_verdict(h: dict, target: "wizard_entries.Target") -> dict:
-    """The writer's own refusal or skip of the harness's config, from the
-    rewrite apply would write, built dry and in memory: the plan shows it,
+    """The writer's own refusal or skip of a config the plan rewrites, and of
+    no other: the file it would not replace (config_write_refusal), or the
+    rewrite apply would write, built dry and in memory. The plan shows it,
     and apply skips or refuses as planned. The binary and the environment
     do not change whether a config can be rewritten."""
     if not _rewritten(h, target.url):
         return {}
+    refusal = config_write_refusal(Path(h["config"]))
+    if refusal:
+        return {"config_error": refusal}
     try:
         wizard_entries.rewrite(h["kind"], Path(h["config"]), target)
     except wizard_mcp_config.Unreadable as e:
@@ -777,8 +771,9 @@ def config_write_refusal(path: Path) -> "str | None":
     """Why the writers would refuse to replace PATH, or None: a symlink (the
     replace would cut the link), a file they cannot write, or a directory in
     which they cannot create the temporary file the replace swaps in.
-    Detection asks the same question, so apply refuses such a config before
-    any step instead of when it gets to write it."""
+    The plan asks the same question of each config it rewrites, so apply
+    refuses such a config before any step instead of when it gets to write
+    it."""
     if path.is_symlink():
         return f"{path} is a symlink — refusing to touch it"
     if path.exists() and not os.access(path, os.W_OK):

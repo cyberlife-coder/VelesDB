@@ -381,8 +381,9 @@ class NoTomlParserTests(unittest.TestCase):
 
 class UnwritableConfigTests(unittest.TestCase):
     """A config the writer would refuse (a symlink, a file or directory it
-    cannot write) is refused by detection and the plan, so apply refuses it
-    before any step, as it does an unreadable one."""
+    cannot write) is refused by the plan when the plan rewrites it, so apply
+    refuses it before any step, as it does an unreadable one. A config the
+    plan leaves as it is is never refused."""
 
     STEPS = ("ensure_binary", "run_daemon_installer", "wire_harness", "install_skills", "install_hooks")
 
@@ -396,9 +397,9 @@ class UnwritableConfigTests(unittest.TestCase):
         self.real.parent.mkdir()
         self.real.write_text('{"mcpServers": {}}', encoding="utf-8")
 
-    def cursor(self) -> dict:
-        found = {h["name"]: h for h in mod.detect_harnesses(self.home, "linux", scan_cli=False)}
-        return found["cursor"]
+    def cursor(self, mode: str = "stdio") -> dict:
+        plan = mod.build_plan(self.home, self.home / "store", mode, 18090, scan_cli=False)
+        return next(h for h in plan["harnesses"] if h["name"] == "cursor")
 
     def test_a_symlinked_config_is_refused_before_any_step(self):
         self.cfg.symlink_to(self.real)
@@ -431,7 +432,17 @@ class UnwritableConfigTests(unittest.TestCase):
         self.addCleanup(self.cfg.chmod, 0o644)
         self.assertIn("is not writable", self.cursor()["config_error"])
 
-    def test_detection_and_the_writer_share_one_precondition(self):
+    def test_a_config_the_plan_does_not_rewrite_is_never_refused(self):
+        self.real.write_text(json.dumps({"mcpServers": {"velesdb-memory": {"url": mod.daemon_url(18090)}}}),
+                             encoding="utf-8")
+        self.cfg.symlink_to(self.real)
+        self.assertIsNone(self.cursor("daemon")["config_error"])
+        plan = mod.build_plan(self.home, self.home / "store", "daemon", 18090, scan_cli=False)
+        self.assertEqual([a for a in plan["actions"] if a.get("harness") == "cursor"], [])
+        found = {h["name"]: h for h in mod.detect_harnesses(self.home, "linux", scan_cli=False)}
+        self.assertIsNone(found["cursor"]["config_error"])
+
+    def test_the_plan_and_the_writer_share_one_precondition(self):
         self.cfg.write_text('{"mcpServers": {}}', encoding="utf-8")
         with unittest.mock.patch.object(mod, "config_write_refusal", return_value="the one reason") as rule:
             self.assertEqual(self.cursor()["config_error"], "the one reason")
