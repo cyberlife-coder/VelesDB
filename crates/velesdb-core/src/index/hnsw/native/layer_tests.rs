@@ -113,3 +113,60 @@ fn test_layer_with_neighbors_out_of_bounds_returns_none() {
     let result = layer.with_neighbors(99, <[usize]>::len);
     assert_eq!(result, None);
 }
+
+/// A base layer holding a ring of `nodes` (node `i` links to `i + 1`), its
+/// CSR snapshot built.
+fn base_ring(nodes: usize) -> Layer {
+    let layer = Layer::new_base(nodes);
+    for node in 0..nodes {
+        layer.set_neighbors(node, vec![(node + 1) % nodes]);
+    }
+    layer.rebuild_csr();
+    assert_eq!(layer.csr_served(), (nodes, nodes));
+    layer
+}
+
+/// Every node reads, through whatever the layer serves, its live list.
+fn assert_reads_live(layer: &Layer, nodes: usize) {
+    let snapshot = layer.csr_snapshot();
+    for node in 0..nodes {
+        let read: Vec<NodeId> = layer
+            .with_neighbors_resolved(node, snapshot.as_deref(), |n| n.iter().collect())
+            .unwrap_or_default();
+        assert_eq!(read, layer.get_neighbors(node), "node {node}");
+    }
+}
+
+#[test]
+fn a_reorder_rebuilds_the_snapshot_after_the_epochs_ran_out() {
+    let nodes = 16;
+    let mut layer = base_ring(nodes);
+    layer.exhaust_csr_epochs();
+    layer.set_neighbors(3, vec![5]);
+
+    // Reverse the numbering.
+    let old_to_new: Vec<usize> = (0..nodes).rev().collect();
+    layer.remap_ids(&old_to_new);
+
+    assert!(
+        layer.csr_snapshot().is_some(),
+        "no snapshot after the reorder"
+    );
+    assert_eq!(layer.csr_served(), (nodes, nodes));
+    assert_reads_live(&layer, nodes);
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_reorder_whose_rebuild_fails_leaves_no_old_numbering_published() {
+    let nodes = 16;
+    let mut layer = base_ring(nodes);
+    // An id past `u32`: the rebuild that ends the reorder cannot succeed.
+    layer.set_neighbors(0, vec![u32::MAX as usize + 1]);
+
+    let old_to_new: Vec<usize> = (0..nodes).rev().collect();
+    layer.remap_ids(&old_to_new);
+
+    assert!(layer.csr_snapshot().is_none(), "the old snapshot survived");
+    assert_reads_live(&layer, nodes);
+}

@@ -55,7 +55,9 @@ list lock after the build had opened that epoch and released the list.
   and puts its dirty count back once; the next attempt waits for another
   threshold's worth of dirtied nodes or a bounded number of refreshes, so a
   busy writer does not turn every search into a failed O(live) copy. A build
-  that cannot succeed (an id past `u32`, no epoch left) stops the attempts.
+  that cannot succeed (an id past `u32`, no epoch left) stops the attempts;
+  `remap_ids` resets the epochs and stamps under exclusive access, so a
+  reordered graph builds again.
 
 **What it costs.** Four bytes per live base-layer node for the stamp,
 allocated by chunk on a chunk's first write, and one atomic load per expanded
@@ -72,7 +74,7 @@ graph presized for 100 000 or 2 000 000 nodes keeps at least seven eighths of
 its live nodes on the snapshot. `index/hnsw/index/csr_refresh_tests.rs` pins
 the refresh at the end of every batch.
 `index/hnsw/native/csr_adjacency_tests.rs` replays the publish race step by
-step, and pins the retry and overflow paths.
+step, and pins the retry, overflow and reset paths.
 
 **Sources.**
 

@@ -91,7 +91,7 @@ fn a_node_appended_after_the_build_is_not_served() {
 fn an_exhausted_epoch_refuses_to_build_and_keeps_judging_by_stamp() {
     let (lists, state) = ring(4);
     assert!(state.rebuild(&lists));
-    state.epoch.store(u32::MAX, Ordering::Release);
+    state.exhaust_epochs();
     write(&lists, &state, 1, 3);
 
     assert!(!state.rebuild(&lists), "no epoch is left to open");
@@ -226,8 +226,8 @@ fn a_contended_build_backs_off_instead_of_retrying_on_every_refresh() {
 
 #[cfg(target_pointer_width = "64")]
 #[test]
-fn an_id_past_u32_stops_the_attempts() {
-    let (lists, state) = ring(CSR_REBUILD_MIN_DIRTY as usize);
+fn an_id_past_u32_stops_the_attempts_until_a_reset() {
+    let (lists, mut state) = ring(CSR_REBUILD_MIN_DIRTY as usize);
     write(&lists, &state, 3, u32::MAX as usize + 1);
     state.refresh(&lists);
     for _ in 0..4 * CSR_RETRY_AFTER_REFRESHES {
@@ -239,4 +239,23 @@ fn an_id_past_u32_stops_the_attempts() {
         "a build that cannot succeed retried"
     );
     assert!(state.snapshot().is_none());
+
+    lists[3].write().pop();
+    state.reset(lists.len());
+    assert!(state.rebuild(&lists));
+}
+
+#[test]
+fn a_reset_restarts_epochs_and_stamps() {
+    let (lists, mut state) = ring(8);
+    assert!(state.rebuild(&lists));
+    state.exhaust_epochs();
+    write(&lists, &state, 2, 0);
+    assert!(!state.rebuild(&lists));
+
+    state.reset(lists.len());
+    assert!(state.snapshot().is_none(), "the reset kept a snapshot");
+    assert!(state.rebuild(&lists));
+    assert_eq!(state.served_nodes(), (8, 8));
+    assert_eq!(served(&state, 2), Some(vec![3, 0]));
 }

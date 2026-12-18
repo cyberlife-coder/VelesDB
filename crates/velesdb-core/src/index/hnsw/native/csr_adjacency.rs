@@ -51,8 +51,9 @@
 //! to another `due` worth of writes or [`CSR_RETRY_AFTER_REFRESHES`]
 //! refreshes, whichever comes first, never to the very next search. A build
 //! that can never succeed — an id past `u32`, or no epoch left — stops the
-//! attempts. A forced rebuild runs only where the caller already pays
-//! O(N + E) itself: `remap_ids`, graph load.
+//! attempts until the next reset. A forced rebuild runs only where the
+//! caller already pays O(N + E) itself: `remap_ids`, which first resets the
+//! epochs and stamps under exclusive access, and graph load.
 //!
 //! Stamps are allocated in chunks of [`STAMP_CHUNK`] nodes on a chunk's first
 //! write, so their memory follows the live nodes too. Anchors stay out of the
@@ -302,6 +303,13 @@ impl Stamps {
             .get_or_init(|| (0..STAMP_CHUNK).map(|_| AtomicU32::new(0)).collect());
         Some(&chunk[node % STAMP_CHUNK])
     }
+
+    /// Frees every chunk: every node is clean again.
+    fn clear(&mut self) {
+        for chunk in &mut self.chunks {
+            chunk.take();
+        }
+    }
 }
 
 /// The build in progress, held under [`CsrState::build`].
@@ -330,8 +338,8 @@ pub(crate) struct CsrState {
     retry_dirty: AtomicU64,
     /// After a contended build: refreshes left before the next attempt.
     retry_skip: AtomicU32,
-    /// A build can no longer succeed (overflow, exhausted epochs): the lock
-    /// path serves every node written since.
+    /// A build can no longer succeed (overflow, exhausted epochs) until the
+    /// next [`Self::reset`]: the lock path serves every node written since.
     stopped: AtomicBool,
     /// Serializes builds so one reader does the O(live + E) work for all.
     build: Mutex<BuildSlot>,
@@ -383,7 +391,8 @@ impl CsrState {
     }
 
     /// The published snapshot, if any. It may be older than some nodes:
-    /// read it only through [`Self::serve`].
+    /// read it only through [`Self::serve`], and only while holding the
+    /// `Layers` guard it was loaded under — [`Self::reset`] relies on it.
     #[inline]
     pub(crate) fn snapshot(&self) -> Option<Arc<CsrAdjacency>> {
         self.snapshot.load_full()
@@ -489,8 +498,8 @@ impl CsrState {
     }
 
     /// A build failed: its dirty count goes back once, and the next attempt
-    /// waits — for more writes or refreshes after contention, for good when
-    /// no build can succeed.
+    /// waits — for more writes or refreshes after contention, for a reset
+    /// when no build can succeed.
     fn fail(&self, error: BuildError, dirty: u64) {
         let restored = self.dirty_nodes.fetch_add(dirty, Ordering::AcqRel) + dirty;
         if error == BuildError::Contended {
@@ -517,9 +526,28 @@ impl CsrState {
         self.snapshot.store(Some(Arc::new(snapshot)));
     }
 
-    /// Drops the snapshot: the lists are about to be rewritten wholesale
-    /// (`remap_ids`), and a rebuild that then failed must not leave the old
-    /// node numbering published.
+    /// Back to a fresh state over `live` nodes, before the lists are
+    /// rebuilt wholesale (`remap_ids`): the snapshot is dropped, so a
+    /// rebuild that then fails cannot leave the old node numbering
+    /// published, and the epochs and stamps restart, so a reordered graph
+    /// can build again even after its epochs ran out. Exclusive access is
+    /// what makes the reset sound: no reader holds a snapshot of this layer
+    /// (a snapshot is only read under the `Layers` guard it was loaded
+    /// under).
+    pub(crate) fn reset(&mut self, live: usize) {
+        self.snapshot.store(None);
+        *self.epoch.get_mut() = FIRST_EPOCH;
+        self.stamps.clear();
+        *self.live.get_mut() = live;
+        *self.dirty_nodes.get_mut() = 0;
+        *self.retry_dirty.get_mut() = 0;
+        *self.retry_skip.get_mut() = 0;
+        *self.stopped.get_mut() = false;
+        self.build.get_mut().open = None;
+    }
+
+    /// Drops the snapshot alone, so every read takes the lock path.
+    #[cfg(test)]
     pub(crate) fn invalidate(&mut self) {
         self.snapshot.store(None);
     }
@@ -547,6 +575,12 @@ impl CsrState {
                 .count()
         });
         (served, live)
+    }
+
+    /// Opens the last epoch, so no build can open another.
+    #[cfg(test)]
+    pub(crate) fn exhaust_epochs(&self) {
+        self.epoch.store(u32::MAX, Ordering::Release);
     }
 }
 

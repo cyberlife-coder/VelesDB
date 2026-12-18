@@ -88,12 +88,13 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
         let mut current_dist =
             C::distance(quantizer, store, prepared, current).unwrap_or(C::MAX_DIST);
 
-        // One ArcSwap load for the whole traversal — the guard itself stays
-        // per-iteration so a writer can land between hops, as before.
-        let csr0 = self.inner.layers.read()[layer].csr_snapshot();
         loop {
             let mut improved = false;
+            // The guard stays per-iteration so a writer can land between
+            // hops, as before; the snapshot is loaded under it, since a
+            // reorder resets the CSR epochs under the write guard.
             let layers = self.inner.layers.read();
+            let csr0 = layers[layer].csr_snapshot();
             let _ = layers[layer].with_neighbors_resolved(current, csr0.as_deref(), |neighbors| {
                 for neighbor in neighbors.iter() {
                     if let Some(dist) = C::distance(quantizer, store, prepared, neighbor) {

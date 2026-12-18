@@ -985,8 +985,10 @@ store, it has no dirty flag: freshness is judged per node.
 - **Who rebuilds**: never a write. A search at entry, and the end of a batch
   insert, rebuild once the nodes written since the last build reach an
   eighth of the live nodes; a contended build backs off, a build that cannot
-  succeed stops. `remap_ids` drops the snapshot and rebuilds, and graph load
-  builds once. The decision and its sources:
+  succeed stops. `remap_ids` resets the snapshot, epochs and stamps under
+  the `Layers` write guard and rebuilds, and graph load builds once. A
+  snapshot is only read under the `Layers` guard it was loaded under, which
+  is what makes that reset sound. The decision and its sources:
   [`hnsw-csr-amortized-rebuild.md`](decisions/hnsw-csr-amortized-rebuild.md).
 
 ## Performance vs Safety Tradeoffs

@@ -229,14 +229,26 @@ impl Layer {
     /// adjacency lists themselves so that slot `new_id` contains the neighbors
     /// of the node that was formerly at `old_id`.
     pub(crate) fn remap_ids(&mut self, old_to_new: &[usize]) {
-        // Every list is rewritten below without a stamp: the old snapshot's
-        // numbering must go now, whether or not the rebuild at the end
-        // succeeds.
-        self.csr.invalidate();
         self.rename_neighbor_ids(old_to_new);
         self.permute_lists(old_to_new);
         self.remap_anchors(old_to_new);
+        // Every list was rewritten without a stamp: the old snapshot's
+        // numbering goes whether or not the rebuild succeeds, and the
+        // epochs restart under this exclusive access, so a graph whose
+        // epochs ran out builds again.
+        if self.base {
+            let live = self.populated_nodes();
+            self.csr.reset(live);
+        }
         self.rebuild_csr();
+    }
+
+    /// One past the highest slot holding a non-empty list.
+    fn populated_nodes(&mut self) -> usize {
+        self.neighbors
+            .iter_mut()
+            .rposition(|list| !list.get_mut().is_empty())
+            .map_or(0, |last| last + 1)
     }
 
     /// Phase 1 of [`Self::remap_ids`]: renames every neighbor id within each
@@ -332,6 +344,11 @@ impl Layer {
     /// now: `(served, live)`.
     pub(crate) fn csr_served(&self) -> (usize, usize) {
         self.csr.served_nodes()
+    }
+
+    /// Opens the last CSR epoch, so no build can open another.
+    pub(crate) fn exhaust_csr_epochs(&self) {
+        self.csr.exhaust_epochs();
     }
 
     /// Drops the snapshot, so every read takes the lock path.
