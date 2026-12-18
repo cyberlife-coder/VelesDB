@@ -503,9 +503,21 @@ def _report_failures(name: str, failures: "list[str]", mode: str) -> bool:
     print(f"   {label} ({name}): {len(failures)} problem(s)")
     for line in failures:
         print(f"     - {line}")
-        print(f"::{annotation} file={line.split(':', 1)[0]}::{line}")
+        print(_annotation(annotation, line))
     print()
     return mode == "strict"
+
+
+#: The path a finding opens with (`docs/A.md: ...`, `docs/A.md:12: ...`):
+#: no space before its first colon. A finding that opens with prose has none.
+FINDING_PATH_RE = re.compile(r"([^\s:]+):")
+
+
+def _annotation(kind: str, line: str) -> str:
+    """The workflow command that annotates the finding `line`, on its file
+    when it opens with one: prose before a colon is no file name."""
+    path = FINDING_PATH_RE.match(line)
+    return f"::{kind} file={path.group(1)}::{line}" if path else f"::{kind}::{line}"
 
 
 def main(argv: "list[str] | None" = None) -> int:

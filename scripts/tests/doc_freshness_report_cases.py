@@ -70,6 +70,10 @@ class TrackedGuardCases(unittest.TestCase):
             with contextlib.redirect_stdout(out), self.subTest(verbose=verbose):
                 self.assertEqual(cdf.main(["--root", str(self.root), "--guard", "tracked", *verbose]), 1)
                 self.assertIn(f"     - {expected}\n", out.getvalue())
+                # A refusal that names no file annotates no file (review r16
+                # N3): the prose before its first colon is not a path.
+                self.assertIn(f"::error::{expected}\n", out.getvalue())
+                self.assertNotIn("::error file=", out.getvalue())
 
     def test_every_kind_of_link_and_an_untracked_entry_document(self) -> None:
         self.git("init", "-q")
