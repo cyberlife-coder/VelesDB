@@ -2230,7 +2230,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matches nothing (`MISS`) exits 1 with the tree as it was, where it
   exited 1 after writing every other target. The count a release prints,
   `Bumped N location(s)`, is the number of places it changes, each once
-  however many rules read it, so a rerun prints `Bumped 0`.
+  however many rules read it, the sum of the one line it prints per file
+  it changes (`OK   <file>: N`; a file it leaves as it is prints nothing),
+  so a rerun prints `Bumped 0` alone.
 - **A train's version is its manifest's own key, read and written in one
   place** (tooling, 2026-12-18). The version tools took the memory train's
   version from the first `version = "…"` line anywhere in

@@ -10,6 +10,12 @@ The count is now the number of places the release changes, each once,
 read from what it writes. Each test runs a release, as a process, on a copy
 of the repository's own pages (every page of the registry and the version
 tools), and compares the printed count with the places `git diff` shows.
+
+What it prints per file (review r19 L2; docs round 27 item 64) was one line
+per rule with what that rule matched: two lines for a page two rules read,
+and 168 lines on a complete rerun before its `Bumped 0`. It is one line per
+file the release changes, with the places it changed there, and nothing for
+a file it leaves as it is.
 """
 
 from __future__ import annotations
@@ -53,19 +59,29 @@ def git(root: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, encoding="utf-8", check=True).stdout
 
 
+def run_release(root: Path, which: str) -> "subprocess.CompletedProcess[str]":
+    """A release, as a process."""
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    return subprocess.run([sys.executable, "scripts/bump_version.py", *RELEASES[which]], cwd=root, capture_output=True,
+                          text=True, encoding="utf-8", env=env, timeout=600)
+
+
 def release(root: Path, which: str) -> "tuple[int, int]":
     """The exit code of a release and the count it printed."""
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
-    done = subprocess.run([sys.executable, "scripts/bump_version.py", *RELEASES[which]], cwd=root, capture_output=True,
-                          text=True, encoding="utf-8", env=env, timeout=600)
+    done = run_release(root, which)
     printed = re.search(r"Bumped (\d+) location\(s\)", done.stdout)
     return done.returncode, int(printed.group(1)) if printed else -1
 
 
-def places_in_diff(root: Path) -> int:
-    """The places `git diff` shows the work tree changes: in each run of removed and
-    added words, the larger of the two counts of words."""
-    out = git(root, "diff", "-U0", "--no-color", "--word-diff=porcelain", f"--word-diff-regex={WORD}")
+#: The line a release prints for a file it changed: the file and the places it changed there.
+FILE_LINE = re.compile(r"(?m)^  OK   (\S+): (\d+)$")
+
+
+def places_in_diff(root: Path, *paths: str) -> int:
+    """The places `git diff` shows the work tree changes (in `paths`, when
+    given): in each run of removed and added words, the larger of the two
+    counts of words."""
+    out = git(root, "diff", "-U0", "--no-color", "--word-diff=porcelain", f"--word-diff-regex={WORD}", "--", *paths)
     places, removed, added = 0, 0, 0
     for line in out.splitlines():
         if line.startswith(("diff --git", "index ", "--- ", "+++ ", "@@")) or not line.startswith(("-", "+")):
@@ -87,12 +103,26 @@ class CountTests(unittest.TestCase):
                 self.assertGreater(printed, 0)
                 self.assertEqual(printed, places_in_diff(root))
 
-    def test_a_rerun_of_a_release_prints_bumped_0(self):
+    def test_each_file_it_changes_prints_one_line_with_the_places_it_changed_there(self):
+        for which in RELEASES:
+            with self.subTest(release=which), tempfile.TemporaryDirectory() as directory:
+                root = copy_of_the_pages(directory)
+                done = run_release(root, which)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                lines = FILE_LINE.findall(done.stdout)
+                changed = git(root, "diff", "--name-only").split()
+                self.assertEqual(sorted(rel for rel, _n in lines), sorted(changed), "one line per changed file, and only those")
+                self.assertEqual({rel: int(n) for rel, n in lines}, {rel: places_in_diff(root, rel) for rel in changed})
+                self.assertEqual(done.stdout.splitlines()[: len(lines)], [line for line in done.stdout.splitlines() if line.startswith("  ")])
+
+    def test_a_rerun_of_a_release_prints_bumped_0_and_no_file(self):
         for which in RELEASES:
             with self.subTest(release=which), tempfile.TemporaryDirectory() as directory:
                 root = copy_of_the_pages(directory)
                 self.assertEqual(release(root, which)[0], 0)
-                self.assertEqual(release(root, which), (0, 0))
+                done = run_release(root, which)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertRegex(done.stdout, r"\A\nBumped 0 location\(s\) to [0-9.]+\.\nNext: [^\n]+\n\Z")
 
 
 if __name__ == "__main__":

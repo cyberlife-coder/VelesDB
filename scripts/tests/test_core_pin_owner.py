@@ -72,8 +72,8 @@ class OneWriterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = with_manifest(directory, MANIFEST)
             done = boundary.run(root, "bumper")
-            self.assertIn("  OK   Cargo.toml [workspace_manifest]: 2\n", done.stdout)
-            self.assertNotRegex(done.stdout, r"(?m)^\s+\w+\s+Cargo\.toml \[(?!workspace_manifest\])", "the root manifest is no swept page")
+            self.assertEqual([line for line in done.stdout.splitlines() if "Cargo.toml" in line], ["  OK   Cargo.toml: 2"],
+                             "the root manifest is one file, no swept page")
             self.assertIn(f"Bumped {count.places_in_diff(root)} location(s) to 8.3.0.", done.stdout)
 
 

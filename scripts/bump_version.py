@@ -774,9 +774,9 @@ def _arguments(argv: "list[str]") -> "tuple[str, datetime.date]":
 
 def _bump_targets(targets: "list[tuple[str, str]]", ver: str, date: "datetime.date", texts: "dict[Path, str]") -> "list[str]":
     """Every target rewritten in memory, from the text `texts` holds for a
-    file (updated in place), each printed with what its rule matched: the
-    targets that matched nothing. Nothing is written: a file a rule cannot
-    read stops the release before its first write."""
+    file (updated in place): the targets that matched nothing, each printed
+    as a `MISS`. Nothing is written: a file a rule cannot read stops the
+    release before its first write."""
     misses = []
     for rel, fmt in targets:
         path = REPO_ROOT / rel
@@ -784,9 +784,8 @@ def _bump_targets(targets: "list[tuple[str, str]]", ver: str, date: "datetime.da
             print(f"  SKIP {rel} (missing)")
             continue
         texts[path], n = _rewrite(texts[path] if path in texts else load_sources().read_page(path), fmt, _Bump(path, ver, date))
-        flag = "OK  " if n else "MISS"  # MISS = pattern matched nothing; investigate
-        print(f"  {flag} {rel} [{fmt}]: {n}")
-        if not n:
+        if not n:  # MISS = pattern matched nothing; investigate
+            print(f"  MISS {rel} [{fmt}]: {n}")
             misses.append(f"{rel} [{fmt}]")
     return misses
 
@@ -811,16 +810,22 @@ def _changed(old: "list[str]", new: "list[str]") -> int:
 
 def _write(texts: "dict[Path, str]") -> int:
     """Each file whose text a release changed, each line with the end it
-    had, and how many places it changed (`changed_places`). Each is refused
-    by name, before the first is written, when it may not be written."""
+    had, printed with the places it changed there (`changed_places`), and
+    how many places it changed in all. Each is refused by name, before the
+    first is written, when it may not be written. A file it leaves as it is
+    prints nothing."""
     sources = load_sources()
     old = {path: sources.read_page(path) for path in texts}
     changed = [path for path, text in texts.items() if old[path] != text]
     for path in changed:
         sources.writable(path)
+    moved = 0
     for path in changed:
         sources.write_page(path, texts[path])
-    return sum(changed_places(old[path], texts[path]) for path in changed)
+        places = changed_places(old[path], texts[path])
+        print(f"  OK   {path.relative_to(REPO_ROOT).as_posix()}: {places}")
+        moved += places
+    return moved
 
 
 def main() -> int:

@@ -39,8 +39,12 @@ done
 python3 scripts/check-version-sync.py  # must report: All versions match
 ```
 
-The script writes three sets of locations and prints one line per file, with
-the number of places it changed:
+The script writes three sets of locations and prints one line per file it
+changes, `OK   <file>: N`, with the number of places it changed there; a file
+it leaves as it is prints nothing. A place is a word the release changed,
+counted once: a run of letters, digits and `_.+-` (a version, a date), as
+`git diff --word-diff` reads one, and in each run of words replaced, the
+larger of the two counts. The script writes:
 
 - the root `Cargo.toml`: the `[workspace.package]` version and the version of
   the `velesdb-core` pin in `[workspace.dependencies]` (`velesdb-core = { path
@@ -106,8 +110,8 @@ the release writes anything. The release as a
 whole is not atomic: a run interrupted between two files leaves the first
 written and the second not. Run the same command again: a rerun leaves a
 written file as it is and completes the others. The count a run prints,
-`Bumped N location(s)`, is the number of places it changes, each once, so
-the rerun of a complete release prints `Bumped 0`. A release changes the versions it writes, the date
+`Bumped N location(s)`, is the sum of its file lines, so the rerun of a
+complete release prints no file line and `Bumped 0`. A release changes the versions it writes, the date
 of a line a rule dates, only where its version moves (the rule for dates is
 stated once, under "One rule for both trains" below: any
 other `Last updated:` date is the content's review date, which a release

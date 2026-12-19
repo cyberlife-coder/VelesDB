@@ -441,8 +441,8 @@ class RunTests(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(
             out,
-            "  OK   crates/velesdb-memory/Cargo.toml [memory_manifest]: 1\n"
-            "  OK   docs/M.md [applies_to_memory_stamp]: 1\n"
+            "  OK   crates/velesdb-memory/Cargo.toml: 1\n"
+            "  OK   docs/M.md: 1\n"
             "\nBumped 2 location(s) to 0.2.0.\n"
             "Next: run check-version-sync.py.\n",
         )
@@ -456,7 +456,7 @@ class RunTests(unittest.TestCase):
             with self.subTest(argv=argv):
                 self.assertEqual(self.run_main(argv, self.FILES), (2, "", USAGE, self.FILES))
 
-    def test_a_run_reports_each_target_and_skips_a_missing_file(self) -> None:
+    def test_a_run_reports_each_file_it_changes_and_skips_a_missing_one(self) -> None:
         code, out, err, after = self.run_main(
             ["9.8.7", "2027-02-03"],
             self.FILES,
@@ -466,10 +466,10 @@ class RunTests(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(
             out,
-            "  OK   Cargo.toml [workspace_manifest]: 2\n"
-            "  OK   a/pyproject.toml [toml]: 1\n"
             "  SKIP missing.toml (missing)\n"
-            "  OK   docs/G.md [applies_to_stamp]: 1\n"
+            "  OK   Cargo.toml: 2\n"
+            "  OK   a/pyproject.toml: 1\n"
+            "  OK   docs/G.md: 1\n"
             "\nBumped 4 location(s) to 9.8.7.\n"
             "Next: regenerate OpenAPI, refresh Cargo.lock, then run check-version-sync.py.\n",
         )
@@ -492,9 +492,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual((code, err), (1, ""))
         self.assertEqual(
             out,
-            "  OK   Cargo.toml [workspace_manifest]: 2\n"
             "  MISS a/pyproject.toml [toml]: 0\n"
-            "  OK   docs/G.md [applies_to_stamp]: 1\n"
             "\nFAIL: pattern matched nothing in existing file(s) — likely format drift; nothing written:\n"
             "  - a/pyproject.toml [toml]\n",
         )
