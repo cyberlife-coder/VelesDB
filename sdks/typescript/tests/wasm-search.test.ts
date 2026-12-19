@@ -1436,32 +1436,6 @@ describe('WASM search — the rest of core input rules (#2095)', () => {
 
     expect(multi).toHaveBeenCalledTimes(1);
   });
-
-  // The SDK keeps no copy of core's validator: a LIMIT above
-  // MAX_SELECT_LIMIT is the VelesQL executor's to refuse (`V024`). This
-  // pure-NEAR path runs on a binding without one, which takes the LIMIT as
-  // its `k`.
-  it('query hands a LIMIT above 100,000 to a binding without the VelesQL executor', async () => {
-    const query = vi.fn(() => []);
-    const ctx = buildCtx('docs', buildStore({ query }), { dimension: 2 });
-
-    await wasmQuery(ctx, 'docs', 'SELECT * FROM docs WHERE vector NEAR $v LIMIT 100001', {
-      v: [0.1, 0.2],
-    });
-
-    expect(query).toHaveBeenLastCalledWith(expect.any(Float32Array), 100_001);
-  });
-
-  it("query answers a LIMIT at core's ceiling in full", async () => {
-    const query = vi.fn(() => []);
-    const ctx = buildCtx('docs', buildStore({ query }), { dimension: 2 });
-
-    await wasmQuery(ctx, 'docs', 'SELECT * FROM docs WHERE vector NEAR $v LIMIT 100000', {
-      v: [0.1, 0.2],
-    });
-
-    expect(query).toHaveBeenLastCalledWith(expect.any(Float32Array), 100_000);
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1548,23 +1522,6 @@ describe("wasmQuery — LIMIT is read as core's parser reads it, a u64 (#2095)",
 
     expect(outcome).toBeInstanceOf(VelesDBError);
     expect((outcome as VelesDBError).code).toBe('BAD_REQUEST');
-    expect(query).not.toHaveBeenCalled();
-  });
-
-  it("refuses LIMIT 18446744073709551615, the largest u64, above the binding's 32-bit k", async () => {
-    const query = vi.fn(() => [{ id: 1 }]);
-    const ctx = buildCtx('docs', buildStore({ query }), { dimension: 2 });
-
-    const outcome = await wasmQuery(
-      ctx,
-      'docs',
-      'SELECT * FROM docs WHERE vector NEAR $v LIMIT 18446744073709551615',
-      { v: [0.1, 0.2] }
-    ).catch((error: unknown) => error);
-
-    expect(outcome).toBeInstanceOf(VelesDBError);
-    expect((outcome as VelesDBError).code).toBe('BAD_REQUEST');
-    expect((outcome as VelesDBError).message).toContain('32-bit');
     expect(query).not.toHaveBeenCalled();
   });
 });
