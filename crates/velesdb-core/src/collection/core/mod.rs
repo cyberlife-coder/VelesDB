@@ -97,6 +97,8 @@ mod statistics;
 #[cfg(feature = "persistence")]
 mod streaming_ops;
 #[cfg(all(test, feature = "persistence"))]
+mod torn_id_frame_tests;
+#[cfg(all(test, feature = "persistence"))]
 mod ttl_read_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod vector_rows_tests;

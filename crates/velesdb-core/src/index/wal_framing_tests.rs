@@ -271,7 +271,8 @@ fn a_second_append_waits_for_the_first() {
 fn a_replay_stops_at_an_entry_it_cannot_read_whole() {
     let data = [entry(1).as_slice(), &[9, 0, 0, 0, 1]].concat();
 
-    assert_eq!(next_entry(&data, 0, CTX), Some((4, 4)));
+    let whole = next_entry(&data, 0, CTX).expect("whole");
+    assert_eq!((whole.body, whole.end, whole.intact), (4..8, 8, true));
     assert_eq!(
         next_entry(&data, 8, CTX),
         None,

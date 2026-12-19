@@ -14,16 +14,20 @@
 //! ## On-disk entry layout (length-prefixed, little-endian)
 //!
 //! ```text
-//! Add:        [u32 body_len][u8 0x01][json(GraphEdge) bytes]
-//! Remove:     [u32 body_len][u8 0x02][u64 edge_id]
-//! RemoveNode: [u32 body_len][u8 0x03][u64 node_id]
+//! Add:        [u32 body_len | 1<<31][u8 0x01][json(GraphEdge) bytes][u32 crc32]
+//! Remove:     [u32 body_len | 1<<31][u8 0x02][u64 edge_id][u32 crc32]
+//! RemoveNode: [u32 body_len | 1<<31][u8 0x03][u64 node_id][u32 crc32]
 //! ```
 //!
-//! `body_len` is the byte count *after* the 4-byte prefix. A last entry cut
-//! short, or one that does not decode whose bytes are zeros from some
-//! offset to the end of the file, is a torn tail; any other whole entry
-//! that does not decode fails the open (`wal_framing::replay_frames`, `STORAGE_FORMAT`
-//! "Torn tail vs mid-stream corruption").
+//! `body_len` is the byte count of the body, between the 4-byte prefix and
+//! the CRC; the CRC covers the prefix and the body (`wal_framing::frame`).
+//! A frame without the high bit is one an earlier version wrote, without a
+//! CRC, and is read as it was. A last entry cut short, or one that is no
+//! entry — its CRC fails, or it does not decode — whose bytes are zeros
+//! from some offset to the end of the file or that ends the file failing
+//! its CRC, is a torn tail; any other whole entry that is no entry fails
+//! the open (`wal_framing::replay_frames`, `STORAGE_FORMAT` "Torn tail vs
+//! mid-stream corruption").
 //!
 //! ## Crash-safety ordering
 //!
@@ -123,7 +127,7 @@ pub(crate) fn wal_append_add_batch(
     .map(|_| ())
 }
 
-/// Serializes `edge` and writes a length-prefixed ADD entry.
+/// Serializes `edge` and writes it as an ADD entry's frame.
 ///
 /// The body uses JSON (`serde_json`) rather than postcard: `GraphEdge`
 /// properties are `serde_json::Value`, whose `Deserialize` relies on
@@ -134,10 +138,16 @@ pub(crate) fn wal_append_add_batch(
 fn write_add_entry(w: &mut BufWriter<std::fs::File>, edge: &GraphEdge) -> Result<()> {
     let edge_bytes = serde_json::to_vec(edge)
         .map_err(|e| Error::Index(format!("Edge WAL: serialize edge: {e}")))?;
-    let body_len = add_entry_body_len(edge_bytes.len())?;
-    wal_framing::wal_write(w, &body_len.to_le_bytes(), CTX)?;
-    wal_framing::wal_write(w, &[WAL_OP_ADD], CTX)?;
-    wal_framing::wal_write(w, &edge_bytes, CTX)
+    let mut body = Vec::with_capacity(add_entry_body_len(edge_bytes.len())? as usize);
+    body.push(WAL_OP_ADD);
+    body.extend_from_slice(&edge_bytes);
+    write_frame(w, &body)
+}
+
+/// Writes `body` as one frame (`wal_framing::frame`).
+fn write_frame(w: &mut BufWriter<std::fs::File>, body: &[u8]) -> Result<()> {
+    let framed = wal_framing::frame(body).map_err(|why| Error::Index(format!("{CTX}: {why}")))?;
+    wal_framing::wal_write(w, &framed, CTX)
 }
 
 /// Computes the `u32` body length for an ADD entry = `op(1)` + edge bytes.
@@ -198,13 +208,12 @@ fn append_id_entries(tail: &mut WalTail<'_>, wal_path: &Path, op: u8, ids: &[u64
     if ids.is_empty() {
         return tail.acknowledged_len(wal_path, CTX);
     }
-    let body_len = u32::try_from(ID_ENTRY_BODY_LEN)
-        .map_err(|_| Error::Index("Edge WAL: id entry header too large".to_string()))?;
     tail.append_to(wal_path, CTX, |w| {
         ids.iter().try_for_each(|id| {
-            wal_framing::wal_write(w, &body_len.to_le_bytes(), CTX)?;
-            wal_framing::wal_write(w, &[op], CTX)?;
-            wal_framing::wal_write(w, &id.to_le_bytes(), CTX)
+            let mut body = Vec::with_capacity(ID_ENTRY_BODY_LEN);
+            body.push(op);
+            body.extend_from_slice(&id.to_le_bytes());
+            write_frame(w, &body)
         })
     })
 }

@@ -115,9 +115,15 @@ fn write_upsert_entry(
     vector: &SparseVector,
 ) -> Result<()> {
     let nnz = upsert_nnz(vector.nnz())?;
-    let total_len = compute_upsert_entry_len(nnz)?;
-    write_upsert_header(w, total_len, point_id, nnz)?;
-    write_term_value_pairs(w, &vector.indices, &vector.values)
+    let mut body = Vec::with_capacity(compute_upsert_entry_len(nnz)? as usize);
+    body.push(WAL_OP_UPSERT);
+    body.extend_from_slice(&point_id.to_le_bytes());
+    body.extend_from_slice(&nnz.to_le_bytes());
+    for (&idx, &val) in vector.indices.iter().zip(vector.values.iter()) {
+        body.extend_from_slice(&idx.to_le_bytes());
+        body.extend_from_slice(&val.to_le_bytes());
+    }
+    write_frame(w, &body)
 }
 
 /// Appends a batch of delete entries under ONE open + ONE durability barrier.
@@ -147,12 +153,20 @@ fn wal_append_delete_batch_in(tail: &mut WalTail<'_>, wal_path: &Path, ids: &[u6
 
 /// Writes one framed delete entry per id, without flushing.
 fn write_deletes(w: &mut BufWriter<std::fs::File>, ids: &[u64]) -> Result<()> {
-    let total_len: u32 = 1 + 8;
     ids.iter().try_for_each(|point_id| {
-        wal_write(w, &total_len.to_le_bytes())?;
-        wal_write(w, &[WAL_OP_DELETE])?;
-        wal_write(w, &point_id.to_le_bytes())
+        let mut body = Vec::with_capacity(1 + 8);
+        body.push(WAL_OP_DELETE);
+        body.extend_from_slice(&point_id.to_le_bytes());
+        write_frame(w, &body)
     })
+}
+
+/// Writes `body` as one frame (`wal_framing::frame`): its length prefix,
+/// the body, and the CRC of both.
+fn write_frame(w: &mut BufWriter<std::fs::File>, body: &[u8]) -> Result<()> {
+    let framed = wal_framing::frame(body)
+        .map_err(|why| Error::SparseIndexError(format!("WAL entry not written: {why}")))?;
+    wal_write(w, &framed)
 }
 
 /// Appends an upsert entry to the sparse WAL.
@@ -162,32 +176,6 @@ fn write_deletes(w: &mut BufWriter<std::fs::File>, ids: &[u64]) -> Result<()> {
 /// Returns an error if the WAL file cannot be opened or written.
 pub fn wal_append_upsert(wal_path: &Path, point_id: u64, vector: &SparseVector) -> Result<()> {
     wal_append_upsert_batch(wal_path, &[(point_id, vector)])
-}
-
-/// Writes the upsert WAL entry header (length prefix, opcode, point ID, nnz).
-fn write_upsert_header(
-    w: &mut BufWriter<std::fs::File>,
-    total_len: u32,
-    point_id: u64,
-    nnz: u32,
-) -> Result<()> {
-    wal_write(w, &total_len.to_le_bytes())?;
-    wal_write(w, &[WAL_OP_UPSERT])?;
-    wal_write(w, &point_id.to_le_bytes())?;
-    wal_write(w, &nnz.to_le_bytes())
-}
-
-/// Writes sparse vector term-value pairs to the WAL.
-fn write_term_value_pairs(
-    w: &mut BufWriter<std::fs::File>,
-    indices: &[u32],
-    values: &[f32],
-) -> Result<()> {
-    for (&idx, &val) in indices.iter().zip(values.iter()) {
-        wal_write(w, &idx.to_le_bytes())?;
-        wal_write(w, &val.to_le_bytes())?;
-    }
-    Ok(())
 }
 
 /// Appends to the sparse WAL at `wal_path` what `write` buffers, behind

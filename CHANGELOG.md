@@ -73,6 +73,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `VELES-001` for "the collection exists, open it" now gets `VELES-039`
   for a directory that holds none.
 
+- **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): every
+  frame of a graph, BM25 or sparse WAL carries a CRC32, and a torn entry
+  is never read as another entry** (core, REST server, CLI, Python, Node,
+  mobile, Tauri, 2026-12-18). Before: `edges.wal`, `bm25.wal` and a sparse
+  index's `.wal` framed each entry with its length alone. An append torn
+  by a crash after its length, its opcode and the first bytes of its id
+  reached the disk, the rest of it zeros, read as a whole entry of another
+  id: a torn `remove_edge(261)` replayed as `remove_edge(5)`, removing an
+  edge nobody removed; the same held for a node's edges, a document's BM25
+  add and remove, and a sparse upsert and delete. After: each frame is its
+  length with the high bit set, its body, and the CRC32 of both, as the
+  vector WAL's records carry one. A last frame that fails its CRC is a
+  torn tail, cut off as any; a frame that fails it with a frame behind it
+  is corruption, and the open fails as for any whole frame that is no
+  entry. A WAL an earlier version wrote, frames without a CRC, opens as
+  before and takes frames with one behind its own. Downgrade: an earlier
+  build reads the first frame with a CRC as a torn tail, and cuts it and
+  every frame behind it off the WAL into `<wal file>.unreadable-<unix
+  milliseconds>` — what the caller changes: do not open a collection this
+  build wrote to with an earlier build. See STORAGE_FORMAT.md, "Torn tail
+  vs mid-stream corruption".
+
 - **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): an
   open cuts the torn tail of a graph, BM25 or sparse WAL, fails when it can
   neither keep nor cut it, and refuses a whole entry that is no entry**

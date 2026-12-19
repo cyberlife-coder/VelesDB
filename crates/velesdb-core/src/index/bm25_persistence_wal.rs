@@ -9,11 +9,14 @@
 //! ## On-disk entry layout (length-prefixed, little-endian)
 //!
 //! ```text
-//! Add:    [u32 body_len][u8 0x01][u64 point_id][u32 text_len][text bytes]
-//! Remove: [u32 body_len][u8 0x02][u64 point_id]
+//! Add:    [u32 body_len | 1<<31][u8 0x01][u64 point_id][u32 text_len][text bytes][u32 crc32]
+//! Remove: [u32 body_len | 1<<31][u8 0x02][u64 point_id][u32 crc32]
 //! ```
 //!
-//! `body_len` is the byte count *after* the prefix.
+//! `body_len` is the byte count of the body, between the prefix and the
+//! CRC; the CRC covers the prefix and the body (`wal_framing::frame`). A
+//! frame without the high bit is one an earlier version wrote, without a
+//! CRC, and is read as it was.
 //!
 //! ## One append at a time, and all of it or none
 //!
@@ -125,19 +128,15 @@ fn add_entry_body_len(text_len: u32) -> Result<u32> {
     })
 }
 
-/// Writes the body of an `Add` entry (op byte + `point_id` + `text_len`
-/// + text) into an already-prefixed WAL writer.
-#[inline]
-fn write_add_entry_body(
-    w: &mut std::io::BufWriter<std::fs::File>,
-    id: u64,
-    text_len: u32,
-    text_bytes: &[u8],
-) -> Result<()> {
-    wal_framing::wal_write(w, &[WAL_OP_ADD], CTX)?;
-    wal_framing::wal_write(w, &id.to_le_bytes(), CTX)?;
-    wal_framing::wal_write(w, &text_len.to_le_bytes(), CTX)?;
-    wal_framing::wal_write(w, text_bytes, CTX)
+/// The body of an `Add` entry: op byte, `point_id`, `text_len`, text.
+fn add_entry_body(id: u64, text_bytes: &[u8]) -> Result<Vec<u8>> {
+    let text_len = encode_text_len(text_bytes)?;
+    let mut body = Vec::with_capacity(add_entry_body_len(text_len)? as usize);
+    body.push(WAL_OP_ADD);
+    body.extend_from_slice(&id.to_le_bytes());
+    body.extend_from_slice(&text_len.to_le_bytes());
+    body.extend_from_slice(text_bytes);
+    Ok(body)
 }
 
 /// One BM25 mutation, as a batch carries it.
@@ -167,10 +166,10 @@ pub(crate) enum WalOp<'a> {
 /// (#1797): a batch of N text-bearing points paid N durability barriers where
 /// one is enough.
 ///
-/// The on-disk format is untouched. Each entry is written with exactly the same
-/// length-prefixed framing the single-document path produces, so the bytes are
-/// byte-for-byte what N sequential appends would have written, and
-/// [`wal_replay`] needs no change. Only the number of syscalls differs.
+/// Each entry is written with exactly the frame the single-document path
+/// produces (`wal_framing::frame`), so the bytes are byte-for-byte what N
+/// sequential appends would have written. Only the number of syscalls
+/// differs.
 ///
 /// # Durability
 ///
@@ -207,22 +206,17 @@ pub(crate) fn wal_append_batch(
 /// the repository limit, and because the framing of a single entry is exactly
 /// what must stay identical to the single-document path.
 fn write_op_frame(w: &mut std::io::BufWriter<std::fs::File>, op: WalOp<'_>) -> Result<()> {
-    match op {
-        WalOp::Add { id, text } => {
-            let text_bytes = text.as_bytes();
-            let text_len = encode_text_len(text_bytes)?;
-            let body_len = add_entry_body_len(text_len)?;
-            wal_framing::wal_write(w, &body_len.to_le_bytes(), CTX)?;
-            write_add_entry_body(w, id, text_len, text_bytes)
-        }
+    let body = match op {
+        WalOp::Add { id, text } => add_entry_body(id, text.as_bytes())?,
         WalOp::Remove { id } => {
-            let body_len = u32::try_from(REMOVE_ENTRY_HEADER)
-                .map_err(|_| Error::Index("BM25 WAL: remove header too large".to_string()))?;
-            wal_framing::wal_write(w, &body_len.to_le_bytes(), CTX)?;
-            wal_framing::wal_write(w, &[WAL_OP_REMOVE], CTX)?;
-            wal_framing::wal_write(w, &id.to_le_bytes(), CTX)
+            let mut body = Vec::with_capacity(REMOVE_ENTRY_HEADER);
+            body.push(WAL_OP_REMOVE);
+            body.extend_from_slice(&id.to_le_bytes());
+            body
         }
-    }
+    };
+    let framed = wal_framing::frame(&body).map_err(|why| Error::Index(format!("{CTX}: {why}")))?;
+    wal_framing::wal_write(w, &framed, CTX)
 }
 
 /// Appends a `remove_document(id)` mutation to the BM25 WAL.

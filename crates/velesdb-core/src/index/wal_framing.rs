@@ -14,6 +14,14 @@
 //! through the WAL's append lock, `wal_appender`) and the cut of a torn
 //! tail ([`truncate_torn_tail`]).
 //!
+//! Every frame of those WALs is made here ([`frame`]) and read here
+//! ([`replay_frames`]): its length prefix, with [`CRC_FRAME`] set, its body,
+//! and the CRC32 of both — the vector WAL's design. A frame that is cut, or
+//! whose bytes a crash zeroed from some offset on, fails its CRC and is
+//! never read as another entry; a frame without the bit is one an earlier
+//! version wrote, and is read by the rule it was written under
+//! (`STORAGE_FORMAT`, "Torn tail vs mid-stream corruption").
+//!
 //! The `context` argument is woven into error messages so each caller's
 //! diagnostics stay distinguishable (e.g. "BM25 WAL open" vs
 //! "Edge WAL open").
@@ -25,6 +33,41 @@ use super::wal_appender::WalTail;
 use crate::error::{Error, Result};
 use crate::storage::atomic_write::sync_parent_directory;
 use crate::storage::quarantine::keep_bytes_beside;
+use crate::storage::snapshot::crc32_hash;
+
+/// The bit of a frame's length prefix that says the frame carries a CRC:
+/// `[u32 body_len | CRC_FRAME][body][u32 crc32]`, the CRC over the prefix
+/// and the body. Every frame is written with it ([`frame`]); a frame
+/// without it is one an earlier version wrote — its body length, its body,
+/// and no CRC.
+pub(crate) const CRC_FRAME: u32 = 1 << 31;
+
+/// `body` as a frame of a length-framed WAL: its length prefix, with
+/// [`CRC_FRAME`] set, the body, then the CRC32 of the two.
+///
+/// # Errors
+///
+/// Why `body` cannot be framed: it is `2^31` bytes long or more, which no
+/// length prefix holds beside the bit.
+pub(crate) fn frame(body: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    let prefix = flagged_len(body.len())?;
+    let mut framed = Vec::with_capacity(body.len() + 8);
+    framed.extend_from_slice(&prefix.to_le_bytes());
+    framed.extend_from_slice(body);
+    let crc = crc32_hash(&framed);
+    framed.extend_from_slice(&crc.to_le_bytes());
+    Ok(framed)
+}
+
+/// The length prefix of a frame of a `len`-byte body: `len` with
+/// [`CRC_FRAME`] set, or why no prefix holds it.
+fn flagged_len(len: usize) -> std::result::Result<u32, String> {
+    u32::try_from(len)
+        .ok()
+        .filter(|len| len & CRC_FRAME == 0)
+        .map(|len| len | CRC_FRAME)
+        .ok_or_else(|| format!("an entry of {len} bytes, more than a frame holds"))
+}
 
 /// A WAL file that could not be opened for append.
 struct NotOpened {
@@ -575,11 +618,24 @@ pub(crate) struct Replayed {
     pub(crate) good_len: usize,
 }
 
-/// The entry at `pos` as `(body_start, body_len)`, or `None` where a replay
-/// stops: at the end of the data, or at a torn tail (logged at `warn`) — too
-/// few bytes left for a length prefix, or for the body the prefix declares.
-/// What a crash during an append leaves.
-pub(crate) fn next_entry(data: &[u8], pos: usize, context: &str) -> Option<(usize, usize)> {
+/// A frame a replay found whole in a WAL's bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Frame {
+    /// Where its body is in the data.
+    pub(crate) body: std::ops::Range<usize>,
+    /// Where it ends: behind its CRC, or behind its body for a frame an
+    /// earlier version wrote.
+    pub(crate) end: usize,
+    /// Whether its CRC is the CRC of its bytes; `true` for a frame an
+    /// earlier version wrote, which carries none.
+    pub(crate) intact: bool,
+}
+
+/// The frame at `pos`, or `None` where a replay stops: at the end of the
+/// data, or at a torn tail (logged at `warn`) — too few bytes left for a
+/// length prefix, or for the body and the CRC the prefix declares. What a
+/// crash during an append leaves.
+pub(crate) fn next_entry(data: &[u8], pos: usize, context: &str) -> Option<Frame> {
     if pos >= data.len() {
         return None;
     }
@@ -587,17 +643,55 @@ pub(crate) fn next_entry(data: &[u8], pos: usize, context: &str) -> Option<(usiz
         tracing::warn!("{context} truncated at offset {pos}: not enough bytes for length prefix");
         return None;
     };
-    let bytes: [u8; 4] = prefix.try_into().ok()?;
-    let body_len = u32::from_le_bytes(bytes) as usize;
-    let body_start = pos + 4;
-    if data.len() - body_start < body_len {
+    let declared = u32::from_le_bytes(prefix.try_into().ok()?);
+    let crc_len = if declared & CRC_FRAME == 0 { 0 } else { 4 };
+    let body = pos + 4..pos + 4 + (declared & !CRC_FRAME) as usize;
+    let end = body.end + crc_len;
+    if end > data.len() {
         tracing::warn!(
-            "{context} truncated at offset {body_start}: declared {body_len} bytes but only {} remain",
-            data.len() - body_start
+            "{context} truncated at offset {}: declared {} bytes but only {} remain",
+            body.start,
+            end - body.start,
+            data.len() - body.start
         );
         return None;
     }
-    Some((body_start, body_len))
+    let intact =
+        crc_len == 0 || data[body.end..end] == crc32_hash(&data[pos..body.end]).to_le_bytes();
+    Some(Frame { body, end, intact })
+}
+
+/// Hands `body`, a frame's, to `apply`, or answers why it is no entry: a
+/// frame whose CRC is not the CRC of its bytes, or an empty body.
+fn read_entry(
+    body: &[u8],
+    intact: bool,
+    apply: &mut impl FnMut(&[u8]) -> std::result::Result<(), String>,
+) -> std::result::Result<(), String> {
+    if !intact {
+        return Err("a frame whose CRC is not the CRC of its bytes".to_owned());
+    }
+    if body.is_empty() {
+        return Err("an empty body".to_owned());
+    }
+    apply(body)
+}
+
+/// Whether `frame`, which is no entry, is a torn tail: its bytes are zeros
+/// from some offset to the end of the data ([`ends_in_zeros`]), or it is
+/// the last frame of the data and fails its CRC — what a crash leaves of
+/// an append whose bytes did not all reach the disk.
+fn torn(data: &[u8], pos: usize, frame: &Frame, context: &str) -> bool {
+    if ends_in_zeros(data, pos, frame.end, context) {
+        return true;
+    }
+    let last_and_broken = !frame.intact && frame.end == data.len();
+    if last_and_broken {
+        tracing::warn!(
+            "{context} ends, from offset {pos}, in a frame that fails its CRC: a torn tail"
+        );
+    }
+    last_and_broken
 }
 
 /// A whole frame of a WAL whose body is no entry of that WAL: corruption,
@@ -626,23 +720,27 @@ impl NotAnEntry {
 
 /// Replays the frames of `data`, a WAL's bytes, from `start`: the one
 /// replay rule of the edge, BM25 and sparse WALs. Each frame's body is
-/// handed to `apply`, which applies it, or answers why it is no entry.
+/// handed to `apply`, which applies it, or answers why it is no entry —
+/// once its CRC is the CRC of its bytes ([`frame`]); a frame an earlier
+/// version wrote carries none, and its body is handed on as it is.
 ///
 /// - A frame cut short at the end of the data — too few bytes for its
-///   length prefix, or for the body the prefix declares — is a torn tail,
-///   what a crash during an append leaves: the replay stops before it, and
-///   the open cuts it off once it kept it ([`truncate_torn_tail`]). So is a
-///   frame that is no entry whose bytes are zeros from some offset to the
-///   end of the data ([`ends_in_zeros`]): what a crash leaves of an append
-///   whose length reached the disk before all its bytes did. A length
-///   prefix damaged into declaring more bytes than the file holds reads
-///   the same way; the bytes cut are kept.
-/// - Any other whole frame whose body is no entry — empty, an unknown
-///   opcode, a body longer or shorter than its opcode's entry, bytes that
-///   do not decode — is corruption: no crash leaves it, and an entry after
-///   it may be acknowledged. The replay stops with [`NotAnEntry`]; nothing
-///   is cut or skipped, and each WAL's open says what follows
-///   (`STORAGE_FORMAT`, "Torn tail vs mid-stream corruption").
+///   length prefix, or for the body and the CRC the prefix declares — is a
+///   torn tail, what a crash during an append leaves: the replay stops
+///   before it, and the open cuts it off once it kept it
+///   ([`truncate_torn_tail`]). So is a frame that is no entry — its CRC
+///   fails, or its body does not decode — whose bytes are zeros from some
+///   offset to the end of the data ([`ends_in_zeros`]), or that is the
+///   last frame and fails its CRC: what a crash leaves of an append whose
+///   length reached the disk before all its bytes did. A length prefix
+///   damaged into declaring more bytes than the file holds reads the same
+///   way; the bytes cut are kept.
+/// - Any other whole frame that is no entry — its CRC fails, its body is
+///   empty, an unknown opcode, longer or shorter than its opcode's entry,
+///   bytes that do not decode — is corruption: no crash leaves it, and an
+///   entry after it may be acknowledged. The replay stops with
+///   [`NotAnEntry`]; nothing is cut or skipped, and each WAL's open says
+///   what follows (`STORAGE_FORMAT`, "Torn tail vs mid-stream corruption").
 pub(crate) fn replay_frames(
     data: &[u8],
     start: usize,
@@ -653,23 +751,16 @@ pub(crate) fn replay_frames(
         entries: 0,
         good_len: start.min(data.len()),
     };
-    while let Some((body_start, body_len)) = next_entry(data, replayed.good_len, context) {
+    while let Some(frame) = next_entry(data, replayed.good_len, context) {
         let pos = replayed.good_len;
-        let end = body_start + body_len;
-        let body = &data[body_start..end];
-        let applied = if body.is_empty() {
-            Err("an empty body".to_owned())
-        } else {
-            apply(body)
-        };
-        if let Err(why) = applied {
-            if ends_in_zeros(data, pos, end, context) {
+        if let Err(why) = read_entry(&data[frame.body.clone()], frame.intact, &mut apply) {
+            if torn(data, pos, &frame, context) {
                 break;
             }
             return Err(NotAnEntry { offset: pos, why });
         }
         replayed.entries += 1;
-        replayed.good_len = end;
+        replayed.good_len = frame.end;
     }
     Ok(replayed)
 }
@@ -812,3 +903,7 @@ mod wal_framing_tests;
 #[cfg(test)]
 #[path = "wal_replay_tests.rs"]
 mod wal_replay_tests;
+
+#[cfg(test)]
+#[path = "wal_crc_frame_tests.rs"]
+mod wal_crc_frame_tests;
