@@ -600,7 +600,8 @@ def _rule_lines(root: Path, rel: str, fmt: str) -> "set[int] | None":
 def _carries(root: Path, rel: str, fmt: str, kept: "list[str]") -> bool:
     """Whether the head file `rel` holds a line the rule `fmt` writes that no
     rule of `kept` writes there (an unknown rule is assumed to write one):
-    an entry re-keyed to a format writing the same lines has not left."""
+    an entry re-keyed to a format that writes the same lines, or more, has
+    not left."""
     lines = _rule_lines(root, rel, fmt)
     if lines is None:
         return True

@@ -24,8 +24,11 @@ naming it) is reported the same way.
 from __future__ import annotations
 
 import json
+import os
 import re
+import stat
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 from typing import Callable
@@ -110,12 +113,32 @@ def with_line_ends(raw: str, text: str) -> str:
 
 def write_page(path: Path, text: str) -> bool:
     """Write `text` (as `read_page` reads a page) to `path`, each line with
-    the end it has there, when it differs; whether it was written."""
+    the end it has there, when it differs; whether it was written. The page
+    is replaced at once (`_replace`); a release across pages is not, and a
+    rerun completes it."""
     raw = _raw(path)
     if LINE_END_RE.sub("\n", raw) == text:
         return False
-    path.write_bytes(with_line_ends(raw, text).encode("utf-8"))
+    _replace(path, with_line_ends(raw, text).encode("utf-8"))
     return True
+
+
+def _replace(path: Path, data: bytes) -> None:
+    """`path` replaced by `data` at once: written to a temporary file in its
+    directory, synced, then renamed over it (`os.replace`), so a reader or
+    an interrupted run sees its old bytes or its new ones, never a part,
+    and no temporary file is left. The page keeps its mode."""
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.chmod(temporary, stat.S_IMODE(path.stat().st_mode))
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
 
 
 #: The type each key a version tool reads must hold, by kind of document:

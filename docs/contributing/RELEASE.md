@@ -96,7 +96,11 @@ whose version inherits the workspace's, a manifest whose version is no
 version) is one refusal naming
 the path (and the key, for a JSON document in another shape), `bump_version: cannot read …`,
 exit 1, and nothing is written. A file it writes keeps its line ends (a
-CRLF page stays CRLF). A release changes the versions it writes, the date
+CRLF page stays CRLF) and is replaced at once, through a temporary file
+beside it, so an interrupted write leaves it as it was. The release as a
+whole is not atomic: a run interrupted between two files leaves the first
+written and the second not. Run the same command again: a rerun leaves a
+written file as it is and completes the others. A release changes the versions it writes, the date
 of each `Last updated:` line whose version it moves and, on a workspace
 release, the clause of the `ROADMAP.md` header on the packages published
 before (below); every other byte of a file, its line ends included, stays
