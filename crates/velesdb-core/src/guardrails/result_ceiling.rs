@@ -27,7 +27,8 @@ pub(crate) fn admit_result_rows(rows: usize, ceiling: usize) -> Result<usize> {
         message: format!(
             "{rows} rows exceed search.max_results ({ceiling}), the most rows one request \
              returns: ask for at most {ceiling} (LIMIT, k, top_k), or raise \
-             search.max_results (at most 10000) in the configuration"
+             search.max_results (at most {bound}) in the configuration",
+            bound = crate::config::SearchConfig::MAX_RESULTS_BOUND
         ),
     })
 }
@@ -109,7 +110,8 @@ fn admit_limit(limit: Option<u64>, ceiling: usize) -> Result<()> {
                 message: format!(
                     "LIMIT {limit} asks for more rows than search.max_results ({ceiling}), \
                      the most rows one request returns: ask for at most {ceiling}, or raise \
-                     search.max_results (at most 10000) in the configuration"
+                     search.max_results (at most {bound}) in the configuration",
+                    bound = crate::config::SearchConfig::MAX_RESULTS_BOUND
                 ),
             })
         }

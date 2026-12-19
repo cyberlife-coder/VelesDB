@@ -43,7 +43,7 @@ pub fn handle_export(
         format,
         include_vectors,
         filter.as_ref(),
-        crate::export::page_size(db.config().search.max_results),
+        crate::export::page_size(&db.config().search),
     )?;
     crate::info!(
         "{} Exported {} records to {}",
