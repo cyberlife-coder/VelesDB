@@ -2248,7 +2248,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reader and writer: no version claim of the docs reads a manifest, so the
   docs freshness guard reads the pin through it too, and a release writes
   the pin once, counts it once, and leaves a comment, a sibling crate's
-  pin or a multi-line string quoting it as they are. A manifest without its table or its
+  pin or a multi-line string quoting it as they are. A pin a bumper
+  cannot write, a literal string, a bare `velesdb-core = "X.Y.Z"` or a
+  requirement that is no exact version (`=8.2.0`, `^8.2`), is refused by
+  name by the sync check, the docs freshness guard and the bumper alike,
+  before the release writes. A manifest without its table or its
   version, or whose memory version inherits the workspace's, is refused by
   its path (`cannot read crates/velesdb-memory/Cargo.toml: inherits the
   workspace version …`; a root manifest declaring `version.workspace =

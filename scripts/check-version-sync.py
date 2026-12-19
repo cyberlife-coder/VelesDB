@@ -533,7 +533,9 @@ def _read_cargo_lock_node(path: Path) -> str:
 def _read_cargo_dep_pin(path: Path) -> str:
     """Read the intra-workspace `velesdb-core = { path = ..., version = "X" }`
     dependency pin from the root Cargo.toml, as TOML (`doc_sources.core_pin`):
-    a comment quoting the pin is not the pin."""
+    a comment quoting the pin is not the pin, and a pin the bumper cannot
+    write (a literal string, a bare version, no exact version) is refused
+    by name, as the bumper refuses it."""
     pin = core_pin(read_page(path), path)
     if pin is None:
         raise RuntimeError(f"No velesdb-core path-dep version pin in {path}")

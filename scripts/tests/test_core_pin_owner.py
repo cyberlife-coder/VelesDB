@@ -1,4 +1,4 @@
-"""One owner of the root manifest's core pin (review r17 L1; docs round 25 item 56).
+"""One owner of the root manifest's core pin (review r17 L1, nits 1-2; docs round 25 items 56 and 57).
 
 Round 24 read and wrote the pin of the workspace's own path dependency,
 `velesdb-core = { path = "crates/velesdb-core", version = "X.Y.Z" }`, as
@@ -6,11 +6,12 @@ TOML (`doc_sources.core_pin`). But the sync check's target for it made the
 root manifest a page of the registry, so the release swept it with the
 guard's `cargo-pin-core` regex after `bump_cargo_workspace` had written the
 pin: a comment quoting the pin, a sibling crate's pin and a multi-line
-string quoting it moved, the pin was written twice and counted twice.
+string quoting it moved, the pin was written twice and counted twice. And
+the sync check and the bumper read a pin written another way differently.
 
 The rule: `core_pin` is the one reader and writer of that pin. No doc claim
 reads a manifest; the sync check, the docs freshness guard and the bumper
-read the pin through `core_pin`.
+read the pin through `core_pin`, and refuse the same pin forms by name.
 
 Each tool runs as a process, in the small repository of
 `test_one_error_boundary`.
@@ -103,6 +104,47 @@ class OneReaderTests(unittest.TestCase):
                     found = [line for line in out.splitlines() if "8.1.0" in line]
                     self.assertTrue(found, out)
                     self.assertEqual([line for line in found if name not in line], [], out)
+
+
+#: pin form -> the root manifest's pin line written that way. Each is refused
+#: by name by every tool that reads the pin, before the release writes.
+FORMS = {
+    "a literal string": ("velesdb-core = { path = \"crates/velesdb-core\", version = '8.2.0' }", "is not a `version = \"X.Y.Z\"`"),
+    "a bare version": ('velesdb-core = "8.2.0"', "pins velesdb-core as '8.2.0'"),
+    "an exact requirement": ('velesdb-core = { path = "crates/velesdb-core", version = "=8.2.0" }', "pin '=8.2.0' is no exact version"),
+    "a caret requirement": ('velesdb-core = { path = "crates/velesdb-core", version = "^8.2" }', "pin '^8.2' is no exact version"),
+    "a partial version": ('velesdb-core = { path = "crates/velesdb-core", version = "8.2" }', "pin '8.2' is no exact version"),
+}
+
+
+class PinFormTests(unittest.TestCase):
+    """The sync check, the docs freshness guard and the bumper agree on every pin form: through `core_pin`."""
+
+    def test_each_form_is_refused_by_name_by_every_reader(self):
+        for form, (line, why) in FORMS.items():
+            with tempfile.TemporaryDirectory() as directory:
+                root = with_manifest(directory, MANIFEST.replace(f"\n{PIN}\n", f"\n{line}\n"))
+                for tool in ("sync", "freshness", "bumper"):
+                    done = boundary.run(root, tool)
+                    with self.subTest(form=form, tool=tool):
+                        self.assertNotIn("Traceback", done.stderr)
+                        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                        self.assertIn(f"cannot read {root / 'Cargo.toml'}: ", done.stderr)
+                        self.assertIn(why, done.stderr)
+                        written = subprocess.run(["git", "-C", str(root), "status", "--porcelain"], capture_output=True, text=True, check=True).stdout
+                        self.assertEqual(written, "", "a refused release writes nothing")
+
+    def test_a_table_of_its_own_is_read_and_written(self):
+        manifest = MANIFEST.replace(f"\n{PIN}\n", '\n\n[workspace.dependencies.velesdb-core]\npath = "crates/velesdb-core"\nversion = "8.2.0"\n')
+        with tempfile.TemporaryDirectory() as directory:
+            root = with_manifest(directory, manifest)
+            for tool in ("sync", "freshness", "bumper"):
+                done = boundary.run(root, tool)
+                with self.subTest(tool=tool):
+                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            text = (root / "Cargo.toml").read_text(encoding="utf-8")
+        self.assertTrue(text.endswith('path = "crates/velesdb-core"\nversion = "8.3.0"\n'), text)
+        self.assertEqual(text.count("8.3.0"), 2, text)
 
 
 if __name__ == "__main__":

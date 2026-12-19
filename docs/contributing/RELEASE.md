@@ -110,7 +110,10 @@ and no dependency's `version` line but one: in the root manifest, a workspace
 release also moves the pin of the workspace's own path dependency
 (`velesdb-core = { path = "crates/velesdb-core", version = "X.Y.Z" }`), read
 as TOML too, which `check-version-sync.py` holds to the workspace
-(`cargo_dep_pin`). The script does not write `docs/openapi.{json,yaml}`, which the next
+(`cargo_dep_pin`). A pin written another way (a literal string, a bare
+`velesdb-core = "X.Y.Z"`, a requirement such as `=X.Y.Z` or `^X.Y`) is
+refused by name, by the sync check, the docs freshness guard and the script
+alike, before the script writes. The script does not write `docs/openapi.{json,yaml}`, which the next
 command regenerates, nor the versions of `velesdb-memory` and of its Node
 addon, which move on their own cadence: a memory release runs the same script
 on that train,
