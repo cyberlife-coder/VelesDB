@@ -114,3 +114,74 @@ async fn a_scroll_without_a_batch_size_pages_within_the_ceiling() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["points"].as_array().map(Vec::len), Some(10));
 }
+
+/// `body` is the database's refusal of a statement's `LIMIT` above its
+/// ceiling: `VELES-027` naming the ceiling, under the endpoint's `code`.
+fn assert_statement_refusal(context: &str, status: StatusCode, body: &Value, code: &str) {
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{context}: {body}"
+    );
+    assert_eq!(body["error"]["code"], code, "{context}: {body}");
+    let message = body["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("VELES-027") && message.contains("search.max_results"),
+        "{context}: {body}"
+    );
+}
+
+/// On a database the server serves, the database alone answers a statement's
+/// `LIMIT`: above its ceiling that is its `VELES-027` however large — the
+/// server used to answer one above 100,000 with the validator's `V024`.
+#[tokio::test]
+async fn a_statement_limit_above_the_ceiling_is_the_databases_refusal_at_every_size() {
+    let (_dir, app) = ceiled_app(1000);
+    for limit in [1001_u64, 200_000] {
+        for (uri, sql, code) in [
+            (
+                "/query",
+                format!("SELECT * FROM c LIMIT {limit}"),
+                "VELESQL_EXECUTION_ERROR",
+            ),
+            (
+                "/aggregate",
+                format!("SELECT n, COUNT(*) FROM c GROUP BY n LIMIT {limit}"),
+                "VELESQL_AGGREGATION_ERROR",
+            ),
+            (
+                "/query",
+                format!("MATCH (x) RETURN x LIMIT {limit}"),
+                "VELESQL_EXECUTION_ERROR",
+            ),
+        ] {
+            let (status, body) = post(&app, uri, json!({"query": sql, "collection": "c"})).await;
+            assert_statement_refusal(&format!("{uri} {sql}"), status, &body, code);
+        }
+    }
+}
+
+/// `EXPLAIN` hands back a plan, never rows, so the ceiling does not measure
+/// it, with or without `analyze`; a `LIMIT` above what any engine returns is
+/// the database's own refusal, under the endpoint's code.
+#[tokio::test]
+async fn explain_answers_a_limit_as_the_database_does() {
+    let (_dir, app) = ceiled_app(1000);
+    for (analyze, code) in [
+        (false, "VELESQL_EXPLAIN_ERROR"),
+        (true, "VELESQL_EXPLAIN_ANALYZE_ERROR"),
+    ] {
+        let explain = |limit: u64| json!({"query": format!("SELECT * FROM c LIMIT {limit}"), "analyze": analyze});
+        let (status, body) = post(&app, "/query/explain", explain(1001)).await;
+        assert_eq!(status, StatusCode::OK, "analyze {analyze}: {body}");
+        let (status, body) = post(&app, "/query/explain", explain(200_000)).await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "analyze {analyze}: {body}"
+        );
+        assert_eq!(body["error"]["code"], code, "analyze {analyze}: {body}");
+        let message = body["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("V024"), "analyze {analyze}: {body}");
+    }
+}

@@ -32,7 +32,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subquery, a compound operand, a JOIN stage. On a `Database` that is the
   one error for a statement's `LIMIT` or a `k` too large, however large:
   `search.max_results`, at most 10,000, is below `MAX_SELECT_LIMIT` and is
-  checked first. An engine without a `Database` (a collection opened on
+  checked first — the REST server included, which no longer refuses a
+  `LIMIT` above 100,000 with the validator's `V024` (422
+  `VELESQL_VALIDATION_ERROR`) before the database sees it, on `/query`,
+  `/aggregate` and `/query/explain`: the database answers, its `V024`
+  for a page past row 100,000 under the endpoint's own code. An engine without a `Database` (a collection opened on
   its own, the WASM executor) refuses a `LIMIT` above `MAX_SELECT_LIMIT`
   at validation with `V024` (`ValidationErrorKind::LimitAboveCeiling`).
   Every engine refuses with `V024` a page that holds its leading rows (a
