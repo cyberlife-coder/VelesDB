@@ -8,23 +8,26 @@ use crate::types::{
 };
 
 /// Parse a VelesQL query string and run validation, returning an error response on failure.
+///
+/// The rows a statement may ask for (`V024`) are not the server's to
+/// refuse: the database bounds them itself — a `LIMIT` above
+/// `search.max_results` is its `VELES-027` however large, a page that holds
+/// rows past its deepest one its own `V024` — and every statement reaches it.
 #[allow(clippy::result_large_err)]
 pub(crate) fn parse_and_validate(
     query_str: &str,
 ) -> Result<velesdb_core::velesql::Query, axum::response::Response> {
     let parsed = velesql::Parser::parse(query_str).map_err(|e| velesql_parse_error(&e))?;
-
-    velesql::QueryValidator::validate(&parsed).map_err(|e| {
-        velesql_error(
+    match velesql::QueryValidator::validate(&parsed) {
+        Err(e) if e.kind != velesql::ValidationErrorKind::LimitAboveCeiling => Err(velesql_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "VELESQL_VALIDATION_ERROR",
             &e.to_string(),
             &e.suggestion,
             None,
-        )
-    })?;
-
-    Ok(parsed)
+        )),
+        _ => Ok(parsed),
+    }
 }
 
 /// Build a VelesQL parse error response from a `ParseError`.
