@@ -86,7 +86,7 @@ impl QueryValidator {
         stmt: &super::ast::SelectStatement,
         config: &ValidationConfig,
     ) -> Result<(), ValidationError> {
-        super::validation_limit::validate_select_window(stmt)?;
+        super::validation_limit::validate_select_window(stmt, super::DEFAULT_SELECT_LIMIT)?;
         Self::validate_select_clauses(stmt, config)
     }
 
