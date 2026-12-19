@@ -174,6 +174,20 @@ impl SearchConfig {
         wanted.min(self.max_results).max(1)
     }
 
+    /// The page a scroll reads when its caller names no size: 100 rows, or
+    /// `max_results` when that is lower.
+    pub const DEFAULT_SCROLL_BATCH: usize = 100;
+
+    /// The page size of a scroll: the caller's `batch_size` when given — a
+    /// request, refused above `max_results` — else
+    /// [`Self::DEFAULT_SCROLL_BATCH`] within the ceiling. A default is not a
+    /// request, so a scroll that names no size never asks for more than the
+    /// deployment returns.
+    #[must_use]
+    pub fn scroll_batch_size(&self, batch_size: Option<usize>) -> usize {
+        batch_size.unwrap_or_else(|| self.page_within_ceiling(Self::DEFAULT_SCROLL_BATCH))
+    }
+
     /// The [`SearchQuality`](crate::SearchQuality) an unqualified `search()`
     /// resolves to under this section.
     ///

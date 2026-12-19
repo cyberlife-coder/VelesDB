@@ -289,7 +289,8 @@ pub async fn delete_point(
 ///
 /// The page size is core's to bound: a `batch_size` of 0, or one above the
 /// database's `search.max_results`, is refused with core's own error
-/// (`VELES-027` for the ceiling, naming it and how to raise it).
+/// (`VELES-027` for the ceiling, naming it and how to raise it). An omitted
+/// `batch_size` pages 100 rows, or the ceiling when that is lower.
 #[utoipa::path(
     post,
     path = "/collections/{name}/points/scroll",
@@ -319,7 +320,10 @@ pub async fn scroll_points(
         Err(resp) => return resp,
     };
 
-    let batch_size = req.batch_size as usize;
+    let requested = req
+        .batch_size
+        .map(|size| usize::try_from(size).unwrap_or(usize::MAX));
+    let batch_size = state.db.config().search.scroll_batch_size(requested);
     let cursor = req.cursor;
 
     // The read gate and scroll_batch (storage reads) are blocking.

@@ -1182,7 +1182,7 @@ class Collection:
     def scroll(
         self,
         *,
-        batch_size: int = 100,
+        batch_size: Optional[int] = None,
         filter: Optional[Dict[str, Any]] = None,
         as_dataframe: bool = False,
         backend: str = "pandas",
@@ -1192,7 +1192,7 @@ class Collection:
     def scroll(
         self,
         *,
-        batch_size: int = 100,
+        batch_size: Optional[int] = None,
         filter: Optional[Dict[str, Any]] = None,
         as_dataframe: bool = True,
         backend: str = "pandas",
@@ -1201,7 +1201,7 @@ class Collection:
     def scroll(
         self,
         *,
-        batch_size: int = 100,
+        batch_size: Optional[int] = None,
         filter: Optional[Dict[str, Any]] = None,
         as_dataframe: bool = False,
         backend: str = "pandas",
@@ -1209,7 +1209,10 @@ class Collection:
         """Yield batches of points from the collection.
 
         Args:
-            batch_size: Points per batch (default 100).
+            batch_size: Points per batch, at most the database's
+                ``search.max_results`` (a larger page raises the ceiling's
+                ``VELES-027``). Omitted: 100, or ``search.max_results`` when
+                that is lower.
             filter: Optional payload filter dict.
             as_dataframe: If True, yield DataFrames instead of list[dict].
             backend: "pandas" or "polars" (default "pandas").
@@ -1226,10 +1229,13 @@ class Collection:
     def scroll_batch(
         self,
         cursor: Optional[int] = None,
-        batch_size: int = 100,
+        batch_size: Optional[int] = None,
         filter: Optional[Dict[str, Any]] = None,
     ) -> Tuple[List[Dict[str, Any]], Optional[int]]:
         """Fetch one batch of points after ``cursor`` (stateless, O(1) seek).
+
+        ``batch_size`` as for :meth:`scroll`: omitted, 100 rows, or the
+        database's ``search.max_results`` when that is lower.
 
         Returns:
             ``(points, next_cursor)``: the batch and the cursor for the next
@@ -2521,7 +2527,7 @@ class _GraphCollectionMembers:
     def scroll_batch(
         self,
         cursor: Optional[int] = None,
-        batch_size: int = 100,
+        batch_size: Optional[int] = None,
         filter: Optional[Dict[str, Any]] = None,
     ) -> Tuple[List[Dict[str, Any]], Optional[int]]:
         """Scroll graph nodes in ascending-ID batches (stateless, same shape

@@ -94,3 +94,23 @@ async fn a_scroll_page_above_the_ceiling_is_cores_refusal_at_every_size() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
+
+/// A scroll that names no `batch_size` pages within the ceiling: a default
+/// is not a request (it used to page 100 rows and be refused under a lower
+/// ceiling).
+#[tokio::test]
+async fn a_scroll_without_a_batch_size_pages_within_the_ceiling() {
+    let (_dir, app) = ceiled_app(50);
+    let (status, body) = post(&app, "/collections/c/points/scroll", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["points"].as_array().map(Vec::len), Some(50));
+    let cursor = body["next_cursor"].clone();
+    let (status, body) = post(
+        &app,
+        "/collections/c/points/scroll",
+        json!({"cursor": cursor}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["points"].as_array().map(Vec::len), Some(10));
+}

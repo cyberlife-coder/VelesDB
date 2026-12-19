@@ -7,6 +7,30 @@
 // The `openapi` feature is enabled in this crate, providing ToSchema derives.
 pub use velesdb_core::api_types::*;
 
+/// `/points/scroll`'s request. Kept server-side, in place of core's
+/// `ScrollRequest` (whose `batch_size` defaults to 100), so that an omitted
+/// `batch_size` stays omitted: a default is not a request, and core pages
+/// within the ceiling when none is given
+/// (`SearchConfig::scroll_batch_size`). The wire body is unchanged.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+pub struct ScrollRequest {
+    /// Resume after this point ID (exclusive). Omit to start from beginning.
+    #[serde(
+        default,
+        deserialize_with = "velesdb_core::api_types::serde_id::deserialize_option_id_from_string_or_number"
+    )]
+    #[schema(schema_with = velesdb_core::api_types::scroll_cursor_schema)]
+    pub cursor: Option<u64>,
+    /// Points per batch: at least 1, at most the database's
+    /// `search.max_results` (core refuses a larger page). Omitted: 100, or
+    /// `search.max_results` when that is lower.
+    #[serde(default)]
+    pub batch_size: Option<u32>,
+    /// Optional filter expression.
+    #[serde(default)]
+    pub filter: Option<serde_json::Value>,
+}
+
 /// `/search/multi`'s request: core's `MultiQuerySearchRequest`
 /// plus the `branch_weights` `weighted_rrf` and `relative_score` read.
 ///

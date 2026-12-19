@@ -331,7 +331,8 @@ pub struct ListIndexesResponse {
 /// (precision-safe) that keeps the cursor-specific "resume after" semantics
 /// rather than the generic point-ID description.
 #[cfg(feature = "openapi")]
-fn scroll_cursor_schema() -> utoipa::openapi::schema::OneOfBuilder {
+#[must_use]
+pub fn scroll_cursor_schema() -> utoipa::openapi::schema::OneOfBuilder {
     use utoipa::openapi::schema::{ObjectBuilder, Type};
     // `cursor` is `Option<u64>`: the deserializer accepts an integer, a
     // precision-safe string, or `null` (= start from the beginning). The

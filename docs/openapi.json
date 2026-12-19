@@ -2161,7 +2161,7 @@
           "points"
         ],
         "summary": "Scroll through collection points with cursor-based pagination.",
-        "description": "The page size is core's to bound: a `batch_size` of 0, or one above the\ndatabase's `search.max_results`, is refused with core's own error\n(`VELES-027` for the ceiling, naming it and how to raise it).",
+        "description": "The page size is core's to bound: a `batch_size` of 0, or one above the\ndatabase's `search.max_results`, is refused with core's own error\n(`VELES-027` for the ceiling, naming it and how to raise it). An omitted\n`batch_size` pages 100 rows, or the ceiling when that is lower.",
         "operationId": "scroll_points",
         "parameters": [
           {
@@ -6183,12 +6183,15 @@
       },
       "ScrollRequest": {
         "type": "object",
-        "description": "Request body for the scroll endpoint.",
+        "description": "`/points/scroll`'s request. Kept server-side, in place of core's\n`ScrollRequest` (whose `batch_size` defaults to 100), so that an omitted\n`batch_size` stays omitted: a default is not a request, and core pages\nwithin the ceiling when none is given\n(`SearchConfig::scroll_batch_size`). The wire body is unchanged.",
         "properties": {
           "batch_size": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
-            "description": "Points per batch: at least 1, at most the database's\n`search.max_results` (core refuses a larger page). Default 100.",
+            "description": "Points per batch: at least 1, at most the database's\n`search.max_results` (core refuses a larger page). Omitted: 100, or\n`search.max_results` when that is lower.",
             "minimum": 0
           },
           "cursor": {
