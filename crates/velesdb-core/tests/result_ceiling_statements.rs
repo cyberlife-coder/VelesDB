@@ -228,3 +228,34 @@ fn a_collection_refuses_a_read_returning_more_rows_than_the_ceiling() {
     let clause = match_clause("MATCH (n) WHERE n.cat = 0 RETURN n");
     assert_refused("execute_match", collection.execute_match(&clause, &none));
 }
+
+/// EXPLAIN ANALYZE hands back a plan and its statistics, not rows: the
+/// ceiling never measures it, on a database and on a collection alike, and
+/// both give one answer for the statement they analyze.
+#[test]
+fn explain_analyze_is_never_measured_against_the_ceiling() {
+    let dir = tempfile::TempDir::new().expect("test: tempdir");
+    let (db, collection) = capped(&dir);
+    let none = HashMap::new();
+    let actual_rows = |output: velesdb_core::Result<velesdb_core::velesql::ExplainOutput>,
+                       what: &str| {
+        output
+            .unwrap_or_else(|e| panic!("{what}: {e}"))
+            .actual_stats
+            .expect("test: EXPLAIN ANALYZE carries its statistics")
+            .actual_rows
+    };
+    for (sql, rows) in [
+        ("SELECT * FROM docs LIMIT 5", 5),
+        ("SELECT * FROM docs WHERE cat = 0", 3),
+        (
+            "SELECT * FROM docs WHERE cat = 0 UNION SELECT * FROM docs WHERE cat = 1",
+            6,
+        ),
+    ] {
+        let parsed = Parser::parse(sql).expect("test: parse");
+        let on_db = actual_rows(db.explain_analyze_query(&parsed, &none), sql);
+        let on_collection = actual_rows(collection.explain_analyze_query(&parsed, &none), sql);
+        assert_eq!((on_db, on_collection), (rows, rows), "{sql}");
+    }
+}

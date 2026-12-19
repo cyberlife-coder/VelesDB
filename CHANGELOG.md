@@ -26,8 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   more rows is refused too. The ceiling bounds reads only (SELECT, a
   compound, MATCH, `SELECT EDGES`): a write (INSERT, UPSERT, UPDATE,
   DELETE) or a statement that hands back no read rows (SHOW, DESCRIBE,
-  EXPLAIN, DDL, TRAIN, FLUSH) is never measured against it, before or
-  after it runs; nor is what a statement reads on the way — a scalar
+  EXPLAIN and EXPLAIN ANALYZE — a plan and its statistics — DDL, TRAIN,
+  FLUSH) is never measured against it, before or after it runs, on any
+  surface; nor is what a statement reads on the way — a scalar
   subquery, a compound operand, a JOIN stage. On a `Database` that is the
   one error for a statement's `LIMIT` or a `k` too large, however large:
   `search.max_results`, at most 10,000, is below `MAX_SELECT_LIMIT` and is
