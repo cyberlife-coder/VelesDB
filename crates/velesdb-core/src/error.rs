@@ -274,8 +274,8 @@ pub enum Error {
     /// what any open does — cut a torn WAL tail, kept beside the WAL, or
     /// moved a sparse index that does not decode aside — and nothing else
     /// was changed. Also the refusal of a create or a delete of a name
-    /// whose directory holds no `config.json` and no create's marker: it
-    /// is no collection and not the database's, which leaves it as it is.
+    /// whose directory holds no `config.json`: it is no collection and not
+    /// the database's, which leaves it as it is.
     /// A conflict with what is on disk, not a malformed request: REST
     /// answers `409 Conflict`, and it never counts toward a circuit
     /// breaker.
@@ -426,7 +426,7 @@ impl Error {
     #[cfg(feature = "persistence")]
     fn foreign_reason(dir: &std::path::Path) -> String {
         format!(
-            "`{}` exists and is no collection: it holds no config.json and no create's marker",
+            "`{}` exists and is no collection: it holds no config.json",
             dir.display()
         )
     }

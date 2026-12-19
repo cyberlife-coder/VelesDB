@@ -68,7 +68,7 @@ registry update:
 | Operation | Holds the name's lock from … to … |
 |-----------|-----------------------------------|
 | lazy open | a second look at the registries … the registry insert |
-| create | the name check (registries, then disk) … the registry insert |
+| create | the name check (registries, then disk) … the staging directory made and the collection's directory in it claimed, the collection built there, renamed onto the name under the claims' lock, and opened … the registry insert |
 | delete | the registry check … the directory's life ending (the writes in it left; see "A handle kept across a delete"), the directory renamed aside in one step — a rename that fails leaves the life going on and the collection as it was — the life ended, the registry entries removed, the directory's claim given back and the moved directory removed (a collection that cannot be opened: its directory moved to its quarantine name instead) |
 | load | the registry check … the registry insert |
 

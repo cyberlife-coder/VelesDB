@@ -15,7 +15,7 @@ impl Database {
     /// Returns [`Error::CollectionUnopenable`](crate::Error::CollectionUnopenable)
     /// if the name's directory holds a collection that could not be opened —
     /// the message says why, and [`Database::delete_collection`] is the way
-    /// out — or is no collection: no `config.json`, no create's marker. The
+    /// out — or is no collection: no `config.json`. The
     /// message names the directory, which is left as it is; moving it away
     /// frees the name.
     pub fn create_graph_collection(
@@ -27,12 +27,11 @@ impl Database {
         let path = reserved.directory()?;
         let coll =
             GraphCollection::create(path, name, None, DistanceMetric::Cosine, schema.clone())?;
-        self.register_created(reserved, &coll, || CollectionType::Graph {
+        self.register_created(reserved, coll, || CollectionType::Graph {
             dimension: None,
             metric: DistanceMetric::Cosine,
             schema,
-        });
-        Ok(())
+        })
     }
 
     /// Creates a new graph collection with node embeddings.
@@ -52,7 +51,7 @@ impl Database {
     /// Returns [`Error::CollectionUnopenable`](crate::Error::CollectionUnopenable)
     /// if the name's directory holds a collection that could not be opened —
     /// the message says why, and [`Database::delete_collection`] is the way
-    /// out — or is no collection: no `config.json`, no create's marker. The
+    /// out — or is no collection: no `config.json`. The
     /// message names the directory, which is left as it is; moving it away
     /// frees the name.
     pub fn create_graph_collection_with_embeddings(
@@ -76,12 +75,11 @@ impl Database {
             schema.clone(),
             params,
         )?;
-        self.register_created(reserved, &coll, || CollectionType::Graph {
+        self.register_created(reserved, coll, || CollectionType::Graph {
             dimension: Some(dimension),
             metric,
             schema,
-        });
-        Ok(())
+        })
     }
 
     /// Internal helper for `create_collection_typed` with `Graph` variant.
@@ -108,12 +106,11 @@ impl Database {
             schema.clone(),
             params,
         )?;
-        self.register_created(reserved, &coll, || CollectionType::Graph {
+        self.register_created(reserved, coll, || CollectionType::Graph {
             dimension,
             metric,
             schema: schema.clone(),
-        });
-        Ok(())
+        })
     }
 
     /// Returns a `GraphCollection` by name.

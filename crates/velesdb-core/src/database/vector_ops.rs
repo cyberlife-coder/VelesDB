@@ -88,7 +88,7 @@ impl Database {
     /// Returns [`Error::CollectionUnopenable`](crate::Error::CollectionUnopenable)
     /// if the name's directory holds a collection that could not be opened —
     /// the message says why, and [`Database::delete_collection`] is the way
-    /// out — or is no collection: no `config.json`, no create's marker. The
+    /// out — or is no collection: no `config.json`. The
     /// message names the directory, which is left as it is; moving it away
     /// frees the name.
     pub fn create_vector_collection(
@@ -110,7 +110,7 @@ impl Database {
     /// Returns [`Error::CollectionUnopenable`](crate::Error::CollectionUnopenable)
     /// if the name's directory holds a collection that could not be opened —
     /// the message says why, and [`Database::delete_collection`] is the way
-    /// out — or is no collection: no `config.json`, no create's marker. The
+    /// out — or is no collection: no `config.json`. The
     /// message names the directory, which is left as it is; moving it away
     /// frees the name.
     pub fn create_vector_collection_with_options(
@@ -138,12 +138,11 @@ impl Database {
             )?,
             None => VectorCollection::create(path, name, dimension, metric, storage_mode)?,
         };
-        self.register_created(reserved, &coll, || CollectionType::Vector {
+        self.register_created(reserved, coll, || CollectionType::Vector {
             dimension,
             metric,
             storage_mode,
-        });
-        Ok(())
+        })
     }
 
     /// Creates a new vector collection with custom HNSW parameters.
@@ -191,12 +190,11 @@ impl Database {
             params,
             None,
         )?;
-        self.register_created(reserved, &coll, || CollectionType::Vector {
+        self.register_created(reserved, coll, || CollectionType::Vector {
             dimension,
             metric,
             storage_mode,
-        });
-        Ok(())
+        })
     }
 
     /// Creates a new vector collection with the HNSW parameters the caller
@@ -277,7 +275,7 @@ impl Database {
     /// Returns [`Error::CollectionUnopenable`](crate::Error::CollectionUnopenable)
     /// if the name's directory holds a collection that could not be opened —
     /// the message says why, and [`Database::delete_collection`] is the way
-    /// out — or is no collection: no `config.json`, no create's marker. The
+    /// out — or is no collection: no `config.json`. The
     /// message names the directory, which is left as it is; moving it away
     /// frees the name.
     pub fn create_vector_collection_with_params(
@@ -300,12 +298,11 @@ impl Database {
             hnsw_params,
             pq_rescore_oversampling,
         )?;
-        self.register_created(reserved, &coll, || CollectionType::Vector {
+        self.register_created(reserved, coll, || CollectionType::Vector {
             dimension,
             metric,
             storage_mode,
-        });
-        Ok(())
+        })
     }
 
     /// Returns a `VectorCollection` by name.

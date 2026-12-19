@@ -16,7 +16,8 @@
 //! # One lock for the look and the claim
 //!
 //! A directory is looked at — made, for a create — and claimed under the
-//! `by_dir` lock, in one step. Looked at first and claimed after, a
+//! `by_dir` lock, in one step; a create renames it onto its name under
+//! the same lock (`move_claimed`). Looked at first and claimed after, a
 //! getter of a name that leads nowhere yet and a create that makes the
 //! directory in between would both end up holding it: the getter's claim,
 //! made on the identity it read before the create's, would replace the
@@ -152,6 +153,35 @@ impl OpenDirs {
         // that is gone: the one just made holds nothing that failed.
         self.failed.lock().remove(&id);
         Ok(self.claimed(id, name, true))
+    }
+
+    /// Renames the directory `from`, which `claim` holds, to `to`, under
+    /// the lock of the claims, and keeps it claimed at its new place: a
+    /// getter of a name that leads to `to` finds nothing there, or the
+    /// directory claimed. On Unix a rename keeps the identity; elsewhere it
+    /// is read again at `to`.
+    ///
+    /// A rename onto a directory that holds anything fails, and so does a
+    /// rename onto a file or a link; on Unix, one onto an empty directory
+    /// replaces it.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of the rename: `from` is then where it was.
+    pub(super) fn move_claimed(
+        &self,
+        claim: &mut DirClaim<'_>,
+        from: &Path,
+        to: &Path,
+    ) -> std::io::Result<()> {
+        let mut by_dir = self.by_dir.lock();
+        std::fs::rename(from, to)?;
+        let id = dir_id(to).unwrap_or_else(|_| claim.id.clone());
+        by_dir.remove(&claim.id);
+        by_dir.insert(id.clone(), claim.name.clone());
+        drop(by_dir);
+        claim.id = id;
+        Ok(())
     }
 
     fn claimed(&self, id: DirId, name: &str, given_back_on_drop: bool) -> DirClaim<'_> {

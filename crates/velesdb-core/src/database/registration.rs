@@ -18,18 +18,18 @@
 //! Neither answers from memory alone: the directory is opened again
 //! first, since it may have been repaired or removed in between.
 //!
-//! # A create that did not finish, and directories that are not the database's
+//! # A create is whole, and directories that are not the database's
 //!
-//! A create writes a marker in its directory first and removes it once its
-//! `config.json` — the last file it writes — is durable (`create_marker`).
-//! A directory with the marker and without `config.json` is a create that
-//! did not finish: the database's open, a create and a delete of its name
-//! move it aside whole, under a quarantine name, and the name is free
-//! ([`Database::settle_unconfigured`]). A create that fails removes its
-//! directory and all it wrote. Any other directory without `config.json`
-//! was not made by the database — another program's state kept in the data
-//! directory — and is left as it is: no open lists or moves it, and a
-//! create or a delete of its name is refused, naming it.
+//! A create builds its collection in a staging directory of its own and
+//! renames it onto the name once its `config.json`, the last file it
+//! writes, is durable ([`Reservation`], `dir_moves`): a crash at any point
+//! leaves the whole collection under the name, or nothing, and the
+//! database's open removes the staging directory. A create that fails
+//! removes its staging directory and all it wrote. A directory under a
+//! collection's name without `config.json` was therefore not made by the
+//! database — another program's state kept in the data directory — and is
+//! left as it is: no open lists or moves it, and a create or a delete of
+//! its name is refused, naming it ([`is_foreign`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -39,7 +39,6 @@ use crate::collection::{
 };
 use crate::{CollectionType, Error, Result};
 
-use super::create_marker::{self, Found};
 use super::name_locks::NameLock;
 use super::open_dirs::DirClaim;
 use super::Database;
@@ -101,20 +100,26 @@ impl Kind for MetadataCollection {
 
 /// A name reserved for a create: its lock, held; its place under the cap
 /// on the number of collections (`Database::creating`); and, once
-/// [`directory`](Self::directory) made it, the collection's directory,
-/// claimed for the name.
+/// [`directory`](Self::directory) made it, the create's staging directory,
+/// with the collection's directory in it claimed for the name.
 ///
-/// Dropped before the collection is registered — the create failed — it
-/// gives all three back, and removes the directory with all the create
-/// wrote in it: it made the directory (`create_dir`), so nothing else is
-/// in it. One it cannot remove holds the create's marker, and the next
-/// open, create or delete of the name moves it aside
-/// ([`Database::settle_unconfigured`]).
+/// Dropped before the collection is published — the create failed — it
+/// gives all three back, and removes the staging directory with all the
+/// create wrote in it. One it cannot remove is the database's own
+/// leftover, under a name no collection has, and the next open removes it
+/// (`dir_moves::sweep`).
 pub(super) struct Reservation<'a> {
     db: &'a Database,
     lock: NameLock<'a>,
     counted: bool,
-    made: Option<(PathBuf, DirClaim<'a>)>,
+    staged: Option<Staged<'a>>,
+}
+
+/// A create's staging directory, and the claim of the collection's
+/// directory in it — the claim goes with the directory onto the name.
+struct Staged<'a> {
+    staging: PathBuf,
+    claim: DirClaim<'a>,
 }
 
 impl<'a> Reservation<'a> {
@@ -125,7 +130,7 @@ impl<'a> Reservation<'a> {
             db,
             lock,
             counted: true,
-            made: None,
+            staged: None,
         }
     }
 
@@ -133,83 +138,119 @@ impl<'a> Reservation<'a> {
         self.lock.name()
     }
 
-    /// Makes the collection's directory and claims it for the name, in
-    /// one step (`OpenDirs::make_and_claim`), then writes the create's
-    /// marker in it, durable with the directory's entry, before the create
-    /// writes anything else (`create_marker`).
-    ///
-    /// `create_dir` is what decides between two creates whose names lead
-    /// to one directory — a link beside it, another spelling on a file
-    /// system that folds case: each holds its own name's lock, one makes
-    /// the directory, and the other finds it made. And because the
-    /// directory is claimed as it is made, a getter of such a name never
-    /// finds it there and unclaimed.
+    /// Makes the create's staging directory, `.creating-<unix ms>-<n>` in
+    /// the data directory (`dir_moves::make_staging`), and the
+    /// collection's directory in it, claimed for the name in one step
+    /// (`OpenDirs::make_and_claim`); returns the latter, where the create
+    /// builds the collection. Nothing is under the name until the create
+    /// publishes it ([`Database::register_created`]).
     ///
     /// # Errors
     ///
-    /// `Error::CollectionExists` when something is at the directory's path
-    /// already; the I/O error when the directory or the marker cannot be
-    /// made — the directory is then removed with the reservation.
+    /// The I/O error when a directory cannot be made; what was made is
+    /// removed.
     pub(super) fn directory(&mut self) -> Result<PathBuf> {
         let name = self.name();
-        let path = self.db.collection_dir(name)?;
+        let staging = super::dir_moves::make_staging(&self.db.data_dir)?;
+        let path = staging.join(name);
         match self.db.open_dirs.make_and_claim(name, &path) {
-            Ok(claim) => self.made = Some((path.clone(), claim)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                return Err(Error::CollectionExists(name.to_string()));
+            Ok(claim) => self.staged = Some(Staged { staging, claim }),
+            Err(e) => {
+                super::dir_moves::remove_or_log(&staging);
+                return Err(e.into());
             }
-            Err(e) => return Err(e.into()),
         }
-        create_marker::write(&path)?;
         #[cfg(test)]
         super::open_hooks::reached(super::open_hooks::At::DirectoryMade);
         Ok(path)
     }
 
-    /// Removes the create's marker: the collection's `config.json` is
-    /// durable. One that cannot be removed is logged; the directory holds
-    /// a collection all the same, and its next open removes the marker.
-    fn clear_marker(&self) {
-        if let Some((path, _)) = &self.made {
-            if let Err(error) = create_marker::clear(path) {
-                tracing::warn!(
-                    path = %path.display(),
-                    %error,
-                    "a create could not remove its marker: the collection's next open removes it"
-                );
-            }
+    /// Puts the collection `built` in the staging directory onto the name,
+    /// whole, and opens it there; returns it with its directory's claim.
+    ///
+    /// `built` is closed and the life of its directory ended
+    /// (`wal_appender::forget_dir`): nothing of it writes in the staging
+    /// directory any more. The directory's entries are synced, and it is
+    /// renamed onto the name in one step under the lock of the claims
+    /// (`OpenDirs::move_claimed`): something that took the name's place in
+    /// the meantime is never replaced, unless an empty directory. The
+    /// staging directory, empty, is removed, and the collection opened
+    /// from its place.
+    ///
+    /// # Errors
+    ///
+    /// `Error::CollectionExists` when something is at the name's path; the
+    /// I/O error of the sync or of the rename — the staging directory is
+    /// then removed, and nothing is under the name. The error of the
+    /// open: the collection is whole under its name, and remembered as
+    /// one that cannot be opened ([`Database::open_failed`]).
+    fn publish<C: Kind>(&mut self, built: C) -> Result<(C, DirClaim<'a>)> {
+        let (db, name) = (self.db, self.name());
+        let target = db.collection_dir(name)?;
+        let Some(Staged { staging, mut claim }) = self.staged.take() else {
+            return Err(Error::Internal(format!(
+                "the create of '{name}' published before it made its directory"
+            )));
+        };
+        let built_in = staging.join(name);
+        drop(built);
+        crate::index::wal_appender::forget_dir(&built_in);
+        if let Err(error) = rename_onto(db, &mut claim, &built_in, &target) {
+            super::dir_moves::remove_or_log(&staging);
+            return Err(if std::fs::symlink_metadata(&target).is_ok() {
+                Error::CollectionExists(name.to_string())
+            } else {
+                error.into()
+            });
         }
+        #[cfg(test)]
+        super::open_hooks::reached(super::open_hooks::At::Published);
+        super::dir_moves::remove_or_log(&staging);
+        let coll = C::open(target.clone()).inspect_err(|error| {
+            db.open_failed(name, &target, &error.to_string());
+        })?;
+        Ok((coll, claim))
     }
 
     /// Runs `insert`, which puts the collection in its registry, and
     /// passes the reservation's place under the cap to the registry entry
     /// in the same step, under `creating`: a create that counts in between
-    /// counts the collection once.
-    fn register(&mut self, insert: impl FnOnce()) {
+    /// counts the collection once. The directory stays claimed.
+    fn register(&mut self, claim: DirClaim<'a>, insert: impl FnOnce()) {
         let mut creating = self.db.creating.lock();
         insert();
         *creating -= 1;
         drop(creating);
         self.counted = false;
-        if let Some((_, claim)) = self.made.take() {
-            claim.keep();
-        }
+        claim.keep();
     }
+}
+
+/// Makes the entries of `built_in` — the collection's directory in the
+/// staging directory, `config.json` among them — durable, then renames it
+/// onto `target`, claimed by `claim`, and syncs the data directory (a
+/// failed sync of it is logged: the rename stands).
+fn rename_onto(
+    db: &Database,
+    claim: &mut DirClaim<'_>,
+    built_in: &Path,
+    target: &Path,
+) -> std::io::Result<()> {
+    crate::storage::atomic_write::sync_parent_directory(&built_in.join("config.json"))?;
+    #[cfg(test)]
+    super::open_hooks::reached(super::open_hooks::At::Built);
+    db.open_dirs.move_claimed(claim, built_in, target)?;
+    super::dir_moves::synced(target);
+    Ok(())
 }
 
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
-        if let Some((path, claim)) = self.made.take() {
-            // Removed under the claim: no other name claims it meanwhile.
-            if let Err(error) = std::fs::remove_dir_all(&path) {
-                tracing::warn!(
-                    path = %path.display(),
-                    %error,
-                    "a create that failed could not remove its directory: it holds the \
-                     create's marker, and the next open, create or delete of the name \
-                     moves it aside"
-                );
-            }
+        if let Some(Staged { staging, claim }) = self.staged.take() {
+            // Under the claim: no other name claims it meanwhile. What the
+            // create opened in it is let go first.
+            crate::index::wal_appender::forget_dir(&staging.join(self.name()));
+            super::dir_moves::remove_or_log(&staging);
             drop(claim);
         }
         if self.counted {
@@ -219,28 +260,33 @@ impl Drop for Reservation<'_> {
 }
 
 impl Database {
-    /// Registers the collection a create made under `reserved`, releases
-    /// the name, then tells the observer and moves the schema version.
+    /// Publishes the collection `built` under `reserved` — renamed onto
+    /// its name, whole, and opened there ([`Reservation::publish`]) —
+    /// registers it, releases the name, then tells the observer and moves
+    /// the schema version.
     ///
     /// The observer is called, and the schema version moved, after the
     /// name's lock is released: the collection is in its registry by then,
     /// and an observer that calls back into the database does not find the
     /// name locked. A getter can therefore see the collection before the
     /// observer hears of it.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Reservation::publish`]: nothing is registered.
     pub(super) fn register_created<C: Kind>(
         &self,
         mut reserved: Reservation<'_>,
-        coll: &C,
+        built: C,
         kind: impl FnOnce() -> CollectionType,
-    ) {
+    ) -> Result<()> {
         let name = reserved.name();
-        // Its `config.json` is durable: the directory holds a collection.
-        reserved.clear_marker();
+        let (coll, claim) = reserved.publish(built)?;
         // Parity item E: thread the live LimitsConfig caps and guard-rails
         // into the collection as it is shared, so direct Collection::upsert /
         // search paths (used by every SDK/REST handler) enforce them.
         self.admit_collection(name, coll.inner(), || {
-            reserved.register(|| {
+            reserved.register(claim, || {
                 C::registry(self)
                     .write()
                     .insert(name.to_string(), coll.clone());
@@ -255,6 +301,7 @@ impl Database {
 
         self.schema_version
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 
     /// The disk fallback of a getter of kind `C` ([`Database::open_once`]):
@@ -311,7 +358,6 @@ impl Database {
                 if let Some(remembered) = self.open_dirs.failure(path) {
                     remembered.forget();
                 }
-                self.move_aside_if_interrupted(name, path);
                 return OnDisk::Nothing;
             }
             Err(reason) => return OnDisk::Unopenable(reason),
@@ -348,16 +394,6 @@ impl Database {
             self.open_failed(name, path, &reason);
             reason
         })?;
-        // A create that stopped after its `config.json` and before it
-        // removed its marker made this collection: the marker goes.
-        if let Err(error) = create_marker::clear(path) {
-            tracing::warn!(
-                collection = name,
-                path = %path.display(),
-                %error,
-                "the marker of a create that finished could not be removed"
-            );
-        }
         // Parity item E: re-push runtime limits on disk-open (not persisted).
         self.admit_collection(name, coll.inner(), || {
             C::registry(self)
@@ -365,26 +401,6 @@ impl Database {
                 .insert(name.to_string(), coll.clone());
         });
         Ok(coll)
-    }
-
-    /// Moves the directory `path` of `name`, which holds no `config.json`,
-    /// aside when it is a create that did not finish; leaves anything else
-    /// as it is. A failure is logged: the directory stays, and the next
-    /// open, create or delete of the name tries again.
-    fn move_aside_if_interrupted(&self, name: &str, path: &Path) {
-        let moved = match create_marker::look_at(path) {
-            Ok(Found::InterruptedCreate) => self.move_interrupted_create_aside(name, path),
-            Ok(Found::NothingOrCollection | Found::Foreign) => return,
-            Err(e) => Err(e.into()),
-        };
-        if let Err(error) = moved {
-            tracing::error!(
-                collection = name,
-                path = %path.display(),
-                %error,
-                "a create that did not finish could not be moved aside"
-            );
-        }
     }
 
     /// The `config.json` of the collection directory `path`: `Ok(None)`
@@ -440,16 +456,13 @@ impl Database {
 
     /// What a delete does with `name`, which no registry holds, under the
     /// name's lock: `Ok(Dropped::MovedAside)` when the name's directory
-    /// held a collection that cannot be opened, or a create that did not
-    /// finish, now moved aside; `Ok(Dropped::OpensNow)` when that
-    /// collection opens now and is registered — the delete goes on and
-    /// removes it.
+    /// held a collection that cannot be opened, now moved aside;
+    /// `Ok(Dropped::OpensNow)` when that collection opens now and is
+    /// registered — the delete goes on and removes it.
     ///
     /// A delete answers from what the database has looked at. A directory
-    /// with a create's marker and no `config.json` is a create stopped
-    /// before its end, and is moved aside whole; one with neither is not
-    /// the database's, and the delete is refused, naming it
-    /// ([`Database::settle_unconfigured`]). Another directory no open
+    /// without `config.json` is not the database's, and the delete is
+    /// refused, naming it ([`is_foreign`]). Another directory no open
     /// was tried on is not its to remove on a name alone, and the name is
     /// not found. One whose open failed is known to hold a
     /// collection this database cannot use: it is looked at again, since
@@ -469,8 +482,8 @@ impl Database {
     pub(super) fn drop_unregistered(&self, name: &str) -> Result<Dropped> {
         let not_found = || Error::CollectionNotFound(name.to_string());
         let dir = self.collection_dir(name)?;
-        if self.settle_for_delete(name, &dir)? {
-            return Ok(Dropped::MovedAside);
+        if is_foreign(&dir)? {
+            return Err(Error::delete_of_foreign(name, &dir));
         }
         if self.open_dirs.failure(&dir).is_none() {
             return Err(not_found());
@@ -513,88 +526,15 @@ impl Database {
         Ok(())
     }
 
-    /// Moves the directory `dir` of `name` aside: a create that did not
-    /// finish (`Found::InterruptedCreate`). Whatever the create wrote is
-    /// kept, under a quarantine name beside it
-    /// (`storage::quarantine::move_directory_aside`), and the name is free.
-    /// For a caller that holds the name's lock and the directory's claim.
-    ///
-    /// # Errors
-    ///
-    /// The I/O error of a move that failed; `dir` is then where it was.
-    fn move_interrupted_create_aside(&self, name: &str, dir: &Path) -> Result<()> {
-        let remembered = self.open_dirs.failure(dir);
-        let moved = crate::storage::quarantine::move_directory_aside(dir)?;
-        if let Some(remembered) = remembered {
-            remembered.forget();
-        }
-        tracing::warn!(
-            collection = name,
-            moved = %moved.display(),
-            "a create that did not finish — its marker and no config.json — is kept \
-             under a quarantine name; the name is free"
-        );
-        Ok(())
-    }
-
-    /// What a create or a delete of `name` — which holds its lock and no
-    /// claim of its directory `dir` — does with a directory that holds no
-    /// `config.json`: a create that did not finish is moved aside, and the
-    /// name is free (`Settled::MovedAside`); a directory the database did
-    /// not make is left as it is (`Settled::Foreign`), for the caller to
-    /// refuse naming it. The directory is claimed for the name first, so
-    /// one another name holds — a create of it in progress, under another
-    /// spelling of one directory — is left alone (`Settled::NotSo`).
-    ///
-    /// # Errors
-    ///
-    /// The I/O error of a directory that cannot be looked at, or of a move
-    /// that failed.
-    pub(super) fn settle_unconfigured(&self, name: &str, dir: &Path) -> Result<Settled> {
-        let claim = match self.open_dirs.claim(name, dir) {
-            Ok(Ok(claim)) => claim,
-            Ok(Err(_)) => return Ok(Settled::NotSo),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Settled::NotSo),
-            Err(e) => return Err(e.into()),
-        };
-        let settled = self.settle_claimed(name, dir);
-        drop(claim);
-        settled
-    }
-
-    /// [`Self::settle_unconfigured`] once the directory is claimed.
-    fn settle_claimed(&self, name: &str, dir: &Path) -> Result<Settled> {
-        Ok(match create_marker::look_at(dir)? {
-            Found::NothingOrCollection => Settled::NotSo,
-            Found::InterruptedCreate => {
-                self.move_interrupted_create_aside(name, dir)?;
-                Settled::MovedAside
-            }
-            Found::Foreign => Settled::Foreign,
-        })
-    }
-
-    /// What a delete of `name` does with its directory `dir` when it holds
-    /// no `config.json` ([`Self::settle_unconfigured`]): `true` when it
-    /// held a create that did not finish, now moved aside; a directory
-    /// that is not the database's refuses the delete, naming it.
-    fn settle_for_delete(&self, name: &str, dir: &Path) -> Result<bool> {
-        match self.settle_unconfigured(name, dir)? {
-            Settled::MovedAside => Ok(true),
-            Settled::Foreign => Err(Error::delete_of_foreign(name, dir)),
-            Settled::NotSo => Ok(false),
-        }
-    }
-
-    /// What a create of `name` does with the directory `dir` at its path:
-    /// a create that did not finish is moved aside, and the name is free;
-    /// a directory that is not the database's refuses the create, naming
-    /// it; a collection refuses it ([`Self::taken_on_disk_error`]).
-    pub(super) fn free_for_create(&self, name: &str, dir: &Path) -> Result<()> {
-        match self.settle_unconfigured(name, dir)? {
-            Settled::MovedAside => Ok(()),
-            Settled::Foreign => Err(Error::create_over_foreign(name, dir)),
-            Settled::NotSo => Err(self.taken_on_disk_error(name)),
+    /// Why a create of `name` is refused, something being at the path of
+    /// its directory `dir`: a directory that is not the database's — no
+    /// `config.json` ([`is_foreign`]) — refuses it naming it; a collection
+    /// refuses it ([`Self::taken_on_disk_error`]).
+    pub(super) fn create_refusal(&self, name: &str, dir: &Path) -> Error {
+        match is_foreign(dir) {
+            Ok(true) => Error::create_over_foreign(name, dir),
+            Ok(false) => self.taken_on_disk_error(name),
+            Err(error) => error.into(),
         }
     }
 
@@ -622,24 +562,11 @@ impl Database {
     }
 }
 
-/// What [`Database::settle_unconfigured`] did with a name's directory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Settled {
-    /// Nothing: there is no directory, it holds `config.json`, or another
-    /// name holds it.
-    NotSo,
-    /// A create that did not finish, now moved aside: the name is free.
-    MovedAside,
-    /// A directory the database did not make, left as it is.
-    Foreign,
-}
-
 /// What [`Database::open_any_from_disk`] found in a name's directory.
 #[derive(Debug)]
 pub(super) enum OnDisk {
-    /// No directory, or one that holds no `config.json`: a create that did
-    /// not finish, moved aside, or a directory that is not the database's,
-    /// left as it is.
+    /// No directory, or one that holds no `config.json`: a directory that
+    /// is not the database's, left as it is.
     Nothing,
     /// The directory is open under this other name, which holds its claim.
     OpenAs(String),
@@ -656,4 +583,34 @@ pub(super) enum Dropped {
     MovedAside,
     /// The collection opens now, and is registered.
     OpensNow,
+}
+
+/// Whether something without `config.json` is at the path of a name's
+/// directory `dir`: a directory, a link to one, a file. The database did
+/// not make it — a create renames a collection onto its name whole — so
+/// it is no collection and not the database's to move or remove. Nothing
+/// at `dir`, or a collection — a directory holding `config.json`, or a
+/// link to one — is not.
+///
+/// # Errors
+///
+/// The I/O error of a path that cannot be looked at.
+fn is_foreign(dir: &Path) -> std::io::Result<bool> {
+    if present(std::fs::symlink_metadata(dir))?.is_none() {
+        return Ok(false);
+    }
+    let leads_to_a_directory = present(std::fs::metadata(dir))?.is_some_and(|m| m.is_dir());
+    Ok(!leads_to_a_directory
+        || present(std::fs::symlink_metadata(dir.join("config.json")))?.is_none())
+}
+
+/// What was found at a path, `None` when nothing is there.
+fn present(
+    found: std::io::Result<std::fs::Metadata>,
+) -> std::io::Result<Option<std::fs::Metadata>> {
+    match found {
+        Ok(found) => Ok(Some(found)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }

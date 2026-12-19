@@ -1,5 +1,14 @@
-//! The moves that keep a delete of a collection whole, and the leftovers
-//! the database's open removes.
+//! The moves that keep a create and a delete of a collection whole, and
+//! the leftovers the database's open removes.
+//!
+//! A create does not build a collection under its name: a create stopped
+//! part way left a directory there that was neither the collection nor
+//! nothing. It builds it in a staging directory of its own,
+//! `.creating-<unix ms>-<n>/<name>` in the data directory
+//! ([`make_staging`]), and renames it onto the name, in one step, once its
+//! `config.json`, the last file it writes, is durable
+//! (`registration::Reservation`). Until the rename nothing is under the
+//! name; after it, the whole collection is.
 //!
 //! A delete does not remove a collection's directory where it is: a
 //! removal stopped part way — by a crash, or a file that cannot be
@@ -23,6 +32,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::storage::atomic_write::sync_parent_directory;
 
+/// The prefix of a create's staging directory.
+pub(super) const CREATING: &str = ".creating-";
+
 /// The prefix of a collection directory a delete moved aside.
 pub(super) const DELETING: &str = ".deleting-";
 
@@ -32,6 +44,18 @@ fn token() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     format!("{}-{n}", crate::storage::quarantine::unix_millis())
+}
+
+/// Makes a create's staging directory, `.creating-<token>` in the data
+/// directory `data_dir`, and returns it.
+///
+/// # Errors
+///
+/// The I/O error of the directory's creation.
+pub(super) fn make_staging(data_dir: &Path) -> io::Result<PathBuf> {
+    let staging = data_dir.join(format!("{CREATING}{}", token()));
+    std::fs::create_dir(&staging)?;
+    Ok(staging)
 }
 
 /// Renames the collection directory `dir` aside, to
@@ -61,7 +85,7 @@ pub(super) fn move_aside_for_delete(dir: &Path) -> io::Result<Option<PathBuf>> {
 
 /// Logs a move in the data directory whose sync failed: the move stands,
 /// and may not survive a crash.
-fn synced(moved: &Path) {
+pub(super) fn synced(moved: &Path) {
     if let Err(error) = sync_parent_directory(moved) {
         tracing::warn!(
             path = %moved.display(),
@@ -71,7 +95,8 @@ fn synced(moved: &Path) {
     }
 }
 
-/// Removes the leftover at `path` with everything in it. A link to a
+/// Removes the leftover at `path` — a directory a delete moved aside, or a
+/// create's staging directory — with everything in it. A link to a
 /// directory loses the directory it leads to, then the link: a delete
 /// removes the collection, wherever its directory was put. Nothing at
 /// `path` is not an error.
@@ -122,11 +147,15 @@ pub(super) fn remove_or_log(path: &Path) {
 /// database's own: a name no collection can have, under one of its
 /// prefixes.
 pub(super) fn is_leftover(name: &OsStr) -> bool {
-    name.to_str().is_some_and(|name| name.starts_with(DELETING))
+    name.to_str()
+        .is_some_and(|name| name.starts_with(DELETING) || name.starts_with(CREATING))
 }
 
 /// Removes every leftover of the data directory `data_dir` — what a crash
-/// or a failed removal left there ([`is_leftover`]). For the database's
+/// or a failed removal left there: a create's staging directory, a
+/// directory a delete moved aside ([`is_leftover`]). An open on a
+/// staging directory a crash left loads nothing of it: the collection was
+/// not under its name yet. For the database's
 /// open, which holds the data directory's lock, before it loads any
 /// collection. A leftover that cannot be removed is logged, and the next
 /// open tries again.

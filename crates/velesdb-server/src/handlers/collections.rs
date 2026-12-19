@@ -39,9 +39,9 @@ pub async fn list_collections(State(state): State<Arc<AppState>>) -> impl IntoRe
     tag = "collections",
     request_body = CreateCollectionRequest,
     responses(
-        (status = 201, description = "Collection created. A directory of that name holding a create's marker and no `config.json` — a create that did not finish — is first moved aside whole, to `<name>.unreadable-<unix milliseconds>` in the data directory", body = Object),
+        (status = 201, description = "Collection created, whole — built in a staging directory of the data directory, then renamed onto its name", body = Object),
         (status = 400, description = "Invalid request", body = ErrorResponse),
-        (status = 409, description = "A collection of that name exists (`VELES-001`), or the name's directory holds a collection that could not be opened (`VELES-039`): the message says why, and that the open retried for the create may have cut a torn WAL tail or moved a sparse index that does not decode aside. DELETE the collection to move its directory aside and free the name. Also when the name's directory is no collection — no `config.json`, no create's marker — which the database leaves as it is (`VELES-039`; the message names the directory)", body = ErrorResponse),
+        (status = 409, description = "A collection of that name exists (`VELES-001`), or the name's directory holds a collection that could not be opened (`VELES-039`): the message says why, and that the open retried for the create may have cut a torn WAL tail or moved a sparse index that does not decode aside. DELETE the collection to move its directory aside and free the name. Also when the name's directory is no collection — no `config.json` — which the database leaves as it is (`VELES-039`; the message names the directory)", body = ErrorResponse),
         (status = 422, response = crate::types::MalformedBody)
     )
 )]
@@ -489,9 +489,9 @@ fn sanity_hints(
         ("name" = String, Path, description = "Collection name")
     ),
     responses(
-        (status = 200, description = "Collection deleted. A collection on disk that could not be opened, or a directory holding a create's marker and no `config.json` (a create that did not finish), is dropped too: its directory is moved aside whole, to `<name>.unreadable-<unix milliseconds>` in the data directory, and the name is free", body = Object),
+        (status = 200, description = "Collection deleted. A collection on disk that could not be opened is dropped too: its directory is moved aside whole, to `<name>.unreadable-<unix milliseconds>` in the data directory, and the name is free", body = Object),
         (status = 404, description = "Collection not found", body = ErrorResponse),
-        (status = 409, description = "The collection could not be opened and its directory is a link, which the database does not rename (`VELES-039`); nothing was moved or deleted but what the open retried for the delete may have done. Also when the name's directory is no collection — no `config.json`, no create's marker — which the database leaves as it is (`VELES-039`; the message names the directory)", body = ErrorResponse),
+        (status = 409, description = "The collection could not be opened and its directory is a link, which the database does not rename (`VELES-039`); nothing was moved or deleted but what the open retried for the delete may have done. Also when the name's directory is no collection — no `config.json` — which the database leaves as it is (`VELES-039`; the message names the directory)", body = ErrorResponse),
         (status = 500, description = "The collection's directory could not be moved aside; the collection is as it was, and writable", body = ErrorResponse)
     )
 )]

@@ -34,8 +34,8 @@ impl Database {
     /// registry holds the name or a collection is at its directory's path;
     /// `Error::CollectionUnopenable` when that directory holds a collection
     /// that could not be opened (`Database::taken_on_disk_error`), or is
-    /// not the database's — no `config.json`, no create's marker
-    /// (`Database::settle_unconfigured`); `Error::GuardRail` at the cap.
+    /// not the database's — no `config.json` (`Database::create_refusal`);
+    /// `Error::GuardRail` at the cap.
     pub(super) fn reserve_collection_name<'a>(&'a self, name: &'a str) -> Result<Reservation<'a>> {
         crate::validation::validate_collection_name(name)?;
         let lock = self.names.lock(name);
@@ -46,7 +46,7 @@ impl Database {
 
         let collection_path = self.collection_dir(name)?;
         if collection_path.exists() {
-            self.free_for_create(name, &collection_path)?;
+            return Err(self.create_refusal(name, &collection_path));
         }
 
         let reserved = self.count_under_the_cap(lock)?;
@@ -254,7 +254,7 @@ impl Database {
     /// Returns [`Error::CollectionUnopenable`]
     /// if the name's directory holds a collection that could not be opened —
     /// the message says why, and [`Database::delete_collection`] is the way
-    /// out — or is no collection: no `config.json`, no create's marker. The
+    /// out — or is no collection: no `config.json`. The
     /// message names the directory, which is left as it is; moving it away
     /// frees the name.
     pub fn create_collection(
@@ -275,7 +275,7 @@ impl Database {
     /// Returns [`Error::CollectionUnopenable`]
     /// if the name's directory holds a collection that could not be opened —
     /// the message says why, and [`Database::delete_collection`] is the way
-    /// out — or is no collection: no `config.json`, no create's marker. The
+    /// out — or is no collection: no `config.json`. The
     /// message names the directory, which is left as it is; moving it away
     /// frees the name.
     pub fn create_collection_with_options(
@@ -525,7 +525,7 @@ impl Database {
     /// - [`Error::CollectionUnopenable`] if the collection cannot be opened
     ///   and its directory is a link: nothing is moved or removed, and the
     ///   message says why the open failed. The same error if the name's
-    ///   directory is no collection — no `config.json`, no create's marker:
+    ///   directory is no collection — no `config.json`:
     ///   it is left as it is, and the message names it.
     /// - [`Error::Io`] if the collection's directory cannot be moved aside —
     ///   the collection is then as it was, registered, whole and writable —
@@ -608,7 +608,7 @@ impl Database {
     /// Returns [`Error::CollectionUnopenable`]
     /// if the name's directory holds a collection that could not be opened —
     /// the message says why, and [`Database::delete_collection`] is the way
-    /// out — or is no collection: no `config.json`, no create's marker. The
+    /// out — or is no collection: no `config.json`. The
     /// message names the directory, which is left as it is; moving it away
     /// frees the name.
     pub fn create_collection_typed(

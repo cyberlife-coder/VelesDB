@@ -374,7 +374,7 @@ export class QueryParameterError extends QueryError {
  * A collection on disk that cannot be opened stands in the way (VELES-039):
  * a create of its name, or the delete of such a collection whose directory
  * is a link, is refused. So is a create or a delete of a name whose
- * directory is no collection (no `config.json`, no create's marker), which
+ * directory is no collection (no `config.json`), which
  * the database leaves as it is. REST answers `409 Conflict`; the message
  * says why and what to do.
  */

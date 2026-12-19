@@ -189,8 +189,8 @@ fn a_directory_removed_since_its_open_failed_is_forgotten() {
 
 /// A delete answers from what the database has looked at: a directory
 /// holding a `config.json` that no open was tried on is not removed on its
-/// name alone. (One without `config.json` is a create that did not finish,
-/// moved aside whole: `interrupted_create_tests`.)
+/// name alone. (One without `config.json` is not the database's, and the
+/// delete is refused naming it: `whole_create_tests`.)
 #[test]
 fn a_delete_of_a_name_no_open_failed_on_finds_nothing_and_removes_nothing() {
     let dir = tempfile::tempdir().expect("test: tempdir");

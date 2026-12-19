@@ -16,8 +16,15 @@ pub(crate) enum At {
     /// A create found its name free and counted itself under the cap; it
     /// has not made the directory yet.
     NameFree,
-    /// A create made its directory and claimed it.
+    /// A create made its staging directory, and the collection's directory
+    /// in it, claimed.
     DirectoryMade,
+    /// A create built its collection in its staging directory, its
+    /// `config.json` durable, and is about to rename it onto the name.
+    Built,
+    /// A create renamed its collection onto the name, and is about to
+    /// remove its staging directory and open the collection.
+    Published,
     /// A collection is about to be put in its registry.
     Registering,
     /// A delete is about to move the collection's directory aside.
