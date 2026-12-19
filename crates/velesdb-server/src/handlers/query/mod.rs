@@ -33,24 +33,23 @@ fn requires_mutation_dispatch(parsed: &Query) -> bool {
         || is_ast_routed_dml(parsed)
 }
 
-/// Returns `true` for DML statements that resolve their collection name from
-/// the AST rather than from the request body's `FROM` clause:
-/// `INSERT EDGE`, `DELETE`, `DELETE EDGE`, `SELECT EDGES`, `INSERT NODE`.
+/// Returns `true` for a write that resolves its collection name from the
+/// AST rather than from the request body's `FROM` clause: `INSERT EDGE`,
+/// `DELETE`, `DELETE EDGE`, `INSERT NODE`.
 ///
 /// `INSERT INTO`, `UPSERT`, and `UPDATE` return result rows and must flow
 /// through the standard query path (they use `stmt.table` which maps to
-/// the SELECT `FROM`).
+/// the SELECT `FROM`). A read by core's statement kind
+/// ([`Query::read_limit`]), `SELECT EDGES` among them, is no write: it takes
+/// the standard path, under the read ceiling.
 fn is_ast_routed_dml(parsed: &Query) -> bool {
-    matches!(
-        parsed.dml,
-        Some(
-            DmlStatement::InsertEdge(_)
-                | DmlStatement::Delete(_)
-                | DmlStatement::DeleteEdge(_)
-                | DmlStatement::SelectEdges(_)
-                | DmlStatement::InsertNode(_)
-        )
-    )
+    parsed.read_limit().is_none()
+        && parsed.dml.as_ref().is_some_and(|dml| {
+            !matches!(
+                dml,
+                DmlStatement::Insert(_) | DmlStatement::Upsert(_) | DmlStatement::Update(_)
+            )
+        })
 }
 
 /// Execute a VelesQL query.
@@ -148,14 +147,14 @@ fn dispatch_parsed_query(
 /// Execute a DDL, graph/delete DML, introspection, admin, or TRAIN query.
 ///
 /// DDL (CREATE/DROP/ALTER/ANALYZE/TRUNCATE), graph/delete DML mutations
-/// (INSERT EDGE, DELETE, DELETE EDGE, SELECT EDGES, INSERT NODE),
+/// (INSERT EDGE, DELETE, DELETE EDGE, INSERT NODE),
 /// introspection (SHOW/DESCRIBE/EXPLAIN), admin (FLUSH), and TRAIN
 /// statements extract collection names from the SQL AST — no FROM clause
 /// needed.
 ///
 /// Results from `Database::execute_query` are propagated into the response
-/// so that introspection (SHOW, DESCRIBE, EXPLAIN), ANALYZE, and SELECT
-/// EDGES return their data to the caller.
+/// so that introspection (SHOW, DESCRIBE, EXPLAIN) and ANALYZE return their
+/// data to the caller.
 fn execute_mutation_query(
     state: &Arc<AppState>,
     parsed: &Query,
