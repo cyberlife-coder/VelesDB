@@ -470,14 +470,15 @@ def _ours(hook: dict, client: str) -> "tuple[bool, set[str]]":
     A handler is ours when it executes a file of the tree: the file one of
     its commands executes (`agent_hooks_commands.executed_files`: the
     program, or a known interpreter's script past options its table
-    knows), found as the shell finds it (`~`, `$HOME` and `${HOME}`, any
-    variable set, `..`, a symlink), resolves into the tree. A path the
+    knows), as the program receives it (`agent_hooks_commands.words`: the
+    writer's quoting read back, `~`, `$HOME` and `${HOME}` expanded only
+    where the shell expands them, never inside single quotes), resolves
+    into the tree (`..`, a symlink). A path the
     command only hands to another program, or redirects to, is never ours:
     the user's handler that reads a file kept there stays theirs.
     """
     tree = os.path.realpath(hooks_target(client))
-    found = (os.path.expanduser(os.path.expandvars(word)) for word in executed_files(hook.get("command", "")))
-    executed = {os.path.realpath(path) for path in found}
+    executed = {os.path.realpath(path) for path in executed_files(hook.get("command", ""))}
     inside = {os.path.relpath(path, tree) for path in executed if path.startswith(tree + os.sep)}
     return bool(inside), inside
 
@@ -581,20 +582,38 @@ def foreign_entries(entries: list, client: str = "claude") -> list:
 
 
 class Commit:
-    """A registry write's commit point, its last rename: `done` once that
-    rename returned, and every path the write's run still has to remove
-    once it stands (`pending`, what a Ctrl-C after it names when still
-    there). `cleanup` removes what the write set aside (`removed`); the
-    installer's own (`agent_hooks_staging.HeldCommit`) holds Ctrl-C off
-    across the rename and the flag, and says the write stands on a Ctrl-C
-    in its cleanup."""
+    """A write's commit point, its last rename, read off the disk: the write
+    stands (`done`) once that rename's source is gone, since a rename
+    happened if and only if its source is gone. `done` is read once, at the
+    first look after the write stopped, and kept: an undo that follows a
+    write that did not stand removes that source too, and must not turn it
+    into one that did. A Ctrl-C anywhere, the instructions around the
+    rename included, is read the same way on every platform. `pending` is
+    every path the write's run still has to remove once it stands (what a
+    Ctrl-C after it names when still there); STANDS is a write that needs
+    no rename (an uninstall whose registry holds none of ours); `cleanup` removes what the
+    write set aside (`removed`), and the installer's own
+    (`agent_hooks_staging.RunCommit`) says the write stands on a Ctrl-C
+    there."""
 
-    def __init__(self) -> None:
-        self.done, self.pending = False, []
+    def __init__(self, pending: "Iterable[Path]" = (), stands: bool = False) -> None:
+        self.pending: "list[Path]" = list(pending)
+        self._source: "Path | None" = None
+        self._done: "bool | None" = True if stands else None
+
+    @property
+    def done(self) -> bool:
+        if self._done is None:
+            self._done = self._source is not None and not os.path.lexists(self._source)
+        return self._done
+
+    @done.setter
+    def done(self, value: bool) -> None:
+        self._done = value
 
     def rename(self, source: Path, target: Path) -> None:
+        self._source = source
         os.replace(source, target)
-        self.done = True
 
     def cleanup(self, paths: "list[Path]") -> "list[tuple[Path, OSError]]":
         return removed(paths)
@@ -617,11 +636,10 @@ def write_settings(document: dict, client: str = "claude", commit: "Commit | Non
         What could not be removed once the new registry was in place (the
         backup that was there, set aside): each path, with its error. The
         write itself stands; a leftover never rolls it back. COMMIT (a
-        `Commit` by default) renames the new registry into place, marks the
-        write done as that rename returns, and removes what was set aside:
-        a caller that reports a Ctrl-C reads that mark, never where the
-        code stood, and passes one that holds Ctrl-C off across the rename
-        (the installer's `HeldCommit`).
+        `Commit` by default) renames the new registry into place and removes
+        what was set aside: a caller that reports a Ctrl-C reads COMMIT's
+        `done` (the new registry's staging file gone), never where the code
+        stood, and it is read here before the undo removes that file.
     """
     commit = commit if commit is not None else Commit()
     registry = settings_path(client)
@@ -639,11 +657,20 @@ def write_settings(document: dict, client: str = "claude", commit: "Commit | Non
         if registry.is_symlink() and not registry.samefile(path):
             raise SystemExit(f"registry symlink changed during update: {registry}")
     except BaseException as error:
-        stuck = removed(staged)
-        if isinstance(error, Exception):
-            _raise_with_leftovers(registry, error, stuck)
+        _undo_unless_committed(registry, error, staged, commit)
         raise
     return left
+
+
+def _undo_unless_committed(registry: Path, error: BaseException, staged: "list[Path]", commit: Commit) -> None:
+    """Remove the files STAGED for a write ERROR stopped, unless COMMIT says
+    it stands (read off the disk first: this removal takes the staging file
+    away); a failure that left any is raised as a `WriteFailed`."""
+    if commit.done:
+        return
+    stuck = removed(staged)
+    if isinstance(error, Exception):
+        _raise_with_leftovers(registry, error, stuck)
 
 
 def _raise_with_leftovers(registry: Path, error: Exception, stuck: "list[tuple[Path, OSError]]") -> None:

@@ -6,7 +6,8 @@
 * The command line turns it into exit 130 and one line on stderr, without
   a traceback: `interrupted; nothing changed` when it landed before
   anything was written, or where each client stands when a write was put
-  back, done, or not reached.
+  back ("rolled back" once the tree it replaced is back, "unchanged" when
+  there was none), done, or not reached.
 * The wizard stops its hooks loop on it: no later client is written, the
   clients done and not started are named, and it exits 130.
 """
@@ -144,19 +145,20 @@ class TheCommandLineExits130WithOneLine(unittest.TestCase):
         self.assertNothingWritten()
 
     def test_while_the_tree_is_swapped_in(self) -> None:
+        # A first install put back leaves nothing: "rolled back" names a tree put back.
         code, out, err = self.cli("replace", "--install", "--client", "codex", where="velesdb-memory")
-        self.assertEqual((code, out, err), (130, "", "interrupted; rolled back: codex\n"))
+        self.assertEqual((code, out, err), (130, "", NOTHING_CHANGED))
         self.assertNothingWritten()
 
     def test_while_the_registry_is_replaced(self) -> None:
         code, out, err = self.cli("replace", "--install", "--client", "codex", where="hooks.json")
-        self.assertEqual((code, out, err), (130, "", "interrupted; rolled back: codex\n"))
+        self.assertEqual((code, out, err), (130, "", NOTHING_CHANGED))
         self.assertNothingWritten()
 
     def test_each_client_of_a_run_is_named_where_it_stands(self) -> None:
         code, out, err = self.cli("replace", "--install", "--client", "all", where="hooks.json")
         self.assertEqual(code, 130, out + err)
-        self.assertEqual(err, "interrupted; installed: claude; rolled back: codex; not attempted: windsurf, devin\n")
+        self.assertEqual(err, "interrupted; installed: claude; unchanged: codex; not attempted: windsurf, devin\n")
         self.assertTrue((self.home / ".claude" / "hooks" / "velesdb-memory").is_dir())
         self.assertFalse((self.home / ".codex" / "hooks" / "velesdb-memory").exists())
         self.assertFalse((self.home / ".codeium").exists())

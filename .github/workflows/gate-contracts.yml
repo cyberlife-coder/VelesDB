@@ -53,6 +53,14 @@ jobs:
         # scripts/check-figure-sources.py needs -- its suite and refusal
         # vector run here too.
         run: python -m pip install --disable-pip-version-check -r scripts/requirements-guards.txt
+      # The hooks installer reads zsh with zsh's own option table, and the
+      # differential that holds that table to zsh
+      # (scripts/tests/test_sync_agent_hooks_shells.py) runs only where zsh
+      # is installed: the runner image has none, and a differential that
+      # skips in CI is one CI does not run. bash, dash (as sh), python3 and
+      # node are on the image already.
+      - name: Install zsh for the hooks installer's shell differential
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
       - name: Run the guard contract suites
         run: python -m unittest discover -s scripts/tests -p "test_*.py" -t . -v
 

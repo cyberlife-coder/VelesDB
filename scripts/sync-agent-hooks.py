@@ -64,7 +64,8 @@ Usage:
     python3 scripts/sync-agent-hooks.py --stage DIR --client codex --dry-run # one host's tree, said, not written
 
 A run that writes locks HOME (and a client root outside it) against every
-other run; a check takes a shared lock. On Windows, which has no flock, runs
+other run, `--stage DIR` locks DIR once it is made, and a check takes a
+shared lock. On Windows, which has no flock, runs
 are not locked against each other: do not run two at once there. Ctrl-C
 releases what the run locked and exits 130 with one line: before a client's
 write stands, the write is put back (an uninstall's removals are not) and
@@ -131,7 +132,7 @@ from agent_hooks_staging import (  # noqa: E402
     Leftovers,
     Interrupted,
     WriteFailed,
-    HeldCommit,
+    RunCommit,
     as_command,
     held,
     interrupted_line,
@@ -149,6 +150,7 @@ from agent_hooks_staging import (  # noqa: E402
     say_staged,
     staged_when_interrupted,
     read_failure,
+    refused_stage,
     say_stopped,
     uninstall_standing,
     unusable_path,
@@ -573,9 +575,10 @@ def run_install(dry_run: bool, client: str = "claude") -> int:
     if dry_run:
         _print_install_plan(client, drifted + absent, extras, extra_entries)
         return 0
-    # The install stands once its registry's rename returns (COMMIT's mark):
-    # a Ctrl-C after it says installed, wherever the code stood.
-    commit = HeldCommit()
+    # The install stands once its registry's rename happened (COMMIT's done:
+    # the staging file gone): a Ctrl-C after it says installed, wherever
+    # the code stood.
+    commit = RunCommit()
     with past_commit(commit):
         left = install_scripts(client, then=lambda: _register(client, commit), commit=commit)
         for _event, script in hooks_for(client):
@@ -585,7 +588,7 @@ def run_install(dry_run: bool, client: str = "claude") -> int:
     return 0
 
 
-def _register(client: str, commit: HeldCommit) -> Leftovers:
+def _register(client: str, commit: RunCommit) -> Leftovers:
     """Write CLIENT's entries into its registry: the second half of an install.
     An `OSError` from `write_settings` left the registry as it was; one
     whose undoing failed is a `WriteFailed` naming what it left. Its rename
@@ -617,11 +620,10 @@ def run_uninstall(dry_run: bool, client: str = "claude") -> int:
         return 0
     # A registry holding none of ours is not rewritten, nor backed up: the
     # first file removed is then the change. Its registry written (COMMIT's
-    # mark), an uninstall stands part way until its files go, and a Ctrl-C
+    # done), an uninstall stands part way until its files go, and a Ctrl-C
     # names every hook file still there.
-    commit, left = HeldCommit(), []
     hook_files = [hooks_write_target(client) / name for name in files + ours]
-    commit.pending, commit.done = list(hook_files), not entries
+    commit, left = RunCommit(hook_files, stands=not entries), []
     with past_commit(commit, lambda: uninstall_standing(hook_files, bool(entries))):
         if entries:
             with _writing(registry, undone=True):
@@ -675,10 +677,7 @@ def stage_refusals(raw: str, clients: "tuple[str, ...]") -> "list[str]":
     once — a malformed shared library refuses every host alike)."""
     refusal = stage_refusal(raw)
     if refusal is not None:
-        return [
-            f"{refusal}: --stage builds a new tree and replaces nothing. "
-            'Give it a directory of its own, e.g. --stage "$(mktemp -d)".'
-        ]
+        return [refused_stage(refusal)]
     found = (host_refusal(client) for client in clients)
     return list(dict.fromkeys(message for message in found if message is not None))
 
@@ -702,7 +701,7 @@ def run_stage(raw: str, clients: "tuple[str, ...]" = tuple(HOST_DIRS), dry_run: 
     if refusals:
         return 1
     target = Path(raw)
-    commit = HeldCommit()
+    commit = RunCommit()
     with staged_when_interrupted(clients), past_commit(commit):
         failure, left = stage_all(target, clients, stage_source, commit) if not dry_run else (None, [])
         if failure is not None:

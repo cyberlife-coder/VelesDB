@@ -155,7 +155,7 @@ class TheModeIsNamedAsParsed(_InstallerTest):
 
 
 class ClientAllSaysWhereItStopped(_InstallerTest):
-    def test_a_tree_that_cannot_be_staged_is_rolled_back_and_said(self) -> None:
+    def test_a_first_install_whose_tree_cannot_be_staged_is_unchanged_and_said(self) -> None:
         with _fails_for(self.installer, "_stage_with_local_layer", "codex", OSError(errno.EROFS, "Read-only file system")):
             code, out, err = self.main("--install", "--client", "all")
 
@@ -163,12 +163,12 @@ class ClientAllSaysWhereItStopped(_InstallerTest):
         self.assertEqual(
             err,
             f"--install --client codex: Read-only file system ({self.tree})\n"
-            "  installed: claude\n  rolled back: codex\n  not attempted: windsurf, devin\n",
+            "  installed: claude\n  unchanged: codex\n  not attempted: windsurf, devin\n",
         )
         self.assertFalse((self.home / ".codex").exists())
         self.assertFalse((self.home / ".codeium").exists())
 
-    def test_a_registry_that_cannot_be_written_rolls_its_tree_back(self) -> None:
+    def test_a_registry_that_cannot_be_written_removes_its_new_tree(self) -> None:
         with _fails_for(self.installer, "write_settings", "codex", PermissionError(errno.EACCES, "Permission denied")):
             code, out, err = self.main("--install", "--client", "all")
 
@@ -176,7 +176,7 @@ class ClientAllSaysWhereItStopped(_InstallerTest):
         self.assertEqual(
             err,
             f"--install --client codex: Permission denied ({self.registry})\n"
-            "  installed: claude\n  rolled back: codex\n  not attempted: windsurf, devin\n",
+            "  installed: claude\n  unchanged: codex\n  not attempted: windsurf, devin\n",
         )
         self.assertFalse((self.home / ".codex").exists(), "no hook tree without its registry entries")
 

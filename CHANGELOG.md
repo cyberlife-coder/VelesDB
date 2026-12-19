@@ -398,8 +398,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   points handed to `query()` / `velesql()`, to run it through
   `Database.execute_query` instead. A `_collection` parameter is refused
   with one reason for every kind of statement: a store's statement reads
-  the store's own collection (the binding names it in every `SELECT` and
-  `MATCH` it runs), and `_collection` never changes it. The one change
+  the store's own collection (the binding runs it on that collection: it
+  names the collection in the statement it runs, and on the published
+  8.2.0 `match_query` runs the `MATCH` on that collection directly), and
+  `_collection` never changes it. The one change
   that keeps what was asked is chosen by the name it holds: another
   collection's, `open a store on '<name>' and run the statement there,
   with '<name>' as its collection and without the parameter`, which then
@@ -2963,8 +2965,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   way is undone the same way and ends the run, exit 130, with one line:
   `interrupted; nothing changed`, or what could not be put back and every
   path it left (a second Ctrl-C during the undo stops it there and says
-  so). Once every tree is in place (the last one's move returned, with
-  Ctrl-C held off across it), a Ctrl-C as that move completes, while the
+  so). Once every tree is in place (the last one's move happened: its
+  staged tree is gone), a Ctrl-C as that move completes, while the
   emptied staging directory is removed or the trees are named says they are staged and
   names what is left (`interrupted; staged: codex; left behind:
   <DIR>/.staging-<suffix>`). The `--stage` help says `--client` chooses the hosts.
@@ -3054,26 +3056,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     with the number of words it takes. Each table holds only options
     checked by running that interpreter — bash, dash (as `sh` and `dash`),
     zsh, Python 3 and Node.js — and each shell is read as itself (bash's
-    flags, `-o` with a name bash accepts, `-O`/`+O` with a `shopt` name, and
-    `--rcfile`/`--init-file` with their value and its other long options
-    only before its first short one; dash's flags and `-o` with a name dash
-    accepts; zsh's flags, where `-O`/`+O` is a flag of its own — `zsh -O
+    flags, `-o` with one of the `set -o` names its table lists (a subset of
+    those bash accepts, each checked: any other is not known), `-O`/`+O`
+    with one of the `shopt` names it lists, and `--rcfile`/`--init-file`
+    with their value and its other long options only before its first
+    short one; dash's flags, not `-l` (a login shell reads the profile
+    files first, and they can stop it before the script: `sh -lu` does),
+    and `-o` with one of the names its table lists; zsh's flags, where `-O`/`+O` is a flag of its own — `zsh -O
     ~/u.zsh <tree>/x.sh` runs `~/u.zsh`, so that handler is not ours — and
-    `-o` takes a name zsh accepts, its `-b` not known; `--` and `-` for
+    `-o` takes one of the names its table lists, its `-b` not known; `--` and `-` for
     every shell; python's flags, not `-x`, which skips the script's first
     line, `-W`/`-X` with their value and `--check-hash-based-pycs` with
     `default`, `always` or `never`; node's `-r`/`--require`, `--import`,
     `--loader`, `--title`, `--env-file`, `--redirect-warnings` and
-    `-C`/`--conditions` with their value, attached with `=` or not). A
-    shell's `-c` string is read as a command of its own (`-lc` and `-ec`
-    alike). An option the table does not know, or one after which no
+    `-C`/`--conditions` with their value, attached with `=` or not, never
+    `--`, which node refuses as a value). A shell's `-c` string is read as
+    a command of its own (`-lc` and `-ec` alike; an empty one, `-c ''`,
+    runs nothing). An option the table does not know, or one after which no
     script file runs (`-s`, `-n`, `python3 -m`, `python3 -c`, `python3 -`,
     `node -e`, `--version`), names no file, and such a handler is never
     ours: `bash --rcfile <tree>/x ~/run.sh`, `node --env-file <tree>/x
     run.js` and `node --redirect-warnings <tree>/w run.js` run your
-    script, and their handler and file are kept. Paths are found as the
-    shell finds them (`~`, `$HOME`, `${HOME}`, quotes, `..`, a symbolic
-    link). A path a command only passes to another program or redirects to
+    script, and their handler and file are kept. A command is split into
+    words as the shell splits it: an operator (`;`, `&&`, `|`, `(`, a
+    newline) is one only as operator characters, so a quoted `';'`,
+    `'&&'`, `'|'` or `'('` and an empty `''` are words, and `~/u.sh ''
+    <tree>/stop.sh` or `~/u.sh ';' <tree>/stop.sh` runs your script and is
+    kept; a command whose words cannot be known without running it (an
+    unterminated quote, a command substitution) names no file. Each word
+    is read as the program receives it, the inverse of how the installer
+    writes it (`shlex.quote`): `~`, `$HOME` and `${HOME}` are expanded
+    where the shell expands them, never inside single quotes, so every
+    command the installer writes is read back as ours whatever HOME holds
+    (`$USER`, `${HOME}`, a quote, a space), and a second install under
+    such a HOME adds no entry. Paths then resolve as the shell finds them
+    (`..`, a symbolic link). A path a command only passes to another program or redirects to
     is never ours: a handler of yours that reads a file you keep in the
     tree stays in the registry, and the file stays where it is. One reading of the command decides for
     `--check`, `--uninstall` and the files an install registers; any other
@@ -3091,51 +3108,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Two runs never interleave: each holds an advisory lock (`flock`) on
     HOME and on each client root outside it (or the nearest directory of
     it that exists) — exclusive for `--install` and `--uninstall`, shared
-    for `--check`. A directory is locked once however it is spelled (a
-    symbolic-link HOME and a `CODEX_HOME` spelled with the resolved path
-    are one directory), so a run never waits on itself. A run that finds
-    the lock held says `waiting for another run of sync-agent-hooks` on
-    stderr and waits for the other to finish. Ctrl-C at any point releases
-    every lock the run took and exits 130 with one line, never a
-    traceback, while the script loads its modules included. The commit
-    point owns what the line says: a write stands once its last rename
-    returns (the registry's, for an install or an uninstall; the last
-    tree's, for `--stage`), and the run marks it so as that rename returns,
-    with Ctrl-C held off from just before the rename until the mark is set.
-    What a Ctrl-C reports is read off that mark, never off where the code
-    stood. Before it, the write is put back (an uninstall's removals are
-    not) and the line says `interrupted; nothing changed`, or where each
-    client stands (`interrupted; installed: claude; rolled back: codex;
-    not attempted: windsurf, devin`). Once it stands, a Ctrl-C as the
-    rename completes, in the registry's symbolic-link check that follows
-    it, while the replaced tree (`.previous-<pid>`) or the registry backup
-    set aside (`.kept-`) is removed, or while the run reports, says the
-    client is done and names every path left (`interrupted; installed:
-    codex (left behind: <path>)`): an install is never reported rolled
-    back while its registry names the new tree. An uninstall whose
-    registry is written is `left part way` until its files are removed,
-    and its line names every hook file still there, as a failed removal
-    does (`interrupted; left part way: codex (left behind:
-    <hooks>/velesdb-memory/session-start.sh, ...)`). On Windows, which
-    cannot hold Ctrl-C off, one that lands in the few Python instructions
-    between the rename returning and the mark being set is read as before
-    the commit, and the write is put back. A first install says
-    `interrupted; left part way: codex (left behind: ~/.codex)`, its
-    registry holding the new entries and naming a tree the put-back
-    removed; a re-install says `interrupted; rolled back: codex`, the tree
-    it replaced put back and its registry holding the new entries, which
-    name that tree; an uninstall says `interrupted; nothing changed` with
-    its registry already stripped and every hook file still there. Running
-    the same command again settles each. `--stage` says `interrupted;
-    nothing changed`, and it is so: each move is recorded before its
-    rename, so the undo removes the tree moved last too. A second Ctrl-C while a write is put
+    for `--check` — and `--stage DIR` holds an exclusive one on `DIR` from
+    the moment it is made until its trees are in place, then checks `DIR`
+    again: a second run staging the same `DIR` waits, then refuses it
+    (`<DIR> already holds claude-code, codex, windsurf, devin`), and the
+    first run's trees stand. A directory is locked once however it is
+    spelled (a symbolic-link HOME and a `CODEX_HOME` spelled with the
+    resolved path are one directory), so a run never waits on itself. A
+    run that finds the lock held says `waiting for another run of
+    sync-agent-hooks` on stderr and waits for the other to finish. Ctrl-C
+    at any point releases every lock the run took and exits 130 with one
+    line, never a traceback, while the script loads its modules included.
+    What the line says is read off the disk, never off where the code
+    stood, and the same way on every platform (nothing holds Ctrl-C off):
+    a rename happened if and only if its source is gone. A write stands
+    once its last rename happened — the registry's, its staging file gone,
+    for an install or an uninstall; the last tree's, its staged tree gone,
+    for `--stage` — and what is put back is exactly what was done. Before
+    it stands, the write is put back (an uninstall's removals are not):
+    `interrupted; nothing changed` for a first install, whatever the
+    client's directory held before (nothing, `config.toml`, a registry
+    with no hook, Claude's `settings.json`), HOME as it was;
+    `interrupted; rolled back: codex` only once the tree an install
+    replaced is put back; where each client stands for several
+    (`interrupted; installed: claude; rolled back: codex; not attempted:
+    windsurf, devin`, `unchanged: codex` for one that had no tree to put
+    back). A failed write reads the same: `rolled back` names a tree put
+    back, `unchanged` a first install put back. A stage stopped before its
+    last move removes every tree it moved, and only those (a destination
+    another run put there first is left as it is), and says `interrupted;
+    nothing changed`. Once it stands, a Ctrl-C as the rename completes, in
+    the registry's symbolic-link check that follows it, while the
+    replaced tree (`.previous-<pid>`) or the registry backup set aside
+    (`.kept-`) is removed, or while the run reports, says the client is
+    done and names every path left (`interrupted; installed: codex`, or
+    `interrupted; installed: codex (left behind: <path>)`; `interrupted;
+    staged: claude, codex, windsurf, devin; left behind:
+    <DIR>/.staging-<id>`): an install is never reported rolled back while
+    its registry names the new tree, and never installed while it names
+    a tree that is not there. An uninstall whose registry is written is
+    `left part way` until its files are removed, and its line names every
+    hook file still there, as a failed removal does (`interrupted; left
+    part way: codex (left behind:
+    <hooks>/velesdb-memory/session-start.sh, ...)`). A second Ctrl-C while a write is put
     back stops the put-back there and names what it left and what is
     missing (`left part way: codex (left behind:
     <hooks>/.velesdb-memory.previous-<pid>; missing:
     <hooks>/velesdb-memory)`).
     On Windows, which
     has no `flock`, runs are not locked against each other: `--help` and
-    the agent-hooks README say so, and a run says nothing about it. A run
+    the agent-hooks README say so, and a run says nothing about it; two
+    runs staging one `DIR` there can both write in it, and the one whose
+    move finds the other's tree removes only the trees it moved. A run
     whose lock should have worked and cannot be taken — a lock directory
     that cannot be read or opened, `flock` refused (`EBADF`, `ENOLCK`,
     `EOPNOTSUPP`, as some network filesystems do) — goes on unlocked and

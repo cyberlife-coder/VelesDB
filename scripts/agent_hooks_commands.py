@@ -13,7 +13,9 @@ accepts (`-o pipefail`). An option the table does not know, or one after
 which no script file runs (`python -m`, `node -e`, `bash -s`,
 `--version`), names no file: such a handler is never ours, the
 safe direction, and its files are never removed for it. A shell's `-c`
-string is a command of its own, read the same way.
+string is a command of its own, read the same way. A command is split into
+words as the shell splits it (`words`), each word as its program receives
+it: the inverse of how the installer writes a command (`shlex.quote`).
 
 It ships beside the installer, as the registry half does (`BUNDLED_RESOURCES`).
 """
@@ -22,7 +24,6 @@ from __future__ import annotations
 
 import os
 import re
-import shlex
 from typing import NamedTuple
 
 #: What follows an option: its value words, or, for a shell's `c`, the
@@ -46,10 +47,14 @@ class _Shell(NamedTuple):
 
 #: `set -o` names every shell here runs a script with; each shell adds its own.
 _SET_NAMES = frozenset({"allexport", "errexit", "noglob", "nounset", "verbose", "xtrace"})
-_SH = _Shell(frozenset("abeflmpuvxCE"), {"o": _SET_NAMES | {"noclobber"}}, {})
+#: sh and dash (dash is `sh` where these were checked): the letters dash
+#: runs a script with (`p` and `E` are dash's own, not POSIX), no long
+#: option. `-l` is left out: a login shell reads the profile files first,
+#: and they can stop it before the script (`-lu` does here).
+_SH = _Shell(frozenset("abefmpuvxCE"), {"o": _SET_NAMES | {"noclobber"}}, {})
 #: One table per shell. bash: `-O`/`+O` take a `shopt` name, and the long
-#: options come first. sh and dash: POSIX letters only, no long option.
-#: zsh: `-O`/`+O` is a flag (CORRECT_ALL) and `-b` ends the options, so it
+#: options come first. Each `valued` set is a subset of the names the
+#: shell accepts: the ones checked; any other name is not known. zsh: `-O`/`+O` is a flag (CORRECT_ALL) and `-b` ends the options, so it
 #: is not known; zsh reads no bash long option. A letter not in a table
 #: (`-n`, `-i`, `-r`, `-t`, `-D`, zsh's `-b`) is not known: not ours.
 SHELLS = {
@@ -93,37 +98,197 @@ _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 
 
 def executed_files(command: str) -> "list[str]":
-    """The file each simple command of COMMAND executes, as written: past
-    `VAR=value` and `env`, the program, or a known interpreter's script
-    (`INTERPRETERS`). A simple command whose file cannot be named for sure
-    names none."""
-    try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        words = list(lexer)
-    except ValueError:
+    """The file each simple command of COMMAND executes, as the program
+    receives it (`words`): past `VAR=value` and `env`, the program, or a
+    known interpreter's script (`INTERPRETERS`). A command that cannot be
+    read for sure, or a simple command whose file cannot be named for
+    sure, names none."""
+    found = words(command)
+    if found is None:
         return []
-    return [path for simple in _simple_commands(words) for path in _program(simple)]
+    return [path for simple in _simple_commands(found) for path in _program(simple)]
 
 
-def _simple_commands(words: "list[str]") -> "list[list[str]]":
-    """WORDS split at `;`, `&&`, `|` and the like, each redirection and its
-    target dropped: a redirected-to path is written, never executed."""
+def _simple_commands(found: "list[tuple[bool, str]]") -> "list[list[str]]":
+    """FOUND (`words`) split at its operators (`;`, `&&`, `|`, a newline...),
+    each redirection and its target dropped: a redirected-to path is
+    written, never executed. A word is never an operator, whatever its text
+    (`';'`, `''`)."""
     commands: "list[list[str]]" = [[]]
-    for before, word in zip([""] + words, words):
-        kind = _operator(word)
+    kind = ""
+    for operator, text in found:
+        before, kind = kind, _kind(operator, text)
         if kind == "separator":
             commands.append([])
-        elif not (kind or _operator(before) == "redirection"):
-            commands[-1].append(word)
+        elif not kind and before != "redirection":
+            commands[-1].append(text)
     return [simple for simple in commands if simple]
 
 
-def _operator(word: str) -> str:
-    """What shell operator WORD is: "redirection", "separator", or "" (a word)."""
-    if not set(word) <= set("<>&|;()"):
+def _kind(operator: bool, text: str) -> str:
+    """What a token of `words` is: "redirection", "separator", or "" (a word)."""
+    if not operator:
         return ""
-    return "redirection" if set(word) & set("<>") else "separator"
+    return "redirection" if set(text) & set("<>") else "separator"
+
+
+#: The characters of the shell's operators (`;`, `&&`, `|`, `>`, `(`...).
+_OPERATORS = frozenset("<>&|;()")
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+#: What `"\"` escapes inside double quotes; elsewhere it is kept.
+_ESCAPED_IN_DOUBLE = frozenset('$`"\\\n')
+
+
+class _Unreadable(ValueError):
+    """A command whose words cannot be known without running it."""
+
+
+def words(command: str) -> "list[tuple[bool, str]] | None":
+    """COMMAND split as the shell splits it, each word as its program
+    receives it: `(False, word)` once its quotes are removed and `~`,
+    `$NAME` and `${NAME}` expanded where the shell expands them (unquoted;
+    `$` in double quotes too; never in single quotes), a variable that is
+    not set kept as written; `(True, operator)` for a run of operator
+    characters, a newline as `;`. A quoted `';'` or an empty `''` is a word.
+    `None` when the words cannot be known for sure: an unterminated quote, a
+    command substitution, a `$` form other than those, or an unquoted
+    expansion the shell would split or glob."""
+    lexer = _Lexer(command)
+    try:
+        lexer.run()
+    except _Unreadable:
+        return None
+    return lexer.found
+
+
+def _parameter(rest: str) -> "tuple[str | None, int]":
+    """The name REST (what follows a `$`) starts with, as `NAME` or
+    `${NAME}`, and how long that is; `(None, 0)` for no name."""
+    braced = rest.startswith("{")
+    name = _NAME.match(rest, 1 if braced else 0)
+    if not braced:
+        return (name.group(), name.end()) if name else (None, 0)
+    if name is None or rest[name.end():name.end() + 1] != "}":
+        raise _Unreadable("${...}")
+    return name.group(), name.end() + 1
+
+
+class _Lexer:
+    """The state of `words` over one command: where it is, the word being
+    built (`None` between words) and the words found."""
+
+    def __init__(self, text: str) -> None:
+        self.text, self.at, self.word = text, 0, None
+        self.found: "list[tuple[bool, str]]" = []
+
+    def run(self) -> None:
+        while self.at < len(self.text):
+            self.at = self._step(self.text[self.at])
+        self._end_word()
+
+    def _step(self, char: str) -> int:
+        if char in " \t\n" or char in _OPERATORS:
+            return self._between(char)
+        if char == "#" and self.word is None:
+            end = self.text.find("\n", self.at)
+            return len(self.text) if end < 0 else end
+        if char == "'":
+            return self._single()
+        if char == '"':
+            return self._double()
+        return self._unquoted(char)
+
+    def _between(self, char: str) -> int:
+        """A blank, a newline or an operator: the word ends there."""
+        self._end_word()
+        if char == "\n":
+            self.found.append((True, ";"))
+        if char not in _OPERATORS:
+            return self.at + 1
+        end = self.at
+        while end < len(self.text) and self.text[end] in _OPERATORS:
+            end += 1
+        self.found.append((True, self.text[self.at:end]))
+        return end
+
+    def _unquoted(self, char: str) -> int:
+        if char == "\\":
+            following = self.text[self.at + 1:self.at + 2]
+            self._add("" if following == "\n" else following)
+            return self.at + 2
+        if char == "~" and self.word is None:
+            return self._tilde()
+        if char == "$":
+            return self._dollar(quoted=False)
+        if char == "`":
+            raise _Unreadable(char)
+        self._add(char)
+        return self.at + 1
+
+    def _single(self) -> int:
+        end = self.text.find("'", self.at + 1)
+        if end < 0:
+            raise _Unreadable("an unterminated single quote")
+        self._add(self.text[self.at + 1:end])
+        return end + 1
+
+    def _double(self) -> int:
+        self._add("")
+        self.at += 1
+        while self.at < len(self.text) and self.text[self.at] != '"':
+            self.at = self._in_double(self.text[self.at])
+        if self.at >= len(self.text):
+            raise _Unreadable("an unterminated double quote")
+        return self.at + 1
+
+    def _in_double(self, char: str) -> int:
+        following = self.text[self.at + 1:self.at + 2]
+        if char == "\\" and following and following in _ESCAPED_IN_DOUBLE:
+            self._add("" if following == "\n" else following)
+            return self.at + 2
+        if char == "$":
+            return self._dollar(quoted=True)
+        if char == "`":
+            raise _Unreadable(char)
+        self._add(char)
+        return self.at + 1
+
+    def _tilde(self) -> int:
+        """`~` or `~user` at the start of an unquoted word, up to a `/`."""
+        end = self.at + 1
+        while end < len(self.text) and self.text[end] not in "/ \t\n'\"\\$`" and self.text[end] not in _OPERATORS:
+            end += 1
+        self._add(os.path.expanduser(self.text[self.at:end]))
+        return end
+
+    def _dollar(self, quoted: bool) -> int:
+        """`$NAME` or `${NAME}`: its value when set, else as written; a `$`
+        before anything else that is not a name is kept, and any other
+        expansion cannot be known."""
+        rest = self.text[self.at + 1:]
+        name, length = _parameter(rest)
+        if name is None:
+            return self._bare_dollar(rest)
+        end = self.at + 1 + length
+        value = os.environ.get(name)
+        if value is not None and not quoted and set(value) & set(" \t\n*?["):
+            raise _Unreadable("an expansion the shell splits or globs")
+        self._add(self.text[self.at:end] if value is None else value)
+        return end
+
+    def _bare_dollar(self, rest: str) -> int:
+        if rest[:1] and (rest[:1].isdigit() or rest[:1] in "(@*#?$!-"):
+            raise _Unreadable("$" + rest[:1])
+        self._add("$")
+        return self.at + 1
+
+    def _add(self, text: str) -> None:
+        self.word = (self.word or "") + text
+
+    def _end_word(self) -> None:
+        if self.word is not None:
+            self.found.append((False, self.word))
+            self.word = None
 
 
 def _program(words: "list[str]") -> "list[str]":
@@ -165,16 +330,18 @@ def _taken(name: str, option: str, value: "list[str]", first: bool) -> "int | st
     if name in SHELLS:
         return _shell_taken(SHELLS[name], option, value, first)
     if name == "node":
-        return _node_taken(option)
+        return _node_taken(option, value)
     return _python_taken(option, value)
 
 
-def _node_taken(option: str) -> "int | None":
+def _node_taken(option: str, value: "list[str]") -> "int | None":
     """Node's OPTION: one of `_NODE_LONG`, a value attached with `=` to one
-    that takes it (`--require=x`)."""
+    that takes it (`--require=x`); one that takes the next word refuses
+    `--` (VALUE) as it, and runs nothing."""
     if option.startswith("--") and "=" in option:
         return 0 if _NODE_LONG.get(option.split("=", 1)[0]) == 1 else None
-    return _NODE_LONG.get(option)
+    taken = _NODE_LONG.get(option)
+    return None if taken == 1 and value[:1] == ["--"] else taken
 
 
 def _shell_taken(shell: _Shell, option: str, value: "list[str]", first: bool) -> "int | str | None":

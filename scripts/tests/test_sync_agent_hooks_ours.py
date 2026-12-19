@@ -6,9 +6,10 @@ read with its own option table: test_sync_agent_hooks_shells) the script
 it is handed, a shell's `-c` string read the same way (an option cluster that
 holds `c`, such as `-lc` or `-ec`, is `-c`; after `-s` the shell reads
 standard input and the next words are its arguments, so no file is
-executed) — is normalised as the
-shell would find it (quotes, `~`, `$HOME`, `${HOME}`, `..`, a symlink) and
-must resolve into the tree. A path that is only passed as an argument is
+executed) — is read as its program receives it (quotes removed; `~`,
+`$HOME` and `${HOME}` expanded where the shell expands them, never inside
+single quotes: test_sync_agent_hooks_words) and must resolve into the tree
+(`..`, a symlink). A path that is only passed as an argument is
 never ours: the user's handler that reads `<tree>/my-notes.json` stays
 registered, and so does the file. One parse serves `is_ours`,
 `registered_scripts`, `--check` and `--uninstall`, so what an uninstall

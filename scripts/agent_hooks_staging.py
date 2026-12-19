@@ -11,9 +11,11 @@ holds (`held`). Every undo step goes through one checked helper
 (`removed`): what it cannot remove is named, never ignored. The installer
 owns the host trees and the composed library, so the build takes the
 function that stages one host (`build`) from it; this module imports only
-the client table, the failure type, that helper and the commit mark
-(`Commit`, which `HeldCommit` holds Ctrl-C off) from the registry module. It ships beside the installer (in a checkout, the source bundle and
-the packaged wizard alike: `BUNDLED_RESOURCES`).
+the client table, the failure type, that helper and the commit point
+(`Commit`, read off the disk: a rename happened if and only if its source
+is gone) from the registry module. It ships beside the installer (in a
+checkout, the source bundle and the packaged wizard alike:
+`BUNDLED_RESOURCES`).
 """
 
 from __future__ import annotations
@@ -156,6 +158,11 @@ def stage_all(
 ) -> "tuple[str | None, Leftovers]":
     """Stage every host of `clients` under `target` with `build`, or say why not.
 
+    Once `target` is made, the run holds an exclusive lock on it (`held`)
+    until the trees are in place, so two runs staging one `target` never
+    interleave: the second waits, then checks `target` again and refuses
+    it when the first staged there (`stage_refusal`).
+
     The trees are built in a hidden directory inside `target` (created
     first when it is new) and moved into place only once every host is
     staged: the moves never leave `target`'s filesystem, so a `target` that
@@ -170,7 +177,7 @@ def stage_all(
     (COMMIT's rename): past it, nothing is undone and a Ctrl-C is raised
     as it is, for the caller's `past_commit`.
     """
-    commit = commit if commit is not None else HeldCommit()
+    commit = commit if commit is not None else RunCommit()
     found = _listing(target)
     created = missing_directories(target)
     # The tree being built or moved, as the user will find it in `target`,
@@ -178,17 +185,38 @@ def stage_all(
     state: dict = {"writing": target, "staging": None, "stuck": []}
     try:
         target.mkdir(parents=True, exist_ok=True)
-        state["staging"] = Path(tempfile.mkdtemp(prefix=".staging-", dir=target))
-        commit.pending.append(state["staging"])
-        for client in clients:
-            state["writing"] = target / HOST_DIRS[client]
-            build(client, state["staging"] / HOST_DIRS[client])
-        _move_into_place(target, [HOST_DIRS[client] for client in clients], state, commit)
+        with held([target], exclusive=True):
+            refusal = stage_refusal(str(target))
+            if refusal is not None:  # another run staged `target` while this one waited
+                _remove_directories(created)
+                return refused_stage(refusal), []
+            _stage_in(target, clients, build, state, commit)
     except BaseException as exc:
         if commit.done:
             raise
         return _stage_failed(exc, target, found, created, state), []
     return None, commit.cleanup([state["staging"]])
+
+
+def _stage_in(
+    target: Path, clients: "tuple[str, ...]", build: "Callable[[str, Path], None]", state: dict, commit: Commit
+) -> None:
+    """Build every host of CLIENTS in a new staging directory in TARGET,
+    then move each into place (`_move_into_place`)."""
+    state["staging"] = Path(tempfile.mkdtemp(prefix=".staging-", dir=target))
+    commit.pending.append(state["staging"])
+    for client in clients:
+        state["writing"] = target / HOST_DIRS[client]
+        build(client, state["staging"] / HOST_DIRS[client])
+    _move_into_place(target, [HOST_DIRS[client] for client in clients], state, commit)
+
+
+def refused_stage(refusal: str) -> str:
+    """What `--stage` says when REFUSAL keeps it from writing anything."""
+    return (
+        f"{refusal}: --stage builds a new tree and replaces nothing. "
+        'Give it a directory of its own, e.g. --stage "$(mktemp -d)".'
+    )
 
 
 def _stage_failed(exc: BaseException, target: Path, found: "list[str] | None", created: "list[Path]", state: dict) -> str:
@@ -238,16 +266,17 @@ def replace_tree(
     `target` (or what `then` named) and whether the put-back worked; when
     it did not, every path it left is named (the replaced tree is kept
     beside `target` for recovery), with the error that stopped it. A
-    Ctrl-C is raised again as `Interrupted`: rolled back, or left part way
-    with every path the put-back left. Once COMMIT (the write `then` makes)
-    is done, nothing is put back: a Ctrl-C is `Interrupted("done")`, naming
+    Ctrl-C is raised again as `Interrupted`: rolled back (the tree it
+    replaced put back), unchanged (there was none, and nothing is left), or
+    left part way with every path the put-back left. Once COMMIT (the
+    write `then` makes; its rename's source gone) is done, nothing is put back: a Ctrl-C is `Interrupted("done")`, naming
     every path still to remove (the replaced tree among them).
 
     Returns:
         What could not be removed once the new tree was in place (the tree
         it replaced, and what `then` returns): the write itself stands.
     """
-    commit = commit if commit is not None else HeldCommit()
+    commit = commit if commit is not None else RunCommit()
     swap = _Swap(target, os.path.lexists(target), missing_directories(target.parent))
     commit.pending.append(swap.previous)
     try:
@@ -255,7 +284,7 @@ def replace_tree(
     except BaseException as exc:
         _raise_if_committed(exc, commit)
         stuck, put_back = _undo_swap(swap)
-        failed = _as_write_failure(exc, target, put_back, stuck)
+        failed = _as_write_failure(exc, swap, put_back, stuck)
         if failed is None:
             _raise_interrupted(exc, put_back, stuck, swap)
         raise failed from (exc.__cause__ if isinstance(exc, WriteFailed) else exc)
@@ -322,13 +351,15 @@ def _missing(swap: _Swap) -> "list[Path]":
 
 
 def _raise_interrupted(exc: BaseException, put_back: "PutBack", stuck: Leftovers, swap: _Swap) -> None:
-    """Raise EXC again; a Ctrl-C as `Interrupted`, rolled back or left part
-    way with the paths the put-back left (`_put_back`, STUCK) and what is
-    missing."""
+    """Raise EXC again; a Ctrl-C as `Interrupted`: left part way with the
+    paths the put-back left (`_put_back`, STUCK) and what is missing;
+    rolled back once the tree it replaced is put back; unchanged when there
+    was none, and nothing is left."""
     if not isinstance(exc, KeyboardInterrupt):
         raise exc
     left, missing = [path for path, _error in stuck] + put_back[0], _missing(swap)
-    raise Interrupted("left" if left or missing else "undone", left, missing=missing) from None
+    standing = "left" if left or missing else "undone" if swap.existed else "unchanged"
+    raise Interrupted(standing, left, missing=missing) from None
 
 
 def removed_after_commit(paths: "list[Path]", left: Leftovers = ()) -> Leftovers:
@@ -342,33 +373,12 @@ def removed_after_commit(paths: "list[Path]", left: Leftovers = ()) -> Leftovers
         raise Interrupted("done", _present(paths) + [path for path, _error in left]) from None
 
 
-class HeldCommit(Commit):
-    """The installer's commit point: Ctrl-C is held off (POSIX) from just
-    before the rename until the write is marked done, so the two go
-    together, and a Ctrl-C in the cleanup says the write stands
-    (`removed_after_commit`). Windows cannot hold it off: a Ctrl-C in the
-    few instructions between the rename returning and the mark is read as
-    before the commit."""
-
-    def rename(self, source: Path, target: Path) -> None:
-        if not _CAN_HOLD:
-            return super().rename(source, target)
-        # Read the mask before blocking: a Ctrl-C already on its way is
-        # raised inside the `try`, and the mask is always put back.
-        mask = signal.pthread_sigmask(signal.SIG_BLOCK, ())
-        try:
-            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
-            super().rename(source, target)
-        finally:
-            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-        return None
+class RunCommit(Commit):
+    """The installer's commit point (`Commit`, read off the disk): a Ctrl-C
+    in the cleanup once the write stands says so (`removed_after_commit`)."""
 
     def cleanup(self, paths: "list[Path]") -> Leftovers:
         return removed_after_commit(paths)
-
-
-#: Whether this platform can hold Ctrl-C off a rename (not Windows).
-_CAN_HOLD = hasattr(signal, "pthread_sigmask")
 
 
 def uninstall_standing(hook_files: "list[Path]", changed: bool) -> str:
@@ -401,16 +411,22 @@ def past_commit(commit: Commit, standing: "str | Callable[[], str]" = "done") ->
 PutBack = "tuple[list[Path], tuple[BaseException, Path] | None]"
 
 
-def _as_write_failure(exc: BaseException, target: Path, put_back: PutBack, stuck: Leftovers) -> "WriteFailed | None":
+def _as_write_failure(exc: BaseException, swap: "_Swap", put_back: PutBack, stuck: Leftovers) -> "WriteFailed | None":
     """EXC as the `WriteFailed` it reports, now that the undo is known:
     undone only when it, the staging tree's removal (STUCK) and what `then`
-    raised all were."""
+    raised all were, and unchanged when it was undone with no tree there
+    before (nothing was put back: "rolled back" names a tree put back)."""
     leftovers, restore = put_back
     paths = [path for path, _error in stuck] + leftovers
     undoing = [(error, path) for path, error in stuck] + ([restore] if restore is not None else [])
     if isinstance(exc, WriteFailed):
-        return WriteFailed(exc.path, exc.undone, exc.leftovers + tuple(paths), exc.restores + tuple(undoing))
-    return WriteFailed(target, True, paths, undoing) if isinstance(exc, OSError) else None
+        failed = WriteFailed(exc.path, exc.undone, exc.leftovers + tuple(paths), exc.restores + tuple(undoing))
+    elif isinstance(exc, OSError):
+        failed = WriteFailed(swap.target, True, paths, undoing)
+    else:
+        return None
+    failed.unchanged = failed.undone and not swap.existed
+    return failed
 
 
 def _put_back(target: Path, previous: Path, swapped: bool, existed: bool, created: "list[Path]") -> PutBack:
@@ -484,20 +500,19 @@ def _move_into_place(target: Path, host_dirs: "list[str]", state: dict, commit: 
     """Move each staged tree into `target`, the last by COMMIT's rename (the
     stage's commit point), undoing the moves if one fails or is interrupted
     before it (what cannot be removed goes to `state["stuck"]`).
-    `state["writing"]` is kept on the tree being moved. Each destination
-    (none is there: `stage_all` refuses a DIR holding one) is recorded
-    before its rename, so the undo covers a rename that returned before the
-    mark (a Ctrl-C there, where it cannot be held off); the undo, `removed`,
-    acts only on a recorded path that is there."""
-    moved = []
+    `state["writing"]` is kept on the tree being moved. A move happened if
+    and only if its staged source is gone, so the undo removes exactly the
+    trees this run moved, whatever stopped it: a rename that returned just
+    before a Ctrl-C is undone, and a destination another run put there
+    first (the rename refused it) is never touched."""
     try:
         for index, host_dir in enumerate(host_dirs, 1):
             state["writing"] = target / host_dir
-            moved.append(state["writing"])
             (commit.rename if index == len(host_dirs) else os.replace)(state["staging"] / host_dir, state["writing"])
     except BaseException:
         if not commit.done:
-            state["stuck"] += removed(moved)
+            moved = [host_dir for host_dir in host_dirs if not os.path.lexists(state["staging"] / host_dir)]
+            state["stuck"] += removed(target / host_dir for host_dir in moved)
         raise
 
 

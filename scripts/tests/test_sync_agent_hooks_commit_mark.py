@@ -1,15 +1,14 @@
-"""A write stands once its last rename returns, and the run says so.
+"""A write stands once its last rename happened, and the run says so.
 
-The status a Ctrl-C reports is read off the write's commit mark, set as the
-rename that commits it returns, never off where the code stood. A Ctrl-C
-that lands as that rename completes, or in the check that follows it (the
-registry symlink guard), says the write is done: an install is installed
-(never rolled back, the registry never left naming a tree put back), an
-uninstall whose registry is stripped is left part way naming every hook
-file it left, and a stage is staged. On POSIX the Ctrl-C is held off from
-just before the rename until the mark is set, so the two go together: the
-signal tests send a real SIGINT as the rename returns, in process and on
-the command line.
+The status a Ctrl-C reports is read off the disk (the rename that commits
+the write happened once its source is gone), never off where the code
+stood, and nothing holds Ctrl-C off. A Ctrl-C that lands as that rename
+completes, or in the check that follows it (the registry symlink guard),
+says the write is done: an install is installed (never rolled back, the
+registry never left naming a tree put back), an uninstall whose registry
+is stripped is left part way naming every hook file it left, and a stage
+is staged. The signal tests send a real SIGINT as the rename returns, in
+process and on the command line.
 """
 
 from __future__ import annotations
@@ -201,8 +200,8 @@ class AStageAtItsCommitMarkIsStaged(_AtTheMark):
 
 #: Run the installer as `python3 sync-agent-hooks.py ARGV` would, napping
 #: where AT says once the registry rename returned: inside the symlink
-#: guard (a nap the SIGINT ends), or right after the rename (a short nap it
-#: lands in, as a Ctrl-C that lands while the rename completes).
+#: guard, or right after the rename (as a Ctrl-C that lands while the
+#: rename completes); the SIGINT ends the nap.
 _NAPPING = textwrap.dedent(
     """
     import os, pathlib, runpy, sys, time, traceback
@@ -236,8 +235,8 @@ class ARealSigintAtTheCommitMarkOnTheCommandLine(unittest.TestCase):
     def setUp(self) -> None:
         if shutil.which("jq") is None:
             self.skipTest("jq is not installed: every install is refused for it")
-        if not hasattr(signal, "pthread_sigmask"):
-            self.skipTest("Ctrl-C cannot be held off a rename here (Windows)")
+        if os.name == "nt":
+            self.skipTest("no SIGINT can be sent to another process here (Windows)")
         self.home = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.home)
         self.registry = self.home / ".codex" / "hooks.json"

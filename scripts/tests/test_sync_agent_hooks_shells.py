@@ -7,7 +7,9 @@ in another. In zsh `-O`/`+O` is a flag (CORRECT_ALL), not bash's `shopt`
 name, so `zsh -O ~/mine.zsh <tree>/x.sh` runs only `~/mine.zsh`, and `-b`
 ends the options. A long option is bash's alone, and only before its short
 ones. A valued option takes only a word the interpreter accepts (`-o
-pipefail` in bash and zsh, not in dash). Anything else is not ours.
+pipefail` in bash and zsh, not in dash; node refuses `--` as a value).
+dash's `-l` is not known: a login shell reads the profile files first,
+which can stop it before the script (`-lu`). Anything else is not ours.
 
 The pinned rules hold without any interpreter. The differential runs every
 generated form through the interpreters installed here — bash, sh, dash,
@@ -23,6 +25,7 @@ import string
 import subprocess
 import sys
 import unittest
+from pathlib import Path
 
 from scripts.tests.test_sync_agent_hooks_rollback import _Run
 
@@ -42,10 +45,16 @@ PINNED = {
     "bash -O extglob {T}/t.sh": True, "bash -O {U}/u.sh {T}/t.sh": False, "bash +O {U}/u.sh {T}/t.sh": False,
     "bash -o {U}/u.sh {T}/t.sh": False, "bash -o bogus {T}/t.sh": False, "bash -e --login {T}/t.sh": False,
     "bash --login -e {T}/t.sh": True, "bash --rcfile={U}/u.sh {T}/t.sh": False,
-    # sh and dash: POSIX letters, no long option, no pipefail.
+    # sh and dash: dash's letters, not -l (a login shell's profile can stop it: -lu), no long option, no pipefail.
     "sh -o pipefail {T}/t.sh": False, "sh -o errexit {T}/t.sh": True, "sh --login {T}/t.sh": False,
     "sh -h {T}/t.sh": False, "sh -O extglob {T}/t.sh": False, "sh -ec '{T}/t.sh'": True,
     "dash -e {T}/t.sh": True, "dash -c '{T}/t.sh'": True, "dash -k {T}/t.sh": False,
+    "sh -lu {T}/t.sh": False, "dash -l {T}/t.sh": False, "dash -lo nounset {T}/t.sh": False,
+    # an empty command string runs nothing, and the script after it is its $0.
+    "bash -c '' {T}/t.sh": False, "sh -c '' {T}/t.sh": False, "zsh -c '' {T}/t.sh": False,
+    # node: an option that takes a value refuses `--` as it, and runs nothing.
+    "node -r -- {T}/t.js": False, "node --require -- {T}/t.js": False, "node --env-file -- {T}/t.js": False,
+    "node -C -- {T}/t.js": False, "node --no-warnings -- {T}/t.js": True,
     # python: -x skips the script's first line; a long option takes a value it accepts.
     "python3 -x {T}/t.py": False, "python3 --check-hash-based-pycs {U}/u.py {T}/t.py": False,
     "python3 --check-hash-based-pycs always {T}/t.py": True,
@@ -65,8 +74,10 @@ def _shell_forms(shell: str) -> "list[str]":
                   f"{shell} {name}={{U}}/u.sh {{T}}/t.sh", f"{shell} -e {name} {{T}}/t.sh"]
     for name in ("pipefail", "errexit", "noclobber", "posix", "noexec", "extglob", "bogus", "{U}/u.sh"):
         forms += [f"{shell} {sign}{letter} {name} {{T}}/t.sh" for sign in "-+" for letter in "oO"]
+    forms += [f"{shell} -{pair} {{T}}/t.sh" for pair in ("lu", "ul", "lx", "xl", "ux", "xu")]
     return forms + [f"{shell} -- {{T}}/t.sh", f"{shell} - {{T}}/t.sh", f"{shell} -c {{T}}/t.sh",
-                    f"{shell} -ec {{T}}/t.sh", f"{shell} -c -e {{T}}/t.sh", f"{shell} -- -e {{T}}/t.sh"]
+                    f"{shell} -ec {{T}}/t.sh", f"{shell} -c -e {{T}}/t.sh", f"{shell} -- -e {{T}}/t.sh",
+                    f"{shell} -c '' {{T}}/t.sh", f"{shell} -lo nounset {{T}}/t.sh"]
 
 
 def _python_forms() -> "list[str]":
@@ -84,7 +95,8 @@ def _node_forms() -> "list[str]":
     forms = []
     for name in ("-r", "--require", "--import", "--loader", "--title", "--env-file", "--redirect-warnings", "-C",
                  "--no-warnings", "--enable-source-maps", "--inspect", "-e", "-p", "-c", "-i", "-v", "-h"):
-        forms += [f"node {name} {{U}}/u.js {{T}}/t.js", f"node {name} {{T}}/t.js", f"node {name}={{U}}/u.js {{T}}/t.js"]
+        forms += [f"node {name} {{U}}/u.js {{T}}/t.js", f"node {name} {{T}}/t.js", f"node {name}={{U}}/u.js {{T}}/t.js",
+                  f"node {name} -- {{T}}/t.js"]
     return forms + ["node -- {T}/t.js", "node - {T}/t.js", "node --no-warnings -- {T}/t.js"]
 
 
@@ -154,6 +166,22 @@ class ADifferentialAgainstTheRealInterpreters(_Interpreters):
                 wrong = [(command, sorted(ran)) for command in ours if "t" not in (ran := self.ran(command))]
                 self.assertEqual(wrong, [], "named ours, and the tree's file did not run")
                 self.assertGreater(len(ours), 3, "some forms are ours: the check is not vacuous")
+
+
+class CIRunsTheDifferentialUnderEveryShell(unittest.TestCase):
+    """The guard job installs zsh before it runs the suites, so the zsh
+    differential runs in CI instead of being skipped there."""
+
+    def test_the_script_gates_job_installs_zsh_before_the_suites(self) -> None:
+        import yaml
+
+        workflow = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "gate-contracts.yml"
+        steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["script-gates"]["steps"]
+        runs = [step.get("run", "") for step in steps]
+        installs = [index for index, run in enumerate(runs) if "apt-get install" in run and " zsh" in run]
+        suites = [index for index, run in enumerate(runs) if "unittest discover -s scripts/tests" in run]
+        self.assertTrue(installs, "no step installs zsh")
+        self.assertTrue(suites and installs[0] < suites[0], "zsh is installed after the suites run")
 
 
 if __name__ == "__main__":

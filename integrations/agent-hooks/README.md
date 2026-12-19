@@ -163,50 +163,62 @@ hook tree: the program (past `VAR=value` and `env`), or the script `sh`,
 before it is one that interpreter's own table knows, with the words it takes
 (`-o pipefail`, `--rcfile <file>`, `node -r <module>`, `--env-file <file>`,
 `-W ignore`; a shell's `-c` string, `-lc` or `-ec` alike, read as a command
-of its own), found as the shell finds it (`~`, `$HOME`, `${HOME}`, quotes,
-`..`, a symbolic link). Each table holds only options checked against that
+of its own). Each table holds only options checked against that
 interpreter, by running it: bash, dash (as `sh` and `dash`), zsh, Python 3
-and Node.js. The shells differ, and each is read as itself: `-o` takes only a
-name that shell accepts, and bash's `-O` only a `shopt` name; bash's long
-options count only before its first short one; zsh's `-O` is a flag of its
-own (`zsh -O ~/u.zsh <tree>/x.sh` runs `~/u.zsh`), and its `-b` is not
-known. A command with an option its table does not know, or one after which
-no script file runs (a shell's `-s` or `-n`, `python -m`, `python -x`,
-`node -e`, `--version`), is not ours. A path a command only hands to another program
+and Node.js. The shells differ, and each is read as itself: `-o` takes only
+one of the names its table lists (a subset of those the shell accepts), and
+bash's `-O` only one of the `shopt` names it lists; bash's long options count
+only before its first short one; dash's `-l` is not known (a login shell
+reads the profile files first, and they can stop it: `sh -lu`); zsh's `-O`
+is a flag of its own (`zsh -O ~/u.zsh <tree>/x.sh` runs `~/u.zsh`), and its
+`-b` is not known. A command with an option its table does not know, or one
+after which no script file runs (a shell's `-s`, `-n` or `-c ''`, `python
+-m`, `python -x`, `node -e`, `node -r --`, `--version`), is not ours.
+
+A command is split as the shell splits it: `;`, `&&`, `|`, `(` or a newline
+is an operator only as operator characters, so a quoted `';'` or an empty
+`''` is a word (`~/u.sh '' <tree>/stop.sh` runs your script, and is kept),
+and a command whose words cannot be known without running it (an
+unterminated quote, `$(...)`) is not ours. Each word is read as the program
+receives it, the inverse of how the installer writes it: `~`, `$HOME` and
+`${HOME}` are expanded where the shell expands them, never inside single
+quotes, so what the installer writes is read back as its own whatever HOME
+holds (`$USER`, a quote, a space). Paths then resolve as the shell finds them
+(`..`, a symbolic link). A path a command only hands to another program
 (`cat ~/.codex/hooks/velesdb-memory/notes.json`, `bash --rcfile
 <tree>/x ~/mine.sh`) or redirects to is never ours: `--uninstall` leaves that
 handler and that file where they are, and names the file.
 
 Two runs never interleave: a run that writes takes an exclusive `flock` on
-HOME (and on a client root outside it), a check a shared one, and a run that
-finds the lock held says `waiting for another run of sync-agent-hooks` and
-waits. Ctrl-C at any point releases what the run locked and exits 130 with one
-line, never a traceback. A write stands once its last rename returns (the
-registry's, or `--stage`'s last tree): the run marks it so as the rename
-returns, with Ctrl-C held off from just before the rename until it is
-marked. Before a client's write stands it is put back (an uninstall's
-removals are not) and the line says `interrupted; nothing changed`, or where
-each client stands; once it stands, a Ctrl-C anywhere after it — its
-cleanup, its report — says the client is done (an uninstall whose hook
-files are not all gone yet, left part way) and names every path left behind,
-every hook file an interrupted uninstall left included, and a second Ctrl-C
-while a write is put back names what it left and what is missing. **On
-Windows, which cannot hold Ctrl-C off**, one that lands in the few Python
-instructions between the rename returning and the run marking it is read as
-before it, and the write is put back, though the registry was written. A
-first install then says `interrupted; left part way: codex (left behind:
-~/.codex)`: its registry holds the new entries, naming a tree the put-back
-removed. A re-install says `interrupted; rolled back: codex`: the tree it
-replaced is put back, and its registry holds the new entries, which name that
-tree. An uninstall says `interrupted; nothing changed` with its registry
-stripped and every hook file still there. Run the same command again.
-`--stage` says `interrupted; nothing changed`, and it is so: each move is
-recorded before its rename, so the undo removes the tree moved last too. **On Windows,
-which has no `flock`, runs are not locked against each other**: do not run
-two at once there. Nothing is said about it on each run; `not locked:
-<reason> (<path>)` is said only when a lock that should have worked cannot be
-taken (a directory that cannot be opened, `flock` refused by a network
-filesystem), and the run goes on unlocked.
+HOME (and on a client root outside it), a check a shared one, and `--stage
+DIR` an exclusive one on `DIR` once it is made, checking it again under the
+lock (a second run staging the same `DIR` waits, then refuses it: `<DIR>
+already holds claude-code, codex, windsurf, devin`). A run that finds the
+lock held says `waiting for another run of sync-agent-hooks` and waits.
+Ctrl-C at any point releases what the run locked and exits 130 with one
+line, never a traceback. What it says is read off the disk, the same way on
+every platform, and nothing holds Ctrl-C off: a rename happened if and only
+if its source is gone, and a write stands once its last rename happened (the
+registry's, its staging file gone; `--stage`'s last tree, its staged tree
+gone). Before a client's write stands it is put back (an uninstall's
+removals are not): a first install says `interrupted; nothing changed`,
+whatever the client's directory held, HOME as it was; `rolled back` is said
+only once a tree an install replaced is put back (`interrupted; rolled back:
+codex`), and of several clients one with nothing to put back is `unchanged`.
+A stage stopped before its last move removes every tree it moved, and only
+those, and says `interrupted; nothing changed`. Once a write stands, a
+Ctrl-C anywhere after it — the rename completing, its cleanup, its report —
+says the client is done (`interrupted; installed: codex`, `interrupted;
+staged: ...`; an uninstall whose hook files are not all gone yet, left part
+way) and names every path left behind, every hook file an interrupted
+uninstall left included, and a second Ctrl-C while a write is put back
+names what it left and what is missing. **On Windows, which has no `flock`,
+runs are not locked against each other**: do not run two at once there (two
+runs staging one `DIR` can both write in it; the one whose move finds the
+other's tree removes only its own). Nothing is said about it on each run;
+`not locked: <reason> (<path>)` is said only when a lock that should have
+worked cannot be taken (a directory that cannot be opened, `flock` refused
+by a network filesystem), and the run goes on unlocked.
 
 An installed copy that drifts from this repository is the failure mode this
 exists for: the hooks a session runs live outside any repository, and measured
