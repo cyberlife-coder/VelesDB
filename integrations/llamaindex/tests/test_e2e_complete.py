@@ -38,6 +38,20 @@ def generate_embedding(seed: int, dim: int = 128) -> list[float]:
     return vec.tolist()
 
 
+def metric_embedding(seed: int, metric: str, dim: int = 128) -> list[float]:
+    """Generate a deterministic embedding the metric can tell apart.
+
+    Hamming counts the components that fall on opposite sides of 0.5. Every
+    component of a unit-norm Gaussian vector sits below it, so all such
+    vectors share one code and lie at distance 0 from each other; the ranking
+    would then be the tie order alone. Hamming gets the sign pattern as 0/1.
+    """
+    vec = generate_embedding(seed, dim)
+    if metric == "hamming":
+        return [1.0 if x > 0 else 0.0 for x in vec]
+    return vec
+
+
 @pytest.fixture
 def temp_store():
     """Create a temporary VelesDB VectorStore."""
@@ -200,18 +214,18 @@ class TestDistanceMetricsE2E:
             )
             
             nodes = [
-                TextNode(text=f"Test {i}", id_=f"n_{i}", embedding=generate_embedding(i, 64))
+                TextNode(text=f"Test {i}", id_=f"n_{i}", embedding=metric_embedding(i, metric, 64))
                 for i in range(5)
             ]
             store.add(nodes)
             
             query = VectorStoreQuery(
-                query_embedding=generate_embedding(2, 64),
+                query_embedding=metric_embedding(2, metric, 64),
                 similarity_top_k=3,
             )
             results = store.query(query)
             assert len(results.nodes) == 3
-            # query embedding is generate_embedding(2, 64), identical to n_2's
+            # query embedding is metric_embedding(2, metric, 64), identical to n_2's
             # stored vector -> n_2 must appear in top-3 under any valid metric
             assert any(n.id_ == "n_2" for n in results.nodes)
         finally:
