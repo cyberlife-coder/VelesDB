@@ -40,6 +40,7 @@ impl Collection {
     ///
     /// Returns an error if storage fails.
     pub fn store_node_payload(&self, node_id: u64, payload: &Value) -> Result<()> {
+        let _alive = self.alive()?;
         self.store_node_payloads(&[(node_id, payload)])
     }
 
@@ -65,6 +66,7 @@ impl Collection {
     /// batch commits nothing — the prefix before the offending entry is not
     /// left behind, which is what the per-node loop did.
     pub fn store_node_payloads(&self, entries: &[(u64, &Value)]) -> Result<()> {
+        let _alive = self.alive()?;
         if entries.is_empty() {
             return Ok(());
         }

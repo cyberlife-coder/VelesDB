@@ -149,8 +149,10 @@ impl WalTail<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Index`] if the file cannot be opened, or was
-    /// created and its directory could not be synced; and the errors of
+    /// Returns [`Error::CollectionDropped`], with no file opened or
+    /// created, once the appender's collection was dropped
+    /// ([`Self::alive`]); [`Error::Index`] if the file cannot be opened, or
+    /// was created and its directory could not be synced; and the errors of
     /// [`Self::append`].
     pub(crate) fn append_to(
         &mut self,
@@ -158,6 +160,9 @@ impl WalTail<'_> {
         context: &str,
         write: impl FnOnce(&mut BufWriter<std::fs::File>) -> Result<()>,
     ) -> Result<u64> {
+        // Before the file is opened, or created: a dropped collection's
+        // directory gets no file from it.
+        let _alive = self.alive()?;
         let file = self
             .open_for_append(wal_path, context)
             .map_err(|e| Error::Index(format!("{context} open: {e}")))?;
@@ -244,6 +249,7 @@ impl WalTail<'_> {
         context: &str,
         write: impl FnOnce(&mut BufWriter<std::fs::File>) -> Result<()>,
     ) -> Result<u64> {
+        let _alive = self.alive()?;
         self.restore(wal_path, context)?;
         let start = w
             .get_ref()
@@ -276,7 +282,7 @@ impl WalTail<'_> {
     /// length or its header.
     ///
     /// A file whose collection was dropped refuses every append
-    /// ([`Self::refuse_if_dropped`]).
+    /// ([`Self::alive`]).
     ///
     /// # Errors
     ///
@@ -284,7 +290,7 @@ impl WalTail<'_> {
     /// truncation, its fsync or the directory sync still fails;
     /// [`Error::CollectionDropped`] once its collection was dropped.
     pub(crate) fn restore(&mut self, wal_path: &Path, context: &str) -> Result<()> {
-        self.refuse_if_dropped(wal_path)?;
+        let _alive = self.alive()?;
         let key = self.tail.key(wal_path);
         let Some(unsettled) = self.tail.unsettled.get_mut(&key) else {
             return Ok(());
@@ -350,14 +356,14 @@ impl WalTail<'_> {
     /// entries before this length ([`Self::keep_after`]).
     ///
     /// A file whose collection was dropped is not read: what a flush would
-    /// take from it is the new collection's ([`Self::refuse_if_dropped`]).
+    /// take from it is the new collection's ([`Self::alive`]).
     ///
     /// # Errors
     ///
     /// Returns [`Error::Index`] if the file's length cannot be read;
     /// [`Error::CollectionDropped`] if its collection was dropped.
     pub(crate) fn acknowledged_len(&self, wal_path: &Path, context: &str) -> Result<u64> {
-        self.refuse_if_dropped(wal_path)?;
+        let _alive = self.alive()?;
         let len = match std::fs::metadata(wal_path) {
             Ok(metadata) => metadata.len(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
@@ -390,7 +396,7 @@ impl WalTail<'_> {
     ///
     /// Returns [`Error::Index`] if the file cannot be read, emptied or
     /// replaced; [`Error::CollectionDropped`] if its collection was dropped
-    /// ([`Self::refuse_if_dropped`]).
+    /// ([`Self::alive`]).
     pub(crate) fn keep_after(
         &mut self,
         wal_path: &Path,
@@ -398,18 +404,14 @@ impl WalTail<'_> {
         head: &[u8],
         context: &str,
     ) -> Result<()> {
+        let _alive = self.alive()?;
         let end = self.acknowledged_len(wal_path, context)?;
         if end <= covered && head.is_empty() {
             wal_truncate(wal_path, context)?;
             self.emptied(wal_path);
             return Ok(());
         }
-        let data = std::fs::read(wal_path)
-            .or_else(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => Ok(Vec::new()),
-                _ => Err(e),
-            })
-            .map_err(|e| Error::Index(format!("{context} read: {e}")))?;
+        let data = read_or_empty(wal_path, context)?;
         let kept = kept_range(data.len(), covered, end);
         let mut bytes = Vec::with_capacity(head.len() + kept.len());
         bytes.extend_from_slice(head);
@@ -449,6 +451,15 @@ impl WalTail<'_> {
     pub(crate) fn replaced(&mut self, wal_path: &Path) {
         let key = self.tail.key(wal_path);
         self.tail.unsettled.remove(&key);
+    }
+}
+
+/// The bytes of the file at `wal_path`; none when there is no file.
+fn read_or_empty(wal_path: &Path, context: &str) -> Result<Vec<u8>> {
+    match std::fs::read(wal_path) {
+        Ok(data) => Ok(data),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(Error::Index(format!("{context} read: {e}"))),
     }
 }
 

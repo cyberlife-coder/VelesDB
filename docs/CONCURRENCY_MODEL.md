@@ -69,7 +69,7 @@ registry update:
 |-----------|-----------------------------------|
 | lazy open | a second look at the registries … the registry insert |
 | create | the name check (registries, then disk) … the registry insert |
-| delete | the registry check … the directory removed (or, for a collection that cannot be opened, moved aside), the registry entries removed and the directory's claim given back |
+| delete | the registry check … the directory's life ended (the writes in it left; see "A handle kept across a delete"), the directory removed (or, for a collection that cannot be opened, moved aside), the registry entries removed and the directory's claim given back |
 | load | the registry check … the registry insert |
 
 The second of two such operations on one name waits, then acts on what the
@@ -444,6 +444,7 @@ taken with no other collection lock held).
 
 | Position | Lock | Notes |
 |----------|------|-------|
+| 0 | `life` (the directory gate, `index/dir_life.rs`) | Entered by every write before every other lock of the collection, and held for the whole write; reentrant on the thread that is in. See "A handle kept across a delete" |
 | 1 | `config` | Taken with no other collection lock held (`lock_audit::ConfigLock`) |
 | 1a | `text_wal` | BM25 WAL append and apply against the BM25 snapshot; see below |
 | 1b | `payload_mirror` | Held while taking 2 and 3 during the lazy build |
@@ -938,6 +939,48 @@ holds B. That takes two rewrites of one id inside one merge, the last back
 to the copied vector; until the id's next write, a search reaches it at B
 while storage holds A. A per-entry write sequence would close it; it is
 not kept.
+
+### A handle kept across a delete: the directory gate
+
+A collection handle — a `Collection`, each wrapper, `AnyCollection`, and
+every binding object that holds one — outlives the delete of its
+collection: the caller keeps it. Once the delete removed the directory it
+is not the collection's any more, and a create of the name may put a new
+collection there. The handle must not write to it.
+
+Each collection directory has one **life** for the process
+(`index/dir_life.rs`). Every handle opened on the collection, and every
+WAL appender of its directory, holds the one that was current when it was
+opened. A write enters the life before it touches the directory — a file
+it opens or creates by path, a store it writes through, a WAL it appends
+to — and holds what it got until it ends: the check and the write are one
+critical section. A write that calls another write method enters again,
+on its thread, without waiting.
+
+A delete, under the name's lock, ends the life
+(`index::wal_appender::forget_dir`) before it removes the directory: it
+keeps new writes out, waits until the writes in have left, marks the life
+dead and forgets it. A write that entered before the delete completes;
+every write through the handle after it is refused,
+`Error::CollectionDropped` (`VELES-040`) — `BackpressureError::CollectionDropped`
+for a stream insert, `false` for `remove_edge` and `drop_secondary_index` —
+and touches no file. An open of the directory ends the life a previous open
+in the process left, the same way, and gets a new one: a collection
+created again under the name, or a database opened again, is not written
+through a handle of the one before.
+
+Every `pub` method of a collection type enters the life, directly or
+through a method that does, or is declared read-only with its reason:
+`collection/write_gate_tests.rs` fails on a method that does neither.
+`collection/stale_handle_tests.rs` runs each write through a kept handle
+and checks that the new collection's files stay as they were, byte for
+byte, and that a delete waits for a flush in.
+
+**Lock order.** The life is position 0 of the collection-level order: a
+write enters it before it takes any lock of the collection, so a thread
+that waits at it, while a delete ends the life, holds none, and the
+writes in can finish. A delete waits at it under the name's lock; no
+write takes a lock of the database.
 
 ### Locks of two collections: a MATCH reading `@collection`
 

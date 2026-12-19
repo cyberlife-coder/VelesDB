@@ -3652,7 +3652,7 @@
             }
           },
           "409": {
-            "description": "Streaming not configured",
+            "description": "Streaming not configured, or the collection was deleted since it was looked up (VELES-040)",
             "content": {
               "application/json": {
                 "schema": {

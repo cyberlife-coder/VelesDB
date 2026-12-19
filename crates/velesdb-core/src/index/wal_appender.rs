@@ -22,21 +22,21 @@
 //! a file reopened after a restart is settled by the open's replay, which
 //! cuts what it cannot read.
 //!
-//! An appender is also the identity of the collection it was opened for.
-//! A delete of the collection, and a create in its directory, forget the
-//! directory's appenders ([`forget_dir`]): the next writer of the
-//! directory gets new ones, and a handle that kept one of the old — a
-//! `Collection` held across a delete and a create of the same name —
-//! writes nothing more to the files it covered, which are the new
-//! collection's now. Every write it tries is refused, naming why
-//! ([`WalTail::refuse_if_dropped`]).
+//! An appender of a directory holds the directory's life
+//! (`index::dir_life`), as it was when the appender was made: every
+//! operation on a file's tail enters it first, so an append, a cut or a
+//! replacement is refused once the collection was dropped — through an
+//! old appender a handle kept — and runs whole before a delete removes
+//! the directory. A delete of the collection, and a create in its
+//! directory, forget the directory ([`forget_dir`]): its life ends, and
+//! the next writer of the directory gets new appenders, and a new life.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use crate::error::{Error, Result};
+use super::dir_life::{self, Alive, DirLife};
+use crate::error::Result;
 use crate::lock_audit::{Mutex, MutexGuard};
 
 /// Which WALs of a directory an appender covers.
@@ -65,7 +65,7 @@ static REGISTRY: parking_lot::Mutex<BTreeMap<(PathBuf, WalKind), Arc<WalAppender
 /// `dir` is canonicalized; one that cannot be (it is not there yet) is
 /// keyed as given.
 pub(crate) fn appender_for(dir: &Path, kind: WalKind) -> Arc<WalAppender> {
-    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let dir = dir_life::canonical(dir);
     let mut registry = REGISTRY.lock();
     registry.retain(|_, appender| Arc::strong_count(appender) > 1 || !appender.is_settled());
     let appender = Arc::clone(
@@ -78,28 +78,21 @@ pub(crate) fn appender_for(dir: &Path, kind: WalKind) -> Arc<WalAppender> {
 }
 
 /// Forgets what the process remembers of the WALs in `dir`, unsettled
-/// files included: a delete removes the directory's collection, a create
-/// makes a new one there, and no file a fault left in it before is the
-/// new collection's. The next writer of `dir` gets new appenders. An old
-/// one a handle still holds is dropped: every write through it is refused
-/// from here on ([`WalTail::refuse_if_dropped`]), and a write in progress
-/// through it ends before this returns. `dir` is canonicalized as
+/// files included, and ends the directory's life (`index::dir_life`): a
+/// delete removes the directory's collection, a create makes a new one
+/// there, and no file a fault left in it before is the new collection's.
+/// The next writer of `dir` gets new appenders and a new life. A handle
+/// that kept the old life writes nothing more: every write through it is
+/// refused from here on with `Error::CollectionDropped`, and the writes
+/// in through it end before this returns. `dir` is canonicalized as
 /// [`appender_for`] does it, so any spelling of it forgets the one entry.
 pub(crate) fn forget_dir(dir: &Path) {
-    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let mut forgotten = Vec::new();
-    REGISTRY.lock().retain(|(held, _), appender| {
-        let keep = *held != dir;
-        if !keep {
-            forgotten.push(Arc::clone(appender));
-        }
-        keep
-    });
-    for appender in forgotten {
-        appender.dropped.store(true, Ordering::Release);
-        // Taken and released, with no other lock held: a write that
-        // passed its check before the flag was set has ended.
-        drop(appender.tail.lock());
+    let dir = dir_life::canonical(dir);
+    let life = dir_life::registered(&dir);
+    dir_life::forget(&dir);
+    REGISTRY.lock().retain(|(held, _), _| *held != dir);
+    if let Some(life) = life {
+        life.end().confirm();
     }
 }
 
@@ -150,44 +143,36 @@ impl Tail {
 #[derive(Debug)]
 pub(crate) struct WalAppender {
     tail: Mutex<Tail>,
-    /// Set once the directory was forgotten ([`forget_dir`]): its
-    /// collection was deleted, or another created there.
-    dropped: AtomicBool,
+    /// The life of the directory the files are in, for an appender of
+    /// [`appender_for`]: ended when the directory was forgotten
+    /// ([`forget_dir`]).
+    life: Option<Arc<DirLife>>,
 }
 
 impl WalAppender {
-    /// An appender whose files have nothing to settle.
+    /// An appender whose files have nothing to settle, and are in no
+    /// collection's directory.
     pub(crate) const fn new() -> Self {
         Self {
             tail: Mutex::new(Tail {
                 unsettled: BTreeMap::new(),
                 dir: None,
             }),
-            dropped: AtomicBool::new(false),
+            life: None,
         }
     }
 
-    /// The appender of the WALs in the canonical directory `dir`.
-    const fn in_dir(dir: PathBuf) -> Self {
+    /// The appender of the WALs in the canonical directory `dir`, on the
+    /// directory's life.
+    fn in_dir(dir: PathBuf) -> Self {
+        let life = dir_life::life_for(&dir);
         Self {
             tail: Mutex::new(Tail {
                 unsettled: BTreeMap::new(),
                 dir: Some(dir),
             }),
-            dropped: AtomicBool::new(false),
+            life: Some(life),
         }
-    }
-
-    /// [`WalTail::refuse_if_dropped`] without the lock: for a writer of
-    /// the collection directory `dir` that writes no file of this
-    /// appender's, and writes nothing once the collection was dropped.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::CollectionDropped`] naming the collection, once
-    /// dropped.
-    pub(crate) fn refuse_if_dropped(&self, dir: &Path) -> Result<()> {
-        refuse_if(&self.dropped, dir)
     }
 
     /// Whether no file of this appender has anything to settle. Asked by
@@ -201,18 +186,16 @@ impl WalAppender {
     /// appender covers, to cut it, or to empty it.
     #[track_caller]
     pub(crate) fn lock(&self) -> WalTail<'_> {
+        let life = self.life.as_deref();
         #[cfg(test)]
         if let Some(tail) = self.tail.try_lock() {
-            return WalTail {
-                tail,
-                dropped: &self.dropped,
-            };
+            return WalTail { tail, life };
         }
         #[cfg(test)]
         super::wal_framing::fault::contended();
         WalTail {
             tail: self.tail.lock(),
-            dropped: &self.dropped,
+            life,
         }
     }
 }
@@ -228,37 +211,25 @@ impl Default for WalAppender {
 #[must_use = "the append lock is released when the guard is dropped"]
 pub(crate) struct WalTail<'a> {
     pub(super) tail: MutexGuard<'a, Tail>,
-    /// The appender's [`WalAppender::dropped`].
-    dropped: &'a AtomicBool,
+    /// The appender's [`WalAppender::life`].
+    life: Option<&'a DirLife>,
 }
 
-impl WalTail<'_> {
-    /// Refuses a write to the file at `wal_path` through an appender whose
-    /// directory was forgotten ([`forget_dir`]): the collection it was
-    /// opened for was deleted, or another was created in its directory,
-    /// and the file is not that collection's any more.
+impl<'a> WalTail<'a> {
+    /// Enters the directory of the appender's files for an operation on a
+    /// file's tail (`index::dir_life`): the operation runs whole while what
+    /// this returns is held, and is refused once the collection the
+    /// appender was made for was dropped — deleted, or another created in
+    /// its directory — since the file is not that collection's any more.
+    /// An appender of no directory enters nothing.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::CollectionDropped`] naming the collection of the
-    /// file's directory, once dropped.
-    pub(crate) fn refuse_if_dropped(&self, wal_path: &Path) -> Result<()> {
-        refuse_if(self.dropped, wal_path.parent().unwrap_or(wal_path))
+    /// Returns `Error::CollectionDropped` naming the collection, once
+    /// dropped.
+    pub(crate) fn alive(&self) -> Result<Option<Alive<'a>>> {
+        self.life.map(DirLife::enter).transpose()
     }
-}
-
-/// The refusal of a write to the collection directory `dir` through an
-/// appender `dropped` says was forgotten ([`WalTail::refuse_if_dropped`]):
-/// [`Error::CollectionDropped`], naming the collection by its directory.
-fn refuse_if(dropped: &AtomicBool, dir: &Path) -> Result<()> {
-    if !dropped.load(Ordering::Acquire) {
-        return Ok(());
-    }
-    let name = dir.file_name().map_or_else(
-        || dir.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    Err(Error::CollectionDropped(name))
 }
 
 #[cfg(test)]

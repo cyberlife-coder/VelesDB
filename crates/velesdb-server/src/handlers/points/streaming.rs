@@ -258,7 +258,7 @@ fn should_flush(batch: &[Point], last_flush: Instant) -> bool {
         (status = 429, description = "Streaming buffer full — retry after 1 second", body = ErrorResponse),
         (status = 503, description = "Streaming drain task has exited — collection must be reconfigured", body = ErrorResponse),
         (status = 404, description = "Collection not found", body = ErrorResponse),
-        (status = 409, description = "Streaming not configured", body = ErrorResponse),
+        (status = 409, description = "Streaming not configured, or the collection was deleted since it was looked up (VELES-040)", body = ErrorResponse),
         (status = 422, response = crate::types::MalformedBody)
     )
 )]
@@ -277,12 +277,15 @@ pub async fn stream_insert(
     if let Err(err) = collection.validate_points_for_upsert(std::slice::from_ref(&point)) {
         return auto_core_error_response(&err);
     }
-    stream_insert_result_to_response(collection.stream_insert(point))
+    stream_insert_result_to_response(collection.stream_insert(point), &name)
 }
 
-/// Convert a `stream_insert` result into an HTTP response.
+/// Convert a `stream_insert` result into an HTTP response. A collection
+/// deleted between its lookup and the insert is `409`, `VELES-040`, as
+/// every other write of a dropped collection.
 fn stream_insert_result_to_response(
     result: Result<(), BackpressureError>,
+    name: &str,
 ) -> axum::response::Response {
     match result {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
@@ -307,6 +310,9 @@ fn stream_insert_result_to_response(
             StatusCode::CONFLICT,
             "Streaming not configured for this collection".to_string(),
         ),
+        Err(BackpressureError::CollectionDropped) => {
+            auto_core_error_response(&velesdb_core::Error::CollectionDropped(name.to_string()))
+        }
         Err(e) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Unexpected streaming error: {e}"),

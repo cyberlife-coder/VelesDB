@@ -73,6 +73,7 @@ impl Collection {
     /// kind: a mismatched dimension, a vector where none is stored, a graph's
     /// checks.
     pub fn upsert_bulk(&self, points: &[Point]) -> Result<usize> {
+        let _alive = self.alive()?;
         if points.is_empty() {
             return Ok(0);
         }

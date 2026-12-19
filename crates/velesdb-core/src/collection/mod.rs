@@ -90,6 +90,12 @@ mod e2e_integration_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod set_operations_execution_tests;
 
+#[cfg(all(test, feature = "persistence"))]
+mod stale_handle_tests;
+
+#[cfg(all(test, feature = "persistence"))]
+mod write_gate_tests;
+
 #[cfg(feature = "persistence")]
 pub use any_collection::AnyCollection;
 #[cfg(feature = "persistence")]

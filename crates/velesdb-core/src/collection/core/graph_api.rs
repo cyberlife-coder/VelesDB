@@ -78,6 +78,7 @@ impl Collection {
     /// collection.add_edge(edge)?;
     /// ```
     pub fn add_edge(&self, edge: GraphEdge) -> Result<()> {
+        let _alive = self.alive()?;
         edge.ensure_persistable()?;
 
         // Position 1, hoisted before the storage guards below (positions 2
@@ -158,6 +159,7 @@ impl Collection {
     /// nest too deep (see [`Self::add_edge`]); either fails the whole batch
     /// before anything is written.
     pub fn add_edges_batch(&self, edges: Vec<GraphEdge>) -> Result<usize> {
+        let _alive = self.alive()?;
         if edges.is_empty() {
             return Ok(0);
         }
@@ -545,6 +547,11 @@ impl Collection {
     /// leaves the store unmutated and durability broken — and an index
     /// desynchronisation inside the store.
     pub(crate) fn remove_edge_detailed(&self, edge_id: u64) -> EdgeRemoval {
+        let _alive = match self.alive() {
+            Ok(alive) => alive,
+            Err(crate::Error::CollectionDropped(name)) => return EdgeRemoval::Dropped(name),
+            Err(other) => return EdgeRemoval::Failed(other.to_string()),
+        };
         // Cheap pre-check: a remove of a non-existent id must not create or
         // grow the WAL with junk tombstones (a racing remove between this
         // check and the append still replays as a harmless no-op).

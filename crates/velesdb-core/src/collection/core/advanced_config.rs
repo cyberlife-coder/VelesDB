@@ -56,6 +56,7 @@ impl Collection {
         >,
         async_index_builder: Option<Option<AsyncIndexBuilderConfig>>,
     ) -> Result<()> {
+        let _alive = self.alive()?;
         // The config write guard also serializes the installs below: an
         // install is check-then-store, and no other path writes a slot once
         // the collection is assembled.

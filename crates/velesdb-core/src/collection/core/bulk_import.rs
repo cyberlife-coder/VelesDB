@@ -45,6 +45,7 @@ impl Collection {
         dimension: usize,
         payloads: Option<&[Option<serde_json::Value>]>,
     ) -> Result<usize> {
+        let _alive = self.alive()?;
         // LOCK ORDER: config(1, read) → store_vectors_and_payloads (see its
         //   doc: the storage locks, then the indexes derived from payloads) →
         //   HNSW index (internal).

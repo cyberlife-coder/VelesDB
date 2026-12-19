@@ -59,6 +59,7 @@ impl Collection {
     ///
     /// [`Error::Config`]: crate::error::Error::Config
     pub fn create_index(&self, field_name: &str) -> Result<()> {
+        let _alive = self.alive()?;
         if field_name == crate::filter::POINT_ID_FIELD {
             return Err(crate::error::Error::Config(format!(
                 "index field `{field_name}` is reserved for VelesQL's point id"
@@ -160,6 +161,10 @@ impl Collection {
     /// [`CollectionConfig::indexed_fields`]: crate::collection::types::CollectionConfig::indexed_fields
     #[must_use]
     pub fn drop_secondary_index(&self, field_name: &str) -> bool {
+        // Through a handle whose collection was dropped, nothing is dropped.
+        let Ok(_alive) = self.alive() else {
+            return false;
+        };
         let removed_from_map = self
             .query
             .secondary_indexes
@@ -583,6 +588,7 @@ impl Collection {
     /// Returns Ok(()) on success. Index creation is idempotent.
     #[allow(clippy::unnecessary_wraps)] // Reason: Public API contract — callers expect Result
     pub fn create_property_index(&self, label: &str, property: &str) -> Result<()> {
+        let _alive = self.alive()?;
         let mut index = self.graph.property_index.write();
         index.create_index(label, property);
         drop(index);
@@ -604,6 +610,7 @@ impl Collection {
     /// Returns Ok(()) on success. Index creation is idempotent.
     #[allow(clippy::unnecessary_wraps)] // Reason: Public API contract — callers expect Result
     pub fn create_range_index(&self, label: &str, property: &str) -> Result<()> {
+        let _alive = self.alive()?;
         let mut index = self.graph.range_index.write();
         index.create_index(label, property);
         drop(index);
@@ -697,6 +704,7 @@ impl Collection {
     /// Returns an error if underlying index stores fail while dropping.
     #[allow(clippy::unnecessary_wraps)] // Reason: Public API contract — callers expect Result
     pub fn drop_index(&self, label: &str, property: &str) -> Result<bool> {
+        let _alive = self.alive()?;
         // Try property index first
         let dropped_prop = self
             .graph
@@ -775,6 +783,7 @@ impl Collection {
     /// Returns an error if vector storage reordering fails, or if the
     /// reordered index cannot be persisted.
     pub fn reorder_for_locality(&self) -> Result<()> {
+        let _alive = self.alive()?;
         // The save below would otherwise persist mappings the async builder
         // registered for ids not yet in the graph (see
         // `compact_vector_storage`); draining first also lets the renumbering

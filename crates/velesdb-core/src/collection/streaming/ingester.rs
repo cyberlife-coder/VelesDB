@@ -133,6 +133,15 @@ pub enum BackpressureError {
     /// names the refusal with core's code.
     #[error("invalid point: it fails the checks an upsert runs; nothing was queued")]
     InvalidPoint,
+
+    /// The collection this handle was opened for was dropped since —
+    /// deleted, or deleted and created again: nothing was queued, and the
+    /// handle takes no write. Get the collection again.
+    #[error(
+        "collection dropped since this handle was opened: nothing was queued; get the \
+         collection again"
+    )]
+    CollectionDropped,
 }
 
 /// Streaming ingestion handle for a single collection.

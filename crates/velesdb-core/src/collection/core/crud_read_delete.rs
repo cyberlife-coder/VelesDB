@@ -106,6 +106,7 @@ impl Collection {
     ///
     /// Returns an error if storage operations fail.
     pub fn delete(&self, ids: &[u64]) -> Result<()> {
+        let _alive = self.alive()?;
         self.delete_counted(ids).map(|_| ())
     }
 
@@ -127,6 +128,7 @@ impl Collection {
     ///
     /// Returns an error if storage operations fail.
     pub fn delete_counted(&self, ids: &[u64]) -> Result<usize> {
+        let _alive = self.alive()?;
         // Collect old payloads for incremental histogram maintenance.
         let old_payloads = self.collect_payloads_for_histogram(ids);
 

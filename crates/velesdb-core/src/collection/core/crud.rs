@@ -39,6 +39,7 @@ impl Collection {
     /// ([`Error::VectorRequired`](crate::Error::VectorRequired)), or carries
     /// one into a metadata-only collection.
     pub fn upsert(&self, points: impl IntoIterator<Item = Point>) -> Result<()> {
+        let _alive = self.alive()?;
         self.upsert_rows(points.into_iter().collect(), AbsentFields::Replace)
     }
 
@@ -56,6 +57,7 @@ impl Collection {
     ///
     /// The errors of [`Self::upsert`].
     pub fn write_back(&self, points: impl IntoIterator<Item = Point>) -> Result<()> {
+        let _alive = self.alive()?;
         self.upsert_rows(points.into_iter().collect(), AbsentFields::KeepSparse)
     }
 
@@ -589,6 +591,7 @@ impl Collection {
     /// collection; a storage failure; or the refusal of [`Self::upsert`] on
     /// a graph.
     pub fn upsert_metadata(&self, points: impl IntoIterator<Item = Point>) -> Result<()> {
+        let _alive = self.alive()?;
         let points: Vec<Point> = points.into_iter().collect();
         match self.row_universe() {
             RowUniverse::StoredNodes => self.upsert(points),

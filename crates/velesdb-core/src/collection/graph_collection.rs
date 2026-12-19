@@ -410,6 +410,7 @@ impl GraphCollection {
             EdgeRemoval::Removed => Ok(true),
             EdgeRemoval::Absent => Ok(false),
             EdgeRemoval::Failed(reason) => Err(crate::Error::Storage(reason)),
+            EdgeRemoval::Dropped(name) => Err(crate::Error::CollectionDropped(name)),
         }
     }
 
@@ -434,6 +435,7 @@ impl GraphCollection {
     /// the first edge whose removal failed and how many edges were removed,
     /// the nodes left in place; or the node deletion's own error.
     pub fn truncate(&self) -> Result<(usize, usize)> {
+        let _alive = self.inner.alive()?;
         let edges = self.get_edges(None);
         let (edge_count, failure) =
             remove_edges_reporting_failure(edges.iter().map(GraphEdge::id), |id| {
@@ -659,6 +661,11 @@ pub(crate) fn remove_edges_reporting_failure(
             EdgeRemoval::Failed(reason) => {
                 if first_failure.is_none() {
                     first_failure = Some((id, reason));
+                }
+            }
+            EdgeRemoval::Dropped(name) => {
+                if first_failure.is_none() {
+                    first_failure = Some((id, crate::Error::CollectionDropped(name).to_string()));
                 }
             }
         }

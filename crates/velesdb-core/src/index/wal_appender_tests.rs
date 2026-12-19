@@ -43,19 +43,16 @@ fn a_directory_forgotten_by_any_name_drops_its_appenders() {
     let links = tempfile::tempdir().expect("test: tempdir");
     let link = links.path().join("link");
     std::os::unix::fs::symlink(dir.path(), &link).expect("test: link");
-    let wal = dir.path().join("edges.wal");
     let old = appender_for(dir.path(), WalKind::Edge);
-    old.lock().refuse_if_dropped(&wal).expect("test: in use");
+    drop(old.lock().alive().expect("test: in use"));
 
     forget_dir(&link);
 
-    let refused = old.lock().refuse_if_dropped(&wal).expect_err("dropped");
+    let refused = old.lock().alive().expect_err("dropped");
     assert_eq!(refused.code(), "VELES-040", "{refused}");
     let new = appender_for(&relative(dir.path()), WalKind::Edge);
     assert!(!Arc::ptr_eq(&old, &new), "the next writer gets a new one");
-    new.lock()
-        .refuse_if_dropped(&wal)
-        .expect("which takes writes");
+    drop(new.lock().alive().expect("which takes writes"));
 }
 
 /// An appender a fault left unsettled stays registered once no handle

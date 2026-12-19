@@ -155,19 +155,22 @@ impl Collection {
         }
     }
 
-    /// Refuses a write through this handle once its collection was
-    /// dropped — deleted, or another created in its directory — since it
-    /// was opened: the directory's files are not its own any more
-    /// (`index::wal_appender::forget_dir`).
+    /// Enters the collection's directory for a write (`index::dir_life`):
+    /// the write holds what this returns from before it touches anything
+    /// until it ends, so no delete removes the directory in between, and
+    /// it is refused once the collection was dropped — deleted, or another
+    /// created in its directory — since this handle was opened: the
+    /// directory's files are not its own any more. Every write entry point
+    /// of the collection types enters it first, before any other lock of
+    /// the collection (`collection/write_gate_tests.rs` checks that each
+    /// one does, or is declared read-only).
     ///
     /// # Errors
     ///
     /// Returns [`Error::CollectionDropped`](crate::Error::CollectionDropped)
     /// naming the collection, once dropped.
-    pub(super) fn refuse_if_dropped(&self) -> Result<()> {
-        self.graph
-            .edge_wal_lock
-            .refuse_if_dropped(&self.storage.path)
+    pub(crate) fn alive(&self) -> Result<crate::index::dir_life::Alive<'_>> {
+        self.storage.life.enter()
     }
 
     /// Builds the storage/cache half of a `Collection` from its persisted
@@ -184,6 +187,7 @@ impl Collection {
         let held_vector_ids = vector_storage.read().held_ids();
         let held_payload_ids = payload_storage.read().held_ids();
         crate::collection::types::StorageState {
+            life: crate::index::dir_life::life_for(&path),
             path,
             held_vector_ids,
             held_payload_ids,

@@ -45,7 +45,7 @@ impl Collection {
     /// whose collection was dropped since it was opened, nothing is
     /// written: [`Error::CollectionDropped`] says so.
     pub fn flush(&self) -> Result<()> {
-        self.refuse_if_dropped()?;
+        let _alive = self.alive()?;
         let mut steps = RunToEnd::new(FLUSH);
         steps.run("config", self.save_config());
         // Issue #423: vector_storage.flush() is now a fast path (WAL + mmap
@@ -94,7 +94,7 @@ impl Collection {
     /// [`Error::CollectionDropped`], with nothing written, through a handle
     /// whose collection was dropped since it was opened.
     pub fn flush_full(&self) -> Result<()> {
-        self.refuse_if_dropped()?;
+        let _alive = self.alive()?;
         let mut steps = RunToEnd::new(FLUSH);
         let vectors_durable = self.flush_core_storage(&mut steps);
         self.flush_derived_indexes(&mut steps);
@@ -547,6 +547,7 @@ impl Collection {
     /// atomic load and is optimised out entirely when the feature
     /// is disabled.
     pub(crate) fn save_config(&self) -> Result<()> {
+        let _alive = self.alive()?;
         #[cfg(feature = "test-fault-injection")]
         {
             if crate::fault_injection::should_fail_save_config() {
@@ -581,6 +582,7 @@ impl Collection {
     /// Returns an error if the underlying HNSW vacuum fails (for
     /// instance, when the index's exact-distance features are off).
     pub(crate) fn vacuum_hnsw_index(&self) -> Result<usize> {
+        let _alive = self.alive()?;
         self.storage
             .index
             .vacuum()
@@ -596,6 +598,7 @@ impl Collection {
     ///
     /// Returns an error if the compaction I/O fails.
     pub(crate) fn compact_vector_storage(&self) -> Result<usize> {
+        let _alive = self.alive()?;
         let reclaimed = self
             .storage
             .vector_storage

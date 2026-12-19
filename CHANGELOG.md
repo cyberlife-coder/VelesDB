@@ -18,12 +18,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   object, which holds one — kept while its collection was deleted, and the
   name maybe created again, went on writing into the directory, which was
   the new collection's: an edge appended to the new collection's
-  `edges.wal` came back after a restart. After: its appends to the edge,
-  BM25 and sparse WALs and its `flush` / `flush_full` are refused with a
-  new variant of the `#[non_exhaustive]` enum,
-  `Error::CollectionDropped(name)` (`VELES-040`), a caller error that never
-  counts toward a circuit breaker, with nothing written; the message says
-  to get the collection again. Per
+  `edges.wal` came back after a restart. After: every write through it —
+  each write method of each collection type and of `AnyCollection`, its WAL
+  appends, `flush` and `flush_full` — is refused with a new variant of the
+  `#[non_exhaustive]` enum, `Error::CollectionDropped(name)` (`VELES-040`),
+  a caller error that never counts toward a circuit breaker, with nothing
+  written; the message says to get the collection again. `stream_insert`
+  and `stream_insert_batch` fail with the new
+  `BackpressureError::CollectionDropped` (REST answers 409, `VELES-040`),
+  and `remove_edge` and `drop_secondary_index` return `false`. A delete
+  waits for the writes in progress on the collection to end. Per
   surface: REST answers 409; Python raises the new `CollectionDroppedError`,
   a `VelesDBError` subclass; the TypeScript SDK maps the code to the new
   `CollectionDroppedError`; mobile throws `VelesError.Database` with `code`

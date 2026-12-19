@@ -28,6 +28,9 @@ impl Database {
         stmt: &crate::velesql::TrainStatement,
     ) -> Result<Vec<SearchResult>> {
         let collection = self.resolve_train_collection(stmt)?;
+        // The codebook, the quantizer and the config are written by path:
+        // held for the whole training, the collection's directory is its own.
+        let _alive = collection.alive()?;
         let train_params = TrainParams::from_statement(stmt)?;
 
         train_params.validate_basic()?;

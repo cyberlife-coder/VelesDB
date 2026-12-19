@@ -23,6 +23,9 @@ impl Collection {
     /// names the refusal, with core's code), else [`BackpressureError`] on
     /// buffer-full, drain-dead or not-configured.
     pub fn stream_insert(&self, point: Point) -> Result<(), BackpressureError> {
+        let _alive = self
+            .alive()
+            .map_err(|_| BackpressureError::CollectionDropped)?;
         self.validate_streamed(std::slice::from_ref(&point))?;
         let guard = self.streaming.stream_ingester.read();
         match guard.as_ref() {
@@ -45,6 +48,9 @@ impl Collection {
     /// names it), else [`BackpressureError`] on buffer-full, drain-dead, or
     /// not-configured.
     pub fn stream_insert_batch(&self, points: Vec<Point>) -> Result<usize, BackpressureError> {
+        let _alive = self
+            .alive()
+            .map_err(|_| BackpressureError::CollectionDropped)?;
         self.validate_streamed(&points)?;
         let guard = self.streaming.stream_ingester.read();
         match guard.as_ref() {
@@ -70,6 +76,7 @@ impl Collection {
     /// [`StreamingConfig::validate`] refuses; the current ingester, if any, is
     /// left running.
     pub fn enable_streaming(&self, config: StreamingConfig) -> crate::error::Result<()> {
+        let _alive = self.alive()?;
         config.validate()?;
         let ingester = StreamIngester::new(self.clone(), config);
         *self.streaming.stream_ingester.write() = Some(ingester);

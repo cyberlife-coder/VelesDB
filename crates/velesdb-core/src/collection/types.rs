@@ -149,6 +149,15 @@ pub(crate) struct StorageState {
     /// Path to the collection data.
     pub(super) path: PathBuf,
 
+    /// The life of the collection's directory (`index::dir_life`), as it
+    /// was when this handle was opened: every write enters it first
+    /// (`Collection::alive`), and is refused once the collection was
+    /// dropped.
+    ///
+    /// Lock order position: **0** — entered before every other lock of
+    /// the collection.
+    pub(super) life: Arc<crate::index::dir_life::DirLife>,
+
     /// Collection configuration.
     ///
     /// Lock order position: **1** — taken with no other collection lock
