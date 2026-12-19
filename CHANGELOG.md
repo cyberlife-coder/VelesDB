@@ -45,7 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scan in storage order or in `id` order is no such page and comes back
   in full however deep its `OFFSET`; in 8.2.0 the storage-order scan
   (`WHERE k = 1 LIMIT 10 OFFSET 99995`) stopped at row 100,000 and
-  answered short. The surfaces: `VelesQL`
+  answered short. A compound operand written without a `LIMIT` runs with
+  the one the validator checks (`SelectStatement::operand_limit`). The surfaces: `VelesQL`
   through `Database::execute_query` and a collection's `execute_query` /
   `execute_query_str` (REST `/query`, the CLI, Tauri, Python, mobile), the
   `k` of every typed-collection search (REST `/search` and its batch, the

@@ -1,4 +1,4 @@
-use crate::velesql::Parser;
+use crate::velesql::{Parser, MAX_SELECT_LIMIT};
 
 fn materialises(sql: &str) -> bool {
     Parser::parse(sql)
@@ -37,4 +37,15 @@ fn a_ranked_reshaped_or_reordered_page_materialises() {
     ] {
         assert!(materialises(sql), "{sql}");
     }
+}
+
+#[test]
+fn an_operand_without_a_limit_reads_its_page_to_the_ceiling() {
+    let operand = |sql: &str| Parser::parse(sql).expect("test: parse").select;
+    let streamed = operand("SELECT * FROM m OFFSET 100010");
+    assert_eq!(streamed.operand_limit(MAX_SELECT_LIMIT), MAX_SELECT_LIMIT);
+    let ranked = operand("SELECT * FROM m ORDER BY price OFFSET 99995");
+    assert_eq!(ranked.operand_limit(MAX_SELECT_LIMIT), 5);
+    let written = operand("SELECT * FROM m ORDER BY price LIMIT 3 OFFSET 99995");
+    assert_eq!(written.operand_limit(MAX_SELECT_LIMIT), 3);
 }

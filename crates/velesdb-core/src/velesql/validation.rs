@@ -59,7 +59,11 @@ impl QueryValidator {
             return reject_let_on_non_select(query);
         }
 
-        Self::validate_select(&query.select, config)?;
+        if query.compound.is_some() {
+            Self::validate_operand(&query.select, config)?;
+        } else {
+            Self::validate_select(&query.select, config)?;
+        }
         super::validation_compound::validate_compound_operands(query, config)
     }
 
@@ -80,13 +84,25 @@ impl QueryValidator {
         super::validation_match_order::validate_match_order_by(clause)
     }
 
-    /// Validates a single SELECT statement (main or compound operand): its
-    /// `LIMIT` against the ceiling, then its clauses.
-    pub(super) fn validate_select(
+    /// Validates a SELECT statement: its `LIMIT` against the ceiling, then
+    /// its clauses.
+    fn validate_select(
         stmt: &super::ast::SelectStatement,
         config: &ValidationConfig,
     ) -> Result<(), ValidationError> {
         super::validation_limit::validate_select_window(stmt, super::DEFAULT_SELECT_LIMIT)?;
+        Self::validate_select_clauses(stmt, config)
+    }
+
+    /// Validates a compound operand as [`Self::validate_select`] does, with
+    /// the `LIMIT` the compound runs it with when it writes none
+    /// ([`operand_limit`](super::SelectStatement::operand_limit)).
+    pub(super) fn validate_operand(
+        stmt: &super::ast::SelectStatement,
+        config: &ValidationConfig,
+    ) -> Result<(), ValidationError> {
+        let default_limit = stmt.operand_limit(super::MAX_SELECT_LIMIT);
+        super::validation_limit::validate_select_window(stmt, default_limit)?;
         Self::validate_select_clauses(stmt, config)
     }
 
