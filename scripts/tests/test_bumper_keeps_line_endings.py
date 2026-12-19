@@ -19,6 +19,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from scripts.tests import test_one_error_boundary as boundary
 from scripts.tests.test_one_error_boundary import SCRIPTS, run, tree
 
 if str(SCRIPTS) not in sys.path:
@@ -140,19 +141,52 @@ class WriteSemanticsTests(unittest.TestCase):
             self.assertEqual(subprocess.run(["git", "-C", str(root), "status", "--porcelain"], capture_output=True, text=True, check=True).stdout, "")
 
 
-class RerunTests(unittest.TestCase):
-    """A release across files is not atomic; a rerun completes it (review r17 nit 4)."""
+#: A release whose `k`-th page write kills the process before it writes, as
+#: an interruption between two pages would: `K` and the bumper's arguments.
+INTERRUPTED = """
+import os, runpy, sys
+sys.path.insert(0, "scripts")
+import doc_sources
+replace, writes, k = doc_sources._replace, [], int(sys.argv[1])
+def interrupted(path, data):
+    writes.append(path)
+    if len(writes) == k:
+        os._exit(9)
+    replace(path, data)
+doc_sources._replace = interrupted
+sys.argv = ["scripts/bump_version.py", *sys.argv[2:]]
+runpy.run_path("scripts/bump_version.py", run_name="__main__")
+"""
 
-    def test_a_rerun_completes_a_release_and_changes_no_written_file(self):
+
+def diff(root: Path) -> str:
+    return subprocess.run(["git", "-C", str(root), "diff"], capture_output=True, text=True, check=True).stdout
+
+
+class RerunTests(unittest.TestCase):
+    """A release across files is not atomic; a rerun completes it (review r18
+    nit 7; docs round 26 item 62): each page write of both bumpers is
+    interrupted in turn, and the rerun leaves the diff of one clean run."""
+
+    def test_a_rerun_completes_a_release_interrupted_at_each_write(self):
         for tool in ("bumper", "memory bumper"):
             with tempfile.TemporaryDirectory() as directory:
                 root = tree(directory)
                 self.assertEqual(run(root, tool).returncode, 0)
-                written = {path: path.read_bytes() for path in root.rglob("*") if path.is_file() and ".git" not in path.parts}
-                again = run(root, tool)
-                with self.subTest(tool=tool):
+                clean = diff(root)
+            writes = clean.count("diff --git")
+            self.assertGreater(writes, 1)
+            for k in range(1, writes + 1):
+                with self.subTest(tool=tool, k=k), tempfile.TemporaryDirectory() as directory:
+                    root = tree(directory)
+                    args = boundary.TOOLS[tool][1:]
+                    killed = subprocess.run([sys.executable, "-c", INTERRUPTED, str(k), *args], cwd=root, capture_output=True, text=True)
+                    self.assertEqual(killed.returncode, 9, killed.stdout + killed.stderr)
+                    self.assertEqual(diff(root).count("diff --git"), k - 1)
+                    again = run(root, tool)
                     self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
-                    self.assertEqual({path: path.read_bytes() for path in written}, written)
+                    self.assertEqual(diff(root), clean)
+                    self.assertEqual(run(root, tool).stdout.count("Bumped 0 location(s)"), 1)
 
 
 if __name__ == "__main__":
