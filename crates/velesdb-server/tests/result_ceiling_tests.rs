@@ -185,3 +185,23 @@ async fn explain_answers_a_limit_as_the_database_does() {
         assert!(message.contains("V024"), "analyze {analyze}: {body}");
     }
 }
+
+/// `SELECT EDGES` is a read by core's statement kind, so `/query` runs it as
+/// one: a refusal comes back as a read's (`VELESQL_EXECUTION_ERROR`), not a
+/// write's (`VELESQL_MUTATION_ERROR`, as it used to).
+#[tokio::test]
+async fn select_edges_is_routed_as_a_read() {
+    let (_dir, app) = ceiled_app(1000);
+    for limit in [1001_u64, 200_000] {
+        let sql = format!("SELECT EDGES FROM c LIMIT {limit}");
+        let (status, body) = post(&app, "/query", json!({"query": sql})).await;
+        assert_statement_refusal(&sql, status, &body, "VELESQL_EXECUTION_ERROR");
+    }
+    let (status, body) = post(
+        &app,
+        "/query",
+        json!({"query": "SELECT EDGES FROM c LIMIT 5"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}

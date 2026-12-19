@@ -36,7 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `LIMIT` above 100,000 with the validator's `V024` (422
   `VELESQL_VALIDATION_ERROR`) before the database sees it, on `/query`,
   `/aggregate` and `/query/explain`: the database answers, its `V024`
-  for a page past row 100,000 under the endpoint's own code. An engine without a `Database` (a collection opened on
+  for a page past row 100,000 under the endpoint's own code. `/query`
+  runs `SELECT EDGES` as the read it is (core's `Query::read_limit`): its
+  errors carry `VELESQL_EXECUTION_ERROR`, a write's
+  `VELESQL_MUTATION_ERROR` before. An engine without a `Database` (a collection opened on
   its own, the WASM executor) refuses a `LIMIT` above `MAX_SELECT_LIMIT`
   at validation with `V024` (`ValidationErrorKind::LimitAboveCeiling`).
   Every engine refuses with `V024` a page that holds its leading rows (a
