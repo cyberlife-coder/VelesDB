@@ -71,10 +71,10 @@ class OneWriterTests(unittest.TestCase):
     def test_the_release_counts_each_place_once(self):
         with tempfile.TemporaryDirectory() as directory:
             done = boundary.run(with_manifest(directory, MANIFEST), "bumper")
-        self.assertIn("Cargo.toml [workspace.package] + dep pins: 2 change(s)", done.stdout)
-        self.assertNotRegex(done.stdout, r"(?m)^\s+\w+\s+Cargo\.toml \[", "the root manifest is no swept page")
+        self.assertIn("  OK   Cargo.toml [workspace_manifest]: 2\n", done.stdout)
+        self.assertNotRegex(done.stdout, r"(?m)^\s+\w+\s+Cargo\.toml \[(?!workspace_manifest\])", "the root manifest is no swept page")
         targets = sum(int(n) for n in re.findall(r"(?m)^\s+OK\s+\S+ \[\w+\]: (\d+)$", done.stdout))
-        self.assertIn(f"Bumped {2 + targets} location(s) to 8.3.0.", done.stdout)
+        self.assertIn(f"Bumped {targets} location(s) to 8.3.0.", done.stdout)
 
 
 class OneReaderTests(unittest.TestCase):
@@ -104,6 +104,31 @@ class OneReaderTests(unittest.TestCase):
                     found = [line for line in out.splitlines() if "8.1.0" in line]
                     self.assertTrue(found, out)
                     self.assertEqual([line for line in found if name not in line], [], out)
+
+
+class StalePinTests(unittest.TestCase):
+    """The stamp guard runs the workspace bumper at the tree's version over
+    the root manifest too, so a stale pin is refused where it stands, named
+    by its line (review r18 L1; docs round 26 item 59)."""
+
+    STALE = MANIFEST[: MANIFEST.rindex(PIN)] + PIN.replace("8.2.0", "8.1.0") + "\n"
+
+    def assert_refused(self, done: "subprocess.CompletedProcess[str]") -> None:
+        out = done.stdout + done.stderr
+        self.assertEqual(done.returncode, 1, out)
+        self.assertIn("Cargo.toml:12: stale version stamp", out)
+        self.assertIn("python3 scripts/bump_version.py 8.2.0", out)
+
+    def test_a_committed_stale_pin_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = with_manifest(directory, self.STALE)
+            self.assert_refused(boundary.run(root, "stamps --base"))
+
+    def test_a_hand_edited_pin_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = with_manifest(directory, MANIFEST)
+            (root / "Cargo.toml").write_text(self.STALE, encoding="utf-8")
+            self.assert_refused(boundary.run(root, "stamps --base"))
 
 
 #: pin form -> the root manifest's pin line written that way. Each is refused

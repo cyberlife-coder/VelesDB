@@ -529,11 +529,12 @@ class CorePinTests(unittest.TestCase):
             self.assertEqual(guard._READERS["cargo_dep_pin"](path), "8.2.0")
 
     def test_a_workspace_release_moves_that_pin_and_no_other_line(self) -> None:
-        path = bump.REPO_ROOT / "Cargo.toml"
-        texts = {path: self.MANIFEST}
-        self.assertEqual(bump.bump_cargo_workspace("8.3.0", texts), 2)
+        self.assertIn((str(bump.load_sources().MANIFESTS["velesdb-core"]), "workspace_manifest"), bump.workspace_targets())
+        bumped = bump._Bump(bump.REPO_ROOT / "Cargo.toml", "8.3.0", datetime.date(2026, 10, 30))
+        text, n = bump._rewrite(self.MANIFEST, "workspace_manifest", bumped)
+        self.assertEqual(n, 2)
         moved = self.MANIFEST.replace('version = "8.2.0"\n\n', 'version = "8.3.0"\n\n')
-        self.assertEqual(texts[path], moved.replace('{ version = "8.2.0", path', '{ version = "8.3.0", path'))
+        self.assertEqual(text, moved.replace('{ version = "8.2.0", path', '{ version = "8.3.0", path'))
 
 
 class SiblingCratePinTests(unittest.TestCase):

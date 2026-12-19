@@ -520,6 +520,21 @@ def _bump_manifest(train: str) -> "Callable[[str, _Bump], tuple[str, int]]":
     return rewrite
 
 
+def _bump_workspace_manifest(text: str, bump: _Bump) -> "tuple[str, int]":
+    """The root manifest at `bump.ver`: its `[workspace.package]` version and
+    the pin of the workspace's own path dependency,
+    `velesdb-core = { path = "crates/velesdb-core", version = "X.Y.Z" }`, not
+    under [workspace.package], once a silent drift trap. Both are read and
+    written as TOML (`version_span`, `core_pin_span`): no comment quoting
+    the pin, and no other crate's path pin, which a workspace release has
+    no business moving."""
+    text, n = _bump_manifest(load_claims().WORKSPACE)(text, bump)
+    span = load_sources().core_pin_span(text, bump.path)
+    if span is None:
+        return text, n
+    return text[: span[0]] + bump.ver + text[span[1] :], n + 1
+
+
 #: Format -> the rule that moves it, for the formats one substitution cannot
 #: express: they read the guard, the path of the page, or the bump date.
 SPECIAL_RULES: "dict[str, Callable[[str, _Bump], tuple[str, int]]]" = {
@@ -533,6 +548,7 @@ SPECIAL_RULES: "dict[str, Callable[[str, _Bump], tuple[str, int]]]" = {
     "cargo_pin": _bump_pins("crate", script=True),
     "mcp_server_json": _bump_mcp_server_json,
     "memory_manifest": _bump_manifest("velesdb-memory"),
+    "workspace_manifest": _bump_workspace_manifest,
     "published_packages_core": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["published_packages_core"], bump.ver, bump.path.as_posix()),
     "prose_core_version": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["prose_core_version"], bump.ver, bump.path.as_posix()),
     "prose_memory_version": lambda text, bump: _bump_guarded_claim(text, GUARD_CLAIM_FORMATS["prose_memory_version"], bump.ver, bump.path.as_posix()),
@@ -587,6 +603,11 @@ def load_version_sync():
     return _SYNC
 
 
+def workspace_targets() -> "list[tuple[str, str]]":
+    """The owning manifest, then every target of the workspace train (`TARGETS`)."""
+    return [(load_sources().MANIFESTS[load_claims().WORKSPACE], "workspace_manifest"), *TARGETS]
+
+
 def memory_targets() -> "list[tuple[str, str]]":
     """The owning manifest, then every line `check-version-sync.py` holds to it."""
     claims = load_claims()
@@ -614,7 +635,7 @@ def stamp_pages(root: Path) -> "dict[str, str]":
     the root manifest's core pin, and a claim's regex there moved a comment
     quoting the pin and wrote the pin a second time."""
     sync = load_version_sync()
-    tables = [*TARGETS, *memory_targets(), *sync.TARGETS, *sync.MINOR_TARGETS, *sync.MEMORY_TARGETS]
+    tables = [*workspace_targets(), *memory_targets(), *sync.TARGETS, *sync.MINOR_TARGETS, *sync.MEMORY_TARGETS]
     pages = set(tracked_paths(root, "*.md")) | {rel for rel, _fmt in tables if (root / rel).is_file()}
     kind = {rel: load_claims().MANIFEST for rel in manifest_pages()}
     return {rel: kind.get(rel) or load_claims().page_kind(rel) for rel in sorted(pages) if not CHANGELOG_RE.search(rel) and (root / rel).is_file()}
@@ -646,11 +667,12 @@ def _sweep_formats(formats: "tuple[str, ...]", names: "tuple[str, ...]") -> "lis
 def page_formats(names: "tuple[str, ...]", swept: "set[str]") -> "list[str]":
     """Every format a release applies to the page known by any of `names`.
 
-    Its `TARGETS` entries, and the formats of the sweep when the guard sweeps
-    it. `check-version-stamps.py` reads a page through this function, so a
+    Its `workspace_targets()` entries (the root manifest, then `TARGETS`),
+    and the formats of the sweep when the guard sweeps it.
+    `check-version-stamps.py` reads a page through this function, so a
     rule added here is a line that guard holds, with nothing else to edit.
     """
-    listed = [fmt for rel, fmt in TARGETS if rel in names]
+    listed = [fmt for rel, fmt in workspace_targets() if rel in names]
     return listed + (_sweep_formats(SWEPT_FORMATS, names) if swept.intersection(names) else [])
 
 
@@ -676,25 +698,6 @@ def bump_file(path: Path, fmt: str, ver: str, date: "datetime.date") -> int:
     return n
 
 
-def bump_cargo_workspace(ver: str, texts: "dict[Path, str]") -> int:
-    """The root Cargo.toml with `version` bumped inside its [workspace.package]
-    section, from the text `texts` holds for it (updated in place, unwritten),
-    and how many places moved."""
-    path = REPO_ROOT / load_sources().MANIFESTS[load_claims().WORKSPACE]
-    text = texts[path] if path in texts else load_sources().read_page(path)
-    full, n = _bump_manifest(load_claims().WORKSPACE)(text, _Bump(path, ver, release_day()))
-    # Also the pin of the workspace's own path dependency,
-    # `velesdb-core = { path = "crates/velesdb-core", version = "X.Y.Z" }`: not
-    # under [workspace.package], it was a silent drift trap. Read and written
-    # as TOML (`core_pin_span`): no comment quoting it, and no other crate's
-    # path pin, which a workspace release has no business moving.
-    span = load_sources().core_pin_span(full, path)
-    if span is not None:
-        full = full[: span[0]] + ver + full[span[1] :]
-    texts[path] = full
-    return n + (span is not None)
-
-
 def swept_stamp_targets() -> "list[tuple[str, str]]":
     """Every file the version GUARD sweeps, as `applies_to_stamp` targets.
 
@@ -712,7 +715,7 @@ def swept_stamp_targets() -> "list[tuple[str, str]]":
     The guard module is loaded rather than reimplemented for the same reason: a
     second copy of the sweep is a second thing that can drift.
     """
-    return _swept(RULE_FOR_CLAIM, set(TARGETS))
+    return _swept(RULE_FOR_CLAIM, set(workspace_targets()))
 
 
 def memory_swept_targets() -> "list[tuple[str, str]]":
@@ -818,10 +821,8 @@ def release() -> int:
         moved, misses = _bump_targets(memory_targets() + memory_swept_targets(), ver, date, texts)
         return _finish(texts, moved, misses, ver, "Next: run check-version-sync.py.")
     targets: "dict[Path, str]" = {}
-    total = bump_cargo_workspace(ver, targets)
-    print(f"  Cargo.toml [workspace.package] + dep pins: {total} change(s)")
-    moved, misses = _bump_targets(TARGETS + swept_stamp_targets(), ver, date, targets)
-    return _finish(targets, moved + total, misses, ver, "Next: regenerate OpenAPI, refresh Cargo.lock, then run check-version-sync.py.")
+    moved, misses = _bump_targets(workspace_targets() + swept_stamp_targets(), ver, date, targets)
+    return _finish(targets, moved, misses, ver, "Next: regenerate OpenAPI, refresh Cargo.lock, then run check-version-sync.py.")
 
 
 def _finish(texts: "dict[Path, str]", moved: int, misses: "list[str]", ver: str, next_step: str) -> int:

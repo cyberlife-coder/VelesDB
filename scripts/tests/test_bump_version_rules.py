@@ -466,7 +466,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(
             out,
-            "  Cargo.toml [workspace.package] + dep pins: 2 change(s)\n"
+            "  OK   Cargo.toml [workspace_manifest]: 2\n"
             "  OK   a/pyproject.toml [toml]: 1\n"
             "  SKIP missing.toml (missing)\n"
             "  OK   docs/G.md [applies_to_stamp]: 1\n"
@@ -492,7 +492,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual((code, err), (1, ""))
         self.assertEqual(
             out,
-            "  Cargo.toml [workspace.package] + dep pins: 2 change(s)\n"
+            "  OK   Cargo.toml [workspace_manifest]: 2\n"
             "  MISS a/pyproject.toml [toml]: 0\n"
             "  OK   docs/G.md [applies_to_stamp]: 1\n"
             "\nFAIL: pattern matched nothing in existing file(s) — likely format drift; nothing written:\n"
