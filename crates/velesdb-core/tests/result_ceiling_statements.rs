@@ -1,5 +1,4 @@
 #![cfg(feature = "persistence")]
-#![allow(clippy::cast_precision_loss)] // indices into f32 coordinates, deliberately
 
 //! `search.max_results` bounds the rows a READ hands its caller (#2591), and
 //! nothing else: a statement that writes (INSERT, UPSERT, UPDATE, DELETE) or
@@ -19,7 +18,7 @@ const POINTS: u64 = 9;
 const CAP: usize = 2;
 
 fn vector(id: u64) -> Vec<f32> {
-    let f = id as f32;
+    let f = f32::from(u16::try_from(id).expect("test: a small id"));
     vec![f, 1.0, f * 0.5, 2.0]
 }
 

@@ -1,5 +1,4 @@
 #![cfg(feature = "persistence")]
-#![allow(clippy::cast_precision_loss)] // a seeded generator's integers into f32 coordinates
 
 //! A `similarity()` scores a row as a `NEAR` scores it: the vector in the
 //! form the index stores it (unit-norm under Cosine), through the one
@@ -25,7 +24,7 @@ fn vector(seed: u64) -> Vec<f32> {
             x ^= x << 13;
             x ^= x >> 7;
             x ^= x << 17;
-            (x % 10_000) as f32 / 997.0 - 3.0
+            f32::from(u16::try_from(x % 10_000).expect("test: below 10 000")) / 997.0 - 3.0
         })
         .collect()
 }

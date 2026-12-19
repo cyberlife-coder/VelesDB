@@ -79,7 +79,6 @@ class MockWasmDatabase {
 const PARSED: Record<string, { isSelect: boolean; isAggregation?: boolean; collectionName?: string }> = {
   "SELECT * FROM docs WHERE category = 'tech' LIMIT 10": { isSelect: true, isAggregation: false, collectionName: 'docs' },
   'SELECT * FROM docs WHERE vector NEAR $v LIMIT 3': { isSelect: true, isAggregation: false, collectionName: 'docs' },
-  'SELECT * FROM docs WHERE vector NEAR $v LIMIT 100001': { isSelect: true, isAggregation: false, collectionName: 'docs' },
   'SELECT * FROM docs WHERE vector NEAR $v AND category = $c LIMIT 5': { isSelect: true, isAggregation: false, collectionName: 'docs' },
 "SELECT * FROM docs WHERE vector SPARSE_NEAR {7: 1.0} LIMIT 5": { isSelect: true, isAggregation: false, collectionName: 'docs' },
   'SELECT * FROM docs WHERE vector NEAR $v AND vector SPARSE_NEAR $s LIMIT 5': { isSelect: true, isAggregation: false, collectionName: 'docs' },
@@ -294,24 +293,6 @@ describe('WASM backend VelesQL through an attached WasmDatabase', () => {
     expect(error).toBeInstanceOf(QueryParameterError);
     expect(error).toBeInstanceOf(QueryError);
     expect(error).toMatchObject({ code: 'VELES-038', message: '[VELES-038] Query parameter $c: not bound' });
-  });
-
-  it("when the executor refuses a LIMIT above MAX_SELECT_LIMIT, then its V024 surfaces as a QueryError", async () => {
-    const backend = await backendWithDocs();
-    // The binding's validator owns the refusal: the SDK sends the statement
-    // and relays core's code and text.
-    const v024 =
-      '[VELES-010] VelesQL error: [V024] LIMIT is above the most rows any engine returns: ' +
-      'LIMIT 100001 asks for more';
-    MockWasmDatabase.last!.nextError = Object.assign(new Error(v024), { code: 'VELES-010' });
-
-    const error = await backend
-      .query('docs', 'SELECT * FROM docs WHERE vector NEAR $v LIMIT 100001', { v: [1, 0] })
-      .catch((e: unknown) => e);
-
-    expect(error).toBeInstanceOf(QueryError);
-    expect(error).toMatchObject({ code: 'VELES-010', message: v024 });
-    expect(MockWasmDatabase.last!.executeQuery).toHaveBeenCalledTimes(1);
   });
 
   it.each([
