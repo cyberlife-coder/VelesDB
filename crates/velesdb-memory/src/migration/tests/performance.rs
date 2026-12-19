@@ -794,127 +794,95 @@ fn a_cursor_resumed_mid_walk_skips_nothing_and_repeats_nothing() {
     );
 }
 
-/// The same store, above the cap, read BOTH ways — the comparison is the point.
+/// The same store, past the deepest row a ranked page may hold, read BOTH ways.
 ///
-/// Measured 2026-08-03 (macOS, 100 001 facts seeded in 1242 s):
-///
-/// | read path              | result                                    |
-/// |------------------------|-------------------------------------------|
-/// | OFFSET page at 99 995  | 5 rows returned, 10 asked for and existing |
-/// | OFFSET page at 100 000 | 0 rows, though fact 100 001 exists         |
-/// | cursor walk            | 100 001 rows in 1.31 s (13.1 us/fact)      |
-///
-/// So the `OFFSET` walk does not merely slow down past the cap — it goes blind,
-/// and `enumerate_collection`, which stops on an empty page, would have called
-/// that a complete enumeration of a store missing its tail. The cursor reads the
-/// same store whole, and does it in about a second.
-///
-/// One number here is not about reading at all: seeding took 1242 s for 100 001
-/// facts — 12.4 ms per fact, against 13.1 US per fact to read one back. Writing
-/// is ~950x the cost of reading, so the rebuild in PR B is bounded by its
-/// re-insertion, not by this enumeration. `AnyCollection::upsert` takes a
-/// `Vec<Point>`; whether batching it beats the per-fact path is a measurement
-/// PR B owes, not an assumption it may make.
+/// `enumerate_page` pages `ORDER BY id`, a scan in id order: it streams its
+/// rows rather than ranking them, so its page comes back in full at any
+/// depth. In 8.2.0 the executor clamped `limit + offset` to `MAX_LIMIT`
+/// (`100_000`) for every SELECT, and the same walk answered short at the
+/// ceiling and empty past it — `enumerate_collection`, which stops on a short
+/// page, would have called that a complete enumeration of a store missing its
+/// tail. Both walks must now reach the tail, and agree on it.
 ///
 /// `#[ignore]`d: it seeds just over 100 000 facts, which is the only way to
-/// observe a bound that sits at 100 000, and it takes ~21 minutes.
+/// observe a depth that sits at 100 000.
 const OFFSET_CEILING: u64 = 100_000;
-const SEEDED_ABOVE_CEILING: u64 = OFFSET_CEILING + 1;
-const CEILING_PAGE: usize = 10;
+const CEILING_PAGE: u64 = 10;
+const SEEDED_PAST_CEILING: u64 = OFFSET_CEILING + CEILING_PAGE;
+const SEED_BATCH: u64 = 5_000;
 
-fn seed_store_above_offset_ceiling() -> tempfile::TempDir {
+/// Seed in batches: the store's per-fact write path is what a rebuild uses,
+/// but the depth under test is about reading, and one fact per write would
+/// make the seeding, not the walk, the cost of running this.
+fn seed_store_past_offset_ceiling() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
-    let seed_start = std::time::Instant::now();
-    {
-        let store = NativeStore::open(dir.path(), DIM).expect("open");
-        for id in 1..=SEEDED_ABOVE_CEILING {
-            store
-                .store_with_metadata(
-                    id,
-                    &format!("fact {id}"),
-                    &EMBEDDING,
-                    &meta(&[("project", Value::from("veles"))]),
-                )
-                .expect("seed");
-        }
+    let db = std::sync::Arc::new(database(&dir));
+    let memory = velesdb_core::agent::AgentMemory::with_dimension(db, DIM).expect("agent memory");
+    let mut first = 1;
+    while first <= SEEDED_PAST_CEILING {
+        let last = (first + SEED_BATCH - 1).min(SEEDED_PAST_CEILING);
+        let contents: Vec<(u64, String)> = (first..=last)
+            .map(|id| (id, format!("fact {id}")))
+            .collect();
+        let facts: Vec<(u64, &str, &[f32])> = contents
+            .iter()
+            .map(|(id, content)| (*id, content.as_str(), EMBEDDING.as_slice()))
+            .collect();
+        memory.semantic().store_batch(&facts).expect("seed");
+        first = last + 1;
     }
-    println!(
-        "  seeded {SEEDED_ABOVE_CEILING} facts in {:?}",
-        seed_start.elapsed()
-    );
     dir
 }
 
-fn assert_offset_walk_stops_at_ceiling(db: &velesdb_core::Database) {
-    let straddling = enumerate_page(
-        db,
-        "_semantic_memory",
-        CEILING_PAGE,
-        usize::try_from(OFFSET_CEILING - 5).expect("fits"),
+fn page_ids(db: &velesdb_core::Database, offset: u64) -> Vec<u64> {
+    let offset = usize::try_from(offset).expect("fits");
+    let page = usize::try_from(CEILING_PAGE).expect("fits");
+    enumerate_page(db, "_semantic_memory", page, offset)
+        .iter()
+        .map(|f| f.id)
+        .collect()
+}
+
+fn assert_offset_walk_reads_past_ceiling(db: &velesdb_core::Database) {
+    let straddling = OFFSET_CEILING - 5;
+    assert_eq!(
+        page_ids(db, straddling),
+        (straddling + 1..=straddling + CEILING_PAGE).collect::<Vec<_>>(),
+        "a page that straddles the ceiling must come back in full, in id order"
     );
-    let past = enumerate_page(
-        db,
-        "_semantic_memory",
-        CEILING_PAGE,
-        usize::try_from(OFFSET_CEILING).expect("fits"),
+    assert_eq!(
+        page_ids(db, OFFSET_CEILING),
+        (OFFSET_CEILING + 1..=SEEDED_PAST_CEILING).collect::<Vec<_>>(),
+        "the page at the ceiling must hold the facts past it"
     );
-    println!(
-        "  OFFSET page at {} -> {} rows (asked {CEILING_PAGE})",
-        OFFSET_CEILING - 5,
-        straddling.len()
-    );
-    println!(
-        "  OFFSET page at {OFFSET_CEILING} -> {} rows (fact {SEEDED_ABOVE_CEILING} exists)",
-        past.len()
-    );
-    assert!(
-        straddling.len() < CEILING_PAGE,
-        "expected the cap to SHORTEN a straddling page; it returned a full page \
-         of {}, so the executor no longer clamps `limit + offset`",
-        straddling.len()
-    );
-    assert!(
-        past.is_empty(),
-        "expected the cap to EMPTY a page at the ceiling; it returned {} rows",
-        past.len()
+    assert_eq!(
+        page_ids(db, SEEDED_PAST_CEILING - 5),
+        (SEEDED_PAST_CEILING - 4..=SEEDED_PAST_CEILING).collect::<Vec<_>>(),
+        "the last page is short only because the store ends there"
     );
 }
 
-fn assert_cursor_crosses_offset_ceiling(db: &velesdb_core::Database) {
-    let cursor_start = std::time::Instant::now();
+fn assert_cursor_reads_past_ceiling(db: &velesdb_core::Database) {
     let by_cursor =
         super::enumerate_by_cursor(db, "_semantic_memory", 10_000).expect("cursor enumeration");
-    let cursor_elapsed = cursor_start.elapsed();
     let ids: BTreeSet<u64> = by_cursor.iter().map(|f| f.id).collect();
-    println!(
-        "  CURSOR walk -> {} rows in {cursor_elapsed:?} ({:.1} us/fact)",
-        by_cursor.len(),
-        per_fact(cursor_elapsed, SEEDED_ABOVE_CEILING)
-    );
     assert_eq!(
         by_cursor.len(),
         ids.len(),
         "the cursor walk returned a fact twice"
     );
     assert_eq!(
-        ids.len(),
-        usize::try_from(SEEDED_ABOVE_CEILING).expect("fits"),
-        "the cursor walk must reach EVERY fact past the cap that bounds the \
-         OFFSET walk; it stopped at {} of {SEEDED_ABOVE_CEILING}",
-        ids.len()
-    );
-    assert!(
-        ids.contains(&SEEDED_ABOVE_CEILING),
-        "the fact beyond the cap is precisely the one the OFFSET walk drops; the \
-         cursor must carry it"
+        ids,
+        (1..=SEEDED_PAST_CEILING).collect::<BTreeSet<_>>(),
+        "the cursor walk must reach every fact past the ceiling"
     );
 }
 
 #[test]
-#[ignore = "seeds 100_001 facts; run deliberately, on a machine at rest"]
-fn past_the_ceiling_the_offset_walk_truncates_and_the_cursor_does_not() {
-    let dir = seed_store_above_offset_ceiling();
+#[ignore = "seeds 100_010 facts; run deliberately, on a machine at rest"]
+fn past_the_ceiling_the_offset_walk_and_the_cursor_both_read_the_tail() {
+    let dir = seed_store_past_offset_ceiling();
     let db = database(&dir);
-    assert_offset_walk_stops_at_ceiling(&db);
-    assert_cursor_crosses_offset_ceiling(&db);
+    assert_offset_walk_reads_past_ceiling(&db);
+    assert_cursor_reads_past_ceiling(&db);
 }

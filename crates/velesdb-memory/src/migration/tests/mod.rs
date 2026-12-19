@@ -12,10 +12,11 @@
 //! seeded store, compared field by field, and compared against the other.
 //!
 //! The measurements are the point, and they did not agree with the plan: the
-//! `OFFSET` walk is not merely quadratic but BOUNDED, going silently empty past
-//! offset `100_000`, while the cursor — which an earlier reading of this same
-//! architecture concluded did not exist — reads a 100 001-fact store whole in
-//! about a second. See `past_the_ceiling_the_offset_walk_truncates_and_the_cursor_does_not`.
+//! `OFFSET` walk is quadratic — each page holds every row before it — while the
+//! cursor, which an earlier reading of this same architecture concluded did not
+//! exist, reads each fact once. In 8.2.0 the `OFFSET` walk was also bounded,
+//! going silently empty past offset `100_000`; see
+//! `past_the_ceiling_the_offset_walk_and_the_cursor_both_read_the_tail`.
 //!
 //! A `Missing` verdict here stops the whole project before PR B rather than
 //! producing an identifier mapping nobody asked for.
