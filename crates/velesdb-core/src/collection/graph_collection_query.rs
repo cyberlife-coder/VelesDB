@@ -27,7 +27,9 @@ impl GraphCollection {
 
     /// Executes a query with instrumentation and returns plan + actual stats.
     ///
-    /// Delegates to [`crate::Database::explain_analyze_query`].
+    /// Runs on this collection alone, as [`crate::Database::explain_analyze_query`]
+    /// runs on the database: it hands back a plan and its statistics, not
+    /// rows, so neither measures it against `search.max_results`.
     ///
     /// # Errors
     ///

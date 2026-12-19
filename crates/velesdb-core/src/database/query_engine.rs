@@ -221,31 +221,27 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns an error if the query is invalid or execution fails, or a
-    /// [`GuardRailKind::Capacity`](crate::error::GuardRailKind::Capacity)
-    /// refusal for a read above `search.max_results`, checked first.
+    /// Returns an error if the query is invalid or execution fails. It hands
+    /// back a plan and its statistics, not rows, so `search.max_results` never
+    /// measures it.
     pub fn explain_analyze_query(
         &self,
         query: &Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<ExplainOutput> {
-        // `search.max_results` (#2591) is checked first, as at every statement
-        // entry point: a LIMIT above it is the one Capacity refusal, whether
-        // or not the validator would refuse it too (V024). The executed read
-        // is the statement's one report, MATCH or not.
+        // EXPLAIN ANALYZE hands back a plan and its statistics, not rows:
+        // `search.max_results` (#2591) bounds the rows a statement returns,
+        // so it never measures this one, as a collection's EXPLAIN ANALYZE
+        // never did. The executed read is the statement's one report, MATCH
+        // or not.
         self.report_statement(query, params, || {
-            crate::guardrails::within_ceiling(
-                query,
-                self.config.search.max_results,
-                || self.explain_analyze_unbounded(query, params),
-                analyzed_rows,
-            )
+            self.explain_analyze_unreported(query, params)
         })
     }
 
-    /// [`Self::explain_analyze_query`] past its ceiling and its report:
-    /// validation, the plan, then the executed read.
-    fn explain_analyze_unbounded(
+    /// [`Self::explain_analyze_query`] past its report: validation, the
+    /// plan, then the executed read.
+    fn explain_analyze_unreported(
         &self,
         query: &Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
@@ -759,11 +755,4 @@ impl Database {
             crate::velesql::DmlStatement::InsertNode(stmt) => self.execute_insert_node(stmt),
         }
     }
-}
-
-/// The rows an EXPLAIN ANALYZE ran its read for.
-fn analyzed_rows(output: &ExplainOutput) -> usize {
-    output.actual_stats.as_ref().map_or(0, |stats| {
-        usize::try_from(stats.actual_rows).unwrap_or(usize::MAX)
-    })
 }

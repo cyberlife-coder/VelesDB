@@ -55,7 +55,6 @@ fn a_limit_too_large_is_one_error_on_every_database_surface() {
         let select = format!("SELECT * FROM docs LIMIT {ask}");
         let parsed = Parser::parse(&select).expect("test: parse");
         assert_capacity(&select, db.execute_query(&parsed, &none));
-        assert_capacity("EXPLAIN ANALYZE", db.explain_analyze_query(&parsed, &none));
         assert_capacity("collection", collection.execute_query(&parsed, &none));
         let groups = format!("SELECT cat, COUNT(*) FROM docs GROUP BY cat LIMIT {ask}");
         let parsed = Parser::parse(&groups).expect("test: parse");
