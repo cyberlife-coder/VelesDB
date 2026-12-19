@@ -112,6 +112,7 @@ pub(crate) mod condition_tree;
 mod edge_query;
 mod hash_join;
 mod join_row;
+mod page_window;
 mod pattern_match;
 mod query_vectors;
 mod score_context;

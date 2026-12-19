@@ -2,9 +2,10 @@
 
 //! A page is bounded like any other read (#2591): a scroll page whose
 //! `batch_size` is above `search.max_results` is refused on every collection
-//! type a `Database` serves, and a SELECT that reads past row
-//! `MAX_SELECT_LIMIT` (`OFFSET` plus `LIMIT`) is refused on every engine —
-//! neither comes back short.
+//! type a `Database` serves, and a SELECT that holds its leading rows past
+//! row `MAX_SELECT_LIMIT` (`OFFSET` plus `LIMIT`) is refused on every engine
+//! — neither comes back short (`velesql_deep_pages.rs` has the pages no
+//! engine cuts).
 
 use std::collections::HashMap;
 use velesdb_core::{
@@ -70,9 +71,9 @@ fn a_page_past_the_deepest_row_is_refused() {
         .expect("test: upsert");
     let params = HashMap::new();
     for sql in [
-        "SELECT * FROM docs LIMIT 10 OFFSET 99995",
-        "SELECT * FROM docs OFFSET 99995",
-        "SELECT * FROM docs ORDER BY id LIMIT 10 OFFSET 100010",
+        "SELECT * FROM docs WHERE vector NEAR [1.0, 2.0] LIMIT 10 OFFSET 99995",
+        "SELECT * FROM docs ORDER BY title OFFSET 99995",
+        "SELECT DISTINCT title FROM docs LIMIT 10 OFFSET 100010",
     ] {
         let error = collection
             .execute_query_str(sql, &params)
@@ -84,7 +85,10 @@ fn a_page_past_the_deepest_row_is_refused() {
         );
     }
     let page = collection
-        .execute_query_str("SELECT * FROM docs LIMIT 10 OFFSET 99990", &params)
+        .execute_query_str(
+            "SELECT * FROM docs ORDER BY title LIMIT 10 OFFSET 99990",
+            &params,
+        )
         .expect("test: the deepest page");
     assert!(page.is_empty());
 }

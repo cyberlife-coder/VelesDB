@@ -35,9 +35,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checked first. An engine without a `Database` (a collection opened on
   its own, the WASM executor) refuses a `LIMIT` above `MAX_SELECT_LIMIT`
   at validation with `V024` (`ValidationErrorKind::LimitAboveCeiling`).
-  Every engine refuses with `V024` a SELECT whose `OFFSET` plus `LIMIT`
-  (the default `LIMIT 10` when none is written) reads past row 100,000,
-  which used to come back short or empty. The surfaces: `VelesQL`
+  Every engine refuses with `V024` a page that holds its leading rows (a
+  `NEAR`, `SPARSE_NEAR`, `NEAR_FUSED`, `similarity()`, text or graph
+  `MATCH` in its WHERE, a fusion, an `ORDER BY` on anything but `id`
+  alone, `DISTINCT`, a window function, an aggregation, a JOIN:
+  `SelectStatement::page_materialises`) whose `OFFSET` plus `LIMIT` (the
+  default `LIMIT 10` when none is written) reads past row 100,000: no
+  engine holds deeper, and that page used to come back short or empty. A
+  scan in storage order or in `id` order is no such page and comes back
+  in full however deep its `OFFSET`; in 8.2.0 the storage-order scan
+  (`WHERE k = 1 LIMIT 10 OFFSET 99995`) stopped at row 100,000 and
+  answered short. The surfaces: `VelesQL`
   through `Database::execute_query` and a collection's `execute_query` /
   `execute_query_str` (REST `/query`, the CLI, Tauri, Python, mobile), the
   `k` of every typed-collection search (REST `/search` and its batch, the
@@ -78,9 +86,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are not measured.
   Unchanged: a collection opened without a `Database` has no
   `search.max_results` ceiling. Migration: ask for at most the ceiling and
-  page with `OFFSET` down to row 100,000 (`OFFSET` plus `LIMIT` at most
-  `MAX_SELECT_LIMIT`) — past it, page with a filter or an ordered key, or
-  scroll — or raise `search.max_results` (at most 10,000).
+  page a ranked or reordered SELECT with `OFFSET` down to row 100,000
+  (`OFFSET` plus `LIMIT` at most `MAX_SELECT_LIMIT`) — past it, page with
+  a filter, by `id`, or scroll — or raise `search.max_results` (at most
+  10,000).
 
 - **BREAKING (CLI): the REPL `max_results` is a default `LIMIT`, never a
   cap** (CLI, 2026-12-18). In 8.2.0 the REPL wrote the session

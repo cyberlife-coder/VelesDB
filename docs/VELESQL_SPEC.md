@@ -1733,8 +1733,8 @@ The HNSW candidate search remains approximate.
 With a metadata post-filter, `NEAR` tests the live candidates within its
 search budget. It can return fewer than `LIMIT` even when more rows match.
 The bounded fetch and its extension for ties stop at `MAX_SELECT_LIMIT`
-(100,000): a page whose `OFFSET` plus `LIMIT` reaches past it is refused
-with `V024`, never answered short or empty.
+(100,000): a ranked page whose `OFFSET` plus `LIMIT` reaches past it is
+refused with `V024`, never answered short or empty.
 
 **The score of a `NEAR` row.** A row of a `NEAR` carries the score of the
 vector the index stores for it: the graph walk finds the candidates, their
@@ -1965,8 +1965,13 @@ a request above one is refused.
   validation, with `V024`. On a `Database` the result ceiling below, at
   most 10,000, is checked first, so a statement's `LIMIT` too large is
   `VELES-027` there however large it is. Every engine refuses with `V024`
-  a SELECT whose `OFFSET` plus `LIMIT` (the default `LIMIT 10` when none is
-  written) reads past row 100,000: no engine reads deeper.
+  a page that holds its leading rows — a `NEAR`, `SPARSE_NEAR`,
+  `NEAR_FUSED`, `similarity()`, text or graph `MATCH` in its WHERE, a
+  fusion, an `ORDER BY` on anything but `id` alone, `DISTINCT`, a window
+  function, an aggregation, a JOIN — whose `OFFSET` plus `LIMIT` (the
+  default `LIMIT 10` when none is written) reads past row 100,000: no
+  engine holds deeper. A scan in storage order or in `id` order comes back
+  in full however deep its `OFFSET`.
 - A `Database` hands back at most `search.max_results` rows per request
   (1,000 by default, at most 10,000; see
   [Configuration](guides/CONFIGURATION.md)), through `VelesQL` and through
@@ -2252,8 +2257,10 @@ WASM):
   last operand apply to the combined rows. A compound has no implicit
   `LIMIT 10` (see the defaults table): without a `LIMIT`, every combined row
   up to the 100 000-row ceiling. An operand other than the last keeps its own
-  clauses, and without a `LIMIT` it is not capped. A written `LIMIT` above the
-  ceiling is held to it.
+  clauses; without a `LIMIT` it returns 100 000 rows, or, when it holds its
+  leading rows (ranked, reordered, reshaped), every row of its page down to
+  row 100 000 (`SelectStatement::operand_limit`, the `LIMIT` validation
+  checks it with). A written `LIMIT` above the ceiling is refused (`V024`).
 - **Columns.** Positional, named by the first operand: a later operand's
   column `i` comes back under the first operand's column `i`, so
   `SELECT year FROM a UNION ALL SELECT age FROM b` returns `b`'s ages under
