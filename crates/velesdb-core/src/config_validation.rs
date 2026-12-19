@@ -195,11 +195,12 @@ impl VelesConfig {
             })?;
         }
 
-        if self.search.max_results == 0 || self.search.max_results > 10000 {
+        let bound = crate::config::SearchConfig::MAX_RESULTS_BOUND;
+        if self.search.max_results == 0 || self.search.max_results > bound {
             return Err(ConfigError::InvalidValue {
                 key: "search.max_results".to_string(),
                 message: format!(
-                    "value {} is out of range [1, 10000]",
+                    "value {} is out of range [1, {bound}]",
                     self.search.max_results
                 ),
             });

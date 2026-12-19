@@ -160,6 +160,20 @@ pub struct SearchConfig {
 }
 
 impl SearchConfig {
+    /// The highest `max_results` a configuration accepts: no request returns
+    /// more rows than this, whatever the deployment sets.
+    pub const MAX_RESULTS_BOUND: usize = 10_000;
+
+    /// The page a caller of its own walk reads per request: `wanted` rows,
+    /// or `max_results` when that is lower, and at least one. A read asking
+    /// for more than `max_results` is refused, never cut (#2591), so a
+    /// walk that pages a collection — an export, a migration, a scroll
+    /// whose size was not given — asks for this instead.
+    #[must_use]
+    pub fn page_within_ceiling(&self, wanted: usize) -> usize {
+        wanted.min(self.max_results).max(1)
+    }
+
     /// The [`SearchQuality`](crate::SearchQuality) an unqualified `search()`
     /// resolves to under this section.
     ///
@@ -689,3 +703,7 @@ impl VelesConfig {
 #[cfg(test)]
 #[path = "shared_toml_tests.rs"]
 mod shared_toml_tests;
+
+#[cfg(test)]
+#[path = "config_page_tests.rs"]
+mod page_tests;

@@ -185,7 +185,7 @@ fn test_export_pages_within_a_ceiling_below_the_collection_size() {
         .unwrap();
     let out = dir.path().join("capped.jsonl");
 
-    let page = page_size(db.config().search.max_results);
+    let page = page_size(&db.config().search);
     let count = export_collection(&col, &out, ExportFormatArg::Jsonl, false, None, page).unwrap();
 
     assert_eq!(page, 2);

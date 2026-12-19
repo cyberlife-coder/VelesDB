@@ -10,6 +10,7 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use velesdb_core::config::SearchConfig;
 use velesdb_core::velesql::Parser;
 use velesdb_core::{Filter, Point, VectorCollection};
 
@@ -18,12 +19,12 @@ use crate::helpers;
 
 const PAGE_SIZE: usize = 1000;
 
-/// The page `data export` scrolls with: [`PAGE_SIZE`] rows, or the
-/// deployment's `search.max_results` when that is lower — a scroll page above
-/// the ceiling is refused, never cut (#2591).
+/// The page `data export` scrolls with: [`PAGE_SIZE`] rows, within the
+/// deployment's ceiling ([`SearchConfig::page_within_ceiling`]) — a scroll
+/// page above it is refused, never cut (#2591).
 #[must_use]
-pub fn page_size(ceiling: usize) -> usize {
-    PAGE_SIZE.min(ceiling).max(1)
+pub fn page_size(search: &SearchConfig) -> usize {
+    search.page_within_ceiling(PAGE_SIZE)
 }
 
 /// What an export reads: the collection, its row filter and its page size.

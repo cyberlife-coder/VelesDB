@@ -160,13 +160,7 @@ impl SessionSettings {
                 Ok(())
             }
             "max_results" => {
-                let max = value
-                    .parse::<usize>()
-                    .map_err(|_| format!("Invalid integer: {value}"))?;
-                if max == 0 || max > 10000 {
-                    return Err("max_results must be between 1 and 10000".to_string());
-                }
-                self.max_results = max;
+                self.max_results = parse_max_results(value)?;
                 Ok(())
             }
             _ => {
@@ -311,6 +305,21 @@ fn parse_bool(value: &str) -> Result<bool, String> {
             value
         )),
     }
+}
+
+/// A session `max_results`: a positive integer no larger than the bound any
+/// configuration accepts ([`SearchConfig::MAX_RESULTS_BOUND`]).
+///
+/// [`SearchConfig::MAX_RESULTS_BOUND`]: velesdb_core::config::SearchConfig::MAX_RESULTS_BOUND
+fn parse_max_results(value: &str) -> Result<usize, String> {
+    let max = value
+        .parse::<usize>()
+        .map_err(|_| format!("Invalid integer: {value}"))?;
+    let bound = velesdb_core::config::SearchConfig::MAX_RESULTS_BOUND;
+    if max == 0 || max > bound {
+        return Err(format!("max_results must be between 1 and {bound}"));
+    }
+    Ok(max)
 }
 
 #[cfg(test)]

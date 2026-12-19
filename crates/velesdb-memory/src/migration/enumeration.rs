@@ -145,7 +145,7 @@ pub fn scroll_page(
     cursor: Option<u64>,
     batch: usize,
 ) -> Result<(Vec<RawFact>, Option<u64>), crate::MemoryError> {
-    let batch = batch.min(db.config().search.max_results).max(1);
+    let batch = db.config().search.page_within_ceiling(batch);
     let any = db
         .get_any_collection(collection)
         .ok_or_else(|| not_found(format!("collection `{collection}` not found")))?;
