@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unittest
 
-from scripts.tests.version_stamps_fixture import ROOT, SCRIPT_PATH, StampRepo, bump, mod
+from scripts.tests.version_stamps_fixture import ROOT, SCRIPT_PATH, StampRepo, bump, mod, workspace_manifest
 
 #: A locale that decodes nothing but ASCII, with Python's UTF-8 overrides off:
 #: the guard must not lean on it to read a page holding `·` or `—`.
@@ -92,7 +92,7 @@ class DiagnosticTests(unittest.TestCase):
         base = {rel: "# Parity\n\n" + header.format("2026-11-09", "8.2.0")}
         for head in ("# Parity\n\n" + header.format(today, "8.3.0").replace("\n", " edited\n"), "# Parity\n"):
             with self.subTest(head=head):
-                out = self.refused(base, {"Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n', rel: head})
+                out = self.refused(base, {"Cargo.toml": workspace_manifest("8.3.0"), rel: head})
                 self.assertNotIn("2000-01-01", out)
                 self.assertIn(repr(header.format(today, "8.3.0").strip()), out)
 

@@ -168,13 +168,13 @@ class MessageTests(unittest.TestCase):
     def test_a_rule_that_cannot_apply_is_not_a_file_that_cannot_be_read(self):
         with tempfile.TemporaryDirectory() as directory:
             root = tree(directory)
-            # The sync check reads a workspace manifest without the path-dependency
-            # pin it holds; the bumper, one without the workspace's table.
-            manifests = {"sync": '[workspace.package]\nversion = "8.2.0"\n', "bumper": '[package]\nname = "x"\nversion = "8.2.0"\n'}
-            said = {"sync": "check-version-sync: No velesdb-core path-dep version pin in ",
+            # The sync check reads a package.json without the `version` key it
+            # holds; the bumper, a manifest without the workspace's table.
+            pages = {"sync": ("sdks/typescript/package.json", '{"name": "x"}\n'), "bumper": ("Cargo.toml", '[package]\nname = "x"\nversion = "8.2.0"\n')}
+            said = {"sync": "check-version-sync: No 'version' key in ",
                     "bumper": "bump_version: cannot read "}
             for tool, start in said.items():
-                (root / "Cargo.toml").write_text(manifests[tool], encoding="utf-8")
+                (root / pages[tool][0]).write_text(pages[tool][1], encoding="utf-8")
                 done = run(root, tool)
                 with self.subTest(tool=tool):
                     self.assertEqual(done.returncode, 1, done.stdout + done.stderr)

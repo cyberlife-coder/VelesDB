@@ -47,12 +47,17 @@ bump = _load_bump()
 SOME_DAY = datetime.date(2000, 1, 1)
 
 
+def workspace_manifest(version: str) -> str:
+    """A root manifest at `version`, the pin of its own path dependency with it."""
+    return f'[workspace.package]\nversion = "{version}"\n\n[workspace.dependencies]\nvelesdb-core = {{ path = "crates/velesdb-core", version = "{version}" }}\n'
+
+
 class StampRepo:
     """A repository with the two manifests that own a version, and one commit."""
 
     def __init__(self, directory: str, files: "dict[str, str]") -> None:
         self.root = Path(directory)
-        self.write({"Cargo.toml": '[workspace.package]\nversion = "8.2.0"\n', "crates/velesdb-memory/Cargo.toml": '[package]\nversion = "0.18.0"\n'})
+        self.write({"Cargo.toml": workspace_manifest("8.2.0"), "crates/velesdb-memory/Cargo.toml": '[package]\nversion = "0.18.0"\n'})
         self.write(files)
         self.git("init", "-q")
         self.commit("base")

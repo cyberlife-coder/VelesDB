@@ -70,7 +70,7 @@ class FreshnessGuardTestCase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         (self.tmp / "docs").mkdir()
         (self.tmp / "crates" / "velesdb-memory").mkdir(parents=True)
-        self.write("Cargo.toml", f'[workspace.package]\nversion = "{WORKSPACE_VERSION}"\n')
+        self.write("Cargo.toml", f'[workspace.package]\nversion = "{WORKSPACE_VERSION}"\n\n[workspace.dependencies]\nvelesdb-core = {{ path = "crates/velesdb-core", version = "{WORKSPACE_VERSION}" }}\n')
         self.write(
             "crates/velesdb-memory/Cargo.toml",
             f'[package]\nname = "velesdb-memory"\nversion = "{MEMORY_VERSION}"\n',
@@ -519,7 +519,8 @@ class ManifestReaderTests(FreshnessGuardTestCase):
         # `[workspace.package]` one.
         self.write(
             "Cargo.toml",
-            '[package]\nversion = "9.9.9"\n\n[workspace.package]\nversion = "4.0.0"\n',
+            '[package]\nversion = "9.9.9"\n\n[workspace.package]\nversion = "4.0.0"\n\n'
+            '[workspace.dependencies]\nvelesdb-core = { path = "crates/velesdb-core", version = "4.0.0" }\n',
         )
         self.assertEqual(doc_sources.train_versions(self.tmp)[doc_sources.WORKSPACE], "4.0.0")
         self.assertGuardPasses("versions")

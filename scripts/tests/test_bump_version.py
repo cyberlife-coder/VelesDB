@@ -250,7 +250,7 @@ class GuardedClaimParityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "Cargo.toml").write_text(
-                '[workspace.package]\nversion = "7.0.0"\n', encoding="utf-8"
+                '[workspace.package]\nversion = "7.0.0"\n\n[workspace.dependencies]\nvelesdb-core = { path = "crates/velesdb-core", version = "7.0.0" }\n', encoding="utf-8"
             )
             memory = root / "crates" / "velesdb-memory"
             memory.mkdir(parents=True)

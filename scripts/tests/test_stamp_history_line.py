@@ -21,7 +21,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.tests.version_stamps_fixture import ROOT, SOME_DAY, StampRepo, bump
+from scripts.tests.version_stamps_fixture import ROOT, SOME_DAY, StampRepo, bump, workspace_manifest
 
 SYNC = bump.load_version_sync()
 CHEATSHEET = "docs/reference/VELESQL_CHEATSHEET.md"
@@ -133,7 +133,7 @@ class StaleCopyBesideAQualifierTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "crates/velesdb-memory").mkdir(parents=True)
-            (root / "Cargo.toml").write_text('[workspace.package]\nversion = "8.2.0"\n', encoding="utf-8")
+            (root / "Cargo.toml").write_text(workspace_manifest("8.2.0"), encoding="utf-8")
             (root / "crates/velesdb-memory/Cargo.toml").write_text('[package]\nversion = "0.18.0"\n', encoding="utf-8")
             (root / "docs").mkdir()
             (root / "docs/page.md").write_text(edit(base_of(rel)), encoding="utf-8")

@@ -371,7 +371,7 @@ def core_pin_failures(root: Path, actual: str) -> "list[str]":
     path = root / MANIFESTS[WORKSPACE]
     text = read_page(path)
     span = core_pin_span(text, path)
-    if span is None or text[span[0] : span[1]] == actual:
+    if text[span[0] : span[1]] == actual:
         return []
     return [
         f"{MANIFESTS[WORKSPACE]}:{line_of(text, span[0])}: the velesdb-core pin of [workspace.dependencies] says "

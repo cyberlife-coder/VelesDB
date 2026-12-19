@@ -530,10 +530,8 @@ def _bump_workspace_manifest(text: str, bump: _Bump) -> "tuple[str, int]":
     the pin, and no other crate's path pin, which a workspace release has
     no business moving."""
     text, n = _bump_manifest(load_claims().WORKSPACE)(text, bump)
-    span = load_sources().core_pin_span(text, bump.path)
-    if span is None:
-        return text, n
-    return text[: span[0]] + bump.ver + text[span[1] :], n + 1
+    start, end = load_sources().core_pin_span(text, bump.path)
+    return text[:start] + bump.ver + text[end:], n + 1
 
 
 #: Format -> the rule that moves it, for the formats one substitution cannot

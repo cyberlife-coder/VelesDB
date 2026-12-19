@@ -10,7 +10,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 
-from scripts.tests.version_stamps_fixture import ROOT, SOME_DAY, StampRepo, bump
+from scripts.tests.version_stamps_fixture import ROOT, SOME_DAY, StampRepo, bump, workspace_manifest
 
 
 class BumperLineTests(unittest.TestCase):
@@ -212,7 +212,7 @@ class BumperLineTests(unittest.TestCase):
             with self.subTest(change=change):
                 out = self.refused({rel: line.format("0.18.0")}, change)
                 self.assertNotIn("where the workspace declares", out)
-        workspace = {"Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n', rel: line.format("0.18.0").replace("8.2.0", "8.3.0")}
+        workspace = {"Cargo.toml": workspace_manifest("8.3.0"), rel: line.format("0.18.0").replace("8.2.0", "8.3.0")}
         self.assertEqual(self.verdict({rel: line.format("0.18.0")}, workspace), self.PASSED)
 
     def test_a_tag_named_in_prose_after_a_workspace_name_is_prose(self):
@@ -234,7 +234,7 @@ class BumperLineTests(unittest.TestCase):
         page = {rel: "# Guide\n\nA paragraph.\n" + footer.format("8.2.0")}
         for after in ("# Guide\n\nA paragraph.\nA new sentence.\n", "# Guide\n\nA reworded paragraph.\n\n"):
             with self.subTest(after=after):
-                self.assertEqual(self.verdict(page, {"Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n', rel: after + footer.format("8.3.0")}), self.PASSED)
+                self.assertEqual(self.verdict(page, {"Cargo.toml": workspace_manifest("8.3.0"), rel: after + footer.format("8.3.0")}), self.PASSED)
 
     def test_the_blank_line_before_a_memory_footer_is_prose(self):
         # r6 L1: the footer pattern's leading blanks spanned the line break, so
@@ -271,6 +271,6 @@ class BumperLineTests(unittest.TestCase):
     def test_a_stamp_current_at_the_base_is_not_moved_when_its_owner_goes_back(self):
         out = self.refused(
             {"docs/PIN.md": 'velesdb-core = "8.2.0"\n'},
-            {"Cargo.toml": '[workspace.package]\nversion = "8.1.0"\n', "docs/PIN.md": 'velesdb-core = "8.1.0"\n'},
+            {"Cargo.toml": workspace_manifest("8.1.0"), "docs/PIN.md": 'velesdb-core = "8.1.0"\n'},
         )
         self.assertIn("the workspace goes back from 8.2.0 to 8.1.0", out)

@@ -131,6 +131,8 @@ class StalePinTests(unittest.TestCase):
             self.assert_refused(boundary.run(root, "stamps --base"))
 
 
+#: How every reader refuses a root manifest that pins no velesdb-core version.
+MISSING = "pins no velesdb-core version in [workspace.dependencies]"
 #: pin form -> the root manifest's pin line written that way. Each is refused
 #: by name by every tool that reads the pin, before the release writes.
 FORMS = {
@@ -139,6 +141,11 @@ FORMS = {
     "an exact requirement": ('velesdb-core = { path = "crates/velesdb-core", version = "=8.2.0" }', "pin '=8.2.0' is no exact version"),
     "a caret requirement": ('velesdb-core = { path = "crates/velesdb-core", version = "^8.2" }', "pin '^8.2' is no exact version"),
     "a partial version": ('velesdb-core = { path = "crates/velesdb-core", version = "8.2" }', "pin '8.2' is no exact version"),
+    # A missing pin (review r18 nit 1; docs round 26 item 61): the sync check
+    # raised, the docs freshness guard and the bumper were silent.
+    "a path without a version": ('velesdb-core = { path = "crates/velesdb-core" }', MISSING),
+    "no pin": ("", MISSING),
+    "a pin under a target table": (f"\n[target.'cfg(unix)'.dependencies]\n{PIN}", MISSING),
 }
 
 

@@ -30,7 +30,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.tests.version_stamps_fixture import ROOT, SOME_DAY, StampRepo, bump
+from scripts.tests.version_stamps_fixture import ROOT, SOME_DAY, StampRepo, bump, workspace_manifest
 
 if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
@@ -57,7 +57,7 @@ def freshness(files: "dict[str, str]") -> "list[str]":
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         tree = {
-            "Cargo.toml": '[workspace.package]\nversion = "8.2.0"\n',
+            "Cargo.toml": workspace_manifest("8.2.0"),
             "crates/velesdb-memory/Cargo.toml": '[package]\nname = "velesdb-memory"\nversion = "0.18.0"\n',
             **files,
         }

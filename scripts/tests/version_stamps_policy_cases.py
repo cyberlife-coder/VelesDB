@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from scripts.tests.version_stamps_fixture import ROOT, StampRepo, bump, mod
+from scripts.tests.version_stamps_fixture import ROOT, StampRepo, bump, mod, workspace_manifest
 
 PARITY = "docs/reference/ECOSYSTEM_PARITY.md"
 PARITY_LINE = "Last updated: {} (v{} + notes; velesdb-memory {})\n"
@@ -69,7 +69,7 @@ class BumperPolicyTests(unittest.TestCase):
         # its manifests declare, which the bumpers at those versions leave.
         footer = "Last updated: 2026-11-11 · Applies to: velesdb-core {}\n"
         repo = self.repo({"docs/GUIDE.md": footer.format("8.2.0"), "docs/NOTE.md": "# Note\n"})
-        repo.write({"Cargo.toml": '[workspace.package]\nversion = "8.1.0"\n', "docs/GUIDE.md": footer.format("8.1.0"), "docs/NOTE.md": "# Note\n\nMore.\n"})
+        repo.write({"Cargo.toml": workspace_manifest("8.1.0"), "docs/GUIDE.md": footer.format("8.1.0"), "docs/NOTE.md": "# Note\n\nMore.\n"})
         code, out = repo.verdict()
         self.assertEqual(code, 1, out)
         self.assertNotIn("stale version stamp", out)
@@ -83,7 +83,7 @@ class BumperPolicyTests(unittest.TestCase):
         repo = self.repo({"ROADMAP.md": header})
         self.run_bumpers(repo, "ROADMAP.md", {"workspace": "8.3.0", "memory": "0.18.0"}, bump.release_day())
         self.assertNotIn("velesdb-memory", (repo.root / "ROADMAP.md").read_text(encoding="utf-8"))
-        repo.write({"Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n'})
+        repo.write({"Cargo.toml": workspace_manifest("8.3.0")})
         self.assertEqual(repo.verdict(), self.PASSED)
 
     def test_a_moved_dated_line_takes_a_day_the_release_could_run(self):
@@ -94,7 +94,7 @@ class BumperPolicyTests(unittest.TestCase):
         today = bump.release_day().isoformat()
         for train, manifest, moved in (
             ("memory", {"crates/velesdb-memory/Cargo.toml": '[package]\nversion = "0.19.0"\n'}, ("8.2.0", "0.19.0")),
-            ("workspace", {"Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n'}, ("8.3.0", "0.18.0")),
+            ("workspace", {"Cargo.toml": workspace_manifest("8.3.0")}, ("8.3.0", "0.18.0")),
         ):
             for day, accepted in ((today, True), ("2026-11-09", True), ("2026-01-01", False), ("2999-01-01", False), ("2026-13-45", False)):
                 with self.subTest(train=train, day=day):

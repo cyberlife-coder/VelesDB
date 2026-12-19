@@ -19,7 +19,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.tests.version_stamps_fixture import ROOT, SOME_DAY, StampRepo, bump, mod
+from scripts.tests.version_stamps_fixture import ROOT, SOME_DAY, StampRepo, bump, mod, workspace_manifest
 
 SYNC = bump.load_version_sync()
 
@@ -124,7 +124,7 @@ class InstallCommandTests(unittest.TestCase):
             with self.subTest(command=command), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / "crates/velesdb-memory").mkdir(parents=True)
-                (root / "Cargo.toml").write_text('[workspace.package]\nversion = "8.2.0"\n', encoding="utf-8")
+                (root / "Cargo.toml").write_text(workspace_manifest("8.2.0"), encoding="utf-8")
                 (root / "crates/velesdb-memory/Cargo.toml").write_text('[package]\nversion = "0.18.0"\n', encoding="utf-8")
                 (root / "docs").mkdir()
                 (root / "docs/page.md").write_text(f"```bash\n{command.replace('8.2.0', '8.1.0')}\n```\n", encoding="utf-8")

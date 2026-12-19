@@ -266,36 +266,43 @@ def version_span(text: str, where: "Path | str", train: str) -> "tuple[int, int]
     return span
 
 
-def core_pin(text: str, where: "Path | str") -> "str | None":
+def core_pin(text: str, where: "Path | str") -> str:
     """The version the root manifest `text` pins the workspace's own path
-    dependency at (`CORE_PIN`), read as TOML; None when it pins none. It is
-    read where `core_pin_span` proves a bumper writes it, so every reader
-    refuses, by name, each pin a release would refuse."""
-    span = core_pin_span(text, where)
-    return None if span is None else text[span[0] : span[1]]
+    dependency at (`CORE_PIN`), read as TOML where `core_pin_span` proves
+    a bumper writes it, so every reader refuses, by name, each pin a
+    release would refuse, a missing one included."""
+    start, end = core_pin_span(text, where)
+    return text[start:end]
 
 
-def core_pin_span(text: str, where: "Path | str") -> "tuple[int, int] | None":
+def core_pin_span(text: str, where: "Path | str") -> "tuple[int, int]":
     """Where in the root manifest `text` its core pin is written, proved as
     `version_span` proves a version: no comment quoting it, no other
-    crate's pin. None when the manifest pins none; a pin written another
-    way (a literal string) is refused rather than guessed at."""
+    crate's pin. A pin written another way (a literal string) is refused
+    rather than guessed at."""
     pin = _pinned(_manifest(text, where), where)
-    span = None if pin is None else _written_at(text, VERSION_VALUE_RE, pin, CORE_PIN)
-    if pin is not None and span is None:
+    span = _written_at(text, VERSION_VALUE_RE, pin, CORE_PIN)
+    if span is None:
         raise UnreadableSource(where, "its velesdb-core pin is not a `version = \"X.Y.Z\"` of [workspace.dependencies]: a bumper cannot write it")
     return span
 
 
-def _pinned(data: dict, where: "Path | str") -> "str | None":
-    """The pin of `velesdb-core` in the parsed root manifest `data`, None
-    when it pins none: a dependency written as a bare version, and a pin
-    that is no exact version (`=8.2.0`, `^8.2`), are refused by name."""
+#: The pin a workspace release writes, as a refusal names it.
+PIN_FORM = '`velesdb-core = { path = "crates/velesdb-core", version = "X.Y.Z" }`'
+
+
+def _pinned(data: dict, where: "Path | str") -> str:
+    """The pin of `velesdb-core` in the parsed root manifest `data`, refused
+    by name when there is none (no such dependency in
+    [workspace.dependencies], or one without a version), when it is written
+    as a bare version, or when it is no exact version (`=8.2.0`, `^8.2`)."""
     dependency = _lookup(data, CORE_PIN[:-1])
     if dependency is not None and not isinstance(dependency, dict):
-        raise UnreadableSource(where, f"pins velesdb-core as {dependency!r}, not as `{{ path = \"crates/velesdb-core\", version = \"X.Y.Z\" }}`: a bumper cannot write it")
+        raise UnreadableSource(where, f"pins velesdb-core as {dependency!r}, not as {PIN_FORM}: a bumper cannot write it")
     pin = None if dependency is None else dependency.get(CORE_PIN[-1])
-    if pin is not None and not (isinstance(pin, str) and EXACT_VERSION_RE.fullmatch(pin)):
+    if pin is None:
+        raise UnreadableSource(where, f"pins no velesdb-core version in [workspace.dependencies]: a workspace release writes its own version there, as {PIN_FORM}")
+    if not (isinstance(pin, str) and EXACT_VERSION_RE.fullmatch(pin)):
         raise UnreadableSource(where, f"its velesdb-core pin {pin!r} is no exact version X.Y.Z: a workspace release writes its own version there")
     return pin
 

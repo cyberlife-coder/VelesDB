@@ -29,7 +29,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.tests.version_stamps_fixture import ROOT, SOME_DAY, StampRepo, bump, mod
+from scripts.tests.version_stamps_fixture import ROOT, SOME_DAY, StampRepo, bump, mod, workspace_manifest
 
 if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
@@ -65,7 +65,7 @@ def freshness(files: "dict[str, str]") -> "list[str]":
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         tree = {
-            "Cargo.toml": '[workspace.package]\nversion = "8.2.0"\n',
+            "Cargo.toml": workspace_manifest("8.2.0"),
             "crates/velesdb-memory/Cargo.toml": '[package]\nname = "velesdb-memory"\nversion = "0.18.0"\n',
             **files,
         }
@@ -142,7 +142,7 @@ class MarkedSpanTests(unittest.TestCase):
     def test_a_release_then_the_guard_agree_on_the_marked_line(self):
         rel, line = SWEPT, self.CASES[2][1]
         head = release(real(rel) + line, rel)
-        code, out = stamp_guard({rel: real(rel) + line}, {rel: head, "Cargo.toml": '[workspace.package]\nversion = "8.3.0"\n'})
+        code, out = stamp_guard({rel: real(rel) + line}, {rel: head, "Cargo.toml": workspace_manifest("8.3.0")})
         self.assertEqual(code, 0, out)
 
 

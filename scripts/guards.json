@@ -837,12 +837,12 @@
         {
           "vector": "a current onboarding page naming packages from an older released VelesDB version in prose",
           "files": {
-            "Cargo.toml": "[workspace.package]\nversion = \"5.0.0\"\n",
+            "Cargo.toml": "[workspace.package]\nversion = \"5.0.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"5.0.0\" }\n",
             "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.12.0\"\n",
             "docs/getting-started.md": "# Getting started\n\nTimed against the published v4.3.0 packages.\n"
           },
           "accepts": {
-            "Cargo.toml": "[workspace.package]\nversion = \"5.0.0\"\n",
+            "Cargo.toml": "[workspace.package]\nversion = \"5.0.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"5.0.0\" }\n",
             "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.12.0\"\n",
             "docs/getting-started.md": "# Getting started\n\nTimed against the published v5.0.0 packages.\n"
           },
@@ -858,12 +858,12 @@
         {
           "vector": "a future version on a migration guide, a page a file-name list once exempted from the sweep (review r13 M1)",
           "files": {
-            "Cargo.toml": "[workspace.package]\nversion = \"5.0.0\"\n",
+            "Cargo.toml": "[workspace.package]\nversion = \"5.0.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"5.0.0\" }\n",
             "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.12.0\"\n",
             "docs/guides/MIGRATION_v4.0.0.md": "# Migrating\n\nLast updated: 2026-08-08 · Applies to: velesdb-core 9.9.9\n"
           },
           "accepts": {
-            "Cargo.toml": "[workspace.package]\nversion = \"5.0.0\"\n",
+            "Cargo.toml": "[workspace.package]\nversion = \"5.0.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"5.0.0\" }\n",
             "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.12.0\"\n",
             "docs/guides/MIGRATION_v4.0.0.md": "# Migrating\n\nLast updated: 2026-08-08 · Applies to: velesdb-core 4.3.0 <!-- veles:history -->\n"
           },
