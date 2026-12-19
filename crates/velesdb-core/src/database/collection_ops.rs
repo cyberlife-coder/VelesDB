@@ -12,34 +12,6 @@ use super::name_locks::NameLock;
 use super::registration::{Dropped, Reservation};
 use super::Database;
 
-/// Removes the collection directory at `path` with everything in it. A
-/// path that is a link to a directory loses the directory it leads to,
-/// then the link: a delete removes the collection, wherever its
-/// directory was put. Nothing at `path` is not an error.
-fn remove_collection_directory(path: &std::path::Path) -> std::io::Result<()> {
-    let is_link = match std::fs::symlink_metadata(path) {
-        Ok(meta) => meta.file_type().is_symlink(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    if !is_link {
-        return std::fs::remove_dir_all(path);
-    }
-    remove_directory_behind(path)?;
-    // A link to a directory is a file on Unix and a directory on Windows.
-    std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))
-}
-
-/// Removes the directory `link` leads to; a link that leads nowhere has
-/// none.
-fn remove_directory_behind(link: &std::path::Path) -> std::io::Result<()> {
-    match std::fs::canonicalize(link) {
-        Ok(target) => std::fs::remove_dir_all(target),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
 impl Database {
     /// Reserves `name` for a create: validates it, locks it (the `names`
     /// field), and checks that it is free — in the registries and on disk
@@ -555,7 +527,10 @@ impl Database {
     ///   message says why the open failed. The same error if the name's
     ///   directory is no collection — no `config.json`, no create's marker:
     ///   it is left as it is, and the message names it.
-    /// - [`Error::Io`] if the directory cannot be removed, or moved aside.
+    /// - [`Error::Io`] if the collection's directory cannot be moved aside —
+    ///   the collection is then as it was, registered, whole and writable —
+    ///   or the directory of a collection that cannot be opened cannot be
+    ///   moved to its quarantine name.
     pub fn delete_collection(&self, name: &str) -> Result<()> {
         crate::validation::validate_collection_name(name)?;
         self.remove_collection(name)?;
@@ -577,6 +552,16 @@ impl Database {
     /// gone, the registries no longer hold the name and the directory's
     /// claim is given back: a create that waited finds the name free.
     ///
+    /// The delete is whole (`dir_moves`): the directory is renamed aside
+    /// in one step, under the directory's gate held alone — the writes in
+    /// progress through a handle on it end first, and the ones that come
+    /// wait. A rename that fails leaves the collection as it was, and the
+    /// writes that waited run. One that succeeds ends the directory's life
+    /// (`wal_appender::forget_dir_after`): every handle kept on it is
+    /// refused from then on. The name is then unregistered, and the moved
+    /// directory removed; a removal that fails is logged, and the next
+    /// open removes what is left.
+    ///
     /// A name no registry holds is settled by
     /// `Database::drop_unregistered`: not found, or a collection that
     /// cannot be opened, whose directory is moved aside. A getter of a
@@ -592,14 +577,16 @@ impl Database {
         let collection_path = self.collection_dir(name)?;
         #[cfg(test)]
         super::open_hooks::reached(super::open_hooks::At::Deleting);
-        // A handle kept on the collection writes nothing more to its WALs,
-        // and what a fault left unsettled in them is freed.
-        crate::index::wal_appender::forget_dir(&collection_path);
-        remove_collection_directory(&collection_path)?;
+        let aside = crate::index::wal_appender::forget_dir_after(&collection_path, || {
+            super::dir_moves::move_aside_for_delete(&collection_path)
+        })?;
         #[cfg(test)]
         super::open_hooks::reached(super::open_hooks::At::Unregistering);
         self.remove_from_all_registries(name);
         self.open_dirs.release(name);
+        if let Some(aside) = aside {
+            super::dir_moves::remove_or_log(&aside);
+        }
         Ok(())
     }
 

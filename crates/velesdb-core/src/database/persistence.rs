@@ -69,7 +69,8 @@ impl Database {
     /// collection to load: a directory that contains `config.json` and has
     /// a valid collection name. Directories with invalid names are skipped
     /// with a warning — except a collection directory a delete moved aside
-    /// (`storage::quarantine`), which is no collection and is expected.
+    /// (`storage::quarantine`, `dir_moves`), which is no collection and is
+    /// expected.
     /// A directory without `config.json` that holds a create's marker,
     /// under a name a create could have made, is a create that did not
     /// finish: its name is returned too, and its load moves it aside
@@ -77,7 +78,10 @@ impl Database {
     /// `config.json` is not the database's: skipped, and left as it is.
     fn loadable_collection_name(entry: &std::fs::DirEntry) -> Option<String> {
         let path = entry.path();
-        if !path.is_dir() || crate::storage::quarantine::is_quarantine_name(&entry.file_name()) {
+        if !path.is_dir()
+            || crate::storage::quarantine::is_quarantine_name(&entry.file_name())
+            || super::dir_moves::is_leftover(&entry.file_name())
+        {
             return None;
         }
         if !path.join("config.json").exists() {

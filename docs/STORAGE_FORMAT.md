@@ -52,6 +52,16 @@ aside (see Quarantine Files). They are no collections: start-up skips
 them. An open that finds the marker beside a `config.json` — a create that
 stopped after its last file — loads the collection and removes the marker.
 
+A delete renames the collection's directory aside first, in one step, to
+`.deleting-<unix ms>-<n>-<name>` in the data directory, then removes it
+from there: a crash, or a file that cannot be removed, leaves the whole
+collection under its name, or nothing under it. A rename that fails
+leaves the collection as it was, open and writable. A collection's name
+never starts with a dot, so a `.deleting-*` entry is never a collection:
+it is a removal a crash stopped, or one that failed, and the database's
+open removes it — what a link leads to, then the link — before it loads
+any collection.
+
 Any other directory of the data directory without `config.json` — another
 program's state kept there, or a create of a build that wrote no marker —
 is not the database's: start-up skips it and leaves it as it is, it is
@@ -635,6 +645,7 @@ VelesDB handles corruption gracefully:
 | Undecodable sparse index (any of its files) | Every file of the index renamed to `<file>.unreadable-<ms>`, error logged, collection opened without the index |
 | Missing sparse index file (one the manifest or the directory names) | The collection's open fails; nothing is moved. A quarantine file beside the index changes nothing |
 | Sparse index file of a format version this build does not read, or that cannot be read | The collection's open fails; nothing is moved |
+| `.deleting-*` entry of the data directory (a delete's removal that a crash stopped, or that failed) | Removed by the database's open before any collection is loaded; never loaded |
 | Collection that fails to open | Left out of the database, the reason logged as an error; a create of its name is refused with the reason (`VELES-006`), `DROP COLLECTION` moves its directory to `<name>.unreadable-<ms>` and frees the name |
 | Collection directory with the `.create-pending` marker and no `config.json` (a create that did not finish) | Moved to `<name>.unreadable-<ms>` by the database's open, a create or a delete of the name; the name is free |
 | Directory of the data directory with neither `config.json` nor the marker (not the database's) | Left as it is and listed nowhere; a create or a delete of its name is refused (`VELES-039`), naming it |

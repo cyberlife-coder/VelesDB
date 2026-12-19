@@ -87,13 +87,34 @@ pub(crate) fn appender_for(dir: &Path, kind: WalKind) -> Arc<WalAppender> {
 /// in through it end before this returns. `dir` is canonicalized as
 /// [`appender_for`] does it, so any spelling of it forgets the one entry.
 pub(crate) fn forget_dir(dir: &Path) {
+    // Nothing is taken away: the step cannot fail.
+    let _ = forget_dir_after(dir, || Ok(()));
+}
+
+/// [`forget_dir`] around `step`, the move that takes the directory `dir`
+/// away: the life of `dir` ends first — the writes in progress in it end,
+/// and the ones that come wait — then `step` runs. When it fails the life
+/// goes on, the writes that waited run, and its error is returned; when
+/// it succeeds the directory is forgotten, and every handle kept on it is
+/// refused from then on.
+///
+/// # Errors
+///
+/// The error of `step`.
+pub(crate) fn forget_dir_after<T>(
+    dir: &Path,
+    step: impl FnOnce() -> std::io::Result<T>,
+) -> std::io::Result<T> {
     let dir = dir_life::canonical(dir);
     let life = dir_life::registered(&dir);
+    let ending = life.as_deref().map(DirLife::end);
+    let done = step()?;
     dir_life::forget(&dir);
     REGISTRY.lock().retain(|(held, _), _| *held != dir);
-    if let Some(life) = life {
-        life.end().confirm();
+    if let Some(ending) = ending {
+        ending.confirm();
     }
+    Ok(done)
 }
 
 /// The number of appenders registered for the canonical directory `dir`.

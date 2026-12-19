@@ -69,7 +69,7 @@ registry update:
 |-----------|-----------------------------------|
 | lazy open | a second look at the registries … the registry insert |
 | create | the name check (registries, then disk) … the registry insert |
-| delete | the registry check … the directory's life ended (the writes in it left; see "A handle kept across a delete"), the directory removed (or, for a collection that cannot be opened, moved aside), the registry entries removed and the directory's claim given back |
+| delete | the registry check … the directory's life ending (the writes in it left; see "A handle kept across a delete"), the directory renamed aside in one step — a rename that fails leaves the life going on and the collection as it was — the life ended, the registry entries removed, the directory's claim given back and the moved directory removed (a collection that cannot be opened: its directory moved to its quarantine name instead) |
 | load | the registry check … the registry insert |
 
 The second of two such operations on one name waits, then acts on what the
@@ -957,10 +957,13 @@ to — and holds what it got until it ends: the check and the write are one
 critical section. A write that calls another write method enters again,
 on its thread, without waiting.
 
-A delete, under the name's lock, ends the life
-(`index::wal_appender::forget_dir`) before it removes the directory: it
-keeps new writes out, waits until the writes in have left, marks the life
-dead and forgets it. A write that entered before the delete completes;
+A delete, under the name's lock, ends the life around the rename of the
+directory aside (`index::wal_appender::forget_dir_after`): it keeps new
+writes out, waits until the writes in have left, renames the directory,
+then marks the life dead and forgets it. A rename that fails leaves the
+life going on: the writes that waited run, and the handle writes on into
+the collection, which is still registered. A write that entered before
+the delete completes;
 every write through the handle after it is refused,
 `Error::CollectionDropped` (`VELES-040`) — `BackpressureError::CollectionDropped`
 for a stream insert, `false` for `remove_edge` and `drop_secondary_index` —

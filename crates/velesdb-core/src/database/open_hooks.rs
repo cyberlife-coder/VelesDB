@@ -20,9 +20,10 @@ pub(crate) enum At {
     DirectoryMade,
     /// A collection is about to be put in its registry.
     Registering,
-    /// A delete is about to remove the collection's directory.
+    /// A delete is about to move the collection's directory aside.
     Deleting,
-    /// A delete removed the directory and is about to unregister the name.
+    /// A delete moved the directory aside and is about to unregister the
+    /// name, then remove the moved directory.
     Unregistering,
     /// A getter looked at the directory of its name and is about to claim
     /// it.
@@ -41,7 +42,17 @@ pub(crate) enum Counted {
     RefusalsLogged,
 }
 
+/// A step on disk a test makes fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// A delete's rename of the collection's directory aside.
+    MoveAside,
+    /// The removal of a leftover: a directory a delete moved aside.
+    RemoveLeftover,
+}
+
 thread_local! {
+    static FAIL: Cell<Option<Step>> = const { Cell::new(None) };
     static HOOK: Slot<(At, Box<dyn FnOnce()>)> = const { Slot::new() };
     static COUNTS: Cell<[usize; 3]> = const { Cell::new([0; 3]) };
 }
@@ -62,6 +73,21 @@ pub(crate) fn reached(at: At) {
     if let Some((_, hook)) = hook {
         hook();
     }
+}
+
+/// Makes the next `step` this thread takes fail, once.
+pub(crate) fn fail_next(step: Step) {
+    FAIL.with(|fail| fail.set(Some(step)));
+}
+
+/// Called by the operation before `step`: the error a test asked for.
+pub(crate) fn refused(step: Step) -> std::io::Result<()> {
+    let armed = FAIL.with(Cell::take);
+    if armed == Some(step) {
+        return Err(std::io::Error::other(format!("test: {step:?} refused")));
+    }
+    FAIL.with(|fail| fail.set(armed));
+    Ok(())
 }
 
 /// Called by the operation for each thing it does that is counted.

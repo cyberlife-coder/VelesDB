@@ -492,7 +492,7 @@ fn sanity_hints(
         (status = 200, description = "Collection deleted. A collection on disk that could not be opened, or a directory holding a create's marker and no `config.json` (a create that did not finish), is dropped too: its directory is moved aside whole, to `<name>.unreadable-<unix milliseconds>` in the data directory, and the name is free", body = Object),
         (status = 404, description = "Collection not found", body = ErrorResponse),
         (status = 409, description = "The collection could not be opened and its directory is a link, which the database does not rename (`VELES-039`); nothing was moved or deleted but what the open retried for the delete may have done. Also when the name's directory is no collection — no `config.json`, no create's marker — which the database leaves as it is (`VELES-039`; the message names the directory)", body = ErrorResponse),
-        (status = 500, description = "The collection's directory could not be removed or moved aside", body = ErrorResponse)
+        (status = 500, description = "The collection's directory could not be moved aside; the collection is as it was, and writable", body = ErrorResponse)
     )
 )]
 pub async fn delete_collection(

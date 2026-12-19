@@ -265,7 +265,7 @@
             }
           },
           "500": {
-            "description": "The collection's directory could not be removed or moved aside",
+            "description": "The collection's directory could not be moved aside; the collection is as it was, and writable",
             "content": {
               "application/json": {
                 "schema": {

@@ -1712,6 +1712,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A delete of a collection is whole: a failure or a crash leaves the
+  whole collection, or nothing** (core, REST server, CLI, Python, Node,
+  mobile, Tauri, 2026-12-18). Before: a delete removed the collection's
+  directory where it was. A removal stopped part way — a crash, a file
+  that could not be removed — left a directory under the name that was
+  neither: the delete failed, the collection stayed registered with half
+  its files gone, and what the next open found depended on which files
+  went first. After: the directory is renamed aside in one step, to
+  `.deleting-<unix ms>-<n>-<name>` in the data directory, while the
+  writes through a handle on it are held off; then the name is
+  unregistered and the moved directory removed. A rename that fails fails
+  the delete (`Error::Io`, REST 500) and leaves the collection registered,
+  whole and writable. A removal that fails is logged, and the delete
+  succeeds: the name is free, and the database's next open removes what
+  is left, before it loads any collection. See STORAGE_FORMAT.md, "File
+  Layout".
+
 - **Every writer of a sparse WAL sees what a failed append left in it**
   (core, 2026-12-17). A sparse WAL that a failed append could not be cut
   back on refuses appends until it is settled, but only through the lock

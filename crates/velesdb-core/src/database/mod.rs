@@ -27,6 +27,7 @@ mod admin_executor;
 mod collection_ops;
 mod create_marker;
 mod ddl_executor;
+mod dir_moves;
 mod dml_executor;
 mod gated_search;
 mod graph_ops;
@@ -94,6 +95,8 @@ mod recreated_collection_tests;
 mod stats_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod training_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod whole_delete_tests;
 
 pub use gated_search::GatedRead;
 pub use match_query::MatchScoring;
@@ -297,6 +300,10 @@ impl Database {
         let lock_file = std::fs::File::create(&lock_path)?;
         fs2::FileExt::try_lock_exclusive(&lock_file)
             .map_err(|_| Error::DatabaseLocked(data_dir.display().to_string()))?;
+
+        // What a delete moved aside and a crash, or a failed removal, left
+        // in the data directory goes before any collection is loaded.
+        dir_moves::sweep(&data_dir);
 
         // Log SIMD features detected at startup
         let features = simd_dispatch::simd_features_info();
