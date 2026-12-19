@@ -150,7 +150,9 @@ fn a_loaded_index_follows_its_real_nodes_not_its_presized_capacity() {
     assert_eq!(at_load.populated, usize::try_from(real).expect("small"));
     assert_eq!(at_load.live, at_load.populated, "live counted empty slots");
     assert_eq!(at_load.served, at_load.populated);
-    assert!(at_load.stamp_chunks <= at_load.live.div_ceil(1_024));
+    // The load restarts the CSR state over its lists before it builds: the
+    // stamps its own writes allocated go with the epochs they belonged to.
+    assert_eq!(at_load.stamp_chunks, 0, "the load kept its own stamps");
     let copied = u64::try_from(at_load.live + at_load.edges + 1).expect("small");
     assert!(
         at_load.stats.work <= copied,
@@ -161,4 +163,9 @@ fn a_loaded_index_follows_its_real_nodes_not_its_presized_capacity() {
     insert_each(&loaded, real..real + real / 3);
     let _ = VectorIndex::search(&loaded, &vector(800_000), 5);
     assert_mostly_served(&loaded, "after inserts into the loaded index");
+    let after = probe(&loaded);
+    assert!(
+        after.stamp_chunks <= after.live.div_ceil(1_024),
+        "stamps were allocated past the real nodes"
+    );
 }
