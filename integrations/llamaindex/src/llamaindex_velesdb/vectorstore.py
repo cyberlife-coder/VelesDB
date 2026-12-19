@@ -62,17 +62,6 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-# The engine's default `search.max_results`: the most rows one read returns
-# (a read asking for more is refused, not cut).
-_DEFAULT_MAX_RESULTS = 1000
-
-
-def _result_ceiling(config: Optional[velesdb.VelesConfigOptions]) -> int:
-    """The `search.max_results` of a database opened with ``config``."""
-    search = getattr(config, "search", None)
-    return getattr(search, "max_results", None) or _DEFAULT_MAX_RESULTS
-
-
 class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, ScrollOpsMixin, BasePydanticVectorStore):
     """VelesDB vector store for LlamaIndex.
 
@@ -394,7 +383,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         if collection is None:
             return
 
-        self._delete_nodes_of_ref_doc(collection, ref_doc_id)
+        self._delete_nodes_of_ref_doc(ref_doc_id)
         collection.delete([point_id(ref_doc_id)])
 
     def _open_existing_collection(self) -> Optional[velesdb.Collection]:
@@ -402,31 +391,21 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         self._collection = self._get_db().get_collection(self.collection_name)
         return self._collection
 
-    def _delete_nodes_of_ref_doc(
-        self, collection: velesdb.Collection, ref_doc_id: str
-    ) -> None:
+    def _delete_nodes_of_ref_doc(self, ref_doc_id: str) -> None:
         """Delete every node whose payload ``ref_doc_id`` matches.
 
-        Pages through the matches, a page of at most the database's
-        ``search.max_results`` at a time — a read asking for more rows is
-        refused — until a page comes back short: a document may have any
-        number of nodes.
+        One ``DELETE ... WHERE`` statement: a write is no read, so the
+        database's ``search.max_results`` does not bound how many nodes it
+        removes, and a document may have any number of them.
         """
-        # Parameter binding ($ref) keeps the user value out of the query text
-        # entirely. It was a no-op on published wheels <= 1.18.0 (scalar-equality
-        # bug); the velesdb floor in pyproject.toml is far above it. The only
-        # interpolated token is collection_name, regex-validated at construction.
-        page = _result_ceiling(self._config)
-        query_str = (
-            f"SELECT * FROM {self.collection_name} "  # nosec B608 — identifier regex-validated
-            f"WHERE ref_doc_id = $ref LIMIT {page}"
+        # Parameter binding ($ref) keeps the user value out of the statement
+        # text entirely. The only interpolated token is collection_name,
+        # regex-validated at construction.
+        statement = (
+            f"DELETE FROM {self.collection_name} "  # nosec B608 — identifier regex-validated
+            "WHERE ref_doc_id = $ref"
         )
-        while True:
-            rows = collection.query(query_str, {"ref": ref_doc_id})
-            if rows:
-                collection.delete([row["id"] for row in rows])
-            if len(rows) < page:
-                break
+        self._get_db().execute_query(statement, {"ref": ref_doc_id})
 
     def add_bulk(self, nodes: List[BaseNode], **add_kwargs: Any) -> List[str]:
         """Bulk insert optimized for large batches.

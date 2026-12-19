@@ -1729,9 +1729,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of `LIMIT 1000`: on a database whose `search.max_results` was below
   1,000 the read was refused and the delete raised, and on velesdb 8.2.0
   and older, which cut the page to the ceiling, it stopped after the first
-  short page and left the rest. It now pages at the `search.max_results`
-  of the `config` the store opened its database with (1,000 when none is
-  given) until a page comes back short.
+  short page and left the rest. It now removes them with one
+  `DELETE FROM <collection> WHERE ref_doc_id = $ref` statement, a write
+  no ceiling bounds, whatever database the store was given.
 - **The install wizard reads Claude Code's entry from HOME, without running
   `claude`** (install wizard, 2026-12-18). Detection ran
   `claude mcp list --scope user`, an option `claude mcp list` does not have: the
