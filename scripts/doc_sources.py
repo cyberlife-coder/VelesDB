@@ -68,6 +68,13 @@ class UnreadableSource(ValueError):
         super().__init__(f"{path}: {reason}")
 
 
+class UnwritableSource(ValueError):
+    """A page a bumper cannot write, named with its path."""
+
+    def __init__(self, path: "Path | str", reason: str) -> None:
+        super().__init__(f"{path}: {reason}")
+
+
 def decode(data: bytes, where: "Path | str") -> str:
     """`data` read as UTF-8, the file it came from named when it is not."""
     try:
@@ -123,22 +130,51 @@ def write_page(path: Path, text: str) -> bool:
     return True
 
 
+def writable(path: Path) -> Path:
+    """The file `path` names, through a symbolic link, refused by name when
+    it may not be written: a page whose mode grants no write (0444) is
+    read-only, as `write_bytes` finds it, whoever runs the release."""
+    target = Path(os.path.realpath(path))
+    if not target.stat().st_mode & 0o222 or not os.access(target, os.W_OK):
+        raise UnwritableSource(path, "it is read-only")
+    return target
+
+
 def _replace(path: Path, data: bytes) -> None:
-    """`path` replaced by `data` at once: written to a temporary file in its
-    directory, synced, then renamed over it (`os.replace`), so a reader or
-    an interrupted run sees its old bytes or its new ones, never a part,
-    and no temporary file is left. The page keeps its mode."""
-    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    """`path` replaced by `data` at once, as `write_bytes` would write it
+    (through a symbolic link, the link left a link; never over a read-only
+    page): written to a temporary file beside the file it names, synced,
+    then renamed over it (`os.replace`). A failed write leaves the page as
+    it was and no temporary file; a run killed between the sync and the
+    rename leaves the page as it was and a `.<page>.*.tmp` beside it. The
+    page keeps its mode."""
+    target = writable(path)
+    try:
+        temporary = _synced_copy(target, data)
+    except OSError as error:
+        raise UnwritableSource(path, f"the system will not write it ({error.strerror or error})") from None
+    try:
+        os.replace(temporary, target)
+    except BaseException as error:
+        Path(temporary).unlink(missing_ok=True)
+        if isinstance(error, OSError):
+            raise UnwritableSource(path, f"the system will not write it ({error.strerror or error})") from None
+        raise
+
+
+def _synced_copy(target: Path, data: bytes) -> str:
+    """A temporary file beside `target` holding `data`, synced, with its mode."""
+    handle, temporary = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
     try:
         with os.fdopen(handle, "wb") as out:
             out.write(data)
             out.flush()
             os.fsync(out.fileno())
-        os.chmod(temporary, stat.S_IMODE(path.stat().st_mode))
-        os.replace(temporary, path)
+        os.chmod(temporary, stat.S_IMODE(target.stat().st_mode))
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
+    return temporary
 
 
 #: The type each key a version tool reads must hold, by kind of document:
@@ -355,6 +391,8 @@ def run(tool: str, main: "Callable[[], int]") -> int:
         return main()
     except UnreadableSource as error:
         print(f"{tool}: cannot read {error}", file=sys.stderr)
+    except UnwritableSource as error:
+        print(f"{tool}: cannot write {error}", file=sys.stderr)
     except (UnreadableVersion, RuntimeError) as error:
         print(f"{tool}: {error}", file=sys.stderr)
     except (UnicodeDecodeError, json.JSONDecodeError, OSError) as error:

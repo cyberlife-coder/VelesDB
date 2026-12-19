@@ -2185,7 +2185,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`write_page`). A release changes the versions it writes, the date of
   each `Last updated:` line whose version it moves and, on a workspace
   release, the `ROADMAP.md` header's clause on the packages published
-  before, and keeps every other byte, line ends included.
+  before, and keeps every other byte, line ends included. Each file is
+  replaced at once, through a temporary file synced beside it, so an
+  interrupted write leaves it as it was; a page that is a symbolic link is
+  written through it, the link left a link, and a read-only page, or a
+  write the system refuses, is refused by name (`bump_version: cannot
+  write <page>: …`), the read-only one before the release writes anything.
 - **The version tools refuse a file they cannot read by its path, never
   with a traceback** (tooling, 2026-12-18). A page that is not UTF-8, a
   `server.json` that is not JSON and a manifest whose version is no version

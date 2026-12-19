@@ -808,10 +808,18 @@ def _changed(old: "list[str]", new: "list[str]") -> int:
     return sum(max(i2 - i1, j2 - j1) for tag, i1, i2, j1, j2 in runs if tag != "equal")
 
 
-def _write(texts: "dict[Path, str]") -> None:
-    """Each file whose text a release changed, each line with the end it had."""
-    for path, text in texts.items():
-        load_sources().write_page(path, text)
+def _write(texts: "dict[Path, str]") -> int:
+    """Each file whose text a release changed, each line with the end it
+    had, and how many places it changed (`changed_places`). Each is refused
+    by name, before the first is written, when it may not be written."""
+    sources = load_sources()
+    old = {path: sources.read_page(path) for path in texts}
+    changed = [path for path, text in texts.items() if old[path] != text]
+    for path in changed:
+        sources.writable(path)
+    for path in changed:
+        sources.write_page(path, texts[path])
+    return sum(changed_places(old[path], texts[path]) for path in changed)
 
 
 def main() -> int:
@@ -851,8 +859,7 @@ def _finish(texts: "dict[Path, str]", misses: "list[str]", ver: str, next_step: 
         for m in misses:
             print(f"  - {m}")
         return 1
-    moved = sum(changed_places(load_sources().read_page(path), text) for path, text in texts.items())
-    _write(texts)
+    moved = _write(texts)
     print(f"\nBumped {moved} location(s) to {ver}.")
     print(next_step)
     return 0

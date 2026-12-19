@@ -97,7 +97,11 @@ version) is one refusal naming
 the path (and the key, for a JSON document in another shape), `bump_version: cannot read …`,
 exit 1, and nothing is written. A file it writes keeps its line ends (a
 CRLF page stays CRLF) and is replaced at once, through a temporary file
-beside it, so an interrupted write leaves it as it was. The release as a
+beside it, so an interrupted write leaves it as it was (a run killed between
+the sync and the rename may leave a `.<page>.*.tmp` beside the page, which is
+intact: delete it). A page that is a symbolic link is written through it, and
+a read-only page is refused by name, `bump_version: cannot write …`, before
+the release writes anything. The release as a
 whole is not atomic: a run interrupted between two files leaves the first
 written and the second not. Run the same command again: a rerun leaves a
 written file as it is and completes the others. The count a run prints,
