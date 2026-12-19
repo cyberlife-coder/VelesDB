@@ -2183,9 +2183,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every CRLF file it touched into an LF one and its diff held every line.
   `scripts/doc_sources.py` now writes each line back with the end it had
   (`write_page`). A release changes the versions it writes, the date of
-  each `Last updated:` line whose version it moves and, on a workspace
-  release, the `ROADMAP.md` header's clause on the packages published
-  before, and keeps every other byte, line ends included. Each file is
+  a line a rule dates (a train's `Last updated: <date> (vX.Y.Z` header),
+  only where its version moves, and, on a workspace release, the
+  `ROADMAP.md` header's clause on the packages published before, and keeps
+  every other byte, line ends included: any other `Last updated:` date, an
+  `Applies to:` footer's included, is the content's review date, which no
+  release moves (`docs/contributing/RELEASE.md`, "One rule for both
+  trains"). Each file is
   replaced at once, through a temporary file synced beside it, so an
   interrupted write leaves it as it was; a page that is a symbolic link is
   written through it, the link left a link, and a read-only page, or a

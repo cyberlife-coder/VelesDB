@@ -25,9 +25,10 @@ Usage:
     python3 scripts/bump_version.py 1.17.0 [2026-06-05]
     python3 scripts/bump_version.py --memory 0.19.0 [2026-06-05]
 
-The optional second argument is the bump date (ISO) stamped onto
-`Last updated:` lines; it defaults to the UTC day (`release_day()`), whatever
-the host's time zone.
+The optional second argument is the bump date (ISO) stamped onto each
+`Last updated: <date> (vX.Y.Z` header whose version the release moves, the
+only lines a rule dates; it defaults to the UTC day (`release_day()`),
+whatever the host's time zone.
 """
 
 import datetime

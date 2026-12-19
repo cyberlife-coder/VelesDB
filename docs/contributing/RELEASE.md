@@ -42,8 +42,9 @@ python3 scripts/check-version-sync.py  # must report: All versions match
 The script writes three sets of locations and prints one line per file, with
 the number of places it changed:
 
-- the root `Cargo.toml`: the `[workspace.package]` version and the version pins
-  of the path dependencies on `crates/`;
+- the root `Cargo.toml`: the `[workspace.package]` version and the version of
+  the `velesdb-core` pin in `[workspace.dependencies]` (`velesdb-core = { path
+  = "crates/velesdb-core", version = "X.Y.Z" }`), and no other dependency's;
 - every entry of `TARGETS` in
   [`scripts/bump_version.py`](../../scripts/bump_version.py). An entry is a
   file and the form the version takes in it: a manifest, a lockfile, a
@@ -107,9 +108,11 @@ written and the second not. Run the same command again: a rerun leaves a
 written file as it is and completes the others. The count a run prints,
 `Bumped N location(s)`, is the number of places it changes, each once, so
 the rerun of a complete release prints `Bumped 0`. A release changes the versions it writes, the date
-of each `Last updated:` line whose version it moves and, on a workspace
-release, the clause of the `ROADMAP.md` header on the packages published
-before (below); every other byte of a file, its line ends included, stays
+of a line a rule dates, only where its version moves (the rule for dates is
+stated once, under "One rule for both trains" below: any
+other `Last updated:` date is the content's review date, which a release
+leaves as it is) and, on a workspace release, the clause of the `ROADMAP.md`
+header on the packages published before (below); every other byte of a file, its line ends included, stays
 as it was. The stamp guard, the sync check, the
 docs freshness guard and the release check (`scripts/check-release-version.py`,
 for the train's manifest) refuse such a file the same way, through the one
@@ -327,7 +330,13 @@ version of the root `Cargo.toml`, and the version
 `crates/velesdb-memory/Cargo.toml` declares for the memory train. On a line
 both trains write (the Node addon's README footer names both), the two runs
 are composed. A line a rule dates takes the day the bumper runs, and only
-where its version moves. One clock dates and checks: the bumpers write the
+where its version moves. The rules that date a line are those of each
+train's `Last updated:` header, which names the version in the parenthesis
+or after the dash that follows its date (`Last updated: <date> (vX.Y.Z`,
+`(…; velesdb-memory X.Y.Z)`, `— VelesDB vX.Y.Z`); every other `Last
+updated:` date, the one of an `Applies to:` footer included, is the date the
+content was last reviewed: no release moves it, and the docs freshness guard
+checks it on the pages at the root of `docs/` (`--guard stamp`). One clock dates and checks: the bumpers write the
 UTC day, and the day is accepted if it exists, is not before the day the page
 had and not after the UTC day the guard runs (a commit's date is no bound: a
 pull request is checked on GitHub's merge commit, and a release can be bumped
