@@ -109,7 +109,9 @@ class OneReaderTests(unittest.TestCase):
 class StalePinTests(unittest.TestCase):
     """The stamp guard runs the workspace bumper at the tree's version over
     the root manifest too, so a stale pin is refused where it stands, named
-    by its line (review r18 L1; docs round 26 item 59)."""
+    by its line (review r18 L1; docs round 26 item 59), in both its modes:
+    its structural pass, which runs without `--base`, passed a stale pin
+    (review r19 nit 4; docs round 27 item 65)."""
 
     STALE = MANIFEST[: MANIFEST.rindex(PIN)] + PIN.replace("8.2.0", "8.1.0") + "\n"
 
@@ -122,13 +124,23 @@ class StalePinTests(unittest.TestCase):
     def test_a_committed_stale_pin_is_refused(self):
         with tempfile.TemporaryDirectory() as directory:
             root = with_manifest(directory, self.STALE)
-            self.assert_refused(boundary.run(root, "stamps --base"))
+            for tool in ("stamps", "stamps --base"):
+                with self.subTest(tool=tool):
+                    self.assert_refused(boundary.run(root, tool))
 
     def test_a_hand_edited_pin_is_refused(self):
         with tempfile.TemporaryDirectory() as directory:
             root = with_manifest(directory, MANIFEST)
             (root / "Cargo.toml").write_text(self.STALE, encoding="utf-8")
-            self.assert_refused(boundary.run(root, "stamps --base"))
+            for tool in ("stamps", "stamps --base"):
+                with self.subTest(tool=tool):
+                    self.assert_refused(boundary.run(root, tool))
+
+    def test_the_pin_is_named_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = with_manifest(directory, self.STALE)
+            out = boundary.run(root, "stamps --base").stdout
+            self.assertEqual(out.count("Cargo.toml:12:"), 1, out)
 
 
 #: How every reader refuses a root manifest that pins no velesdb-core version.
@@ -156,7 +168,7 @@ class PinFormTests(unittest.TestCase):
         for form, (line, why) in FORMS.items():
             with tempfile.TemporaryDirectory() as directory:
                 root = with_manifest(directory, MANIFEST.replace(f"\n{PIN}\n", f"\n{line}\n"))
-                for tool in ("sync", "freshness", "bumper"):
+                for tool in ("sync", "freshness", "stamps", "stamps --base", "bumper"):
                     done = boundary.run(root, tool)
                     with self.subTest(form=form, tool=tool):
                         self.assertNotIn("Traceback", done.stderr)

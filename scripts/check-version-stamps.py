@@ -14,9 +14,12 @@ Two modes:
     with the manifest that owns it, as the docs freshness guard reads it
     (`registry_violations`): a stale or a future version is refused on any
     page, a line marked as history included when it is above the current
-    version, so a half-bumped tree is caught on either branch. History has
-    one owner, the `<!-- veles:history -->` marker on the line: no file-name
-    list exempts a page.
+    version, so a half-bumped tree is caught on either branch. Each manifest
+    a release writes (the root one, its velesdb-core pin included, and the
+    memory train's) is what the bumpers write at the tree's own versions
+    (`manifest_violations`): a stale or missing pin is refused without
+    `--base` too. History has one owner, the `<!-- veles:history -->`
+    marker on the line: no file-name list exempts a page.
   * diff-scoped (--base REF): the stamps of a Markdown page of the registry
     (CHANGELOGs are not in it — they are governed by
     check-changelog-zones.py) are written by
@@ -532,17 +535,26 @@ def _stale_lines(page: Page, text: str, versions: "dict[str, str]") -> "list[tup
     ]
 
 
-def stale_violations(root: Path, verdict: Verdict, swept: "set[str]") -> "list[str]":
-    """Every line of the head tree's pages that both bumpers, run at the tree's own versions, would rewrite."""
+def stale_violations(root: Path, current: "dict[str, str]", swept: "set[str]", pages: "list[str]") -> "list[str]":
+    """Every line of `pages` that both bumpers, run at the tree's own versions `current`, would rewrite."""
     violations: "list[str]" = []
-    for rel in BUMPER.stamp_pages(root):
+    for rel in pages:
         text = read_page(root / rel)
         violations += [
             f"{rel}:{n}: stale version stamp {old.strip()!r}: the bumpers at the tree's versions write {new.strip()!r}; "
-            "run " + " and ".join(f"`{bump_command(train, verdict.current[train])}`" for train in trains)
-            for n, old, new, trains in _stale_lines(_page(root, (rel,), swept), text, verdict.current)
+            "run " + " and ".join(f"`{bump_command(train, current[train])}`" for train in trains)
+            for n, old, new, trains in _stale_lines(_page(root, (rel,), swept), text, current)
         ]
     return violations
+
+
+def manifest_violations(root: Path) -> "list[str]":
+    """Every line of the manifests a release writes that the bumpers, run at
+    the tree's own versions, would rewrite: the structural pass's reading
+    of the root manifest's velesdb-core pin, as `--base` reads it."""
+    versions = train_versions(root)
+    current = {owner: versions[train] for owner, train in SOURCE_TRAIN.items()}
+    return stale_violations(root, current, set(), sorted(rel for rel in BUMPER.manifest_pages() if (root / rel).is_file()))
 
 
 #: The scripts whose module-level `*TARGETS` tables list what a release writes.
@@ -674,7 +686,8 @@ def diff_violations(root: Path, base: str) -> list[str]:
     for names in changed_pages(root, base):
         if names[-1] in registry:
             violations += page_violations(root, base, names, verdict, swept)
-    return violations + stale_violations(root, verdict, swept)
+    pages = [rel for rel in registry if rel not in BUMPER.manifest_pages()]  # the manifests: `manifest_violations`
+    return violations + stale_violations(root, verdict.current, swept, pages)
 
 
 def main(argv: "list[str] | None" = None) -> int:
@@ -695,6 +708,7 @@ def main(argv: "list[str] | None" = None) -> int:
 def verdict(root: Path, base: "str | None") -> int:
     """The guard's run over `root`, diffed against `base` when one is given."""
     violations = registry_violations(root)
+    violations += manifest_violations(root)
     violations += hardcoded_assert_violations(root)
     marked, refused = history_marker_violations(root)
     violations += refused

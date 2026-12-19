@@ -130,8 +130,8 @@ release also moves the pin of the workspace's own path dependency
 as TOML too, which `check-version-sync.py` holds to the workspace
 (`cargo_dep_pin`). A pin written another way (a literal string, a bare
 `velesdb-core = "X.Y.Z"`, a requirement such as `=X.Y.Z` or `^X.Y`), or
-none in `[workspace.dependencies]`, is refused by name, by the sync check, the docs freshness guard and the script
-alike, before the script writes. The script does not write `docs/openapi.{json,yaml}`, which the next
+none in `[workspace.dependencies]`, is refused by name, by the sync check, the docs freshness guard, the stamp guard (in both its
+modes) and the script alike, before the script writes. The script does not write `docs/openapi.{json,yaml}`, which the next
 command regenerates, nor the versions of `velesdb-memory` and of its Node
 addon, which move on their own cadence: a memory release runs the same script
 on that train,
@@ -248,7 +248,9 @@ each tool that reads a shape takes that span.
 - `check-version-stamps.py`, in its structural mode, and
   `check-version-sync.py` refuse what that one reader refuses on every page
   of the registry, stamps and pins only; the stamp guard reads every shape
-  and pin for the marker and the floor above the current version too, and
+  and pin for the marker and the floor above the current version too, runs
+  the bumpers' rules for the manifests a release writes (the root one, its
+  velesdb-core pin included) at the tree's versions in both its modes, and
   every rule of both bumpers in diff mode.
 
 A line in one of these shapes is

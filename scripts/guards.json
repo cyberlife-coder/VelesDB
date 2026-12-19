@@ -2221,12 +2221,12 @@
         {
           "vector": "a doc footer naming a stale velesdb-core version while the workspace Cargo.toml is bumped",
           "files": {
-            "Cargo.toml": "[workspace.package]\nversion = \"8.2.0\"\n",
+            "Cargo.toml": "[workspace.package]\nversion = \"8.2.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"8.2.0\" }\n",
             "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.18.0\"\n",
             "docs/GUIDE.md": "Last updated: 2026-11-11 - Applies to: velesdb-core 8.1.0\n"
           },
           "accepts": {
-            "Cargo.toml": "[workspace.package]\nversion = \"8.2.0\"\n",
+            "Cargo.toml": "[workspace.package]\nversion = \"8.2.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"8.2.0\" }\n",
             "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.18.0\"\n",
             "docs/GUIDE.md": "Last updated: 2026-11-11 - Applies to: velesdb-core 8.2.0\n"
           },
@@ -2238,12 +2238,12 @@
         {
           "vector": "a future version on a migration guide, a page the structural mode once skipped by its name (review r13 M1)",
           "files": {
-            "Cargo.toml": "[workspace.package]\nversion = \"8.2.0\"\n",
+            "Cargo.toml": "[workspace.package]\nversion = \"8.2.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"8.2.0\" }\n",
             "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.18.0\"\n",
             "docs/guides/MIGRATION_v4.0.0.md": "# Migrating\n\nLast updated: 2026-08-08 · Applies to: velesdb-core 9.9.9\n"
           },
           "accepts": {
-            "Cargo.toml": "[workspace.package]\nversion = \"8.2.0\"\n",
+            "Cargo.toml": "[workspace.package]\nversion = \"8.2.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"8.2.0\" }\n",
             "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.18.0\"\n",
             "docs/guides/MIGRATION_v4.0.0.md": "# Migrating\n\nLast updated: 2026-08-08 · Applies to: velesdb-core 4.3.0 <!-- veles:history -->\n"
           },
@@ -2255,12 +2255,12 @@
         {
           "vector": "a test asserting a hardcoded version literal — the serve_tests.rs \"8.1.0\" that failed the #2749 back-merge CI",
           "files": {
-            "Cargo.toml": "[workspace.package]\nversion = \"8.2.0\"\n",
+            "Cargo.toml": "[workspace.package]\nversion = \"8.2.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"8.2.0\" }\n",
             "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.18.0\"\n",
             "crates/velesdb-cli/tests/serve_tests.rs": "assert!(get(port, \"/v1/health\").is_some_and(|b| b.contains(\"8.1.0\")));\n"
           },
           "accepts": {
-            "Cargo.toml": "[workspace.package]\nversion = \"8.2.0\"\n",
+            "Cargo.toml": "[workspace.package]\nversion = \"8.2.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"8.2.0\" }\n",
             "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.18.0\"\n",
             "crates/velesdb-cli/tests/serve_tests.rs": "assert!(get(port, \"/v1/health\").is_some_and(|b| b.contains(env!(\"CARGO_PKG_VERSION\"))));\n"
           },

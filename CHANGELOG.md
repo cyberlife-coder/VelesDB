@@ -2263,14 +2263,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   docs freshness guard reads the pin through it too, the stamp guard runs
   the workspace bumper's rule for the root manifest (`workspace_manifest`,
   its version and that pin) at the tree's version and refuses a stale pin
-  by its line, and a release writes
+  by its line, with or without `--base`, and a release writes
   the pin once, counts it once, and leaves a comment, a sibling crate's
   pin or a multi-line string quoting it as they are. A pin a bumper
   cannot write, a literal string, a bare `velesdb-core = "X.Y.Z"` or a
   requirement that is no exact version (`=8.2.0`, `^8.2`), and a missing
   one (a path without a version, none in `[workspace.dependencies]`), are
-  refused by name by the sync check, the docs freshness guard and the
-  bumper alike, before the release writes. A manifest without its table or its
+  refused by name by the sync check, the docs freshness guard, the stamp
+  guard and the bumper alike, before the release writes. A manifest without its table or its
   version, or whose memory version inherits the workspace's, is refused by
   its path (`cannot read crates/velesdb-memory/Cargo.toml: inherits the
   workspace version …`; a root manifest declaring `version.workspace =
