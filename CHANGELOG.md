@@ -59,7 +59,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   size; it used to be cut to it. Core owns that bound alone: the REST
   server's own (a 400 `batch_size must be between 1 and 10000`) and the
   TypeScript SDK's (a `ValidationError` outside 1 to 10,000) are gone, and
-  a `batch_size` of 0 is core's refusal too. The CLI `data export` and the
+  a `batch_size` of 0 is core's refusal too. A scroll that names no
+  `batch_size` is not a request for 100 rows: it pages 100 rows, or
+  `search.max_results` when that is lower (`SearchConfig::scroll_batch_size`)
+  — REST with `batch_size` omitted, Python's `scroll()` and `scroll_batch()`
+  (whose `batch_size` now defaults to `None`), Haystack's
+  `filter_documents`, the TypeScript SDK's episodic recall. The CLI `data export` and the
   velesdb-memory embedding migration scroll in pages of at most the
   ceiling.
   An `AgentMemory` read on a `Database` (`semantic().query` and its

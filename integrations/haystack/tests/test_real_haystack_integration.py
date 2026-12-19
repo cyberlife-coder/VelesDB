@@ -443,3 +443,20 @@ def test_shipped_embedding_retriever_serialization_roundtrip(tmp_path) -> None:
     assert restored._top_k == 3
     assert restored._scale_score is False
     assert isinstance(restored._document_store, VelesDBDocumentStore)
+
+
+def test_filter_documents_pages_within_a_ceiling_below_the_default_page(tmp_path) -> None:
+    """``filter_documents`` scrolls without naming a page size, so a database
+    whose ``search.max_results`` is below the default page of 100 still
+    returns every document: a default is not a request."""
+    import velesdb
+
+    store = _store(tmp_path)
+    config = velesdb.VelesConfigOptions(search=velesdb.SearchConfigOptions(max_results=50))
+    store._db = velesdb.Database(str(tmp_path / "real_haystack"), config=config)
+    docs = [
+        Document(id=f"doc-{i}", content=f"row {i}", embedding=[1.0, float(i), 0.5, 0.25], meta={"n": i})
+        for i in range(120)
+    ]
+    store.write_documents(docs)
+    assert len(store.filter_documents()) == 120
