@@ -14,7 +14,7 @@
 //! rows it had written.
 
 use crate::error::{Error, GuardRailKind, Result};
-use crate::velesql::{DmlStatement, Query};
+use crate::velesql::Query;
 
 /// `rows`, when it is within `ceiling`; otherwise the refusal, which names
 /// the ceiling and how to raise it.
@@ -33,35 +33,6 @@ pub(crate) fn admit_result_rows(rows: usize, ceiling: usize) -> Result<usize> {
     })
 }
 
-/// A read statement, measured against the ceiling.
-struct Read {
-    /// The `LIMIT` it states, if any.
-    limit: Option<u64>,
-}
-
-/// `query` as a read — the window of a SELECT or a compound, the `RETURN`
-/// of a MATCH, the `LIMIT` of `SELECT EDGES` — or `None` when `query` is
-/// not a read.
-fn read_limit(query: &Query) -> Option<Read> {
-    let control = query.admin.is_some()
-        || query.introspection.is_some()
-        || query.ddl.is_some()
-        || query.train.is_some();
-    if control {
-        return None;
-    }
-    match (&query.dml, &query.match_clause) {
-        (Some(DmlStatement::SelectEdges(edges)), _) => Some(Read { limit: edges.limit }),
-        (Some(_), _) => None,
-        (None, Some(clause)) => Some(Read {
-            limit: clause.return_clause.limit,
-        }),
-        (None, None) => Some(Read {
-            limit: crate::velesql::compound_window(query).limit,
-        }),
-    }
-}
-
 /// Runs `read`, the whole statement `query`, within `ceiling`: a read's
 /// `LIMIT` above it is refused before `read` runs, and a read whose answer
 /// holds more rows than it (`rows` counts them) after; any other statement
@@ -73,8 +44,8 @@ pub(crate) fn within_ceiling<T>(
     read: impl FnOnce() -> Result<T>,
     rows: impl FnOnce(&T) -> usize,
 ) -> Result<T> {
-    match read_limit(query) {
-        Some(stated) => within_limit(stated.limit, ceiling, read, rows),
+    match query.read_limit() {
+        Some(stated) => within_limit(stated, ceiling, read, rows),
         None => read(),
     }
 }

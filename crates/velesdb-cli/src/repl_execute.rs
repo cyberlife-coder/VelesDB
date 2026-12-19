@@ -68,26 +68,30 @@ pub fn execute_query(
 /// The session's search quality (its `ef_search` when set, else its `mode`
 /// when set) goes into the SELECT `WITH` options of a query that names none
 /// of its own (an inline `mode`, `quality` or `ef_search` always wins; a
-/// MATCH takes none). A read written without a `LIMIT` — a SELECT, its
-/// compound, a MATCH `RETURN`, `SELECT EDGES` — gets the session
-/// `max_results` as its `LIMIT`, at most `ceiling` (the database's
-/// `search.max_results`). A `LIMIT` the user wrote is never changed: one
-/// above the ceiling is the database's to refuse. A statement that reads no
-/// rows (DDL, DML, SHOW, DESCRIBE, ...) gets no `LIMIT`.
+/// MATCH takes none). A read written without a `LIMIT` gets the session
+/// `max_results`, at most `ceiling` (the database's `search.max_results`),
+/// as core's [`Query::default_read_limit`] gives it: never one that turns
+/// an accepted statement into a refusal, none for a scalar aggregate or a
+/// statement that reads no rows. A `LIMIT` the user wrote is never changed:
+/// one above the ceiling is the database's to refuse. An `EXPLAIN` describes
+/// the statement the session would run.
+///
+/// [`Query::default_read_limit`]: velesdb_core::velesql::Query::default_read_limit
 pub fn apply_session_settings(
     parsed: &mut velesdb_core::velesql::Query,
     session: &SessionSettings,
     ceiling: usize,
 ) -> Option<u64> {
+    use velesdb_core::velesql::IntrospectionStatement;
+    if let Some(IntrospectionStatement::Explain(inner)) = parsed.introspection.as_mut() {
+        return apply_session_settings(inner, session, ceiling);
+    }
     if !parsed.is_match_query() {
         inject_session_with_options(&mut parsed.select, session);
     }
-    let slot = read_limit_slot(parsed)?;
-    if slot.is_some() {
-        return None;
-    }
-    let limit = u64::try_from(session.max_results().min(ceiling)).unwrap_or(u64::MAX);
-    *slot = Some(limit);
+    let wanted = u64::try_from(session.max_results().min(ceiling)).unwrap_or(u64::MAX);
+    let limit = parsed.default_read_limit(wanted)?;
+    parsed.set_read_limit(limit);
     Some(limit)
 }
 
@@ -132,41 +136,6 @@ fn inject_session_with_options(
             key: key.to_string(),
             value,
         });
-}
-
-/// The `LIMIT` of a read statement — a MATCH `RETURN`, `SELECT EDGES`, the
-/// window of a compound (its last operand), a SELECT — or `None` for a
-/// statement that reads no rows for its caller.
-fn read_limit_slot(parsed: &mut velesdb_core::velesql::Query) -> Option<&mut Option<u64>> {
-    use velesdb_core::velesql::DmlStatement;
-    let select_edges = matches!(parsed.dml, Some(DmlStatement::SelectEdges(_)));
-    if !select_edges && reads_no_rows(parsed) {
-        return None;
-    }
-    if let Some(DmlStatement::SelectEdges(edges)) = parsed.dml.as_mut() {
-        return Some(&mut edges.limit);
-    }
-    if let Some(clause) = parsed.match_clause.as_mut() {
-        return Some(&mut clause.return_clause.limit);
-    }
-    match parsed
-        .compound
-        .as_mut()
-        .and_then(|c| c.operations.last_mut())
-    {
-        Some((_, last)) => Some(&mut last.limit),
-        None => Some(&mut parsed.select.limit),
-    }
-}
-
-/// Whether `parsed` hands its caller no read rows: DDL, introspection, an
-/// admin statement, a write, `TRAIN`.
-fn reads_no_rows(parsed: &velesdb_core::velesql::Query) -> bool {
-    parsed.is_ddl_query()
-        || parsed.is_introspection_query()
-        || parsed.is_admin_query()
-        || parsed.is_dml_query()
-        || parsed.is_train()
 }
 
 /// Returns `true` when a SELECT or MATCH `WHERE` references a `$parameter`
@@ -366,3 +335,7 @@ mod repl_execute_tests;
 #[cfg(test)]
 #[path = "repl_default_limit_tests.rs"]
 mod repl_default_limit_tests;
+
+#[cfg(test)]
+#[path = "repl_default_window_tests.rs"]
+mod repl_default_window_tests;
