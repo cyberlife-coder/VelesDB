@@ -7,7 +7,8 @@
 # unreadable fact fails the job. See scripts/memory_upgrade_guard.py.
 #
 # It runs on pull requests that touch the memory crate or the core it builds
-# against, and gates the crates.io publish in release-memory.yml. It is not in
+# against, and gates every publish in release-memory.yml (crates.io, npm, the
+# MCP registry, the GitHub Release assets). It is not in
 # `CI Success` because it needs two cold cargo builds (scripts/guards.json).
 name: Memory Upgrade Guard
 
@@ -24,7 +25,9 @@ on:
       - '.github/workflows/memory-upgrade-guard.yml'
 
 concurrency:
-  group: memory-upgrade-guard-${{ github.event_name == 'workflow_call' && github.run_id || github.ref }}
+  # Called from release-memory.yml, `github.event_name` is the caller's (push
+  # or workflow_dispatch), never `workflow_call`, and the ref is its tag.
+  group: memory-upgrade-guard-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:

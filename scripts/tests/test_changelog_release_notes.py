@@ -259,10 +259,15 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertLess(fallback, failure, "the hard failure shadows the prerelease fallback")
 
     def test_the_notes_job_does_not_depend_on_the_optional_archive_build(self) -> None:
-        """Notes must land even when the daemon archives are skipped."""
+        """Notes must land even when the daemon archives are skipped.
+
+        They wait for the upgrade guard like every publishing job
+        (test_release_publish_gates), and for nothing optional.
+        """
         job = self.workflow.index("publish-release-notes:")
         section = self.workflow[job : job + 600]
-        self.assertIn("needs: [validate]", section)
+        self.assertIn("needs: [validate, upgrade-guard]", section)
+        self.assertNotIn("build-daemon-archive", section.split("steps:", 1)[0])
 
 
 if __name__ == "__main__":
