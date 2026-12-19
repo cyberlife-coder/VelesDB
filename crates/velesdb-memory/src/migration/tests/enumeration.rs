@@ -503,7 +503,7 @@ const OFFSET_WALK_OWNERS: &[&str] = &[
     "migration/tests/performance.rs",
 ];
 
-/// Whether a source text reaches for the bounded `OFFSET` walk.
+/// Whether a source text reaches for the `OFFSET` walk.
 ///
 /// A type-level guard would not hold here: in Rust a child module sees its
 /// ancestor's private items, so a future `migration::rebuild` could construct
@@ -662,9 +662,10 @@ fn collect_migration_sources(dir: &std::path::Path, sources: &mut Vec<std::path:
 
 /// No migration module beyond the verification path may page by `OFFSET`.
 ///
-/// The walk is correct only below 100 000 facts and goes silently empty above
-/// it, so a rebuild that used it would drop the tail of any large store and
-/// report success. `scroll_page` is the supported route.
+/// Every page of the walk holds every row before it, so reading a store whole
+/// that way costs the square of its size, and the walk is only as sound as the
+/// lock that keeps writers out between pages. `scroll_page` reads each fact
+/// once and is the supported route.
 ///
 /// The owner list is explicit and the traversal is recursive: splitting this
 /// module cannot make a future migration source invisible to the guard.
