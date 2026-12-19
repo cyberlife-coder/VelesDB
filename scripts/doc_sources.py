@@ -132,12 +132,28 @@ def write_page(path: Path, text: str) -> bool:
 
 def writable(path: Path) -> Path:
     """The file `path` names, through a symbolic link, refused by name when
-    it may not be written: a page whose mode grants no write (0444) is
-    read-only, as `write_bytes` finds it, whoever runs the release."""
+    a release may not replace it, before the release writes anything.
+
+    The policy: a page whose mode grants no write (0444) is read-only, and
+    refused even when the runner, root, could write it; a page is replaced
+    by a rename in its directory (`_replace`), so the runner must write and
+    search that directory; and a page with more than one hard link is
+    refused, since the rename would leave its other names on the old text.
+    A page on a read-only filesystem is refused here too, root's included:
+    `os.access` answers EROFS for a write there."""
     target = Path(os.path.realpath(path))
+    links = target.stat().st_nlink
     if not target.stat().st_mode & 0o222 or not os.access(target, os.W_OK):
         raise UnwritableSource(path, "it is read-only")
+    if not os.access(target.parent, os.W_OK | os.X_OK):
+        raise UnwritableSource(path, f"its directory {target.parent} may not be written")
+    if links > 1:
+        raise UnwritableSource(path, f"it has {links} hard links, and replacing it would leave the others on the old text")
     return target
+
+
+class _OwnerLost(Exception):
+    """The replacement of a page cannot take the page's owner and group."""
 
 
 def _replace(path: Path, data: bytes) -> None:
@@ -147,10 +163,15 @@ def _replace(path: Path, data: bytes) -> None:
     then renamed over it (`os.replace`). A failed write leaves the page as
     it was and no temporary file; a run killed between the sync and the
     rename leaves the page as it was and a `.<page>.*.tmp` beside it. The
-    page keeps its mode."""
+    page keeps its mode, and its owner and group: a file a run creates is
+    the runner's, so the replacement is given the page's (`os.chown`), and a
+    page whose owner or group the runner cannot give it is refused by name,
+    as it was."""
     target = writable(path)
     try:
         temporary = _synced_copy(target, data)
+    except _OwnerLost as lost:
+        raise UnwritableSource(path, f"its owner and group cannot be kept ({lost})") from None
     except OSError as error:
         raise UnwritableSource(path, f"the system will not write it ({error.strerror or error})") from None
     try:
@@ -163,18 +184,30 @@ def _replace(path: Path, data: bytes) -> None:
 
 
 def _synced_copy(target: Path, data: bytes) -> str:
-    """A temporary file beside `target` holding `data`, synced, with its mode."""
+    """A temporary file beside `target` holding `data`, synced, with its mode, owner and group."""
+    page = target.stat()
     handle, temporary = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
     try:
         with os.fdopen(handle, "wb") as out:
             out.write(data)
             out.flush()
             os.fsync(out.fileno())
-        os.chmod(temporary, stat.S_IMODE(target.stat().st_mode))
+        os.chmod(temporary, stat.S_IMODE(page.st_mode))
+        _keep_owner(temporary, page)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
     return temporary
+
+
+def _keep_owner(temporary: str, page: os.stat_result) -> None:
+    """`temporary` given the owner and group of `page`, where the system has owners."""
+    if not hasattr(os, "chown"):
+        return
+    try:
+        os.chown(temporary, page.st_uid, page.st_gid)
+    except OSError as error:
+        raise _OwnerLost(error.strerror or str(error)) from None
 
 
 #: The type each key a version tool reads must hold, by kind of document:

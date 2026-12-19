@@ -1,0 +1,139 @@
+"""A release replaces a page only where `write_bytes` could write it (review r19 nits 1-3; docs round 27 item 65).
+
+A page is replaced by a temporary file renamed over it, which needs more
+than the page's own write bit: the rename writes the page's directory, a
+new file is the runner's and a hard link to the page keeps the old text.
+So a page whose directory the runner may not write passed the pre-check
+and the release wrote ten files before it failed, a page owned by another
+user became the runner's, and a page with two names was split in two.
+
+The policy, which `doc_sources.writable` states: a page is refused by
+name, before the release writes anything, when its mode grants no write
+(even to root, who could write it), when the runner may not write and
+search its directory, and when it has more than one hard link; a page keeps
+its owner and group on its replacement, or is refused by name.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from scripts.tests.test_one_error_boundary import SCRIPTS, run, tree
+
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+import bump_version as bump  # noqa: E402  (a sibling module, not a package)
+import doc_sources  # noqa: E402
+
+TEXT = "Applies to: velesdb-core 8.2.0\n"
+ACCESS = os.access
+
+
+def refused(page: Path) -> str:
+    """What the version tools print when `page` cannot be written, as `run` reports it."""
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        code = doc_sources.run("tool", lambda: doc_sources.write_page(page, TEXT.replace("8.2.0", "8.3.0")))
+    assert code == 1, err.getvalue()
+    return err.getvalue()
+
+
+def no_writes_in(directory: Path):
+    """`os.access` as it answers a runner who may not write `directory`."""
+    def access(path, mode, *args, **kwargs):
+        if Path(path) == directory and mode & os.W_OK:
+            return False
+        return ACCESS(path, mode, *args, **kwargs)
+    return access
+
+
+def status(root: Path) -> str:
+    return subprocess.run(["git", "-C", str(root), "status", "--porcelain"], capture_output=True, text=True, check=True).stdout
+
+
+class DirectoryTests(unittest.TestCase):
+    def test_a_page_in_a_directory_the_runner_may_not_write_is_refused_by_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            page = Path(directory) / "GUIDE.md"
+            page.write_text(TEXT, encoding="utf-8")
+            with mock.patch("os.access", no_writes_in(Path(directory))):
+                self.assertEqual(refused(page), f"tool: cannot write {page}: its directory {directory} may not be written\n")
+            self.assertEqual(page.read_text(encoding="utf-8"), TEXT)
+
+    def test_a_release_refuses_it_before_its_first_write(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first, second = Path(directory) / "a" / "A.md", Path(directory) / "b" / "B.md"
+            for page in (first, second):
+                page.parent.mkdir()
+                page.write_text(TEXT, encoding="utf-8")
+            texts = {first: TEXT.replace("8.2.0", "8.3.0"), second: TEXT.replace("8.2.0", "8.3.0")}
+            with mock.patch("os.access", no_writes_in(second.parent)), self.assertRaisesRegex(ValueError, "B.md: its directory .* may not be written"):
+                bump._write(texts)
+            self.assertEqual([page.read_text(encoding="utf-8") for page in (first, second)], [TEXT, TEXT])
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root may write any directory")
+    def test_a_read_only_directory_is_refused_as_its_runner_finds_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            page = Path(directory) / "docs" / "GUIDE.md"
+            page.parent.mkdir()
+            page.write_text(TEXT, encoding="utf-8")
+            page.parent.chmod(0o555)
+            try:
+                self.assertEqual(refused(page), f"tool: cannot write {page}: its directory {page.parent} may not be written\n")
+            finally:
+                page.parent.chmod(0o755)
+
+
+class HardLinkTests(unittest.TestCase):
+    def test_a_page_with_two_names_is_refused_by_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            page = Path(directory) / "GUIDE.md"
+            page.write_text(TEXT, encoding="utf-8")
+            os.link(page, Path(directory) / "OTHER.md")
+            self.assertEqual(
+                refused(page),
+                f"tool: cannot write {page}: it has 2 hard links, and replacing it would leave the others on the old text\n",
+            )
+            self.assertEqual(page.read_text(encoding="utf-8"), TEXT)
+
+    def test_a_release_refuses_it_before_its_first_write(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = tree(str(Path(directory) / "repo"))
+            os.link(root / "docs/GUIDE.md", Path(directory) / "GUIDE.copy")
+            done = run(root, "bumper")
+            self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+            self.assertIn(f"bump_version: cannot write {root / 'docs/GUIDE.md'}: it has 2 hard links", done.stderr)
+            self.assertEqual(status(root), "")
+
+
+class OwnerTests(unittest.TestCase):
+    @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0, "only root gives a file away")
+    def test_a_page_keeps_its_owner_and_group(self):
+        with tempfile.TemporaryDirectory() as directory:
+            page = Path(directory) / "GUIDE.md"
+            page.write_text(TEXT, encoding="utf-8")
+            os.chown(page, 65534, 65534)
+            self.assertTrue(doc_sources.write_page(page, TEXT.replace("8.2.0", "8.3.0")))
+            self.assertEqual((page.stat().st_uid, page.stat().st_gid), (65534, 65534))
+
+    def test_a_page_whose_owner_cannot_be_kept_is_refused_by_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            page = Path(directory) / "GUIDE.md"
+            page.write_text(TEXT, encoding="utf-8")
+            with mock.patch("os.chown", side_effect=PermissionError(1, "Operation not permitted"), create=True):
+                self.assertEqual(refused(page), f"tool: cannot write {page}: its owner and group cannot be kept (Operation not permitted)\n")
+            self.assertEqual(page.read_text(encoding="utf-8"), TEXT)
+            self.assertEqual(os.listdir(directory), ["GUIDE.md"], "no temporary file is left")
+
+
+if __name__ == "__main__":
+    unittest.main()

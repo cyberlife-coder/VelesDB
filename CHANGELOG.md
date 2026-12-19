@@ -2195,9 +2195,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replaced at once, through a temporary file synced beside it, so an
   interrupted write leaves it as it was; a page that is a symbolic link is
   written through it, the link left a link (a page and a link to it are
-  one file, written and counted once), and a read-only page, or a
-  write the system refuses, is refused by name (`bump_version: cannot
-  write <page>: …`), the read-only one before the release writes anything.
+  one file, written and counted once), and a page the release may not
+  replace is refused by name (`bump_version: cannot write <page>: …`)
+  before the release writes anything: one whose mode grants no write, even
+  to root, one in a directory the runner may not write, one with more than
+  one hard link, one on a read-only filesystem. A page keeps its mode, owner
+  and group, or is refused by name, and a write the system refuses names the
+  page too.
 - **The version tools refuse a file they cannot read by its path, never
   with a traceback** (tooling, 2026-12-18). A page that is not UTF-8, a
   `server.json` that is not JSON and a manifest whose version is no version

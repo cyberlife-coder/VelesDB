@@ -105,9 +105,14 @@ CRLF page stays CRLF) and is replaced at once, through a temporary file
 beside it, so an interrupted write leaves it as it was (a run killed between
 the sync and the rename may leave a `.<page>.*.tmp` beside the page, which is
 intact: delete it). A page that is a symbolic link is written through it (a
-page and a link to it are one file, written once and counted once), and
-a read-only page is refused by name, `bump_version: cannot write …`, before
-the release writes anything. The release as a
+page and a link to it are one file, written once and counted once). A page
+the release may not replace is refused by name, `bump_version: cannot write
+…`, before the release writes anything: a page whose mode grants no write
+(even when the runner is root, who could write it), a page in a directory
+the runner may not write and search (the replacement is a rename there), a
+page with more than one hard link (the rename would leave the others on the
+old text) and a page on a read-only filesystem, root's included. A page
+keeps its mode, its owner and its group, or is refused by name. The release as a
 whole is not atomic: a run interrupted between two files leaves the first
 written and the second not. Run the same command again: a rerun leaves a
 written file as it is and completes the others. The count a run prints,
