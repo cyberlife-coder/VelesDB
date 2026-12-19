@@ -89,3 +89,67 @@ fn a_pool_rescores_on_the_device_its_size_decides() {
         vec![(index.rescores_on_device(pool.len()), pool.len())]
     );
 }
+
+/// With the device built in, the decision is the size threshold: a pool
+/// whose rows times dimension pass 262,144 values rescores on the device,
+/// one at the threshold on the host.
+#[cfg(feature = "gpu")]
+#[test]
+fn the_device_decision_turns_at_the_threshold() {
+    let index = index();
+    let at = 262_144 / DIM;
+    assert!(!index.rescores_on_device(at), "pool {at}");
+    assert!(index.rescores_on_device(at + 1), "pool {}", at + 1);
+    assert!(!index.rescores_on_device(0));
+}
+
+#[cfg(feature = "gpu")]
+const WIDE: usize = 1_024;
+#[cfg(feature = "gpu")]
+const WIDE_ROWS: u64 = 400;
+
+#[cfg(feature = "gpu")]
+fn wide(id: u64) -> Vec<f32> {
+    (0..WIDE as u64)
+        .map(|axis| {
+            let mixed = (id * 31 + axis * 17).wrapping_mul(2_654_435_761) % 1_000;
+            f32::from(u16::try_from(mixed).expect("test: below 1000")) / 1_000.0 + 0.001
+        })
+        .collect()
+}
+
+/// Every rescoring path passes the device the decision gives its pool, not
+/// a device of its own: with pools above the threshold, each rescoring is
+/// recorded on the device.
+#[cfg(feature = "gpu")]
+#[test]
+fn every_rescoring_path_passes_the_device_its_pool_decides() {
+    let index = HnswIndex::new_fast_insert(WIDE, DistanceMetric::Cosine).expect("test: index");
+    for id in 0..WIDE_ROWS {
+        index.insert(id, &wide(id));
+    }
+    let query = wide(WIDE_ROWS + 7);
+    let pool: Vec<ScoredResult> = (0..300).map(|id| ScoredResult::new(id, 0.0)).collect();
+    take_rescorings();
+    index.rescore(&query, &pool);
+    let explicit = take_rescorings();
+    index
+        .search_with_rerank_with_ef(&query, 10, 300, 400)
+        .expect("test: explicit rerank");
+    let walked = take_rescorings();
+    index
+        .search_with_rerank_quality(&query, 10, 300, SearchQuality::Balanced)
+        .expect("test: quality rerank");
+    let quality = take_rescorings();
+    for (path, rescorings) in [
+        ("rescore", explicit),
+        ("with_ef", walked),
+        ("quality", quality),
+    ] {
+        assert!(!rescorings.is_empty(), "{path}: no rescoring recorded");
+        for (on_device, rows) in rescorings {
+            assert!(rows * WIDE > 262_144, "{path}: premise, pool {rows}");
+            assert!(on_device, "{path}: pool {rows} rescored on the host");
+        }
+    }
+}
