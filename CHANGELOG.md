@@ -60,7 +60,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refusal the TypeScript SDK's WASM-backend `query()` relays as a
   `QueryError` and keeps no copy of; on a binding without the executor
   (velesdb-wasm 8.2.0 and older) its pure-`NEAR` path hands the `LIMIT` to
-  the binding as its `k`, where 8.2.0 cut it to 100,000. A LIMIT-less
+  the binding as its `k`, where 8.2.0 cut it to 100,000, and refuses with
+  `BAD_REQUEST` a `LIMIT` above 2^32 − 1, more than that binding's 32-bit
+  `k` holds, which the 8.2.0 SDK cut to 100,000 before the binding saw it. A LIMIT-less
   aggregation in the WASM executor returns every group, past 100,000 too.
   The `batch_size` of a scroll page (`scroll_batch` on every collection
   type, the Python SDK's `scroll` and `scroll_batch`, the LangChain and

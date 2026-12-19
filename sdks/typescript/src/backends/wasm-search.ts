@@ -774,7 +774,8 @@ const LARGEST_U64 = 2n ** 64n - 1n;
  * clause beyond the shape. A LIMIT above core's `MAX_SELECT_LIMIT` is the
  * VelesQL executor's to refuse (`V024`, surfaced as a `QueryError` by
  * `wasm-velesql.ts`); this path runs only on a binding without one
- * (velesdb-wasm 8.2.0 and older), which takes the LIMIT as its `k`.
+ * (velesdb-wasm 8.2.0 and older), which takes the LIMIT as its `k`: one
+ * above its 32-bit `k` is refused with `BAD_REQUEST`, never cut.
  */
 function parsePureNearQuery(queryString: string): PureNearQuery {
   const match = PURE_NEAR_QUERY.exec(queryString);
