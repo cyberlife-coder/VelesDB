@@ -115,6 +115,7 @@ mod join_row;
 mod page_window;
 mod pattern_match;
 mod query_vectors;
+mod read_window;
 mod score_context;
 mod set_operation;
 mod side_qualifier;

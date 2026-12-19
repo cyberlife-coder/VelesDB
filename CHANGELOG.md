@@ -99,9 +99,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and DML a `LIMIT` the database then refused. After: a read written
   without a `LIMIT` (a SELECT, a compound, a MATCH `RETURN`, `SELECT
   EDGES`) gets the session `max_results`, at most the database's
-  `search.max_results`, and the result says `LIMIT N added`; a `LIMIT` the
-  user wrote is never changed (one above `search.max_results` is refused,
-  and the refusal names it); a statement that reads no rows gets none.
+  `search.max_results`, and the result says `LIMIT N added`; a page that
+  holds its leading rows gets at most the rows left above row 100,000, so
+  the default never turns a statement the database accepts into a
+  refusal (core's `Query::default_read_limit`, with `Query::read_limit`
+  and `Query::set_read_limit`); a `LIMIT` the user wrote is never changed
+  (one above `search.max_results` is refused, and the refusal names it);
+  a statement that reads no rows, and a scalar aggregate, gets none. An
+  `EXPLAIN` describes the statement with the `LIMIT` the session would add.
   `\set max_results` above `search.max_results` is refused when set.
   Migration: write the `LIMIT` you want.
 

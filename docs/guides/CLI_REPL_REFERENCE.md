@@ -389,7 +389,7 @@ Session settings control REPL search behaviour. Set with `\set`, view with
 | `ef_search` | 16–4096 (or `auto` from mode) | auto | HNSW graph exploration factor |
 | `timeout_ms` | >= 100 | 30000 | Query timeout in milliseconds. Also accepts the alias `timeout`. |
 | `rerank` | `true`/`false`, `on`/`off`, `1`/`0`, `yes`/`no` | `true` | Reranking after quantized search |
-| `max_results` | 1–10000, at most the database's `search.max_results` | 100 | The `LIMIT` the REPL gives a read written without one (a SELECT, a compound, a MATCH `RETURN`, `SELECT EDGES`), at most `search.max_results`; the result says `LIMIT N added`. A `LIMIT` you write is never changed, and a statement that reads no rows (DDL, DML, SHOW, DESCRIBE) gets none. `\set max_results` above `search.max_results` is refused |
+| `max_results` | 1–10000, at most the database's `search.max_results` | 100 | The `LIMIT` the REPL gives a read written without one (a SELECT, a compound, a MATCH `RETURN`, `SELECT EDGES`), at most `search.max_results`; the result says `LIMIT N added`. A ranked or reordered page whose `OFFSET` leaves fewer rows above row 100,000 gets those rows, so the default never makes the database refuse a statement it accepts. A `LIMIT` you write is never changed, and a statement that reads no rows (DDL, DML, SHOW, DESCRIBE) or a scalar aggregate gets none; `EXPLAIN` shows the statement with the `LIMIT` it would get. `\set max_results` above `search.max_results` is refused |
 | `collection` | collection name | (none) | Active collection for `\use` |
 
 ```
