@@ -142,7 +142,7 @@ class TestDeleteByRefDocId:
 
         assert store.get_collection_info()["point_count"] == 0
 
-    def test_delete_pages_through_a_ceiling_below_the_document(self, temp_dir):
+    def test_delete_removes_a_document_larger_than_the_ceiling(self, temp_dir):
         """A document with more nodes than ``search.max_results`` loses them all."""
         ceiling = 5
         config = velesdb.VelesConfigOptions(
