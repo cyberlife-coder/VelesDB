@@ -2192,7 +2192,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   trains"). Each file is
   replaced at once, through a temporary file synced beside it, so an
   interrupted write leaves it as it was; a page that is a symbolic link is
-  written through it, the link left a link, and a read-only page, or a
+  written through it, the link left a link (a page and a link to it are
+  one file, written and counted once), and a read-only page, or a
   write the system refuses, is refused by name (`bump_version: cannot
   write <page>: …`), the read-only one before the release writes anything.
 - **The version tools refuse a file they cannot read by its path, never

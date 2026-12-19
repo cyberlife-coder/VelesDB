@@ -34,6 +34,7 @@ whatever the host's time zone.
 import datetime
 import difflib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -779,15 +780,28 @@ def _bump_targets(targets: "list[tuple[str, str]]", ver: str, date: "datetime.da
     release before its first write."""
     misses = []
     for rel, fmt in targets:
-        path = REPO_ROOT / rel
-        if not path.exists():
+        if not (REPO_ROOT / rel).exists():
             print(f"  SKIP {rel} (missing)")
             continue
+        path = _canonical(REPO_ROOT / rel)
         texts[path], n = _rewrite(texts[path] if path in texts else load_sources().read_page(path), fmt, _Bump(path, ver, date))
         if not n:  # MISS = pattern matched nothing; investigate
             print(f"  MISS {rel} [{fmt}]: {n}")
             misses.append(f"{rel} [{fmt}]")
     return misses
+
+
+def _canonical(path: Path) -> Path:
+    """The file `path` names, through any symbolic link, by its path in the
+    repository when it is one there: a page and a link to it are one file
+    of a release, written once and counted once."""
+    real, root = Path(os.path.realpath(path)), Path(os.path.realpath(REPO_ROOT))
+    return REPO_ROOT / real.relative_to(root) if real.is_relative_to(root) else real
+
+
+def _shown(path: Path) -> str:
+    """`path` as a release prints it: relative to the repository when it is in it."""
+    return path.relative_to(REPO_ROOT).as_posix() if path.is_relative_to(REPO_ROOT) else str(path)
 
 
 #: A place of a page, as a release counts it: a run of letters, digits and
@@ -823,7 +837,7 @@ def _write(texts: "dict[Path, str]") -> int:
     for path in changed:
         sources.write_page(path, texts[path])
         places = changed_places(old[path], texts[path])
-        print(f"  OK   {path.relative_to(REPO_ROOT).as_posix()}: {places}")
+        print(f"  OK   {_shown(path)}: {places}")
         moved += places
     return moved
 

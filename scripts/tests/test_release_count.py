@@ -125,5 +125,22 @@ class CountTests(unittest.TestCase):
                 self.assertRegex(done.stdout, r"\A\nBumped 0 location\(s\) to [0-9.]+\.\nNext: [^\n]+\n\Z")
 
 
+    def test_a_page_and_a_link_to_it_are_one_file(self):
+        """A page the registry reaches twice, by its name and through a
+        symbolic link to it, is written once and counted once (review r19
+        nit 5; docs round 27 item 65): it printed 176 for 175 places."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = copy_of_the_pages(directory)
+            (root / "docs/LINKED.md").symlink_to("getting-started.md")
+            git(root, "add", "-A")
+            git(root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "link")
+            done = run_release(root, "workspace")
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            lines = FILE_LINE.findall(done.stdout)
+            self.assertEqual(sorted(rel for rel, _n in lines), sorted(git(root, "diff", "--name-only").split()))
+            self.assertIn(f"Bumped {places_in_diff(root)} location(s)", done.stdout)
+            self.assertTrue((root / "docs/LINKED.md").is_symlink())
+
+
 if __name__ == "__main__":
     unittest.main()
