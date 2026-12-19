@@ -31,6 +31,7 @@ the host's time zone.
 """
 
 import datetime
+import difflib
 import json
 import re
 import sys
@@ -772,24 +773,41 @@ def _arguments(argv: "list[str]") -> "tuple[str, datetime.date]":
     return argv[1], date
 
 
-def _bump_targets(targets: "list[tuple[str, str]]", ver: str, date: "datetime.date", texts: "dict[Path, str]") -> "tuple[int, list[str]]":
+def _bump_targets(targets: "list[tuple[str, str]]", ver: str, date: "datetime.date", texts: "dict[Path, str]") -> "list[str]":
     """Every target rewritten in memory, from the text `texts` holds for a
-    file (updated in place): the places moved, and the targets that matched
-    nothing. Nothing is written: a file a rule cannot read stops the release
-    before its first write."""
-    total, misses = 0, []
+    file (updated in place), each printed with what its rule matched: the
+    targets that matched nothing. Nothing is written: a file a rule cannot
+    read stops the release before its first write."""
+    misses = []
     for rel, fmt in targets:
         path = REPO_ROOT / rel
         if not path.exists():
             print(f"  SKIP {rel} (missing)")
             continue
         texts[path], n = _rewrite(texts[path] if path in texts else load_sources().read_page(path), fmt, _Bump(path, ver, date))
-        total += n
         flag = "OK  " if n else "MISS"  # MISS = pattern matched nothing; investigate
         print(f"  {flag} {rel} [{fmt}]: {n}")
         if not n:
             misses.append(f"{rel} [{fmt}]")
-    return total, misses
+    return misses
+
+
+#: A place of a page, as a release counts it: a run of letters, digits and
+#: `_.+-` (a version, a date, a word), as `git diff --word-diff` would read it.
+PLACE_RE = re.compile(r"[A-Za-z0-9_.+-]+")
+
+
+def changed_places(old: str, new: str) -> int:
+    """How many places `new` changes in `old`, each once: in each run of
+    places replaced, removed or added, the larger of the two counts, read
+    line by line (a release adds and removes no line)."""
+    pairs = zip(old.split("\n"), new.split("\n")) if old.count("\n") == new.count("\n") else [(old, new)]
+    return sum(_changed(PLACE_RE.findall(a), PLACE_RE.findall(b)) for a, b in pairs if a != b)
+
+
+def _changed(old: "list[str]", new: "list[str]") -> int:
+    runs = difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
+    return sum(max(i2 - i1, j2 - j1) for tag, i1, i2, j1, j2 in runs if tag != "equal")
 
 
 def _write(texts: "dict[Path, str]") -> None:
@@ -818,21 +836,24 @@ def release() -> int:
     load_sources().owned_version(REPO_ROOT, claims.MEMORY if memory else claims.WORKSPACE)
     if memory:
         texts: "dict[Path, str]" = {}
-        moved, misses = _bump_targets(memory_targets() + memory_swept_targets(), ver, date, texts)
-        return _finish(texts, moved, misses, ver, "Next: run check-version-sync.py.")
+        misses = _bump_targets(memory_targets() + memory_swept_targets(), ver, date, texts)
+        return _finish(texts, misses, ver, "Next: run check-version-sync.py.")
     targets: "dict[Path, str]" = {}
-    moved, misses = _bump_targets(workspace_targets() + swept_stamp_targets(), ver, date, targets)
-    return _finish(targets, moved, misses, ver, "Next: regenerate OpenAPI, refresh Cargo.lock, then run check-version-sync.py.")
+    misses = _bump_targets(workspace_targets() + swept_stamp_targets(), ver, date, targets)
+    return _finish(targets, misses, ver, "Next: regenerate OpenAPI, refresh Cargo.lock, then run check-version-sync.py.")
 
 
-def _finish(texts: "dict[Path, str]", moved: int, misses: "list[str]", ver: str, next_step: str) -> int:
-    """Write what a run moved and print it; a target that matched nothing
-    refuses the release before its first write: nothing written, exit 1."""
+def _finish(texts: "dict[Path, str]", misses: "list[str]", ver: str, next_step: str) -> int:
+    """Write what a run moved and print how many places it changed, each
+    once, however many rules read it (`changed_places`: a rerun prints 0);
+    a target that matched nothing refuses the release before its first
+    write: nothing written, exit 1."""
     if misses:
         print("\nFAIL: pattern matched nothing in existing file(s) — likely format drift; nothing written:")
         for m in misses:
             print(f"  - {m}")
         return 1
+    moved = sum(changed_places(load_sources().read_page(path), text) for path, text in texts.items())
     _write(texts)
     print(f"\nBumped {moved} location(s) to {ver}.")
     print(next_step)

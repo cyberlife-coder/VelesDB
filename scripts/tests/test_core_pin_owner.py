@@ -19,13 +19,13 @@ Each tool runs as a process, in the small repository of
 
 from __future__ import annotations
 
-import re
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 from scripts.tests import test_one_error_boundary as boundary
+from scripts.tests import test_release_count as count
 
 PIN = 'velesdb-core = { path = "crates/velesdb-core", version = "8.2.0" }'
 #: The root manifest with the three forms the review moved on a release: a
@@ -68,13 +68,13 @@ class OneWriterTests(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertEqual((root / "Cargo.toml").read_text(encoding="utf-8"), released(MANIFEST))
 
-    def test_the_release_counts_each_place_once(self):
+    def test_the_printed_count_is_the_number_of_places_the_diff_changes(self):
         with tempfile.TemporaryDirectory() as directory:
-            done = boundary.run(with_manifest(directory, MANIFEST), "bumper")
-        self.assertIn("  OK   Cargo.toml [workspace_manifest]: 2\n", done.stdout)
-        self.assertNotRegex(done.stdout, r"(?m)^\s+\w+\s+Cargo\.toml \[(?!workspace_manifest\])", "the root manifest is no swept page")
-        targets = sum(int(n) for n in re.findall(r"(?m)^\s+OK\s+\S+ \[\w+\]: (\d+)$", done.stdout))
-        self.assertIn(f"Bumped {targets} location(s) to 8.3.0.", done.stdout)
+            root = with_manifest(directory, MANIFEST)
+            done = boundary.run(root, "bumper")
+            self.assertIn("  OK   Cargo.toml [workspace_manifest]: 2\n", done.stdout)
+            self.assertNotRegex(done.stdout, r"(?m)^\s+\w+\s+Cargo\.toml \[(?!workspace_manifest\])", "the root manifest is no swept page")
+            self.assertIn(f"Bumped {count.places_in_diff(root)} location(s) to 8.3.0.", done.stdout)
 
 
 class OneReaderTests(unittest.TestCase):
