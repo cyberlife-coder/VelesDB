@@ -28,6 +28,9 @@ red on the current tree can be wired as a warning while the others block:
     list: every stamp shape and every install pin of both trains is read on
     each, and the prose claims (published-package prose, a product version
     presented as current) on its Markdown pages (see ``VERSION_CLAIMS``).
+    A manifest is no such page: the root one's pin of ``velesdb-core`` in
+    ``[workspace.dependencies]`` is read as TOML (``doc_sources.core_pin``),
+    so a comment quoting the pin is no claim.
     Dependency pins are allowed to be shorter than the full triple
     (``velesdb-core = "4.0"`` is fine for 4.0.0) but never to disagree.
     Explicitly historical prose (for example ``introduced in v1.2.0``) is
@@ -72,8 +75,8 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 
 # The claim shapes, and the reading of history and floors the bumper and the
 # sync check share, live in a sibling module.
-from doc_sources import read_page, run as boundary, train_versions  # noqa: E402  (a sibling module, not a package)
-from doc_version_claims import VERSION_CLAIMS, claim_matches, false_claim, page_claims  # noqa: E402,F401  (VERSION_CLAIMS: the guard's claim list, read by the bumper)
+from doc_sources import MANIFESTS, core_pin_span, read_page, run as boundary, train_versions  # noqa: E402  (a sibling module, not a package)
+from doc_version_claims import VERSION_CLAIMS, WORKSPACE, claim_matches, false_claim, page_claims  # noqa: E402,F401  (VERSION_CLAIMS: the guard's claim list, read by the bumper)
 from git_paths import git_fields  # noqa: E402
 from utf8_console import utf8_streams  # noqa: E402
 
@@ -164,7 +167,8 @@ def decision_docs(root: Path) -> "list[Path]":
 
 def scanned_pages(root: Path) -> "dict[str, str]":
     """Every page the version guard sweeps, with its kind: the registry of the
-    pages that carry stamps (`bump_version.stamp_pages`), every one of them.
+    pages that carry stamps (`bump_version.stamp_pages`), every one of them;
+    on a manifest of the kind `MANIFEST` no claim is read.
     No file-name list decides history; the `<!-- veles:history -->` marker
     does, on the line (docs round 20 item 36)."""
     import bump_version  # noqa: PLC0415  (a sibling that loads this one: imported when used)
@@ -335,19 +339,44 @@ def guard_versions(root: Path, stamps_only: bool = False) -> "tuple[list[str], l
     failures: "list[str]" = []
     claims_seen = 0
     for rel, kind in pages.items():
-        text = read_page(root / rel)
-        for claim in page_claims(kind, stamps_only):
-            actual = expected[claim.crate]
-            matches = claim_matches(claim, text, rel) if actual else []
-            claims_seen += len(matches)
-            failures += [
-                f"{rel}:{line_of(text, m.start())}: {claim.description} says {m.group('version')}, but {claim.crate} "
-                f"is {actual} ({MANIFEST_OF[claim.crate]}). Fix the doc or the manifest. [{claim.name}]"
-                for m in matches
-                if false_claim(claim, text, m, actual, rel)
-            ]
+        found, seen = _page_failures(read_page(root / rel), rel, page_claims(kind, stamps_only), expected)
+        failures += found
+        claims_seen += seen
     info.append(f"Scanned {len(pages)} page(s), {claims_seen} version claim(s).")
-    return failures, info
+    return failures + ([] if stamps_only else core_pin_failures(root, expected[WORKSPACE])), info
+
+
+def _page_failures(text: str, rel: str, claims: list, expected: "dict[str, str]") -> "tuple[list[str], int]":
+    """Each false claim of `claims` on the page `rel`, and how many claims it holds."""
+    failures: "list[str]" = []
+    seen = 0
+    for claim in claims:
+        actual = expected[claim.crate]
+        matches = claim_matches(claim, text, rel) if actual else []
+        seen += len(matches)
+        failures += [
+            f"{rel}:{line_of(text, m.start())}: {claim.description} says {m.group('version')}, but {claim.crate} "
+            f"is {actual} ({MANIFEST_OF[claim.crate]}). Fix the doc or the manifest. [{claim.name}]"
+            for m in matches
+            if false_claim(claim, text, m, actual, rel)
+        ]
+    return failures, seen
+
+
+def core_pin_failures(root: Path, actual: str) -> "list[str]":
+    """The root manifest's pin of the workspace's own path dependency
+    against the workspace's version `actual`, read as TOML through
+    `doc_sources.core_pin_span`, the pin's one reader: no claim reads a
+    manifest (review r17 L1)."""
+    path = root / MANIFESTS[WORKSPACE]
+    text = read_page(path)
+    span = core_pin_span(text, path)
+    if span is None or text[span[0] : span[1]] == actual:
+        return []
+    return [
+        f"{MANIFESTS[WORKSPACE]}:{line_of(text, span[0])}: the velesdb-core pin of [workspace.dependencies] says "
+        f"{text[span[0] : span[1]]}, but velesdb-core is {actual} ({MANIFEST_OF[WORKSPACE]}). Fix the manifest. [core-pin]"
+    ]
 
 
 #: Documents an agent or a contributor is told to read FIRST. Everything they

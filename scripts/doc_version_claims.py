@@ -116,7 +116,8 @@ class StampShape(NamedTuple):
     example: str
     #: Every shape is read by the docs freshness guard and written by the
     #: release's sweep on every page a person reads (Markdown, HTML) of the
-    #: registry; a swept one on its scripts and manifests too. One that is
+    #: registry; a swept one on its scripts and manifests too (never on a
+    #: `MANIFEST`, which no claim reads). One that is
     #: not swept names a page's own structure (a JSON body, a roadmap
     #: header), which in a manifest is another package's version.
     swept: bool = False
@@ -273,7 +274,9 @@ def is_marked_history(text: str, position: int) -> bool:
 #: grammar are read on a Markdown page only, where a person reads prose
 #: around a stamp; on an html or a script page every stamp and pin is
 #: current (a stale CDN fallback or `cargo add` there is always a bug).
-MARKDOWN, HTML, SCRIPT = "markdown", "html", "script"
+#: A manifest a TOML reader owns (`doc_sources`: a train's version, the
+#: root manifest's core pin) is read by no claim: the registry names it so.
+MARKDOWN, HTML, SCRIPT, MANIFEST = "markdown", "html", "script", "manifest"
 
 
 def page_kind(rel: "str | object") -> str:
@@ -458,11 +461,13 @@ def page_claims(kind: str, stamps_only: bool = False) -> "list[VersionClaim]":
     """The claims read on a page of `kind`: every stamp shape and pin of both
     trains on every page a person reads (a shape that is not swept stays off
     scripts and manifests), and the prose claims on a Markdown page (unless
-    `stamps_only`)."""
+    `stamps_only`); none on a manifest a TOML reader owns (`MANIFEST`)."""
     return [claim for claim in VERSION_CLAIMS if _reads(claim, kind, stamps_only)]
 
 
 def _reads(claim: VersionClaim, kind: str, stamps_only: bool) -> bool:
+    if kind == MANIFEST:
+        return False
     if claim.prose:
         return kind == MARKDOWN and not stamps_only
     return claim.scripts or kind != SCRIPT

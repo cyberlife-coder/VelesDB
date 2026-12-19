@@ -83,7 +83,12 @@ class RegistryTests(unittest.TestCase):
         for rel, _fmt in tables:
             if (ROOT / rel).is_file():
                 with self.subTest(rel=rel):
-                    self.assertEqual(self.PAGES.get(rel), claims.page_kind(rel))
+                    kind = claims.MANIFEST if rel in bump.manifest_pages() else claims.page_kind(rel)
+                    self.assertEqual(self.PAGES.get(rel), kind)
+
+    def test_a_manifest_a_toml_reader_owns_is_read_by_no_claim(self):
+        self.assertEqual(claims.page_claims(claims.MANIFEST), [])
+        self.assertEqual(self.PAGES.get("Cargo.toml"), claims.MANIFEST)
 
     def test_every_tracked_markdown_page_but_a_changelog_is_in_it(self):
         tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", "*.md"], capture_output=True, text=True, check=True).stdout.split()

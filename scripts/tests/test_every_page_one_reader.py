@@ -211,8 +211,11 @@ class EveryPageEveryTrainTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             self.assertEqual(GUARD.guard_versions(tree(directory, {rel: text}))[0], [])
 
-    def test_the_sweep_is_the_registry(self):
-        self.assertEqual(bump.swept_pages(ROOT), set(bump.stamp_pages(ROOT)))
+    def test_the_sweep_is_the_registry_but_its_manifests(self):
+        registry = bump.stamp_pages(ROOT)
+        manifests = {rel for rel, kind in registry.items() if kind == claims.MANIFEST}
+        self.assertEqual(manifests, {"Cargo.toml", "crates/velesdb-memory/Cargo.toml", "crates/velesdb-node/Cargo.toml"})
+        self.assertEqual(bump.swept_pages(ROOT), set(registry) - manifests)
 
 
 if __name__ == "__main__":

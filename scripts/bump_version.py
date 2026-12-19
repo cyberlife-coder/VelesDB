@@ -599,24 +599,39 @@ CHANGELOG_RE = re.compile(r"(^|/)CHANGELOG\.md$")
 
 def stamp_pages(root: Path) -> "dict[str, str]":
     """The one registry of the pages that carry stamps, each with its kind
-    (`doc_version_claims.page_kind`: markdown, html or script): every
+    (`doc_version_claims.page_kind`: markdown, html or script; `MANIFEST`
+    for a manifest, below): every
     Markdown page git tracks (or would: untracked, not ignored) but a
     CHANGELOG, and every page of a `*TARGETS` table of this script or of
     `check-version-sync.py` that exists. The stamp guard reads every one of
     them (the history marker, a floor or a marked line above the current
     version, the bumpers' idempotence); the sync check reads its targets and
     the bumpers write theirs, each with the kind this registry gives, and the
-    docs freshness guard sweeps every one of them."""
+    docs freshness guard sweeps every one of them but a manifest.
+
+    A manifest a TOML reader owns is of the kind `MANIFEST`, which no claim
+    reads (review r17 L1): `doc_sources` reads and writes its version and
+    the root manifest's core pin, and a claim's regex there moved a comment
+    quoting the pin and wrote the pin a second time."""
     sync = load_version_sync()
     tables = [*TARGETS, *memory_targets(), *sync.TARGETS, *sync.MINOR_TARGETS, *sync.MEMORY_TARGETS]
     pages = set(tracked_paths(root, "*.md")) | {rel for rel, _fmt in tables if (root / rel).is_file()}
-    return {rel: load_claims().page_kind(rel) for rel in sorted(pages) if not CHANGELOG_RE.search(rel) and (root / rel).is_file()}
+    kind = {rel: load_claims().MANIFEST for rel in manifest_pages()}
+    return {rel: kind.get(rel) or load_claims().page_kind(rel) for rel in sorted(pages) if not CHANGELOG_RE.search(rel) and (root / rel).is_file()}
+
+
+def manifest_pages() -> "set[str]":
+    """The manifests a TOML reader owns (`doc_sources`), as relative paths:
+    each train's manifest, the root one with its core pin, and each page the
+    memory release writes as one (`memory_manifest`)."""
+    owned = {rel for rel, fmt in memory_targets() if fmt == "memory_manifest"}
+    return owned | set(load_sources().MANIFESTS.values())
 
 
 def swept_pages(root: Path) -> "set[str]":
     """The pages under `root`, as relative paths, that the docs freshness guard
-    sweeps: every page of the registry (docs round 20 item 37)."""
-    return set(stamp_pages(root))
+    sweeps: every page of the registry (docs round 20 item 37) but a manifest."""
+    return {rel for rel, kind in stamp_pages(root).items() if kind != load_claims().MANIFEST}
 
 
 def _sweep_formats(formats: "tuple[str, ...]", names: "tuple[str, ...]") -> "list[str]":

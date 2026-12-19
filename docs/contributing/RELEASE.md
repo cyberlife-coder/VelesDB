@@ -204,8 +204,10 @@ each tool that reads a shape takes that span.
 
 - `bump_version.py` writes every workspace shape on the pages of its
   targets and on every page of the registry a person reads (Markdown,
-  html), and the swept ones on its scripts and manifests too;
-  `bump_version.py --memory` does the same for the memory shapes.
+  html), and the swept ones on its scripts and manifests too, but on a
+  Cargo manifest `scripts/doc_sources.py` reads as TOML (the `manifest`
+  kind, below); `bump_version.py --memory` does the same for the memory
+  shapes.
 - `check-version-sync.py` reads, on the pages of its targets:
   `md_version_label`, `doc_toml_header`, `doc_guide_version_header`,
   `md_title_version`, `ts_sdk_banner`, `applies_to_core`, `wasm_cdn_url`,
@@ -220,7 +222,8 @@ each tool that reads a shape takes that span.
   `node_readme_npm`, `memory_git_tag`, `workspace_stamp`, `workspace_major`,
   `last_updated_core` and `last_updated_memory` (the others name a page's
   own structure, such as a JSON body, which in a manifest is another
-  package's version); and the install pins of both trains on every page.
+  package's version); and the install pins of both trains on every page
+  but such a Cargo manifest, on which it reads no claim.
 - `check-version-stamps.py`, in its structural mode, and
   `check-version-sync.py` refuse what that one reader refuses on every page
   of the registry, stamps and pins only; the stamp guard reads every shape
@@ -244,9 +247,11 @@ current in two cases only, and the release leaves it in both:
 [`scripts/bump_version.py`](../../scripts/bump_version.py), lists them:
 every Markdown page git tracks, or would (untracked, not ignored), but a
 CHANGELOG, and every page of a `*TARGETS` table, each with its kind
-(`page_kind` in `scripts/doc_version_claims.py`: markdown, html or script).
-The docs freshness guard sweeps every page of it and the bumpers write every
-page of it; the stamp guard and the sync check refuse what the sweep
+(`page_kind` in `scripts/doc_version_claims.py`: markdown, html or script,
+and `manifest` for a manifest whose version, or the root one's core pin,
+`scripts/doc_sources.py` reads and writes as TOML).
+The docs freshness guard sweeps every page of it but a manifest, which no
+version claim reads, and the bumpers write every page of it; the stamp guard and the sync check refuse what the sweep
 refuses there. No file-name list exempts a page: a migration guide, an
 archived page, a dated timing or benchmark report is read like any page,
 and the line that names an older release carries the marker. Nothing above

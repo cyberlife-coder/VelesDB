@@ -2244,7 +2244,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sync check read the first line holding `path = "crates/velesdb-core",
   version = "…"`, a comment quoting it included, and the bumper moved every
   `path = "crates/…", version = "…"` pin to the workspace's version, a
-  `velesdb-memory` one included. A manifest without its table or its
+  `velesdb-memory` one included. `doc_sources.core_pin` is that pin's one
+  reader and writer: no version claim of the docs reads a manifest, so the
+  docs freshness guard reads the pin through it too, and a release writes
+  the pin once, counts it once, and leaves a comment, a sibling crate's
+  pin or a multi-line string quoting it as they are. A manifest without its table or its
   version, or whose memory version inherits the workspace's, is refused by
   its path (`cannot read crates/velesdb-memory/Cargo.toml: inherits the
   workspace version …`; a root manifest declaring `version.workspace =
