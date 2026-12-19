@@ -99,9 +99,9 @@ class StaleTreeMessageTests(unittest.TestCase):
             repo.write({"docs/GUIDE.md": "# Guide\n\nApplies to: velesdb-core 8.1.0\n\nApplies to: velesdb-memory 0.17.0\n"})
             code, out = repo.verdict()
         self.assertEqual(code, 1, out)
-        self.assertIn("docs/GUIDE.md:3: stale version stamp", out)
+        self.assertIn("docs/GUIDE.md:3: version stamp", out)
         self.assertIn("run `python3 scripts/bump_version.py 8.2.0`", out)
-        self.assertIn("docs/GUIDE.md:5: stale version stamp", out)
+        self.assertIn("docs/GUIDE.md:5: version stamp", out)
         self.assertIn("run `python3 scripts/bump_version.py --memory 0.18.0`", out)
 
 

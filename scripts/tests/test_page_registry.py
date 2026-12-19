@@ -125,7 +125,7 @@ class MarkerOnANonMarkdownPageTests(unittest.TestCase):
                     code, out = stamp_guard({rel: real(rel)}, {rel: probe(version)})
                     self.assertEqual(code, 1, out)
                     self.assertIn("is a Markdown marker", out)
-                    self.assertIn("stale version stamp", out)
+                    self.assertIn("differs from the tree's version", out)
 
     def test_the_structural_mode_refuses_the_marker_too(self):
         for rel, _fmt, probe in PROBES:

@@ -40,7 +40,7 @@ class GuardEdgeTests(unittest.TestCase):
         code, out = repo.verdict()
         self.assertEqual(code, 1, out)
         self.assertIn("docs/NEW.md: edits a version stamp", out)
-        self.assertIn("docs/NEW.md:3: stale version stamp", out)
+        self.assertIn("docs/NEW.md:3: version stamp", out)
 
     def test_an_ignored_page_is_not_read(self):
         repo = self.repo({"docs/GUIDE.md": "# Guide\n", ".gitignore": "docs/scratch/\n"})

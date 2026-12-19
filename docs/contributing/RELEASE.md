@@ -382,7 +382,8 @@ and the stamp guard's own pass over the tree for an `Applies to: velesdb-core
 X.Y.Z` footer. On a pull request or a push the stamp guard also runs both
 bumpers at the head's own versions over every page of the registry of
 pages that carry stamps (below), in memory, and refuses each line they would
-rewrite: a
+rewrite (`<page>:<line>: version stamp '…' differs from the tree's version`,
+whether the stamp is below or above it): a
 stale stamp is refused wherever it stands, on a page the diff does not touch
 too. A stamp found stale that way is fixed by running its bumper at the
 current version, which the refusal names (`python3 scripts/bump_version.py

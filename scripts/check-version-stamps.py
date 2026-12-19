@@ -541,7 +541,8 @@ def stale_violations(root: Path, current: "dict[str, str]", swept: "set[str]", p
     for rel in pages:
         text = read_page(root / rel)
         violations += [
-            f"{rel}:{n}: stale version stamp {old.strip()!r}: the bumpers at the tree's versions write {new.strip()!r}; "
+            f"{rel}:{n}: version stamp {old.strip()!r} differs from the tree's version: the bumpers at the tree's versions "
+            f"write {new.strip()!r}; "
             "run " + " and ".join(f"`{bump_command(train, current[train])}`" for train in trains)
             for n, old, new, trains in _stale_lines(_page(root, (rel,), swept), text, current)
         ]

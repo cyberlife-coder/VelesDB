@@ -118,7 +118,8 @@ class StalePinTests(unittest.TestCase):
     def assert_refused(self, done: "subprocess.CompletedProcess[str]") -> None:
         out = done.stdout + done.stderr
         self.assertEqual(done.returncode, 1, out)
-        self.assertIn("Cargo.toml:12: stale version stamp", out)
+        self.assertIn("Cargo.toml:12: version stamp", out)
+        self.assertIn("differs from the tree's version", out)
         self.assertIn("python3 scripts/bump_version.py 8.2.0", out)
 
     def test_a_committed_stale_pin_is_refused(self):
@@ -135,6 +136,18 @@ class StalePinTests(unittest.TestCase):
             for tool in ("stamps", "stamps --base"):
                 with self.subTest(tool=tool):
                     self.assert_refused(boundary.run(root, tool))
+
+    def test_a_future_pin_is_named_as_it_is(self):
+        """A pin above the tree's version is no stale one (review r19 nit 7;
+        docs round 27 item 65): the refusal says it differs."""
+        future = MANIFEST[: MANIFEST.rindex(PIN)] + PIN.replace("8.2.0", "9.9.9") + "\n"
+        with tempfile.TemporaryDirectory() as directory:
+            root = with_manifest(directory, future)
+            done = boundary.run(root, "stamps")
+            self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+            line = next(line for line in done.stdout.splitlines() if "Cargo.toml:12:" in line)
+            self.assertIn("differs from the tree's version", line)
+            self.assertNotIn("stale", line)
 
     def test_the_pin_is_named_once(self):
         with tempfile.TemporaryDirectory() as directory:

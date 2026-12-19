@@ -69,7 +69,7 @@ class ProseRuleTests(unittest.TestCase):
             with self.subTest(sentence=sentence):
                 code, out = self.verdict({"docs/X.md": "# X\n"}, {"docs/X.md": "# X\n\n" + sentence})
                 self.assertEqual(code, 1, out)
-                self.assertIn("stale version stamp", out)
+                self.assertIn("differs from the tree's version", out)
 
     def test_a_named_memory_stamp_and_a_footer_stay_stamps(self):
         roadmap = {"ROADMAP.md": "# Roadmap\n\n" + CADENCE.format("0.18.0")}

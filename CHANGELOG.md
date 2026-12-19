@@ -2037,8 +2037,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   versions over every Markdown page of the tree (CHANGELOGs aside), in
   memory, and refuses each line they would rewrite, on a page the diff does
   not touch too, naming the bumper run that fixes it for its train
-  (`python3 scripts/bump_version.py X.Y.Z`, or `--memory X.Y.Z`). A local
-  run also reads the pages git does not track yet, ignored ones aside.
+  (`python3 scripts/bump_version.py X.Y.Z`, or `--memory X.Y.Z`). The
+  refusal says the stamp differs from the tree's version, so a stamp above
+  it is not called stale. A local run also reads the pages git does not
+  track yet, ignored ones aside.
 - **A target entry leaves its table only with its stamp or its page**
   (tooling, 2026-12-18). The stamp guard, the sync check and the bumpers
   read their rules from the head, so a diff that dropped a page from both

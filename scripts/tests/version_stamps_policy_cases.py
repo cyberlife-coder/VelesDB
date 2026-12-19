@@ -60,7 +60,7 @@ class BumperPolicyTests(unittest.TestCase):
         repo.write({"docs/NOTE.md": "# Note\n\nA longer paragraph.\n"})
         code, out = repo.verdict()
         self.assertEqual(code, 1, out)
-        self.assertIn("ROADMAP.md:3: stale version stamp", out)
+        self.assertIn("ROADMAP.md:3: version stamp", out)
         self.run_bumpers(repo, "ROADMAP.md", {"workspace": "8.2.0", "memory": "0.18.0"}, bump.release_day())
         self.assertEqual(repo.verdict(), self.PASSED)
 
@@ -72,7 +72,7 @@ class BumperPolicyTests(unittest.TestCase):
         repo.write({"Cargo.toml": workspace_manifest("8.1.0"), "docs/GUIDE.md": footer.format("8.1.0"), "docs/NOTE.md": "# Note\n\nMore.\n"})
         code, out = repo.verdict()
         self.assertEqual(code, 1, out)
-        self.assertNotIn("stale version stamp", out)
+        self.assertNotIn("differs from the tree's version", out)
 
     def test_a_stamp_the_release_itself_drops_is_not_a_stamp_removed(self):
         # Found by the round-13 release simulation: the workspace release
