@@ -308,17 +308,19 @@ class AStagingDirectoryThatCannotBeRemovedIsNamed(unittest.TestCase):
             moved.append(destination)
             if len(moved) == 2:
                 raise OSError(errno.EXDEV, "Invalid cross-device link", str(destination))
+            if Path(source) == self.target / "claude-code":
+                raise OSError(errno.EIO, "Input/output error", str(destination))
             return real_replace(source, destination, *args, **kwargs)
 
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(self.installer.os, "replace", replace), \
-                _rmtree_failing(lambda path: path == self.target / "claude-code"), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = self.installer.run_stage(str(self.target), ("claude", "codex"), False)
 
         self.assertEqual(code, 1, out.getvalue() + err.getvalue())
-        self.assertIn(f"  undoing it failed too: Input/output error ({self.target / 'claude-code'})\n", err.getvalue())
+        self.assertRegex(err.getvalue(), rf"  undoing it failed too: Input/output error \({self.target}/\.staging-[^/]+/claude-code\)\n")
         self.assertIn(f"{self.target / 'claude-code'}\n", err.getvalue().splitlines(keepends=True)[-1])
+        self.assertEqual(sorted(os.listdir(self.target)), ["claude-code"], "the staging directory went, the tree stays")
 
 
 class TheUndoHelperChecksWhatItRemoved(unittest.TestCase):

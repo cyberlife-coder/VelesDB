@@ -217,6 +217,13 @@ _NAPPING = textwrap.dedent(
 )
 
 
+def _closed(run: subprocess.Popen) -> None:
+    """RUN's pipes closed, whatever the test read of them."""
+    for pipe in (run.stdout, run.stderr):
+        if pipe is not None:
+            pipe.close()
+
+
 class _CommandLine(unittest.TestCase):
     def setUp(self) -> None:
         if shutil.which("jq") is None:
@@ -232,6 +239,7 @@ class _CommandLine(unittest.TestCase):
             env=dict(_environment(self.home), AFTER=after, **extra),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
+        self.addCleanup(_closed, run)
         self.addCleanup(run.wait)
         self.addCleanup(run.kill)
         return run
@@ -282,12 +290,84 @@ class TwoRunsStagingOneDirAreSerialized(_CommandLine):
         self.assertEqual(second.stderr.readline(), "waiting for another run of sync-agent-hooks\n")
         release.touch()
 
-        self.assertEqual(first.wait(timeout=60), 0, first.stderr.read())
-        code, err = second.wait(timeout=60), second.stderr.read()
-        self.assertEqual(code, 1)
+        _out, first_err = first.communicate(timeout=60)
+        self.assertEqual(first.returncode, 0, first_err)
+        _out, err = second.communicate(timeout=60)
+        self.assertEqual(second.returncode, 1)
         self.assertIn(f"{out_dir} already holds claude-code, codex, windsurf, devin", err)
         for host_dir in ("claude-code", "codex", "windsurf", "devin"):
             self.assertTrue(any((out_dir / host_dir).rglob("*.sh")), f"{host_dir} stands")
+
+
+#: Run `--stage` as the command line would, stopped on its move onto
+#: `<DIR>/codex`: it says READY, waits until GO exists (another run is then
+#: waiting for its lock), and fails there (`STOP=oserror`: a full disk) or
+#: is interrupted (`STOP=interrupt`); each directory its undo removes is
+#: then removed slowly, so a run let in before the undo ends would show.
+_STOPPED = textwrap.dedent(
+    """
+    import errno, os, runpy, shutil, sys, time
+    real_replace, real_rmtree = os.replace, shutil.rmtree
+    def replace(src, dst, *args, **kwargs):
+        if os.path.basename(str(dst)) == "codex" and ".staging-" in str(src):
+            sys.stderr.write("READY\\n")
+            sys.stderr.flush()
+            while not os.path.exists(os.environ["GO"]):
+                time.sleep(0.05)
+            if os.environ["STOP"] == "interrupt":
+                raise KeyboardInterrupt
+            raise OSError(errno.ENOSPC, "No space left on device", str(dst))
+        return real_replace(src, dst, *args, **kwargs)
+    def rmtree(path, *args, **kwargs):
+        time.sleep(1)
+        return real_rmtree(path, *args, **kwargs)
+    os.replace, shutil.rmtree = replace, rmtree
+    script = sys.argv[1]
+    sys.argv = sys.argv[1:]
+    runpy.run_path(script, run_name="__main__")
+    """
+)
+
+
+class AStageStoppedWhileAnotherWaitsKeepsItsLockToTheEnd(_CommandLine):
+    """The lock on DIR covers the whole of a `--stage` run: what it reads
+    first, its moves, its undo and what it reports. A run stopped while
+    another waits names only what it left itself, and the other then
+    stages every tree."""
+
+    def test_the_stopped_run_names_its_own_and_the_waiting_one_stages(self) -> None:
+        _needs_flock(self)
+        for stop, said in (("oserror", "nothing was staged: {out} is as it was"), ("interrupt", NOTHING_CHANGED)):
+            for existed in (True, False):
+                with self.subTest(stop=stop, dir_existed=existed):
+                    out_dir, go = self.home / f"staged-{stop}-{existed}", self.home / f"go-{stop}-{existed}"
+                    if existed:
+                        out_dir.mkdir()
+                    stopped = self.start_stopped(out_dir, go, stop)
+                    self.assertEqual(stopped.stderr.readline(), "READY\n")
+                    waiting = self.start("none", "--stage", str(out_dir))
+                    self.assertEqual(waiting.stderr.readline(), "waiting for another run of sync-agent-hooks\n")
+                    go.touch()
+
+                    _out, err = stopped.communicate(timeout=120)
+                    self.assertIn(said.format(out=out_dir), err)
+                    self.assertNotIn("left behind", err)
+                    _out, waited = waiting.communicate(timeout=120)
+                    self.assertEqual(waiting.returncode, 0, waited)
+                    self.assertEqual(sorted(os.listdir(out_dir)), ["claude-code", "codex", "devin", "windsurf"])
+                    for host_dir in ("claude-code", "codex", "windsurf", "devin"):
+                        self.assertTrue(any((out_dir / host_dir).rglob("*.sh")), f"{host_dir} stands")
+
+    def start_stopped(self, out_dir: Path, go: Path, stop: str) -> subprocess.Popen:
+        run = subprocess.Popen(
+            [sys.executable, "-c", _STOPPED, str(SCRIPT), "--stage", str(out_dir)],
+            env=dict(_environment(self.home), GO=str(go), STOP=stop),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(_closed, run)
+        self.addCleanup(run.wait)
+        self.addCleanup(run.kill)
+        return run
 
 
 if __name__ == "__main__":

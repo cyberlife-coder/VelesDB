@@ -3,8 +3,9 @@
 `sync-agent-hooks.py` grew past the file budget (review r3), so each client's
 root, hook table and JSON registry moved to `scripts/agent_hooks_registry.py`,
 and later (review r6) the path checks and the `--stage` build moved to
-`scripts/agent_hooks_staging.py`, and then the reading of a hook
-command, which files it executes, to `scripts/agent_hooks_commands.py`.
+`scripts/agent_hooks_staging.py`, then the command the installer writes
+and its inverse to `scripts/agent_hooks_commands.py`, and the one rename
+primitive to `scripts/agent_hooks_renames.py`.
 The installer is loaded by path everywhere it runs — `python3
 scripts/sync-agent-hooks.py`, the install wizard's `wizard_resources.load_script`
 in a checkout and in the extracted source bundle, and the PyInstaller build —
@@ -25,7 +26,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent.parent
 REGISTRY = "agent_hooks_registry"
 #: Every module the installer imports from beside itself.
-SIBLINGS = (REGISTRY, "agent_hooks_staging", "agent_hooks_commands")
+SIBLINGS = (REGISTRY, "agent_hooks_staging", "agent_hooks_commands", "agent_hooks_renames")
 
 #: Loads the wizard from SCRIPTS_DIR, loads the installer through it (as
 #: `install_hooks` does), and dry-runs a stage: every name the installer
@@ -38,7 +39,7 @@ sys.path.insert(0, scripts)
 import velesdb_install_wizard  # noqa: F401 - the wizard's own imports resolve too
 import wizard_resources
 sync = wizard_resources.load_script("sync-agent-hooks.py")
-for name in ("agent_hooks_registry", "agent_hooks_staging", "agent_hooks_commands"):
+for name in ("agent_hooks_registry", "agent_hooks_staging", "agent_hooks_commands", "agent_hooks_renames"):
     print(sys.modules[name].__file__)
 sys.exit(sync.main(["--stage", target, "--dry-run"]))
 """
@@ -76,7 +77,7 @@ class TheInstallerFindsItsRegistry(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             result = self.load_through_the_wizard(SCRIPTS, Path(tmp))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines()[:3], [str(SCRIPTS / f"{name}.py") for name in SIBLINGS])
+        self.assertEqual(result.stdout.splitlines()[:4], [str(SCRIPTS / f"{name}.py") for name in SIBLINGS])
 
     def test_the_source_bundle_loads_both_through_the_wizard(self) -> None:
         if str(SCRIPTS) not in sys.path:
@@ -91,7 +92,7 @@ class TheInstallerFindsItsRegistry(unittest.TestCase):
             result = self.load_through_the_wizard(scripts, Path(tmp))
 
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.splitlines()[:3], [str(scripts / f"{name}.py") for name in SIBLINGS])
+            self.assertEqual(result.stdout.splitlines()[:4], [str(scripts / f"{name}.py") for name in SIBLINGS])
 
 
 class ThePackagedBuildCarriesTheRegistry(unittest.TestCase):

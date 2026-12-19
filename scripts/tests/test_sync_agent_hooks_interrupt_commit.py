@@ -196,8 +196,10 @@ class ASecondCtrlCWhileAWriteIsPutBackNamesWhatItLeft(_Interrupted):
 
         previous = self.previous()
         self.assertEqual(len(previous), 1)
+        staging = sorted(self.tree.parent.glob(".velesdb-memory.staging-*"))
+        self.assertEqual(len(staging), 1, "the new tree, renamed back to its staging name first")
         self.assertEqual(
-            line, f"interrupted; left part way: codex (left behind: {previous[0]}; missing: {self.tree})"
+            line, f"interrupted; left part way: codex (left behind: {staging[0]}, {previous[0]}; missing: {self.tree})"
         )
         self.assertTrue((previous[0] / "session-start.sh").is_file(), "the replaced tree is kept, whole")
         self.assertFalse(self.tree.exists())
@@ -209,8 +211,10 @@ class ASecondCtrlCWhileAWriteIsPutBackNamesWhatItLeft(_Interrupted):
         with _removing("velesdb-memory", _interrupt):
             line = self.put_back_interrupted(again)
 
-        previous = self.previous()
-        self.assertEqual(line, f"interrupted; left part way: codex (left behind: {previous[0]}, {self.tree})")
+        staging = sorted(self.tree.parent.glob(".velesdb-memory.staging-*"))
+        self.assertEqual(self.previous(), [], "the tree it replaced is back first")
+        self.assertEqual(line, f"interrupted; left part way: codex (left behind: {staging[0]})")
+        self.assertTrue((self.tree / "session-start.sh").is_file())
 
     def test_a_stage_whose_undo_is_interrupted_names_what_it_left(self) -> None:
         out = self.home / "staged"

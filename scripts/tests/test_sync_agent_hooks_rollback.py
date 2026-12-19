@@ -116,7 +116,8 @@ class ARollbackThatFailsIsReportedAsIncomplete(_Run):
                 kept = self.kept()
                 self.assertEqual(len(kept), 1, "the backup that was there is set aside, and still there")
                 self.assertEqual(kept[0].read_bytes(), OLD_BACKUP)
-                standing = f"  left part way: codex (left behind: {self.backup}, {kept[0]})\n"
+                self.assertFalse(os.path.lexists(self.backup), "the fresh backup was put back to its staging name and removed")
+                standing = f"  left part way: codex (left behind: {kept[0]})\n"
                 self.assertEqual(
                     err,
                     f"--install --client codex: No space left on device [new-registry] ({self.registry})\n"
@@ -126,22 +127,26 @@ class ARollbackThatFailsIsReportedAsIncomplete(_Run):
                 )
                 self.assertNotIn("rolled back", err)
 
-    def test_a_fresh_backup_that_cannot_be_removed_is_named(self) -> None:
+    def test_a_fresh_backup_that_cannot_be_put_back_is_named(self) -> None:
         self.registry.parent.mkdir()
         self.registry.write_bytes(FOREIGN)
 
-        def unlink(path: Path) -> "OSError | None":
-            return _broken("unlink") if path == self.backup else None
+        def replace(src: Path, dst: Path) -> "OSError | None":
+            if src == self.backup and ".backup-staging-" in dst.name:
+                return _broken("put back")
+            return self.new_registry_fails(src, dst)
 
-        with _failing(replace=self.new_registry_fails, unlink=unlink):
+        with _failing(replace=replace):
             code, out, err = self.main("--install", "--client", "codex")
 
         self.assertEqual(code, 1, out + err)
-        self.assertEqual(
+        staged = sorted(self.registry.parent.glob(".hooks.json.backup-staging-*"))
+        self.assertEqual(staged, [], "the staging name it was put back to is not there: nothing was created there")
+        self.assertRegex(
             err,
-            f"--install --client codex: No space left on device [new-registry] ({self.registry})\n"
-            f"  undoing it failed too: Input/output error [unlink] ({self.backup})\n"
-            f"  left part way: codex (left behind: {self.backup})\n",
+            rf"\A--install --client codex: No space left on device \[new-registry\] \({self.registry}\)\n"
+            rf"  undoing it failed too: Input/output error \[put back\] \({self.registry.parent}/\.hooks\.json\.backup-staging-[^)]+\)\n"
+            rf"  left part way: codex \(left behind: {self.backup}\)\n\Z",
         )
         self.assertEqual(self.backup.read_bytes(), FOREIGN, "the fresh backup is the one left")
 
@@ -173,7 +178,7 @@ class ARollbackThatFailsIsReportedAsIncomplete(_Run):
 
         self.assertEqual(code, 1, out + err)
         kept = self.kept()
-        self.assertIn(f"  left part way: codex (left behind: {self.backup}, {kept[0]})\n", err)
+        self.assertIn(f"  left part way: codex (left behind: {kept[0]})\n", err)
         self.assertIn("  uninstalled: claude\n", err)
         self.assertNotIn("unchanged", err)
 
@@ -213,7 +218,7 @@ class ARollbackThatFailsIsReportedAsIncomplete(_Run):
         self.assertIn("[restore]", str(failed.restores[0][0]))
         self.assertEqual(failed.restores[0][1], self.backup)
         self.assertFalse(failed.undone)
-        self.assertEqual(failed.leftovers, (self.backup, *self.kept()))
+        self.assertEqual(failed.leftovers, tuple(self.kept()), "the user's backup, where it was set aside")
 
 
 class CleanupAfterTheCommitIsBestEffort(_Run):

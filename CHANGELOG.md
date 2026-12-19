@@ -3021,7 +3021,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     keeps the write's own error first, adds `undoing it failed too: <reason>
     (<path>)` for each step that failed, and names every file left behind;
     the client is listed as `left part way`, and `rolled back` is said only
-    when nothing is left.
+    when nothing is left. An undo renames back each file and tree the run
+    moved, last first, and never deletes one it moved: a `.velesdb-backup`
+    that was already there is put back however the run stopped, a Ctrl-C
+    right after setting it aside included, and a path something else took
+    in the meantime is left as it is and named. Every temporary file and
+    directory the installer makes (`.staging-*`, `.backup-staging-*`,
+    `.kept-*`) is recorded before it exists, so the undo removes or names
+    it on every exit path, a Ctrl-C right after it is created included.
   - A run stopped by a failure lists, after the message, where each client
     stands: the clients done (`installed`, `uninstalled` or `checked`), the
     one that failed (`rolled back`, `unchanged` when nothing was written or
@@ -3044,59 +3051,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     repository has no <host> hook tree: the hook files an install put in
     place cannot be named without it, so nothing was removed`. The other
     modes refuse a missing source tree with the same first sentence.
+  - A hook command is ours if and only if it is byte-identical to a
+    command an installer wrote for a file directly in the installed hook
+    tree, and an uninstall leaves any other handler in place and names it.
+    Every release from 5.0.0 and velesdb-memory 0.12.0 on writes one form,
+    `bash ` and the file's path quoted by `shlex.quote`; the reader is that
+    writer read backwards and parses no shell, so an edited command — an
+    option added, `~` or `$HOME` for the home directory, a second command,
+    a heredoc, a line continuation, an array, a function body, a brace or
+    an empty expansion — is not ours, and an install adds its own entry
+    beside it. Each such handler that names the tree is named by
+    `--uninstall` (`left a handler under <event> in <registry>: it names
+    <tree>, and is not a command this installer writes`) and by its dry run
+    (`would leave a handler under …`). Every command an installer writes is
+    read back as ours whatever HOME holds (`$USER`, `${HOME}`, `~`, a
+    backslash, a quote, a space, `;`, `*`, `é`, a leading `-`, a backtick,
+    `$(id)`, a tab), and a second install under such a HOME adds no entry.
   - `--uninstall` and its dry run name every file in the installed hook
     tree that this repository does not ship — the files `--check` reports
-    as `unexpected` — and remove one only when a handler of ours in the
-    registry executes it from that tree (`removed <name> from <tree>: not
-    shipped by this repository, registered as ours`). A handler is ours
-    only when one of its commands executes a file of the installed tree:
-    the program, past `VAR=value` and `env`, or the script that `sh`,
-    `dash`, `bash`, `zsh`, `python`, `python3` or `node` runs, once every
-    option before that script is one that interpreter's own table knows,
-    with the number of words it takes. Each table holds only options
-    checked by running that interpreter — bash, dash (as `sh` and `dash`),
-    zsh, Python 3 and Node.js — and each shell is read as itself (bash's
-    flags, `-o` with one of the `set -o` names its table lists (a subset of
-    those bash accepts, each checked: any other is not known), `-O`/`+O`
-    with one of the `shopt` names it lists, and `--rcfile`/`--init-file`
-    with their value and its other long options only before its first
-    short one; dash's flags, not `-l` (a login shell reads the profile
-    files first, and they can stop it before the script: `sh -lu` does),
-    and `-o` with one of the names its table lists; zsh's flags, where `-O`/`+O` is a flag of its own — `zsh -O
-    ~/u.zsh <tree>/x.sh` runs `~/u.zsh`, so that handler is not ours — and
-    `-o` takes one of the names its table lists, its `-b` not known; `--` and `-` for
-    every shell; python's flags, not `-x`, which skips the script's first
-    line, `-W`/`-X` with their value and `--check-hash-based-pycs` with
-    `default`, `always` or `never`; node's `-r`/`--require`, `--import`,
-    `--loader`, `--title`, `--env-file`, `--redirect-warnings` and
-    `-C`/`--conditions` with their value, attached with `=` or not, never
-    `--`, which node refuses as a value). A shell's `-c` string is read as
-    a command of its own (`-lc` and `-ec` alike; an empty one, `-c ''`,
-    runs nothing). An option the table does not know, or one after which no
-    script file runs (`-s`, `-n`, `python3 -m`, `python3 -c`, `python3 -`,
-    `node -e`, `--version`), names no file, and such a handler is never
-    ours: `bash --rcfile <tree>/x ~/run.sh`, `node --env-file <tree>/x
-    run.js` and `node --redirect-warnings <tree>/w run.js` run your
-    script, and their handler and file are kept. A command is split into
-    words as the shell splits it: an operator (`;`, `&&`, `|`, `(`, a
-    newline) is one only as operator characters, so a quoted `';'`,
-    `'&&'`, `'|'` or `'('` and an empty `''` are words, and `~/u.sh ''
-    <tree>/stop.sh` or `~/u.sh ';' <tree>/stop.sh` runs your script and is
-    kept; a command whose words cannot be known without running it (an
-    unterminated quote, a command substitution) names no file. Each word
-    is read as the program receives it, the inverse of how the installer
-    writes it (`shlex.quote`): `~`, `$HOME` and `${HOME}` are expanded
-    where the shell expands them, never inside single quotes, so every
-    command the installer writes is read back as ours whatever HOME holds
-    (`$USER`, `${HOME}`, a quote, a space), and a second install under
-    such a HOME adds no entry. Paths then resolve as the shell finds them
-    (`..`, a symbolic link). A path a command only passes to another program or redirects to
-    is never ours: a handler of yours that reads a file you keep in the
-    tree stays in the registry, and the file stays where it is. One reading of the command decides for
-    `--check`, `--uninstall` and the files an install registers; any other
-    file is left where it is and named (`left <name> in <tree>: not
-    shipped by this repository, not registered as ours`). `LOCAL.md` is
-    kept, as before.
+    as `unexpected` — and remove one only when a handler of ours runs it
+    (`removed <name> from <tree>: not shipped by this repository,
+    registered as ours`); any other file is left where it is and named
+    (`left <name> in <tree>: not shipped by this repository, not registered
+    as ours`). `LOCAL.md` is kept, as before.
   - `--stage DIR` names a staging directory it could not remove once the
     trees are in place (`left behind, could not be removed: <reason>
     (<path>)`, exit 0), and a failed stage whose undo failed names each
@@ -3108,11 +3085,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Two runs never interleave: each holds an advisory lock (`flock`) on
     HOME and on each client root outside it (or the nearest directory of
     it that exists) — exclusive for `--install` and `--uninstall`, shared
-    for `--check` — and `--stage DIR` holds an exclusive one on `DIR` from
-    the moment it is made until its trees are in place, then checks `DIR`
-    again: a second run staging the same `DIR` waits, then refuses it
-    (`<DIR> already holds claude-code, codex, windsurf, devin`), and the
-    first run's trees stand. A directory is locked once however it is
+    for `--check` — and `--stage DIR` holds an exclusive one on `DIR` for
+    the whole run, from before it reads what `DIR` holds to the end of its
+    report, its undo included, and checks `DIR` under it: a second run
+    staging the same `DIR` waits, then refuses it (`<DIR> already holds
+    claude-code, codex, windsurf, devin`), and the first run's trees stand;
+    a run stopped or failing while another waits names only what it left
+    itself. A directory is locked once however it is
     spelled (a symbolic-link HOME and a `CODEX_HOME` spelled with the
     resolved path are one directory), so a run never waits on itself. A
     run that finds the lock held says `waiting for another run of
@@ -3159,7 +3138,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     has no `flock`, runs are not locked against each other: `--help` and
     the agent-hooks README say so, and a run says nothing about it; two
     runs staging one `DIR` there can both write in it, and the one whose
-    move finds the other's tree removes only the trees it moved. A run
+    move finds the other's tree removes only the trees it moved, while its
+    line names the other run's trees and `DIR` as left behind. A run
     whose lock should have worked and cannot be taken — a lock directory
     that cannot be read or opened, `flock` refused (`EBADF`, `ENOLCK`,
     `EOPNOTSUPP`, as some network filesystems do) — goes on unlocked and

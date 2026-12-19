@@ -11,15 +11,17 @@
   worked, and the wizard shows a given `not locked:` line once per run, not
   once per client (the waiting line, on every wait). Ctrl-C while a run
   waits: `test_sync_agent_hooks_interrupt`.
-* `is_ours` and the files a handler of ours runs come from one parse of
-  its command, so an uninstall never removes a handler and then calls the
-  file it ran "not registered as ours".
+* `is_ours` and the file a handler of ours runs come from one reading of
+  its command (the installer's own, byte for byte), so an uninstall never
+  removes a handler and then calls the file it ran "not registered as
+  ours", nor keeps one and removes its file.
 """
 
 from __future__ import annotations
 
 import contextlib
 import errno
+import importlib.util
 import io
 import json
 import os
@@ -63,14 +65,19 @@ class _Holder:
         self.process.stdout.readline()
 
     def release(self) -> None:
+        """Let the holder go, wait for it, and close both pipes."""
         if self.process.poll() is None:
             self.process.stdin.write("\n")
             self.process.stdin.flush()
         self.process.wait(timeout=20)
+        self.process.stdin.close()
+        self.process.stdout.close()
 
 
 def _needs_flock(test: unittest.TestCase) -> None:
-    if _staging().fcntl is None:
+    """Skip TEST where the installer takes no lock: no `fcntl`, as on Windows
+    (read off the platform, so a test run on its own needs no loaded installer)."""
+    if importlib.util.find_spec("fcntl") is None:
         test.skipTest("no flock on this platform: runs are not locked")
 
 
@@ -185,37 +192,48 @@ class APlatformWithoutFlockSaysItOnceInTheDocumentation(_Run):
 
 
 class WhatIsOursComesFromOneParse(_Run):
-    COMMANDS = (
-        "bash {tree}/old.sh",
+    #: The command the installer writes for old.sh, then spellings of it that are the user's.
+    WRITTEN = "bash {tree}/old.sh"
+    THEIRS = (
         "VELESDB_X=1 bash {tree}/old.sh",
         "bash '{tree}/old.sh' --verbose",
         "bash -c 'bash {tree}/old.sh'",
         "bash {tree}/old.sh && echo done",
     )
 
-    def test_a_handler_of_ours_names_the_file_it_runs_however_it_is_written(self) -> None:
-        tree = self.home / ".codex" / "hooks" / "velesdb-memory"
-        for command in self.COMMANDS:
+    def test_the_written_handler_names_the_file_it_runs_and_no_other_does(self) -> None:
+        for command in (self.WRITTEN, *self.THEIRS):
             with self.subTest(command=command):
-                hook = {"type": "command", "command": command.format(tree=tree)}
+                hook = {"type": "command", "command": command.format(tree=self.tree)}
                 document = {"hooks": {"Notification": [{"hooks": [hook]}]}}
-                self.assertTrue(_registry().is_ours(hook, "codex"))
-                self.assertEqual(_registry().registered_scripts(document, "codex"), {"old.sh"})
+                ours = command == self.WRITTEN
+                self.assertEqual(_registry().is_ours(hook, "codex"), ours)
+                self.assertEqual(_registry().registered_scripts(document, "codex"), {"old.sh"} if ours else set())
 
-    def test_an_uninstall_removes_the_file_a_handler_it_removed_ran(self) -> None:
-        self.assertEqual(self.main("--install", "--client", "codex")[0], 0)
-        (self.tree / "old.sh").write_text("#!/bin/sh\n", encoding="utf-8")
-        document = json.loads(self.registry.read_text(encoding="utf-8"))
-        command = f"VELESDB_X=1 bash {self.tree}/old.sh"
-        document["hooks"]["Notification"] = [{"hooks": [{"type": "command", "command": command}]}]
-        self.registry.write_text(json.dumps(document), encoding="utf-8")
+    def test_an_uninstall_removes_the_file_a_handler_it_removed_ran_and_keeps_the_others(self) -> None:
+        for command in (self.WRITTEN, self.THEIRS[0]):
+            with self.subTest(command=command):
+                self.assertEqual(self.main("--install", "--client", "codex")[0], 0)
+                (self.tree / "old.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+                document = json.loads(self.registry.read_text(encoding="utf-8"))
+                handler = {"type": "command", "command": command.format(tree=self.tree)}
+                document["hooks"]["Notification"] = [{"hooks": [handler]}]
+                self.registry.write_text(json.dumps(document), encoding="utf-8")
 
-        code, out, err = self.main("--uninstall", "--client", "codex")
+                code, out, err = self.main("--uninstall", "--client", "codex")
 
-        self.assertEqual(code, 0, out + err)
-        self.assertIn(f"  removed old.sh from {self.tree}: not shipped by this repository, registered as ours\n", out)
-        self.assertFalse((self.tree / "old.sh").exists())
-        self.assertNotIn("Notification", json.loads(self.registry.read_text(encoding="utf-8")).get("hooks", {}))
+                self.assertEqual(code, 0, out + err)
+                left = json.loads(self.registry.read_text(encoding="utf-8")).get("hooks", {})
+                if command == self.WRITTEN:
+                    self.assertIn(f"  removed old.sh from {self.tree}: not shipped by this repository, "
+                                  "registered as ours\n", out)
+                    self.assertFalse((self.tree / "old.sh").exists())
+                    self.assertNotIn("Notification", left)
+                else:
+                    self.assertIn(f"  left old.sh in {self.tree}: not shipped by this repository, "
+                                  "not registered as ours\n", out)
+                    self.assertTrue((self.tree / "old.sh").exists())
+                    self.assertEqual(left["Notification"], [{"hooks": [handler]}])
 
 
 if __name__ == "__main__":

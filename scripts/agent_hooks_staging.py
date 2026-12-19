@@ -7,15 +7,17 @@ anything is written there (`unusable_path`, `unwritable_path`), the
 way, the one description of a write that failed (`describe_failure`,
 `WriteFailed`, `stopped_report`), for every mode, the removal of an
 installed tree's files (`remove_installed`), and the advisory lock a run
-holds (`held`). Every undo step goes through one checked helper
-(`removed`): what it cannot remove is named, never ignored. The installer
-owns the host trees and the composed library, so the build takes the
-function that stages one host (`build`) from it; this module imports only
-the client table, the failure type, that helper and the commit point
-(`Commit`, read off the disk: a rename happened if and only if its source
-is gone) from the registry module. It ships beside the installer (in a
-checkout, the source bundle and the packaged wizard alike:
-`BUNDLED_RESOURCES`).
+holds (`held`). Every rename goes through the one rename primitive
+(`agent_hooks_renames.Renames`: a rename happened if and only if its source
+is gone, read off the disk), and an undo renames back what it recorded:
+a tree the install replaced is put back, never removed. Every removal goes
+through one checked helper (`removed`): what it cannot remove is named,
+never ignored. The installer owns the host trees and the composed library,
+so the build takes the function that stages one host (`build`) from it;
+this module imports only the client table, the failure type, that helper
+and the commit point (`Commit`) from the registry module. It ships beside
+the installer (in a checkout, the source bundle and the packaged wizard
+alike: `BUNDLED_RESOURCES`).
 """
 
 from __future__ import annotations
@@ -25,11 +27,11 @@ import os
 import shutil
 import signal
 import sys
-import tempfile
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
 from agent_hooks_registry import HOST_DIRS, Commit, WriteFailed, client_root, removed
+from agent_hooks_renames import Renames, new_directory
 
 try:
     import fcntl
@@ -130,7 +132,7 @@ def unwritable_path(target: Path) -> "str | None":
     return None
 
 
-def stage_refusal(raw: str) -> "str | None":
+def stage_refusal(raw: str, holding: bool = True) -> "str | None":
     """Why the host trees cannot be built under the path `raw`, or None.
 
     Decided before anything is written, so a refused run leaves the target
@@ -138,8 +140,10 @@ def stage_refusal(raw: str) -> "str | None":
     `mktemp` failed), a path that is or sits below a symbolic link to
     nothing or anything else that is not a directory, a directory it cannot
     write in (an existing target, or the nearest existing ancestor a new one
-    is created in: nothing is written anywhere else), and a directory that already holds one of the host trees (a
-    link to nothing in its place included).
+    is created in: nothing is written anywhere else), and, unless HOLDING
+    is false, a directory that already holds one of the host trees (a link
+    to nothing in its place included): a run that writes reads that only
+    once it holds the lock on the directory (`stage_all`).
     """
     if not raw.strip():
         return "--stage was given an empty path"
@@ -147,7 +151,7 @@ def stage_refusal(raw: str) -> "str | None":
     unusable = unusable_path(target) or unwritable_path(target)
     if unusable is not None:
         return unusable
-    present = [host_dir for host_dir in HOST_DIRS.values() if os.path.lexists(target / host_dir)]
+    present = [host_dir for host_dir in HOST_DIRS.values() if holding and os.path.lexists(target / host_dir)]
     if present:
         return f"{target} already holds {', '.join(present)}"
     return None
@@ -158,44 +162,106 @@ def stage_all(
 ) -> "tuple[str | None, Leftovers]":
     """Stage every host of `clients` under `target` with `build`, or say why not.
 
-    Once `target` is made, the run holds an exclusive lock on it (`held`)
-    until the trees are in place, so two runs staging one `target` never
-    interleave: the second waits, then checks `target` again and refuses
-    it when the first staged there (`stage_refusal`).
+    The run makes the directories `target` needs (each named before it is
+    made), then holds an exclusive lock on `target` (`held`) for the rest
+    of the run: what it finds there, the build, the moves, the undo and
+    what it reports. Two runs staging one `target` never interleave: the
+    second waits, then checks `target` again and refuses it when the first
+    staged there (`stage_refusal`); one that finds `target` removed while it
+    waited (the first one's undo) makes it again.
 
-    The trees are built in a hidden directory inside `target` (created
-    first when it is new) and moved into place only once every host is
-    staged: the moves never leave `target`'s filesystem, so a `target` that
-    is a mount point stages like any other, and nothing is written outside
-    it. A failure part way (a copy, a full disk, a move) undoes what was
-    done, the directories it created included, so `target` is left as it
-    was found; an undo step that fails is named with what it left. Returns
-    the refusal (`None` once staged) and what could not be removed once
-    staged (the emptied staging directory); an interrupt (Ctrl-C) is undone
-    the same way, then raised again (as `Interrupted`, naming what it
-    left, when the undo failed). Its commit point is the last tree's move
-    (COMMIT's rename): past it, nothing is undone and a Ctrl-C is raised
-    as it is, for the caller's `past_commit`.
+    The trees are built in a hidden directory inside `target` (named before
+    it is made) and moved into place only once every host is staged: the
+    moves never leave `target`'s filesystem, so a `target` that is a mount
+    point stages like any other, and nothing is written outside it. A
+    failure part way (a copy, a full disk, a move) undoes what was done:
+    each move that happened is renamed back (`Renames.undo`), then the
+    staging directory and the directories made for `target` are removed, so
+    `target` is left as it was found; an undo step that fails is named with
+    what it left. Returns the refusal (`None` once staged) and what could
+    not be removed once staged (the emptied staging directory); an
+    interrupt (Ctrl-C) is undone the same way, then raised again (as
+    `Interrupted`, naming what it left, when the undo failed). Its commit
+    point is the last tree's move (COMMIT's rename): past it, nothing is
+    undone and a Ctrl-C is raised as it is, for the caller's `past_commit`.
     """
     commit = commit if commit is not None else RunCommit()
-    found = _listing(target)
-    created = missing_directories(target)
+    created: "list[Path]" = []
     # The tree being built or moved, as the user will find it in `target`,
-    # the staging directory once made, and what an undo step could not remove.
-    state: dict = {"writing": target, "staging": None, "stuck": []}
+    # what the run made, the renames it made, and whether it holds the lock.
+    state: dict = {"writing": target, "made": [], "moves": Renames(), "locked": False}
     try:
-        target.mkdir(parents=True, exist_ok=True)
-        with held([target], exclusive=True):
-            refusal = stage_refusal(str(target))
-            if refusal is not None:  # another run staged `target` while this one waited
-                _remove_directories(created)
-                return refused_stage(refusal), []
-            _stage_in(target, clients, build, state, commit)
+        with _locked(target, created):
+            return _stage_locked(target, clients, build, commit, (created, state))
+    except BaseException as exc:
+        if state["locked"]:
+            raise
+        return _unlocked_failure(exc, target, created), []
+
+
+def _stage_locked(
+    target: Path, clients: "tuple[str, ...]", build: "Callable[[str, Path], None]", commit: Commit,
+    run: "tuple[list[Path], dict]",
+) -> "tuple[str | None, Leftovers]":
+    """`stage_all` once it holds the lock on TARGET: what TARGET holds is
+    read, then the trees are staged, or undone and reported."""
+    created, state = run
+    found = None if target in created else _listing(target)
+    try:
+        state["locked"] = True
+        refusal = stage_refusal(str(target))
+        if refusal is not None:  # another run staged `target` while this one waited
+            _remove_directories(created)
+            return refused_stage(refusal), []
+        _stage_in(target, clients, build, state, commit)
     except BaseException as exc:
         if commit.done:
             raise
         return _stage_failed(exc, target, found, created, state), []
-    return None, commit.cleanup([state["staging"]])
+    return None, commit.cleanup(list(state["made"]))
+
+
+@contextlib.contextmanager
+def _locked(target: Path, created: "list[Path]") -> Iterator[None]:
+    """Make TARGET and its missing parents (each added to CREATED before it
+    is made), then hold an exclusive lock on it for the block; when TARGET
+    is no longer the directory locked once the lock is held (another run's
+    undo removed it while this one waited), make it and lock it again."""
+    while True:
+        for path in reversed(missing_directories(target)):
+            created.insert(0, path)
+            try:
+                os.mkdir(path)
+            except FileExistsError:
+                created.remove(path)
+        identity = _identity(target)
+        with held([target], exclusive=True):
+            if _identity(target) == identity:
+                yield
+                return
+
+
+def _identity(path: Path) -> "tuple[int, int] | None":
+    """PATH's `(st_dev, st_ino)`, or None when there is nothing there."""
+    try:
+        status = os.stat(path)
+    except OSError:
+        return None
+    return status.st_dev, status.st_ino
+
+
+def _unlocked_failure(exc: BaseException, target: Path, created: "list[Path]") -> str:
+    """A stage stopped before it held the lock (making `target`, or waiting
+    for it): only the directories it made are removed; a Ctrl-C is raised
+    again (nothing was written), a failure named."""
+    _remove_directories(created)
+    if not isinstance(exc, OSError):
+        raise exc
+    reason, left = describe_failure(exc, target), _present(list(reversed(created)))
+    if not left:
+        return f"--stage {target}: {reason}: nothing was staged: {target} is as it was"
+    return (f"--stage {target}: {reason}, and {target} could not be put back as it was: look under it before "
+            f"staging again\n  left behind: {', '.join(str(path) for path in left)}")
 
 
 def _stage_in(
@@ -203,12 +269,12 @@ def _stage_in(
 ) -> None:
     """Build every host of CLIENTS in a new staging directory in TARGET,
     then move each into place (`_move_into_place`)."""
-    state["staging"] = Path(tempfile.mkdtemp(prefix=".staging-", dir=target))
-    commit.pending.append(state["staging"])
+    staging = new_directory(target, ".staging-", state["made"])
+    commit.pending.append(staging)
     for client in clients:
         state["writing"] = target / HOST_DIRS[client]
-        build(client, state["staging"] / HOST_DIRS[client])
-    _move_into_place(target, [HOST_DIRS[client] for client in clients], state, commit)
+        build(client, staging / HOST_DIRS[client])
+    _move_into_place(target, staging, [HOST_DIRS[client] for client in clients], state, commit)
 
 
 def refused_stage(refusal: str) -> str:
@@ -259,10 +325,11 @@ def replace_tree(
     """Replace `target` by the tree `build` makes, by rename, then run `then`
     with the new tree in place.
 
-    The tree is built beside `target` and swapped in; a failure of the
-    build, the swap or `then`, or an interrupt, puts back what was there:
-    the tree it replaced, or nothing at all (the directories made for the
-    new one included). A failed write is raised as `WriteFailed`, naming
+    The tree is built beside `target` and swapped in, each rename through
+    the rename primitive; a failure of the build, the swap or `then`, or an
+    interrupt, puts back what was there by renaming back each rename that
+    happened, read off the disk: the tree it replaced, or nothing at all
+    (the directories made for the new one included). A failed write is raised as `WriteFailed`, naming
     `target` (or what `then` named) and whether the put-back worked; when
     it did not, every path it left is named (the replaced tree is kept
     beside `target` for recovery), with the error that stopped it. A
@@ -306,11 +373,10 @@ def _committed_leftovers(exc: BaseException, commit: Commit) -> "list[Path]":
 
 class _Swap:
     """Where `replace_tree` is: its target, whether one was there, the
-    directories made for it, the trees beside it, and whether the new one
-    was swapped in."""
+    directories made for it, the trees beside it, and its renames."""
 
     def __init__(self, target: Path, existed: bool, created: "list[Path]") -> None:
-        self.target, self.existed, self.created, self.swapped = target, existed, created, False
+        self.target, self.existed, self.created, self.moves = target, existed, created, Renames()
         self.staging = target.parent / f".{target.name}.staging-{os.getpid()}"
         self.previous = target.parent / f".{target.name}.previous-{os.getpid()}"
 
@@ -323,20 +389,29 @@ def _swap_in(swap: _Swap, build: "Callable[[Path], None]", then: "Callable[[], L
         shutil.rmtree(leftover, ignore_errors=True)
     build(swap.staging)
     if swap.existed:
-        os.replace(swap.target, swap.previous)
-    os.replace(swap.staging, swap.target)
-    swap.swapped = True
+        swap.moves.rename(swap.target, swap.previous)
+    swap.moves.rename(swap.staging, swap.target)
     return list(then() or []) if then is not None else []
 
 
 def _undo_swap(swap: _Swap) -> "tuple[Leftovers, PutBack]":
-    """Remove the staging tree and put back what was found (`_put_back`).
-    A second Ctrl-C stops the undo where it is: `Interrupted("left")`
-    naming every path left and what is missing."""
+    """Put back what `replace_tree` found at its target; what it could not.
+
+    Each rename of the swap that happened is renamed back, last first (the
+    new tree to its staging name, the tree it replaced to the target), then
+    the new tree and the directories made for it go. Returns what could not
+    be removed, then every path still left (the replaced tree kept beside
+    the target, the new one, a directory made for it) with the error that
+    stopped the put-back and the path it was putting back to. A second
+    Ctrl-C stops the undo where it is: `Interrupted("left")` naming every
+    path left and what is missing."""
     try:
-        return removed([swap.staging]), _put_back(swap.target, swap.previous, swap.swapped, swap.existed, swap.created)
+        stopped = swap.moves.undo()
+        stuck = removed([] if swap.moves.holds(swap.staging) else [swap.staging])
+        _remove_directories(swap.created)
+        return stuck, (_left_by_put_back(swap), (stopped[0][1], stopped[0][0]) if stopped else None)
     except KeyboardInterrupt:
-        left = _present([swap.staging]) + _left_by_put_back(swap.target, swap.previous, swap.swapped, swap.existed, swap.created)
+        left = _present([swap.staging]) + _left_by_put_back(swap)
         raise Interrupted("left", left, missing=_missing(swap)) from None
 
 
@@ -429,40 +504,10 @@ def _as_write_failure(exc: BaseException, swap: "_Swap", put_back: PutBack, stuc
     return failed
 
 
-def _put_back(target: Path, previous: Path, swapped: bool, existed: bool, created: "list[Path]") -> PutBack:
-    """Put back what `replace_tree` found at `target`; what it could not.
-
-    The new tree goes once it was swapped in (a tree that appeared there
-    otherwise is not ours, and the replaced one then stays beside it), the
-    replaced tree comes back, and the directories made for the new one go.
-    Returns every path still left — the replaced tree, the new one, a
-    directory made for it — and the error that stopped the put-back.
-    """
-    restore = _swapped_back(target, previous, swapped)
-    _remove_directories(created)
-    return _left_by_put_back(target, previous, swapped, existed, created), restore
-
-
-def _left_by_put_back(target: Path, previous: Path, swapped: bool, existed: bool, created: "list[Path]") -> "list[Path]":
-    """What a put-back left, as far as it went: the replaced tree, the new
-    one (or one that is not ours), and the directories made for it."""
-    left = [previous] if previous.exists() else []
-    if swapped and os.path.lexists(target) and (left or not existed):
-        left.append(target)
-    return left + _present(created)
-
-
-def _swapped_back(target: Path, previous: Path, swapped: bool) -> "tuple[BaseException, Path] | None":
-    """Remove the new tree (once swapped in) and rename the replaced one
-    back; the error that stopped it, with `target`, or `None`."""
-    try:
-        if swapped:
-            shutil.rmtree(target)
-        if previous.exists() and not os.path.lexists(target):
-            os.replace(previous, target)
-    except OSError as exc:
-        return exc, target
-    return None
+def _left_by_put_back(swap: _Swap) -> "list[Path]":
+    """What a put-back left, as far as it went: where each rename that
+    still stands left what it moved, and the directories made for it."""
+    return swap.moves.left() + _present(swap.created)
 
 
 def remove_installed(tree: Path, names: "list[str]") -> Leftovers:
@@ -496,31 +541,30 @@ def _listing(target: Path) -> "list[str] | None":
     return sorted(os.listdir(target)) if target.is_dir() else None
 
 
-def _move_into_place(target: Path, host_dirs: "list[str]", state: dict, commit: Commit) -> None:
-    """Move each staged tree into `target`, the last by COMMIT's rename (the
-    stage's commit point), undoing the moves if one fails or is interrupted
-    before it (what cannot be removed goes to `state["stuck"]`).
-    `state["writing"]` is kept on the tree being moved. A move happened if
-    and only if its staged source is gone, so the undo removes exactly the
-    trees this run moved, whatever stopped it: a rename that returned just
-    before a Ctrl-C is undone, and a destination another run put there
-    first (the rename refused it) is never touched."""
-    try:
-        for index, host_dir in enumerate(host_dirs, 1):
-            state["writing"] = target / host_dir
-            (commit.rename if index == len(host_dirs) else os.replace)(state["staging"] / host_dir, state["writing"])
-    except BaseException:
-        if not commit.done:
-            moved = [host_dir for host_dir in host_dirs if not os.path.lexists(state["staging"] / host_dir)]
-            state["stuck"] += removed(target / host_dir for host_dir in moved)
-        raise
+def _move_into_place(target: Path, staging: Path, host_dirs: "list[str]", state: dict, commit: Commit) -> None:
+    """Move each tree staged in STAGING into `target`, through the run's
+    renames (`state["moves"]`), the last by COMMIT's rename (the stage's
+    commit point). `state["writing"]` is kept on the tree being moved. A
+    move happened if and only if its staged source is gone, so the undo
+    (`_stage_failure`) puts back exactly the trees this run moved, whatever
+    stopped it: a rename that returned just before a Ctrl-C is put back,
+    and a destination another run put there first (the rename refused it)
+    is never touched."""
+    for index, host_dir in enumerate(host_dirs, 1):
+        state["writing"] = target / host_dir
+        rename = commit.rename if index == len(host_dirs) else state["moves"].rename
+        rename(staging / host_dir, state["writing"])
 
 
 def _stage_failure(target: Path, reason: str, found: "list[str] | None", created: "list[Path]", state: dict) -> str:
     """Undo a failed `stage_all` and name the failure, and whether it was
-    undone: when it was not, every undo step that failed, with its error,
-    and every path left in or for `target`."""
-    stuck = state["stuck"] + removed([state["staging"]] if state["staging"] is not None else [])
+    undone: every tree it moved is renamed back into the staging directory,
+    which is then removed with the directories made for `target`; when it
+    was not undone, every undo step that failed, with its error, and every
+    path left in or for `target`."""
+    moves = state["moves"]
+    stuck = moves.undo()
+    stuck += removed([path for path in state["made"] if not moves.holds(path)])
     _remove_directories(created)
     if not stuck and _as_found(target, found):
         return f"--stage {target}: {reason}: nothing was staged: {target} is as it was"
@@ -555,14 +599,20 @@ def say_removal(verb: str, files: int, entries: int, target: Path, registry: Pat
         print(f"  {verb} {entries} entr(y/ies) from {registry}")
 
 
-def say_unexpected(verbs: "tuple[str, str]", ours: "list[str]", foreign: "list[str]", target: Path) -> None:
+def say_unexpected(verbs: "tuple[str, str]", ours: "list[str]", foreign: "list[str]", target: Path,
+                   handlers: "list[tuple[str, Path]]" = ()) -> None:
     """Each installed file this source does not ship: removed (or would be)
-    when a handler of ours runs it, else left where it is, and named."""
+    when a handler of ours runs it, else left where it is, and named; then
+    each handler that names the tree TARGET but is not ours (HANDLERS: its
+    event and registry), left where it is, and named."""
     removing, leaving = verbs
     for name in ours:
         print(f"  {removing} {name} from {target}: not shipped by this repository, registered as ours")
     for name in foreign:
         print(f"  {leaving} {name} in {target}: not shipped by this repository, not registered as ours")
+    for event, registry in handlers:
+        print(f"  {leaving} a handler under {event} in {registry}: it names {target}, "
+              "and is not a command this installer writes")
 
 
 def say_staged(target: Path, clients: "tuple[str, ...]", dry_run: bool, left: Leftovers) -> None:

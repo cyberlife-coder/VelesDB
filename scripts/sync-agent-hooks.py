@@ -112,6 +112,7 @@ from agent_hooks_registry import (  # noqa: E402,F401
     client_root,
     devin_root,
     entry_state,
+    handlers_left,
     hooks_for,
     hooks_target,
     hooks_write_target,
@@ -611,9 +612,10 @@ def run_uninstall(dry_run: bool, client: str = "claude") -> int:
     document = read_settings(client)
     files, entries = installed_shipped_files(client), our_entry_count(document, client)
     ours, foreign = unexpected_files(client, document)
+    kept = handlers_left(document, client)
     if dry_run:
         say_removal("would remove", len(files), entries, target, registry)
-        say_unexpected(("would remove", "would leave"), ours, foreign, target)
+        say_unexpected(("would remove", "would leave"), ours, foreign, target, kept)
         for name in LOCAL_FILES:
             if (target / name).is_file():
                 print(f"  would preserve machine-local {name}")
@@ -629,23 +631,24 @@ def run_uninstall(dry_run: bool, client: str = "claude") -> int:
             with _writing(registry, undone=True):
                 left = write_settings(strip_entries(document, client), client, commit)
         stuck = _removed_files(client, files + ours)
-        _say_uninstalled(client, (files, ours, foreign), entries, (stuck, left))
+        _say_uninstalled(client, (files, ours, foreign, kept), entries, (stuck, left))
         _say_leftovers(left)
     return 0
 
 
-def _say_uninstalled(client: str, found: "tuple[list[str], list[str], list[str]]", entries: int,
+def _say_uninstalled(client: str, found: "tuple[list[str], list[str], list[str], list]", entries: int,
                      stopped: "tuple[dict[str, BaseException], Leftovers]") -> None:
-    """Say what an uninstall removed from CLIENT's tree; when a file could
-    not be removed (STOPPED's first), raise how it stands
-    (`_raise_left_part_way`, STOPPED's second named with it)."""
-    files, ours, foreign = found
+    """Say what an uninstall removed from CLIENT's tree, and the handlers it
+    left (FOUND's last); when a file could not be removed (STOPPED's
+    first), raise how it stands (`_raise_left_part_way`, STOPPED's second
+    named with it)."""
+    files, ours, foreign, kept = found
     stuck, left = stopped
     gone_files, gone_ours = gone(files, stuck), gone(ours, stuck)
     changed = bool(gone_files or gone_ours or entries)
     if changed or not stuck:
         say_removal("removed", len(gone_files), entries, hooks_target(client), settings_path(client))
-    say_unexpected(("removed", "left"), gone_ours, foreign, hooks_target(client))
+    say_unexpected(("removed", "left"), gone_ours, foreign, hooks_target(client), kept)
     if stuck:
         _raise_left_part_way(client, stuck, left, changed)
 
@@ -671,11 +674,13 @@ def _raise_left_part_way(client: str, stuck: "dict[str, BaseException]", left: L
     raise failed from next(iter(stuck.values()))
 
 
-def stage_refusals(raw: str, clients: "tuple[str, ...]") -> "list[str]":
+def stage_refusals(raw: str, clients: "tuple[str, ...]", holding: bool = True) -> "list[str]":
     """Everything that refuses `--stage raw` for `clients`, decided before
-    anything is written: the target first, then every host (each message
-    once — a malformed shared library refuses every host alike)."""
-    refusal = stage_refusal(raw)
+    anything is written: the target first (what it holds only when
+    HOLDING: a run that writes reads that under its lock, `stage_all`),
+    then every host (each message once — a malformed shared library
+    refuses every host alike)."""
+    refusal = stage_refusal(raw, holding)
     if refusal is not None:
         return [refused_stage(refusal)]
     found = (host_refusal(client) for client in clients)
@@ -695,7 +700,7 @@ def run_stage(raw: str, clients: "tuple[str, ...]" = tuple(HOST_DIRS), dry_run: 
     A new tree every time: a staged tree is copied from or inspected, and one
     replaced in part would mix two versions of the hooks.
     """
-    refusals = stage_refusals(raw, clients)
+    refusals = stage_refusals(raw, clients, holding=dry_run)
     for message in refusals:
         print(message, file=sys.stderr)
     if refusals:

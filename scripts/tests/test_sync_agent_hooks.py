@@ -51,13 +51,15 @@ SCRIPT = REPO / "scripts" / "sync-agent-hooks.py"
 REGISTRY = REPO / "scripts" / "agent_hooks_registry.py"
 #: The path half: the checks before a write and the `--stage` build.
 STAGING = REPO / "scripts" / "agent_hooks_staging.py"
-#: The command half: which files a hook command executes.
+#: The command half: the command the installer writes, and its inverse.
 COMMANDS = REPO / "scripts" / "agent_hooks_commands.py"
+#: The one rename primitive the other halves share.
+RENAMES = REPO / "scripts" / "agent_hooks_renames.py"
 
 
 def installer_source() -> str:
-    """The installer's text, all four parts: what it declares is in one of them."""
-    return "".join(path.read_text(encoding="utf-8") for path in (SCRIPT, REGISTRY, STAGING, COMMANDS))
+    """The installer's text, all five parts: what it declares is in one of them."""
+    return "".join(path.read_text(encoding="utf-8") for path in (SCRIPT, REGISTRY, STAGING, COMMANDS, RENAMES))
 
 
 SOURCE = REPO / "integrations" / "agent-hooks" / "claude-code" / "hooks"
@@ -428,6 +430,7 @@ class InstallerBehaviour(unittest.TestCase):
 
         self.assertIn("injected target race", str(raised.exception.__cause__))
         self.assertFalse(raised.exception.undone, "a tree it did not put there is left alone")
+        self.assertEqual(list(self.hooks.iterdir()), [], "and is not renamed over")
 
         recovery = list(self.hooks.parent.glob(".velesdb-memory.previous-*"))
         self.assertEqual(len(recovery), 1, recovery)
@@ -1237,8 +1240,8 @@ class HarnessIsWired(unittest.TestCase):
             scripts = Path(tmp) / "repo" / "scripts"
             scripts.mkdir(parents=True)
             shutil.copy2(SCRIPT, scripts / SCRIPT.name)
-            # The installer imports its registry, path and command halves from beside itself.
-            for sibling in (REGISTRY, STAGING, COMMANDS):
+            # The installer imports its registry, path, command and rename halves from beside itself.
+            for sibling in (REGISTRY, STAGING, COMMANDS, RENAMES):
                 shutil.copy2(sibling, scripts / sibling.name)
             broken = copy / "claude-code" / "hooks" / "session-start.sh"
             broken.write_text("#!/usr/bin/env bash\necho '{}'\n", encoding="utf-8")

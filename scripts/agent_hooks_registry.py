@@ -8,11 +8,13 @@ touches a hook script; the installer owns the trees and the composed
 library and imports this module, which it ships beside (in a checkout, the
 source bundle and the packaged wizard alike: `BUNDLED_RESOURCES`).
 
-The registry belongs to its owner. Only handlers whose command executes a
-file of this installer's tree are ours (`is_ours`, reading the command
-through `agent_hooks_commands`); every merge and strip works at hook
-granularity so a foreign hook in the same group survives, and the document
-is never printed.
+The registry belongs to its owner. A handler is ours if and only if its
+command is byte-identical to a command an installer wrote for a file
+directly in this installer's tree (`is_ours`, through
+`agent_hooks_commands`); every merge and strip works at hook granularity so
+a foreign hook in the same group survives, and the document is never
+printed. Every rename goes through `agent_hooks_renames`, and a write's
+undo acts only on what it recorded.
 """
 
 from __future__ import annotations
@@ -20,15 +22,14 @@ from __future__ import annotations
 import errno
 import json
 import os
-import shlex
 import stat
 import sys
 import shutil
-import tempfile
 from pathlib import Path
 from typing import Iterable
 
-from agent_hooks_commands import executed_files
+from agent_hooks_commands import written_command, written_script
+from agent_hooks_renames import Renames, new_file
 
 
 class WriteFailed(Exception):
@@ -315,7 +316,7 @@ def settings_write_target(client: str = "claude") -> Path:
 
 def command_for(script: str, client: str = "claude") -> str:
     """The exact command an entry must carry, built from the running HOME."""
-    return f"bash {shlex.quote(str(hooks_target(client) / script))}"
+    return written_command(hooks_target(client), script)
 
 
 def handler_for(event: str, script: str, client: str = "claude") -> dict:
@@ -463,24 +464,35 @@ def is_ours(hook: dict, client: str = "claude") -> bool:
 
 
 def _ours(hook: dict, client: str) -> "tuple[bool, set[str]]":
-    """Whether HOOK is ours, and the files of CLIENT's installed tree its
-    command executes: one read of the command, so `is_ours`,
-    `registered_scripts`, `--check` and `--uninstall` never disagree.
+    """Whether HOOK is ours, and the file of CLIENT's installed tree it
+    runs: one read of the command, so `is_ours`, `registered_scripts`,
+    `--check` and `--uninstall` never disagree.
 
-    A handler is ours when it executes a file of the tree: the file one of
-    its commands executes (`agent_hooks_commands.executed_files`: the
-    program, or a known interpreter's script past options its table
-    knows), as the program receives it (`agent_hooks_commands.words`: the
-    writer's quoting read back, `~`, `$HOME` and `${HOME}` expanded only
-    where the shell expands them, never inside single quotes), resolves
-    into the tree (`..`, a symlink). A path the
-    command only hands to another program, or redirects to, is never ours:
-    the user's handler that reads a file kept there stays theirs.
+    A handler is ours if and only if its command is byte-identical to the
+    command an installer wrote for a file directly in the tree
+    (`agent_hooks_commands.written_script`). Any other command is not,
+    whatever it runs: the user's handler stays theirs, and an uninstall
+    names one that names the tree (`handlers_left`).
     """
-    tree = os.path.realpath(hooks_target(client))
-    executed = {os.path.realpath(path) for path in executed_files(hook.get("command", ""))}
-    inside = {os.path.relpath(path, tree) for path in executed if path.startswith(tree + os.sep)}
-    return bool(inside), inside
+    name = written_script(hook.get("command", ""), hooks_target(client))
+    return name is not None, ({name} if name is not None else set())
+
+
+def handlers_left(document: dict, client: str = "claude") -> "list[tuple[str, Path]]":
+    """`(event, registry)` for each handler in DOCUMENT that names CLIENT's
+    tree but is not ours: an uninstall leaves it in place and says so."""
+    left = []
+    for event, entries in document.get("hooks", {}).items():
+        hooks = entries if client == "windsurf" else [hook for group in entries for hook in group.get("hooks", [])]
+        left += [(event, settings_path(client)) for hook in hooks if _names_tree(hook, client)]
+    return left
+
+
+def _names_tree(hook: dict, client: str) -> bool:
+    """Whether HOOK's command names CLIENT's tree and is not ours."""
+    command = hook.get("command")
+    marks = (str(hooks_target(client)), f"hooks/{INSTALL_DIR}", f"hooks\\{INSTALL_DIR}")
+    return isinstance(command, str) and any(mark in command for mark in marks) and not is_ours(hook, client)
 
 
 def registered_scripts(document: dict, client: str = "claude") -> "set[str]":
@@ -582,38 +594,31 @@ def foreign_entries(entries: list, client: str = "claude") -> list:
 
 
 class Commit:
-    """A write's commit point, its last rename, read off the disk: the write
-    stands (`done`) once that rename's source is gone, since a rename
-    happened if and only if its source is gone. `done` is read once, at the
-    first look after the write stopped, and kept: an undo that follows a
-    write that did not stand removes that source too, and must not turn it
-    into one that did. A Ctrl-C anywhere, the instructions around the
-    rename included, is read the same way on every platform. `pending` is
-    every path the write's run still has to remove once it stands (what a
-    Ctrl-C after it names when still there); STANDS is a write that needs
-    no rename (an uninstall whose registry holds none of ours); `cleanup` removes what the
-    write set aside (`removed`), and the installer's own
+    """A write's commit point, its last rename (`rename`, through the
+    rename primitive): the write stands (`done`) once that rename happened,
+    which is read off the disk (its source gone) at the first look after
+    anything stopped it, and kept, so the undo that follows a write that
+    did not stand, which removes that source too, cannot turn it into one
+    that did. A Ctrl-C anywhere, the instructions around the rename
+    included, is read the same way on every platform. `pending` is every
+    path the write's run still has to remove once it stands (what a Ctrl-C
+    after it names when still there); STANDS is a write that needs no
+    rename (an uninstall whose registry holds none of ours); `cleanup`
+    removes what the write set aside (`removed`), and the installer's own
     (`agent_hooks_staging.RunCommit`) says the write stands on a Ctrl-C
     there."""
 
     def __init__(self, pending: "Iterable[Path]" = (), stands: bool = False) -> None:
         self.pending: "list[Path]" = list(pending)
-        self._source: "Path | None" = None
-        self._done: "bool | None" = True if stands else None
+        self.moves = Renames()
+        self._stands = stands
 
     @property
     def done(self) -> bool:
-        if self._done is None:
-            self._done = self._source is not None and not os.path.lexists(self._source)
-        return self._done
-
-    @done.setter
-    def done(self, value: bool) -> None:
-        self._done = value
+        return self._stands or any(move.happened for move in self.moves.moves)
 
     def rename(self, source: Path, target: Path) -> None:
-        self._source = source
-        os.replace(source, target)
+        self.moves.rename(source, target)
 
     def cleanup(self, paths: "list[Path]") -> "list[tuple[Path, OSError]]":
         return removed(paths)
@@ -626,11 +631,13 @@ def write_settings(document: dict, client: str = "claude", commit: "Commit | Non
     trailing newline. Semantic content outside this tool's entries is kept.
     Existing permissions are preserved; a new registry starts private (0600).
     The backup and the new document are written in full beside the registry
-    before either is renamed into place, and a rename that fails undoes the
-    other: the registry's directory is then as it was (no new
-    `.velesdb-backup`, and a backup that was there kept as it was). When
-    the undoing fails too, `WriteFailed` names every file it left, with the
-    write's own error as its cause.
+    (each file named before it is created) before either is renamed into
+    place. Before the commit, whatever stopped the write, its undo renames
+    back every rename that happened (`Renames.undo`: the backup that was
+    there is put back, never removed) and removes the files it created: the
+    registry's directory is then as it was. When the undoing fails too,
+    `WriteFailed` names every file it left, with the write's own error as
+    its cause.
 
     Returns:
         What could not be removed once the new registry was in place (the
@@ -647,38 +654,46 @@ def write_settings(document: dict, client: str = "claude", commit: "Commit | Non
     path.parent.mkdir(parents=True, exist_ok=True)
     mode = stat.S_IMODE(path.stat().st_mode) if path.is_file() else 0o600
     text = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
-    staged: "list[Path]" = []
+    made: "list[Path]" = []
+    moves = Renames()
     try:
-        backup_staging = _staged(path, "backup-staging", mode, path.read_bytes(), staged) if path.is_file() else None
-        # mkstemp creates mode 0600 before the first byte is written, avoiding
-        # a transient world-readable registry under a permissive umask.
-        staging = _staged(path, "staging", mode, text.encode("utf-8"), staged)
-        left = _rename_into_place(registry, path, staging, backup_staging, commit)
+        backup_staging = _staged(path, "backup-staging", mode, path.read_bytes(), made) if path.is_file() else None
+        # A new file is created private (0600) before its first byte is
+        # written, avoiding a transient world-readable registry.
+        staging = _staged(path, "staging", mode, text.encode("utf-8"), made)
+        left = _rename_into_place(path, (staging, backup_staging), moves, made, commit)
         if registry.is_symlink() and not registry.samefile(path):
             raise SystemExit(f"registry symlink changed during update: {registry}")
     except BaseException as error:
-        _undo_unless_committed(registry, error, staged, commit)
+        _undo_unless_committed(registry, error, (made, moves), commit)
         raise
     return left
 
 
-def _undo_unless_committed(registry: Path, error: BaseException, staged: "list[Path]", commit: Commit) -> None:
-    """Remove the files STAGED for a write ERROR stopped, unless COMMIT says
-    it stands (read off the disk first: this removal takes the staging file
-    away); a failure that left any is raised as a `WriteFailed`."""
+def _undo_unless_committed(registry: Path, error: BaseException, wrote: "tuple[list[Path], Renames]",
+                           commit: Commit) -> None:
+    """Undo a write ERROR stopped, unless COMMIT says it stands (read off
+    the disk first: the undo takes the staging file away): every rename of
+    WROTE that happened is put back, then every file it made that no rename
+    left holding something is removed; a failure that left any is raised
+    as a `WriteFailed`."""
     if commit.done:
         return
-    stuck = removed(staged)
+    made, moves = wrote
+    put_back = moves.undo()
+    stuck = removed(path for path in made if not moves.holds(path))
     if isinstance(error, Exception):
-        _raise_with_leftovers(registry, error, stuck)
+        _raise_with_leftovers(registry, error, stuck, put_back, moves.left())
 
 
-def _raise_with_leftovers(registry: Path, error: Exception, stuck: "list[tuple[Path, OSError]]") -> None:
-    """Raise ERROR as a `WriteFailed` naming what it left, when it left anything."""
-    if not stuck and not isinstance(error, WriteFailed):
+def _raise_with_leftovers(registry: Path, error: Exception, stuck: "list[tuple[Path, OSError]]",
+                          put_back: "list[tuple[Path, OSError]]" = (), held: "list[Path]" = ()) -> None:
+    """Raise ERROR as a `WriteFailed` naming what it left (what a rename
+    put back could not move again, HELD, then STUCK), when it left anything."""
+    if not stuck and not put_back and not isinstance(error, WriteFailed):
         return
-    paths = tuple(path for path, _error in stuck)
-    undoing = tuple((undo_error, path) for path, undo_error in stuck)
+    paths = tuple(held) + tuple(path for path, _error in stuck)
+    undoing = tuple((undo_error, path) for path, undo_error in [*put_back, *stuck])
     if isinstance(error, WriteFailed):
         raise WriteFailed(
             error.path, False, error.leftovers + paths, error.restores + undoing
@@ -707,11 +722,9 @@ def removed(paths: "Iterable[Path]") -> "list[tuple[Path, OSError]]":
 
 def _staged(path: Path, kind: str, mode: int, content: bytes, made: "list[Path]") -> Path:
     """CONTENT written in full to a new hidden file beside PATH, with MODE.
-    The file is added to MADE before a byte is written, so the caller's
-    undo removes it, and names it when it cannot."""
-    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.{kind}-")
-    staging = Path(name)
-    made.append(staging)
+    The file is added to MADE before it exists (`new_file`), so the
+    caller's undo removes it, and names it when it cannot."""
+    descriptor, staging = new_file(path.parent, f".{path.name}.{kind}-", made)
     with os.fdopen(descriptor, "wb") as handle:
         handle.write(content)
     os.chmod(staging, mode)
@@ -719,61 +732,34 @@ def _staged(path: Path, kind: str, mode: int, content: bytes, made: "list[Path]"
 
 
 def _rename_into_place(
-    registry: Path, path: Path, staging: Path, backup_staging: "Path | None", commit: Commit
+    path: Path, staged: "tuple[Path, Path | None]", moves: Renames, made: "list[Path]", commit: Commit
 ) -> "list[tuple[Path, OSError]]":
-    """Rename BACKUP_STAGING onto PATH's backup and STAGING onto PATH (the
-    commit point: COMMIT's rename), both or neither: when one fails before
-    the commit, the backup that was there is put back (or the new one
-    removed) before the error is raised again. Returns what could not be
-    removed once both are in place, by COMMIT's cleanup (`write_settings`)."""
+    """Rename STAGED's backup staging onto PATH's backup (the backup that
+    was there set aside first) and its staging onto PATH (the commit point:
+    COMMIT's rename), every rename through MOVES; the caller's undo puts
+    back those that happened when one fails or is interrupted before the
+    commit. Returns what could not be removed once both are in place, by
+    COMMIT's cleanup (`write_settings`)."""
+    staging, backup_staging = staged
     if backup_staging is None:
         commit.rename(staging, path)
         return []
     backup = path.with_name(path.name + ".velesdb-backup")
-    kept = _set_aside(registry, backup)
-    aside = [kept] if kept is not None else []
-    commit.pending[:0] = aside
-    try:
-        os.replace(backup_staging, backup)
-        commit.rename(staging, path)
-    except BaseException as error:
-        if not commit.done:
-            _put_backup_back(registry, error, backup, kept)
-        raise
+    aside = _set_aside(backup, moves, made, commit)
+    moves.rename(backup_staging, backup)
+    commit.rename(staging, path)
     return commit.cleanup(aside)
 
 
-def _put_backup_back(registry: Path, error: BaseException, backup: Path, kept: "Path | None") -> None:
-    """Put back the backup that was there (or remove the new one) after
-    ERROR; when that fails too, raise a `WriteFailed` naming what is left
-    (an interrupt is raised again as it was)."""
-    try:
-        if kept is not None:
-            os.replace(kept, backup)
-        else:
-            backup.unlink(missing_ok=True)
-    except OSError as restore_error:
-        if not isinstance(error, Exception):
-            return
-        left = tuple(found for found in (backup, kept) if found is not None and os.path.lexists(found))
-        raise WriteFailed(registry, False, left, ((restore_error, backup),)) from error
-
-
-def _set_aside(registry: Path, backup: Path) -> "Path | None":
-    """Move an existing BACKUP (a file or a link, as it is) to a new hidden
-    name beside it, and return that name; `None` when there is none. When
-    the move fails and its placeholder cannot be removed, a `WriteFailed`
-    names it, with the move's error as the cause."""
+def _set_aside(backup: Path, moves: Renames, made: "list[Path]", commit: Commit) -> "list[Path]":
+    """Move an existing BACKUP (a file or a link, as it is) through MOVES to
+    a new hidden name beside it, made (and named in MADE and COMMIT's
+    pending) before the move, and return that name; none when there is no
+    backup. The undo puts it back; once the write stands it is removed."""
     if not os.path.lexists(backup):
-        return None
-    descriptor, name = tempfile.mkstemp(dir=backup.parent, prefix=f".{backup.name}.kept-")
+        return []
+    descriptor, kept = new_file(backup.parent, f".{backup.name}.kept-", made)
     os.close(descriptor)
-    kept = Path(name)
-    try:
-        os.replace(backup, kept)
-    except BaseException as error:
-        stuck = removed([kept])
-        if stuck and isinstance(error, Exception):
-            _raise_with_leftovers(registry, error, stuck)
-        raise
-    return kept
+    commit.pending.insert(0, kept)
+    moves.rename(backup, kept)
+    return [kept]

@@ -157,43 +157,25 @@ python3 scripts/sync-agent-hooks.py --install --dry-run # say what would change,
 python3 scripts/sync-agent-hooks.py --uninstall         # remove ours, and only ours
 ```
 
-A handler is *ours* when one of its commands executes a file of the installed
-hook tree: the program (past `VAR=value` and `env`), or the script `sh`,
-`dash`, `bash`, `zsh`, `python`, `python3` or `node` runs once every option
-before it is one that interpreter's own table knows, with the words it takes
-(`-o pipefail`, `--rcfile <file>`, `node -r <module>`, `--env-file <file>`,
-`-W ignore`; a shell's `-c` string, `-lc` or `-ec` alike, read as a command
-of its own). Each table holds only options checked against that
-interpreter, by running it: bash, dash (as `sh` and `dash`), zsh, Python 3
-and Node.js. The shells differ, and each is read as itself: `-o` takes only
-one of the names its table lists (a subset of those the shell accepts), and
-bash's `-O` only one of the `shopt` names it lists; bash's long options count
-only before its first short one; dash's `-l` is not known (a login shell
-reads the profile files first, and they can stop it: `sh -lu`); zsh's `-O`
-is a flag of its own (`zsh -O ~/u.zsh <tree>/x.sh` runs `~/u.zsh`), and its
-`-b` is not known. A command with an option its table does not know, or one
-after which no script file runs (a shell's `-s`, `-n` or `-c ''`, `python
--m`, `python -x`, `node -e`, `node -r --`, `--version`), is not ours.
-
-A command is split as the shell splits it: `;`, `&&`, `|`, `(` or a newline
-is an operator only as operator characters, so a quoted `';'` or an empty
-`''` is a word (`~/u.sh '' <tree>/stop.sh` runs your script, and is kept),
-and a command whose words cannot be known without running it (an
-unterminated quote, `$(...)`) is not ours. Each word is read as the program
-receives it, the inverse of how the installer writes it: `~`, `$HOME` and
-`${HOME}` are expanded where the shell expands them, never inside single
-quotes, so what the installer writes is read back as its own whatever HOME
-holds (`$USER`, a quote, a space). Paths then resolve as the shell finds them
-(`..`, a symbolic link). A path a command only hands to another program
-(`cat ~/.codex/hooks/velesdb-memory/notes.json`, `bash --rcfile
-<tree>/x ~/mine.sh`) or redirects to is never ours: `--uninstall` leaves that
-handler and that file where they are, and names the file.
+A hook command is *ours* if and only if it is byte-identical to a command an
+installer wrote for a file directly in the installed hook tree, and
+`--uninstall` leaves any other handler in place and names it. Every release
+writes one form, `bash ` and the file's path quoted by `shlex.quote`, and the
+reader is that writer read backwards: no shell is parsed, so an edited command
+(an option added, `~` or `$HOME` for the home directory, a second command, a
+heredoc, a line continuation) is not ours, and an install adds its own entry
+beside it. `--uninstall` names each such handler that names the tree (`left a
+handler under Stop in <registry>: it names <tree>, and is not a command this
+installer writes`), keeps every file only such a handler runs, and names that
+file too. What an installer writes is read back as ours whatever HOME holds
+(`$USER`, `${HOME}`, a quote, a space, a backtick).
 
 Two runs never interleave: a run that writes takes an exclusive `flock` on
 HOME (and on a client root outside it), a check a shared one, and `--stage
-DIR` an exclusive one on `DIR` once it is made, checking it again under the
-lock (a second run staging the same `DIR` waits, then refuses it: `<DIR>
-already holds claude-code, codex, windsurf, devin`). A run that finds the
+DIR` an exclusive one on `DIR` for the whole run, from before it reads `DIR`
+to the end of its report, undo included (a second run staging the same `DIR`
+waits, then refuses it: `<DIR> already holds claude-code, codex, windsurf,
+devin`; a run stopped while another waits names only what it left). A run that finds the
 lock held says `waiting for another run of sync-agent-hooks` and waits.
 Ctrl-C at any point releases what the run locked and exits 130 with one
 line, never a traceback. What it says is read off the disk, the same way on
@@ -215,7 +197,8 @@ uninstall left included, and a second Ctrl-C while a write is put back
 names what it left and what is missing. **On Windows, which has no `flock`,
 runs are not locked against each other**: do not run two at once there (two
 runs staging one `DIR` can both write in it; the one whose move finds the
-other's tree removes only its own). Nothing is said about it on each run;
+other's tree removes only its own, and its line names the other run's trees
+and `DIR` as left behind). Nothing is said about it on each run;
 `not locked: <reason> (<path>)` is said only when a lock that should have
 worked cannot be taken (a directory that cannot be opened, `flock` refused
 by a network filesystem), and the run goes on unlocked.
