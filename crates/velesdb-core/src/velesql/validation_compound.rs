@@ -25,7 +25,7 @@ pub(super) fn validate_compound_operands(
     };
     let rest = compound.operations.iter().map(|(_, select)| select);
     for select in rest.clone() {
-        QueryValidator::validate_select(select, config)?;
+        QueryValidator::validate_operand(select, config)?;
     }
     if !std::iter::once(&query.select)
         .chain(rest)

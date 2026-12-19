@@ -9,7 +9,9 @@ use super::ast::SelectStatement;
 use super::validation_types::{ValidationError, ValidationErrorKind};
 
 /// Refuses a SELECT's `LIMIT` above the ceiling, then a page that holds rows
-/// past it, its `LIMIT` the one written or else `default_limit`.
+/// past it, its `LIMIT` the one written or else `default_limit`: the default
+/// `LIMIT 10` of a statement, the
+/// [`operand_limit`](SelectStatement::operand_limit) of a compound operand.
 pub(super) fn validate_select_window(
     stmt: &SelectStatement,
     default_limit: u64,

@@ -1,6 +1,7 @@
-//! Which SELECT pages hold their leading rows: the one rule the validator
-//! (`V024`, `validation_limit.rs`) and the collection executor
-//! (`compute_fetch_limit`) read.
+//! Which SELECT pages hold their leading rows, and the `LIMIT` a compound
+//! operand written without one runs with: the one rule the validator
+//! (`V024`, `validation_limit.rs`), the collection executor
+//! (`compute_fetch_limit`) and the compound engine (`operand_queries`) read.
 
 use super::ast::{Condition, OrderByExpr, SelectOrderBy, SelectStatement};
 use super::condition_tree::any_subtree;
@@ -31,6 +32,21 @@ impl SelectStatement {
                 .order_by
                 .as_deref()
                 .is_some_and(|keys| !orders_by_id_alone(keys))
+    }
+
+    /// The `LIMIT` this SELECT runs with as an operand of a compound, which
+    /// has no default `LIMIT` of its own: the one it writes, else every row
+    /// of its page down to the deepest row `ceiling` when the page
+    /// [materialises](Self::page_materialises), else `ceiling` rows; never
+    /// more than `ceiling`.
+    #[must_use]
+    pub fn operand_limit(&self, ceiling: u64) -> u64 {
+        let rows = if self.page_materialises() {
+            ceiling.saturating_sub(self.offset.unwrap_or(0))
+        } else {
+            ceiling
+        };
+        self.limit.unwrap_or(rows).min(ceiling)
     }
 }
 

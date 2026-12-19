@@ -1971,7 +1971,9 @@ a request above one is refused.
   function, an aggregation, a JOIN — whose `OFFSET` plus `LIMIT` (the
   default `LIMIT 10` when none is written) reads past row 100,000: no
   engine holds deeper. A scan in storage order or in `id` order comes back
-  in full however deep its `OFFSET`.
+  in full however deep its `OFFSET`. A compound operand written without a
+  `LIMIT` runs with every row of its page down to row 100,000 when it
+  holds its leading rows, else 100,000 rows.
 - A `Database` hands back at most `search.max_results` rows per request
   (1,000 by default, at most 10,000; see
   [Configuration](guides/CONFIGURATION.md)), through `VelesQL` and through

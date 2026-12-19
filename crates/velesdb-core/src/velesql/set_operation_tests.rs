@@ -62,13 +62,37 @@ fn the_last_operands_clauses_window_the_combined_rows() {
 /// rule refuses.
 #[test]
 fn an_operand_offset_without_a_limit_reads_down_to_the_ceiling() {
-    let query = parse("SELECT * FROM a ORDER BY id ASC OFFSET 2 UNION SELECT * FROM b");
+    let query = parse("SELECT * FROM a ORDER BY year ASC OFFSET 2 UNION SELECT * FROM b");
     let first = &operand_queries(&query, MAX_SELECT_LIMIT)[0];
     assert_eq!(
         (first.select.offset, first.select.limit),
         (Some(2), Some(MAX_SELECT_LIMIT - 2))
     );
     crate::velesql::QueryValidator::validate(first).expect("test: a page any engine runs");
+}
+
+/// The validator checks a LIMIT-less operand with the `LIMIT` the compound
+/// runs it with, so it accepts every compound whose operands the engine
+/// runs in full, and refuses the one it would answer short.
+#[test]
+fn the_validator_checks_an_operand_with_the_limit_it_runs_with() {
+    let validate = |sql: &str| crate::velesql::QueryValidator::validate(&parse(sql));
+    for sql in [
+        "SELECT * FROM a ORDER BY year OFFSET 99995 UNION SELECT * FROM b",
+        "SELECT * FROM a UNION SELECT * FROM b ORDER BY year OFFSET 99995 UNION SELECT * FROM c",
+        "SELECT * FROM a OFFSET 100010 UNION SELECT * FROM b",
+    ] {
+        validate(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        for operand in operand_queries(&parse(sql), MAX_SELECT_LIMIT) {
+            crate::velesql::QueryValidator::validate(&operand)
+                .unwrap_or_else(|e| panic!("{sql}: the engine runs an operand it refuses: {e}"));
+        }
+    }
+    let deep = "SELECT * FROM a ORDER BY year OFFSET 100001 UNION SELECT * FROM b";
+    assert!(
+        validate(deep).is_err(),
+        "a ranked operand past the deepest row"
+    );
 }
 
 /// A compound has no implicit LIMIT: every combined row, up to the ceiling.
