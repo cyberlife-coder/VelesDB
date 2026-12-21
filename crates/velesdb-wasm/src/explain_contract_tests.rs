@@ -39,7 +39,7 @@ fn class(outcome: &Result<crate::velesql_result::QueryResult, ExecError>, text: 
     match outcome {
         Ok(_) => "ok".to_string(),
         Err(ExecError::Core(velesdb_core::Error::CollectionNotFound(_))) => "missing".to_string(),
-        // The grammar refuses it: the parse error is what the executor answered.
+        Err(ExecError::Refused(_)) => "refused".to_string(),
         Err(_) if velesdb_core::velesql::Parser::parse(text).is_err() => "syntax".to_string(),
         Err(other) => format!("unexpected: {other:?}"),
     }
@@ -55,12 +55,12 @@ fn the_statement_form_answers_the_table() {
         let params = case.get("params").unwrap_or(&table["default_params"]);
         let text = format!("EXPLAIN {sql}");
         let outcome = execute(&mut db, &text, Some(&params.to_string()));
-        let got = class(&outcome, &text);
-        if got != case["text"] {
-            wrong.push(format!(
-                "{}: {got}, table says {}",
-                case["name"], case["text"]
-            ));
+        let (got, want) = (
+            class(&outcome, &text),
+            case.get("wasm_text").unwrap_or(&case["text"]),
+        );
+        if got != *want {
+            wrong.push(format!("{}: {got}, table says {want}", case["name"]));
         }
         let plan = outcome.map(|r| r.rows_json()).unwrap_or_default();
         for collection in case["tree_mentions"].as_array().into_iter().flatten() {
