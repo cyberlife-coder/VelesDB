@@ -23,6 +23,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   calling `velesdb-wasm` gets `Result<usize, JsValue>` from `dimension()`
   in place of `usize`.
 
+- **BREAKING (core, REST, Python, WASM): a write returns the rows it wrote
+  only to a caller who may read them** (core, every surface, 2026-12-21).
+  `UPDATE`, `INSERT` and `UPSERT` return the rows they leave stored, which
+  is a read of them, but no read gate was asked: under an observer that
+  denied reads and allowed writes, `UPDATE docs SET y = 1 WHERE x > 2`
+  returned every matched row's payload. It was so in 8.2.0. After, as
+  `docs/VELESQL_SPEC.md` (DML, Which rows DML reads and writes) states: the
+  read gate is asked about the target, as a `SELECT`, before the statement
+  runs; an unscoped allow returns the rows, and a denial or a scope runs the
+  statement and returns one row, `{"affected_count": N}` — never a row
+  written, never an error after the commit; an observer that fails refuses
+  the statement before anything is written. WASM, whose writes return a
+  count, withholds a `DELETE`'s count from a caller the gate denies
+  (`rowCount` 0, a message saying so), as core's `DELETE` returns no row.
+  Migration: a caller whose observer denies or scopes reads of a collection
+  it writes reads `affected_count` from the one row returned, or reads the
+  rows back where its policy allows.
+
 - **An `EXPLAIN` of a `UNION` / `UNION ALL` / `INTERSECT` / `EXCEPT` plans
   every operand** (core, REST, Python, WASM, 2026-12-18). The plan showed
   the first operand only, so `EXPLAIN SELECT * FROM docs UNION SELECT *

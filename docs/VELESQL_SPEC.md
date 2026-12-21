@@ -3362,6 +3362,16 @@ collection's dimension: an empty one is refused with `VELES-004`, on a graph
 as on a vector collection — only a row without the column is a row without a
 vector.
 
+The rows a write returns are a read of them, which the read gate decides as a
+`SELECT` of the target — asked before the statement runs. A caller it allows
+gets the rows. A caller it denies, or narrows with a scope (the rows written
+are not narrowed), still has the statement run, and gets one row,
+`{"affected_count": N}`: the number of rows written, never a row, and never an
+error once the write is done. An observer that fails refuses the statement
+before anything is written. A `DELETE` returns no row. The WASM executor
+returns a write's count rather than its rows, and withholds a `DELETE`'s count
+from a caller the gate denies, as core returns none.
+
 ### INSERT EDGE (v3.3+)
 
 Insert a labeled edge between two nodes of a collection. Vector, graph and

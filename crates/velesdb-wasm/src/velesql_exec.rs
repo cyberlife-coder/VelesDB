@@ -49,6 +49,7 @@ use velesdb_core::velesql::{DmlStatement, Parser, Query, QueryValidator, ReadAcc
 
 use crate::database::DatabaseInner;
 use crate::exec_error::ExecError;
+use crate::observer::WasmQueryOperationKind;
 use crate::velesql_result::{classify_query, QueryResult, QueryResultRow};
 use crate::velesql_value::{parse_params, Params};
 use crate::{
@@ -76,6 +77,7 @@ pub(crate) fn execute(
         // Finding F13: DML paths carry a count without placeholder rows,
         // saving O(n) allocations per mutation.
         DispatchOutcome::Mutation(count) => Ok(QueryResult::from_mutation(kind, count)),
+        DispatchOutcome::Withheld => Ok(QueryResult::withheld(kind)),
     }
 }
 
@@ -88,6 +90,9 @@ pub(crate) fn execute(
 enum DispatchOutcome {
     Rows(Vec<QueryResultRow>),
     Mutation(u32),
+    /// A `DELETE` a caller the read gate denies ran: core's `DELETE`
+    /// returns no row, so its count is withheld.
+    Withheld,
 }
 
 /// Dispatches the parsed query to the appropriate sub-module.
@@ -132,7 +137,21 @@ fn dispatch_dml(
     if let DmlStatement::SelectEdges(s) = dml {
         return velesql_graph::select_edges(db, s, params).map(DispatchOutcome::Rows);
     }
-    mutate(db, dml, params).map(DispatchOutcome::Mutation)
+    // The rows a DELETE removed are a read of its target: the read gate,
+    // asked before the write, decides whether their count is returned
+    // (core's `DELETE` returns no row then).
+    let counted = match dml {
+        DmlStatement::Delete(s) => db
+            .check_query_access(&s.table, WasmQueryOperationKind::Select)
+            .is_ok(),
+        _ => true,
+    };
+    let count = mutate(db, dml, params)?;
+    Ok(if counted {
+        DispatchOutcome::Mutation(count)
+    } else {
+        DispatchOutcome::Withheld
+    })
 }
 
 /// Runs a mutating DML statement; returns how many points, nodes or edges
