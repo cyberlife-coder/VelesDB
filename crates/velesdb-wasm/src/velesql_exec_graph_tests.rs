@@ -58,7 +58,7 @@ fn test_insert_node_returns_mutation() {
 
 #[test]
 fn test_insert_edge_returns_mutation() {
-    let mut db = DatabaseInner::new();
+    let mut db = crate::graph_nodes_tests::with_nodes("kg", [1, 2]);
     let r = execute(
         &mut db,
         "INSERT EDGE INTO kg (source = 1, target = 2, label = 'REL')",
@@ -70,7 +70,7 @@ fn test_insert_edge_returns_mutation() {
 
 #[test]
 fn test_insert_edge_with_properties() {
-    let mut db = DatabaseInner::new();
+    let mut db = crate::graph_nodes_tests::with_nodes("kg", [1, 2]);
     execute(
         &mut db,
         "INSERT EDGE INTO kg (source = 1, target = 2, label = 'REL') WITH PROPERTIES (weight = 0.8)",
@@ -490,7 +490,7 @@ fn test_drop_collection_removes_graph_store() {
     .expect("test: node");
     execute(
         &mut db,
-        "INSERT EDGE INTO g (source = 1, target = 2, label = 'KNOWS')",
+        "INSERT EDGE INTO g (source = 1, target = 1, label = 'KNOWS')",
         None,
     )
     .expect("test: edge");
@@ -520,7 +520,7 @@ fn test_truncate_collection_clears_graph_store() {
     .expect("test: node");
     execute(
         &mut db,
-        "INSERT EDGE INTO g (source = 1, target = 2, label = 'KNOWS')",
+        "INSERT EDGE INTO g (source = 1, target = 1, label = 'KNOWS')",
         None,
     )
     .expect("test: edge");
@@ -1103,7 +1103,7 @@ fn test_match_where_payload_id_does_not_shadow_node_id() {
 
 #[test]
 fn test_bdd_insert_edge_duplicate_explicit_id_is_rejected() {
-    let mut db = DatabaseInner::new();
+    let mut db = crate::graph_nodes_tests::with_nodes("g", 1..=4);
     execute(
         &mut db,
         "INSERT EDGE INTO g (id = 1, source = 1, target = 2, label = 'KNOWS')",
@@ -1142,7 +1142,7 @@ fn test_bdd_insert_edge_auto_id_never_collides_with_explicit() {
     // values (see `next_edge_id` logic), so implicit inserts never
     // collide — and each explicit insert only checks against the current
     // edge set, not the historical counter.
-    let mut db = DatabaseInner::new();
+    let mut db = crate::graph_nodes_tests::with_nodes("g", 1..=15);
     execute(
         &mut db,
         "INSERT EDGE INTO g (id = 100, source = 1, target = 2, label = 'REL')",
@@ -1175,7 +1175,7 @@ fn test_bdd_insert_edge_after_delete_can_reuse_explicit_id() {
     // Non-regression + semantic: once an explicit id is freed via
     // DELETE EDGE, a subsequent INSERT EDGE with the same explicit id is
     // accepted (the uniqueness check is against the CURRENT edge set).
-    let mut db = DatabaseInner::new();
+    let mut db = crate::graph_nodes_tests::with_nodes("g", 1..=6);
     execute(
         &mut db,
         "INSERT EDGE INTO g (id = 7, source = 1, target = 2, label = 'KNOWS')",
@@ -1518,7 +1518,7 @@ fn test_match_rejects_a_non_string_collection_param() {
 /// so the query returned every edge, the excluded ones included.
 #[test]
 fn test_select_edges_refuses_a_where_it_cannot_apply() {
-    let mut db = DatabaseInner::new();
+    let mut db = crate::graph_nodes_tests::with_nodes("kg", 1..=4);
     execute(
         &mut db,
         "INSERT EDGE INTO kg (source = 1, target = 2, label = 'A')",
@@ -1549,7 +1549,7 @@ fn test_select_edges_refuses_a_where_it_cannot_apply() {
 /// overwrite the edge's source.
 #[test]
 fn test_select_edges_answers_cores_row_shape() {
-    let mut db = DatabaseInner::new();
+    let mut db = crate::graph_nodes_tests::with_nodes("kg", [1, 2]);
     execute(
         &mut db,
         "INSERT EDGE INTO kg (source = 1, target = 2, label = 'REL') WITH PROPERTIES (source = 'doc')",
@@ -1569,7 +1569,7 @@ fn test_select_edges_answers_cores_row_shape() {
 /// `label = 'KNOWS'` as on every other engine, and never empty.
 #[test]
 fn test_edge_labels_are_trimmed_and_never_empty() {
-    let mut db = DatabaseInner::new();
+    let mut db = crate::graph_nodes_tests::with_nodes("kg", 1..=3);
     execute(
         &mut db,
         "INSERT EDGE INTO kg (source = 1, target = 2, label = ' KNOWS ')",

@@ -266,6 +266,10 @@ mod explain_contract_tests;
 #[path = "velesql_exec_read_gate_dml_tests.rs"]
 mod velesql_exec_read_gate_dml_tests;
 
+#[cfg(test)]
+#[path = "graph_nodes_tests.rs"]
+mod graph_nodes_tests;
+
 // Host-only: compares the read gate with a real core `Database`, which needs
 // core's `persistence` feature (see `quantization_parity_tests` below).
 #[cfg(all(test, not(target_arch = "wasm32")))]

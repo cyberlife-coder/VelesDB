@@ -41,6 +41,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it writes reads `affected_count` from the one row returned, or reads the
   rows back where its policy allows.
 
+- **BREAKING (WASM): `SHOW COLLECTIONS` answers core's row, and `INSERT
+  EDGE` refuses an endpoint that is no node** (WASM, 2026-12-21). WASM's
+  `SHOW COLLECTIONS` row carried each collection's `dimension`, a read the
+  gate decides elsewhere, without asking it; and VelesQL `INSERT EDGE`
+  stored an edge whose source or target was no node, which core and the
+  WASM `addEdge` refuse. It was so in 8.2.0. After: the row is core's
+  (`velesql::show_collections_row`, additive), `{"name", "type"}`, and
+  `INSERT EDGE` refuses a missing endpoint with `VELES-022`, as core.
+  Migration: read a collection's dimension with `DESCRIBE COLLECTION`;
+  write the nodes (`INSERT` into the collection, or `INSERT NODE`) before
+  the edges that join them.
+
 - **An `EXPLAIN` of a `UNION` / `UNION ALL` / `INTERSECT` / `EXCEPT` plans
   every operand** (core, REST, Python, WASM, 2026-12-18). The plan showed
   the first operand only, so `EXPLAIN SELECT * FROM docs UNION SELECT *

@@ -41,7 +41,8 @@ pub(crate) struct DatabaseInner {
     ///
     /// Created lazily the first time any graph statement targets a given
     /// name. JS callers do not need to `CREATE COLLECTION` before running
-    /// `INSERT EDGE` — the executor handles the auto-provision.
+    /// `INSERT NODE` — the executor handles the auto-provision; an `INSERT
+    /// EDGE` then joins two of its nodes (`VELES-022` otherwise).
     graphs: HashMap<String, SharedGraph>,
     /// Optional read-path control-plane hook (audit F-5.4, #1392).
     ///

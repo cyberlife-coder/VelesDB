@@ -57,7 +57,7 @@ fn test_insert_node_creates_entry() {
 
 #[test]
 fn test_insert_edge_creates_entry() {
-    let mut db = DatabaseInner::new();
+    let mut db = crate::graph_nodes_tests::with_nodes("kg", 1..=3);
     let stmt = match parse_dml("INSERT EDGE INTO kg (source = 1, target = 2, label = 'KNOWS')") {
         DmlStatement::InsertEdge(s) => s,
         _ => panic!("test: expected InsertEdge"),
@@ -69,7 +69,7 @@ fn test_insert_edge_creates_entry() {
 
 #[test]
 fn test_delete_edge_removes_entry() {
-    let mut db = DatabaseInner::new();
+    let mut db = crate::graph_nodes_tests::with_nodes("kg", 1..=3);
     let ins = match parse_dml("INSERT EDGE INTO kg (source = 1, target = 2, label = 'KNOWS')") {
         DmlStatement::InsertEdge(s) => s,
         _ => panic!("test: expected InsertEdge"),
@@ -86,7 +86,7 @@ fn test_delete_edge_removes_entry() {
 
 #[test]
 fn test_select_edges_returns_filtered_list() {
-    let mut db = DatabaseInner::new();
+    let mut db = crate::graph_nodes_tests::with_nodes("kg", 1..=3);
     for (s, t, l) in [(1u64, 2u64, "A"), (1, 3, "B"), (2, 3, "A")] {
         let e = InsertEdgeStatement {
             collection: "kg".to_string(),

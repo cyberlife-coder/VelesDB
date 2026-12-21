@@ -511,8 +511,8 @@ fn test_create_index_is_accepted_as_noop() {
 
 #[test]
 fn test_insert_edge_creates_graph() {
-    // After S4-13 extension: INSERT EDGE auto-provisions an in-memory graph.
-    let mut db = db_with_metadata();
+    // After S4-13 extension: an in-memory graph, provisioned by its nodes.
+    let mut db = crate::graph_nodes_tests::with_nodes("kg", [1, 2]);
     let r = execute(
         &mut db,
         "INSERT EDGE INTO kg (source = 1, target = 2, label = 'REL')",

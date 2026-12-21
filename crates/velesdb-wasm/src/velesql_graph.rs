@@ -121,6 +121,8 @@ pub(crate) fn insert_edge(
     stmt: &InsertEdgeStatement,
     _params: &Params,
 ) -> Result<(), ExecError> {
+    // As core: an edge joins two stored nodes (`VELES-022` otherwise).
+    db.require_endpoints(&stmt.collection, stmt.source, stmt.target)?;
     let store = db.graph_store(&stmt.collection);
     let payload = if stmt.properties.is_empty() {
         None

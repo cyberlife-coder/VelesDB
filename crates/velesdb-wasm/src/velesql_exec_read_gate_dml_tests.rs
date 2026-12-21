@@ -4,6 +4,8 @@
 //! - a write's result is a read of what it wrote: under an observer that
 //!   denies reads, `UPDATE` and `INSERT` run and return their count, and a
 //!   `DELETE` runs and withholds its count, as core's returns no row;
+//! - `INSERT EDGE` refuses an endpoint that is no node (`VELES-022`);
+//! - `SHOW COLLECTIONS` answers core's row;
 //! - `EXPLAIN` is admitted as its read is: it plans nothing the executor
 //!   refuses to run, and refuses it with the same error.
 
@@ -72,6 +74,34 @@ fn under_denial_a_delete_runs_and_withholds_its_count() {
     let counted =
         execute(&mut allowed, "DELETE FROM docs WHERE n > 10", None).expect("test: delete");
     assert_eq!(counted.row_count(), 2);
+}
+
+#[test]
+fn insert_edge_refuses_an_endpoint_that_is_no_node() {
+    let mut db = seeded(false);
+    for missing in [
+        "INSERT EDGE INTO docs (source = 1, target = 999, label = 'REL')",
+        "INSERT EDGE INTO docs (source = 999, target = 1, label = 'REL')",
+    ] {
+        let refused = execute(&mut db, missing, None).expect_err(missing);
+        assert_eq!(refused.code(), Some("VELES-022"), "{missing}");
+    }
+    let edge = "INSERT EDGE INTO docs (source = 1, target = 2, label = 'REL')";
+    execute(&mut db, edge, None).expect("test: both endpoints are nodes");
+}
+
+#[test]
+fn show_collections_answers_cores_row() {
+    let mut db = DatabaseInner::new();
+    db.create_collection("vecs", 4, "cosine")
+        .expect("test: vecs");
+    let shown = execute(&mut db, "SHOW COLLECTIONS", None).expect("test: show");
+    let row: serde_json::Value =
+        serde_json::from_str(shown.rows_ref()[0].data_json_ref()).expect("test: row");
+    assert_eq!(
+        row,
+        velesdb_core::velesql::show_collections_row("vecs", "vector")
+    );
 }
 
 #[test]

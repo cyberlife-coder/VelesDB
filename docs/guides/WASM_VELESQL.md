@@ -160,7 +160,13 @@ what it wrote, which the gate decides before it runs. `UPDATE`, `INSERT` and
 `UPSERT` return their count (`rowCount`), which core returns a caller the gate
 denies too (`{"affected_count": N}`); a `DELETE`, which returns no row in
 core, runs and withholds its count from such a caller — `rowCount` 0, and a
-`message` saying the count is withheld.
+`message` saying the count is withheld. A write of another dimension is
+refused with `VELES-004` naming the collection's dimension, to a caller the
+gate denies reads as to any other: a caller who may write a collection may
+learn the shape of what it writes. `SHOW COLLECTIONS` answers core's row,
+`{"name", "type"}`, and asks the gate nothing, as core: it reads no
+collection, so it carries nothing a read answers — a collection's dimension
+is `DESCRIBE COLLECTION`'s, a gated read.
 
 Each `bindings` node id is its exact decimal string, as REST `/match` sends it
 (a JSON number rounds a `u64` past 2^53). `projected` keeps core's VelesQL row
