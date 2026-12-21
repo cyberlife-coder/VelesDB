@@ -45,7 +45,7 @@
 //! refuses is refused here too rather than answered with a result core never
 //! produces (`rejected_cases` in `conformance/velesql_executor_cases.json`).
 
-use velesdb_core::velesql::{DmlStatement, IntrospectionStatement, Parser, Query, QueryValidator};
+use velesdb_core::velesql::{DmlStatement, Parser, Query, QueryValidator};
 
 use crate::database::DatabaseInner;
 use crate::exec_error::ExecError;
@@ -160,7 +160,7 @@ fn mutate(db: &mut DatabaseInner, dml: &DmlStatement, params: &Params) -> Result
 /// Rejects top-level features that the executor cannot handle yet.
 fn reject_unsupported_top_level(query: &Query) -> Result<(), ExecError> {
     // An EXPLAIN shows no plan for a statement this executor refuses to run.
-    if let Some(IntrospectionStatement::Explain(explained)) = &query.introspection {
+    if let Some(explained) = query.explained() {
         reject_unsupported_top_level(explained)?;
     }
     if query.is_train() {

@@ -136,7 +136,7 @@ impl<'q> Nearest<'q> {
     }
 
     /// The same read, recording into `probe` the filter-first scan when it
-    /// falls back to it ([`FilterStrategy::FilterFirstExact`]).
+    /// falls back to it ([`crate::velesql::FilterStrategy::FilterFirstExact`]).
     pub(super) fn recording(self, probe: Option<&'q ExecutedStrategyCell>) -> Self {
         Self { probe, ..self }
     }

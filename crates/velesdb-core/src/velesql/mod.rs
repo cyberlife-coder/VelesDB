@@ -59,6 +59,8 @@ mod ddl_options;
 pub mod distinct_evaluator;
 #[cfg(test)]
 mod distinct_evaluator_tests;
+#[cfg(test)]
+mod explain_read_shape_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod explain_tests;
 mod graph_pattern;

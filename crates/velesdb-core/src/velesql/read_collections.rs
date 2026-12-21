@@ -165,13 +165,12 @@ struct Walk<'a> {
 
 impl<'a> Walk<'a> {
     fn query(&mut self, query: &'a Query) {
+        if let Some(inner) = query.explained() {
+            return self.query(inner);
+        }
         if let Some(introspection) = &query.introspection {
-            match introspection {
-                IntrospectionStatement::Explain(inner) => self.query(inner),
-                IntrospectionStatement::DescribeCollection(describe) => {
-                    self.sites.push(ReadSite::Describe(&describe.name));
-                }
-                IntrospectionStatement::ShowCollections => {}
+            if let IntrospectionStatement::DescribeCollection(describe) = introspection {
+                self.sites.push(ReadSite::Describe(&describe.name));
             }
             return;
         }

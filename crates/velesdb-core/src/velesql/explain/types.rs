@@ -172,7 +172,19 @@ pub struct JoinPlanNode {
 
 /// A set-operation operand's plan: how its rows combine with the rows
 /// before it, the collection it reads, and its own plan.
+///
+/// The planner builds it; a caller reads it and cannot build one, so a
+/// field can be added without breaking anyone:
+///
+/// ```compile_fail
+/// let _ = velesdb_core::velesql::SetOperationPlan {
+///     operator: String::new(),
+///     collection: String::new(),
+///     operand: unimplemented!(),
+/// };
+/// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SetOperationPlan {
     /// The operator as written: `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`.
     pub operator: String,

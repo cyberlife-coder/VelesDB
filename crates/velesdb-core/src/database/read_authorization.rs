@@ -44,9 +44,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::observer::{AccessScope, QueryOperationKind};
-use crate::velesql::{
-    CompoundQuery, Condition, IntrospectionStatement, Query, ReadSite, SelectStatement,
-};
+use crate::velesql::{CompoundQuery, Condition, Query, ReadSite, SelectStatement};
 use crate::{Error, Result};
 
 use super::query_engine::{
@@ -278,7 +276,7 @@ impl Database {
         target: Option<&str>,
         decisions: &GateDecisions,
     ) -> Result<bool> {
-        if let Some(IntrospectionStatement::Explain(inner)) = &query.introspection {
+        if let Some(inner) = query.explained() {
             self.authorize_unscoped_statement(inner, params, decisions)?;
         } else if !Self::is_read_path(query) {
             self.authorize_sites(query, false, decisions)?;

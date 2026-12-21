@@ -182,9 +182,26 @@ impl Query {
         if self.dml.is_some() && !self.is_select_edges_query() {
             return false;
         }
+        self.explained().is_none_or(Self::is_read_only)
+    }
+
+    /// The read an `EXPLAIN` statement carries — the statement it plans —
+    /// or `None` when this is no `EXPLAIN`. One level only: the grammar
+    /// admits no `EXPLAIN EXPLAIN`.
+    ///
+    /// ```
+    /// use velesdb_core::velesql::Parser;
+    ///
+    /// let explain = Parser::parse("EXPLAIN SELECT * FROM docs").expect("parses");
+    /// let read = explain.explained().expect("an EXPLAIN carries a read");
+    /// assert_eq!(read.select.from, "docs");
+    /// assert!(read.explained().is_none());
+    /// ```
+    #[must_use]
+    pub fn explained(&self) -> Option<&Self> {
         match &self.introspection {
-            Some(IntrospectionStatement::Explain(inner)) => inner.is_read_only(),
-            _ => true,
+            Some(IntrospectionStatement::Explain(inner)) => Some(inner),
+            _ => None,
         }
     }
 

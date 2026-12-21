@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use super::ast::{Condition, IntrospectionStatement, Query, SelectStatement};
+use super::ast::{Condition, Query, SelectStatement};
 use super::read_collections::ReadSite;
 use crate::error::Result;
 
@@ -79,7 +79,18 @@ fn has_text_search(condition: &Condition) -> bool {
 }
 
 /// One read a gate decides: the collection, and how it is read.
+///
+/// [`Query::gate_reads`] lists them; a caller reads them and cannot build
+/// one, so a field can be added without breaking anyone:
+///
+/// ```compile_fail
+/// let _ = velesdb_core::velesql::GateRead {
+///     collection: "docs",
+///     access: velesdb_core::velesql::ReadAccess::Select,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GateRead<'q> {
     /// The collection read.
     pub collection: &'q str,
@@ -103,8 +114,8 @@ impl ReadSite<'_> {
 impl Query {
     /// Every read a gate decides for this statement, each `(collection,
     /// access)` once, in first-read order: a top-level `MATCH`'s target when
-    /// its `_collection` parameter names it ([`super::collection_target`]),
-    /// then every site [`Query::read_sites`] lists — the `FROM` of the
+    /// its `_collection` parameter names it ([`fn@super::collection_target`]),
+    /// then every site `Query::read_sites` lists — the `FROM` of the
     /// statement and of each set-operation operand, each `JOIN`'s table,
     /// every scalar subquery's `FROM`, every `@collection`, `SELECT EDGES`,
     /// `DESCRIBE`, and what an `EXPLAIN` carries. `SHOW COLLECTIONS` reads
@@ -125,10 +136,7 @@ impl Query {
                 reads.push(read);
             }
         };
-        let planned = match &self.introspection {
-            Some(IntrospectionStatement::Explain(inner)) => inner,
-            _ => self,
-        };
+        let planned = self.explained().unwrap_or(self);
         if planned.is_match_query() {
             if let Some(target) = super::collection_target(planned, params)? {
                 push(GateRead {

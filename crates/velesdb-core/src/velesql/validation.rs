@@ -5,9 +5,7 @@
 //! rule in `validation_anchor.rs` and the V015 MATCH `ORDER BY` rule in
 //! `validation_match_order.rs`, to keep each file under the 500 NLOC limit.
 
-use super::ast::{
-    ArithmeticExpr, Condition, IntrospectionStatement, OrderByExpr, Query, SelectColumns,
-};
+use super::ast::{ArithmeticExpr, Condition, OrderByExpr, Query, SelectColumns};
 use super::error::{ParseError, ParseErrorKind};
 use super::validation_subquery::{reject_graph_subqueries, reject_subqueries};
 
@@ -50,7 +48,7 @@ impl QueryValidator {
         // The statement an EXPLAIN carries is a statement: it is held to
         // the rules it would be held to when run, so a plan is never shown
         // for a statement that is refused.
-        if let Some(IntrospectionStatement::Explain(explained)) = &query.introspection {
+        if let Some(explained) = query.explained() {
             Self::validate_with_config(explained, config)?;
         }
 
