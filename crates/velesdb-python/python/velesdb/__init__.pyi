@@ -1733,8 +1733,12 @@ class Database:
         """Explain a VelesQL statement at database scope (plan only, no
         execution), through the same gate and plan cache as ``execute_query``.
 
-        Unlike :meth:`Collection.explain`, JOIN targets and cross-collection
-        MATCH resolve from the database registry.
+        :meth:`Collection.explain` is this method on the statement retargeted
+        onto its collection: both resolve a JOIN's other side and a MATCH's
+        ``@collection`` from the database registry, and both plans carry the
+        cache fields. A write, ``SHOW`` or ``DESCRIBE`` is refused (it has no
+        read plan), and so is a read naming a collection that does not exist
+        anywhere in it, a subquery included (``VELES-002``).
 
         Returns:
             Dict with keys ``tree``, ``estimated_cost_ms``,

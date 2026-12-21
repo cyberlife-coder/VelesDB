@@ -128,10 +128,13 @@ impl Database {
     /// Explain a VelesQL statement at database scope (plan only, no execution),
     /// through the same gate and compiled-plan cache as ``execute_query``.
     ///
-    /// Unlike the collection-scoped ``Collection.explain``, this resolves JOIN
-    /// targets and cross-collection MATCH from the database registry, and the
-    /// returned plan carries the cache fields ``cache_hit`` /
-    /// ``plan_reuse_count``.
+    /// ``Collection.explain`` is this method on the statement retargeted onto
+    /// its collection: both resolve a JOIN's other side and a MATCH's
+    /// ``@collection`` from the database registry, and both plans carry the
+    /// cache fields ``cache_hit`` / ``plan_reuse_count``. A write, ``SHOW``
+    /// or ``DESCRIBE`` is refused (it has no read plan), and so is a read
+    /// naming a collection that does not exist anywhere in it, a subquery
+    /// included (``VELES-002``).
     ///
     /// Args:
     ///     sql: VelesQL statement string.

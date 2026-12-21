@@ -7,11 +7,9 @@ use pyo3::prelude::*;
 use std::collections::HashMap;
 
 use crate::collection::query::{
-    build_explain_analyze_dict, convert_params, parse_read_only_velesql, plan_to_dict,
-    refuse_aggregation_ids, run_match_on, run_velesql_match, run_velesql_select,
-    run_velesql_select_ids,
+    explain_handle_read, refuse_aggregation_ids, run_match_on, run_velesql_match,
+    run_velesql_select, run_velesql_select_ids, Explain,
 };
-use crate::collection_helpers::core_err;
 use crate::graph_collection::PyGraphCollection;
 
 #[pymethods]
@@ -149,18 +147,9 @@ impl PyGraphCollection {
         query_str: &str,
         params: Option<HashMap<String, Py<PyAny>>>,
     ) -> PyResult<Py<PyAny>> {
-        // The plan is of a read of this graph, as `query` runs it (core's
-        // `Database::scope_handle_read`); core plans it, gate and EXPLAIN
-        // contract included, as for `Collection.explain`.
-        let parsed = parse_read_only_velesql(query_str)?;
-        let rust_params = convert_params(py, params)?;
-        let plan = py.detach(move || {
-            self.db
-                .scope_handle_read(&self.name, &parsed)
-                .and_then(|scoped| self.db.explain_query_with_params(&scoped, &rust_params))
-                .map_err(core_err)
-        })?;
-        plan_to_dict(py, &plan)
+        // A read of this graph, as `query` runs it: `Collection.explain`'s
+        // one helper.
+        explain_handle_read(py, &self.db, &self.name, query_str, params, Explain::Plan)
     }
 
     /// Execute a query with instrumentation and return plan + actual stats (EXPLAIN ANALYZE).
@@ -187,19 +176,16 @@ impl PyGraphCollection {
         query_str: &str,
         params: Option<HashMap<String, Py<PyAny>>>,
     ) -> PyResult<Py<PyAny>> {
-        let parsed = parse_read_only_velesql(query_str)?;
-        let rust_params = convert_params(py, params)?;
-        // EXPLAIN ANALYZE *executes* the query — route through the gated
-        // `Database` facade twin (deny fails closed, and a scope is refused:
-        // the plan step's calibrated statistics cannot be row-narrowed,
-        // VELES-009), mirroring `Collection.explain_analyze`.
-        let output = py.detach(move || {
-            self.db
-                .scope_handle_read(&self.name, &parsed)
-                .and_then(|scoped| self.db.explain_analyze_query(&scoped, &rust_params))
-                .map_err(core_err)
-        })?;
-        build_explain_analyze_dict(py, &output)
+        // EXPLAIN ANALYZE *executes* the query: gated as
+        // `Collection.explain_analyze` is, by the same helper.
+        explain_handle_read(
+            py,
+            &self.db,
+            &self.name,
+            query_str,
+            params,
+            Explain::Analyze,
+        )
     }
 
     /// Execute a VelesQL query returning only IDs and scores (no payload).
