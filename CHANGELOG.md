@@ -1701,10 +1701,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no test reads the developer's own configs.
 
 - **An upsert refuses a sparse vector whose indices and values differ in
-  length** (core,
-  2026-12-14). `SparseVector` has public fields and a derived `Deserialize`,
-  and only the REST request parser, VelesQL and WASM checked that the two
-  arrays pair up. A `Point` deserialized from `{"sparse_vector":
+  length** (core, 2026-12-14). `SparseVector` has public fields and a
+  derived `Deserialize`, and only the REST request parser, VelesQL and WASM
+  checked that the two arrays pair up. A `Point` deserialized from `{"sparse_vector":
   {"indices": [1, 2, 3], "values": [0.5]}}` and handed to
   `Collection::upsert` was accepted: the sparse WAL declared a three-pair
   frame and wrote one pair, so on the next replay the frame extends over
