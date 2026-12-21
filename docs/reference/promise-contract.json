@@ -1184,10 +1184,10 @@
     {
       "id": "core_perf_velesql_cache_hit",
       "file": "docs/guides/CORE_PERFORMANCE.md",
-      "must_contain": "| VelesQL cache hit | **1.08 µs** (~926K QPS) |",
+      "must_contain": "| VelesQL parse-cache hit | **1.08 µs** (~926K QPS) |",
       "validation_command": "cargo bench -p velesdb-core --features internal-bench --bench velesql_benchmark -- --noplot",
       "executable": false,
-      "source": "commit dd0d2457 (2026-03-24, 'real measurements March 24, 2026 22:56'): 'All metrics re-measured sequentially on idle i9-14900KF, 64GB DDR5, Windows 11, Rust 1.92.0, Criterion.rs' - 'VelesQL Cache Hit: 1.08 us (~926K QPS)', replacing the March 19 run's 1.06 us. measured_version is the workspace version of that commit.",
+      "source": "commit dd0d2457 (2026-03-24, 'real measurements March 24, 2026 22:56'): 'All metrics re-measured sequentially on idle i9-14900KF, 64GB DDR5, Windows 11, Rust 1.92.0, Criterion.rs' - 'VelesQL Cache Hit: 1.08 us (~926K QPS)', replacing the March 19 run's 1.06 us. measured_version is the workspace version of that commit. The bench (`velesql_cache_hit`) times a hit of the VelesQL parse cache (`velesql::QueryCache`), not of the compiled plan cache, so the row reads 'VelesQL parse-cache hit' since 2026-12-18; the figure is unchanged.",
       "measured_on": "2026-03-24",
       "measured_machine": "Intel Core i9-14900KF, 64GB DDR5, Windows 11, idle (commit dd0d2457)",
       "measured_version": "1.7.0",
