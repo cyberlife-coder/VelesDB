@@ -42,7 +42,7 @@ pub enum WasmQueryOperationKind {
     /// kind, `DESCRIBE COLLECTION`, `ANALYZE`, and
     /// `WasmCollectionHandle::len` / `is_empty` / `dimension`. Every VelesQL statement,
     /// its `EXPLAIN` included, asks what core's walk lists
-    /// ([`gate_statement`]).
+    /// (`gate_statement`).
     Select,
     /// Graph traversal: VelesQL `MATCH` and `SELECT EDGES`, and the graph
     /// API's edge listing and edge count.
@@ -168,10 +168,7 @@ pub(crate) fn gate_statement(
     if observer.is_none() {
         return Ok(());
     }
-    let planned = match &query.introspection {
-        Some(velesdb_core::velesql::IntrospectionStatement::Explain(inner)) => inner,
-        _ => query,
-    };
+    let planned = query.explained().unwrap_or(query);
     let params = velesdb_core::velesql::with_collection_param(planned, params, Some(default_graph));
     for read in query.gate_reads(&params)? {
         gate(observer, read.collection, operation_kind(read.access))?;

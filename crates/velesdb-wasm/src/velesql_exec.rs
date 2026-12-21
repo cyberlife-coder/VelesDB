@@ -45,10 +45,11 @@
 //! refuses is refused here too rather than answered with a result core never
 //! produces (`rejected_cases` in `conformance/velesql_executor_cases.json`).
 
-use velesdb_core::velesql::{DmlStatement, IntrospectionStatement, Parser, Query, QueryValidator};
+use velesdb_core::velesql::{DmlStatement, Parser, Query, QueryValidator, ReadAccess};
 
 use crate::database::DatabaseInner;
 use crate::exec_error::ExecError;
+use crate::observer::WasmQueryOperationKind;
 use crate::velesql_result::{classify_query, QueryResult, QueryResultRow};
 use crate::velesql_value::{parse_params, Params};
 use crate::{
@@ -68,13 +69,7 @@ pub(crate) fn execute(
 ) -> Result<QueryResult, ExecError> {
     let parsed = Parser::parse(sql).map_err(velesdb_core::Error::from)?;
     let params = parse_params(params_json)?;
-
-    QueryValidator::validate(&parsed).map_err(velesdb_core::Error::from)?;
-    reject_unsupported_top_level(&parsed)?;
-    // The read gate, asked about every read the statement makes before any
-    // collection is looked up (audit F-5.4, #1392): the executors below
-    // read past it.
-    db.check_statement_access(&parsed, &params)?;
+    admit(db, &parsed, &params)?;
 
     let kind = classify_query(&parsed);
     match dispatch(db, &parsed, &params)? {
@@ -82,6 +77,7 @@ pub(crate) fn execute(
         // Finding F13: DML paths carry a count without placeholder rows,
         // saving O(n) allocations per mutation.
         DispatchOutcome::Mutation(count) => Ok(QueryResult::from_mutation(kind, count)),
+        DispatchOutcome::Withheld => Ok(QueryResult::withheld(kind)),
     }
 }
 
@@ -94,6 +90,9 @@ pub(crate) fn execute(
 enum DispatchOutcome {
     Rows(Vec<QueryResultRow>),
     Mutation(u32),
+    /// A `DELETE` a caller the read gate denies ran: core's `DELETE`
+    /// returns no row, so its count is withheld.
+    Withheld,
 }
 
 /// Dispatches the parsed query to the appropriate sub-module.
@@ -112,7 +111,7 @@ fn dispatch(
         return velesql_ddl::execute(db, ddl).map(DispatchOutcome::Rows);
     }
     if let Some(intro) = &query.introspection {
-        return velesql_introspection::execute(db, intro, params).map(DispatchOutcome::Rows);
+        return velesql_introspection::execute(db, intro).map(DispatchOutcome::Rows);
     }
     if let Some(admin) = &query.admin {
         velesql_admin::execute(db, admin)?;
@@ -138,7 +137,21 @@ fn dispatch_dml(
     if let DmlStatement::SelectEdges(s) = dml {
         return velesql_graph::select_edges(db, s, params).map(DispatchOutcome::Rows);
     }
-    mutate(db, dml, params).map(DispatchOutcome::Mutation)
+    // The rows a DELETE removed are a read of its target: the read gate,
+    // asked before the write, decides whether their count is returned
+    // (core's `DELETE` returns no row then).
+    let counted = match dml {
+        DmlStatement::Delete(s) => db
+            .check_query_access(&s.table, WasmQueryOperationKind::Select)
+            .is_ok(),
+        _ => true,
+    };
+    let count = mutate(db, dml, params)?;
+    Ok(if counted {
+        DispatchOutcome::Mutation(count)
+    } else {
+        DispatchOutcome::Withheld
+    })
 }
 
 /// Runs a mutating DML statement; returns how many points, nodes or edges
@@ -157,10 +170,46 @@ fn mutate(db: &mut DatabaseInner, dml: &DmlStatement, params: &Params) -> Result
     }
 }
 
+/// Whether the executor runs `query`, decided before anything runs — the one
+/// admission every statement passes, the read an `EXPLAIN` carries with it
+/// (each step below reads it through the `EXPLAIN`), so `EXPLAIN` plans
+/// nothing the executor would refuse to run:
+///
+/// 1. core's semantic validation ([`QueryValidator`]);
+/// 2. the features this executor does not run ([`reject_unsupported_top_level`]);
+/// 3. the read gate, asked about every read the statement makes before any
+///    collection is looked up (audit F-5.4, #1392): the executors below read
+///    past it;
+/// 4. core's rule for a read naming a collection that does not exist
+///    ([`Query::ensure_reads_exist`], `VELES-002`), after the gate, so a
+///    refused caller learns nothing about which collections exist;
+/// 5. a scalar subquery, which this executor does not resolve.
+///
+/// # Errors
+///
+/// The first refusal, in that order.
+fn admit(db: &DatabaseInner, query: &Query, params: &Params) -> Result<(), ExecError> {
+    QueryValidator::validate(query).map_err(velesdb_core::Error::from)?;
+    reject_unsupported_top_level(query)?;
+    db.check_statement_access(query, params)?;
+    query.ensure_reads_exist(params, |read| {
+        db.contains(read.collection)
+            || (read.access == ReadAccess::GraphTraversal
+                && db.get_graph_store(read.collection).is_some())
+    })?;
+    if query.has_subquery() {
+        return Err(ExecError::refused(
+            "scalar subqueries are not supported by the WASM executor: run the subquery \
+             first and pass its value as a parameter",
+        ));
+    }
+    Ok(())
+}
+
 /// Rejects top-level features that the executor cannot handle yet.
 fn reject_unsupported_top_level(query: &Query) -> Result<(), ExecError> {
     // An EXPLAIN shows no plan for a statement this executor refuses to run.
-    if let Some(IntrospectionStatement::Explain(explained)) = &query.introspection {
+    if let Some(explained) = query.explained() {
         reject_unsupported_top_level(explained)?;
     }
     if query.is_train() {

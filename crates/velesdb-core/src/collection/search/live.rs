@@ -125,6 +125,16 @@ impl<'q> Nearest<'q> {
         }
     }
 
+    /// The same read, judging its rows by a filter: the index asked for
+    /// `budget` candidates first (never fewer than `k`).
+    pub(super) fn asking(self, budget: usize) -> Self {
+        Self {
+            budget: budget.max(self.k),
+            filtered: true,
+            ..self
+        }
+    }
+
     /// The same read, its index search restricted to the `members` of a
     /// set: an answer holding every stored one settles it, however short,
     /// and its exact scan scans them alone.
@@ -136,7 +146,7 @@ impl<'q> Nearest<'q> {
     }
 
     /// The same read, recording into `probe` the filter-first scan when it
-    /// falls back to it ([`FilterStrategy::FilterFirstExact`]).
+    /// falls back to it ([`crate::velesql::FilterStrategy::FilterFirstExact`]).
     pub(super) fn recording(self, probe: Option<&'q ExecutedStrategyCell>) -> Self {
         Self { probe, ..self }
     }

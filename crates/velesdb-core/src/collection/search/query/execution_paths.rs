@@ -675,6 +675,9 @@ impl Collection {
         let (_, sim_vector, sim_op, sim_threshold) = sim;
         let ranking_vector = search_vector.unwrap_or(sim_vector);
         let higher_is_better = self.storage.config.read().metric.higher_is_better();
+        // The index search, its candidates judged by the thresholds and the
+        // metadata filter: post-filtering, what EXPLAIN ANALYZE reports.
+        search_opts.record_executed_strategy(crate::velesql::FilterStrategy::PostFilter);
         fill_similarity_window(
             self.vector_count(),
             execution_limit,

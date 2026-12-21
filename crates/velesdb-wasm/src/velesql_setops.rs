@@ -75,12 +75,6 @@ pub(crate) fn execute(
     crate::velesql_project::project_compound(query, &rows)
 }
 
-/// The SELECT of `query` and of each set-operation operand, in read order.
-pub(crate) fn selects(query: &Query) -> impl Iterator<Item = &SelectStatement> {
-    let operands = query.compound.iter().flat_map(|c| &c.operations);
-    std::iter::once(&query.select).chain(operands.map(|(_, select)| select))
-}
-
 /// `stmt` ordered by `order_by`: the statement the window's ORDER BY is
 /// evaluated against.
 fn ordered_by(stmt: &SelectStatement, order_by: &[SelectOrderBy]) -> SelectStatement {

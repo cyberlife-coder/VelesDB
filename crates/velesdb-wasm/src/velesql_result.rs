@@ -308,6 +308,21 @@ impl QueryResult {
         }
     }
 
+    /// Builds the result of a `DELETE` whose count the read gate withholds
+    /// (a caller denied reads of its collection): no row and no count —
+    /// [`row_count`](Self::row_count) is 0, as core's `DELETE` returns no
+    /// row — and a message saying the count is withheld, not that nothing
+    /// was deleted.
+    pub(crate) fn withheld(kind: QueryResultKind) -> Self {
+        Self {
+            kind,
+            rows: Vec::new(),
+            mutation_count: None,
+            message: "DELETE executed; the count is withheld: reads of the collection are denied"
+                .to_string(),
+        }
+    }
+
     /// Returns the raw row slice for native tests.
     #[cfg(test)]
     pub(crate) fn rows_ref(&self) -> &[QueryResultRow] {

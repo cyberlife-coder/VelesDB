@@ -4093,7 +4093,7 @@
               "string",
               "null"
             ],
-            "description": "Filter strategy the executor actually ran, recorded at the dispatch\nsite (see `FilterStrategy::as_str`). Present for single SELECTs that\nwent through the filtered vector-search dispatch; absent for MATCH,\ncompound queries, and arms where pre/post-filter does not apply."
+            "description": "Filter strategy the executor actually ran (`FilterStrategy::as_str`).\nWhen it is present is the rule of `executed_filter_strategy` in\n`docs/VELESQL_SPEC.md` (EXPLAIN ANALYZE, `actual_stats`), stated once."
           },
           "loops": {
             "type": "integer",

@@ -70,30 +70,36 @@ fn explain_parsed(
 }
 
 /// The query-type label and the collection the plan reads first, shared by
-/// the plan-only and ANALYZE paths. Both describe the statement core plans
-/// ([`velesdb_core::velesql::planned_statement`]): the read an `EXPLAIN`
-/// statement carries, a `MATCH` addressed by `_collection`, the collection
-/// `SELECT EDGES` lists. Called once core has planned the statement, which
-/// refuses whatever has no plan.
+/// the plan-only and ANALYZE paths, as core answers them: the statement core
+/// plans ([`velesdb_core::velesql::planned_statement`] — the read an
+/// `EXPLAIN` statement carries) and the collection it targets
+/// ([`velesdb_core::velesql::collection_target`] — its `FROM`, a `MATCH`
+/// addressed by `_collection`), or the collection `SELECT EDGES` lists. A
+/// `MATCH` that names no target is planned with no collection (`""`).
+/// Called once core has planned the statement; an error core answers here
+/// is answered as the plan's own.
 fn plan_subject(
     parsed: &velesdb_core::velesql::Query,
     params: &std::collections::HashMap<String, serde_json::Value>,
-) -> (&'static str, String) {
-    let planned = velesdb_core::velesql::planned_statement(parsed).unwrap_or(parsed);
+) -> std::result::Result<(&'static str, String), Box<axum::response::Response>> {
+    let explain_error = |e: &CoreError| {
+        Box::new(velesql_execution_error(
+            e,
+            "VELESQL_EXPLAIN_ERROR",
+            "The read gate refused the plan or the query failed plan-time checks",
+        ))
+    };
+    let planned = velesdb_core::velesql::planned_statement(parsed).map_err(|e| explain_error(&e))?;
     let query_type = if planned.is_match_query() {
         "MATCH"
     } else {
         "SELECT"
     };
     let collection = match &planned.dml {
-        Some(velesdb_core::velesql::DmlStatement::SelectEdges(edges)) => edges.collection.clone(),
-        _ => velesdb_core::velesql::collection_target(planned, params)
-            .ok()
-            .flatten()
-            .unwrap_or_default()
-            .to_string(),
+        Some(velesdb_core::velesql::DmlStatement::SelectEdges(edges)) => Some(edges.collection.as_str()),
+        _ => velesdb_core::velesql::collection_target(planned, params).map_err(|e| explain_error(&e))?,
     };
-    (query_type, collection)
+    Ok((query_type, collection.map_or_else(String::new, str::to_string)))
 }
 
 /// Build an EXPLAIN-only response (no execution).
@@ -110,7 +116,10 @@ fn explain_plan_only(
         Ok(plan) => plan,
         Err(resp) => return *resp,
     };
-    let (query_type, collection) = plan_subject(parsed, &req.params);
+    let (query_type, collection) = match plan_subject(parsed, &req.params) {
+        Ok(subject) => subject,
+        Err(resp) => return *resp,
+    };
 
     Json(ExplainResponse {
         query: req.query.clone(),
@@ -167,7 +176,10 @@ fn explain_with_analyze(
         Ok(o) => o,
         Err(resp) => return *resp,
     };
-    let (query_type, collection) = plan_subject(parsed, &req.params);
+    let (query_type, collection) = match plan_subject(parsed, &req.params) {
+        Ok(subject) => subject,
+        Err(resp) => return *resp,
+    };
 
     // Single-sourced from core: steps, features and cost all derive from
     // the executed plan (#2678).

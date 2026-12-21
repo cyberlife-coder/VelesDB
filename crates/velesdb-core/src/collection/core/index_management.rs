@@ -114,6 +114,9 @@ impl Collection {
         }
         drop(indexes);
         drop(payload_storage);
+        if is_new {
+            self.bump_index_generation();
+        }
         #[cfg(test)]
         super::write_hooks::after_index_visible();
 
@@ -166,6 +169,9 @@ impl Collection {
             .write()
             .remove(field_name)
             .is_some();
+        if removed_from_map {
+            self.bump_index_generation();
+        }
         let untracked = self
             .storage
             .config
@@ -589,6 +595,7 @@ impl Collection {
         self.graph
             .property_index_dirty
             .store(true, std::sync::atomic::Ordering::Release);
+        self.bump_index_generation();
         Ok(())
     }
 
@@ -610,6 +617,7 @@ impl Collection {
         self.graph
             .range_index_dirty
             .store(true, std::sync::atomic::Ordering::Release);
+        self.bump_index_generation();
         Ok(())
     }
 
@@ -707,6 +715,7 @@ impl Collection {
             self.graph
                 .property_index_dirty
                 .store(true, std::sync::atomic::Ordering::Release);
+            self.bump_index_generation();
             return Ok(true);
         }
 
@@ -716,6 +725,7 @@ impl Collection {
             self.graph
                 .range_index_dirty
                 .store(true, std::sync::atomic::Ordering::Release);
+            self.bump_index_generation();
         }
         Ok(dropped_range)
     }

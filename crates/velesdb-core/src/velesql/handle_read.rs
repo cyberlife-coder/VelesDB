@@ -79,10 +79,7 @@ pub fn ensure_read_only(query: &Query) -> Result<()> {
 ///
 /// [`ensure_plannable`]'s refusal of what has no read plan.
 pub fn planned_statement(query: &Query) -> Result<&Query> {
-    let planned = match &query.introspection {
-        Some(IntrospectionStatement::Explain(inner)) => inner.as_ref(),
-        _ => query,
-    };
+    let planned = query.explained().unwrap_or(query);
     ensure_plannable(planned)?;
     Ok(planned)
 }
@@ -177,18 +174,18 @@ pub fn scope_to_collection<'q>(query: &'q Query, collection: &str) -> Result<Cow
 /// Whether the statement is `SHOW COLLECTIONS`, under an `EXPLAIN` or not:
 /// a listing of every collection, which no handle answers for.
 fn lists_collections(query: &Query) -> bool {
-    match &query.introspection {
-        Some(IntrospectionStatement::ShowCollections) => true,
-        Some(IntrospectionStatement::Explain(inner)) => lists_collections(inner),
-        _ => false,
-    }
+    let listed = query.explained().unwrap_or(query);
+    matches!(
+        listed.introspection,
+        Some(IntrospectionStatement::ShowCollections)
+    )
 }
 
 /// The name the statement's own `FROM` is written with — nominal on a
 /// handle, which reads its collection whatever it says — or `None` for a
 /// `MATCH`, which names none.
 pub(crate) fn written_name(query: &Query) -> Option<&str> {
-    if let Some(IntrospectionStatement::Explain(inner)) = &query.introspection {
+    if let Some(inner) = query.explained() {
         return written_name(inner);
     }
     if let Some(DmlStatement::SelectEdges(edges)) = &query.dml {

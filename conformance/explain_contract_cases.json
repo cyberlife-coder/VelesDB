@@ -1,5 +1,5 @@
 {
-  "description": "The EXPLAIN contract, one table for every surface (docs/VELESQL_SPEC.md, EXPLAIN). Each engine opens docs and other (dimension 4, points 1..6 with payload {cat, x}, cat 'a' for even ids and 'b' for odd ones, x = id, an edge 1 -> 2 labelled REL in each) and runs each case with its `params` (else `default_params`). `plan` is the outcome of the plan-only API (core explain_query_with_params, REST POST /query/explain, Python Database.explain), `analyze` of EXPLAIN ANALYZE (core explain_analyze_query, REST analyze=true, Python explain_analyze), `text` of running the statement text `EXPLAIN <sql>` (core execute_query, REST /query, WASM executeQuery). Outcomes: ok; syntax (a parse error); write (refused: EXPLAIN plans a read, and ANALYZE never runs a write); nothing (refused: DESCRIBE and SHOW read metadata, there is nothing to plan); unbound (VELES-038, a parameter the statement needs is missing); missing (collection not found: VELES-002, on REST a 404 VELESQL_COLLECTION_NOT_FOUND; a collection the read names does not exist: its FROM, a MATCH target or `@collection`, a SELECT EDGES collection). `actual_rows` is what EXPLAIN ANALYZE reports: the rows the statement returns. `tree_mentions` are collections the plan tree names. After every case, docs still holds its 6 points: no case writes.",
+  "description": "The EXPLAIN contract, one table for every surface (docs/VELESQL_SPEC.md, EXPLAIN). Each engine opens docs and other (dimension 4, points 1..6 with payload {cat, x}, cat 'a' for even ids and 'b' for odd ones, x = id, an edge 1 -> 2 labelled REL in each) and runs each case with its `params` (else `default_params`). `plan` is the outcome of the plan-only API (core explain_query_with_params, REST POST /query/explain, Python Database.explain), `analyze` of EXPLAIN ANALYZE (core explain_analyze_query, REST analyze=true, Python explain_analyze), `text` of running the statement text `EXPLAIN <sql>` (core execute_query, REST /query, WASM executeQuery). Outcomes: ok; syntax (a parse error); write (refused: EXPLAIN plans a read, and ANALYZE never runs a write); nothing (refused: DESCRIBE and SHOW read metadata, there is nothing to plan); unbound (VELES-038, a parameter the statement needs is missing); missing (collection not found: VELES-002, on REST a 404 VELESQL_COLLECTION_NOT_FOUND; a collection the read names does not exist: its FROM, a MATCH target or `@collection`, a SELECT EDGES collection, a JOIN's other side, a set-operation operand, a scalar subquery's FROM). `actual_rows` is what EXPLAIN ANALYZE reports: the rows the statement returns. `tree_mentions` are collections the plan tree names. `wasm_text`, where a case has one, is what the WASM executor answers for `text` instead: it resolves no scalar subquery, so it refuses the statement (refused, an executor refusal with no core code) and its EXPLAIN alike, after the read gate and a missing collection. After every case, docs still holds its 6 points: no case writes.",
   "default_params": {
     "v": [
       1.0,
@@ -144,7 +144,8 @@
       "plan": "ok",
       "analyze": "ok",
       "actual_rows": 1,
-      "text": "ok"
+      "text": "ok",
+      "wasm_text": "refused"
     },
     {
       "name": "join",
@@ -200,6 +201,27 @@
     {
       "name": "select-edges-missing",
       "sql": "SELECT EDGES FROM nowhere",
+      "plan": "missing",
+      "analyze": "missing",
+      "text": "missing"
+    },
+    {
+      "name": "join-missing",
+      "sql": "SELECT * FROM docs JOIN nowhere ON docs.id = nowhere.id LIMIT 4",
+      "plan": "missing",
+      "analyze": "missing",
+      "text": "missing"
+    },
+    {
+      "name": "compound-operand-missing",
+      "sql": "SELECT * FROM docs UNION SELECT * FROM nowhere",
+      "plan": "missing",
+      "analyze": "missing",
+      "text": "missing"
+    },
+    {
+      "name": "subquery-missing",
+      "sql": "SELECT * FROM docs WHERE x = (SELECT MAX(x) FROM nowhere)",
       "plan": "missing",
       "analyze": "missing",
       "text": "missing"

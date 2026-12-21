@@ -32,7 +32,7 @@ const CORE_OPERATIONS: &[&str] = &[
 
 fn rows_json(db: &DatabaseInner, sql: &str) -> Vec<serde_json::Value> {
     let q = Parser::parse(sql).expect("test: parse");
-    explain(db, &q, &Params::new())
+    explain(db, &q)
         .expect("test: explain")
         .iter()
         .map(|r| serde_json::from_str(r.data_json_ref()).expect("test: row json"))
@@ -152,7 +152,7 @@ fn a_write_is_refused_by_cores_contract() {
         "DELETE FROM docs WHERE id = 1",
     ] {
         let q = Parser::parse(sql).expect("test: parse");
-        let err = explain(&db, &q, &Params::new()).expect_err(sql);
+        let err = explain(&db, &q).expect_err(sql);
         assert!(
             format!("{err:?}").contains("EXPLAIN plans a read"),
             "{sql}: {err:?}"
@@ -202,17 +202,14 @@ fn select_edges_is_planned() {
 fn a_read_naming_a_missing_collection_is_not_found() {
     let mut db = DatabaseInner::new();
     db.create_metadata_collection("kg").expect("test: kg");
-    let nowhere = Params::from([("_collection".to_string(), serde_json::json!("nowhere"))]);
+    let nowhere = r#"{"_collection": "nowhere"}"#;
     for (sql, params) in [
-        ("MATCH (a)-[:R]->(b) RETURN a LIMIT 2", &nowhere),
-        (
-            "MATCH (a)-[:R]->(b@nowhere) RETURN a LIMIT 2",
-            &Params::new(),
-        ),
-        ("SELECT EDGES FROM nowhere", &Params::new()),
+        ("MATCH (a)-[:R]->(b) RETURN a LIMIT 2", nowhere),
+        ("MATCH (a)-[:R]->(b@nowhere) RETURN a LIMIT 2", "{}"),
+        ("SELECT EDGES FROM nowhere", "{}"),
     ] {
-        let q = Parser::parse(sql).expect("test: parse");
-        let err = explain(&db, &q, params).expect_err(sql);
+        let explained = format!("EXPLAIN {sql}");
+        let err = crate::velesql_exec::execute(&mut db, &explained, Some(params)).expect_err(sql);
         assert_eq!(err.code(), Some("VELES-002"), "{sql}: {err:?}");
     }
 }

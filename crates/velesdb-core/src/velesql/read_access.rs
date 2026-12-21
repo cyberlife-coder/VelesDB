@@ -12,9 +12,9 @@
 
 use std::collections::HashMap;
 
-use super::ast::{Condition, IntrospectionStatement, Query, SelectStatement};
+use super::ast::{Condition, Query, SelectStatement};
 use super::read_collections::ReadSite;
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 /// How a statement reads a collection: the operation a read gate is asked
 /// about. Core's observer receives it as its `QueryOperationKind`.
@@ -79,7 +79,18 @@ fn has_text_search(condition: &Condition) -> bool {
 }
 
 /// One read a gate decides: the collection, and how it is read.
+///
+/// [`Query::gate_reads`] lists them; a caller reads them and cannot build
+/// one, so a field can be added without breaking anyone:
+///
+/// ```compile_fail
+/// let _ = velesdb_core::velesql::GateRead {
+///     collection: "docs",
+///     access: velesdb_core::velesql::ReadAccess::Select,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GateRead<'q> {
     /// The collection read.
     pub collection: &'q str,
@@ -103,8 +114,8 @@ impl ReadSite<'_> {
 impl Query {
     /// Every read a gate decides for this statement, each `(collection,
     /// access)` once, in first-read order: a top-level `MATCH`'s target when
-    /// its `_collection` parameter names it ([`super::collection_target`]),
-    /// then every site [`Query::read_sites`] lists — the `FROM` of the
+    /// its `_collection` parameter names it ([`fn@super::collection_target`]),
+    /// then every site `Query::read_sites` lists — the `FROM` of the
     /// statement and of each set-operation operand, each `JOIN`'s table,
     /// every scalar subquery's `FROM`, every `@collection`, `SELECT EDGES`,
     /// `DESCRIBE`, and what an `EXPLAIN` carries. `SHOW COLLECTIONS` reads
@@ -125,10 +136,7 @@ impl Query {
                 reads.push(read);
             }
         };
-        let planned = match &self.introspection {
-            Some(IntrospectionStatement::Explain(inner)) => inner,
-            _ => self,
-        };
+        let planned = self.explained().unwrap_or(self);
         if planned.is_match_query() {
             if let Some(target) = super::collection_target(planned, params)? {
                 push(GateRead {
@@ -144,5 +152,48 @@ impl Query {
             });
         }
         Ok(reads)
+    }
+
+    /// Refuses a read that names a collection that does not exist: every
+    /// collection [`Self::gate_reads`] lists — a `FROM`, a `JOIN`'s side, a
+    /// set-operation operand, a scalar subquery's `FROM`, a `MATCH` target
+    /// or `@collection`, a `SELECT EDGES` collection — must be one `exists`
+    /// knows. The one rule an engine answers a missing collection by, before
+    /// it plans or reads a row: core's `Database` and the WASM executor each
+    /// say only which collections they hold.
+    ///
+    /// # Errors
+    ///
+    /// [`Self::gate_reads`]'s error, then [`Error::CollectionNotFound`]
+    /// (`VELES-002`) naming the first read, in first-read order, that
+    /// `exists` does not know.
+    ///
+    /// ```
+    /// use std::collections::HashMap;
+    /// use velesdb_core::velesql::Parser;
+    ///
+    /// let params = HashMap::new();
+    /// let held = |read: &velesdb_core::velesql::GateRead<'_>| read.collection == "docs";
+    /// for sql in [
+    ///     "SELECT * FROM docs JOIN nowhere ON docs.id = nowhere.id",
+    ///     "SELECT * FROM docs UNION SELECT * FROM nowhere",
+    ///     "EXPLAIN SELECT * FROM docs WHERE x = (SELECT MAX(x) FROM nowhere)",
+    /// ] {
+    ///     let read = Parser::parse(sql).expect("parses");
+    ///     let refused = read.ensure_reads_exist(&params, held).expect_err(sql);
+    ///     assert_eq!(refused.code(), "VELES-002", "{sql}");
+    /// }
+    /// let read = Parser::parse("SELECT * FROM docs").expect("parses");
+    /// assert!(read.ensure_reads_exist(&params, held).is_ok());
+    /// ```
+    pub fn ensure_reads_exist(
+        &self,
+        params: &HashMap<String, serde_json::Value>,
+        exists: impl Fn(&GateRead<'_>) -> bool,
+    ) -> Result<()> {
+        match self.gate_reads(params)?.iter().find(|read| !exists(read)) {
+            Some(missing) => Err(Error::CollectionNotFound(missing.collection.to_string())),
+            None => Ok(()),
+        }
     }
 }

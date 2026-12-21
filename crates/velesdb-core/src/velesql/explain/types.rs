@@ -172,7 +172,19 @@ pub struct JoinPlanNode {
 
 /// A set-operation operand's plan: how its rows combine with the rows
 /// before it, the collection it reads, and its own plan.
+///
+/// The planner builds it; a caller reads it and cannot build one, so a
+/// field can be added without breaking anyone:
+///
+/// ```compile_fail
+/// let _ = velesdb_core::velesql::SetOperationPlan {
+///     operator: String::new(),
+///     collection: String::new(),
+///     operand: unimplemented!(),
+/// };
+/// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SetOperationPlan {
     /// The operator as written: `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`.
     pub operator: String,
@@ -353,9 +365,9 @@ pub struct ActualStats {
     pub edges_traversed: u64,
     /// Filter strategy the executor actually ran, recorded at the dispatch
     /// site itself — so this cannot drift from execution the way a re-derived
-    /// estimate could. Present for single SELECTs that went through the
-    /// filtered vector-search dispatch; `None` for MATCH, compound queries, and
-    /// arms where the pre/post-filter notion does not apply.
+    /// estimate could. When it is present is the rule of
+    /// `executed_filter_strategy` in `docs/VELESQL_SPEC.md` (EXPLAIN ANALYZE,
+    /// `actual_stats`), stated once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executed_filter_strategy: Option<FilterStrategy>,
 }

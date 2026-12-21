@@ -61,6 +61,8 @@ pub mod distinct_evaluator;
 mod distinct_evaluator_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod explain_tests;
+#[cfg(test)]
+mod explain_read_shape_tests;
 mod graph_pattern;
 #[cfg(test)]
 mod graph_pattern_tests;
@@ -120,6 +122,8 @@ mod read_access;
 pub use read_access::{GateRead, ReadAccess};
 mod read_collections;
 pub(crate) use read_collections::ReadSite;
+mod show_collections;
+pub use show_collections::show_collections_row;
 mod score_context;
 mod set_operation;
 mod side_qualifier;

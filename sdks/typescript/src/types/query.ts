@@ -68,8 +68,9 @@ export interface ActualStats {
    */
   traversalCountersApproximate?: boolean;
   /**
-   * Filter strategy the executor actually ran (`executed_filter_strategy`),
-   * present for single SELECTs that went through filtered vector search.
+   * Filter strategy the executor actually ran (`executed_filter_strategy`).
+   * When it is present is the rule of that field in `docs/VELESQL_SPEC.md`
+   * (EXPLAIN ANALYZE, `actual_stats`), stated once.
    */
   executedFilterStrategy?: string | null;
 }

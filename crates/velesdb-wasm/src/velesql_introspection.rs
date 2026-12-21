@@ -1,7 +1,8 @@
 //! Introspection dispatch for the WASM VelesQL executor (S4-13).
 //!
 //! Supports:
-//! - `SHOW COLLECTIONS` → one row per collection `(name, type, dimension)`
+//! - `SHOW COLLECTIONS` → one row per collection, core's `(name, type)`
+//!   ([`velesdb_core::velesql::show_collections_row`])
 //! - `DESCRIBE COLLECTION <name>` → `(name, type, dimension, metric)`
 //! - `EXPLAIN <query>` → synthetic plan emitted as one row per logical step.
 
@@ -11,18 +12,16 @@ use crate::database::DatabaseInner;
 use crate::exec_error::ExecError;
 use crate::velesql_explain;
 use crate::velesql_result::QueryResultRow;
-use crate::velesql_value::Params;
 
 /// Executes an introspection statement and returns its row set.
 pub(crate) fn execute(
     db: &DatabaseInner,
     stmt: &IntrospectionStatement,
-    params: &Params,
 ) -> Result<Vec<QueryResultRow>, ExecError> {
     match stmt {
         IntrospectionStatement::ShowCollections => show_collections(db),
         IntrospectionStatement::DescribeCollection(s) => describe_collection(db, s),
-        IntrospectionStatement::Explain(q) => velesql_explain::explain(db, q, params),
+        IntrospectionStatement::Explain(q) => velesql_explain::explain(db, q),
         // Defensive: `IntrospectionStatement` is `#[non_exhaustive]`.
         _ => Err(ExecError::refused(format!(
             "Unsupported introspection variant in WASM: {stmt:?}"
@@ -30,19 +29,19 @@ pub(crate) fn execute(
     }
 }
 
-/// `SHOW COLLECTIONS` — one synthetic row per registered collection.
+/// `SHOW COLLECTIONS` — one synthetic row per registered collection, core's
+/// row: its name and type. `SHOW COLLECTIONS` reads no collection, so the
+/// read gate is asked nothing, and the row carries nothing a read of the
+/// collection answers (its dimension is `DESCRIBE COLLECTION`'s, a gated
+/// read): a caller the gate denies learns no more than core tells it.
 fn show_collections(db: &DatabaseInner) -> Result<Vec<QueryResultRow>, ExecError> {
-    let mut rows = Vec::new();
-    for (name, dim, is_metadata) in db.collection_summaries() {
-        let kind = if is_metadata { "metadata" } else { "vector" };
-        let payload = serde_json::json!({
-            "name": name,
-            "type": kind,
-            "dimension": dim,
-        });
-        rows.push(QueryResultRow::synthetic(payload)?);
-    }
-    Ok(rows)
+    db.collection_summaries()
+        .into_iter()
+        .map(|(name, _, is_metadata)| {
+            let kind = if is_metadata { "metadata" } else { "vector" };
+            QueryResultRow::synthetic(velesdb_core::velesql::show_collections_row(&name, kind))
+        })
+        .collect()
 }
 
 /// `DESCRIBE COLLECTION <name>` — a single synthetic row with metadata.

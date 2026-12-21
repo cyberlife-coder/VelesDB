@@ -2688,7 +2688,16 @@ on each surface runs it.
 | `EXPLAIN <read>` given to the API | the read it carries is planned (one level is unwrapped) | runs that read | syntax error (`EXPLAIN EXPLAIN`) |
 | INSERT, UPSERT, UPDATE, DELETE, INSERT/DELETE EDGE, CREATE, DROP, TRUNCATE, ALTER, CREATE/DROP INDEX, ANALYZE, FLUSH, TRAIN | refused: `EXPLAIN plans a read` | refused, nothing runs | syntax error |
 | DESCRIBE, SHOW | refused: `nothing to plan` | refused | syntax error |
-| A read naming a collection that does not exist (its `FROM`, a JOIN's, a MATCH's `_collection` or `@collection`, a SELECT EDGES collection) | refused: collection not found (`VELES-002`; REST answers 404 `VELESQL_COLLECTION_NOT_FOUND`) | refused, the same way | refused, the same way |
+| A read naming a collection that does not exist (its `FROM`, a JOIN's other side, a set-operation operand, a scalar subquery's `FROM`, a MATCH's `_collection` or `@collection`, a SELECT EDGES collection) | refused: collection not found (`VELES-002`; REST answers 404 `VELESQL_COLLECTION_NOT_FOUND`) | refused, the same way | refused, the same way |
+
+Every engine answers a missing collection by one rule
+(`Query::ensure_reads_exist`): each collection the statement's read gate is
+asked about must exist. A collection handle (Python `Collection.explain`)
+reads its own collection only, so a read naming any other one, existing or
+not, is refused at the handle's boundary first, with `VELES-010`. The WASM
+executor resolves no scalar subquery: it refuses a statement holding one, and
+its `EXPLAIN`, with the same refusal (`wasm_text` in the table) — it plans
+nothing it would refuse to run.
 
 Why writes are refused rather than planned: a write has no read plan, so a
 plan of it would describe nothing that runs, and EXPLAIN ANALYZE runs the
@@ -2707,10 +2716,8 @@ chooses. `EXPLAIN ANALYZE` returns that same plan and, beside it in
 `actual_stats`, what ran: `actual_rows` is the number of rows the statement
 returns (after `LIMIT`), and `executed_filter_strategy` names the filter
 strategy the executor actually used (for example the exact pre-filter scan),
-which can differ from the plan's estimated `filter_strategy`. It is reported
-whenever a filtered vector search ran — a single SELECT whose NEAR has a
-filter — at every collection size, and absent when none ran (see
-`actual_stats` below).
+which can differ from the plan's estimated `filter_strategy`. When it is
+reported is stated once, in `actual_stats` below.
 
 Read access: EXPLAIN is a read of every collection the plan names, so it
 passes the same read gate as the statement: a denied read refuses the plan
@@ -2718,11 +2725,16 @@ before any statistics are looked up.
 
 Plan cache: running a SELECT caches its plan, and `cache_hit` says whether
 EXPLAIN found the plan there. A plan-only EXPLAIN caches nothing, nor does a
-MATCH or an aggregation; EXPLAIN ANALYZE of a SELECT runs it, and that run
-caches its plan as any run does. Execution never reads the cache: every run
+MATCH or an aggregation, nor a statement holding a scalar subquery — neither
+as written nor as its resolution rewrites it: its plan depends on values its
+run resolves, so EXPLAIN of it is always a miss. EXPLAIN ANALYZE of a SELECT
+runs it, and that run caches its plan as any run does. Execution never reads the cache: every run
 plans its statement. A plan is
 cached under what it depends on: the statement as the planner reads it, the
-schema, and the write and analyze generations of the collections it reads.
+schema, and the write, index and analyze generations of the collections it
+reads — `CREATE INDEX` and `DROP INDEX`, through VelesQL or a collection's
+API, move the index generation, so the next plan reads the index set the
+collection has.
 A parameter is no part of a plan, except the `_collection` that names the
 collection a MATCH reads: two `_collection` values are two plans. The name a
 collection handle keeps for the `FROM` it scoped onto its collection is no
@@ -2841,7 +2853,7 @@ The result includes the estimated plan (identical to `EXPLAIN`) plus:
 | `nodes_visited` | u64 | For MATCH queries, an approximate (best-effort, lower-bound) graph-traversal node count (start nodes examined + nodes reached by following edges); 0 for non-MATCH queries |
 | `edges_traversed` | u64 | For MATCH queries, an approximate (best-effort, lower-bound) count of edges followed during traversal; 0 for non-MATCH queries |
 | `traversal_counters_approximate` | bool | `true` when `nodes_visited` / `edges_traversed` are strategy-dependent approximations (a lower bound), not exact measured counts; `false` for non-graph queries where both counters are 0. |
-| `executed_filter_strategy` | string \| absent | The filter strategy the executor **actually ran**, recorded at the dispatch site itself: `"pre-filtering (high selectivity)"` (the index search restricted to the bitmap of the rows the filter's secondary indexes match), `"pre-filtering (exact, brute-force scan)"` (the rows of that bitmap scored exactly, no index search: the bitmap is that small), `"post-filtering (low selectivity)"` (the index search, the filter checked on its candidates), or `"filter-first (exact scan of the rows the filter passes)"` — the filter evaluated on every row, only the rows it passes scored, which runs when the cost model finds that cheaper than an index search (a small collection, a selective filter) and when a filtered search's index answers fall short of its `LIMIT`. Present exactly when a single SELECT ran one of these four filtered vector searches, at every collection size. **Omitted** when none ran: a SELECT without `NEAR`, a `NEAR` without a filter, a `NEAR` whose rows an `ORDER BY` reads by scanning them in order rather than by a filtered search, a MATCH, a compound query (several SELECTs, no single strategy). Unlike the plan's `filter_strategy` (an estimate), this is ground truth: comparing the two surfaces plan/execution divergence. |
+| `executed_filter_strategy` | string \| absent | The filter strategy the executor **actually ran**, recorded at the dispatch site itself: `"pre-filtering (high selectivity)"` (the index search restricted to the bitmap of the rows the filter's secondary indexes match), `"pre-filtering (exact, brute-force scan)"` (the rows of that bitmap scored exactly, no index search: the bitmap is that small), `"post-filtering (low selectivity)"` (the index search, the filter checked on its candidates), or `"filter-first (exact scan of the rows the filter passes)"` — the filter evaluated on every row, only the rows it passes scored, which runs when the cost model finds that cheaper than an index search (a small collection, a selective filter) and when a filtered search's index answers fall short of its `LIMIT`. **The rule** (every surface's field links here): present exactly when a single SELECT ran a vector search whose rows a predicate decides — a metadata filter, the anchors of a graph `MATCH` predicate (the anchors are the bitmap), a `similarity()` threshold the index search ranks (its candidates post-filtered), and the base read of a JOIN, whose `NEAR` is post-filtered by a `WHERE` the joined rows answer — at every collection size, an empty one included. **Omitted** when none ran: a SELECT without `NEAR` or with an exact `similarity()` scan, a `NEAR` without a filter, a `NEAR` fused with a text `MATCH` and no other filter (the `MATCH` boosts the fusion, it filters nothing), an aggregation (a `NEAR` ranks nothing there, no vector search runs), a `NEAR` whose rows an `ORDER BY` reads by scanning them in order rather than by a filtered search, a MATCH, a compound query (several SELECTs, no single strategy). Unlike the plan's `filter_strategy` (an estimate), this is ground truth: comparing the two surfaces plan/execution divergence. |
 
 > **Note:** `nodes_visited` / `edges_traversed` are an **approximate, best-effort
 > lower bound** on the graph traversal across all MATCH strategies — not exact
@@ -3349,6 +3361,16 @@ and no returned row carries sparse vectors. A `vector` the statement binds is al
 collection's dimension: an empty one is refused with `VELES-004`, on a graph
 as on a vector collection — only a row without the column is a row without a
 vector.
+
+The rows a write returns are a read of them, which the read gate decides as a
+`SELECT` of the target — asked before the statement runs. A caller it allows
+gets the rows. A caller it denies, or narrows with a scope (the rows written
+are not narrowed), still has the statement run, and gets one row,
+`{"affected_count": N}`: the number of rows written, never a row, and never an
+error once the write is done. An observer that fails refuses the statement
+before anything is written. A `DELETE` returns no row. The WASM executor
+returns a write's count rather than its rows, and withholds a `DELETE`'s count
+from a caller the gate denies, as core returns none.
 
 ### INSERT EDGE (v3.3+)
 

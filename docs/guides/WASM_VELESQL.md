@@ -66,11 +66,16 @@ console.log(r.kind, r.rowCount, r.rowsJson);  // rows 1 [{"title":"world"}]
 to a server plan, and it follows core's EXPLAIN contract
 ([VELESQL_SPEC.md](../VELESQL_SPEC.md), EXPLAIN): it plans a read — a SELECT,
 every operand of a compound query, a MATCH, a SELECT EDGES — and the grammar
-admits nothing else after `EXPLAIN`. It answers as the read it explains would:
-a registered observer that refuses the read refuses its plan, and a collection
-the read names that does not exist — a `FROM` or a `JOIN`'s, a MATCH's
+admits nothing else after `EXPLAIN`. It is admitted as the read it explains
+is — `executeQuery` has one admission for both, so it plans nothing it would
+refuse to run: a registered observer that refuses the read refuses its plan, a
+collection the read names that does not exist — a `FROM`, a `JOIN`'s other
+side, a set-operation operand, a scalar subquery's `FROM`, a MATCH's
 `_collection` or `@collection`, a `SELECT EDGES` collection — is `Collection
-'…' not found` (`VELES-002`), not a plan:
+'…' not found` (`VELES-002`, core's rule, `Query::ensure_reads_exist`), and a
+statement this executor does not run (a scalar subquery, which it does not
+resolve; a `timeout_ms`; `TRAIN`) is refused with the run's own refusal, not
+a plan:
 
 ```javascript
 const plan = db.executeQuery('EXPLAIN SELECT title FROM docs WHERE views > 10', null);
@@ -92,7 +97,9 @@ A `MATCH` reads one graph: the `_collection` param, else the default `graph`
 `MATCH` without a target: `VELES-010`, `MATCH query requires a target
 collection`. As in core, the points of the collection with that name
 are its nodes (payload as properties, `_labels` as labels), and its edges come
-from `INSERT EDGE`. The walk is core's:
+from `INSERT EDGE`, which, as core's, joins two nodes of the collection — a
+point of it or a node `INSERT NODE` wrote — and refuses an endpoint that is
+neither with `VELES-022`. The walk is core's:
 
 - a pattern node needs **every** label it lists, a relationship **any** type it
   lists (`[:A|B]`);
@@ -141,13 +148,25 @@ target and `@collection`s, the read an `EXPLAIN` carries — through core's
 `Query::gate_reads`, the walk core's own gate uses. A collection handle from
 `getCollection` asks the observer registered when it was handed out, about
 its collection, before every read it answers: `search`, and the `len`,
-`is_empty` and `dimension` properties. A write asks the read gate nothing, so a
-delete reports what it removed to a caller the gate denies reads: the
-handle's `remove` whether the id was there, `removePoints` how many ids were,
-`removeEdge` whether the edge was. Core does the same under an observer that
-denies reads and allows writes — a collection's `delete_counted` counts the
-ids that existed, `DELETE EDGE` returns `deleted` — and only VelesQL `DELETE`
-returns no row; WASM has no write hook to ask instead.
+`is_empty` and `dimension` properties. A handle's write asks the read gate
+nothing, so a delete reports what it removed to a caller the gate denies
+reads: the handle's `remove` whether the id was there, `removePoints` how many
+ids were, `removeEdge` whether the edge was. Core does the same under an
+observer that denies reads and allows writes — a collection's
+`delete_counted` counts the ids that existed, `DELETE EDGE` returns
+`deleted`. A VelesQL write follows core's DML results
+([VELESQL_SPEC.md](../VELESQL_SPEC.md), DML): what it returns is a read of
+what it wrote, which the gate decides before it runs. `UPDATE`, `INSERT` and
+`UPSERT` return their count (`rowCount`), which core returns a caller the gate
+denies too (`{"affected_count": N}`); a `DELETE`, which returns no row in
+core, runs and withholds its count from such a caller — `rowCount` 0, and a
+`message` saying the count is withheld. A write of another dimension is
+refused with `VELES-004` naming the collection's dimension, to a caller the
+gate denies reads as to any other: a caller who may write a collection may
+learn the shape of what it writes. `SHOW COLLECTIONS` answers core's row,
+`{"name", "type"}`, and asks the gate nothing, as core: it reads no
+collection, so it carries nothing a read answers — a collection's dimension
+is `DESCRIBE COLLECTION`'s, a gated read.
 
 Each `bindings` node id is its exact decimal string, as REST `/match` sends it
 (a JSON number rounds a `u64` past 2^53). `projected` keeps core's VelesQL row

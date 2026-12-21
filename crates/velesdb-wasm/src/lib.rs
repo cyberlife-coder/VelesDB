@@ -262,6 +262,10 @@ mod point_id_wire_tests;
 #[path = "explain_contract_tests.rs"]
 mod explain_contract_tests;
 
+#[cfg(test)]
+#[path = "velesql_exec_read_gate_dml_tests.rs"]
+mod velesql_exec_read_gate_dml_tests;
+
 // Host-only: compares the read gate with a real core `Database`, which needs
 // core's `persistence` feature (see `quantization_parity_tests` below).
 #[cfg(all(test, not(target_arch = "wasm32")))]

@@ -3,8 +3,10 @@
 //! Extracted from `query_engine.rs` to keep that module focused on
 //! query dispatch, plan caching, and SELECT execution.
 
+use crate::observer::QueryOperationKind;
 use crate::{Result, SearchResult};
 
+use super::query_engine::RawGateOutcome;
 use super::Database;
 
 impl Database {
@@ -33,8 +35,11 @@ impl Database {
                 crate::velesql::bind_insert_row(&stmt.columns, row, params)?.into_point(column)
             })
             .collect::<Result<Vec<_>>>()?;
+        let readable = self.written_rows_readable(&stmt.table)?;
         // An INSERT states its rows: what one does not carry is not stored.
-        Self::write_and_read(&collection, points, |rows| collection.upsert(rows))
+        Self::write_and_read(&collection, points, readable, |rows| {
+            collection.upsert(rows)
+        })
     }
 
     /// Executes an UPDATE statement: rewrites the rows its WHERE selects
@@ -60,6 +65,7 @@ impl Database {
             .transpose()?
             .map(|bound| Self::build_dml_filter("UPDATE", &bound))
             .transpose()?;
+        let readable = self.written_rows_readable(&stmt.table)?;
         let config = collection.config();
         let column = config.vector_column();
         let updated_points = collection
@@ -70,9 +76,24 @@ impl Database {
         // The rows were read, and a read returns no sparse vectors: written
         // back, they keep the ones they store (`Collection::write_back`),
         // where an upsert would drop them.
-        Self::write_and_read(&collection, updated_points, |rows| {
+        Self::write_and_read(&collection, updated_points, readable, |rows| {
             collection.write_back(rows)
         })
+    }
+
+    /// Whether a write may return the rows it wrote: they are a read of its
+    /// target, so the read gate decides them — asked before the write runs,
+    /// so a caller it refuses is answered without an error after the commit.
+    /// Only an unscoped allow returns the rows; a denial, or a scope (the
+    /// rows written are not narrowed by it), returns the affected count.
+    ///
+    /// # Errors
+    ///
+    /// The observer's own failure, or a scope it cannot express: before any
+    /// row is written.
+    fn written_rows_readable(&self, table: &str) -> Result<bool> {
+        let outcome = self.read_gate_raw(table, QueryOperationKind::Select, None, None)?;
+        Ok(matches!(outcome, RawGateOutcome::Allow))
     }
 
     /// Writes a statement's rows with `write` — `Collection::upsert` or
@@ -88,11 +109,26 @@ impl Database {
     /// times as it is finally stored; and every row returned carries no
     /// sparse vectors (`get` reads none). A statement with no row writes
     /// nothing.
+    ///
+    /// When the rows are not `readable` ([`Self::written_rows_readable`]),
+    /// the statement still writes, and returns one metadata-only row,
+    /// `{"affected_count": N}`, the number of rows it wrote: no row it
+    /// wrote, and no error once it has written.
     fn write_and_read(
         collection: &crate::collection::Collection,
         points: Vec<crate::Point>,
+        readable: bool,
         write: impl FnOnce(Vec<crate::Point>) -> Result<()>,
     ) -> Result<Vec<SearchResult>> {
+        if !readable {
+            let affected = points.len();
+            if affected > 0 {
+                write(points)?;
+            }
+            let payload = serde_json::json!({ "affected_count": affected });
+            let result = SearchResult::new(crate::Point::metadata_only(0, payload), 0.0);
+            return Ok(vec![result]);
+        }
         if points.is_empty() {
             return Ok(Vec::new());
         }

@@ -599,30 +599,6 @@ fn no_graph_to_read(name: String, params: &Params) -> ExecError {
     velesdb_core::Error::Query(velesdb_core::velesql::MATCH_TARGET_MISSING.to_string()).into()
 }
 
-/// What a MATCH resolves before it reads a row, as [`match_candidates`]
-/// resolves it: each collection an `@collection` annotation names, then the
-/// one its `_collection` names (`VELES-002` for one that does not exist). A
-/// MATCH that names no collection resolves none: `EXPLAIN` plans it, as
-/// core's does, where its read refuses it for want of a target.
-///
-/// # Errors
-///
-/// Core's `CollectionNotFound` (`VELES-002`), and core's `QueryParameter`
-/// (`VELES-038`) for a `_collection` that is not a collection name.
-pub(crate) fn resolve_match_reads(
-    db: &DatabaseInner,
-    query: &Query,
-    params: &Params,
-) -> Result<(), ExecError> {
-    if let Some(clause) = &query.match_clause {
-        Annotations::resolve(db, clause)?;
-    }
-    if velesdb_core::velesql::collection_param(params)?.is_some() {
-        inferred_graph_store(db, params)?;
-    }
-    Ok(())
-}
-
 /// Graph store a MATCH reads when nothing names one.
 pub(crate) const DEFAULT_GRAPH: &str = "graph";
 

@@ -23,6 +23,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   calling `velesdb-wasm` gets `Result<usize, JsValue>` from `dimension()`
   in place of `usize`.
 
+- **BREAKING (core, REST, Python, WASM): a write returns the rows it wrote
+  only to a caller who may read them** (core, every surface, 2026-12-19).
+  `UPDATE`, `INSERT` and `UPSERT` return the rows they leave stored, which
+  is a read of them, but no read gate was asked: under an observer that
+  denied reads and allowed writes, `UPDATE docs SET y = 1 WHERE x > 2`
+  returned every matched row's payload. It was so in 8.2.0. After, as
+  `docs/VELESQL_SPEC.md` (DML, Which rows DML reads and writes) states: the
+  read gate is asked about the target, as a `SELECT`, before the statement
+  runs; an unscoped allow returns the rows, and a denial or a scope runs the
+  statement and returns one row, `{"affected_count": N}` — never a row
+  written, never an error after the commit; an observer that fails refuses
+  the statement before anything is written. WASM, whose writes return a
+  count, withholds a `DELETE`'s count from a caller the gate denies
+  (`rowCount` 0, a message saying so), as core's `DELETE` returns no row.
+  Migration: a caller whose observer denies or scopes reads of a collection
+  it writes reads `affected_count` from the one row returned, or reads the
+  rows back where its policy allows.
+
+- **BREAKING (WASM): `SHOW COLLECTIONS` answers core's row, and `INSERT
+  EDGE` refuses an endpoint that is no node** (WASM, 2026-12-19). WASM's
+  `SHOW COLLECTIONS` row carried each collection's `dimension`, a read the
+  gate decides elsewhere, without asking it; and VelesQL `INSERT EDGE`
+  stored an edge whose source or target was no node, which core and the
+  WASM `addEdge` refuse. It was so in 8.2.0. After: the row is core's
+  (`velesql::show_collections_row`, additive), `{"name", "type"}`, and
+  `INSERT EDGE` refuses a missing endpoint with `VELES-022`, as core.
+  Migration: read a collection's dimension with `DESCRIBE COLLECTION`;
+  write the nodes (`INSERT` into the collection, or `INSERT NODE`) before
+  the edges that join them.
+
 - **An `EXPLAIN` of a `UNION` / `UNION ALL` / `INTERSECT` / `EXCEPT` plans
   every operand** (core, REST, Python, WASM, 2026-12-18). The plan showed
   the first operand only, so `EXPLAIN SELECT * FROM docs UNION SELECT *
@@ -59,12 +89,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plan`; a plan binds no parameter (a missing one is not an error, an extra
   one is ignored) while EXPLAIN ANALYZE binds what the statement needs
   (`VELES-038`); `actual_rows` is the rows the statement returns. REST's
-  `query_type` and `collection` name the planned read. Plain EXPLAIN shows
-  the planned path; EXPLAIN ANALYZE reports what ran beside it
-  (`executed_filter_strategy`). Migration: run a write, `DESCRIBE` or
-  `SHOW` through the query entry point (`execute_query`, REST `/query`,
-  `Database.execute_query`, `executeQuery`) instead of EXPLAIN; a caller
-  that relied on EXPLAIN ANALYZE to perform a write performs it there.
+  `query_type` and `collection` name the planned read. A read naming a
+  collection that does not exist anywhere in it — a JOIN's other side, a
+  set-operation operand and a scalar subquery's `FROM` included — is
+  refused with `VELES-002` by the plan, by EXPLAIN ANALYZE and by the
+  statement text on every surface, through one core rule
+  (`Query::ensure_reads_exist`, additive), where the plan used to name a
+  collection it could not read. WASM admits an `EXPLAIN` as it admits the
+  read (one admission), so it plans nothing it refuses to run: a scalar
+  subquery, which it does not resolve, is refused in the plan as in the
+  run. Plain EXPLAIN shows the planned path; EXPLAIN ANALYZE reports what
+  ran beside it (`executed_filter_strategy`). Migration: run a write,
+  `DESCRIBE` or `SHOW` through the query entry point (`execute_query`, REST
+  `/query`, `Database.execute_query`, `executeQuery`) instead of EXPLAIN; a
+  caller that relied on EXPLAIN ANALYZE to perform a write performs it
+  there; a WASM caller planning a statement with a scalar subquery runs the
+  subquery first and passes its value as a parameter.
 
 - **BREAKING (Python): `Collection.explain` and `GraphCollection.explain`
   return `Database.explain`'s plan, and take `params`** (python,
@@ -1987,6 +2027,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file. Anything else is now a usage error (exit 2).
 
 ### Fixed
+
+- **The plan cache keys a plan by the index set it reads, caches no
+  statement holding a subquery, and keeps a value under a map key named
+  `from_alias`** (core, REST, Python, 2026-12-19). A plan stayed cached
+  after `CREATE INDEX` or `DROP INDEX`, so `EXPLAIN` answered a hit with a
+  plan that ignored, or still read, the index; a statement holding a scalar
+  subquery was cached, as written and as its resolution rewrote it, though
+  its plan depends on values its run resolves; and the key dropped every
+  map entry named `from_alias`, so two `NEAR_FUSED` statements differing
+  only in a fusion parameter of that name shared one key. After: each
+  collection carries an index generation that creating or dropping an
+  index moves, on every path (VelesQL and the collection API), and the key
+  reads it; a statement with a subquery is never cached, so `EXPLAIN` of it
+  is a miss; only the names the statement's `FROM`s go by are cleared from
+  the keyed statement. Tests in `tests/plan_cache_contract.rs`.
+
+- **`executed_filter_strategy` is reported for every filtered vector search
+  that ran** (core, REST, Python, 2026-12-19). `EXPLAIN ANALYZE` reported
+  none for a `NEAR` beside a graph `MATCH` predicate, for an indexed
+  `similarity()` threshold beside a metadata filter, and for the base read
+  of a JOIN whose `WHERE` the joined rows answer, though each ran one.
+  After: the anchored search reports the exact anchor scan or the
+  restricted index search (and its filter-first fallback), the threshold
+  search reports post-filtering, and the JOIN reports post-filtering when
+  its base `NEAR` ran unfiltered. The rule is stated once, in
+  `docs/VELESQL_SPEC.md` (EXPLAIN ANALYZE, `actual_stats`), which the REST
+  schema, the OpenAPI document and the TypeScript type link to; a test runs
+  every statement shape at sizes 0 to 5000.
 
 - **Docs: the plan cache guide says what the cache does** (core docs,
   2026-12-18). `docs/guides/CORE_QUERY_PLAN_CACHE.md` and the guides index

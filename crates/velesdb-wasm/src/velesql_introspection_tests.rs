@@ -1,6 +1,5 @@
 use super::*;
 use crate::database::DatabaseInner;
-use crate::velesql_value::Params;
 use velesdb_core::velesql::Parser;
 
 fn parse_intro(sql: &str) -> IntrospectionStatement {
@@ -11,7 +10,7 @@ fn parse_intro(sql: &str) -> IntrospectionStatement {
 #[test]
 fn test_show_collections_empty() {
     let db = DatabaseInner::new();
-    let rows = execute(&db, &parse_intro("SHOW COLLECTIONS"), &Params::new()).expect("test: show");
+    let rows = execute(&db, &parse_intro("SHOW COLLECTIONS")).expect("test: show");
     assert!(rows.is_empty());
 }
 
@@ -21,7 +20,7 @@ fn test_show_collections_lists_types() {
     db.create_metadata_collection("meta").expect("test: meta");
     db.create_collection("vecs", 4, "cosine")
         .expect("test: vecs");
-    let rows = execute(&db, &parse_intro("SHOW COLLECTIONS"), &Params::new()).expect("test: show");
+    let rows = execute(&db, &parse_intro("SHOW COLLECTIONS")).expect("test: show");
     assert_eq!(rows.len(), 2);
     let json: Vec<serde_json::Value> = rows
         .iter()
@@ -43,7 +42,6 @@ fn test_describe_collection_vector() {
     let rows = execute(
         &db,
         &parse_intro("DESCRIBE COLLECTION vecs"),
-        &Params::new(),
     )
     .expect("test: describe");
     assert_eq!(rows.len(), 1);
@@ -61,7 +59,6 @@ fn test_describe_missing_collection_errors() {
     let err = execute(
         &db,
         &parse_intro("DESCRIBE COLLECTION ghost"),
-        &Params::new(),
     );
     assert!(err.is_err());
 }
@@ -73,7 +70,6 @@ fn test_explain_returns_plan_rows() {
     let rows = execute(
         &db,
         &parse_intro("EXPLAIN SELECT * FROM docs LIMIT 10"),
-        &Params::new(),
     )
     .expect("test: explain");
     assert!(!rows.is_empty());

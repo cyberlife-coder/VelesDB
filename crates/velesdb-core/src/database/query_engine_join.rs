@@ -79,6 +79,26 @@ impl<'a> JoinedRead<'a> {
     }
 }
 
+/// A WHERE the joined rows answer judges the candidates of the base read's
+/// `NEAR` once it has searched: post-filtering, what `EXPLAIN ANALYZE`
+/// reports as ran (`executed_filter_strategy`), unless the base read ran a
+/// filtered search of its own and recorded it.
+fn record_post_join_filtering(
+    base: &crate::velesql::Query,
+    post_join_filters: &[crate::velesql::Condition],
+    ctx: &crate::guardrails::QueryContext,
+) {
+    let near = base
+        .select
+        .where_clause
+        .as_ref()
+        .is_some_and(crate::velesql::Condition::has_vector_search);
+    if near && !post_join_filters.is_empty() && ctx.executed_filter_strategy().is_none() {
+        ctx.executed_strategy_slot()
+            .record(crate::velesql::FilterStrategy::PostFilter);
+    }
+}
+
 impl Database {
     /// Runs one operand against its base collection under the statement's output window.
     pub(super) fn execute_select_operand(
@@ -185,6 +205,7 @@ impl Database {
             let base_len = base.rows.len();
             let joined = self.join_base_rows(base.rows, &plan)?;
             if fetch.is_enough(base_len, joined.len()) {
+                record_post_join_filtering(&query, &post_join_filters, ctx);
                 return Ok(ScoredSelect {
                     rows: joined,
                     source: base.source,

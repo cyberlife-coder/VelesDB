@@ -478,8 +478,9 @@ pub(crate) struct QueryState {
 /// `flush()`).
 ///
 /// Concern cluster **generations** of `Collection` (R1.1, EPIC #1384). These
-/// are lock-free atomics; grouping them changes no synchronization.
-#[derive(Clone)]
+/// are lock-free atomics; grouping them changes no synchronization. Each
+/// starts at 0 when the collection is opened (`Default`).
+#[derive(Clone, Default)]
 pub(crate) struct GenerationCounters {
     /// Monotonic write generation counter (CACHE-01).
     ///
@@ -497,6 +498,14 @@ pub(crate) struct GenerationCounters {
     ///
     /// Stored behind `Arc` for the same reason as `write_generation`.
     pub(crate) analyze_generation: Arc<std::sync::atomic::AtomicU64>,
+
+    /// Monotonic index generation counter: incremented whenever the set of
+    /// indexes a plan reads changes — a secondary index created or dropped
+    /// (`CREATE INDEX` / `DROP INDEX`, `create_index`,
+    /// `drop_secondary_index`), a graph property or range index created or
+    /// dropped. Threaded into the compiled plan cache key so that a plan
+    /// built on one index set is never served for another.
+    pub(crate) index_generation: Arc<std::sync::atomic::AtomicU64>,
 
     /// Tracks inserts since the last HNSW index save (Issue #423 Component 3).
     ///
@@ -879,6 +888,23 @@ impl Collection {
     pub(crate) fn bump_analyze_generation(&self) {
         self.generations
             .analyze_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Returns the current index generation counter: how many times the
+    /// collection's index set has changed since it was opened.
+    #[must_use]
+    pub(crate) fn index_generation(&self) -> u64 {
+        self.generations
+            .index_generation
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Bumps the index generation counter: the index set a plan reads has
+    /// changed. `Relaxed`, as [`Self::bump_analyze_generation`].
+    pub(crate) fn bump_index_generation(&self) {
+        self.generations
+            .index_generation
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
