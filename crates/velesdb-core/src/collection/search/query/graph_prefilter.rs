@@ -21,11 +21,12 @@
 
 use super::where_eval::GraphMatchEvalCache;
 use crate::collection::search::index_read::IndexRead;
+use crate::collection::search::live::Nearest;
 use crate::collection::search::query::QuerySearchOptions;
 use crate::collection::types::Collection;
 use crate::error::Result;
 use crate::point::SearchResult;
-use crate::velesql::{Condition, GraphMatchPredicate};
+use crate::velesql::{Condition, FilterStrategy, GraphMatchPredicate};
 use std::collections::HashSet;
 
 /// How many anchor ids are hydrated per `get` batch on the unranked path.
@@ -154,6 +155,16 @@ impl Collection {
         limit: usize,
         opts: &QuerySearchOptions,
     ) -> Result<Vec<SearchResult>> {
+        // The anchors are the read's prefilter bitmap
+        // (`executed_filter_strategy`): scored exactly while few — none
+        // answers the read with no row — else the index search restricted
+        // to them, which records its own fallback to the filter-first scan.
+        let exact = !anchors_use_bitmap(anchor_ids.len());
+        opts.record_executed_strategy(if exact {
+            FilterStrategy::PreFilterExact
+        } else {
+            FilterStrategy::PreFilter
+        });
         if anchor_ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -161,7 +172,7 @@ impl Collection {
         // Both branches read the options: the exact one scores every anchor,
         // which meets any quality, and still refuses a `perfect` over the cap.
         let read = self.index_read(opts)?;
-        if !anchors_use_bitmap(anchor_ids.len()) {
+        if exact {
             return Ok(self.score_anchors_exact(
                 vector,
                 anchor_ids,
@@ -170,11 +181,15 @@ impl Collection {
                 metric.higher_is_better(),
             ));
         }
-        self.search_anchors_bitmap(vector, anchor_ids, filter, limit, metric, read)
+        let want =
+            Nearest::rows(vector, metric, limit).recording(opts.executed_strategy_probe.as_deref());
+        let bitmap = self.anchor_bitmap(anchor_ids, filter);
+        self.read_anchor_bitmap(want, &bitmap, filter, read)
     }
 
     /// Bitmap-filtered HNSW search over a large anchor set (adaptive retry
     /// in `search_with_quality_and_bitmap` compensates the post-hoc filter).
+    #[cfg(test)]
     pub(in crate::collection::search) fn search_anchors_bitmap(
         &self,
         vector: &[f32],
@@ -184,9 +199,20 @@ impl Collection {
         metric: crate::distance::DistanceMetric,
         read: IndexRead,
     ) -> Result<Vec<SearchResult>> {
+        let bitmap = self.anchor_bitmap(anchor_ids, metadata_filter);
+        let want = Nearest::rows(vector, metric, limit);
+        self.read_anchor_bitmap(want, &bitmap, metadata_filter, read)
+    }
+
+    /// The anchors as a bitmap, narrowed by what `metadata_filter`'s
+    /// secondary indexes match.
+    fn anchor_bitmap(
+        &self,
+        anchor_ids: &HashSet<u64>,
+        metadata_filter: Option<&crate::filter::Filter>,
+    ) -> roaring::RoaringBitmap {
         let indexed = metadata_filter.and_then(|filter| self.build_prefilter_bitmap(filter));
-        let bitmap = Self::bitmap_for_anchors(anchor_ids.iter().copied(), indexed.as_ref());
-        self.read_anchor_bitmap(vector, &bitmap, metadata_filter, limit, metric, read)
+        Self::bitmap_for_anchors(anchor_ids.iter().copied(), indexed.as_ref())
     }
 
     pub(super) fn ordered_anchors(
@@ -232,25 +258,20 @@ impl Collection {
         read: IndexRead,
     ) -> Result<Vec<crate::scored_result::ScoredResult>> {
         let bitmap = Self::bitmap_for_anchors(ids.iter().copied(), anchors.indexed.as_ref());
-        self.read_anchor_bitmap(
-            vector,
-            &bitmap,
-            anchors.filter.as_ref(),
-            limit,
-            metric,
-            read,
-        )
+        let want = Nearest::rows(vector, metric, limit);
+        self.read_anchor_bitmap(want, &bitmap, anchors.filter.as_ref(), read)
     }
 
+    /// `want`'s nearest anchors: the index search restricted to `bitmap`,
+    /// each candidate judged by the anchors and `metadata_filter`.
     fn read_anchor_bitmap<T: super::super::live::LiveHit>(
         &self,
-        vector: &[f32],
+        want: Nearest<'_>,
         bitmap: &roaring::RoaringBitmap,
         metadata_filter: Option<&crate::filter::Filter>,
-        limit: usize,
-        metric: crate::DistanceMetric,
         read: IndexRead,
     ) -> Result<Vec<T>> {
+        let (vector, metric, limit) = (want.query, want.metric, want.k);
         // Residual (non-indexed) metadata conditions are applied after the
         // fetch — oversample for them; pure graph prefilters need no slack.
         let candidates_k = metadata_filter
@@ -275,16 +296,11 @@ impl Collection {
             u32::try_from(id).is_ok_and(|id| bitmap.contains(id))
                 && metadata_filter.is_none_or(|filter| filter.matches_point(id, payload))
         };
-        self.nearest_live_where(
-            &crate::collection::search::live::Nearest::judging(vector, metric, limit, candidates_k)
-                .within(bitmap),
-            accept,
-            |n| {
-                self.search_merging_pending(vector, n, metric, restriction, |m| {
-                    read.nearest(&self.storage.index, vector, m, Some(bitmap))
-                })
-            },
-        )
+        self.nearest_live_where(&want.asking(candidates_k).within(bitmap), accept, |n| {
+            self.search_merging_pending(vector, n, metric, restriction, |m| {
+                read.nearest(&self.storage.index, vector, m, Some(bitmap))
+            })
+        })
     }
 
     /// Exact anchored scoring: hydrates every anchor, applies the metadata

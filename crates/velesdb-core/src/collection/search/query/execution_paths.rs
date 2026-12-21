@@ -660,7 +660,9 @@ impl Collection {
     /// The search grows until it holds `execution_limit` passing rows, the
     /// collection is exhausted, or — ranked by the threshold itself — its
     /// farthest candidate fails it: a fixed window of nearest points let a
-    /// selective filter leave rows out.
+    /// selective filter leave rows out. It runs the index search and judges
+    /// its candidates by the thresholds and the metadata filter: EXPLAIN
+    /// ANALYZE reports post-filtering.
     #[allow(clippy::too_many_arguments)] // All arguments come from dispatch_vector_query.
     fn dispatch_similarity_query(
         &self,
@@ -675,6 +677,7 @@ impl Collection {
         let (_, sim_vector, sim_op, sim_threshold) = sim;
         let ranking_vector = search_vector.unwrap_or(sim_vector);
         let higher_is_better = self.storage.config.read().metric.higher_is_better();
+        search_opts.record_executed_strategy(crate::velesql::FilterStrategy::PostFilter);
         fill_similarity_window(
             self.vector_count(),
             execution_limit,

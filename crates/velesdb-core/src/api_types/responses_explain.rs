@@ -80,10 +80,9 @@ pub struct ActualStatsResponse {
     /// approximations (a lower bound), not exact measured counts. Always `false`
     /// for non-graph queries, where both counters are 0.
     pub traversal_counters_approximate: bool,
-    /// Filter strategy the executor actually ran, recorded at the dispatch
-    /// site (see `FilterStrategy::as_str`). Present for single SELECTs that
-    /// went through the filtered vector-search dispatch; absent for MATCH,
-    /// compound queries, and arms where pre/post-filter does not apply.
+    /// Filter strategy the executor actually ran (`FilterStrategy::as_str`).
+    /// When it is present is the rule of `executed_filter_strategy` in
+    /// `docs/VELESQL_SPEC.md` (EXPLAIN ANALYZE, `actual_stats`), stated once.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable))]
     pub executed_filter_strategy: Option<String>,

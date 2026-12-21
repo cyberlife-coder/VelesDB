@@ -2003,6 +2003,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is a miss; only the names the statement's `FROM`s go by are cleared from
   the keyed statement. Tests in `tests/plan_cache_contract.rs`.
 
+- **`executed_filter_strategy` is reported for every filtered vector search
+  that ran** (core, REST, Python, 2026-12-21). `EXPLAIN ANALYZE` reported
+  none for a `NEAR` beside a graph `MATCH` predicate, for an indexed
+  `similarity()` threshold beside a metadata filter, and for the base read
+  of a JOIN whose `WHERE` the joined rows answer, though each ran one.
+  After: the anchored search reports the exact anchor scan or the
+  restricted index search (and its filter-first fallback), the threshold
+  search reports post-filtering, and the JOIN reports post-filtering when
+  its base `NEAR` ran unfiltered. The rule is stated once, in
+  `docs/VELESQL_SPEC.md` (EXPLAIN ANALYZE, `actual_stats`), which the REST
+  schema, the OpenAPI document and the TypeScript type link to; a test runs
+  every statement shape at sizes 0 to 5000.
+
 - **Docs: the plan cache guide says what the cache does** (core docs,
   2026-12-18). `docs/guides/CORE_QUERY_PLAN_CACHE.md` and the guides index
   said repeated queries skip parsing and planning, and that `cache_hit:

@@ -365,9 +365,9 @@ pub struct ActualStats {
     pub edges_traversed: u64,
     /// Filter strategy the executor actually ran, recorded at the dispatch
     /// site itself — so this cannot drift from execution the way a re-derived
-    /// estimate could. Present for single SELECTs that went through the
-    /// filtered vector-search dispatch; `None` for MATCH, compound queries, and
-    /// arms where the pre/post-filter notion does not apply.
+    /// estimate could. When it is present is the rule of
+    /// `executed_filter_strategy` in `docs/VELESQL_SPEC.md` (EXPLAIN ANALYZE,
+    /// `actual_stats`), stated once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executed_filter_strategy: Option<FilterStrategy>,
 }
