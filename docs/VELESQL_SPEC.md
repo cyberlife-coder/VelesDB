@@ -2688,7 +2688,16 @@ on each surface runs it.
 | `EXPLAIN <read>` given to the API | the read it carries is planned (one level is unwrapped) | runs that read | syntax error (`EXPLAIN EXPLAIN`) |
 | INSERT, UPSERT, UPDATE, DELETE, INSERT/DELETE EDGE, CREATE, DROP, TRUNCATE, ALTER, CREATE/DROP INDEX, ANALYZE, FLUSH, TRAIN | refused: `EXPLAIN plans a read` | refused, nothing runs | syntax error |
 | DESCRIBE, SHOW | refused: `nothing to plan` | refused | syntax error |
-| A read naming a collection that does not exist (its `FROM`, a JOIN's, a MATCH's `_collection` or `@collection`, a SELECT EDGES collection) | refused: collection not found (`VELES-002`; REST answers 404 `VELESQL_COLLECTION_NOT_FOUND`) | refused, the same way | refused, the same way |
+| A read naming a collection that does not exist (its `FROM`, a JOIN's other side, a set-operation operand, a scalar subquery's `FROM`, a MATCH's `_collection` or `@collection`, a SELECT EDGES collection) | refused: collection not found (`VELES-002`; REST answers 404 `VELESQL_COLLECTION_NOT_FOUND`) | refused, the same way | refused, the same way |
+
+Every engine answers a missing collection by one rule
+(`Query::ensure_reads_exist`): each collection the statement's read gate is
+asked about must exist. A collection handle (Python `Collection.explain`)
+reads its own collection only, so a read naming any other one, existing or
+not, is refused at the handle's boundary first, with `VELES-010`. The WASM
+executor resolves no scalar subquery: it refuses a statement holding one, and
+its `EXPLAIN`, with the same refusal (`wasm_text` in the table) — it plans
+nothing it would refuse to run.
 
 Why writes are refused rather than planned: a write has no read plan, so a
 plan of it would describe nothing that runs, and EXPLAIN ANALYZE runs the

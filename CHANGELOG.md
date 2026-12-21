@@ -59,12 +59,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plan`; a plan binds no parameter (a missing one is not an error, an extra
   one is ignored) while EXPLAIN ANALYZE binds what the statement needs
   (`VELES-038`); `actual_rows` is the rows the statement returns. REST's
-  `query_type` and `collection` name the planned read. Plain EXPLAIN shows
-  the planned path; EXPLAIN ANALYZE reports what ran beside it
-  (`executed_filter_strategy`). Migration: run a write, `DESCRIBE` or
-  `SHOW` through the query entry point (`execute_query`, REST `/query`,
-  `Database.execute_query`, `executeQuery`) instead of EXPLAIN; a caller
-  that relied on EXPLAIN ANALYZE to perform a write performs it there.
+  `query_type` and `collection` name the planned read. A read naming a
+  collection that does not exist anywhere in it — a JOIN's other side, a
+  set-operation operand and a scalar subquery's `FROM` included — is
+  refused with `VELES-002` by the plan, by EXPLAIN ANALYZE and by the
+  statement text on every surface, through one core rule
+  (`Query::ensure_reads_exist`, additive), where the plan used to name a
+  collection it could not read. WASM admits an `EXPLAIN` as it admits the
+  read (one admission), so it plans nothing it refuses to run: a scalar
+  subquery, which it does not resolve, is refused in the plan as in the
+  run. Plain EXPLAIN shows the planned path; EXPLAIN ANALYZE reports what
+  ran beside it (`executed_filter_strategy`). Migration: run a write,
+  `DESCRIBE` or `SHOW` through the query entry point (`execute_query`, REST
+  `/query`, `Database.execute_query`, `executeQuery`) instead of EXPLAIN; a
+  caller that relied on EXPLAIN ANALYZE to perform a write performs it
+  there; a WASM caller planning a statement with a scalar subquery runs the
+  subquery first and passes its value as a parameter.
 
 - **BREAKING (Python): `Collection.explain` and `GraphCollection.explain`
   return `Database.explain`'s plan, and take `params`** (python,

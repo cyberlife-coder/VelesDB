@@ -17,9 +17,9 @@ use crate::velesql::{Query, QueryPlan};
 type Params = HashMap<String, serde_json::Value>;
 
 /// `query` as the planner reads it: a top-level `MATCH` with no `FROM` of
-/// its own reads the collection `params` names under `_collection`
-/// ([`crate::velesql::collection_param`]), written into its `FROM` — the
-/// statement a collection handle scopes onto that collection
+/// its own reads the collection it targets ([`crate::velesql::collection_target`],
+/// the `_collection` of `params`), written into its `FROM` — the statement a
+/// collection handle scopes onto that collection
 /// ([`crate::velesql::scope_to_collection`]). Borrowed when nothing is
 /// written.
 ///
@@ -29,13 +29,13 @@ fn plan_subject<'q>(query: &'q Query, params: &Params) -> Cow<'q, Query> {
     if !query.select.from.is_empty() || !query.is_match_query() {
         return Cow::Borrowed(query);
     }
-    match crate::velesql::collection_param(params) {
+    match crate::velesql::collection_target(query, params) {
         Ok(Some(name)) => {
             let mut subject = query.clone();
             subject.select.from = name.to_string();
             Cow::Owned(subject)
         }
-        _ => Cow::Borrowed(query),
+        Ok(None) | Err(_) => Cow::Borrowed(query),
     }
 }
 

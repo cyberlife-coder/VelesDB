@@ -317,14 +317,15 @@ impl Database {
     ///
     /// Returns an error if the query is invalid, is no read
     /// ([`crate::velesql::ensure_plannable`]) or the read gate refuses it,
-    /// and [`Error::CollectionNotFound`] when a collection the plan reads —
-    /// its `FROM`, a JOIN's other side, a set-operation operand, a `MATCH`
-    /// target or `@collection`, a `SELECT EDGES` collection — does not
-    /// exist. A scalar subquery is a read of its own, run before the
-    /// statement is planned: a plan-only `EXPLAIN` neither runs it nor
-    /// resolves its collection. A `MATCH` that names no target is planned
-    /// — there is none to resolve — where the read refuses it for want of
-    /// one.
+    /// and [`Error::CollectionNotFound`] when a collection the read names —
+    /// its `FROM`, a JOIN's other side, a set-operation operand, a scalar
+    /// subquery's `FROM`, a `MATCH` target or `@collection`, a `SELECT
+    /// EDGES` collection — does not exist
+    /// ([`crate::velesql::Query::ensure_reads_exist`]). A plan-only
+    /// `EXPLAIN` runs no scalar subquery, and refuses one that reads no
+    /// collection as its run would. A `MATCH` that names no target is
+    /// planned — there is none to resolve — where the read refuses it for
+    /// want of one.
     pub fn explain_query(
         &self,
         query: &crate::velesql::Query,
@@ -801,10 +802,10 @@ impl Database {
             })
     }
 
-    /// Resolves every collection the plan of `query` reads, as the read
-    /// would before its first row — the ones the plan-only gate decides
-    /// ([`Self::authorize_unscoped_statement`]); a scalar subquery is not
-    /// among them.
+    /// Refuses a plan of a read naming a collection that does not exist —
+    /// any collection the read gate decides for it, scalar subqueries
+    /// included ([`Query::ensure_reads_exist`], the one rule the WASM
+    /// executor answers by too).
     ///
     /// # Errors
     ///
@@ -814,20 +815,9 @@ impl Database {
         query: &crate::velesql::Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<()> {
-        if query.is_match_query() {
-            if let Some(name) = crate::velesql::collection_target(query, params)? {
-                self.resolve_collection(name)?;
-            }
-            return self.match_sources(query.match_clause.as_ref()).map(drop);
-        }
-        if let Some(DmlStatement::SelectEdges(stmt)) = &query.dml {
-            return self.resolve_collection(&stmt.collection).map(drop);
-        }
-        // A statement that is not a read names no `FROM`.
-        for name in Self::select_sources(query).filter(|name| !name.is_empty()) {
-            self.resolve_collection(name)?;
-        }
-        Ok(())
+        query.ensure_reads_exist(params, |read| {
+            self.resolve_collection(read.collection).is_ok()
+        })
     }
 
     /// The collections `clause`'s `@collection` annotations name, resolved

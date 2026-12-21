@@ -11,18 +11,16 @@ use crate::database::DatabaseInner;
 use crate::exec_error::ExecError;
 use crate::velesql_explain;
 use crate::velesql_result::QueryResultRow;
-use crate::velesql_value::Params;
 
 /// Executes an introspection statement and returns its row set.
 pub(crate) fn execute(
     db: &DatabaseInner,
     stmt: &IntrospectionStatement,
-    params: &Params,
 ) -> Result<Vec<QueryResultRow>, ExecError> {
     match stmt {
         IntrospectionStatement::ShowCollections => show_collections(db),
         IntrospectionStatement::DescribeCollection(s) => describe_collection(db, s),
-        IntrospectionStatement::Explain(q) => velesql_explain::explain(db, q, params),
+        IntrospectionStatement::Explain(q) => velesql_explain::explain(db, q),
         // Defensive: `IntrospectionStatement` is `#[non_exhaustive]`.
         _ => Err(ExecError::refused(format!(
             "Unsupported introspection variant in WASM: {stmt:?}"

@@ -66,11 +66,16 @@ console.log(r.kind, r.rowCount, r.rowsJson);  // rows 1 [{"title":"world"}]
 to a server plan, and it follows core's EXPLAIN contract
 ([VELESQL_SPEC.md](../VELESQL_SPEC.md), EXPLAIN): it plans a read — a SELECT,
 every operand of a compound query, a MATCH, a SELECT EDGES — and the grammar
-admits nothing else after `EXPLAIN`. It answers as the read it explains would:
-a registered observer that refuses the read refuses its plan, and a collection
-the read names that does not exist — a `FROM` or a `JOIN`'s, a MATCH's
+admits nothing else after `EXPLAIN`. It is admitted as the read it explains
+is — `executeQuery` has one admission for both, so it plans nothing it would
+refuse to run: a registered observer that refuses the read refuses its plan, a
+collection the read names that does not exist — a `FROM`, a `JOIN`'s other
+side, a set-operation operand, a scalar subquery's `FROM`, a MATCH's
 `_collection` or `@collection`, a `SELECT EDGES` collection — is `Collection
-'…' not found` (`VELES-002`), not a plan:
+'…' not found` (`VELES-002`, core's rule, `Query::ensure_reads_exist`), and a
+statement this executor does not run (a scalar subquery, which it does not
+resolve; a `timeout_ms`; `TRAIN`) is refused with the run's own refusal, not
+a plan:
 
 ```javascript
 const plan = db.executeQuery('EXPLAIN SELECT title FROM docs WHERE views > 10', null);

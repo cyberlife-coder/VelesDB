@@ -212,11 +212,11 @@ fn test_explain_query_names_a_missing_select_edges_collection() {
 }
 
 /// A scalar subquery is a read of its own, run before the statement that
-/// carries it is planned: a plan-only `EXPLAIN` neither runs it nor
-/// resolves its collection — it only asks the gate about that collection,
-/// as about every collection the statement reads. The read runs it.
+/// carries it is planned: a plan-only `EXPLAIN` does not run it, but
+/// refuses it when its collection does not exist, as the read does
+/// (`Query::ensure_reads_exist`, every collection the gate decides).
 #[test]
-fn test_explain_query_leaves_a_scalar_subquery_to_the_read() {
+fn test_explain_query_refuses_a_scalar_subquery_reading_no_collection() {
     let dir = tempdir().unwrap();
     let db = Database::open(dir.path()).unwrap();
     db.create_collection("plans", 4, DistanceMetric::Cosine)
@@ -225,8 +225,8 @@ fn test_explain_query_leaves_a_scalar_subquery_to_the_read() {
     let query =
         Parser::parse("SELECT * FROM plans WHERE price > (SELECT AVG(price) FROM nope)").unwrap();
 
-    db.explain_query(&query)
-        .expect("the plan of the outer read");
+    let planned = db.explain_query(&query).expect_err("the plan refuses it");
+    assert!(matches!(&planned, crate::Error::CollectionNotFound(name) if name == "nope"));
     let err = db
         .execute_query(&query, &std::collections::HashMap::new())
         .expect_err("the read runs the subquery");

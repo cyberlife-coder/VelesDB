@@ -45,7 +45,7 @@
 //! refuses is refused here too rather than answered with a result core never
 //! produces (`rejected_cases` in `conformance/velesql_executor_cases.json`).
 
-use velesdb_core::velesql::{DmlStatement, Parser, Query, QueryValidator};
+use velesdb_core::velesql::{DmlStatement, Parser, Query, QueryValidator, ReadAccess};
 
 use crate::database::DatabaseInner;
 use crate::exec_error::ExecError;
@@ -68,13 +68,7 @@ pub(crate) fn execute(
 ) -> Result<QueryResult, ExecError> {
     let parsed = Parser::parse(sql).map_err(velesdb_core::Error::from)?;
     let params = parse_params(params_json)?;
-
-    QueryValidator::validate(&parsed).map_err(velesdb_core::Error::from)?;
-    reject_unsupported_top_level(&parsed)?;
-    // The read gate, asked about every read the statement makes before any
-    // collection is looked up (audit F-5.4, #1392): the executors below
-    // read past it.
-    db.check_statement_access(&parsed, &params)?;
+    admit(db, &parsed, &params)?;
 
     let kind = classify_query(&parsed);
     match dispatch(db, &parsed, &params)? {
@@ -112,7 +106,7 @@ fn dispatch(
         return velesql_ddl::execute(db, ddl).map(DispatchOutcome::Rows);
     }
     if let Some(intro) = &query.introspection {
-        return velesql_introspection::execute(db, intro, params).map(DispatchOutcome::Rows);
+        return velesql_introspection::execute(db, intro).map(DispatchOutcome::Rows);
     }
     if let Some(admin) = &query.admin {
         velesql_admin::execute(db, admin)?;
@@ -155,6 +149,42 @@ fn mutate(db: &mut DatabaseInner, dml: &DmlStatement, params: &Params) -> Result
             "Unsupported DML variant in WASM: {dml:?}"
         ))),
     }
+}
+
+/// Whether the executor runs `query`, decided before anything runs — the one
+/// admission every statement passes, the read an `EXPLAIN` carries with it
+/// (each step below reads it through the `EXPLAIN`), so `EXPLAIN` plans
+/// nothing the executor would refuse to run:
+///
+/// 1. core's semantic validation ([`QueryValidator`]);
+/// 2. the features this executor does not run ([`reject_unsupported_top_level`]);
+/// 3. the read gate, asked about every read the statement makes before any
+///    collection is looked up (audit F-5.4, #1392): the executors below read
+///    past it;
+/// 4. core's rule for a read naming a collection that does not exist
+///    ([`Query::ensure_reads_exist`], `VELES-002`), after the gate, so a
+///    refused caller learns nothing about which collections exist;
+/// 5. a scalar subquery, which this executor does not resolve.
+///
+/// # Errors
+///
+/// The first refusal, in that order.
+fn admit(db: &DatabaseInner, query: &Query, params: &Params) -> Result<(), ExecError> {
+    QueryValidator::validate(query).map_err(velesdb_core::Error::from)?;
+    reject_unsupported_top_level(query)?;
+    db.check_statement_access(query, params)?;
+    query.ensure_reads_exist(params, |read| {
+        db.contains(read.collection)
+            || (read.access == ReadAccess::GraphTraversal
+                && db.get_graph_store(read.collection).is_some())
+    })?;
+    if query.has_subquery() {
+        return Err(ExecError::refused(
+            "scalar subqueries are not supported by the WASM executor: run the subquery \
+             first and pass its value as a parameter",
+        ));
+    }
+    Ok(())
 }
 
 /// Rejects top-level features that the executor cannot handle yet.
