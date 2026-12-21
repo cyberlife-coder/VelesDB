@@ -230,6 +230,25 @@ impl Database {
         None
     }
 
+    /// Returns the index generation of a named collection, if it exists: how
+    /// many times its index set — the secondary indexes a plan reads, the
+    /// graph property and range indexes — changed since it was opened.
+    /// Threaded into the compiled plan cache key beside
+    /// [`Self::collection_write_generation`].
+    #[must_use]
+    pub(crate) fn collection_index_generation(&self, name: &str) -> Option<u64> {
+        if let Some(vc) = self.vector_colls.read().get(name) {
+            return Some(vc.inner.index_generation());
+        }
+        if let Some(gc) = self.graph_colls.read().get(name) {
+            return Some(gc.inner.index_generation());
+        }
+        if let Some(mc) = self.metadata_colls.read().get(name) {
+            return Some(mc.inner.index_generation());
+        }
+        None
+    }
+
     /// Returns the set of payload field names covered by a secondary index
     /// for the named collection (issue #607). Empty set when the collection
     /// has no indexes or does not exist.

@@ -479,7 +479,7 @@ pub(crate) struct QueryState {
 ///
 /// Concern cluster **generations** of `Collection` (R1.1, EPIC #1384). These
 /// are lock-free atomics; grouping them changes no synchronization.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct GenerationCounters {
     /// Monotonic write generation counter (CACHE-01).
     ///
@@ -497,6 +497,8 @@ pub(crate) struct GenerationCounters {
     ///
     /// Stored behind `Arc` for the same reason as `write_generation`.
     pub(crate) analyze_generation: Arc<std::sync::atomic::AtomicU64>,
+    /// Monotonic index generation (plan cache key): bumped by every index create or drop.
+    pub(crate) index_generation: Arc<std::sync::atomic::AtomicU64>,
 
     /// Tracks inserts since the last HNSW index save (Issue #423 Component 3).
     ///

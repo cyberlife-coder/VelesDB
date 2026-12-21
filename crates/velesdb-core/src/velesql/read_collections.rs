@@ -137,6 +137,27 @@ impl Query {
         names
     }
 
+    /// Whether this statement holds a scalar subquery anywhere — its
+    /// `WHERE`, `HAVING`, a set-operation operand, a write's `WHERE` or
+    /// values, a graph clause, the read an `EXPLAIN` carries: a value the
+    /// statement only knows once it runs.
+    ///
+    /// ```
+    /// use velesdb_core::velesql::Parser;
+    ///
+    /// let has = |sql| Parser::parse(sql).expect("parses").has_subquery();
+    /// assert!(has("SELECT * FROM docs WHERE x = (SELECT MAX(x) FROM other)"));
+    /// assert!(has("EXPLAIN SELECT * FROM docs WHERE x = (SELECT MAX(x) FROM other)"));
+    /// assert!(has("SELECT * FROM docs UNION SELECT * FROM other WHERE x = (SELECT MIN(x) FROM docs)"));
+    /// assert!(!has("SELECT * FROM docs JOIN other ON docs.id = other.id"));
+    /// ```
+    #[must_use]
+    pub fn has_subquery(&self) -> bool {
+        self.read_sites()
+            .iter()
+            .any(|site| matches!(site, ReadSite::Subquery { .. }))
+    }
+
     /// Every read this statement makes, in order (module docs).
     #[must_use]
     pub(crate) fn read_sites(&self) -> Vec<ReadSite<'_>> {

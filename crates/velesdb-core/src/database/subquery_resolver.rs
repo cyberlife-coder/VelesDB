@@ -287,7 +287,13 @@ impl Database {
         // The gated variants share the enclosing statement's memo (issue
         // #2588): a subquery on the outer statement's own collection replays
         // its decision instead of consulting the observer twice.
-        let results = self.execute_query_gated(inner, params, None, decisions)?;
+        let results = self.execute_query_gated(
+            inner,
+            params,
+            None,
+            decisions,
+            super::query_engine::PlanCaching::Skip,
+        )?;
         scalar_from_rows(&results, &column)
     }
 }

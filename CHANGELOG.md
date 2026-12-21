@@ -1988,6 +1988,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The plan cache keys a plan by the index set it reads, caches no
+  statement holding a subquery, and keeps a value under a map key named
+  `from_alias`** (core, REST, Python, 2026-12-21). A plan stayed cached
+  after `CREATE INDEX` or `DROP INDEX`, so `EXPLAIN` answered a hit with a
+  plan that ignored, or still read, the index; a statement holding a scalar
+  subquery was cached, as written and as its resolution rewrote it, though
+  its plan depends on values its run resolves; and the key dropped every
+  map entry named `from_alias`, so two `NEAR_FUSED` statements differing
+  only in a fusion parameter of that name shared one key. After: each
+  collection carries an index generation that creating or dropping an
+  index moves, on every path (VelesQL and the collection API), and the key
+  reads it; a statement with a subquery is never cached, so `EXPLAIN` of it
+  is a miss; only the names the statement's `FROM`s go by are cleared from
+  the keyed statement. Tests in `tests/plan_cache_contract.rs`.
+
 - **Docs: the plan cache guide says what the cache does** (core docs,
   2026-12-18). `docs/guides/CORE_QUERY_PLAN_CACHE.md` and the guides index
   said repeated queries skip parsing and planning, and that `cache_hit:

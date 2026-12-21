@@ -17,7 +17,9 @@ Moved out of `crates/velesdb-core/README.md` to keep that file under the
 - **Filled by execution.** A SELECT run through `Database::execute_query`
   (EXPLAIN ANALYZE of a SELECT runs one too) stores the plan of the statement
   it ran when its key holds none. A MATCH, an aggregation, a write and a
-  plan-only `EXPLAIN` store nothing.
+  plan-only `EXPLAIN` store nothing, and neither does a statement holding a
+  scalar subquery, as written or as its resolution rewrites it: its plan
+  depends on values its run resolves, so `EXPLAIN` of it is always a miss.
 - **Read by `EXPLAIN`.** `Database::explain_query` and
   `explain_query_with_params` (REST `POST /query/explain`, Python
   `Database.explain`) look the plan up under its key: found, they return the
@@ -26,14 +28,18 @@ Moved out of `crates/velesdb-core/README.md` to keep that file under the
 - **Always on.** Every `Database` instance has a cache: 1,000 entries in L1
   and 10,000 in L2. No configuration.
 - **Generation-keyed.** Each collection carries a monotonic write generation,
-  which its inserts, updates and deletes (points and edges) increment, and an
+  which its inserts, updates and deletes (points and edges) increment, an
+  index generation, which `CREATE INDEX` and `DROP INDEX` increment (through
+  VelesQL or the collection's API: `create_index`, `create_property_index`,
+  `create_range_index`, `drop_secondary_index`, `drop_index`), and an
   analyze generation, which `ANALYZE` increments; the database carries a
   schema version, which creating or dropping a collection increments. They are part of the key, so after a
   write the old entry is never found again (it stays until the LRU evicts
   it): there is no invalidation call to make.
 - **One read, one plan.** A plan is keyed by what it depends on: the
   statement as the planner reads it, the schema version, and the generations
-  of the collections it reads. Parameters are not part of it (a plan binds
+  of the collections it reads — the index set among them, so the plan after
+  an index is created or dropped reads the indexes the collection has. Parameters are not part of it (a plan binds
   none), except the `_collection` that names the collection a `MATCH` reads,
   which is planned on that collection's statistics. The name a collection
   handle keeps for the `FROM` it scoped onto its collection is not part of
@@ -86,9 +92,11 @@ the same counters (`velesdb_plan_cache_hits_total`,
 
 Each collection also keeps a parse cache of 256 entries (`velesql::QueryCache`,
 CLOCK eviction): its `execute_query_str` takes a VelesQL string, and a string
-it parsed before is not parsed again — a hit needs the same text. The
-`Database` query entry points and the bindings take a parsed statement or
-parse the text themselves, so they do not go through it.
+it parsed before is not parsed again — a hit needs the same text.
+`AgentMemory`'s `query_semantic`, `query_episodic` and `query_procedural` run
+their VelesQL through it. The `Database` query entry points and the bindings'
+collection and database query methods take a parsed statement or parse the
+text themselves, so they do not go through it.
 
 ## Types and methods
 

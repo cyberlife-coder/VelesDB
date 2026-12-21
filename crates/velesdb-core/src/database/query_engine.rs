@@ -27,14 +27,44 @@ pub(crate) enum RawGateOutcome {
     Scope(AccessScope),
 }
 
-/// What a statement says that no plan reads, left out of its key: the names
-/// its `FROM` and JOIN sides go by (`SelectStatement::from_alias`). A
-/// collection handle scopes a statement onto its collection and keeps the
-/// name its `FROM` was written with as such a name
-/// ([`crate::velesql::scope_to_collection`]); the read is the database's
-/// read of that collection all the same, and so is its plan. A column the
-/// statement qualifies with a name stays in its text, and in the key.
-const UNPLANNED_FIELDS: &[&str] = &["from_alias"];
+/// `query` without the names its `FROM`s go by (`SelectStatement::from_alias`),
+/// which no plan reads: a collection handle scopes a statement onto its
+/// collection and keeps the name its `FROM` was written with as such a name
+/// ([`crate::velesql::scope_to_collection`]) — on the statement and on each
+/// set-operation operand, and on the read an `EXPLAIN` carries — and the
+/// read is the database's read of that collection all the same, and so is
+/// its plan. Cleared on the AST, field by field, so a value the statement
+/// carries under a map key of the same name (a fusion parameter) stays in
+/// the key. A column the statement qualifies with a name stays in its text.
+fn without_from_aliases(query: &Query) -> Query {
+    let mut keyed = query.clone();
+    clear_from_aliases(&mut keyed);
+    keyed
+}
+
+fn clear_from_aliases(query: &mut Query) {
+    if let Some(IntrospectionStatement::Explain(inner)) = query.introspection.as_mut() {
+        clear_from_aliases(inner);
+    }
+    query.select.from_alias.clear();
+    for (_, operand) in query.compound.iter_mut().flat_map(|c| &mut c.operations) {
+        operand.from_alias.clear();
+    }
+}
+
+/// Whether a run stores its statement's plan in the compiled plan cache
+/// (CACHE-02). A statement is cached as it is written, and only when its
+/// plan depends on nothing resolved at run time. A statement with a scalar
+/// subquery never plans as written: it runs as its resolution writes it,
+/// which caches nothing, or is refused before it plans (V010); nor does a
+/// subquery run to resolve one cache anything.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PlanCaching {
+    /// Cache the plan on a miss: a statement run as the caller wrote it.
+    Store,
+    /// Cache nothing: a statement resolved from a subquery, or a subquery.
+    Skip,
+}
 
 /// Statement type classification for dispatch routing.
 enum StatementType<'a> {
@@ -154,9 +184,8 @@ impl Database {
     /// This is required because `FusionConfig::params` and
     /// `TrainStatement::params` are `HashMap`-backed; `serde_json` serialises
     /// them in hash-order, which is non-deterministic across invocations.
-    ///
-    /// The fields no plan reads ([`UNPLANNED_FIELDS`]) are left out, so two
-    /// statements that differ in them alone are one key.
+    /// Every key stays: what no plan reads is cleared on the AST before it
+    /// is serialised ([`without_from_aliases`]), never by a key's name.
     fn canonical_json(value: serde_json::Value) -> serde_json::Value {
         match value {
             serde_json::Value::Object(map) => {
@@ -168,7 +197,6 @@ impl Database {
                 // without any change to this function.
                 let sorted: serde_json::Map<String, serde_json::Value> = map
                     .into_iter()
-                    .filter(|(k, _)| !UNPLANNED_FIELDS.contains(&k.as_str()))
                     .map(|(k, v)| (k, Self::canonical_json(v)))
                     .collect::<std::collections::BTreeMap<_, _>>()
                     .into_iter()
@@ -186,8 +214,13 @@ impl Database {
     ///
     /// Serialises the query to canonical JSON (object keys sorted recursively),
     /// reads the current `schema_version`, and gathers per-collection
-    /// `write_generation` counters (sorted by collection name) to form a
-    /// `PlanKey`.
+    /// `write_generation` and index generation counters (sorted by
+    /// collection name) to form a `PlanKey`: a write, and a `CREATE INDEX`
+    /// or `DROP INDEX` on any path, each move the key.
+    ///
+    /// The names the statement's `FROM`s go by (`SelectStatement::from_alias`)
+    /// are no part of the key: no plan reads them, and a collection handle
+    /// writes one when it scopes a statement onto its collection.
     ///
     /// The key of a statement as it is written: a top-level `MATCH` that
     /// names its collection through `_collection` is planned on that
@@ -208,10 +241,11 @@ impl Database {
         // Serialise via serde_json, then canonicalise (sort object keys) before hashing.
         // Fallback to Debug representation if serialization fails (should never happen in
         // practice since all Query fields are Serialize, but erring on the side of liveness).
-        let query_text = serde_json::to_value(query)
+        let keyed = without_from_aliases(query);
+        let query_text = serde_json::to_value(&keyed)
             .map(Self::canonical_json)
             .and_then(|v| serde_json::to_string(&v))
-            .unwrap_or_else(|_| format!("{query:?}"));
+            .unwrap_or_else(|_| format!("{keyed:?}"));
 
         let mut hasher = rustc_hash::FxBuildHasher.build_hasher();
         hasher.write(query_text.as_bytes());
@@ -220,10 +254,15 @@ impl Database {
         let schema_version = self.schema_version();
         let collection_names = Self::referenced_collection_names(query);
 
-        // Build generations vector in sorted collection order.
+        // Build generations vector in sorted collection order: a collection's
+        // data and its index set, each a counter that only grows, so their
+        // sum moves whenever either does (`PlanKey::collection_generations`).
         let collection_generations: smallvec::SmallVec<[u64; 4]> = collection_names
             .iter()
-            .map(|name| self.collection_write_generation(name).unwrap_or(0))
+            .map(|name| {
+                self.collection_write_generation(name).unwrap_or(0)
+                    + self.collection_index_generation(name).unwrap_or(0)
+            })
             .collect();
 
         // Issue #608: parallel vector of analyze generations so that running
@@ -421,7 +460,8 @@ impl Database {
         // boundary — never inside `execute_query_gated`, which the scalar
         // subqueries this statement resolves re-enter.
         self.report_statement(query, params, || {
-            self.execute_query_gated(query, params, None, &GateDecisions::default())
+            let decisions = GateDecisions::default();
+            self.execute_query_gated(query, params, None, &decisions, PlanCaching::Store)
         })
     }
 
@@ -454,7 +494,9 @@ impl Database {
     /// execution — with an optional executed-strategy probe threaded to the
     /// base-collection call. `decisions` is the statement's gate memo
     /// (issue #2588): subqueries resolved below record into it, so a subquery
-    /// on the outer statement's own collection is decided once.
+    /// on the outer statement's own collection is decided once. `caching`
+    /// says whether the run caches its plan ([`PlanCaching`]); the statement
+    /// a subquery's resolution writes caches none.
     ///
     /// Unreported: a subquery is part of its statement, so telemetry belongs
     /// to the statement's entry point ([`report_statement`](Self::report_statement)).
@@ -464,13 +506,21 @@ impl Database {
         params: &std::collections::HashMap<String, serde_json::Value>,
         probe: Option<&crate::database::StrategyProbeSlot>,
         decisions: &GateDecisions,
+        caching: PlanCaching,
     ) -> Result<Vec<SearchResult>> {
         if let Some(rewritten) = self.resolve_subqueries(query, params, decisions)? {
-            return self.execute_query_gated(&rewritten, params, probe, decisions);
+            return self.execute_query_gated(
+                &rewritten,
+                params,
+                probe,
+                decisions,
+                PlanCaching::Skip,
+            );
         }
         crate::velesql::QueryValidator::validate(query)?;
         let authorized = self.authorize_statement(query, params, decisions)?;
-        let mut results = self.execute_query_inner(&authorized, params, probe, decisions)?;
+        let mut results =
+            self.execute_query_inner(&authorized, params, probe, decisions, caching)?;
         // `search.max_results` is the deployment-wide ceiling on the rows one
         // query hands back (#2591). It clamps here, at the outermost boundary,
         // rather than inside the engine: compound operands, JOIN stages and
@@ -591,6 +641,7 @@ impl Database {
         params: &std::collections::HashMap<String, serde_json::Value>,
         probe: Option<&crate::database::StrategyProbeSlot>,
         decisions: &GateDecisions,
+        caching: PlanCaching,
     ) -> Result<Vec<SearchResult>> {
         let query = authorized.query();
         if let Some(results) = self.dispatch_non_select(authorized, params, decisions)? {
@@ -602,8 +653,9 @@ impl Database {
         // `contains()` is used instead of `get().is_some()` so that this
         // existence check does not increment the hit/miss counters or
         // `reuse_count`. Only `explain_query` (which surfaces these values to
-        // callers) should call `get()`.
-        let is_cached = self.plan_is_cached(query, params);
+        // callers) should call `get()`. A run that caches nothing
+        // ([`PlanCaching::Skip`]) builds no key.
+        let store = caching == PlanCaching::Store && !self.plan_is_cached(query, params);
 
         let results = self.execute_select_query(query, params, probe)?;
 
@@ -616,7 +668,7 @@ impl Database {
         // state, so the cached plan is associated with the generation that was
         // live when the plan was actually compiled — not a potentially stale
         // pre-execution snapshot.
-        if !is_cached {
+        if store {
             self.populate_plan_cache(query, params);
         }
 
@@ -706,7 +758,8 @@ impl Database {
         // base-collection call so EXPLAIN ANALYZE reports the ran strategy.
         let slot: crate::database::StrategyProbeSlot =
             std::sync::Arc::new(crate::guardrails::ExecutedStrategyCell::default());
-        let results = self.execute_query_gated(query, params, Some(&slot), decisions)?;
+        let caching = PlanCaching::Store;
+        let results = self.execute_query_gated(query, params, Some(&slot), decisions, caching)?;
         Ok((results, 0, 0, slot.get()))
     }
 
