@@ -6,7 +6,8 @@
 //! # Streaming Mode (EPIC-019 US-005)
 //!
 //! For large graphs, the module provides streaming iterators that yield results
-//! lazily without loading all visited nodes into memory at once.
+//! lazily: what a caller does not ask for is not expanded, but every node
+//! reached so far stays in memory.
 
 use super::EdgeStore;
 use rustc_hash::{FxHashMap, FxHashSet};

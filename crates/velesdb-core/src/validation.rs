@@ -116,7 +116,9 @@ pub(crate) fn validate_sparse_parts_are_paired(indices: &[u32], values: &[f32]) 
 ///
 /// Returns [`crate::error::Error::InvalidVector`] naming the first offending
 /// term and its weight.
-pub fn validate_sparse_vector_is_finite(vector: &crate::sparse_index::SparseVector) -> Result<()> {
+pub(crate) fn validate_sparse_vector_is_finite(
+    vector: &crate::sparse_index::SparseVector,
+) -> Result<()> {
     for (&term, &weight) in vector.indices.iter().zip(&vector.values) {
         if !weight.is_finite() {
             return Err(Error::InvalidVector(format!(

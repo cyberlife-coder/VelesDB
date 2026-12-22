@@ -439,3 +439,42 @@ fn compound_operand_scalar_subquery_is_resolved() {
     .expect("UNION with an operand subquery should execute");
     assert_eq!(result_ids(&results), [1, 4, 5].into_iter().collect());
 }
+
+/// Every place a statement can hold its only subquery is resolved: each side
+/// of an `AND` and an `OR`, and each bound of a `BETWEEN`.
+#[test]
+fn a_lone_subquery_is_resolved_wherever_the_condition_holds_it() {
+    let (_dir, db) = create_test_db();
+    setup_orders(&db);
+    let avg = "(SELECT AVG(amount) FROM orders)";
+    for (condition, expected) in [
+        (format!("amount > {avg} AND amount < 50"), vec![4]),
+        (format!("amount < 50 AND amount > {avg}"), vec![4]),
+        (format!("amount > {avg} OR amount = 10"), vec![1, 4, 5]),
+        (format!("amount = 10 OR amount > {avg}"), vec![1, 4, 5]),
+        (format!("amount BETWEEN {avg} AND 40"), vec![3, 4]),
+        (format!("amount BETWEEN 20 AND {avg}"), vec![2, 3]),
+    ] {
+        let sql = format!("SELECT * FROM orders WHERE {condition}");
+        let results = execute_sql(&db, &sql).expect(&sql);
+        assert_eq!(
+            result_ids(&results),
+            expected.into_iter().collect(),
+            "{sql}"
+        );
+    }
+}
+
+/// `UPDATE ... SET amount = (SELECT ...)` with no subquery in its `WHERE`.
+#[test]
+fn update_assignment_scalar_subquery_resolves() {
+    let (_dir, db) = create_test_db();
+    setup_orders(&db);
+    execute_sql(
+        &db,
+        "UPDATE orders SET amount = (SELECT MAX(amount) FROM orders) WHERE amount = 10",
+    )
+    .expect("test: UPDATE with a subquery assignment");
+    let rows = execute_sql(&db, "SELECT * FROM orders WHERE amount = 50").expect("test: read");
+    assert_eq!(result_ids(&rows), [1, 5].into_iter().collect());
+}

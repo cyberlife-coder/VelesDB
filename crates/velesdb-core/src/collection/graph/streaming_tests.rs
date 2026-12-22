@@ -1,7 +1,9 @@
 //! Tests for `streaming` module - Streaming BFS traversal.
 
 use super::streaming::*;
+use super::traversal::reconstruct_path;
 use super::{EdgeStore, GraphEdge, DEFAULT_MAX_DEPTH};
+use rustc_hash::FxHashMap;
 use std::time::{Duration, Instant};
 
 fn create_test_edge_store() -> EdgeStore {
@@ -423,4 +425,14 @@ fn overflow_never_yields_the_source() {
 
     assert!(iter.is_visited_overflow(), "the phenomenon under test");
     assert_eq!(reached, vec![2]);
+}
+
+#[test]
+fn a_path_through_a_broken_parent_map_stops_at_one_edge_per_entry() {
+    // 2 and 3 are each other's parent: no chain from them reaches source 1.
+    let parents = FxHashMap::from_iter([(2, (3, 20)), (3, (2, 30))]);
+    assert_eq!(reconstruct_path(2, 1, &parents), vec![30, 20]);
+    // Control: a tree's longest path has exactly one edge per entry.
+    let parents = FxHashMap::from_iter([(2, (1, 20)), (3, (2, 30))]);
+    assert_eq!(reconstruct_path(3, 1, &parents), vec![20, 30]);
 }

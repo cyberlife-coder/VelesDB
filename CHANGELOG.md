@@ -21,9 +21,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SparseVector::new` does: indices sorted, a repeated index's weights
   summed, zero weights dropped. The mobile `upsert_with_sparse`,
   `sparse_search` and `hybrid_sparse_search` refuse unpaired arrays where
-  8.2.0 truncated them to the shorter one. Migration: send as many weights
-  as indices, each finite; read a deserialized vector back in its
-  normalized order.
+  8.2.0 truncated them to the shorter one, and core's `sparse_search`,
+  `hybrid_sparse_search` and `hybrid_sparse_search_filtered` refuse them
+  where 8.2.0 ignored the unpaired rest. Error changes with it: the REST
+  body and the WASM sparse calls report unpaired arrays with core's text
+  (`sparse vector has 3 indices but 1 values`), and an unpaired VelesQL
+  `SPARSE_NEAR` parameter is a `VELES-005` where it was a `VELES-010`.
+  Migration: send as many weights as indices, each finite; read a
+  deserialized vector back in its normalized order; match those errors on
+  the code, not the text.
 
 - **BREAKING (core, REST server, CLI, Tauri, Python, WASM): a compound one
   of whose operands is an aggregation is refused** (core, 2026-11-20).

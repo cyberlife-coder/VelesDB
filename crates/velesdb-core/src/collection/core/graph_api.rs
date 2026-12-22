@@ -645,7 +645,8 @@ impl Collection {
         results
     }
 
-    /// BFS traversal using the core `concurrent_bfs_stream` iterator.
+    /// BFS traversal using `TraversalConfig`, over the CSR snapshot or the
+    /// per-shard edges.
     ///
     /// Wraps [`Self::traverse_bfs_config_inner`] with traversal metrics timing.
     #[must_use]
