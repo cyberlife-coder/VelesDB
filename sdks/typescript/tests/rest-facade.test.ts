@@ -53,6 +53,17 @@ function rawBulkHeader(body: unknown): { count: number; dim: number } {
   return { count: view.getUint32(4, true), dim: view.getUint32(8, true) };
 }
 
+/** What `GET /guardrails` answers (`GuardRailsConfigResponse`). */
+const GUARDRAILS = {
+  max_depth: 10,
+  max_cardinality: 100000,
+  memory_limit_bytes: 104857600,
+  timeout_ms: 30000,
+  rate_limit_qps: 100,
+  circuit_failure_threshold: 5,
+  circuit_recovery_seconds: 30,
+};
+
 function mockOk(body: unknown) {
   mockFetch.mockResolvedValueOnce({
     ok: true,
@@ -70,7 +81,7 @@ describe('RestBackend — lifecycle helpers', () => {
     mockFetch.mockResolvedValueOnce({
       ok: true,
       status: 200,
-      json: () => Promise.resolve({}),
+      json: () => Promise.resolve({ status: 'ok', version: '8.2.0' }),
     });
     await backend.init();
     // baseUrl has been normalised → expect /health without double-slash
@@ -115,7 +126,7 @@ describe('RestBackend — CRUD facade delegation', () => {
   });
 
   it('isEmpty delegates to crud-backend', async () => {
-    mockOk({ count: 0 });
+    mockOk({ is_empty: true });
     const result = await backend.isEmpty('docs');
     expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(mockFetch.mock.calls[0]![0]).toContain('/collections/docs');
@@ -290,7 +301,7 @@ describe('RestBackend — index facade delegation', () => {
   });
 
   it('dropIndex delegates', async () => {
-    mockOk({ dropped: true });
+    mockOk({ message: 'Index deleted', label: 'L', property: 'p' });
     const result = await backend.dropIndex('docs', 'L', 'p');
     expect(result).toBe(true);
   });
@@ -353,19 +364,19 @@ describe('RestBackend — missing-endpoints facade delegation (Wave 4)', () => {
   });
 
   it('rebuildIndex delegates', async () => {
-    mockOk({ rebuilt: true });
+    mockOk({ message: 'Index rebuilt', collection: 'docs', compacted_entries: 0 });
     await backend.rebuildIndex('docs');
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
   it('getGuardrails delegates', async () => {
-    mockOk({ enabled: true, limits: {} });
+    mockOk(GUARDRAILS);
     await backend.getGuardrails();
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
   it('updateGuardrails delegates', async () => {
-    mockOk({ enabled: true, limits: {} });
+    mockOk({ ...GUARDRAILS, max_depth: 8 });
     await backend.updateGuardrails({ maxDepth: 8 });
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
@@ -405,7 +416,7 @@ describe('RestBackend — missing-endpoints facade delegation (Wave 4)', () => {
   });
 
   it('listNodes delegates', async () => {
-    mockOk({ nodes: [], total: 0 });
+    mockOk({ node_ids: [], count: 0 });
     await backend.listNodes('kg');
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
@@ -417,7 +428,7 @@ describe('RestBackend — missing-endpoints facade delegation (Wave 4)', () => {
   });
 
   it('getNodePayload delegates', async () => {
-    mockOk({ payload: null });
+    mockOk({ node_id: '1', payload: null });
     await backend.getNodePayload('kg', 1);
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
@@ -452,9 +463,9 @@ describe('RestBackend — streaming facade delegation', () => {
   });
 
   it('trainPq delegates', async () => {
-    mockOk({ message: 'training started' });
-    const id = await backend.trainPq('docs');
-    expect(id).toBe('training started');
+    mockOk({ results: [{ id: 0, status: 'trained', type: 'pq' }], timing_ms: 1, took_ms: 1, rows_returned: 1 });
+    const status = await backend.trainPq('docs');
+    expect(status).toBe('trained');
   });
 
   it('streamInsert delegates', async () => {
@@ -466,7 +477,7 @@ describe('RestBackend — streaming facade delegation', () => {
   });
 
   it('streamUpsertPoints delegates', async () => {
-    mockOk({ upserted: 1 });
+    mockOk({ message: 'Stream processed', inserted: 1, malformed: 0, failed_upserts: 0, network_errors: 0 });
     await backend.streamUpsertPoints('docs', [
       { id: 1, vector: [0.1, 0.2] },
     ]);

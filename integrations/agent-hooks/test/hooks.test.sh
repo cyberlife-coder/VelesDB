@@ -2915,6 +2915,69 @@ else
   fail "Evidence: an exit status that reports the launch, not the check, is no failure:$launch_wrong"
 fi
 
+# ---------------------------------------------------------------------------
+# README: "Doing it by hand" — the blocks a reader pastes, replayed
+# ---------------------------------------------------------------------------
+# Read out of the README, never retyped here: what is tested is what a reader
+# copies. Each block runs in a shell whose HOME and working directory are a
+# sandbox, with the README's checkout placeholder replaced by this checkout,
+# and then the hook it installed runs from where the block put it. The source
+# directories hold no lib/common.sh (it is composed at staging time), so a
+# block that copies them installs hooks that cannot start. Both blocks run
+# twice: an update, or the per-project block after the global one, is a
+# second run on the same machine.
+by_hand_dir="$TMP_TEST_DIR/by-hand"
+mkdir -p "$by_hand_dir/home" "$by_hand_dir/project"
+python3 - "$ROOT/README.md" "$REPO_ROOT" "$by_hand_dir" <<'PY'
+import re
+import sys
+
+readme, repo, out = sys.argv[1:4]
+text = open(readme, encoding="utf-8").read()
+blocks = [
+    block
+    for block in re.findall(r"```bash\n(.*?)```", text, re.S)
+    if "hooks/velesdb-memory" in block and "cp " in block
+]
+for number, block in enumerate(blocks):
+    with open(f"{out}/block-{number}.sh", "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(block.replace("/path/to/velesdb", repo))
+PY
+by_hand_blocks=()
+for by_hand_block in "$by_hand_dir"/block-*.sh; do
+  [ -f "$by_hand_block" ] && by_hand_blocks+=("$by_hand_block")
+done
+if [ "${#by_hand_blocks[@]}" -eq 2 ]; then
+  pass "README by hand: two install blocks are documented (global, per-project)"
+else
+  fail "README by hand: two install blocks are documented (found ${#by_hand_blocks[@]})"
+fi
+
+for by_hand_round in first second; do
+  for by_hand_block in "${by_hand_blocks[@]}"; do
+    by_hand_name="$(basename "$by_hand_block" .sh)"
+    if (cd "$by_hand_dir/project" && HOME="$by_hand_dir/home" bash -euo pipefail "$by_hand_block") \
+      >"$by_hand_dir/$by_hand_name.log" 2>&1; then
+      pass "README by hand: $by_hand_name runs as written ($by_hand_round run)"
+    else
+      fail "README by hand: $by_hand_name runs as written ($by_hand_round run)"
+      cat "$by_hand_dir/$by_hand_name.log" >&2
+    fi
+  done
+done
+
+for by_hand_tree in "home/.claude/hooks/velesdb-memory" "project/.claude/hooks/velesdb-memory"; do
+  by_hand_payload="$(jq -n --arg cwd "$PROJECT_DIR" --arg sid "by-hand-$$-${by_hand_tree%%/*}" \
+    '{session_id: $sid, cwd: $cwd, hook_event_name: "SessionStart", source: "startup"}')"
+  by_hand_out="$(bash "$by_hand_dir/$by_hand_tree/session-start.sh" <<<"$by_hand_payload" 2>&1)" || true
+  if printf '%s' "$by_hand_out" | jq -e '.hookSpecificOutput.hookEventName == "SessionStart"' >/dev/null 2>&1; then
+    pass "README by hand: the hook installed under $by_hand_tree runs"
+  else
+    fail "README by hand: the hook installed under $by_hand_tree runs"
+    printf '%s\n' "$by_hand_out" >&2
+  fi
+done
+
 # Every git call in the hooks goes through safe_git, which neutralizes the
 # repository's own config: a cloned repository chooses its .git/config, and
 # signature verification, an fsmonitor hook or a pager named there would

@@ -14,12 +14,8 @@ from typing import Any, Optional
 
 from langchain_core.tools import BaseTool, StructuredTool  # nosemgrep: ai.python.detect-langchain.detect-langchain  # this package IS the LangChain connector
 
-try:
-    from velesdb import MemoryService
-except ImportError as exc:  # pragma: no cover - import guard
-    raise ImportError(
-        "velesdb is required for langgraph-velesdb. Install with: pip install velesdb"
-    ) from exc
+from velesdb import MemoryService
+from velesdb_common.database import open_memory_service
 
 
 def make_memory_tools(
@@ -87,16 +83,18 @@ class _MemoryToolkit:
             metadata=metadata,
             ttl_seconds=ttl_seconds,
         )
-        # velesdb ≥ 0.18.0 returns ``{"id": ..., "similar": [...]}``; older
-        # wheels return the bare id. The tool contract stays the id alone.
+        # Both shapes are inside the declared floor: velesdb 8.2.0 returns
+        # the bare id, later releases ``{"id": ..., "similar": [...]}``.
+        # The tool contract stays the id alone.
         return outcome["id"] if isinstance(outcome, dict) else outcome
 
     def recall(self, query: str, k: int = 5) -> list[dict[str, Any]]:
         """Recall memories semantically similar to the query (vector search).
 
-        Each hit's ``metadata`` is always ``None`` on this path — use
-        ``recall_where`` (or ``recall_fused``) when you need each memory's
-        metadata, including the automatic ``_veles_date`` stamp.
+        The result is a list of ``{id, score, content, metadata}`` hits,
+        closest first. ``metadata`` is the memory's own, including the
+        automatic ``_veles_date`` stamp. Use ``recall_where`` to filter on
+        it, or ``recall_fused`` to follow the graph from the top hit.
         """
         return self._mem.recall(query, k)
 
@@ -113,7 +111,7 @@ class _MemoryToolkit:
         ``"eq"``/``"ne"``/``"lt"``/``"le"``/``"gt"``/``"ge"`` — e.g.
         ``[["_veles_date", "ge", 20260101]]`` keeps only facts stamped on or
         after that date. Pass an empty list (the default) for no filtering.
-        Unlike plain ``recall``, every hit's ``metadata`` dict is returned,
+        As with ``recall``, every hit's ``metadata`` dict is returned,
         including the automatic ``_veles_date`` stamp every fact gets at
         write time.
         """
@@ -160,12 +158,7 @@ class _MemoryToolkit:
         (``success=False``). This closes the self-improving loop: future
         ``recall``/``recall_where``/``recall_fused`` calls rank
         higher-confidence memories higher.
-
-        If the installed ``velesdb`` predates this method, returns
-        ``{"error": "..."}`` instead of raising, telling you to upgrade.
         """
-        if not hasattr(self._mem, "feedback"):
-            return _unsupported("feedback")
         return self._mem.feedback(memory_id, success)
 
     def why(self, question: str, max_hops: int = 2) -> dict[str, Any]:
@@ -188,12 +181,7 @@ class _MemoryToolkit:
         "pending_actions": [...]}`` — call this near the end of a session, or
         whenever the plan materially changes. Saving again under the same
         ``project`` + ``session`` replaces the previous state (not a merge).
-
-        If the installed ``velesdb`` predates this method, returns
-        ``{"error": "..."}`` instead of raising, telling you to upgrade.
         """
-        if not hasattr(self._mem, "save_working_context"):
-            return _unsupported("save_working_context")
         return self._mem.save_working_context(project, session, working)
 
     def load_working_context(self, project: str, session: str) -> Any:
@@ -212,24 +200,8 @@ class _MemoryToolkit:
         wanted is sitting right there. ``other_sessions`` is filled in on a
         HIT too, so if one of them looks more like the session you meant, you
         may have just resumed the WRONG one.
-
-        If the installed ``velesdb`` predates this method, or predates the
-        envelope and still returns the bare working context, returns
-        ``{"error": "..."}`` instead of raising, telling you to upgrade.
         """
-        if not hasattr(self._mem, "load_working_context"):
-            return _unsupported("load_working_context")
-        loaded = self._mem.load_working_context(project, session)
-        # Presence is not shape. `hasattr` passes on every wheel this
-        # package's floor admits, including the ones that return the BARE
-        # working context (or ``None``) — and the docstring above, which the
-        # model reads as this tool's description, promises the envelope
-        # unconditionally. Relaying the bare form would have the model read
-        # ``loaded["working"]`` (KeyError) or ``loaded.get("found")`` -> None
-        # -> falsy, concluding "fresh start" on top of live work.
-        if not isinstance(loaded, dict) or not isinstance(loaded.get("found"), bool):
-            return _shape_drift("load_working_context")
-        return loaded
+        return self._mem.load_working_context(project, session)
 
 
 def _resolve_service(
@@ -239,7 +211,7 @@ def _resolve_service(
         return service
     if path is None:
         raise ValueError("make_memory_tools requires either `path` or `service`")
-    return MemoryService(path)
+    return open_memory_service(path)
 
 
 def _as_tuples(pairs: Optional[list[list[Any]]]) -> Optional[list[tuple[Any, ...]]]:
@@ -252,38 +224,3 @@ def _as_tuples(pairs: Optional[list[list[Any]]]) -> Optional[list[tuple[Any, ...
     if not pairs:
         return None
     return [tuple(p) for p in pairs]
-
-
-def _unsupported(method: str) -> dict[str, str]:
-    """Actionable tool-error payload for a ``MemoryService`` method missing on
-    the installed ``velesdb`` (older than this package expects).
-
-    Returned as a normal tool result rather than raised, so a missing method
-    surfaces to the LLM as a tool error it can react to instead of an
-    uncaught ``AttributeError`` that would kill the whole LangGraph run.
-    """
-    return {
-        "error": f"{method} requires velesdb > 3.12.0 — upgrade with `pip install -U velesdb`"
-    }
-
-
-def _shape_drift(method: str) -> dict[str, str]:
-    """Actionable tool-error payload for a ``MemoryService`` method that EXISTS
-    on the installed ``velesdb`` but still returns its pre-envelope shape.
-
-    A distinct failure from :func:`_unsupported`, and one no ``hasattr`` can
-    see: the method is there, so every presence check passes, and only the
-    returned VALUE gives the version skew away. Reported rather than relayed,
-    because the docstrings this package renders to a model describe the
-    envelope — handing back the bare form makes those descriptions lie, and
-    the model acts on them.
-    """
-    return {
-        "error": (
-            f"{method} returned the pre-envelope shape: the installed velesdb has the "
-            "method but predates the {found, working, other_sessions} envelope this "
-            "package documents. Reading `found` on that value yields None, so a "
-            "resumable session would look like a fresh start — upgrade velesdb to a "
-            "release that returns the envelope."
-        )
-    }

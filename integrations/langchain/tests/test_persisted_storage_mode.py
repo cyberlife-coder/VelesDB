@@ -1,0 +1,75 @@
+"""A store's storage mode is its collection's, or the store says so.
+
+Before: ``storage_mode`` was used to create the collection and ignored on
+reopen. A store built with ``storage_mode="sq8"`` on a collection stored in
+``full`` searched and wrote without a word, and ``get_collection_info``
+still reported ``full`` (review probe p20_storage).
+"""
+
+from __future__ import annotations
+
+import pytest
+
+
+@pytest.fixture
+def full_database(make_store):
+    writer = make_store(storage_mode="full")
+    writer.add_texts(["alpha", "beta"], ids=["1", "2"])
+    writer.flush()
+
+
+OPENERS = {
+    "similarity_search": lambda s: s.similarity_search("alpha"),
+    "add_texts": lambda s: s.add_texts(["delta"]),
+    "get_by_ids": lambda s: s.get_by_ids(["1"]),
+    "get_collection_info": lambda s: s.get_collection_info(),
+}
+
+
+@pytest.mark.parametrize("name", sorted(OPENERS))
+def test_another_storage_mode_than_the_stored_one_is_refused(make_store, full_database, name):
+    store = make_store(storage_mode="sq8")
+
+    with pytest.raises(ValueError) as refusal:
+        OPENERS[name](store)
+
+    message = str(refusal.value)
+    assert "'docs'" in message and "'full'" in message and "'sq8'" in message
+    assert "storage_mode='full'" in message
+
+
+@pytest.mark.parametrize("mode", ["full", "f32", "F32"])
+def test_the_stored_storage_mode_under_any_of_its_names_is_accepted(make_store, full_database, mode):
+    found = make_store(storage_mode=mode).similarity_search("alpha", k=1)
+
+    assert [d.page_content for d in found] == ["alpha"]
+
+
+QUANTIZED = ["sq8", "binary", "pq", "rabitq"]
+
+
+@pytest.mark.parametrize("mode", QUANTIZED)
+def test_a_store_that_asks_no_storage_mode_opens_any_stored_one(make_store, mode):
+    """The default asks nothing: review r2 L1 (``"full"`` refused every other)."""
+    writer = make_store(storage_mode=mode)
+    writer.add_texts(["alpha", "beta"], ids=["1", "2"])
+
+    reader = make_store()
+
+    assert [d.page_content for d in reader.get_by_ids(["1"])] == ["alpha"]
+    reader.add_texts(["gamma"], ids=["3"])
+    assert reader.get_collection_info()["storage_mode"] == mode
+
+
+def test_a_store_that_asks_no_storage_mode_creates_full(make_store):
+    store = make_store()
+    store.add_texts(["alpha"], ids=["1"])
+
+    assert store.get_collection_info()["storage_mode"] == "full"
+
+
+def test_full_asked_by_name_is_still_compared(make_store):
+    make_store(storage_mode="sq8").add_texts(["alpha"], ids=["1"])
+
+    with pytest.raises(ValueError, match="storage_mode='sq8'"):
+        make_store(storage_mode="full").get_by_ids(["1"])

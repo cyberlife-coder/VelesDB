@@ -16,16 +16,21 @@ Example:
 
 import json
 from typing import Any, Dict, List, Optional, Union
-import time
 
 from langchain_velesdb._common import (
     make_initial_id_counter,
-    open_database as _open_database,
+    pydantic_field_names,
 )
+from velesdb_common.arguments import refuse_unknown_kwargs
+from velesdb_common.database import open_agent_memory
 from velesdb_common.memory import (
     chronological,
     format_procedural_results,
+    memory_confidence,
+    memory_count,
+    memory_id,
     parse_event_entry,
+    refuse_unkept_metadata,
     resolve_procedure_id,
     store_procedure,
 )
@@ -46,13 +51,7 @@ except ImportError:
         "Install with: pip install langchain"
     )
 
-try:
-    import velesdb
-except ImportError:
-    raise ImportError(
-        "velesdb is required for VelesDBChatMemory. "
-        "Install with: pip install velesdb"
-    )
+import velesdb
 
 
 # Map a stored episodic role to its LangChain message class.  Roles that are
@@ -82,6 +81,15 @@ class VelesDBChatMemory(BaseChatMemory):
     Stores conversation history as episodic events with timestamps,
     enabling temporal recall of recent messages.
 
+    A message is stamped in Unix seconds, the unit ``auto_expire`` reads.
+    Each message gets its own second and none is stamped before the newest
+    event of the database's episodic store: a reopened memory continues
+    after the turns already stored, and a burst runs ahead of the wall
+    clock by one second per message until the wall clock catches up. The
+    store is the database's, not this chat's — give each conversation its
+    own ``path``. A store written in milliseconds by an earlier version
+    keeps its order and is reported with a warning when opened.
+
     Args:
         path: Path to VelesDB database directory
         dimension: Embedding dimension (default: 384)
@@ -93,9 +101,15 @@ class VelesDBChatMemory(BaseChatMemory):
         human_prefix: Prefix for human messages (default: "Human")
         ai_prefix: Prefix for AI messages (default: "AI")
         return_messages: Return messages as objects vs string (default: False)
+        input_key: The input that holds the human message (default: the
+            one input that is not a memory variable or ``stop``)
+        output_key: The output that holds the AI message (default: the
+            only output, else ``output``)
         config: Optional :class:`velesdb.VelesConfigOptions` engine
             configuration, forwarded verbatim to ``velesdb.Database``.
             ``None`` (default) opens the database exactly as before.
+
+    Any other keyword is a ``TypeError``.
 
     Example:
         >>> memory = VelesDBChatMemory(path="./chat_data")
@@ -112,12 +126,12 @@ class VelesDBChatMemory(BaseChatMemory):
     ai_prefix: str = "AI"
     return_messages: bool = False
 
+    _shared: Any = None
     _db: Any = None
     _memory: Any = None
     _embedding: Any = None
     _message_counter: int = 0
     _recorded_ids: List[int] = []
-    _last_ts: int = 0
 
     class Config:
         arbitrary_types_allowed = True
@@ -135,13 +149,21 @@ class VelesDBChatMemory(BaseChatMemory):
         config: Optional["velesdb.VelesConfigOptions"] = None,
         **kwargs,
     ):
+        # The model allows extra fields, for the runtime handles below; a
+        # keyword that is not a field would be kept and never read.
+        refuse_unknown_kwargs(type(self).__name__, kwargs, pydantic_field_names(type(self)))
+        # Read before pydantic coerces it: ``True`` would become ``1``.
+        window = memory_count("window", window)
         super().__init__(path=path, dimension=dimension, window=window, **kwargs)
-        self._db = _open_database(path, config)
-        self._memory = self._db.agent_memory(dimension=dimension)
+        # One agent memory, and one event clock, per database: every memory
+        # on ``path`` reads and stamps the same episodic store.
+        self._shared = open_agent_memory(path, dimension=dimension, config=config)
+        self._db = self._shared.database
+        self._memory = self._shared.memory
         self._embedding = embedding
         self._message_counter = make_initial_id_counter()
         self._recorded_ids = []
-        self._last_ts = 0
+        self._shared.open_clock()
 
     @property
     def memory_variables(self) -> List[str]:
@@ -168,24 +190,40 @@ class VelesDBChatMemory(BaseChatMemory):
     def save_context(self, inputs: Dict[str, Any], outputs: Dict[str, str]) -> None:
         """Save conversation turn to VelesDB.
 
+        The turn is read as LangChain's chat memories read it: the input
+        under ``input_key`` (when unset, the one input that is not a memory
+        variable or ``stop``), the output under ``output_key`` (when unset,
+        the only output, else ``output``).
+
         Args:
             inputs: Input dict with user message
             outputs: Output dict with AI response
-        """
-        input_str = inputs.get("input", inputs.get("human_input", ""))
-        output_str = outputs.get("output", outputs.get("response", ""))
 
-        # Each message gets a strictly increasing timestamp so chronological
-        # ordering is unambiguous even when several turns land in the same
-        # wall-clock second (timestamp-bucket collisions would otherwise
-        # interleave a later turn's prompt with an earlier turn's reply).
+        Raises:
+            ValueError: If the input or the output cannot be resolved —
+                nothing is stored then.
+        """
+        input_str, output_str = self._turn(inputs, outputs)
+
+        # Each message gets its own timestamp, so the prompt of a turn
+        # always sorts before its reply and after the previous turn.
         self._record("human", input_str)
         self._record("ai", output_str)
 
+    def _turn(self, inputs: Dict[str, Any], outputs: Dict[str, str]) -> tuple:
+        """The human and AI text of a turn, resolved by the framework."""
+        try:
+            return self._get_input_output(inputs, outputs)
+        except KeyError as missing:
+            raise ValueError(
+                f"save_context: the turn has no {missing.args[0]!r} key "
+                f"(input_key={self.input_key!r}, output_key={self.output_key!r}); "
+                f"inputs carry {sorted(inputs)}, outputs carry {sorted(outputs)}"
+            ) from None
+
     def _next_timestamp(self) -> int:
-        """Return a strictly increasing millisecond timestamp."""
-        self._last_ts = max(int(time.time() * 1000), self._last_ts + 1)
-        return self._last_ts
+        """Return the stamp of the next message from the database's clock."""
+        return self._shared.next_timestamp()
 
     def _record(self, role: str, content: str) -> None:
         """Record one episodic turn, embedding it when a model is configured."""
@@ -209,7 +247,7 @@ class VelesDBChatMemory(BaseChatMemory):
         for event_id in self._recorded_ids:
             self._memory.episodic.delete(event_id)
         self._recorded_ids = []
-        self._last_ts = 0
+        self._shared.restart_clock()
         self._message_counter = make_initial_id_counter()
         super().clear()
 
@@ -271,8 +309,9 @@ class VelesDBSemanticMemory:
             dimension = len(sample)
 
         self.dimension = dimension
-        self._db = _open_database(path, config)
-        self._memory = self._db.agent_memory(dimension=dimension)
+        self._shared = open_agent_memory(path, dimension=dimension, config=config)
+        self._db = self._shared.database
+        self._memory = self._shared.memory
         self._fact_counter = make_initial_id_counter()
 
     def add_fact(self, fact: str, fact_id: Optional[int] = None) -> int:
@@ -284,10 +323,15 @@ class VelesDBSemanticMemory:
 
         Returns:
             ID of the stored fact
+
+        Raises:
+            TypeError, ValueError: ``fact_id`` is not a ``u64``
+                (:func:`velesdb_common.memory.memory_id`).
         """
         if fact_id is None:
             self._fact_counter += 1
             fact_id = self._fact_counter
+        fact_id = memory_id("fact_id", fact_id)
 
         # Generate embedding
         embedding = self.embedding.embed_query(fact)
@@ -320,6 +364,7 @@ class VelesDBSemanticMemory:
         Returns:
             List of dicts with 'id', 'content', 'score' keys
         """
+        k = memory_count("k", k)
         # Generate query embedding
         query_embedding = self.embedding.embed_query(query)
 
@@ -372,8 +417,9 @@ class VelesDBProceduralMemory:
         config: Optional["velesdb.VelesConfigOptions"] = None,
     ) -> None:
         self.path = path
-        self._db = _open_database(path, config)
-        self._memory = self._db.agent_memory(dimension=dimension)
+        self._shared = open_agent_memory(path, dimension=dimension, config=config)
+        self._db = self._shared.database
+        self._memory = self._shared.memory
         self._procedural = self._memory.procedural
         self._embeddings = embeddings
         self._dimension = dimension
@@ -394,12 +440,24 @@ class VelesDBProceduralMemory:
         Args:
             name: Human-readable identifier for the procedure.
             steps: Ordered list of action steps.
-            metadata: Unused; reserved for future payload support.
+            metadata: ``None`` or ``{}``. The engine keeps a procedure's
+                name, steps, embedding and confidence and no metadata, so
+                any other value is refused rather than dropped.
             embedding: Optional vector representation.  When an
                 ``embeddings`` model is configured and ``embedding`` is
                 omitted, the name is embedded automatically.
             confidence: Initial confidence score in [0.0, 1.0].
+
+        Raises:
+            ValueError: If ``metadata`` is given (see above), before the
+                name is embedded or anything is stored.
         """
+        refuse_unkept_metadata(
+            "VelesDBProceduralMemory.learn",
+            "a procedure's name, steps, embedding and confidence",
+            metadata,
+        )
+        confidence = memory_confidence("confidence", confidence)
         emb = embedding
         if emb is None and self._embeddings is not None:
             emb = self._embeddings.embed_query(name)
@@ -437,8 +495,8 @@ class VelesDBProceduralMemory:
             RuntimeError: If no embeddings model is configured and no
                 pre-computed ``embedding`` is provided.
         """
-        if top_k < 1:
-            raise ValueError(f"top_k must be >= 1, got {top_k}")
+        top_k = memory_count("top_k", top_k)
+        min_confidence = memory_confidence("min_confidence", min_confidence)
 
         query_emb = embedding
         if query_emb is None:
@@ -485,5 +543,3 @@ class VelesDBProceduralMemory:
         """
         self._name_to_id = {}
         self._id_counter = make_initial_id_counter()
-        self._memory = self._db.agent_memory(dimension=self._dimension)
-        self._procedural = self._memory.procedural

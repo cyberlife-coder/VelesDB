@@ -34,6 +34,7 @@ from langchain_core.documents import Document
 from langchain_core.prompts import ChatPromptTemplate
 
 from langchain_velesdb import GraphRetriever, VelesDBVectorStore
+from velesdb_common.ids import point_id
 
 # (document id, text) — the id is the LangChain document id.
 DOCUMENTS: List[Tuple[str, str]] = [
@@ -82,17 +83,15 @@ def create_knowledge_base(db_path: str, embeddings) -> VelesDBVectorStore:
     ids = [doc_id for doc_id, _ in DOCUMENTS]
     vector_store.add_texts([text for _, text in DOCUMENTS], ids=ids)
 
-    # GraphRetriever expands from each hit's VelesDB point id, which every
-    # returned document carries as metadata["_int_id"].
-    point_ids: Dict[str, int] = {
-        doc_id: vector_store.get_by_ids([doc_id])[0].metadata["_int_id"] for doc_id in ids
-    }
+    # GraphRetriever expands from the point each hit is stored under:
+    # velesdb_common.ids.point_id of its document id.
+    point_ids: Dict[str, int] = {doc_id: point_id(doc_id) for doc_id in ids}
 
     # The graph collection shares the vector store's database (one handle:
     # core refuses a second Database on the same path).
-    graph = vector_store._get_db().create_graph_collection(GRAPH_COLLECTION)
-    for doc_id, point_id in point_ids.items():
-        graph.upsert_node_payload(point_id, {"doc_id": doc_id})  # edges need both ends
+    graph = vector_store.client.create_graph_collection(GRAPH_COLLECTION)
+    for doc_id, node_id in point_ids.items():
+        graph.upsert_node_payload(node_id, {"doc_id": doc_id})  # edges need both ends
     for edge_id, (source, target, label) in enumerate(RELATIONS, start=1):
         graph.add_edge({
             "id": edge_id,

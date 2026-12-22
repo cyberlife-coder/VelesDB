@@ -16,8 +16,10 @@ automates load/save, recall-before-edit, pre-compaction advice, tool-result
 compression and evidence for feedback for [Claude Code](claude-code/) (six
 tested hooks); load/save, recall-before-edit and part of that evidence for
 [Codex CLI](codex/) (four tested hooks; tool-result replacement and check
-outcomes remain unavailable); and a partial reminder for
-[Windsurf](windsurf/) (one tested hook, with a delivery caveat). The parity
+outcomes remain unavailable); load/save, recall-before-edit, that evidence
+and a reload nudge after compaction for [Devin CLI](devin/) (five tested
+hooks; tool-result replacement remains unavailable); and a partial reminder
+for [Windsurf](windsurf/) (one tested hook, with a delivery caveat). The parity
 table below says exactly what exists where, and why each gap is a gap.
 
 ## Parity across harnesses
@@ -144,16 +146,76 @@ setup).** One command does both halves — the scripts and the six
 python3 scripts/sync-agent-hooks.py --install
 ```
 
-It touches only entries whose command contains `.claude/hooks/velesdb-memory/`,
-merges at hook granularity (a foreign hook may share a group with ours), backs
+It touches only the entries that are *ours* (defined below), merges at hook
+granularity (a foreign hook may share a group with ours), backs
 `settings.json` up before writing, replaces it atomically, and never prints its
 contents. Three more modes are worth knowing:
 
 ```bash
-python3 scripts/sync-agent-hooks.py --check --strict   # in step / drifted / absent, per artefact
+python3 scripts/sync-agent-hooks.py --check --strict   # in step / drifted / absent, per artefact; absent, or not ours and naming the tree, fails
 python3 scripts/sync-agent-hooks.py --install --dry-run # say what would change, write nothing
 python3 scripts/sync-agent-hooks.py --uninstall         # remove ours, and only ours
 ```
+
+A hook command is *ours* if and only if it is byte-identical to a command an
+installer wrote, or a release's by-hand instructions gave, for a file directly
+in the installed hook tree. Every release's installer writes one form, `bash `
+and the file's path quoted by `shlex.quote`; the by-hand instructions gave
+three, for the hook scripts they wire: `bash <path>`, `bash '<path>'` and, for
+Devin, `bash "$HOME/.config/devin/hooks/velesdb-memory/<script>"`. So
+`--install` replaces a by-hand entry with its own, and `--uninstall` removes
+it. No shell is parsed: an edited command (an option added, `~` or, but in
+Devin's form, `$HOME` for the home directory, a second command, a heredoc, a
+line continuation) is not ours, and both leave it in place, an install adding
+its own entry beside it. Such a handler *names the tree* if and only if its
+command holds, quotes aside and with or without its backslashes, the path of
+that client's hook tree (absolute, from the home directory as `~`, `$HOME` or
+`${HOME}`, or, when it is set and the tree is under it, from `$CODEX_HOME` or
+`$DEVIN_CONFIG_HOME`, in braces or not), starting and ending where a path does
+(no letter, digit or one of `_.+~@%-` beside it, no `}` before it):
+`/backup/Users/you/.claude/hooks/velesdb-memory`, `${ROOT}/Users/you/…`,
+`…/velesdb-memory-old`, another client's tree and a project's own copy are
+other paths. Every mode names each one that does (`left a handler under Stop in
+<registry>: it names <tree>, and is not a command this installer writes`;
+`--check` says `found`), and `--check --strict` fails on it, whatever it runs
+there: a hook it runs would run twice. Remove it by hand. `--uninstall` keeps
+every file this repository does not ship that only such a handler runs, and
+names that file too. What an installer writes is read back as ours whatever
+HOME holds (`$USER`, `${HOME}`, a quote, a space, a backtick).
+
+Two runs never interleave: a run that writes takes an exclusive `flock` on
+HOME (and on a client root outside it), a check a shared one, and `--stage
+DIR` an exclusive one on `DIR` for the whole run, from before it reads `DIR`
+to the end of its report, undo included (a second run staging the same `DIR`
+waits, then refuses it: `<DIR> already holds claude-code, codex, windsurf,
+devin`; a run stopped while another waits names only what it left). A run that finds the
+lock held says `waiting for another run of sync-agent-hooks` and waits.
+Ctrl-C at any point releases what the run locked and exits 130 with one
+line, never a traceback. What it says is read off the disk, the same way on
+every platform, and nothing holds Ctrl-C off: a rename a Ctrl-C stopped
+happened if and only if its source is gone (one that failed with an error
+did not), and a write stands once its last rename happened (the
+registry's, its staging file gone; `--stage`'s last tree, its staged tree
+gone). Before a client's write stands it is put back (an uninstall's
+removals are not): a first install says `interrupted; nothing changed`,
+whatever the client's directory held, HOME as it was; `rolled back` is said
+only once a tree an install replaced is put back (`interrupted; rolled back:
+codex`), and of several clients one with nothing to put back is `unchanged`.
+A stage stopped before its last move removes every tree it moved, and only
+those, and says `interrupted; nothing changed`. Once a write stands, a
+Ctrl-C anywhere after it — the rename completing, its cleanup, its report —
+says the client is done (`interrupted; installed: codex`, `interrupted;
+staged: ...`; an uninstall whose hook files are not all gone yet, left part
+way) and names every path left behind, every hook file an interrupted
+uninstall left included, and a Ctrl-C while a write is put back, whether an
+error or a Ctrl-C stopped it, names what it left and what is missing. **On Windows, which has no `flock`,
+runs are not locked against each other**: do not run two at once there (two
+runs staging one `DIR` can both write in it; the one whose move finds the
+other's tree removes only its own, and its line names the other run's trees
+as left behind, and `DIR` too when `DIR` did not exist and this run made it). Nothing is said about it on each run;
+`not locked: <reason> (<path>)` is said only when a lock that should have
+worked cannot be taken (a directory that cannot be opened, `flock` refused
+by a network filesystem), and the run goes on unlocked.
 
 An installed copy that drifts from this repository is the failure mode this
 exists for: the hooks a session runs live outside any repository, and measured
@@ -165,16 +227,27 @@ is the only copy of the library every host ships as `lib/common.sh` — the
 `# >>> only: <host>…` regions in it name which hosts each block belongs to,
 and the installer generates each staged tree's copy from it. Edit that file,
 never a generated one; `python3 scripts/sync-agent-hooks.py --stage DIR`
-builds every host's installable tree for inspection.
+builds every host's installable tree under `DIR`, for inspection or for an
+install by hand (`--client codex` builds that host's alone; `--dry-run` says
+which trees it would build and writes nothing). It builds a new tree and replaces nothing: give it a
+directory of its own each time (`"$(mktemp -d)"`), not one it already staged
+into.
 
 <details>
 <summary>Doing it by hand</summary>
 
+The hooks are copied from a **staged** tree, never from
+`claude-code/hooks/` itself: that directory holds no `lib/common.sh` (see
+above), and every hook sources it. The steps are chained with `&&`: one that
+fails ends the block, so a `mktemp` or a staging that did not work is never
+followed by a copy.
+
 ```bash
-mkdir -p ~/.claude/hooks/velesdb-memory
-cp /path/to/velesdb/integrations/agent-hooks/claude-code/hooks/*.sh ~/.claude/hooks/velesdb-memory/
-cp -r /path/to/velesdb/integrations/agent-hooks/claude-code/hooks/lib ~/.claude/hooks/velesdb-memory/
-chmod +x ~/.claude/hooks/velesdb-memory/*.sh
+STAGED="$(mktemp -d)" &&
+  python3 /path/to/velesdb/scripts/sync-agent-hooks.py --stage "$STAGED" &&
+  mkdir -p ~/.claude/hooks/velesdb-memory &&
+  cp -R "$STAGED/claude-code/." ~/.claude/hooks/velesdb-memory/ &&
+  chmod +x ~/.claude/hooks/velesdb-memory/*.sh
 ```
 
 Then merge this into `~/.claude/settings.json`'s `"hooks"` key — note the
@@ -206,6 +279,12 @@ be relative to for a global install):
 }
 ```
 
+A later `--install` replaces these entries with its own, and `--uninstall`
+removes them. Until then `--check` calls each one `drifted` (it runs the same
+script, spelled as the installer does not write it), unless the installer
+quotes that path too: with a space in your home directory's path, say, the two
+commands are the same, and the entry is `in step`.
+
 </details>
 
 `PostToolUse` additionally needs a `velesdb-memory` binary on `PATH` that
@@ -234,11 +313,15 @@ recall-before-edit guard is stricter: it stays disabled unless that file sets
 teammates):
 
 ```bash
-mkdir -p .claude/hooks/velesdb-memory
-cp /path/to/velesdb/integrations/agent-hooks/claude-code/hooks/*.sh .claude/hooks/velesdb-memory/
-cp -r /path/to/velesdb/integrations/agent-hooks/claude-code/hooks/lib .claude/hooks/velesdb-memory/
-chmod +x .claude/hooks/velesdb-memory/*.sh
+STAGED="$(mktemp -d)" &&
+  python3 /path/to/velesdb/scripts/sync-agent-hooks.py --stage "$STAGED" &&
+  mkdir -p .claude/hooks/velesdb-memory &&
+  cp -R "$STAGED/claude-code/." .claude/hooks/velesdb-memory/ &&
+  chmod +x .claude/hooks/velesdb-memory/*.sh
 ```
+
+As for the global install, the copy comes from a staged tree, which is the
+only place the composed `lib/common.sh` exists.
 
 Then merge [`claude-code/settings-snippet.json`](claude-code/settings-snippet.json)
 (which uses `$CLAUDE_PROJECT_DIR`-relative paths — only correct when the
@@ -298,8 +381,9 @@ section before relying on it.
 python3 scripts/sync-agent-hooks.py --install --client codex
 ```
 
-The installer atomically copies the four scripts and reconciles only entries
-whose command contains `.codex/hooks/velesdb-memory/`; foreign hooks remain
+The installer atomically copies the four scripts and reconciles only the
+entries of `~/.codex/hooks.json` that are ours (the rule under
+[Install — Claude Code](#install--claude-code)); foreign hooks remain
 untouched. Codex requires review of changed non-managed hooks: open `/hooks`,
 inspect these definitions, and trust them. The installer never bypasses that
 security step. Use `--client all` to reconcile Claude and Codex together.
@@ -319,7 +403,8 @@ python3 scripts/sync-agent-hooks.py --install --client devin
 ```
 
 The installer lays the five scripts under `~/.config/devin/hooks/velesdb-memory/`
-and reconciles only entries whose command contains that path inside the
+and reconciles only the entries that are ours (the rule under
+[Install — Claude Code](#install--claude-code)) inside the
 `"hooks"` key of `~/.config/devin/config.json`; foreign hooks — including the
 ones Devin picks up from `~/.claude/settings.json` — remain untouched. Use
 `--client all` to reconcile every supported client together.
@@ -597,3 +682,11 @@ Given the mono-process flock constraint above, `PreCompact` cannot call
 `compile_transcript` itself — only the model's own MCP connection can. The
 hook's `reason` tells the model to call it with the transcript about to be
 compacted, trading lossy compaction for a deterministic, auditable one.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE). It covers the hook scripts and snippets in
+this directory. The `velesdb-memory` server they tell an agent to call is
+under the VelesDB Core License 1.0, like every artifact that embeds the
+engine; [`docs/LICENSING.md`](../../docs/LICENSING.md) is the authoritative
+map.

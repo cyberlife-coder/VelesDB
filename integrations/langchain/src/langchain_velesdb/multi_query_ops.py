@@ -17,6 +17,8 @@ from langchain_velesdb._common import (
     _results_to_docs,
     _results_to_docs_with_score,
 )
+from velesdb_common.arguments import refuse_unknown_kwargs
+from velesdb_common.filters import given_filter
 from velesdb_common.fusion import build_fusion_strategy as _build_fusion_strategy_fn
 from langchain_velesdb.security import (
     validate_k,
@@ -32,7 +34,7 @@ class MultiQueryOpsMixin:
 
     Expects the host class to provide:
         - ``self._embedding``: Embeddings model
-        - ``self._get_collection(dimension)``: Returns or creates the collection
+        - ``self._open_existing_collection()``: The stored collection, or ``None``
     """
 
     def _validate_and_embed_queries(
@@ -50,7 +52,8 @@ class MultiQueryOpsMixin:
             k: Top-k value to validate.
 
         Returns:
-            A ``(query_embeddings, collection)`` tuple.
+            A ``(query_embeddings, collection)`` tuple; ``([], None)`` when
+            no collection is stored — a search creates none.
         """
         validate_queries_batch(
             queries,
@@ -59,28 +62,39 @@ class MultiQueryOpsMixin:
             validate_text_fn=validate_text,
             k=k,
         )
-        query_embeddings = [self._embedding.embed_query(q) for q in queries]
-        collection = self._get_collection(len(query_embeddings[0]))
-        return query_embeddings, collection
+        collection = self._open_existing_collection()
+        if collection is None:
+            return [], None
+        return [self._embedding.embed_query(q) for q in queries], collection
 
-    def _run_batch_search(self, queries: List[str], k: int) -> List[List[dict]]:
+    def _run_batch_search(
+        self, queries: List[str], k: int, query_filter: Optional[dict]
+    ) -> List[List[dict]]:
         """Validate, embed, and execute a batch search, returning raw results.
 
         Args:
             queries: Non-empty list of query strings (caller guarantees non-empty).
             k: Number of results per query.
+            query_filter: Optional metadata filter dict, applied to every query.
 
         Returns:
             Raw list-of-lists of result dicts from the collection.
         """
+        query_filter = given_filter(query_filter)
         query_embeddings, collection = self._validate_and_embed_queries(queries, k)
-        searches = [{"vector": emb, "top_k": k} for emb in query_embeddings]
+        if collection is None:
+            return [[] for _ in queries]
+        searches: List[dict] = [{"vector": emb, "top_k": k} for emb in query_embeddings]
+        if query_filter is not None:
+            for search in searches:
+                search["filter"] = query_filter
         return collection.batch_search(searches)
 
     def batch_search(
         self,
         queries: List[str],
         k: int = 4,
+        filter: Optional[dict] = None,  # pylint: disable=redefined-builtin  # the name LangChain searches use
         **kwargs: Any,
     ) -> List[List[Document]]:
         """Batch search for multiple queries in parallel.
@@ -90,26 +104,33 @@ class MultiQueryOpsMixin:
         Args:
             queries: List of query strings.
             k: Number of results per query. Defaults to 4.
-            **kwargs: Additional arguments.
+            filter: Optional metadata filter dict, applied to every query.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             List of Document lists, one per query.
         """
+        refuse_unknown_kwargs("batch_search", kwargs)
         if not queries:
             return []
-        return [_results_to_docs(r) for r in self._run_batch_search(queries, k)]
+        return [_results_to_docs(r) for r in self._run_batch_search(queries, k, filter)]
 
     def batch_search_with_score(
         self,
         queries: List[str],
         k: int = 4,
+        filter: Optional[dict] = None,  # pylint: disable=redefined-builtin  # the name LangChain searches use
         **kwargs: Any,
     ) -> List[List[Tuple[Document, float]]]:
         """Like :meth:`batch_search` but each result is a ``(Document, score)``
         tuple instead of a bare ``Document``."""
+        refuse_unknown_kwargs("batch_search_with_score", kwargs)
         if not queries:
             return []
-        return [_results_to_docs_with_score(r) for r in self._run_batch_search(queries, k)]
+        return [
+            _results_to_docs_with_score(r)
+            for r in self._run_batch_search(queries, k, filter)
+        ]
 
     def _run_multi_query(
         self,
@@ -131,8 +152,11 @@ class MultiQueryOpsMixin:
         Returns:
             Raw list of search result dicts from the collection.
         """
+        query_filter = given_filter(query_filter)
         query_embeddings, collection = self._validate_and_embed_queries(queries, k)
         fusion_strategy = self._build_fusion_strategy(fusion, fusion_params)
+        if collection is None:
+            return []
         return collection.multi_query_search(
             vectors=query_embeddings,
             top_k=k,
@@ -167,7 +191,7 @@ class MultiQueryOpsMixin:
                 - For "weighted": {"avg_weight": 0.6, "max_weight": 0.3, "hit_weight": 0.1}
                 - For "relative_score"/"rsf": {"dense_weight": 0.5, "sparse_weight": 0.5}
             filter: Optional metadata filter dict.
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             List of Documents with fused ranking.
@@ -175,6 +199,7 @@ class MultiQueryOpsMixin:
         Raises:
             SecurityError: If parameters fail validation.
         """
+        refuse_unknown_kwargs("multi_query_search", kwargs)
         if not queries:
             return []
         results = self._run_multi_query(queries, k, fusion, fusion_params, query_filter=filter)
@@ -191,6 +216,7 @@ class MultiQueryOpsMixin:
     ) -> List[Tuple[Document, float]]:
         """Like :meth:`multi_query_search` but each result is a
         ``(Document, fused_score)`` tuple instead of a bare ``Document``."""
+        refuse_unknown_kwargs("multi_query_search_with_score", kwargs)
         if not queries:
             return []
         results = self._run_multi_query(queries, k, fusion, fusion_params, query_filter=filter)

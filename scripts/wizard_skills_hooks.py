@@ -8,6 +8,7 @@ import contextlib
 import io
 import os
 import shutil
+import sys
 import types
 from pathlib import Path
 
@@ -86,13 +87,80 @@ def _hook_root_env(client: str, plan: dict):
 
 
 def _deploy_hooks(sync: types.ModuleType, client: str, plan: dict) -> str:
+    """Install CLIENT's hooks in process; a refusal's own words are its status
+    (a malformed registry is named by the installer's one reader), and an
+    install that succeeded shows every line the installer said under it (a
+    file it left behind, a run it was not locked against), stdout and
+    stderr in the order it said them. A run that waits for another says so
+    on the wizard's own stderr, on every wait; a given `not locked:` line is
+    shown once per wizard run (the installer module is loaded once per run).
+    Ctrl-C is the user's stop: no later client is started (`_stop_hooks`)."""
+    shown = vars(sync).setdefault("_wizard_lock_lines", set())
+    done = vars(sync).setdefault("_wizard_hooks_done", [])
+    terminal = sys.stderr
+
+    def once(line: str) -> bool:
+        fresh = not line.startswith("not locked:") or line not in shown
+        shown.add(line)
+        return fresh
+
+    def on_wait(line: str) -> None:
+        if once(line):
+            print(line, file=terminal, flush=True)
+
+    emitted: list[str] = []
+    told, said = _Emitted(emitted), _Emitted(emitted)
     try:
-        with _hook_root_env(client, plan), contextlib.redirect_stdout(io.StringIO()), \
-                contextlib.redirect_stderr(io.StringIO()):
-            rc = sync.main(["--install", "--client", client])
-    except (OSError, SystemExit, ValueError) as e:  # ValueError: a malformed registry (JSONDecodeError)
-        return f"hooks {client}: FAILED: {e}"
-    return f"hooks {client}: {'ok' if rc == 0 else f'FAILED (exit {rc})'}"
+        with _hook_root_env(client, plan), contextlib.redirect_stdout(told), \
+                contextlib.redirect_stderr(said):
+            rc = sync.main(["--install", "--client", client], on_wait=on_wait)
+    except KeyboardInterrupt as interrupt:
+        _stop_hooks(client, plan, done, interrupt, terminal)
+    except (OSError, SystemExit, ValueError) as e:
+        return _done(done, client, f"hooks {client}: FAILED: {e}")
+    if rc == 0:
+        lines = [line.strip() for line in "".join(emitted).splitlines()]
+        return _done(done, client, "\n".join([f"hooks {client}: ok", *(f"    {line}" for line in lines if line and once(line))]))
+    return _done(done, client, _failed(client, rc, said.getvalue()))
+
+
+def _failed(client: str, rc: int, said: str) -> str:
+    """CLIENT's status for an install that exited RC, saying SAID on stderr."""
+    detail = " ".join(said.split())
+    return f"hooks {client}: FAILED (exit {rc})" + (f": {detail}" if detail else "")
+
+
+def _done(done: list[str], client: str, status: str) -> str:
+    """STATUS, recorded as CLIENT's for a Ctrl-C on a later client (`_stop_hooks`)."""
+    outcome = status.splitlines()[0].split(": ", 1)[1]
+    done.append(f"{client} ({outcome})")
+    return status
+
+
+def _stop_hooks(client: str, plan: dict, done: list[str], interrupt: BaseException, terminal) -> None:
+    """Ctrl-C while CLIENT's hooks were installed: say where CLIENT stands
+    (the installer's own line), the clients done and those not started,
+    and exit 130 — the wizard goes on with nothing after the user's stop."""
+    line = getattr(interrupt, "line", None) or "interrupted; nothing changed"
+    clients = _installed_clients(plan, HOOK_CLIENTS)
+    later = clients[clients.index(client) + 1:] if client in clients else []
+    standing = [f"done: {', '.join(done)}"] * bool(done) + [f"not started: {', '.join(later)}"] * bool(later)
+    print(f"hooks {client}: {line}", file=terminal, flush=True)
+    print("; ".join(["hooks: stopped at Ctrl-C", *standing]), file=terminal, flush=True)
+    raise SystemExit(130)
+
+
+class _Emitted(io.StringIO):
+    """A captured stream that also records what it is written, in one list
+    shared with the other stream: stdout and stderr as they were emitted."""
+
+    def __init__(self, record: list[str]) -> None:
+        super().__init__()
+        self._record = record
+
+    def write(self, text: str) -> int:
+        self._record.append(text)
+        return super().write(text)
 
 
 def install_hooks(plan: dict) -> list[str]:
