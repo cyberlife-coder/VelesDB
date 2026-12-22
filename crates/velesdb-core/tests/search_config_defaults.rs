@@ -16,28 +16,20 @@ use std::collections::HashMap;
 use velesdb_core::{Database, DistanceMetric, Point, SearchMode, VelesConfig};
 
 const DIM: usize = 32;
+/// The corpus, over a graph of the fewest links per node (`sparse_graph`):
+/// a beam misses true neighbors there even at the depth of a candidate pool,
+/// so the configured `ef_search` shows through a path that overfetches on a
+/// corpus a debug build indexes in seconds.
+///
+/// Parallel inserts draw their levels in an order that changes between runs,
+/// so each build is a different graph and one query may land where `LOW_EF`
+/// is exact already. The tests run `QUERIES` vectors and need one to differ.
 const POINTS: usize = 3_000;
-// The corpus for the tests whose paths overfetch candidates (the `NEAR`
-// query test, batch, multi-query). At `POINTS` that candidate pool recovers the
-// exact top-k at `LOW_EF` as reliably as at `HIGH_EF`, so comparing the two
-// configured defaults proves nothing. Even at this size a single query is not
-// enough: the level RNG is seeded with a constant, but parallel insert
-// threads draw from it in a nondeterministic order, so each build is a
-// different graph and one query can land where `LOW_EF` is already exact on
-// one run and not on the next, with identical code and data (seen with
-// `--test-threads=1` too). Searches on one built graph are repeatable. Those
-// tests therefore run `QUERIES` vectors and need only one to disagree. For
-// the batch test a reverted fix runs the same `Balanced` under both configs,
-// so every query agrees on every run. For the `NEAR` query test a revert
-// answers at `Balanced`, which can equal the `LOW_EF` answer, so a
-// revert fails only where `Balanced` and `LOW_EF` differ on a query where
-// `LOW_EF` and `HIGH_EF` differ: measured to happen, not guaranteed by shape.
-const HARD_POINTS: usize = 60_000;
 const K: usize = 10;
-// `k` for `search_batch_with_filters` and `multi_query_search`; see
-// `batch_answers`.
-const WIDE_K: usize = 50;
-const MULTI_K: usize = 101;
+/// The page the entry points that rank a candidate pool are asked for. The
+/// pool is as deep for ten rows as for a hundred (`CANDIDATE_FLOOR`), and ten
+/// rarely hold one a narrow beam missed: the whole hundred is compared.
+const POOLED_K: usize = 100;
 const LOW_EF: usize = 16; // the minimum `validate_search` accepts
 const HIGH_EF: usize = 4_096; // the maximum
 
@@ -55,40 +47,32 @@ fn vector(seed: u64) -> Vec<f32> {
         .collect()
 }
 
+/// `config` building its graphs with the smallest `m` and `ef_construction`
+/// a configuration accepts.
+fn sparse_graph(mut config: VelesConfig) -> VelesConfig {
+    config.hnsw.m = Some(4);
+    config.hnsw.ef_construction = Some(100);
+    config
+}
+
+/// `POINTS` points, each carrying `content = "common"` (so the BM25 stream
+/// cannot separate them) and `cat = id % 2` for the filtered paths.
 fn seeded(dir: &tempfile::TempDir, config: VelesConfig) -> velesdb_core::VectorCollection {
-    seeded_n(dir, config, POINTS)
-}
-
-fn seeded_n(
-    dir: &tempfile::TempDir,
-    config: VelesConfig,
-    n: usize,
-) -> velesdb_core::VectorCollection {
-    seeded_with(dir, config, n, |_| None)
-}
-
-/// `HARD_POINTS` points, each carrying `cat = id % 2` for the filtered path.
-fn seeded_hard(dir: &tempfile::TempDir, config: VelesConfig) -> velesdb_core::VectorCollection {
-    seeded_with(dir, config, HARD_POINTS, |id| {
-        Some(serde_json::json!({ "cat": id % 2 }))
-    })
-}
-
-fn seeded_with(
-    dir: &tempfile::TempDir,
-    config: VelesConfig,
-    n: usize,
-    payload: impl Fn(u64) -> Option<serde_json::Value>,
-) -> velesdb_core::VectorCollection {
-    let db = Database::open_with_config(dir.path(), config).expect("test: open");
+    let db = Database::open_with_config(dir.path(), sparse_graph(config)).expect("test: open");
     db.create_vector_collection("docs", DIM, DistanceMetric::Euclidean)
         .expect("test: create");
     let collection = db.get_vector_collection("docs").expect("test: collection");
-    let points: Vec<Point> = (0..n as u64)
-        .map(|id| Point::new(id, vector(id), payload(id)))
-        .collect();
+    let payload = |id| serde_json::json!({ "content": "common", "cat": id % 2 });
+    let points = (0..POINTS as u64).map(|id| Point::new(id, vector(id), Some(payload(id))));
     collection.upsert(points).expect("test: upsert");
     collection
+}
+
+/// [`seeded`], persisted for reopening under other configurations.
+fn seeded_for_reopening(dir: &tempfile::TempDir) {
+    seeded(dir, VelesConfig::default())
+        .flush_full()
+        .expect("test: persist the index both opens will read");
 }
 
 fn ids(results: &[velesdb_core::SearchResult]) -> Vec<u64> {
@@ -175,9 +159,7 @@ fn reopened(
 #[test]
 fn a_per_query_ef_is_independent_of_the_configured_default() {
     let dir = tempfile::TempDir::new().expect("test: tempdir");
-    seeded(&dir, VelesConfig::default())
-        .flush_full()
-        .expect("test: persist the index both opens will read");
+    seeded_for_reopening(&dir);
     let query = vector(POINTS as u64 + 1);
 
     let (db_low, low) = reopened(&dir, config_with_ef(LOW_EF));
@@ -243,14 +225,14 @@ fn perfect_as_a_global_default_still_opens_and_resolves_to_accurate() {
 
 const QUERIES: u64 = 8;
 
-fn hard_queries() -> Vec<Vec<f32>> {
+fn queries() -> Vec<Vec<f32>> {
     (0..QUERIES)
-        .map(|i| vector(HARD_POINTS as u64 + 1 + i))
+        .map(|i| vector(POINTS as u64 + 1 + i))
         .collect()
 }
 
 /// The ids a `NEAR` query returns, optionally through the `cat = 0` metadata
-/// filter the hard fixture carries. An empty `with_clause` omits `WITH`.
+/// filter the fixture carries. An empty `with_clause` omits `WITH`.
 fn with_query_ids(
     collection: &velesdb_core::VectorCollection,
     query: &[f32],
@@ -278,7 +260,7 @@ fn with_query_ids(
 /// The control is per query: the equality is asserted wherever `LOW_EF` and
 /// `HIGH_EF` answer differently, and at least one query must, across all the
 /// `options` of a call. A single query can sit where even `LOW_EF`'s narrow
-/// beam finds the exact answer (see `HARD_POINTS`), which would make the
+/// beam finds the exact answer (see `POINTS`), which would make the
 /// control vacuous for that query.
 fn assert_follows_the_configured_ef(
     collection: &velesdb_core::VectorCollection,
@@ -290,7 +272,7 @@ fn assert_follows_the_configured_ef(
         _ => format!("ef_search={ef}, {option}"),
     };
     let mut control_held = false;
-    for (qi, query) in hard_queries().iter().enumerate() {
+    for (qi, query) in queries().iter().enumerate() {
         for option in options {
             let run = |with: &str| with_query_ids(collection, query, filtered, with);
             let configured = run(option);
@@ -321,12 +303,11 @@ fn assert_follows_the_configured_ef(
 /// `search_with_filter_and_opts`; the fixture's `cat` field has no secondary
 /// index).
 ///
-/// One test, one `HARD_POINTS` build: the cases read the same fixture, and a
-/// build per case would add about as much CI time each.
+/// One test, one build: the cases read the same fixture.
 #[test]
 fn a_configured_ef_search_reaches_a_near_query_naming_no_quality() {
     let dir = tempfile::TempDir::new().expect("test: tempdir");
-    let collection = seeded_hard(&dir, config_with_ef(LOW_EF));
+    let collection = seeded(&dir, config_with_ef(LOW_EF));
     assert_follows_the_configured_ef(&collection, false, &[""]);
     assert_follows_the_configured_ef(&collection, false, &["rerank=true", "rerank=false"]);
     assert_follows_the_configured_ef(&collection, true, &["rerank=true", "rerank=false"]);
@@ -340,14 +321,6 @@ struct BatchAnswers {
 }
 
 /// Runs the three entry points, none of which takes a per-call quality.
-///
-/// `WIDE_K` and `MULTI_K` are not the `K` of the other tests: each entry point
-/// overfetches by a `k`-dependent factor, and at `K` the final top-k agrees
-/// for `LOW_EF` and `HIGH_EF` even where the wider candidate pools differ.
-/// `velesdb_core::fusion::branch_depth` is tiered (x20 up to 10, x10 up to 50, x5 up
-/// to 100, x2 beyond), so a larger `k` does not always mean a wider window:
-/// 101 gives 202 where 50 gives 500, which is why `multi_query_search` uses
-/// `MULTI_K`. Both values were chosen by measurement, not derivation.
 fn batch_answers(
     collection: &velesdb_core::VectorCollection,
     queries: &[Vec<f32>],
@@ -361,13 +334,13 @@ fn batch_answers(
             ids(&batch.expect("test: batch_parallel")[0])
         }),
         with_filters: per_query(&|q| {
-            let batch = collection.search_batch_with_filters(&[q], WIDE_K, &[None]);
+            let batch = collection.search_batch_with_filters(&[q], POOLED_K, &[None]);
             ids(&batch.expect("test: batch_with_filters")[0])
         }),
         multi: per_query(&|q| {
             let fusion = velesdb_core::fusion::FusionStrategy::Maximum;
             ids(&collection
-                .multi_query_search(&[q], MULTI_K, fusion, None)
+                .multi_query_search(&[q], POOLED_K, fusion, None)
                 .expect("test: multi_query_search"))
         }),
     }
@@ -384,14 +357,12 @@ fn some_query_disagrees(low: &[Vec<u64>], high: &[Vec<u64>]) -> bool {
 /// One persisted index reopened under two configured defaults must not answer
 /// identically for every query: if the config never reached the call, both
 /// opens would run the same hard-coded `Balanced` and agree on all of them,
-/// whatever the build's randomness (see `HARD_POINTS`).
+/// whatever the build's randomness (see `POINTS`).
 #[test]
 fn a_configured_ef_search_reaches_the_batch_and_multi_query_entry_points() {
     let dir = tempfile::TempDir::new().expect("test: tempdir");
-    seeded_n(&dir, VelesConfig::default(), HARD_POINTS)
-        .flush_full()
-        .expect("test: persist the index both opens will read");
-    let queries = hard_queries();
+    seeded_for_reopening(&dir);
+    let queries = queries();
 
     let (db_low, low) = reopened(&dir, config_with_ef(LOW_EF));
     let low_answers = batch_answers(&low, &queries);
@@ -414,7 +385,7 @@ fn a_configured_ef_search_reaches_the_batch_and_multi_query_entry_points() {
     );
 }
 
-/// The answers to `hard_queries()` from one persisted index reopened under
+/// The answers to `queries()` from one persisted index reopened under
 /// `LOW_EF`, then `HIGH_EF`: `(low, high)`. `open` reopens the collection under
 /// a config, `answer` runs the entry point under test on one query.
 ///
@@ -426,7 +397,7 @@ fn answers_under_both_efs<C>(
     open: impl Fn(VelesConfig) -> (Database, C),
     answer: impl Fn(&C, &[f32]) -> Vec<u64>,
 ) -> (Vec<Vec<u64>>, Vec<Vec<u64>>) {
-    let queries = hard_queries();
+    let queries = queries();
     let run = |collection: &C| -> Vec<Vec<u64>> {
         queries.iter().map(|q| answer(collection, q)).collect()
     };
@@ -438,17 +409,6 @@ fn answers_under_both_efs<C>(
     (low_answers, run(&high))
 }
 
-/// A `HARD_POINTS` vector collection whose points all carry `content =
-/// "common"` (so the BM25 stream cannot separate them and the vector
-/// candidates decide the answer) and `cat = id % 2`, persisted for reopening.
-fn seeded_common_content(dir: &tempfile::TempDir) {
-    seeded_with(dir, VelesConfig::default(), HARD_POINTS, |id| {
-        Some(serde_json::json!({ "content": "common", "cat": id % 2 }))
-    })
-    .flush_full()
-    .expect("test: persist the index both opens will read");
-}
-
 /// `hybrid_search` (vector + BM25 RRF) draws its vector candidates at the
 /// configured `[search]` quality (#2430), not at a hard-coded `Balanced`.
 ///
@@ -458,13 +418,13 @@ fn seeded_common_content(dir: &tempfile::TempDir) {
 #[test]
 fn a_configured_ef_search_reaches_hybrid_search() {
     let dir = tempfile::TempDir::new().expect("test: tempdir");
-    seeded_common_content(&dir);
+    seeded_for_reopening(&dir);
 
     let (low, high) = answers_under_both_efs(
         |config| reopened(&dir, config),
         |collection, q| {
             ids(&collection
-                .hybrid_search(q, "common", WIDE_K, Some(0.99))
+                .hybrid_search(q, "common", POOLED_K, Some(0.99))
                 .expect("test: hybrid_search"))
         },
     );
@@ -477,20 +437,21 @@ fn a_configured_ef_search_reaches_hybrid_search() {
 
 /// `hybrid_search_with_filter` (the metadata-filtered variant) follows the
 /// configured `[search]` quality too. Its vector branch is the filtered
-/// vector search (`search_with_filter`), which oversamples for the filter:
-/// at `WIDE_K` that window is deep enough for `LOW_EF` and `HIGH_EF` to agree
-/// on every query, so it is asked for `K`.
+/// vector search (`search_with_filter`). The filter is an `IN` of 16
+/// values: its estimated selectivity is the highest a condition gets, so it
+/// widens the search the least (see the bitmap pre-filter test).
 #[test]
 fn a_configured_ef_search_reaches_hybrid_search_with_filter() {
     let dir = tempfile::TempDir::new().expect("test: tempdir");
-    seeded_common_content(&dir);
-    let even = velesdb_core::Filter::new(velesdb_core::Condition::eq("cat", 0));
+    seeded_for_reopening(&dir);
+    let cats = (0..16).map(serde_json::Value::from).collect();
+    let any_cat = velesdb_core::Filter::new(velesdb_core::Condition::is_in("cat", cats));
 
     let (low, high) = answers_under_both_efs(
         |config| reopened(&dir, config),
         |collection, q| {
             ids(&collection
-                .hybrid_search_with_filter(q, "common", K, Some(0.99), &even)
+                .hybrid_search_with_filter(q, "common", POOLED_K, Some(0.99), &any_cat)
                 .expect("test: hybrid_search_with_filter"))
         },
     );
@@ -501,19 +462,10 @@ fn a_configured_ef_search_reaches_hybrid_search_with_filter() {
     );
 }
 
-/// The page of the score-level fusion test; see below.
-const FUSED_PAGE: usize = 200;
-
 /// The score-level fusion strategies (`maximum`, `average`, `rsf`) draw their
 /// vector stream from `hybrid_streams`, at their own depth
 /// (`fusion::dense_sparse_candidate_k`). It is private and reached through a
 /// `NEAR` + `MATCH` query carrying `USING FUSION`.
-///
-/// That depth never falls below twice the candidate floor (100 rows), and a
-/// search never explores fewer candidates than it returns, so a `K`-row page
-/// reads the same 200 candidates at `LOW_EF` as at `HIGH_EF` and agrees under
-/// both. The page is therefore `FUSED_PAGE` rows deep: its candidate depth is
-/// twice that, and the comparison covers every row of it.
 ///
 /// The `MATCH` term is absent from the corpus on purpose, unlike the
 /// `"common"` of the other hybrid tests: here a shared term makes the BM25
@@ -523,14 +475,14 @@ const FUSED_PAGE: usize = 200;
 #[test]
 fn a_configured_ef_search_reaches_score_level_hybrid_fusion() {
     let dir = tempfile::TempDir::new().expect("test: tempdir");
-    seeded_common_content(&dir);
+    seeded_for_reopening(&dir);
 
     let (low, high) = answers_under_both_efs(
         |config| reopened(&dir, config),
         |collection, q| {
             let sql = format!(
                 "SELECT * FROM docs WHERE vector NEAR $v AND content MATCH 'absent' \
-                 LIMIT {FUSED_PAGE} USING FUSION(strategy = 'maximum')"
+                 LIMIT {POOLED_K} USING FUSION(strategy = 'maximum')"
             );
             let params = HashMap::from([("v".to_string(), serde_json::json!(q))]);
             ids(&collection
@@ -552,18 +504,12 @@ fn a_configured_ef_search_reaches_score_level_hybrid_fusion() {
 /// `GraphCollection::search_by_embedding` (and its alias `search`) takes the
 /// configured `[search]` quality: the graph collection receives it from the
 /// database at open, like a vector collection does.
-///
-/// Seeded with `POINTS`, not `HARD_POINTS`: a graph collection has no batch
-/// upsert, and one node at a time costs several milliseconds each. At `POINTS`
-/// and `K` the two configured defaults already answer differently (see
-/// `a_configured_ef_search_reaches_an_unqualified_search`), and eight queries
-/// make it unlikely that they all agree on a given build.
 #[test]
 fn a_configured_ef_search_reaches_a_graph_collection_embedding_search() {
     let dir = tempfile::TempDir::new().expect("test: tempdir");
     {
-        let db =
-            Database::open_with_config(dir.path(), VelesConfig::default()).expect("test: open");
+        let db = Database::open_with_config(dir.path(), sparse_graph(VelesConfig::default()))
+            .expect("test: open");
         db.create_graph_collection_with_embeddings(
             "docs",
             velesdb_core::GraphSchema::schemaless(),
@@ -619,25 +565,20 @@ fn a_configured_ef_search_reaches_a_graph_collection_embedding_search() {
 fn a_configured_ef_search_reaches_the_bitmap_prefiltered_near_query() {
     let dir = tempfile::TempDir::new().expect("test: tempdir");
     {
-        let collection = seeded_hard(&dir, VelesConfig::default());
+        let collection = seeded(&dir, VelesConfig::default());
         collection.create_index("cat").expect("test: index cat");
         collection
             .flush_full()
             .expect("test: persist the index both opens will read");
     }
-    // `WIDE_K`, not `K`, and `IN` with 16 values, not `cat = 0`: the structural
-    // selectivity estimate (Eq = 0.1, IN = 0.05/value capped at 0.8) drives
-    // `candidates_k`, which floors `Custom(ef)`'s ef at `ef.max(candidates_k)`
-    // scaled. `cat = 0` fetches 500 candidates, so even `LOW_EF` runs at
-    // ef = 1000 — already exact on this corpus at k = 10, and at k = 50, so
-    // both configs agree on every query (measured: the assert below failed
-    // vacuously at LIMIT 10 and LIMIT 50 with `cat = 0`). Sixteen values give
-    // 0.8, a 63-candidate fetch and ef = 126 under `LOW_EF`, narrow enough for
-    // the two configured defaults to answer differently.
+    // `IN` with 16 values, not `cat = 0`: the structural selectivity estimate
+    // (Eq = 0.1, IN = 0.05/value capped at 0.8) drives `candidates_k`, the
+    // least ef the branch explores. The higher the estimate, the narrower the
+    // beam under `LOW_EF`.
     let sql = format!(
         "SELECT * FROM docs WHERE vector NEAR $v \
          AND cat IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15) \
-         LIMIT {WIDE_K}"
+         LIMIT {K}"
     );
 
     let (db, _collection) = reopened(&dir, VelesConfig::default());
