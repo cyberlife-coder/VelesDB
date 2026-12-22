@@ -70,7 +70,7 @@ impl Database {
             return self.execute_aggregate_gated(&rewritten, params, decisions);
         }
         crate::velesql::QueryValidator::validate(query)?;
-        let authorized = self.authorize_statement(query, params, decisions)?;
+        let authorized = self.admit_statement(query, params, decisions)?;
         let collection = self.resolve_read_target(&authorized, AGGREGATE_TARGET_MISSING)?;
         if !authorized.query().select.joins.is_empty() {
             return self.aggregate_joined(authorized.query(), &collection, params);

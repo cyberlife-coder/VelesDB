@@ -519,7 +519,7 @@ impl Database {
             );
         }
         crate::velesql::QueryValidator::validate(query)?;
-        let authorized = self.authorize_statement(query, params, decisions)?;
+        let authorized = self.admit_statement(query, params, decisions)?;
         let mut results =
             self.execute_query_inner(&authorized, params, probe, decisions, caching)?;
         // `search.max_results` is the deployment-wide ceiling on the rows one
@@ -750,7 +750,7 @@ impl Database {
             // counted path (EXPLAIN ANALYZE) passes the same gate as
             // `execute_query` — replaying the plan phase's answers through
             // `decisions` rather than consulting a second time (issue #2588).
-            let authorized = self.authorize_statement(query, params, decisions)?;
+            let authorized = self.admit_statement(query, params, decisions)?;
             let (results, nodes, edges) = self.execute_match_routed(&authorized, params)?;
             return Ok((results, nodes, edges, None));
         }
@@ -802,21 +802,24 @@ impl Database {
             })
     }
 
-    /// Refuses a plan of a read naming a collection that does not exist —
-    /// any collection the read gate decides for it, scalar subqueries
-    /// included ([`Query::ensure_reads_exist`], the one rule the WASM
-    /// executor answers by too).
+    /// Refuses a statement, or its plan, naming a collection that does not
+    /// exist — any collection the read gate decides for it, scalar
+    /// subqueries included ([`Query::ensure_reads_exist`], the one rule the
+    /// WASM executor answers by too). The target of a write is left to its
+    /// executor, which looks it up after the write gate: a caller refused
+    /// the write learns nothing about whether it exists.
     ///
     /// # Errors
     ///
     /// [`Error::CollectionNotFound`] for the first one that does not exist.
-    fn resolve_read_sources(
+    pub(super) fn resolve_read_sources(
         &self,
         query: &crate::velesql::Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<()> {
+        let written = |name: &str| query.read_sites().iter().any(|site| site.is_written(name));
         query.ensure_reads_exist(params, |read| {
-            self.resolve_collection(read.collection).is_ok()
+            self.resolve_collection(read.collection).is_ok() || written(read.collection)
         })
     }
 

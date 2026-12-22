@@ -91,6 +91,13 @@ impl<'a> ReadSite<'a> {
         }
     }
 
+    /// Whether this is what a write selects, or the edge it removes, of
+    /// `collection`: the write's own target.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn is_written(&self, collection: &str) -> bool {
+        matches!(self, Self::WrittenRows(name) | Self::RemovedEdge(name) if *name == collection)
+    }
+
     /// Whether this is a scalar subquery the database resolves before the
     /// statement runs: one in a SELECT or DML clause, not inside another
     /// subquery (which its own resolution reaches), and not correlated

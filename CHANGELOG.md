@@ -3284,6 +3284,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A statement naming a collection that does not exist answers `VELES-002`
+  when it runs, as its `EXPLAIN` does** (core, REST, Python, 2026-12-22). A
+  `MATCH` that named no target and annotated a node with a missing
+  `@collection` was refused for the target (`VELES-010`) by a run and for
+  the collection by `EXPLAIN` and WASM. After: a run asks the rule they ask
+  (`Query::ensure_reads_exist`) before it resolves its target, on every
+  entry point; the read gate still answers first. A write's own target is
+  looked up after the write gate, so a caller refused the write is not told
+  whether the collection exists.
+
 - **The plan cache keys a plan by the index set it reads, caches no
   statement holding a subquery, and keeps a value under a map key named
   `from_alias`** (core, REST, Python, 2026-12-21). A plan stayed cached

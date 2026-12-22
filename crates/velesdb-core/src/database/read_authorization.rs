@@ -590,6 +590,27 @@ impl Database {
         }
     }
 
+    /// The statement to run, once the gate has decided it
+    /// ([`Self::authorize_statement`]) and every collection it reads exists
+    /// ([`Self::resolve_read_sources`]) — in that order, so a refused caller
+    /// learns nothing about which collections exist, and before its target
+    /// is resolved, so a run answers a missing collection as its `EXPLAIN`
+    /// does (`VELES-002`), even a `MATCH` that names no target.
+    ///
+    /// # Errors
+    ///
+    /// The gate's refusal, then [`Error::CollectionNotFound`].
+    pub(super) fn admit_statement<'q>(
+        &self,
+        query: &'q Query,
+        params: &'q std::collections::HashMap<String, serde_json::Value>,
+        decisions: &GateDecisions,
+    ) -> Result<AuthorizedQuery<'q>> {
+        let authorized = self.authorize_statement(query, params, decisions)?;
+        self.resolve_read_sources(query, params)?;
+        Ok(authorized)
+    }
+
     /// Resolves the collection an admitted statement reads first, refusing a
     /// statement that names none before anything is read.
     pub(super) fn resolve_read_target(
