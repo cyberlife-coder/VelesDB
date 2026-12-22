@@ -35,10 +35,13 @@
     "not_a_gate": "scripts a workflow runs that CANNOT refuse — no non-zero exit path. Surfaced by the reverse sweep (workflows -> registry) and kept out of `guards` so the registry never overstates what it covers. The `reason` is mandatory and the no-failure-path claim is verified against the source."
   },
   "_json_not_yaml": [
-    "gate-contracts.yml runs these suites with a bare actions/setup-python and",
-    "installs nothing, so importing PyYAML here would be an ImportError in CI — a",
-    "guard that cannot run. json is stdlib everywhere. Same reasoning that keeps",
-    "the workflow parsers in test_ci_gate_reachability.py regex-based."
+    "gate-contracts.yml installs scripts/requirements-guards.txt (PyYAML among its",
+    "pins) before it runs these suites, but suites that read this registry also run",
+    "on a bare interpreter with nothing installed: test_check_deferred_removals in",
+    "ci.yml and test_check_curl_openapi in doc-contract.yml. A YAML registry would be",
+    "an ImportError there — a guard that cannot run. json is stdlib everywhere. Same",
+    "reasoning that keeps the workflow parsers of test_ci_gate_reachability.py",
+    "(ci_gate_workflow.py), which ci.yml runs on a bare setup-python, regex-based."
   ],
   "guards": [
     {
@@ -365,20 +368,37 @@
       "self_test_required": true,
       "blind_spot": {
         "issue": null,
-        "summary": "None known. Its self-test is reached by gate-contracts.yml's `unittest discover`, which the fold made required through the `gate-contracts` caller job."
+        "summary": "Its self-test is reached by gate-contracts.yml's `unittest discover`, which the fold made required through the `gate-contracts` caller job. ci.yml runs it on every pull request, a docs-only one included (scripts/tests/test_docs_only_reach.py holds the step and its checkout free of the docs-only condition); a push to main or develop that touches none of ci.yml's push paths, a page under docs/guides alone for instance, starts no run of ci.yml and is not read."
       },
       "must_refuse": [
         {
           "vector": "a manifest stamped 9.9.9 against a 1.0.0 workspace — the drift this guard exists for",
           "files": {
             "Cargo.toml": "[workspace.package]\nversion = \"1.0.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"1.0.0\" }\n",
-            "crates/velesdb-memory/Cargo.toml": "version = \"1.0.0\"\n",
+            "crates/velesdb-memory/Cargo.toml": "[package]\nversion = \"1.0.0\"\n",
             "crates/velesdb-python/pyproject.toml": "[project]\nversion = \"9.9.9\"\n"
           },
           "accepts": {
             "Cargo.toml": "[workspace.package]\nversion = \"1.0.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"1.0.0\" }\n",
-            "crates/velesdb-memory/Cargo.toml": "version = \"1.0.0\"\n",
+            "crates/velesdb-memory/Cargo.toml": "[package]\nversion = \"1.0.0\"\n",
             "crates/velesdb-python/pyproject.toml": "[project]\nversion = \"1.0.0\"\n"
+          },
+          "argv": [
+            "--root",
+            "{root}"
+          ]
+        },
+        {
+          "vector": "SECURITY.md opening its supported-versions table one minor behind the workspace — the page a release forgot",
+          "files": {
+            "Cargo.toml": "[workspace.package]\nversion = \"8.3.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"8.3.0\" }\n",
+            "crates/velesdb-memory/Cargo.toml": "[package]\nversion = \"1.0.0\"\n",
+            "SECURITY.md": "## Supported Versions\n\n| Version | Supported |\n|---------|-----------|\n| 8.2.x   | Yes       |\n| < 8.0   | No        |\n"
+          },
+          "accepts": {
+            "Cargo.toml": "[workspace.package]\nversion = \"8.3.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"8.3.0\" }\n",
+            "crates/velesdb-memory/Cargo.toml": "[package]\nversion = \"1.0.0\"\n",
+            "SECURITY.md": "## Supported Versions\n\n| Version | Supported |\n|---------|-----------|\n| 8.3.x   | Yes       |\n| < 8.0   | No        |\n"
           },
           "argv": [
             "--root",
@@ -810,21 +830,42 @@
       "self_test_required": true,
       "blind_spot": {
         "issue": null,
-        "summary": "None known. The `index` guard ran in warn mode over eleven root docs a comment called unreachable; measured, all eleven are linked and strict exits 0, so the comment had kept a working guard disarmed. All five guards are strict from here. `tracked` reads git, not the filesystem: a path that exists and a path a clone receives are not the same path. `decisions` sweeps docs/decisions/ only, non-recursively: a subdirectory is another index's business. Three limits it does not reach: docs/decisions/README.md is itself required by nothing, since `index` only sweeps the root of docs/; an index listing nothing, in a directory holding only that index, passes vacuously; and a listed file that exists but is untracked is `tracked`'s jurisdiction, not this one's."
+        "summary": "None known. The `index` guard ran in warn mode over eleven root docs a comment called unreachable; measured, all eleven are linked and strict exits 0, so the comment had kept a working guard disarmed. All five guards are strict from here. `tracked` reads git, not the filesystem: a path that exists and a path a clone receives are not the same path. `decisions` sweeps docs/decisions/ only, non-recursively: a subdirectory is another index's business. Three limits it does not reach: docs/decisions/README.md is itself required by nothing, since `index` only sweeps the root of docs/; an index listing nothing, in a directory holding only that index, passes vacuously; and a listed file that exists but is untracked is `tracked`'s jurisdiction, not this one's. `versions` reads a current claim only: a version its sentence frames as history (since, introduced, fixed in, ...; a `velesdb-memory-vX.Y.Z` tag included) or the phrase right around it states as a floor (`X or later`, `or newer`, `or above`, `or higher`, `(or later)`, `X+`, `at least X`, `>= X`, code or bold marks and a package scope around the version included; `or higher-level` is no floor) is not checked as a current claim, so a stale floor is not flagged; a floor or a history above the current manifest version of its train is (it names a release that has not run, so it is false, and a page cannot announce an upcoming minimum before its release); scripts/bump_version.py asks this guard which claims are current, so a release leaves a floor as it is. A floor word elsewhere in the sentence (`at least two nodes run velesdb-core X.Y.Z`) does not make the version a floor."
       },
       "required_via": "doc-contract",
       "must_refuse": [
         {
           "vector": "a current onboarding page naming packages from an older released VelesDB version in prose",
           "files": {
-            "Cargo.toml": "[workspace.package]\nversion = \"5.0.0\"\n",
+            "Cargo.toml": "[workspace.package]\nversion = \"5.0.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"5.0.0\" }\n",
             "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.12.0\"\n",
             "docs/getting-started.md": "# Getting started\n\nTimed against the published v4.3.0 packages.\n"
           },
           "accepts": {
-            "Cargo.toml": "[workspace.package]\nversion = \"5.0.0\"\n",
+            "Cargo.toml": "[workspace.package]\nversion = \"5.0.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"5.0.0\" }\n",
             "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.12.0\"\n",
             "docs/getting-started.md": "# Getting started\n\nTimed against the published v5.0.0 packages.\n"
+          },
+          "argv": [
+            "--guard",
+            "versions",
+            "--mode",
+            "strict",
+            "--root",
+            "{root}"
+          ]
+        },
+        {
+          "vector": "a future version on a migration guide, a page a file-name list once exempted from the sweep (review r13 M1)",
+          "files": {
+            "Cargo.toml": "[workspace.package]\nversion = \"5.0.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"5.0.0\" }\n",
+            "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.12.0\"\n",
+            "docs/guides/MIGRATION_v4.0.0.md": "# Migrating\n\nLast updated: 2026-08-08 · Applies to: velesdb-core 9.9.9\n"
+          },
+          "accepts": {
+            "Cargo.toml": "[workspace.package]\nversion = \"5.0.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"5.0.0\" }\n",
+            "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.12.0\"\n",
+            "docs/guides/MIGRATION_v4.0.0.md": "# Migrating\n\nLast updated: 2026-08-08 · Applies to: velesdb-core 4.3.0 <!-- veles:history -->\n"
           },
           "argv": [
             "--guard",
@@ -915,6 +956,98 @@
         "versions",
         "tracked",
         "decisions"
+      ]
+    },
+    {
+      "script": "scripts/check-curl-openapi.py",
+      "purpose": "A `curl ... -d '{...}'` example in README.md or docs/ is a second copy of a request schema whose first copy is docs/openapi.json, and nothing compared them. No request type of the server carries `deny_unknown_fields`, so an example with a renamed field is not refused for it: the request runs as if the field were absent (`\"type\": \"graph\"` for `collection_type` answered 201 and created a vector collection). Each code region (a fenced block, an indented block, a `<pre>` block, a one-line code span) is found by scripts/doc_code_regions.py and read command by command by scripts/doc_shell_lexer.py, as POSIX shell, PowerShell or cmd according to the fence language, and the arguments of each curl command by scripts/doc_curl_arguments.py, the reader the replay of the REST tour uses too; a command is curl's when one of its words is `curl` or `curl.exe` by base name. Every request of a curl command carrying a data option is matched by method and path (a leading /v1 dropped) to its operation: an unknown top-level field on a closed schema, a missing or repeated field, a body that is empty or not JSON, a method or a body the operation does not have, a data option with no value or cut off from its command (by a line break that is not continued, or by an unquoted `&` glued into the URL), a curl command with a data option behind a quote that never closes or inside a quoted string that runs over a line break, and, while the host is local or a variable, a request the guard cannot attach to a route or a body written neither in the command nor in a here-document (a file, a variable, the output of a command) all fail the PR that wrote them. A request the guard read but could not compare is printed as `not judged` with the reason and counted. What it does not read is the blind spot below.",
+      "workflow": ".github/workflows/doc-contract.yml",
+      "job": "freshness",
+      "required": true,
+      "mode": "strict",
+      "self_test": "scripts.tests.test_check_curl_openapi",
+      "self_test_required": true,
+      "blind_spot": {
+        "issue": null,
+        "summary": "Top level only: a nested object (a filter, a point's payload, an item of `points`) is not descended into, and no value is type-checked, so a string where the schema wants an integer passes. Printed as `not judged` and counted, without failing: an operation whose body is not JSON (`/points/raw`, `/points/stream`); a `--data-urlencode` body in a command whose `-H` does not say JSON (curl URL-encodes the content, so it is never a JSON body; with a JSON content type it is a finding); data turned into a query string by `-G`, where no body is sent; and, on a host that is neither local nor a variable, a path no route matches or a body held in a file, in a variable, in the output of a command or on a standard input no here-document feeds. Where a route matched, the route and the method are still judged. Such a body is refused on a local or variable host whatever it holds, a correct one included: the guard does not open the file, expand the variable, run the command, or follow a pipe or a `<` redirection into standard input, and the answer is to write the JSON in the command or in a here-document. Not read at all (each shape is pinned by `NotReadTests` in the self-test): a command written in running prose outside a code block or code span, and a code span that runs over several lines; another client (`wget`, HTTPie, `Invoke-RestMethod`, `fetch`, `requests.post`, an SDK); a curl command handed to another program as a string written on one line (`sh -c '...'`, `subprocess.run([...])`, a quoted JSON, TOML or YAML value) or in a here-document fed to a program that is not a shell reading it as its script (`cat`, `tee`, `python3 -`, `bash script.sh`; one fed to `sh`, `bash`, `zsh`, `ksh` or `dash` with no `-c` and no script operand, or with `-s`, is read as shell, the value of `-o`, `+o`, `-O`, `+O`, `--rcfile` or `--init-file` being no operand, and so is one fed to such a shell through `sudo`, `env`, `time`, `nice`, `command` or `exec` with their options and `env`'s `NAME=value` words; still not read: a shell behind any other prefix (`doas`, `nohup`, `xargs`, `timeout`, `stdbuf`), `sudo -s` or `sudo -i` with no command (the shell they start is not named), the command inside `env -S '...'`, a prefix option this table does not know to take a value, whose value is then taken for the command, and an option of the shell itself that takes a value other than those six); a commented-out command unless its comment lines start with `curl`; a `-F`/`--form`/`--form-string` or `-T`/`--upload-file` body; a command with no data option; HTML other than a `<pre>` block; a curl command in another directory (crates/*/README.md, sdks/, integrations/, examples/); response examples. A block is read with the quoting rules of its fence language and as POSIX shell when the language is not PowerShell or cmd, so a PowerShell or cmd example in an unlabelled or mislabelled fence is read by the wrong rules. A quote, a substitution or a here-document left open stops the reading of its region. What it cuts is the text from the end of the last command read whole to the end of the region. When the word `curl` and a data option stand in that text, that is a finding in a region whose language is a shell or absent, and a `not judged` line in a block of another language; when they do not, the rest of the region is not read and nothing is printed. A quoted string that closes is judged the same way when it runs over a line break and what follows the break, read as shell, holds a curl request with a data option: the command is inside a string, as between the apostrophes of two `it's`; a string that holds the word `curl` and no such request is passed over. An unquoted `&` is a finding only when no blank stands on either side of it and a data option follows: with a blank, `curl ... & other -d ...` is read as two commands that were meant as two, and with no data option after it the cut URL is not judged at all. Shell control flow is not interpreted: a keyword such as `then` or `do` is read as a command word, which finds a curl command after it but follows no branch, loop variable or function; an arithmetic command `(( … ))` and an arithmetic expansion `$(( … ))` are each read as one word, by parenthesis depth at any nesting, and a `<<` in them is a shift. Two parentheses are not arithmetic when they are never closed by a `))`, when one of them closes alone (`((a) | (b))`), or when they hold a quote, a back-tick, the word `curl` or, for the expansion, a `;`: they are then subshells, or a command substitution holding one, and a `<<` between them opens a here-document. A curl option that takes a value and is missing from the guard's table has its value read as a plain word; the URLs of a request are then its `--url` values and every plain word that looks like a URL, or the first plain word when none does. Two data options are judged as two bodies, where curl joins them with `&`. A field the handler accepts through a serde alias but the spec does not publish is refused: the published name is the one to document. An open schema (`additionalProperties`, `oneOf`, `anyOf`, or no declared property) accepts any field, and an elision does not excuse a required one. A body sent to another service on a local host is refused like a mistyped route, because the two cannot be told apart; none is documented in the tree, and the day one is, the answer is a host rule in the guard, not an ignore marker."
+      },
+      "required_via": "doc-contract",
+      "must_refuse": [
+        {
+          "vector": "a renamed field the server would ignore, the shape docs/getting-started.md carried (`type` for `collection_type`)",
+          "files": {
+            "docs/openapi.json": "{\"openapi\": \"3.1.0\", \"paths\": {\"/collections\": {\"post\": {\"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/CreateCollectionRequest\"}}}}}}}, \"components\": {\"schemas\": {\"CreateCollectionRequest\": {\"type\": \"object\", \"required\": [\"name\"], \"properties\": {\"name\": {}, \"dimension\": {}, \"collection_type\": {}}}}}}\n",
+            "docs/guides/TOUR.md": "# Tour\n\n```bash\ncurl -X POST http://localhost:8080/collections \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"name\": \"docs\", \"type\": \"graph\"}'\n```\n"
+          },
+          "accepts": {
+            "docs/openapi.json": "{\"openapi\": \"3.1.0\", \"paths\": {\"/collections\": {\"post\": {\"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/CreateCollectionRequest\"}}}}}}}, \"components\": {\"schemas\": {\"CreateCollectionRequest\": {\"type\": \"object\", \"required\": [\"name\"], \"properties\": {\"name\": {}, \"dimension\": {}, \"collection_type\": {}}}}}}\n",
+            "docs/guides/TOUR.md": "# Tour\n\n```bash\ncurl -X POST http://localhost:8080/collections \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"name\": \"docs\", \"collection_type\": \"graph\"}'\n```\n"
+          },
+          "argv": [
+            "--root",
+            "{root}"
+          ]
+        },
+        {
+          "vector": "a route the spec does not have, the shape docs/guides/SEARCH_MODES.md carried (`/search/sparse`)",
+          "files": {
+            "docs/openapi.json": "{\"openapi\": \"3.1.0\", \"paths\": {\"/collections\": {\"post\": {\"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/CreateCollectionRequest\"}}}}}}}, \"components\": {\"schemas\": {\"CreateCollectionRequest\": {\"type\": \"object\", \"required\": [\"name\"], \"properties\": {\"name\": {}, \"dimension\": {}, \"collection_type\": {}}}}}}\n",
+            "docs/guides/TOUR.md": "# Tour\n\n```bash\ncurl -X POST http://localhost:8080/collections/docs/search/sparse \\\n  -d '{\"top_k\": 10}'\n```\n"
+          },
+          "accepts": {
+            "docs/openapi.json": "{\"openapi\": \"3.1.0\", \"paths\": {\"/collections\": {\"post\": {\"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/CreateCollectionRequest\"}}}}}}}, \"components\": {\"schemas\": {\"CreateCollectionRequest\": {\"type\": \"object\", \"required\": [\"name\"], \"properties\": {\"name\": {}, \"dimension\": {}, \"collection_type\": {}}}}}}\n",
+            "docs/guides/TOUR.md": "# Tour\n\n```bash\ncurl http://localhost:8080/collections/docs/search/sparse\n```\n"
+          },
+          "argv": [
+            "--root",
+            "{root}"
+          ]
+        },
+        {
+          "vector": "a body that is not JSON, the shape docs/guides/SEARCH_MODES.md carried (unquoted keys)",
+          "files": {
+            "docs/openapi.json": "{\"openapi\": \"3.1.0\", \"paths\": {\"/collections\": {\"post\": {\"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/CreateCollectionRequest\"}}}}}}}, \"components\": {\"schemas\": {\"CreateCollectionRequest\": {\"type\": \"object\", \"required\": [\"name\"], \"properties\": {\"name\": {}, \"dimension\": {}, \"collection_type\": {}}}}}}\n",
+            "README.md": "# Tour\n\n```bash\ncurl -X POST http://localhost:8080/collections \\\n  -d '{\"name\": \"docs\", extra: {42: 0.8}}'\n```\n"
+          },
+          "accepts": {
+            "docs/openapi.json": "{\"openapi\": \"3.1.0\", \"paths\": {\"/collections\": {\"post\": {\"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/CreateCollectionRequest\"}}}}}}}, \"components\": {\"schemas\": {\"CreateCollectionRequest\": {\"type\": \"object\", \"required\": [\"name\"], \"properties\": {\"name\": {}, \"dimension\": {}, \"collection_type\": {}}}}}}\n",
+            "README.md": "# Tour\n\n```bash\ncurl -X POST http://localhost:8080/collections \\\n  -d '{\"name\": \"docs\", \"collection_type\": \"graph\"}'\n```\n"
+          },
+          "argv": [
+            "--root",
+            "{root}"
+          ]
+        },
+        {
+          "vector": "an undeclared field under a comment holding an apostrophe, run by /usr/bin/curl",
+          "files": {
+            "docs/openapi.json": "{\"openapi\": \"3.1.0\", \"paths\": {\"/collections\": {\"post\": {\"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/CreateCollectionRequest\"}}}}}}}, \"components\": {\"schemas\": {\"CreateCollectionRequest\": {\"type\": \"object\", \"required\": [\"name\"], \"properties\": {\"name\": {}, \"dimension\": {}, \"collection_type\": {}}}}}}\n",
+            "docs/guides/TOUR.md": "# Tour\n\n```bash\n# don't forget the header\n/usr/bin/curl -X POST http://localhost:8080/collections \\\n  -d '{\"name\": \"docs\", \"dims\": 4}'\n```\n"
+          },
+          "accepts": {
+            "docs/openapi.json": "{\"openapi\": \"3.1.0\", \"paths\": {\"/collections\": {\"post\": {\"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/CreateCollectionRequest\"}}}}}}}, \"components\": {\"schemas\": {\"CreateCollectionRequest\": {\"type\": \"object\", \"required\": [\"name\"], \"properties\": {\"name\": {}, \"dimension\": {}, \"collection_type\": {}}}}}}\n",
+            "docs/guides/TOUR.md": "# Tour\n\n```bash\n# don't forget the header\n/usr/bin/curl -X POST http://localhost:8080/collections \\\n  -d '{\"name\": \"docs\", \"dimension\": 4}'\n```\n"
+          },
+          "argv": [
+            "--root",
+            "{root}"
+          ]
+        },
+        {
+          "vector": "a body held in a file on a local host, which the guard does not open",
+          "files": {
+            "docs/openapi.json": "{\"openapi\": \"3.1.0\", \"paths\": {\"/collections\": {\"post\": {\"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/CreateCollectionRequest\"}}}}}}}, \"components\": {\"schemas\": {\"CreateCollectionRequest\": {\"type\": \"object\", \"required\": [\"name\"], \"properties\": {\"name\": {}, \"dimension\": {}, \"collection_type\": {}}}}}}\n",
+            "docs/guides/TOUR.md": "# Tour\n\n```bash\ncurl -X POST http://localhost:8080/collections \\\n  -d @body.json\n```\n"
+          },
+          "accepts": {
+            "docs/openapi.json": "{\"openapi\": \"3.1.0\", \"paths\": {\"/collections\": {\"post\": {\"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/CreateCollectionRequest\"}}}}}}}, \"components\": {\"schemas\": {\"CreateCollectionRequest\": {\"type\": \"object\", \"required\": [\"name\"], \"properties\": {\"name\": {}, \"dimension\": {}, \"collection_type\": {}}}}}}\n",
+            "docs/guides/TOUR.md": "# Tour\n\n```bash\ncurl -X POST http://localhost:8080/collections \\\n  -d @- <<'EOF'\n{\"name\": \"docs\"}\nEOF\n```\n"
+          },
+          "argv": [
+            "--root",
+            "{root}"
+          ]
+        }
       ]
     },
     {
@@ -1181,7 +1314,7 @@
     },
     {
       "script": "scripts/check-ai-attribution.py",
-      "purpose": "No commit is authored by, or attributed to, an AI assistant (CLAUDE.md #5).",
+      "purpose": "No commit is authored by, or attributed to, an AI assistant (AGENTS.md principle 5).",
       "workflow": ".github/workflows/pr-governance.yml",
       "job": "governance",
       "required": true,
@@ -1910,6 +2043,80 @@
       ]
     },
     {
+      "script": "scripts/replay-doc-commands.py",
+      "purpose": "A cookbook page is a program nobody runs: each recipe of docs/guides/SERVER_REST_TOUR.md was right when written and the page was not (an edge added before its nodes existed, seven commands on a collection deleted in section 1, a sample search listing a point deleted two commands earlier). For each page of its `PAGES` list, every block labelled bash, sh, shell, zsh or console is read by scripts/doc_shell_lexer.py and each command whose first word is `curl` is run with the real curl, in page order, against the server given by `--server`, which stands for the `http://localhost:8080` the page writes. A command must answer a 2xx status, or exactly the status of a `# expects HTTP <three digits>` comment on the line right above it. A command the replay cannot run as a shell would (a variable or a substitution, a pipe or a file on standard input, `--next`, `curl` not the first word, several URLs or none, an option outside the allowlist of `OPTIONS` (the method, a header, a body, `-G`, `--url`, `-s`, `-S`: a proxy, a resolve or connect-to rule, a config file, a socket, an interface, `-L`, `-f`, `-o`, `-w`, `-I` and every option the list does not name are refused, fail closed, and curl starts with `-q` so it reads no `.curlrc`: nothing reaches a server other than `--server`), a URL whose scheme, host and port are not those of `http://localhost:8080` or that carries a user; the URLs are read by scripts/doc_curl_arguments.py, the reader of the curl guard, so the value of `-e`, `-H` or `-x` is never taken for one), an announcement with no command under it or written another way, a block left open, and a page with no command to run are findings too. Each command is printed with its line and status; exit 2, not a verdict, when curl cannot be started or cannot reach the server.",
+      "workflow": ".github/workflows/ci.yml",
+      "job": "test",
+      "required": true,
+      "mode": "strict",
+      "self_test": "scripts.tests.test_replay_doc_commands",
+      "self_test_required": true,
+      "blind_spot": {
+        "issue": null,
+        "summary": "The status only: a response body is not compared with the sample the page prints under the command (`--bodies` prints each one for the writer to compare), and a 2xx with an empty or wrong result passes, so a search that finds nothing because an earlier step stored nothing is not seen. Two pages: only the pages of `PAGES` are run, the REST tour then the search modes guide, on one server; the other guides are not (GRAPH_PATTERNS, and getting-started, whose first section downloads two scripts from raw.githubusercontent.com, a request to another server the replay refuses by design). Runs in the `server` leg of the `test` job only, against a debug build with that leg's features on Linux, started with `VELESDB_NO_UPDATE_CHECK=1` on its own command line so it makes no update check, with no API key, TLS or configuration file, on an empty data directory; a second run against the same directory answers 409 where the page creates. The path filter of ci.yml lists each replayed page by name so a change to it starts the leg (held by `WiringTests`); the `push` trigger of ci.yml does not list docs/guides, so the replay is a pull-request check. Listed as `not run` and counted, without failing: a command that is not curl (the `velesdb-server` start line, a `jq` after a pipe) and a curl command in a block not labelled as shell, an unlabelled one included. Not read at all: a command in running prose, another client, PowerShell and cmd blocks. The allowlist of options is the replay's own: an option it does not list is refused even where it would be harmless, and an option it lists is trusted by name (a header can carry anything); a stream that never ends is cut after 60 seconds and reported as cannot run. Announcing a status accepts that status whatever the reason for it: `# expects HTTP 404` on a mistyped route passes."
+      },
+      "must_refuse": [
+        {
+          "vector": "a command on a collection the page deleted two lines earlier, the shape the REST tour carried seven times",
+          "files": {
+            "docs/guides/SERVER_REST_TOUR.md": "# Tour\n\n```bash\ncurl -X POST http://localhost:8080/v1/collections -d '{\"name\": \"demo\", \"dimension\": 4}'\ncurl -X DELETE http://localhost:8080/v1/collections/demo\ncurl http://localhost:8080/v1/collections/gone\n```\n",
+            "docs/guides/SEARCH_MODES.md": "# Search modes\n\n```bash\ncurl http://localhost:8080/v1/collections\n```\n",
+            "tools/fake-curl": "#!/usr/bin/env python3\nimport sys\ngone = any(arg.endswith('/v1/collections/gone') for arg in sys.argv[1:])\nsys.stdout.write('{}\\n' + ('404' if gone else '200'))\n"
+          },
+          "accepts": {
+            "docs/guides/SERVER_REST_TOUR.md": "# Tour\n\n```bash\ncurl -X POST http://localhost:8080/v1/collections -d '{\"name\": \"demo\", \"dimension\": 4}'\ncurl -X DELETE http://localhost:8080/v1/collections/demo\n# expects HTTP 404\ncurl http://localhost:8080/v1/collections/gone\n```\n",
+            "docs/guides/SEARCH_MODES.md": "# Search modes\n\n```bash\ncurl http://localhost:8080/v1/collections\n```\n",
+            "tools/fake-curl": "#!/usr/bin/env python3\nimport sys\ngone = any(arg.endswith('/v1/collections/gone') for arg in sys.argv[1:])\nsys.stdout.write('{}\\n' + ('404' if gone else '200'))\n"
+          },
+          "executable": {
+            "files": [
+              "tools/fake-curl"
+            ],
+            "accepts": [
+              "tools/fake-curl"
+            ]
+          },
+          "argv": [
+            "--root",
+            "{root}",
+            "--server",
+            "http://127.0.0.1:9",
+            "--curl",
+            "{root}/tools/fake-curl"
+          ]
+        },
+        {
+          "vector": "a command that sends the page's request through a proxy of its own, beside a URL on the server of the page",
+          "files": {
+            "docs/guides/SERVER_REST_TOUR.md": "# Tour\n\n```bash\ncurl -x http://127.0.0.1:3128 -X POST http://localhost:8080/v1/collections -d '{\"name\": \"demo\", \"dimension\": 4}'\n```\n",
+            "docs/guides/SEARCH_MODES.md": "# Search modes\n\n```bash\ncurl http://localhost:8080/v1/collections\n```\n",
+            "tools/fake-curl": "#!/usr/bin/env python3\nimport sys\ngone = any(arg.endswith('/v1/collections/gone') for arg in sys.argv[1:])\nsys.stdout.write('{}\\n' + ('404' if gone else '200'))\n"
+          },
+          "accepts": {
+            "docs/guides/SERVER_REST_TOUR.md": "# Tour\n\n```bash\ncurl -X POST http://localhost:8080/v1/collections -d '{\"name\": \"demo\", \"dimension\": 4}'\n```\n",
+            "docs/guides/SEARCH_MODES.md": "# Search modes\n\n```bash\ncurl http://localhost:8080/v1/collections\n```\n",
+            "tools/fake-curl": "#!/usr/bin/env python3\nimport sys\ngone = any(arg.endswith('/v1/collections/gone') for arg in sys.argv[1:])\nsys.stdout.write('{}\\n' + ('404' if gone else '200'))\n"
+          },
+          "executable": {
+            "files": [
+              "tools/fake-curl"
+            ],
+            "accepts": [
+              "tools/fake-curl"
+            ]
+          },
+          "argv": [
+            "--root",
+            "{root}",
+            "--server",
+            "http://127.0.0.1:9",
+            "--curl",
+            "{root}/tools/fake-curl"
+          ]
+        }
+      ]
+    },
+    {
       "script": "scripts/run-integration-suite.py",
       "purpose": "The Python integration suites, each in an environment of its own: the binding, velesdb-common and the package resolved in one `pip install`, `pip check`, the installed binding asserted, then pytest. Also the five packages installed together, and a package's suite on the lowest framework versions it declares.",
       "workflow": ".github/workflows/ci.yml",
@@ -2038,12 +2245,12 @@
       ],
       "blind_spot": {
         "issue": 2751,
-        "summary": "The --base diff mode (PR must not create or edit a versioned section) is covered by the unit tests with a real temp git repo, not by a registry vector: the vector harness cannot materialise two commits with different content. A hand edit that keeps the date format and lands under Unreleased still merges cleanly — the guard kills the structural anomalies, not the 3-way merge overlap itself."
+        "summary": "The --base diff mode (PR must not create or edit a versioned section) is covered by the unit tests with a real temp git repo, not by a registry vector: the vector harness cannot materialise two commits with different content. A hand edit that keeps the date format and lands under Unreleased still merges cleanly — the guard kills the structural anomalies, not the 3-way merge overlap itself. ci.yml runs it on every pull request, a docs-only one included (scripts/tests/test_docs_only_reach.py holds the step and its checkout free of the docs-only condition); a push to main or develop that touches none of ci.yml's push paths, a page under docs/guides alone for instance, starts no run of ci.yml and is not read."
       }
     },
     {
       "script": "scripts/check-version-stamps.py",
-      "purpose": "Version stamps in docs footers change only via the release script on main, and tests assert env!(CARGO_PKG_VERSION), never a literal (#2751 family B; the serve_tests.rs 8.1.0 of #2749).",
+      "purpose": "A version stamp in a docs page is written by a bumper, never by hand: scripts/bump_version.py for the workspace train, scripts/bump_version.py --memory for the velesdb-memory train. A stamp is an occurrence the bumpers' own locators find (each rule of a train run alone, so a stamp is known by its train and rule, never by a name read on the line); a version named in prose is prose on both trains (the sweep's prose claims, history, floors), held current by the docs freshness guard and the idempotence run, never by the diff. The head page holds the stamps of the page the bumpers write from the base for the version each owner declares at the head, in the same order (none removed or moved past another; prose is not read; an added stamp, on a new line or a new page, only if it is exactly what the bumpers write at the head's versions), and each other head stamp is the line the bumpers write there, both trains composed on a shared line: a release of either train, or a stale line brought up by running the bumper at the current version; the review date of a line no rule dates (its `Last updated:` date) may alone move by hand, to a later day not after the UTC day. And tests assert env!(CARGO_PKG_VERSION), never a literal (#2751 family B; the serve_tests.rs 8.1.0 of #2749).",
       "workflow": ".github/workflows/ci.yml",
       "job": "lint",
       "required": true,
@@ -2054,12 +2261,31 @@
         {
           "vector": "a doc footer naming a stale velesdb-core version while the workspace Cargo.toml is bumped",
           "files": {
-            "Cargo.toml": "version = \"8.2.0\"\n",
+            "Cargo.toml": "[workspace.package]\nversion = \"8.2.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"8.2.0\" }\n",
+            "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.18.0\"\n",
             "docs/GUIDE.md": "Last updated: 2026-11-11 - Applies to: velesdb-core 8.1.0\n"
           },
           "accepts": {
-            "Cargo.toml": "version = \"8.2.0\"\n",
+            "Cargo.toml": "[workspace.package]\nversion = \"8.2.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"8.2.0\" }\n",
+            "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.18.0\"\n",
             "docs/GUIDE.md": "Last updated: 2026-11-11 - Applies to: velesdb-core 8.2.0\n"
+          },
+          "argv": [
+            "--root",
+            "{root}"
+          ]
+        },
+        {
+          "vector": "a future version on a migration guide, a page the structural mode once skipped by its name (review r13 M1)",
+          "files": {
+            "Cargo.toml": "[workspace.package]\nversion = \"8.2.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"8.2.0\" }\n",
+            "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.18.0\"\n",
+            "docs/guides/MIGRATION_v4.0.0.md": "# Migrating\n\nLast updated: 2026-08-08 · Applies to: velesdb-core 9.9.9\n"
+          },
+          "accepts": {
+            "Cargo.toml": "[workspace.package]\nversion = \"8.2.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"8.2.0\" }\n",
+            "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.18.0\"\n",
+            "docs/guides/MIGRATION_v4.0.0.md": "# Migrating\n\nLast updated: 2026-08-08 · Applies to: velesdb-core 4.3.0 <!-- veles:history -->\n"
           },
           "argv": [
             "--root",
@@ -2069,11 +2295,13 @@
         {
           "vector": "a test asserting a hardcoded version literal — the serve_tests.rs \"8.1.0\" that failed the #2749 back-merge CI",
           "files": {
-            "Cargo.toml": "version = \"8.2.0\"\n",
+            "Cargo.toml": "[workspace.package]\nversion = \"8.2.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"8.2.0\" }\n",
+            "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.18.0\"\n",
             "crates/velesdb-cli/tests/serve_tests.rs": "assert!(get(port, \"/v1/health\").is_some_and(|b| b.contains(\"8.1.0\")));\n"
           },
           "accepts": {
-            "Cargo.toml": "version = \"8.2.0\"\n",
+            "Cargo.toml": "[workspace.package]\nversion = \"8.2.0\"\n\n[workspace.dependencies]\nvelesdb-core = { path = \"crates/velesdb-core\", version = \"8.2.0\" }\n",
+            "crates/velesdb-memory/Cargo.toml": "[package]\nname = \"velesdb-memory\"\nversion = \"0.18.0\"\n",
             "crates/velesdb-cli/tests/serve_tests.rs": "assert!(get(port, \"/v1/health\").is_some_and(|b| b.contains(env!(\"CARGO_PKG_VERSION\"))));\n"
           },
           "argv": [
@@ -2084,7 +2312,7 @@
       ],
       "blind_spot": {
         "issue": 2751,
-        "summary": "The --base diff mode (a PR must not edit a stamp line) is exercised in CI with the PR base sha; registry vectors cover the structural footer-vs-Cargo.toml coherence and the hardcoded test literal. Stamps inside CHANGELOGs are deliberately out of scope — check-changelog-zones owns those files."
+        "summary": "The --base diff mode needs a history, which a registry vector (a set of files) cannot carry: it is exercised in CI with the PR base sha and pinned by DiffModeTests, ReleaseLineTests and BumperLineTests in the self-test, over temporary repositories (a release of either train that moves its stamps passes, the velesdb-node README footer both trains write included; a stale line brought up whole by the bumper passes, half of it is refused; a hand edit of a line each Markdown rule of a bumper rewrites, on a page of its targets or one the sweep reads, is refused; a stamp added (a second copy of a footer, a new page carrying one) passes when it is the line the bumpers write at the head's versions, and a stale or foreign value or a day not yet come on it is refused; a stamp removed (a rewording that unmakes it included) or moved past another stamp is refused; a value the bumper does not write, the other train's version and a version going back are refused; a stamp moved past prose, prose written next to a stamp, a version named in prose as history (a migration note, an ADR, on either train) and prose reordered or deleted are not read (ProseRuleTests); a renamed page adds no stamp). Registry vectors cover the structural footer-vs-Cargo.toml coherence and the hardcoded test literal. Stamps are paired by identity: the n-th stamp of a rule of a train on the page the bumpers write from the base with the n-th of the same rule at the head, so a stamp moved past prose only is the same stamp, and one a release drops (the roadmap header's clause) is not missed. A stamp the head adds past those (a new line, a new page) is accepted only as the bumpers' own output at the head's versions: a line both bumpers leave as it is, a date not after the UTC day the guard runs. The surplus stamps of a rule are the ones on lines the diff inserts, then the last ones. A hand-added stamp that is current is indistinguishable from the bumpers' output and accepted; the rule against hand-set stamps exists to stop wrong values. Inside a diff, a line a rule dates (one whose version moves; a run at the version a line carries writes nothing on it) is held to what the bumper writes, its day aside within what the diff can know: a day that exists, not before the page's, not after the UTC day the guard runs (one clock: the bumpers date with the UTC day; a commit's date is no bound, GitHub's merge commit dates a pull request). A hand-written day inside that window is indistinguishable from the release and accepted. A line is a stamp only where a rule of a train writes it today, and a version named in prose is prose on both trains (the sweep's prose claims are rewritten by the bumpers and held by the docs freshness guard and the idempotence run, not by the diff): a version line on a page no rule reads (examples/, a page outside TARGETS and the sweep), or one a rule's own exemption leaves alone (a version a sentence of prose names as history or as a floor, or, in a stamp shape of doc_version_claims.STAMP_SHAPES, a floor by the grammar at its version or a line marked `<!-- veles:history -->`), is prose to this guard. No word around a line in a stamp shape is read: a qualifier before it or a sentence beside it leaves it a stamp, and a velesdb-memory-vX.Y.Z tag is a stamp only in code, in a fetch command (git checkout, switch, clone, fetch, worktree add, gh release download, cargo install --git --tag) or a release, archive or tree URL (a tag outside code is prose). A span a stamp shape or an install pin (doc_install_pins, both trains: a memory-train install is read against the memory crate) covers is never prose: no prose claim reads it and no other pattern writes it; the bumper keeps patterns of its own for manifests only (scripts/tests/test_span_owner.py). The pages it reads are one registry, bump_version.stamp_pages: every Markdown page git tracks (or would) but a CHANGELOG, and every page of a *TARGETS table, each with its kind (doc_version_claims.page_kind: markdown, html, script); the sync check reads its targets and both bumpers write theirs with the kind the registry gives (scripts/tests/test_page_registry.py). The marker is a Markdown marker: on an html or a script page every stamp and pin is current (no marker, no floor), the sync check reads it, the bumpers write it, and a marker there is refused by name. On a Markdown page the marker is the author's word and marks only outside code: the guard prints each marked line (path:line) and refuses a marker on a line whose stamp is at the current version of its train, on a line holding no stamp shape, or inside code on a line holding a stamp, and a floor or a marked line above the current version of its train, on every shape and pin; a marker added to a stale line that is not current is accepted, and a review reads the printed lines. A floor (`X or later`, `at least X`) is prose on either train. A line holding a stamp is held whole, a word added to it included; a line holding none is not read. Last, both bumpers run at the head's own versions over every page of the registry must change nothing: a stale stamp, or a stale current claim in prose, is refused in diff mode wherever it stands, naming the bumper run of its train, on a page the diff does not touch too; the structural mode without --base reads the `Applies to: velesdb-core` footers, the hardcoded test literal, and the history marker, the floor and the marked line over every shape and pin of every page of the registry (a marker on an html or a script page, a marked or floor line above the current version of its train, a marker on a line at the current version, on no stamp, or inside code), not the idempotence run. The rules are the head's: an entry a diff drops from a *TARGETS table of bump_version.py or check-version-sync.py while its file still carries a line that rule writes is refused by name (an entry leaves with its stamp or its page), and a *TARGETS table that is not a literal list of (path, format) pairs is refused by name rather than compared; a stamp reshaped until no rule reads it, together with its entry, is prose from then on. A page renamed and rewritten past the similarity git pairs names by reads as a new page, every stamp of it added and held to the head's versions; a deleted page is not read. Stamps inside CHANGELOGs are deliberately out of scope — check-changelog-zones owns those files. ci.yml runs it on every pull request, a docs-only one included (scripts/tests/test_docs_only_reach.py holds the step and its checkout free of the docs-only condition); a push to main or develop that touches none of ci.yml's push paths, a page under docs/guides alone for instance, starts no run of ci.yml and is not read."
       }
     },
     {

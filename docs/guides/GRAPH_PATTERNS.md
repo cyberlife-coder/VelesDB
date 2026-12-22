@@ -25,6 +25,22 @@ Both `doc` and `author` are points **in the same collection**. Labels are metada
 
 Every point that participates in label-based MATCH patterns needs a `_labels` array in its payload.
 
+Every collection a REST example of this guide uses is created by the guide.
+The first sections use a vector collection named `knowledge`, created with the
+dimension of the vectors its points carry; the parallel traversal and the
+cross-collection query further down create their own (`kg`, `catalog_graph`
+and `inventory`).
+
+```bash
+curl -X POST http://localhost:8080/collections \
+  -H "Content-Type: application/json" \
+  -d '{"name": "knowledge", "dimension": 4, "metric": "cosine"}'
+```
+
+Other guides use the name `knowledge` for a collection of another dimension,
+and the REST tour creates a `kg` of its own. If one already exists the call
+answers `409`: use another name here, or delete that collection first.
+
 ```bash
 curl -X POST http://localhost:8080/collections/knowledge/points \
   -H "Content-Type: application/json" \
@@ -90,11 +106,19 @@ velesdb graph doctor ./data knowledge --purge
 velesdb graph doctor ./data knowledge --stub
 ```
 
+Over REST, a vector collection takes its edges through `/relations`; the
+server assigns the edge id and returns it as `edge_id`:
+
 ```bash
-curl -X POST http://localhost:8080/collections/knowledge/graph/edges \
+curl -X POST http://localhost:8080/collections/knowledge/relations \
   -H "Content-Type: application/json" \
-  -d '{"source": 1, "target": 2, "label": "AUTHORED_BY", "properties": {"year": 2026}}'
+  -d '{"source": 1, "target": 2, "rel_type": "AUTHORED_BY", "properties": {"year": 2026}}'
 ```
+
+`/collections/{name}/graph/edges` is the route of a graph-typed collection
+(`"collection_type": "graph"`), where the caller chooses the edge `id`. Called
+on a vector collection such as `knowledge` it answers `409`, and on a name no
+collection has, `404`.
 
 ```rust
 use velesdb_core::collection::graph::GraphEdge;
@@ -174,11 +198,54 @@ Multi-source BFS launches concurrent traversals from multiple starting nodes wit
 
 ### REST API
 
+`/graph/traverse/parallel` is a route of a graph-typed collection. The example
+runs on `kg`, created here with four nodes and three edges (a node exists once
+it stores a payload, and an edge is refused until both of its ends exist):
+
+```bash
+curl -X POST http://localhost:8080/collections \
+  -H "Content-Type: application/json" \
+  -d '{"name": "kg", "collection_type": "graph"}'
+
+curl -X PUT http://localhost:8080/collections/kg/graph/nodes/1/payload \
+  -H "Content-Type: application/json" \
+  -d '{"payload": {"name": "Alice", "_labels": ["Person"]}}'
+curl -X PUT http://localhost:8080/collections/kg/graph/nodes/5/payload \
+  -H "Content-Type: application/json" \
+  -d '{"payload": {"name": "Bob", "_labels": ["Person"]}}'
+curl -X PUT http://localhost:8080/collections/kg/graph/nodes/10/payload \
+  -H "Content-Type: application/json" \
+  -d '{"payload": {"name": "Carol", "_labels": ["Person"]}}'
+curl -X PUT http://localhost:8080/collections/kg/graph/nodes/20/payload \
+  -H "Content-Type: application/json" \
+  -d '{"payload": {"name": "Acme", "_labels": ["Company"]}}'
+
+curl -X POST http://localhost:8080/collections/kg/graph/edges \
+  -H "Content-Type: application/json" \
+  -d '{"id": 1, "source": 1, "target": 20, "label": "WORKS_AT"}'
+curl -X POST http://localhost:8080/collections/kg/graph/edges \
+  -H "Content-Type: application/json" \
+  -d '{"id": 2, "source": 5, "target": 20, "label": "WORKS_AT"}'
+curl -X POST http://localhost:8080/collections/kg/graph/edges \
+  -H "Content-Type: application/json" \
+  -d '{"id": 3, "source": 10, "target": 5, "label": "KNOWS"}'
+```
+
 ```bash
 curl -X POST http://localhost:8080/collections/kg/graph/traverse/parallel \
   -H "Content-Type: application/json" \
   -d '{"sources": [1, 5, 10], "max_depth": 3, "limit": 100}'
 ```
+
+Each result is one path: the node it reaches, its depth, and the ids of the
+edges it followed.
+
+```json
+{"results":[{"target_id":"20","depth":1,"path":["1"]},{"target_id":"20","depth":1,"path":["2"]},{"target_id":"5","depth":1,"path":["3"]},{"target_id":"20","depth":2,"path":["3","2"]}],"has_more":false,"stats":{"visited":4,"depth_reached":2}}
+```
+
+The Python, Tauri and mobile calls below read a graph collection of the same
+name.
 
 ### Python
 
@@ -246,6 +313,32 @@ results = db.query(
 
 ### REST API
 
+The query needs two collections: `catalog_graph`, the primary one, which holds
+the two nodes and the edge between them, and `inventory`, which holds a row
+with the id of the node it completes (`100`):
+
+```bash
+curl -X POST http://localhost:8080/collections \
+  -H "Content-Type: application/json" \
+  -d '{"name": "catalog_graph", "collection_type": "graph"}'
+curl -X PUT http://localhost:8080/collections/catalog_graph/graph/nodes/1/payload \
+  -H "Content-Type: application/json" \
+  -d '{"payload": {"name": "Headphones", "category": "audio", "_labels": ["Product"]}}'
+curl -X PUT http://localhost:8080/collections/catalog_graph/graph/nodes/100/payload \
+  -H "Content-Type: application/json" \
+  -d '{"payload": {"_labels": ["Inventory"]}}'
+curl -X POST http://localhost:8080/collections/catalog_graph/graph/edges \
+  -H "Content-Type: application/json" \
+  -d '{"id": 1, "source": 1, "target": 100, "label": "STORED_IN"}'
+
+curl -X POST http://localhost:8080/collections \
+  -H "Content-Type: application/json" \
+  -d '{"name": "inventory", "collection_type": "metadata_only"}'
+curl -X POST http://localhost:8080/query \
+  -H "Content-Type: application/json" \
+  -d '{"query": "INSERT INTO inventory (id, price, stock) VALUES (100, 129.0, 12)"}'
+```
+
 ```bash
 curl -X POST http://localhost:8080/query \
   -H "Content-Type: application/json" \
@@ -254,6 +347,13 @@ curl -X POST http://localhost:8080/query \
     "collection": "catalog_graph",
     "params": {}
   }'
+```
+
+The row carries the properties of `inv` from both collections: its label from
+`catalog_graph`, `price` and `stock` from `inventory`.
+
+```json
+{"results":[{"_bindings":{"inv":100,"p":1},"_labels":["Inventory"],"id":100,"inv._labels":["Inventory"],"inv.id":100,"inv.price":129.0,"inv.stock":12,"p._labels":["Product"],"p.category":"audio","p.id":1,"p.name":"Headphones"}],"timing_ms":2.010063,"took_ms":2,"rows_returned":1,"meta":{"velesql_contract_version":"3.0.0","count":1}}
 ```
 
 ### Limitations

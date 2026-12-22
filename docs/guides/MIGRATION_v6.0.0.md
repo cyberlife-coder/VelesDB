@@ -1,6 +1,6 @@
-# Migrating to VelesDB 6.0.0
+# Migrating to VelesDB 6.0.0 <!-- veles:history -->
 
-VelesDB 6.0.0 is versioned **MAJOR for three Rust API changes in
+VelesDB 6.0.0 is versioned **MAJOR for three Rust API changes in <!-- veles:history -->
 `velesdb-core`**. All three are compile-time breaks: if your code does not
 name the items below, it recompiles unchanged.
 

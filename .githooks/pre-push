@@ -60,17 +60,22 @@ if [[ "$protected_push" == true ]]; then
     fi
     echo -e "${GREEN}✅ Formatting OK${NC}"
 
-    # 2. Clippy (exclude velesdb-python: PyO3 link; velesdb-node: N-API link on --all-targets)
+    # 2. Clippy (exclude velesdb-python: PyO3 link, as the `lint` job's workspace
+    #    sweeps do; velesdb-node is linted with the rest, as it is there)
     echo -e "\n${YELLOW}📎 Check 2/4: Clippy...${NC}"
-    if ! cargo clippy --workspace --exclude velesdb-python --exclude velesdb-node --all-targets -- -D warnings </dev/null; then
+    if ! cargo clippy --workspace --exclude velesdb-python --all-targets -- -D warnings </dev/null; then
         echo -e "${RED}❌ Clippy found issues${NC}"
         exit 1
     fi
     echo -e "${GREEN}✅ Clippy OK${NC}"
 
-    # 3. Tests (exclude velesdb-python: PyO3 link; single-threaded — suites share filesystem state)
+    # 3. Tests, single-threaded (the suites share filesystem state). The two
+    #    binding crates are left out, as the workflows' own workspace test runs
+    #    leave them out: velesdb-python for the PyO3 link, velesdb-node because
+    #    its unit tests run in the `node-binding-tests` job
+    #    (`cargo test -p velesdb-node --lib -- --test-threads=1`).
     echo -e "\n${YELLOW}🧪 Check 3/4: Tests...${NC}"
-    if ! cargo test --workspace --exclude velesdb-python --features persistence -- --test-threads=1 </dev/null; then
+    if ! cargo test --workspace --exclude velesdb-python --exclude velesdb-node --features persistence -- --test-threads=1 </dev/null; then
         echo -e "${RED}❌ Tests failed${NC}"
         exit 1
     fi

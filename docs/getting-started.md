@@ -131,14 +131,17 @@ Expected response:
 
 ### 1. Create a Collection
 
-A collection is a container for vectors with the same dimension:
+A collection is a container for vectors with the same dimension. The tutorial
+uses 4 dimensions so that every vector can be written in full and each command
+runs as pasted; an embedding model gives 384, 768 or more, and the collection
+takes that number instead.
 
 ```bash
 curl -X POST http://localhost:8080/collections \
   -H "Content-Type: application/json" \
   -d '{
     "name": "my_documents",
-    "dimension": 384,
+    "dimension": 4,
     "metric": "cosine"
   }'
 ```
@@ -154,12 +157,12 @@ curl -X POST http://localhost:8080/collections/my_documents/points \
     "points": [
       {
         "id": 1,
-        "vector": [0.1, 0.2, 0.3, ...],
+        "vector": [0.1, 0.2, 0.3, 0.4],
         "payload": {"title": "Introduction to AI", "category": "tech"}
       },
       {
         "id": 2,
-        "vector": [0.4, 0.5, 0.6, ...],
+        "vector": [0.4, 0.3, 0.2, 0.1],
         "payload": {"title": "Machine Learning Guide", "category": "tech"}
       }
     ]
@@ -174,7 +177,7 @@ Find the most similar vectors to a query:
 curl -X POST http://localhost:8080/collections/my_documents/search \
   -H "Content-Type: application/json" \
   -d '{
-    "vector": [0.15, 0.25, 0.35, ...],
+    "vector": [0.15, 0.25, 0.35, 0.45],
     "top_k": 5
   }'
 ```
@@ -183,8 +186,8 @@ Response:
 ```json
 {
   "results": [
-    {"id": "1", "score": 0.98, "payload": {"title": "Introduction to AI"}},
-    {"id": "2", "score": 0.85, "payload": {"title": "Machine Learning Guide"}}
+    {"id": "1", "score": 0.9979654, "payload": {"category": "tech", "title": "Introduction to AI"}},
+    {"id": "2", "score": 0.7128325, "payload": {"category": "tech", "title": "Machine Learning Guide"}}
   ]
 }
 ```
@@ -210,7 +213,7 @@ Combine vector similarity with text relevance:
 curl -X POST http://localhost:8080/collections/my_documents/search/hybrid \
   -H "Content-Type: application/json" \
   -d '{
-    "vector": [0.15, 0.25, 0.35, ...],
+    "vector": [0.15, 0.25, 0.35, 0.45],
     "query": "machine learning",
     "top_k": 5,
     "vector_weight": 0.7
@@ -232,25 +235,47 @@ curl -X POST http://localhost:8080/query \
 
 ### 7. VelesQL with ORDER BY similarity()
 
-Query with semantic ordering:
+Query with semantic ordering. `similarity()` names the vector field and a
+parameter, and the vector travels in `params`:
 
 ```bash
 curl -X POST http://localhost:8080/query \
   -H "Content-Type: application/json" \
   -d '{
-    "query": "SELECT id, title FROM my_documents ORDER BY similarity([0.1, 0.2, ...]) LIMIT 5",
-    "params": {}
+    "query": "SELECT id, title FROM my_documents ORDER BY similarity(vector, $v) DESC LIMIT 5",
+    "params": {"v": [0.1, 0.2, 0.3, 0.4]}
   }'
 ```
 
 ### 8. Knowledge Graph
 
-VelesDB supports graph relationships between vectors:
+VelesDB supports graph relationships. Edges whose id you choose, and the
+traversal routes, belong to a graph collection (`"collection_type": "graph"`);
+called on a vector collection such as `my_documents` they answer `409`. (Two
+points of a vector collection are linked through `/relations` instead: see the
+[Graph Patterns Guide](guides/GRAPH_PATTERNS.md#creating-edges).)
 
-#### Add an Edge
+#### Add Nodes and Edges
+
+The nodes are stored first: an edge whose source or target does not exist
+answers `404`.
 
 ```bash
-curl -X POST http://localhost:8080/collections/my_documents/graph/edges \
+curl -X POST http://localhost:8080/collections \
+  -H "Content-Type: application/json" \
+  -d '{"name": "my_graph", "collection_type": "graph"}'
+
+curl -X PUT http://localhost:8080/collections/my_graph/graph/nodes/100/payload \
+  -H "Content-Type: application/json" \
+  -d '{"payload": {"title": "Introduction to AI"}}'
+curl -X PUT http://localhost:8080/collections/my_graph/graph/nodes/200/payload \
+  -H "Content-Type: application/json" \
+  -d '{"payload": {"title": "Machine Learning Guide"}}'
+curl -X PUT http://localhost:8080/collections/my_graph/graph/nodes/300/payload \
+  -H "Content-Type: application/json" \
+  -d '{"payload": {"title": "Neural Networks"}}'
+
+curl -X POST http://localhost:8080/collections/my_graph/graph/edges \
   -H "Content-Type: application/json" \
   -d '{
     "id": 1,
@@ -259,12 +284,15 @@ curl -X POST http://localhost:8080/collections/my_documents/graph/edges \
     "label": "RELATES_TO",
     "properties": {"weight": 0.8}
   }'
+curl -X POST http://localhost:8080/collections/my_graph/graph/edges \
+  -H "Content-Type: application/json" \
+  -d '{"id": 2, "source": 200, "target": 300, "label": "RELATES_TO"}'
 ```
 
 #### Traverse the Graph
 
 ```bash
-curl -X POST http://localhost:8080/collections/my_documents/graph/traverse \
+curl -X POST http://localhost:8080/collections/my_graph/graph/traverse \
   -H "Content-Type: application/json" \
   -d '{
     "source": 100,
@@ -274,13 +302,14 @@ curl -X POST http://localhost:8080/collections/my_documents/graph/traverse \
   }'
 ```
 
-Response:
+Response (each `path` lists the ids of the edges followed to reach the node):
 ```json
 {
   "results": [
-    {"target_id": 200, "depth": 1, "path": [100, 200]},
-    {"target_id": 300, "depth": 2, "path": [100, 200, 300]}
+    {"target_id": "200", "depth": 1, "path": ["1"]},
+    {"target_id": "300", "depth": 2, "path": ["1", "2"]}
   ],
+  "has_more": false,
   "stats": {"visited": 2, "depth_reached": 2}
 }
 ```
@@ -290,15 +319,15 @@ Response:
 Combine graph traversal with data from multiple collections using `@collection`:
 
 ```bash
-# Create a graph collection with edges
+# Create a graph collection
 curl -X POST http://localhost:8080/collections \
   -H "Content-Type: application/json" \
-  -d '{"name": "catalog", "type": "graph", "dimension": 4, "metric": "cosine"}'
+  -d '{"name": "catalog", "collection_type": "graph", "dimension": 4, "metric": "cosine"}'
 
 # Create a metadata collection with pricing
 curl -X POST http://localhost:8080/collections \
   -H "Content-Type: application/json" \
-  -d '{"name": "pricing", "type": "metadata"}'
+  -d '{"name": "pricing", "collection_type": "metadata_only"}'
 
 # Query: traverse catalog graph, enrich with pricing data
 curl -X POST http://localhost:8080/query \
@@ -309,6 +338,9 @@ curl -X POST http://localhost:8080/query \
     "params": {}
   }'
 ```
+
+On these two empty collections the query answers an empty `results` list. The
+full guide stores the products, warehouses and prices that make it return rows.
 
 > **Full guide:** [Graph Patterns Guide](guides/GRAPH_PATTERNS.md#cross-collection-match-collection)
 

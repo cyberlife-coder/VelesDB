@@ -1,6 +1,6 @@
-# Migrating to VelesDB 5.0.0
+# Migrating to VelesDB 5.0.0 <!-- veles:history -->
 
-VelesDB 5.0.0 is versioned **MAJOR for one wire-shape change** — the
+VelesDB 5.0.0 is versioned **MAJOR for one wire-shape change** — the <!-- veles:history -->
 `load_working_context` envelope — that reaches every surface relaying it:
 the MCP tool, the Python (`velesdb` on PyPI), Node
 (`@wiscale/velesdb-memory-node`), WASM (`@wiscale/velesdb-wasm`) bindings
@@ -85,4 +85,4 @@ intact behind the visibility change.
 
 ---
 
-`VelesDB 5.0.0` · Last updated: 2026-08-10 · [Report a docs error](https://github.com/cyberlife-coder/VelesDB/issues)
+`VelesDB 5.0.0` · Last updated: 2026-08-10 · [Report a docs error](https://github.com/cyberlife-coder/VelesDB/issues) <!-- veles:history -->

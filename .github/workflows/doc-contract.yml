@@ -27,9 +27,33 @@ on:
       - 'skills/**'
       - 'scripts/check-doc-contract.sh'
       - 'scripts/check-doc-freshness.py'
+      # The claim shapes and the reading of history the guard imports, and
+      # the reader of install commands they import.
+      - 'scripts/doc_version_claims.py'
+      - 'scripts/doc_install_pins.py'
+      # The one reader of the pages and manifests it reads, and the registry
+      # of pages it sweeps (the bumper's, with the sync check's targets).
+      - 'scripts/doc_sources.py'
+      - 'scripts/bump_version.py'
+      - 'scripts/check-version-sync.py'
+      # The output setup the guard shares with the version tools.
+      - 'scripts/utf8_console.py'
+      # The git path listing it shares with the stamp guard.
+      - 'scripts/git_paths.py'
       - 'scripts/check-mcp-doc-contract.py'
       - 'scripts/tests/test_check_doc_freshness.py'
+      - 'scripts/tests/test_doc_version_claims.py'
       - 'scripts/tests/test_check_mcp_doc_contract.py'
+      # The curl guard, the lexer it stands on and every file of its self-test:
+      # scripts/tests/test_check_curl_openapi.py fails when one is missing here.
+      - 'scripts/check-curl-openapi.py'
+      - 'scripts/doc_shell_lexer.py'
+      - 'scripts/doc_code_regions.py'
+      - 'scripts/doc_curl_arguments.py'
+      - 'scripts/tests/test_check_curl_openapi.py'
+      - 'scripts/tests/test_doc_shell_lexer.py'
+      - 'scripts/tests/curl_openapi_fixture.py'
+      - 'scripts/tests/curl_openapi_lexed_cases.py'
       - '.github/workflows/doc-contract.yml'
 
 permissions:
@@ -61,7 +85,7 @@ jobs:
       # Self-test first: a guard that cannot be shown failing protects nothing.
       # Each guard is pinned RED-then-GREEN on a synthetic repository.
       - name: Self-test the freshness guards
-        run: python3 -m unittest scripts.tests.test_check_doc_freshness
+        run: python3 -m unittest scripts.tests.test_check_doc_freshness scripts.tests.test_doc_version_claims
 
       # BLOCKING. Verified green on the whole tree (16 root docs) at the time
       # this job was added; a new root doc without a stamp fails the build.
@@ -100,3 +124,16 @@ jobs:
       # not a guard that found nothing.
       - name: Every decision is indexed and every index row resolves
         run: python3 scripts/check-doc-freshness.py --guard decisions --mode strict
+
+      # Each `curl ... -d '{...}'` of README.md and docs/ against the request
+      # schema of its operation in docs/openapi.json: the server ignores a
+      # field it does not know, so a renamed one in an example answers 200.
+      # Self-tests first, the lexer's before the guard's that stands on it.
+      - name: Self-test the shell lexer of the curl guard
+        run: python3 -m unittest scripts.tests.test_doc_shell_lexer
+
+      - name: Self-test the curl guard
+        run: python3 -m unittest scripts.tests.test_check_curl_openapi
+
+      - name: Documented curl bodies vs docs/openapi.json (blocking)
+        run: python3 scripts/check-curl-openapi.py

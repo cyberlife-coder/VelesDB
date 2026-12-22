@@ -7,6 +7,15 @@ below runs against a server started with:
 velesdb-server --port 8080 --data-dir ./velesdb_data
 ```
 
+The page is a program: its commands run in order, top to bottom, on an empty
+data directory, and each one answers a `2xx` status unless the line above it
+says `# expects HTTP <status>`. CI replays it that way against the server it
+builds ([`scripts/replay-doc-commands.py`](../../scripts/replay-doc-commands.py)),
+so a recipe that stops working fails the build. Pasted out of order, a recipe
+may meet a collection that does not exist yet, or one that already does (`409`).
+The responses shown were copied from such a run; timings differ from one run
+to the next.
+
 > **Scope.** This is a *cookbook*: short recipes you can paste into a terminal.
 > For the exhaustive endpoint specification (every field, every status code),
 > use [`docs/reference/api-reference.md`](../reference/api-reference.md) or the
@@ -41,12 +50,15 @@ Response (`201 Created`):
 ```
 
 ```bash
-# Quantized collection (SQ8 = 4x memory reduction). Aliases: "sq8", "int8"
+# SQ8 collection: on a Cosine or Euclidean collection the index is traversed
+# on 1-byte codes and the top-k is re-ranked on the f32 vectors, which are
+# kept. Aliases: "sq8", "int8"
 curl -X POST http://localhost:8080/v1/collections \
   -H "Content-Type: application/json" \
   -d '{"name": "compressed", "dimension": 768, "metric": "cosine", "storage_mode": "sq8"}'
 
-# Binary collection (Hamming + binary storage = 32x compression). Aliases: "binary", "bit"
+# Hamming collection. `storage_mode: "binary"` is accepted and persisted, and
+# stores f32 like "full" today. Aliases: "binary", "bit"
 curl -X POST http://localhost:8080/v1/collections \
   -H "Content-Type: application/json" \
   -d '{"name": "fingerprints", "dimension": 256, "metric": "hamming", "storage_mode": "binary"}'
@@ -60,6 +72,9 @@ curl http://localhost:8080/v1/collections/documents
 # Delete a collection
 curl -X DELETE http://localhost:8080/v1/collections/documents
 ```
+
+`documents` is gone from here on: the next sections work on `demo`, which
+section 2 creates.
 
 ### Collection types
 
@@ -77,6 +92,12 @@ curl -X POST http://localhost:8080/v1/collections \
 curl -X POST http://localhost:8080/v1/collections \
   -H "Content-Type: application/json" \
   -d '{"name": "kg", "collection_type": "graph"}'
+
+# Graph collection whose nodes may carry an embedding: add `dimension`
+# (and `metric`). Only such a graph answers `/graph/search` (section 5).
+curl -X POST http://localhost:8080/v1/collections \
+  -H "Content-Type: application/json" \
+  -d '{"name": "kg_embedded", "collection_type": "graph", "dimension": 4, "metric": "cosine"}'
 ```
 
 For a strict schema, pass the full `graph_schema` object. `schemaless` is
@@ -148,20 +169,21 @@ curl -X POST http://localhost:8080/v1/collections/demo/points \
   -H "Content-Type: application/json" \
   -d '{
         "points": [
-          {"id": 1, "vector": [1.0, 0.0, 0.0, 0.0], "payload": {"title": "Hello", "category": "tech"}},
-          {"id": 2, "vector": [0.9, 0.4, 0.0, 0.0], "payload": {"title": "World", "category": "tech"}}
+          {"id": 1, "vector": [1.0, 0.0, 0.0, 0.0], "payload": {"title": "Rust Programming Guide", "content": "A guide to rust programming", "category": "tech"}},
+          {"id": 2, "vector": [0.9, 0.4, 0.0, 0.0], "payload": {"title": "Systems Programming in Rust", "content": "Systems programming with rust", "category": "tech"}},
+          {"id": 9, "vector": [0.0, 0.0, 0.0, 1.0], "payload": {"title": "Scratch", "category": "misc"}}
         ]
       }'
 ```
 
-Response: `{"count":2,"message":"Points upserted"}`
+Response: `{"count":3,"message":"Points upserted"}`
 
 ```bash
 # Get a point by ID
 curl http://localhost:8080/v1/collections/demo/points/1
 
-# Delete a point by ID
-curl -X DELETE http://localhost:8080/v1/collections/demo/points/1
+# Delete a point by ID (the scratch one: points 1 and 2 are searched below)
+curl -X DELETE http://localhost:8080/v1/collections/demo/points/9
 ```
 
 Bulk ingestion with backpressure uses
@@ -186,7 +208,7 @@ curl -X POST http://localhost:8080/v1/collections/demo/search \
 Response (point IDs are serialized as strings in payload-bearing result sets):
 
 ```json
-{"results":[{"id":"1","score":1.0,"payload":{"title":"Hello","category":"tech"}},{"id":"2","score":0.91381156,"payload":{"title":"World","category":"tech"}}]}
+{"results":[{"id":"1","score":1.0,"payload":{"category":"tech","content":"A guide to rust programming","title":"Rust Programming Guide"}},{"id":"2","score":0.91381156,"payload":{"category":"tech","content":"Systems programming with rust","title":"Systems Programming in Rust"}}]}
 ```
 
 ### The `mode` parameter
@@ -232,33 +254,46 @@ ignore any field they do not know.
 ### Full-text (BM25)
 
 ```bash
-curl -X POST http://localhost:8080/v1/collections/documents/search/text \
+curl -X POST http://localhost:8080/v1/collections/demo/search/text \
   -H "Content-Type: application/json" \
   -d '{"query": "rust programming", "top_k": 10}'
 ```
 
 ```json
-{
-  "results": [
-    {"id": "5", "score": 2.134, "payload": {"title": "Rust Programming Guide"}},
-    {"id": "12", "score": 1.892, "payload": {"title": "Systems Programming in Rust"}}
-  ]
-}
+{"results":[{"id":"1","score":0.50981885,"payload":{"category":"tech","content":"A guide to rust programming","title":"Rust Programming Guide"}},{"id":"2","score":0.49322444,"payload":{"category":"tech","content":"Systems programming with rust","title":"Systems Programming in Rust"}}]}
 ```
 
 ### Sparse vectors (learned sparse / SPLADE-style)
 
-`sparse_vector` accepts the parallel-array form shown here or the
-Qdrant-compatible dict form `{"42": 0.5, "1337": 1.2}`.
+A sparse index exists once an upsert has written to it. A point carries its
+sparse vector beside the dense one: in `sparse_vector` (the default index), in
+`sparse_vectors` (a map of named indexes), or in both. Each accepts the
+parallel-array form shown here or the Qdrant-compatible dict form
+`{"42": 0.5, "1337": 1.2}`.
 
 ```bash
-curl -X POST http://localhost:8080/v1/collections/documents/search \
+# Write the default sparse index and one named `splade`
+curl -X POST http://localhost:8080/v1/collections/demo/points \
+  -H "Content-Type: application/json" \
+  -d '{
+        "points": [
+          {
+            "id": 3,
+            "vector": [0.0, 1.0, 0.0, 0.0],
+            "sparse_vector": {"indices": [42, 1337], "values": [0.5, 1.2]},
+            "sparse_vectors": {"splade": {"indices": [42], "values": [0.9]}}
+          }
+        ]
+      }'
+
+# Query the default index
+curl -X POST http://localhost:8080/v1/collections/demo/search \
   -H "Content-Type: application/json" \
   -d '{"sparse_vector": {"indices": [42, 1337], "values": [0.5, 1.2]}, "top_k": 10}'
 
-# Named sparse indexes: send `sparse_vectors` (a map) plus `sparse_index`
-# to select which one to query when more than one is defined.
-curl -X POST http://localhost:8080/v1/collections/documents/search \
+# Query a named index: send `sparse_vectors` (a map) plus `sparse_index`,
+# which says which index to search.
+curl -X POST http://localhost:8080/v1/collections/demo/search \
   -H "Content-Type: application/json" \
   -d '{
         "sparse_vectors": {"splade": {"indices": [42], "values": [0.9]}},
@@ -267,11 +302,29 @@ curl -X POST http://localhost:8080/v1/collections/documents/search \
       }'
 ```
 
+A sparse query on an index no upsert has written is a `400` with code
+`VELES-009` (the default index is shown as `<default>` in the message):
+
+```bash
+# expects HTTP 400
+curl -X POST http://localhost:8080/v1/collections/demo/search \
+  -H "Content-Type: application/json" \
+  -d '{
+        "sparse_vectors": {"bm42": {"indices": [42], "values": [0.9]}},
+        "sparse_index": "bm42",
+        "top_k": 10
+      }'
+```
+
+```json
+{"error":"[VELES-009] Configuration error: Sparse index 'bm42' not found Hint: if you get empty results, retry without strict filters/thresholds, then tighten progressively.","code":"VELES-009"}
+```
+
 ### Hybrid, batch, multi-query fusion
 
 ```bash
 # Hybrid search (dense vector + BM25 text)
-curl -X POST http://localhost:8080/v1/collections/documents/search/hybrid \
+curl -X POST http://localhost:8080/v1/collections/demo/search/hybrid \
   -H "Content-Type: application/json" \
   -d '{
         "vector": [1.0, 0.0, 0.0, 0.0],
@@ -340,22 +393,26 @@ curl -X POST http://localhost:8080/v1/query \
 ```json
 {
   "results": [
-    {"id": 1, "score": 0.95, "title": "Hello"},
-    {"id": 3, "score": 0.88, "title": "World"}
+    {"category": "tech", "content": "A guide to rust programming", "id": 1, "title": "Rust Programming Guide"},
+    {"category": "tech", "content": "Systems programming with rust", "id": 2, "title": "Systems Programming in Rust"},
+    {"id": 3}
   ],
-  "timing_ms": 0.42,
-  "took_ms": 1,
-  "rows_returned": 2,
-  "meta": {"velesql_contract_version": "3.0.0", "count": 2}
+  "timing_ms": 2.27532,
+  "took_ms": 2,
+  "rows_returned": 3,
+  "meta": {"velesql_contract_version": "3.0.0", "count": 3}
 }
 ```
+
+A row is the point's payload with its `id`; point 3, stored without a payload
+in the sparse recipe above, is its `id` alone.
 
 ```bash
 # Full-text MATCH predicate
 curl -X POST http://localhost:8080/v1/query \
   -H "Content-Type: application/json" \
   -d '{
-        "query": "SELECT * FROM documents WHERE content MATCH '\''rust'\'' LIMIT 10",
+        "query": "SELECT * FROM demo WHERE content MATCH '\''rust'\'' LIMIT 10",
         "params": {}
       }'
 
@@ -363,10 +420,16 @@ curl -X POST http://localhost:8080/v1/query \
 curl -X POST http://localhost:8080/v1/aggregate \
   -H "Content-Type: application/json" \
   -d '{
-        "query": "SELECT category, COUNT(*) FROM documents GROUP BY category",
+        "query": "SELECT category, COUNT(*) FROM demo GROUP BY category",
         "params": {}
       }'
+```
 
+```json
+{"result":[{"category":"tech","count":2},{"category":null,"count":1}],"timing_ms":1.325093,"meta":{"velesql_contract_version":"3.0.0","count":2}}
+```
+
+```bash
 # Query plan
 curl -X POST http://localhost:8080/v1/query/explain \
   -H "Content-Type: application/json" \
@@ -379,22 +442,37 @@ curl -X POST http://localhost:8080/v1/query/explain \
 ```json
 {
   "query": "SELECT * FROM demo WHERE VECTOR NEAR $v LIMIT 5",
-  "query_type": "select",
+  "query_type": "SELECT",
   "collection": "demo",
   "plan": [
-    {"step": 1, "operation": "VectorSearch", "description": "HNSW nearest-neighbor scan, ef_search=160, limit=5"}
+    {"step": 1, "operation": "VectorSearch", "description": "ANN search using HNSW index with NEAR clause", "estimated_rows": null},
+    {"step": 2, "operation": "Limit", "description": "Apply LIMIT 5 OFFSET 0", "estimated_rows": 5}
   ],
   "estimated_cost": {
     "uses_index": true,
-    "index_name": "hnsw",
-    "selectivity": 0.005,
+    "index_name": "HNSW",
+    "selectivity": 0.01,
     "complexity": "O(log n)"
   },
-  "features": {},
-  "cache_hit": false,
-  "plan_reuse_count": 0
+  "features": {
+    "has_vector_search": true,
+    "has_filter": false,
+    "has_order_by": false,
+    "has_group_by": false,
+    "has_aggregation": false,
+    "has_join": false,
+    "has_fusion": false,
+    "limit": 5,
+    "offset": null
+  },
+  "cache_hit": true,
+  "plan_reuse_count": 1
 }
 ```
+
+`cache_hit` is `true` here because the first recipe of this section already
+ran the same statement; on a statement the server has not seen it is `false`,
+with a `plan_reuse_count` of 0.
 
 Language reference: [VELESQL_SPEC.md](../VELESQL_SPEC.md) and the
 [VelesQL cheatsheet](../reference/VELESQL_CHEATSHEET.md).
@@ -403,17 +481,36 @@ Language reference: [VELESQL_SPEC.md](../VELESQL_SPEC.md) and the
 
 ## 5. Graph API
 
-```bash
-# List edges filtered by label (label is required)
-curl "http://localhost:8080/v1/collections/kg/graph/edges?label=KNOWS"
+The `/graph/...` routes work on a graph collection (`kg`, created in section
+1). A node exists once it stores a payload, and an edge is refused (`404`,
+`VELES-022`) until both of its ends exist, so the nodes come first. `_labels`
+is what a `MATCH` pattern such as `(a:Person)` reads.
 
-# Add an edge (id, source, target, label are required)
+```bash
+# Store three nodes
+curl -X PUT http://localhost:8080/v1/collections/kg/graph/nodes/1/payload \
+  -H "Content-Type: application/json" \
+  -d '{"payload": {"name": "Alice", "role": "engineer", "_labels": ["Person"]}}'
+curl -X PUT http://localhost:8080/v1/collections/kg/graph/nodes/2/payload \
+  -H "Content-Type: application/json" \
+  -d '{"payload": {"name": "Bob", "_labels": ["Person"]}}'
+curl -X PUT http://localhost:8080/v1/collections/kg/graph/nodes/3/payload \
+  -H "Content-Type: application/json" \
+  -d '{"payload": {"name": "Acme", "_labels": ["Company"]}}'
+
+# Read a node payload
+curl http://localhost:8080/v1/collections/kg/graph/nodes/1/payload
+
+# Add edges (id, source, target, label are required)
 curl -X POST http://localhost:8080/v1/collections/kg/graph/edges \
   -H "Content-Type: application/json" \
   -d '{"id": 1, "source": 1, "target": 2, "label": "KNOWS"}'
+curl -X POST http://localhost:8080/v1/collections/kg/graph/edges \
+  -H "Content-Type: application/json" \
+  -d '{"id": 2, "source": 2, "target": 3, "label": "WORKS_AT"}'
 
-# Remove an edge by ID
-curl -X DELETE http://localhost:8080/v1/collections/kg/graph/edges/1
+# List edges filtered by label (label is required)
+curl "http://localhost:8080/v1/collections/kg/graph/edges?label=KNOWS"
 
 # Total edge count
 curl http://localhost:8080/v1/collections/kg/graph/edges/count
@@ -427,30 +524,41 @@ curl "http://localhost:8080/v1/collections/kg/graph/nodes/1/edges?direction=out"
 # Node degree (in + out)
 curl http://localhost:8080/v1/collections/kg/graph/nodes/1/degree
 
-# Store and read a node payload
-curl -X PUT http://localhost:8080/v1/collections/kg/graph/nodes/1/payload \
-  -H "Content-Type: application/json" \
-  -d '{"payload": {"name": "Alice", "role": "engineer"}}'
-curl http://localhost:8080/v1/collections/kg/graph/nodes/1/payload
-
 # Traversal from one node (BFS or DFS)
 curl -X POST http://localhost:8080/v1/collections/kg/graph/traverse \
   -H "Content-Type: application/json" \
   -d '{"source": 1, "strategy": "bfs", "max_depth": 3, "limit": 100}'
+```
 
+```json
+{"results":[{"target_id":"2","depth":1,"path":["1"]},{"target_id":"3","depth":2,"path":["1","2"]}],"has_more":false,"stats":{"visited":2,"depth_reached":2}}
+```
+
+```bash
 # Parallel multi-source BFS
 curl -X POST http://localhost:8080/v1/collections/kg/graph/traverse/parallel \
   -H "Content-Type: application/json" \
-  -d '{"sources": [1, 5, 10], "max_depth": 3, "limit": 100}'
+  -d '{"sources": [1, 2], "max_depth": 3, "limit": 100}'
 
 # Streaming traversal (Server-Sent Events)
 curl "http://localhost:8080/v1/collections/kg/graph/traverse/stream?start_node=1"
-
-# Nearest graph nodes by embedding similarity
-curl -X POST http://localhost:8080/v1/collections/kg/graph/search \
-  -H "Content-Type: application/json" \
-  -d '{"vector": [0.1, 0.2, 0.3], "top_k": 10}'
 ```
+
+`/graph/search` ranks the nodes of a graph by the similarity of their
+embedding to a vector. It needs a graph created with `dimension`
+(`kg_embedded`, section 1); on `kg` it answers `400`. No REST route stores a
+node embedding today: they are written through the embedded API
+(`GraphCollection::upsert_node`), so on a graph filled over REST the list is
+empty.
+
+```bash
+# Nearest graph nodes by embedding similarity
+curl -X POST http://localhost:8080/v1/collections/kg_embedded/graph/search \
+  -H "Content-Type: application/json" \
+  -d '{"vector": [1.0, 0.0, 0.0, 0.0], "top_k": 10}'
+```
+
+Response: `{"results":[]}`
 
 ### MATCH (Cypher-style pattern matching)
 
@@ -458,30 +566,55 @@ curl -X POST http://localhost:8080/v1/collections/kg/graph/search \
 curl -X POST http://localhost:8080/v1/collections/kg/match \
   -H "Content-Type: application/json" \
   -d '{"query": "MATCH (a:Person)-[:KNOWS]->(b:Person) RETURN a.name, b.name LIMIT 10"}'
+```
 
-# MATCH combined with vector similarity scoring
-curl -X POST http://localhost:8080/v1/collections/kg/match \
+```json
+{"results":[{"bindings":{"a":"1","b":"2"},"depth":1,"projected":{"a.name":"Alice","b.name":"Bob"}}],"took_ms":1,"count":1,"meta":{"velesql_contract_version":"3.0.0"}}
+```
+
+`bindings` maps each alias of the pattern to the id of the node it matched,
+and `projected` holds each `RETURN` item under the name the query gave it.
+
+A vector collection takes `MATCH` too, and there a row can be scored against
+a vector. Its points are the nodes, labelled by `_labels` like any other; its
+edges are *relations*, created through `/relations` (the edge id is
+assigned).
+
+```bash
+# Two labelled points and a relation between them
+curl -X POST http://localhost:8080/v1/collections/demo/points \
   -H "Content-Type: application/json" \
   -d '{
-        "query": "MATCH (a:Person)-[:KNOWS]->(b) RETURN a, b LIMIT 10",
-        "vector": [0.1, 0.2, 0.3],
+        "points": [
+          {"id": 20, "vector": [1.0, 0.0, 0.0, 0.0], "payload": {"name": "Alice", "_labels": ["Person"]}},
+          {"id": 21, "vector": [0.9, 0.4, 0.0, 0.0], "payload": {"name": "Bob", "_labels": ["Person"]}}
+        ]
+      }'
+curl -X POST http://localhost:8080/v1/collections/demo/relations \
+  -H "Content-Type: application/json" \
+  -d '{"source": 20, "target": 21, "rel_type": "KNOWS"}'
+
+# MATCH combined with vector similarity scoring: a row is kept when its
+# score against `vector` is at least `threshold` (cosine)
+curl -X POST http://localhost:8080/v1/collections/demo/match \
+  -H "Content-Type: application/json" \
+  -d '{
+        "query": "MATCH (a:Person)-[:KNOWS]->(b:Person) RETURN a.name, b.name LIMIT 10",
+        "vector": [1.0, 0.0, 0.0, 0.0],
         "threshold": 0.5
       }'
 ```
 
-Response format:
-
 ```json
-[
-  {
-    "node_id": 20,
-    "depth": 1,
-    "path": [1],
-    "bindings": {"a": 10, "b": 20},
-    "score": 0.85,
-    "projected": {"a.name": "Alice", "b.name": "Bob"}
-  }
-]
+{"results":[{"bindings":{"a":"20","b":"21"},"score":0.91381156,"depth":1,"projected":{"a.name":"Alice","b.name":"Bob"}}],"took_ms":1,"count":1,"meta":{"velesql_contract_version":"3.0.0"}}
+```
+
+Removing an edge comes last in this section: a traversal or a `MATCH` sent
+after this call no longer sees it.
+
+```bash
+# Remove an edge by ID
+curl -X DELETE http://localhost:8080/v1/collections/kg/graph/edges/1
 ```
 
 More patterns: [GRAPH_PATTERNS.md](GRAPH_PATTERNS.md).
@@ -490,17 +623,21 @@ More patterns: [GRAPH_PATTERNS.md](GRAPH_PATTERNS.md).
 
 ## 6. Property indexes
 
-```bash
-# List indexes on a collection
-curl http://localhost:8080/v1/collections/documents/indexes
+A property index belongs to a vector collection and is keyed by a node label
+and one of its properties. The calls below declare one on `name` for the label
+`Person` in `demo`, list the indexes of the collection, and drop the index.
 
+```bash
 # Create an index
-curl -X POST http://localhost:8080/v1/collections/documents/indexes \
+curl -X POST http://localhost:8080/v1/collections/demo/indexes \
   -H "Content-Type: application/json" \
-  -d '{"label": "category", "property": "name"}'
+  -d '{"label": "Person", "property": "name"}'
+
+# List indexes on a collection: the one above is listed
+curl http://localhost:8080/v1/collections/demo/indexes
 
 # Delete an index
-curl -X DELETE http://localhost:8080/v1/collections/documents/indexes/category/name
+curl -X DELETE http://localhost:8080/v1/collections/demo/indexes/Person/name
 ```
 
 ---
@@ -516,10 +653,18 @@ curl http://localhost:8080/v1/ready
 
 # Prometheus metrics (feature `prometheus`, enabled by default)
 curl http://localhost:8080/v1/metrics
+```
 
-# OpenAPI document, and Swagger UI (requires --features swagger-ui at build time)
+The OpenAPI document and Swagger UI are served only by a server built with
+`--features swagger-ui`, which is not a default feature: a default build, the
+release binaries included, answers `404` on both routes. The same document is
+in the repository as [`docs/openapi.json`](../openapi.json).
+
+```bash
+# OpenAPI document: 200 from a build with --features swagger-ui, which also
+# serves http://localhost:8080/swagger-ui in a browser
+# expects HTTP 404
 curl http://localhost:8080/api-docs/openapi.json
-# then open http://localhost:8080/swagger-ui in a browser
 ```
 
 Both probes are also served unprefixed (`/health`, `/ready`), and both stay
@@ -552,8 +697,22 @@ Every error response carries an `error` field with a human-readable message.
 When the failure maps to a structured VelesDB error, the body also carries the
 `code` field:
 
+```bash
+# A collection that does not exist
+# expects HTTP 404
+curl http://localhost:8080/v1/collections/nope
+```
+
 ```json
 {"error":"[VELES-002] Collection 'nope' not found","code":"VELES-002"}
+```
+
+```bash
+# A vector of the wrong dimension
+# expects HTTP 400
+curl -X POST http://localhost:8080/v1/collections/demo/search \
+  -H "Content-Type: application/json" \
+  -d '{"vector": [1.0, 0.0], "top_k": 5}'
 ```
 
 ```json

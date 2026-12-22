@@ -2394,6 +2394,105 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The getting-started REST tutorial runs as pasted** (docs, 2026-12-14).
+  `docs/getting-started.md` created `my_documents` with dimension 384 and
+  then wrote, searched and ordered by vectors written `[0.1, 0.2, 0.3, ...]`,
+  which the server refuses as a body (`400`), as it refuses
+  `similarity([0.1, 0.2, ...])` in VelesQL; and it added an edge to
+  `my_documents` and traversed it, two graph routes a vector collection
+  answers with `409`. Replayed on a fresh server, six of its thirteen REST
+  commands failed. The tutorial now uses dimension 4 with whole vectors,
+  orders by `similarity(vector, $v)` with the vector in `params`, stores its
+  edges in a graph collection created with its nodes, and shows the search
+  and traversal responses a run returned (a traversal `path` lists edge ids).
+  All eighteen REST commands answer `2xx`. The page is not on the replay's
+  list: its first section downloads two example scripts from
+  raw.githubusercontent.com, a request the replay refuses to send.
+
+- **CI: the REST tour is replayed against the server the build compiles**
+  (docs + tooling, 2026-12-14). `docs/guides/SERVER_REST_TOUR.md` was a list
+  of recipes each written on its own, and run top to bottom on an empty data
+  directory fourteen of its commands did not answer `2xx`: nine addressed
+  `documents` after section 1 had deleted it (four searches, a query, an
+  aggregate and the three index routes), an edge was added to a graph with
+  no node and then deleted, `/graph/search` and a `MATCH` with a vector ran
+  on a graph created without a dimension, and `/api-docs/openapi.json` is
+  not served by a default build. The page is
+  rewritten as one program: nodes are stored before edges, a `MATCH` finds
+  the labels it asks for, a vector is used where a collection holds
+  vectors, nothing addresses a deleted collection, and the sample
+  response under a command is the body a run returned. The four commands that are meant to
+  fail carry `# expects HTTP <status>` on the line above them. The OpenAPI
+  block says what a default build answers (`404`) and that the route is
+  compiled in by the `swagger-ui` feature; the `200` of such a build was
+  not measured here, its build script downloads the UI. The tour also says
+  that no REST route stores a node embedding, so `/graph/search` returns an
+  empty list over REST. Its property index section no longer presents the
+  index as covering the `Person` points stored before it: listed after
+  those points, or after points written once it exists, an index declared
+  over REST reports a `cardinality` of 0, so the section states the key the
+  calls declare and nothing about what the index holds, and its block runs
+  in the order its text gives: declare the index, list it, drop it.
+  `scripts/replay-doc-commands.py` runs every `curl` command of the pages
+  of its `PAGES` list (the tour, then `docs/guides/SEARCH_MODES.md`), in
+  page order, against a server
+  URL, reading the page with the shell lexer the curl guard uses. A command
+  must answer `2xx` or the status announced above it; a command it cannot
+  run as a shell would is a finding, and each command is printed with its
+  status. The URLs of a command are read as curl reads them, by the reader
+  the curl guard uses too (`scripts/doc_curl_arguments.py`): a command runs
+  only when it names one URL and that URL's scheme, host and port are those
+  of `http://localhost:8080`, so a page server named in the value of `-e` or
+  `-H` beside a request to another host no longer sends that request out of
+  CI. The options are held fail closed: a command runs only when every
+  option it carries is one of the replay's list (the method, a header, a
+  body, `-G`, `--url`, `-s`, `-S`), so a proxy (`-x`, `--preproxy`,
+  `--socks5`), a `--resolve` or `--connect-to` rule, a config file (`-K`),
+  a socket, an interface, `-L`, `-f`, `-o`, `-w`, `-I` or any option the
+  list does not name is a finding and sends nothing; curl itself starts
+  with `-q` and `--noproxy '*'`, so neither a `~/.curlrc` of the runner (a
+  proxy, a resolve rule) nor a proxy of its environment answers in place of
+  the server. The `server` leg of the `test` job starts the debug binary it
+  has just tested on an empty directory, with `VELESDB_NO_UPDATE_CHECK=1` on
+  the command that starts it so it makes no update check, and replays the
+  pages; the path filter
+  of `ci.yml` counts each of them as a change that starts the leg. The
+  search modes guide joined the list once its REST examples ran: they
+  searched a `docs` collection the page never created, and six of them
+  sent a vector written `[0.1, 0.2, ...]`, which the server refuses as a
+  body (`400`). The guide now creates `docs` with dimension 4, stores two
+  points with a dense and a sparse vector, and every search sends a whole
+  vector; on the list, a page cannot carry such an elision again. The replay
+  compares statuses, not bodies: what it does not see is declared in
+  `scripts/guards.json`.
+
+- **CI guard: documented `curl` bodies against the OpenAPI request schemas.**
+  `scripts/check-curl-openapi.py` compares the body of the `curl` commands in
+  `README.md` and `docs/` with the request schema of their operation in
+  `docs/openapi.json`. The server ignores a field it does not know, so an
+  example with a renamed field is not refused for it: the request runs as if
+  the field were absent. Five examples did not match their schema or their
+  route, and none did what its page said. `docs/getting-started.md` wrote
+  `type` for `collection_type` twice: the first answered `201` and created a
+  vector collection where the page asked for a graph, the second, which gave
+  no dimension, answered `400`. `docs/guides/GRAPH_PATTERNS.md` created an
+  edge without its required `id` (`422`). `docs/guides/SEARCH_MODES.md`
+  posted to `/search/sparse`, which is not a route (`404`), and wrote a
+  sparse vector with unquoted keys, which is not JSON (`400`).
+  They are corrected. The guard reads each code region of a page command by
+  command with a small shell lexer (`scripts/doc_shell_lexer.py`: POSIX shell,
+  PowerShell and cmd quoting by fence language, substitutions, arithmetic,
+  here-documents, continuations), judges every URL of a request, and prints
+  what it read and could not compare as `not judged`. A here-document fed to
+  a shell that runs it as its script (`bash <<EOF`, `sh -s <<EOF`) is read as
+  shell, also when an option value stands before it (`bash -o pipefail`,
+  `+O extglob`, `--rcfile rc`) and when the shell is run through `sudo`,
+  `env`, `time`, `nice`, `command` or `exec`; and a `--data-urlencode` body is never taken for JSON: curl sends it
+  URL-encoded, so beside a JSON content type it is a finding. It runs in the
+  `doc-contract` job of `CI Success`; what it does not read is declared in
+  `scripts/guards.json`, and the rule for writers is in `CONTRIBUTING.md`
+  (Documentation Style).
+
 - **Integrations: `delete_collection()` on every store** (integrations,
   2026-12-14). The LangChain, LlamaIndex and Haystack stores get
   `delete_collection()`: it drops the store's collection and the store's
@@ -2683,6 +2782,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `VELESDB_MEMORY_OLLAMA_URL` were fetched and written into every harness
   config and the daemon unchecked, so a `file://` value was read as a local
   file. Anything else is now a usage error (exit 2).
+
+### Removed
+
+- **`scripts/bump-version.ps1` is removed; `scripts/bump_version.py` is the
+  only version bumper** (tooling, 2026-12-14). The PowerShell script stayed
+  in the tree after the Python one replaced it and was no longer kept up:
+  it knew 43 locations where `bump_version.py` writes its list plus every
+  page the freshness guard sweeps — no crate README footer, no lockfile
+  outside the workspace, no LangGraph package — so a release bumped with it
+  left a tree `check-version-sync.py` refuses. The comments that still
+  credited it (`check-version-sync.py`, `benchmarks/Dockerfile.nightly`,
+  the WASM browser demo) name the script that does the work, and
+  `test_bump_version.py` fails if it comes back or is cited again outside
+  this changelog and the two scripts that record its removal. The dated
+  narrative `docs/quickstart/timing-results.md` said in the present tense
+  that the removed script rewrites the Dockerfile labels; it now says the
+  old bumper did, and that `bump_version.py` does today.
 
 ### Fixed
 
@@ -3580,6 +3696,809 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   such a WAL is emptied at open (it holds nothing replay reads; the
   persisted index is the recovered state), so the next append starts at a
   frame boundary. A legacy WAL is therefore no longer preserved on disk.
+
+- **Four reference pages corrected against the code they describe** (docs,
+  2026-12-14). `docs/STORAGE_FORMAT.md` showed a `config.json` the engine
+  could not read back (`distance_metric`, `hnsw_config`, `m`, a lowercase
+  metric, no `name` or `point_count`); the example is now what the engine
+  writes for an empty collection, and the table says which fields a file
+  needs to be opened. `docs/reference/ARCHITECTURE.md` named a TypeScript
+  package, registry fields, a WASM export layout, an `ouroboros` crate and
+  a `distance/` directory the code does not have. `docs/CONCURRENCY_MODEL.md`
+  gave shard counts wrong at every boundary and a maximum of 256 where the
+  edge store goes to 512. `crates/velesdb-rustdoc-guard/AGENTS.md` described
+  a guard on the rustdoc build; the crate checks rustdoc link syntax in the
+  descriptions `velesdb-memory` and `velesdb-server` publish, and
+  `scripts/tests/test_crate_contract_pages.py` now holds the eleven crate
+  pages to the links, lints, CI legs and dependents they name.
+
+- **The toolchain gate no longer reads a `case` pattern as a command**
+  (test, 2026-12-14). `scripts/tests/test_ci_toolchain_pin.py` split a
+  workflow `run` at parentheses and took the first word of each piece for a
+  command, so the pattern of a `case` arm that spells a file of the
+  repository was a script the step runs. The path filter of `ci.yml` now
+  has such an arm (`docs/guides/SERVER_REST_TOUR.md)`), the page names
+  `cargo`, and the gate reported that the filter step reaches cargo before
+  the toolchain is installed. The reader now follows `case … in`, the end
+  of each arm and `esac` across the lines of a step and drops the patterns
+  only; the word the `case` tests, the body of each arm and a `)` outside a
+  `case` are read as before, each held by a test.
+- **The score-variable tables say what each variable reads today**
+  (docs + test, 2026-12-14). `docs/VELESQL_SPEC.md` and
+  `docs/guides/MULTIMODEL_QUERIES.md` gave, for a graph `MATCH`, values the
+  engine does not produce, and had no row for fused rows. Measured on a
+  server built from this tree: the engine records a component in two cases
+  only (`vector_score` for a dense search, `bm25_score` for a text `MATCH`),
+  and on a row that carries none every component variable reads the row's
+  primary score. So on a row fused from `NEAR` and `SPARSE_NEAR`, and on a
+  `NEAR_FUSED` row, `vector_score`, `bm25_score`, `sparse_score` and
+  `graph_score` all read the fused score; in a graph `MATCH` they read the
+  `similarity()` score inside an arithmetic `ORDER BY`, `0` when the
+  statement has no `similarity()` condition, and a variable alone is
+  refused (`V015`). `fused_score` is the row's primary score, fused or not,
+  and `similarity()` is refused (`V006`) where no vector search runs. The
+  spec has one table row per kind of statement, and
+  `crates/velesdb-core/tests/score_variable_doc_table.rs` runs a statement
+  for each row and requires the page to print it. The spec's two
+  "Variable | Reads" tables, the full one and its summary, are held by the
+  same file: each cell is kept beside the fact it states, the fact is
+  checked against the measured rows, and `similarity()` is measured on
+  every kind of statement (the primary score, `V006` on a text `MATCH`
+  alone and with no search clause). Not held: the clause of the
+  `vector_score` cell on `ORDER BY similarity(field, $v)` without a
+  search, and the table of `docs/guides/MULTIMODEL_QUERIES.md`. That a
+  variable reads a score it does not name is registered in
+  `docs/TECH_DEBT_REGISTRY.md`; the engine is not changed here.
+- **The use-case guide's `MATCH` samples read the row the engine returns**
+  (docs + test, 2026-12-14). In `docs/guides/USE_CASES.md` the Rust sample
+  read a `bindings` field `SearchResult` does not have and the Python
+  sample read `bindings['d']['title']`, where the row holds `d.title`. The
+  Rust sample is now a function that
+  `crates/velesdb-core/tests/use_cases_doc_samples.rs` compiles, runs and
+  compares with the block of the page. The Python sample and the
+  TypeScript sample of use case 2 are not executed: the same test takes
+  each one's query from its block, runs it in core on a fixture, and
+  requires every key the block reads from a row (`r['bindings'][...]` in
+  Python, `result.projected[...]` and `result.depth` in TypeScript) to be
+  on every row returned, as the Python binding and the server's `match`
+  route build that row.
+- **The architecture page names the current `velesdb-memory` version, and a
+  check holds it there** (docs + tooling, 2026-12-14). The component table
+  of `ARCHITECTURE.md` gave the memory crate as "currently 0.17.1" in a tree
+  whose `crates/velesdb-memory/Cargo.toml` declares 0.18.0: no script wrote
+  that line and none read it. It says 0.18.0, and `check-version-sync.py`
+  now reads it among the memory train's lines (`MEMORY_TARGETS`, reader
+  `memory_cadence`), so the next memory release fails its check until the
+  line follows. The line that opens the memory section of `ROADMAP.md` had
+  the same fault, `velesdb-memory` (0.17.1): it says 0.18.0, the line the
+  memory bumper writes, and is read the same way (reader
+  `roadmap_memory_line`). So did the crates.io row of the channel table in
+  `docs/contributing/RELEASE.md`, `velesdb-memory (0.1.0 cadence, ...)`,
+  written at 0.1.0 and left there by every memory release since: it says
+  0.18.0, and is read the same way (reader `release_memory_cadence`). The
+  other memory versions the pages name are history (the release a change
+  came in, the version a benchmark measured) and stay as they are.
+- **The API reference no longer shows an upsert a metadata-only collection
+  refuses** (docs, 2026-12-14). `docs/reference/api-reference.md` told the
+  reader to fill a `metadata_only` collection through
+  `POST /collections/{name}/points` with an empty `vector`. The points
+  routes serve vector collections: that request answers `404`. The page now
+  says so and shows the statement that writes a row (`INSERT INTO` through
+  `POST /query`), and no longer credits such a collection with "CRUD".
+- **The storage format page says which creation path writes which PQ
+  rescore factor** (docs, 2026-12-14). `docs/STORAGE_FORMAT.md` showed
+  `"pq_rescore_oversampling": 4` beside an `hnsw_params` object as what a
+  collection created with explicit HNSW parameters holds. That is one
+  constructor's output (`VectorCollection::create_with_hnsw_params`, which
+  the page now names). The REST `hnsw_*` fields,
+  `Database::create_vector_collection_with_hnsw` and the constructors given
+  no factor write `null` beside `hnsw_params`, and `null`, unlike a missing
+  key, turns the rescoring pass off. A table lists the five cases.
+  `create_vector_collection_with_overrides` given no override and no factor
+  is not among the `null` writers: it falls back to
+  `create_vector_collection_with_options` and writes `4` with no
+  `hnsw_params`, and an `[hnsw]` section adds `hnsw_params` only when it
+  sets `m` or `ef_construction`; the table now says both.
+  `crates/velesdb-core/tests/storage_format_doc_table.rs` creates a
+  collection through each core path a row names, with no `[hnsw]` section,
+  one that sets `m`, one that sets `ef_construction` and one that sets only
+  `max_layers`, and requires exactly one row to name the path with its
+  qualifier (no override or at least one, `None` or `Some(n)`) and that row
+  to print what its `config.json` holds; the REST rows are not run by it.
+- **The sparse vector format of the search modes guide is the one the
+  server reads** (docs, 2026-12-14). `docs/guides/SEARCH_MODES.md` showed a
+  block labelled `json` that is not JSON (integer keys), nested under a
+  `"default"` name, and called the parallel-array form a backward
+  compatibility. The block is now a point's two fields as the server reads
+  them, `sparse_vector` for the default index and `sparse_vectors` for named
+  ones, each in one of the two forms it accepts (parallel arrays, or a dict
+  whose keys are term indexes written as strings). The default index has no
+  name: a key `"default"` in `sparse_vectors` is an index called `default`,
+  and a query on it answers `400` until an upsert has written it.
+- **The graph patterns guide creates every collection its REST examples
+  use** (docs, 2026-12-14). `docs/guides/GRAPH_PATTERNS.md` said its REST
+  examples use the collection `knowledge`, and two of them did not: the
+  parallel traversal posted to a `kg` and the cross-collection query read
+  `catalog_graph` and `inventory`, none of which the guide created. Each is
+  now created before its example, with the nodes, edges and the inventory
+  row the example reads, and the response each returns is shown. Run top to
+  bottom on an empty server, the guide's nineteen `curl` commands answer
+  `2xx`.
+- **The curl guard no longer loses a command behind an earlier apostrophe**
+  (tooling, 2026-12-14). In a shell block, `echo it's ready` above a curl
+  command opens a quote that the first quote of the body closes. The body's
+  last quote was then the one left open, the lexer returned the text from
+  that quote on, and the guard, which looks for `curl` and a data option in
+  what an open quote cuts, found neither: the command was not read and the
+  page passed, when the JSON held no blank. With a second apostrophe further
+  down nothing was left open at all and the command was one quoted string.
+  `scripts/doc_shell_lexer.py` now returns the text from the end of the last
+  command it read whole, and each word keeps the text it was read from;
+  `scripts/check-curl-openapi.py` refuses a curl command with a data option
+  in what an open quote, substitution or here-document cuts, wherever in it,
+  and one that stands inside a quoted string running over a line break.
+- **Four statements of the contract pages match the workflows** (docs,
+  2026-12-14). `AGENTS.md` said an edit of a pull request's body makes
+  `CI Success` fail after a 40-minute wait, that `pr-governance`
+  ignores the edit, and that only a new push clears a body that failed. The
+  edit runs `pr-governance` again on the edited
+  body, with `mcp-doc-contract` and `CI Success`, and `CI Success` polls
+  the other runs on that commit for up to two hours: green as soon as the
+  one that completed last succeeded, red when it did not and none is still
+  running. It does not read `pr-governance`'s result: re-running the failed
+  jobs of the run that refused the text clears it (below).
+  `QUALITY_BAR.md` said the 100K recall tests run in no CI workflow; the
+  `recall-100k-rust` job of `perf-gate-e2e.yml` runs them every night,
+  outside `CI Success`, and the page now calls the floor a nightly check,
+  not a pull-request gate. Its summary said a pull request that breaks the
+  latency gate cannot be merged and named a `perf-smoke` gate for it; what
+  CI holds on a search-path pull request is the looser sanity bound of
+  `perf-gate-e2e`, and the threshold of the table is measured on the
+  reference machine before a release, as the gate's own section said.
+- **The release page describes the stamp check as CI runs it** (docs,
+  2026-12-14). `docs/contributing/RELEASE.md` said the stamp guard runs with
+  the previous commit as base and that a commit carrying the stamps alone is
+  refused. CI gives it the base of the pull request, or the commit the
+  branch was on before a push: one diff for the whole change, so what must
+  travel together is the pull request or the push, not the commit. The page
+  also listed "a stamp left on the previous version by a bump" among what
+  the guard refuses; such a line is not in the diff. Measured on a simulated
+  release, it is caught by `check-doc-freshness.py --guard versions` (a
+  claim in a sentence, a table, a crate footer, `workspace X.Y.Z`), by
+  `check-version-sync.py` (the roadmap header) and by the stamp guard's pass
+  over the tree (an `Applies to:` footer), and the page now says which.
+- **CI: a docs-only pull request is read by the version and back-merge
+  guards** (ci, 2026-12-14). The `lint` job ran
+  `check-version-stamps.py`, `check-version-sync.py` and
+  `check-changelog-zones.py` only when the path filter saw something other
+  than pages: root `*.md`, any `AGENTS.md` and `docs/**` outside
+  `docs/reference/` are docs-only, and those are the files the three guards
+  judge. A pull request that hand-edited a stamp in `README.md` or in a
+  guide, the supported row of `SECURITY.md`, or a released section of
+  `CHANGELOG.md`, and nothing else, was not checked; the edit failed later,
+  on the next pull request that touched code. The two steps and the job's
+  checkout no longer carry the condition, so they run on every pull
+  request; `scripts/tests/test_docs_only_reach.py` fails if a condition
+  comes back on the way to one of them. The compile and test steps of the
+  job keep the filter.
+- **CI: a page a Rust test names is not docs-only** (ci, 2026-12-22). The
+  tests of the storage format, `$score` variables, fusion, migration source
+  and use-case pages, and of the committed `docs/openapi.json` and
+  `docs/openapi.yaml`, run in the jobs a docs-only pull request skips, so an
+  edit that broke one of those files and touched nothing else merged green
+  and failed later. The path filter now starts the heavy jobs for them, and
+  `scripts/tests/test_docs_only_reach.py` derives the list from the sources
+  of `crates/`.
+  A file renamed away counts too: this filter, the Node one and the
+  perf one read only the new name of a rename, so moving code or a held page
+  to an unlisted path skipped the jobs of the path it left. Still docs-only: a
+  page read for its `sql` examples alone.
+- **A version stamp is the line a bumper writes, and the stamp guard holds
+  it to that on both trains** (tooling, 2026-12-18).
+  `scripts/check-version-stamps.py --base` refused every added line its own
+  pattern took for a stamp: the diff `scripts/bump_version.py` produces was
+  refused, so a release could not pass the check it is pushed under, a line
+  a release left behind could not be fixed, and a hand edit of a shape the
+  pattern did not know (a guide's `*Version X.Y.Z -- Last updated: …*`
+  header, the `**VelesDB version:**` label, a title's `— vX.Y.Z`) passed.
+  The guard now loads `bump_version.py` and reads the stamps of each changed
+  page as the bumpers' own rules find them (the page's targets, and the
+  sweep's rules where the docs freshness guard reads the page), each rule
+  run alone, so a stamp is known by its train and its rule. The head holds
+  the stamps of the page the bumpers write from the base, for the version
+  each owner declares at the head (the root `Cargo.toml` for the workspace,
+  `crates/velesdb-memory/Cargo.toml` for the memory train, both runs
+  composed on a line they share), in the same order. A release of either
+  train is accepted, and so is a stale line brought up by running the bumper
+  at the current version; a stamp edited by hand (a review date moved
+  forward aside, below), removed, or moved past another stamp is refused. Prose is not read: a stamp moved past a
+  paragraph, or a sentence written beside it, is no stamp edit. A stamp a
+  diff adds (a second copy of a footer, a new page with an `Applies to:`
+  footer) is accepted when it is exactly the line the bumpers write at the
+  head's versions. Where a release dates a line, the day must exist, not be
+  before the page's and not after the UTC day the guard runs. A renamed page
+  is read against the name it had. A refusal names the line that changed,
+  shows a dated line with the day a release would write, and says when a
+  train goes back (`the memory train goes back from X to Y`).
+  `docs/contributing/RELEASE.md` and `scripts/guards.json` state the rule.
+- **A version named in prose is prose, on both trains** (tooling,
+  2026-12-18). Only a stamp's shape is owned by the stamp guard: a footer, a
+  label, a header, a pin, an install command, a named memory stamp such as
+  the roadmap's cadence line. A version a sentence names, kept current by
+  the sweep or named as history or as a floor, is not: an older version in
+  a migration note or an ADR, bullets naming history reordered, and a
+  sentence naming the current version deleted are accepted on either train.
+  A stale current claim in prose is still refused, by the docs freshness
+  guard and by the guard's pass over the tree. The versions of a `Last updated`
+  footer stay stamps only a bumper writes.
+- **A stale stamp is refused anywhere in the tree** (tooling, 2026-12-18).
+  In `--base` mode the stamp guard also runs both bumpers at the head's own
+  versions over every Markdown page of the tree (CHANGELOGs aside), in
+  memory, and refuses each line they would rewrite, on a page the diff does
+  not touch too, naming the bumper run that fixes it for its train
+  (`python3 scripts/bump_version.py X.Y.Z`, or `--memory X.Y.Z`). The
+  refusal says the stamp differs from the tree's version, so a stamp above
+  it is not called stale. A local run also reads the pages git does not
+  track yet, ignored ones aside.
+- **A target entry leaves its table only with its stamp or its page**
+  (tooling, 2026-12-18). The stamp guard, the sync check and the bumpers
+  read their rules from the head, so a diff that dropped a page from both
+  `TARGETS` tables and edited its stamp was judged by rules that no longer
+  read it. In `--base` mode the stamp guard compares the `*TARGETS` tables of
+  `scripts/bump_version.py` and `scripts/check-version-sync.py` at the base
+  and at the head, and refuses by name an entry dropped while its file still
+  carries a line that rule writes, and a table that is not a literal list of
+  (path, format) pairs, which it could not compare.
+- **The stamp guards decode git as UTF-8** (tooling, 2026-12-18). The stamp
+  guard read `git show` and `git diff` with the locale's encoding: under the
+  C locale it stopped on the `·` of a footer, and Windows' cp1252 would
+  garble it into false refusals. Every git read of the stamp guard now
+  decodes page text as UTF-8, and both guards list paths through one helper
+  (`scripts/git_paths.py`): NUL-separated, unquoted, each name decoded as
+  the file system decodes it, so a page whose name is not ASCII is read
+  under an ASCII-only locale instead of stopping the guard. The stamp
+  guard, the sync check, the docs freshness guard and the bumper print UTF-8
+  through one setup (`scripts/utf8_console.py`), escaping what it cannot
+  carry, so a refusal holding `—` is printed under an ASCII-only locale
+  instead of crashing.
+- **Every script parses on the oldest Python the workflows set up**
+  (tooling, 2026-12-18). `scripts/tests/test_tooling_python_floor.py`
+  reads the oldest `python-version` of a job of `.github/workflows/` that
+  runs a script of `scripts/` (a scalar, a block scalar or a flow list;
+  3.11: the propagation guard runs the docs contract on it; the 3.10 of
+  the wheel job, which runs no script, is no floor) and parses every tracked
+  `scripts/**/*.py` with a real interpreter of that version
+  (`VELES_TOOLING_PYTHON`, the `PATH`, the runner's tool cache, or one `uv`
+  already has; skipped, saying so, when there is none): `ast.parse` on a
+  newer Python does not refuse a 3.12-only f-string.
+- **Every line in a stamp's shape is a stamp** (tooling, 2026-12-18). Five
+  rules of the workspace bumper rewrote only the first match on their page
+  (the `**VelesDB version:**` label, the `# Version:` header of a TOML
+  sample, the `*Version X.Y.Z` guide banner, the `# Title — vX.Y.Z` heading,
+  the `**vX.Y.Z**` banner of the TypeScript SDK README), and
+  `check-version-sync.py` read only that one, so a stale second copy passed
+  every check. They now rewrite every current match, and the sync readers
+  read every one and report current copies that disagree (`8.2.0/8.1.0`).
+  The title rule reads an H1 outside code only, so a `## … (historical —
+  vX.Y.Z)` heading and a `# … — vX.Y.Z` comment in a fence are never moved
+  by a release. An install command that pins a
+  workspace package (`pip install velesdb==X.Y.Z`, `docker pull
+  …/velesdb:X.Y.Z`, `cargo install velesdb-cli --version X.Y.Z`) is a claim
+  of the docs freshness guard (`install-command-core`) on every page it
+  sweeps, in a fenced block or an inline code span, rewritten by the
+  release. The command is read as the shell reads it, token by token
+  (`scripts/doc_install_pins.py`): `pip`, `python -m pip`, `uv pip`,
+  `pipx`, `uv add` and `uv tool install` (`pkg@X.Y.Z` too) with a quoted
+  requirement, extras (`velesdb[server]==X.Y.Z`), flags or a second
+  package, a post-release or local label (`X.Y.Z.post1`, `X.Y.Z+local`,
+  in any case) part of the version (current only when it is the version, ordered on its
+  release parts: `8.2.0.post1` is not after 8.2.0; one comparison,
+  `doc_version_claims.release_parts`, serves every tool, and a value with
+  no release parts is refused by name, never a traceback); `cargo install`, `cargo binstall` and
+  `cargo add` with `crate@X.Y.Z` (`crate@=X.Y.Z` too, a pre-release
+  `crate@X.Y.Z-rc.1` part of the version; or `crate@X.Y`, a release line
+  read as a prefix), or `--version` anywhere (`--version =X.Y.Z` too) when every
+  crate it names is of one train; `npm install`, `pnpm add`, `yarn add`
+  and `npx` of `@wiscale/<package>@X.Y.Z`; `docker` or `podman`
+  `pull`/`run` (`container run` too), and a compose file's `image:` key in
+  code, of a declared image, matched by its exact name, at `X.Y.Z` or at
+  its `X.Y` release line (read as a prefix, written at its precision), a
+  suffix such as `-alpine` kept, and a tag a digest follows
+  (`:X.Y.Z@sha256:…`), refused when stale or future and written by no
+  release, which cannot know the digest of the image it would name. An
+  image named by its digest alone, a major-only tag (`:8`) or crate requirement (`@8`) and a range
+  (`--version ^X`) name no release and are not pins. A command continues across a `\` before LF or CRLF, and
+  a fence may open in a blockquote or a list item. A `~=` or `>=`
+  specifier is a floor, not a pin, and the floor grammar of a stamp or a
+  pin stops at the closing backtick of its code: `` `pip install
+  velesdb==X.Y.Z` or later `` pins X.Y.Z. A test holds that no page outside
+  the sweep pins an install command.
+- **A line in a stamp's shape is current whatever words surround it**
+  (tooling, 2026-12-18). Whether such a line was history was inferred from
+  the words around it, and each reading failed somewhere: a sentence beside
+  a stamp hid it, a qualifier earlier on its line (`Since 8.0 the image
+  …`) hid a stale pin from every tool, the bumper asked about the text
+  before the version and rewrote floors (`**VelesDB version:** 8.1.0 or
+  later`), and a memory tag named as history in prose was refused and then
+  rewritten by the memory release. One table, `STAMP_SHAPES` in
+  `scripts/doc_version_claims.py`, now holds every stamp shape with a
+  named `version` group, and the bumper keeps no pattern of its own for
+  those shapes. The `Last updated:` header of each train
+  (`last_updated_core`, `last_updated_memory`: the version right after its
+  date, dated by the release on the line it moves, read on every page the
+  sweep reads, a target or not) and the `applies to vN.x (workspace X.Y.Z)` stamp
+  (`workspace_stamp`, and `workspace_major` for the major, read as a
+  prefix; each in any case, `Workspace X.Y.Z` too) are shapes of that table too: the version-sync check and the
+  bumper read and write them there, with no locator or substitution of
+  their own. Both bumpers write every shape of their train;
+  `check-version-sync.py` reads every shape but the two memory sweeps
+  (`applies_to_memory`, `memory_git_tag`) and the two workspace stamps
+  only the sweep carries (`workspace_stamp`, `workspace_major`); the docs
+  freshness guard reads every shape as a claim on every page of the
+  registry a person reads (Markdown, html), and the swept ones
+  (`applies_to_core`, `wasm_cdn_url`, `applies_to_memory`,
+  `node_readme_crate`, `node_readme_npm`, `memory_git_tag`,
+  `workspace_stamp`, `workspace_major`, `last_updated_core`,
+  `last_updated_memory`) on its scripts and manifests too, where the others
+  would read another package's version; the stamp guard reads every shape
+  through the bumpers' rules, and for the marker and the floor. A line in one is current except a
+  floor, known by the grammar at its version (`X or later`, `X+`, `>= X`,
+  `at least X`), and a line marked `<!-- veles:history -->`, which a page
+  writes outside code where it names an older release on purpose. The
+  stamp guard prints each marked line (`path:line`) and refuses a marker on
+  a line at the current version, on one that holds no stamp shape, pin or
+  version claim, and a marker inside code on a line that holds a stamp (a
+  reader would copy it).
+  A `velesdb-memory-vX.Y.Z` tag is a stamp only in code: a `git` command
+  that checks it out, switches to it, clones, fetches it or adds a worktree
+  on it (options, `-C`, `tags/` and a continuation included), `gh release
+  download`, `cargo install --git … --tag`, or a release, archive or tree
+  URL; outside code it is prose.
+- **A version span has one owner** (tooling, 2026-12-18). The prose claims
+  of the docs freshness guard also matched inside a crate README footer
+  (`` `velesdb-cli v8.1.0` ``), the Node addon's footer and an install
+  command (`cargo install velesdb-cli@8.1.0`), and read history from the
+  sentence: a stale `cargo install velesdb-memory@0.17.0` after "Before you
+  start" passed every tool, and a footer marked as history was refused,
+  rewritten by the release, then refused as a marker at the current
+  version. Patterns kept outside the table (the install guide's image, the
+  `Applies to:` footers, the `.deb` asset, the wasm CDN URL) ignored the
+  marker and the floor. A span a shape of `STAMP_SHAPES` or an install pin
+  covers is now never prose: no prose claim reads it, whatever the sentence
+  says, and its shape or the install reader is its one reader and writer;
+  the bumper keeps patterns of its own for manifests only. The
+  table holds every such span of a page a person reads (the footers,
+  labels, headers and banners, the response bodies, the wasm CDN URL, the
+  `.deb` asset and its release URL, the roadmap header, the memory cadence
+  lines); each of them and a crate README's footer are read and written on
+  every page of the registry a person reads, the swept ones on its scripts
+  and manifests too. The
+  install reader reads the memory train's installs (`cargo install
+  velesdb-memory@X.Y.Z`, `npm install @wiscale/velesdb-memory-node@X.Y.Z`)
+  against the memory crate (`install-command-memory`), and `cargo add` and
+  `npm install` besides. A floor or a marked line above the current version
+  of its train is refused by the stamp guard on every shape and pin.
+- **A release keeps each file's line endings** (tooling, 2026-12-18). The
+  version tools read a CRLF or CR line end as LF, so a rule matches a page
+  whatever its ends; the bumpers wrote that text back, so a release turned
+  every CRLF file it touched into an LF one and its diff held every line.
+  `scripts/doc_sources.py` now writes each line back with the end it had
+  (`write_page`). A release changes the versions it writes, the date of
+  a line a rule dates (one whose version comes right after its
+  `Last updated:` date, in a parenthesis or after a dash, in the forms the
+  release guide lists), only where its version moves, and, on a workspace release, the
+  `ROADMAP.md` header's clause on the packages published before, and keeps
+  every other byte, line ends included: any other `Last updated:` date, an
+  `Applies to:` footer's included, is the content's review date, which no
+  release moves and a pull request moves forward by hand: the stamp guard
+  accepts it when nothing else of the line differs from what the bumpers
+  write and the new date exists, is not before the old one and is not after
+  the UTC day (`docs/contributing/RELEASE.md`, "One rule for both trains"). Each file is
+  replaced at once, through a temporary file synced beside it, so an
+  interrupted write leaves it as it was; a page that is a symbolic link is
+  written through it, the link left a link (a page and a link to it are
+  one file, written and counted once), and a page the release may not
+  replace is refused by name (`bump_version: cannot write <page>: …`)
+  before the release writes anything: one whose mode grants no write, even
+  to root, one in a directory the runner may not write, one with more than
+  one hard link, one on a read-only filesystem, one whose owner and group the
+  runner cannot keep. A page keeps its mode, owner and group, and a write
+  the system refuses later (an append-only file) names the page too.
+- **The version tools refuse a file they cannot read by its path, never
+  with a traceback** (tooling, 2026-12-18). A page that is not UTF-8, a
+  `server.json` that is not JSON and a manifest whose version is no version
+  (`version = "banana"`) ended the stamp guard (both modes), the sync check,
+  the docs freshness guard and both bumpers with a traceback, some of them
+  for many releases; a bumper had written part of the tree by then. A
+  manifest that is missing, or a directory in its place, passed the docs
+  freshness guard and the stamp guard (both modes) silently, and ended the
+  release check (`scripts/check-release-version.py`) with a traceback, as a
+  manifest not TOML or without its section or version did; each tool now
+  refuses it by its path (`cannot read Cargo.toml: it is missing`; the
+  release check as its `::error::` refusal, exit 1). One
+  reader, `scripts/doc_sources.py`, now reads every page, JSON document and
+  owning manifest these tools read (a JSON document checked once against
+  the type each key it reads must hold, so a `server.json` that is a list
+  or whose `packages` is a string is refused by its path and that key, and
+  no bumper iterates a string; one nested deeper than the parser recurses,
+  a manifest as much as a JSON document, is `cannot read server.json: is
+  nested too deep`), and one boundary
+  wraps each entry point:
+  `<tool>: cannot read <path>: <reason>`, exit 1 (a root manifest without
+  its `[workspace.package]` section is one: `cannot read Cargo.toml: has no
+  [workspace.package] section`). A rule that cannot apply to a file it
+  reads (a supported-versions table without its row, a root manifest
+  without the dependency pin the sync check reads) is refused by that
+  rule, `` <tool>: No `X.Y.x` row … ``, exit 1, where the sync check and the
+  docs freshness guard answered 2: "cannot read" prefixes a path, never a
+  finding. A usage error and a missing
+  precondition (the docs index, `docs/decisions/`, a base the stamp guard
+  cannot diff against) still answer 2. A release reads its train's manifest
+  and every file it writes, and matches every target, before its first
+  write, so a refused release writes nothing: a target whose pattern
+  matches nothing (`MISS`) exits 1 with the tree as it was, where it
+  exited 1 after writing every other target. The count a release prints,
+  `Bumped N location(s)`, is the number of places it changes, each once
+  however many rules read it, the sum of the one line it prints per file
+  it changes (`OK   <file>: N`; a file it leaves as it is prints nothing),
+  so a rerun prints `Bumped 0` alone.
+- **A train's version is its manifest's own key, read and written in one
+  place** (tooling, 2026-12-18). The version tools took the memory train's
+  version from the first `version = "…"` line anywhere in
+  `crates/velesdb-memory/Cargo.toml`: with that line deleted, or replaced
+  by `version.workspace = true`, every one of them read a dependency's
+  (`atomicwrites` 0.4.4) and the memory bumper rewrote that dependency's
+  pin; a root manifest whose `[workspace.package]` declared no version had
+  its next `version` line read the same way. `scripts/doc_sources.py` now
+  reads each train's version as TOML, the `version` key of
+  `[workspace.package]` for the workspace and of `[package]` for
+  `velesdb-memory` and for its napi binding (`crates/velesdb-node`), for
+  every version tool, the release check, the deferred-removal gate and the
+  promise-contract gate alike, and both bumpers write that key where it
+  stands, the line where a probe written in its place reads back as that
+  key (`version_span`; a line of a multi-line string that only looks like
+  it is passed over), and no dependency's `version` line, but one: in
+  the root manifest a workspace release also moves the pin of the
+  workspace's own path dependency, `velesdb-core = { path =
+  "crates/velesdb-core", version = "X.Y.Z" }`, which the sync check holds
+  to the workspace (`cargo_dep_pin`). That pin is read and written as TOML
+  too, the `version` of `velesdb-core` in `[workspace.dependencies]`: the
+  sync check read the first line holding `path = "crates/velesdb-core",
+  version = "…"`, a comment quoting it included, and the bumper moved every
+  `path = "crates/…", version = "…"` pin to the workspace's version, a
+  `velesdb-memory` one included. `doc_sources.core_pin` is that pin's one
+  reader and writer: no version claim of the docs reads a Cargo manifest, so the
+  docs freshness guard reads the pin through it too, the stamp guard runs
+  the workspace bumper's rule for the root manifest (`workspace_manifest`,
+  its version and that pin) at the tree's version and refuses a stale pin
+  by its line, with or without `--base`, and a release writes
+  the pin once, counts it once, and leaves a comment, a sibling crate's
+  pin or a multi-line string quoting it as they are. A pin a bumper
+  cannot write, a literal string, a bare `velesdb-core = "X.Y.Z"` or a
+  requirement that is no exact version (`=8.2.0`, `^8.2`), and a missing
+  one (a path without a version, none in `[workspace.dependencies]`), are
+  refused by name by the sync check, the docs freshness guard, the stamp
+  guard and the bumper alike, before the release writes. A manifest without its table or its
+  version, or whose memory version inherits the workspace's, is refused by
+  its path (`cannot read crates/velesdb-memory/Cargo.toml: inherits the
+  workspace version …`; a root manifest declaring `version.workspace =
+  true` is told its table is the one every member inherits from); the two
+  gates answer it with 2, where the
+  promise-contract gate read "unknown" and passed its major check.
+- **The tracked-documents guard refuses a tree without an entry document
+  by name** (tooling, 2026-12-18). `check-doc-freshness.py --guard tracked`
+  on a work tree that holds none of the entry documents ended with an
+  `IndexError` traceback (exit 1) instead of printing its refusal; it now
+  prints `no entry document found at the root …` and exits 1, its
+  annotation a plain `::error::` that names no file.
+- **History has one owner, the marker; no version above the current one
+  ships on any page** (tooling, 2026-12-18). History was still decided by
+  file-name lists: the docs freshness guard skipped `MIGRATION_v*` pages,
+  `docs/quickstart/timing-results.md`, a dated benchmark report and
+  `docs/archive`, the stamp guard's structural mode skipped every
+  `MIGRATION_*.md` page, and both read a page no list named for one train's
+  footer at most: a future `Applies to: velesdb-core 9.9.9` in a migration
+  guide, a `pip install velesdb==9.9.9` in the timing report or a new
+  `examples/*/README.md` shipped with every guard green, as did a stale
+  `docker pull` in a DX script, a memory pin in the Rust scenario, an
+  `npm install` or a CDN URL without a path in the wasm demo. The lists are
+  gone. The docs freshness guard sweeps every page of the registry, the
+  one reader of every stamp shape and install pin of both trains there
+  (prose claims on its Markdown pages), and the stamp guard in both modes
+  and `check-version-sync.py` refuse what it refuses; the bumpers write the
+  same set. A line that names an older release on purpose carries
+  `<!-- veles:history -->`, a line of prose or a dependency pin's included,
+  as the migration guides' footers and the timing report's measured
+  commands now do; nothing at or above the current version of its train
+  is history, marked or not, a post-release or local label of the current
+  release included (`8.2.0.post1`, `8.2.0+cpu`); a pre-release of it
+  (`8.2.0-rc.1`, `8.2.0rc1`, `8.2.0.dev1`) sorts below it, in full release
+  ordering, and a marked line naming one is history. Marking such a line is no edit of its stamp in
+  the stamp guard's diff mode: the marker guard judges it.
+- **One registry of the pages that carry stamps; the history marker is
+  Markdown only** (tooling, 2026-12-18). The stamp guard read the history
+  marker on tracked Markdown pages only, while `check-version-sync.py` and
+  the bumpers honoured it on every page they read: a stale CDN fallback in
+  `examples/wasm-browser-demo/index.html` or a `cargo add` in
+  `scripts/dx-timing/scenario_rust.sh`, marked `<!-- veles:history -->`,
+  passed every guard and was left by the release. `stamp_pages` in
+  `scripts/bump_version.py` is now the one list of the pages that carry
+  stamps (every Markdown page git tracks, or would: untracked, not ignored,
+  but a CHANGELOG; and every page of a `*TARGETS` table), each with its kind
+  (`page_kind`: markdown, html or script). The stamp guard reads every page
+  of it for the marker and runs both bumpers over every page of it; the
+  sync check and the bumpers read and write with the kind it gives. On an html or a script page every stamp
+  and pin is current, a floor word changes nothing, and a marker is refused
+  by name.
+- **The memory train has a bumper: `bump_version.py --memory X.Y.Z`**
+  (tooling, 2026-12-18). `velesdb-memory` and its Node addon version on
+  their own, and each memory release was done by hand. `scripts/bump_version.py
+  --memory` writes the owning manifest, every line `check-version-sync.py`
+  holds to the memory crate (its `MEMORY_TARGETS`, read there and written
+  here under the same format name), and the memory claims the docs freshness
+  guard reads as current, such as the `Applies to: velesdb-memory X.Y.Z`
+  footers of four guides. It leaves the history and floors a page names, by
+  the docs freshness guard's own test; writes only the root `version` and
+  each `packages[*].version` of `server.json`, refusing a file in another
+  form; and moves and dates the memory version of a `Last updated:` line
+  through the locator `check-version-sync.py` reads it with, within that
+  line. `docs/contributing/RELEASE.md` gives the memory release its command.
+- **A bumper run at the current version writes only what is stale, dated
+  with the UTC day** (tooling, 2026-12-18). Running `bump_version.py 8.2.0`
+  on a tree at 8.2.0, the documented fix for a stamp a release left behind,
+  re-dated `Last updated:` lines and dropped the clause of the `ROADMAP.md`
+  header. Both bumpers are now idempotent: at the version a line carries
+  they write nothing on it, and a dated line takes the day of the run only
+  where its version moves. The day is the UTC day (`release_day()`), which
+  the stamp guard bounds a release's dates by, and which the usage text and
+  the tests read.
+- **A floor is prose, and a floor or history above the current version is
+  flagged** (tooling, 2026-12-18). `Requires velesdb-wasm 8.1.0 or later` was
+  a current claim to the docs freshness guard: called stale once the
+  workspace moved on, and rewritten by each release into a floor the page
+  never meant. A version the phrase right around it states as a minimum
+  (`or later`, `or newer`, `or above`, `or higher`, `at least`, `>=`, `X+`,
+  in code, bold, brackets or behind a package scope) is now read like
+  history: not checked, left by the release, prose to the stamp guard; a
+  floor word elsewhere in the sentence (`at least two nodes run velesdb-core
+  X.Y.Z`) leaves a current claim. A floor or a history above the current
+  version of its train names a release that has not run and is flagged
+  (`introduced in velesdb-core 9.0.0` in a tree at 8.2.0). One list in
+  `scripts/doc_version_claims.py`, which the docs freshness guard imports,
+  serves the guard and the bumpers.
+- **The tests start every binary with the update check off** (tests,
+  2026-12-18). `velesdb` and `velesdb-server` send an update check to
+  `velesdb.com` when they start, in CI as anywhere else (CI only marks the
+  payload), and six CLI test files started `velesdb` without
+  `VELESDB_NO_UPDATE_CHECK=1`, so a local `cargo test` reached the network.
+  The `[env]` table of `.cargo/config.toml` now forces the variable on
+  every process cargo runs, which every child a test starts inherits, whatever the shape of the launch; `cargo run` in a checkout runs
+  with the check off too, and a built binary is unchanged.
+  `scripts/tests/test_binary_tests_stay_offline.py` holds that entry and,
+  as defense in depth behind it, refuses a test, a bench or a unit test
+  under a crate's `src/` that names the variable other than to set it to a
+  value the code reads as off (`1`, `true`), read it or bind its name (an
+  `unset` in a `sh -c` line included), removes a variable whose name is not
+  spelled out (`env_remove(concat!(…))`), starts `env` with an emptied
+  environment (`-i`, a cluster holding it such as `-iv` or `-0i`, `-`,
+  `--ignore-environment` or a prefix of it such as `--ignore-env`) without
+  the variable set off, unsets the variable with `env` in any spelling
+  (`-u VAR`, `-uVAR`, a cluster, a split string, a bound name) or sets it
+  on there without setting it off again after, or unsets with `env` a name
+  it does not spell out
+  (a constant of another module, `--unset={NAME}` in a `format!`,
+  `"--unset=" + NAME`, `env -u "$NAME"` in a command line, or
+  `-S "-u ${NAME}"`). `env` is read by `Command::new` or duct's `cmd!`, by
+  its path or a bound name, or in a command line a string literal or a
+  `format!` template holds, and one reader,
+  `scripts/tests/env_argv.py`, reads its arguments as GNU `env` does:
+  options until the program wherever they stand (`-v -C /tmp -i`), a split
+  string (`env -S`) as the words it makes, read on from there, a split
+  string inside one included, a string literal with the escapes Rust
+  reads (`"-\x69"` is `-i`); an option after the program is the
+  program's. An argument it does not spell out where an option can stand
+  (`env -u RUST_LOG bin`, `env "$OPTS" velesdb`) could be `-i`, and is
+  refused, never taken for the program: `--` before it ends the options.
+  It also refuses one that clears a child's
+  environment (`env_clear`, `full_env`) without setting it again before the
+  start, or turns the check on outside the two update-check wiring tests,
+  which serve the endpoint they point it at on loopback; the shell scripts
+  that start a binary
+  (`demos/cli-demo.sh`, `scripts/dx-timing/scenario_server.sh`) export it.
+  The CLI tests start the binary through one launcher,
+  `crates/velesdb-cli/tests/common/mod.rs`, which
+  gives it a home of its own under cargo's test scratch directory and drops
+  `VELESDB_CONFIG`, so the REPL history and per-user files never land in the
+  developer's home.
+- **The curl guard answers 2, on one line, when it cannot read its input**
+  (tooling, 2026-12-14). `scripts/check-curl-openapi.py` documents exit 2
+  for input it cannot read and exit 1 for findings. A page that is not
+  UTF-8, a `$ref` the spec does not define and a JSON body with no `schema`
+  each ended in a Python traceback and exit 1. Each now ends in
+  `check-curl-openapi: cannot run: ...` naming the page or the reference,
+  and exit 2.
+- **The curl guard reads shell arithmetic at any depth of parentheses**
+  (tooling, 2026-12-14). `x=$(( (1 + (2 << 3)) ))` above a curl command was
+  refused as "a here-document opened here is never closed": arithmetic was
+  recognised with one level of nested parentheses, and beyond it the `<<`
+  was read as a here-document. `$(( … ))` and `(( … ))` are now read by
+  parenthesis depth; two parentheses one of which closes alone are
+  subshells, and a subshell inside `$( … )` no longer ends the substitution
+  at its own parenthesis. The guard's declared blind spot says what is left.
+- **The curl guard refuses a body cut off by an unquoted `&`** (tooling,
+  2026-12-14). `curl -X PUT .../points?wait=true&ordering=strong -d '{...}'`
+  is two commands for a shell: the `&` runs the first half in the background
+  and the body is never sent. The guard read the second half as a command
+  that is not curl's and said nothing. A command that follows a curl
+  command, is separated from it by an `&` with no blank on either side, and
+  carries a data option is now a finding that tells the writer to quote the
+  URL. `curl ... & docker run -d ...` stays two commands.
+- **The curl guard reads a cmd block as cmd.exe does** (tooling,
+  2026-12-14). In a block labelled `cmd`, `bat`, `batch` or `dos`, a quote
+  was carried over the line break as in a POSIX shell, and `rem` became a
+  comment only after its line had been read for quotes. A line such as
+  `echo the 5" disk` or `rem the "name field` above a curl command therefore
+  swallowed it, and the page passed unread. A cmd quote now ends at its line
+  when nothing closes it, and `rem` (or `@rem`) comments its line out where
+  a command would start, quotes and `&` included.
+- **The tuning guide says what an SQ8 collection does** (docs, 2026-12-14).
+  `docs/guides/TUNING_GUIDE.md` said only RaBitQ and PQ are wired into the
+  collection query path and called SQ8 a capacity mode, the opposite of
+  `docs/guides/QUANTIZATION.md`. The code agrees with the latter: on the
+  Euclidean and Cosine metrics an SQ8 collection traverses its graph on int8
+  codes and re-ranks the top-k on the f32 vectors it keeps. The callout and
+  the SQ8 section now say so, with the two thresholds the code holds (the
+  quantizer trains after 1000 inserts or on `TRAIN QUANTIZER`, the int8
+  traversal engages from 10 000 vectors) and the metrics that stay exact.
+  The Binary section says its figures are the codec's: a `binary` collection
+  stores f32 and searches as `Full`.
+- **`docs/SOUNDNESS.md` covers the production files that hold `unsafe`, and
+  a test holds it there** (docs, 2026-12-14). Three files were absent from
+  the page (`contiguous_file_arena.rs`, `storage/log_payload_io.rs`,
+  `velesdb-node/src/tasks.rs`); each now has its section, written from the
+  code. The page also described `unsafe` the code no longer has: the
+  `Send`/`Sync` impls of `NativeHnswInner` and `DistanceEngine` (both are
+  auto-derived, behind a compile-time assertion), `into_vector_unchecked`,
+  and a PyO3 pointer pattern; those sections are removed or say what the
+  code does. `scripts/tests/test_soundness_coverage.py` derives the list of
+  production files with `unsafe` (36, in three crates) and fails when one is
+  not named on the page, when the page's inventory names a file that holds
+  none or a path the tree does not have (the inventory now spells every
+  file by its full path, so a moved or removed file is told from a short
+  name), or when the count or the crate list it states drifts.
+  `docs/reference/ARCHITECTURE.md` no longer says each `unsafe` block is
+  justified there, and its concurrency row names what uses `DashMap`, what
+  is sharded 16 ways, and that the collection registries are
+  `RwLock<HashMap>`.
+- **A corrected pull request title or body clears its failed check without
+  a push** (tooling, 2026-12-14). `pr-governance.yml` read both from the
+  event payload, which a re-run replays, so a text fixed after the event was
+  refused again until a new commit was pushed. It now reads them from the
+  API when it runs, and `scripts/check-ai-attribution.py` tells the author of
+  a refused text to edit it, then re-run the failed jobs of that run.
+- **The rules no CI job checks, and the files over the size target, are
+  registered as debt** (docs, 2026-12-14). `docs/TECH_DEBT_REGISTRY.md` gains
+  two entries: the six rules `AGENTS.md` lists as held by review, each with
+  what reports on it today and what does not; and the production files over
+  500 NLOC, as measured — 19 of the 924 non-test Rust files under
+  `crates/*/src`, eleven of them under no exclusion of `.codacy.yml`.
+  `QUALITY_BAR.md` listed one such file as the known violation and
+  `docs/reference/ARCHITECTURE_DIAGRAMS.md` showed "0 violations" in a
+  table that is a snapshot of v1.14.0: the first now points to the measured
+  list, the second is labelled as the snapshot it is. `AGENTS.md` said
+  "44 of the 48 declared gates run on a developer machine"; the local
+  replay declares other counts today, so the sentence names the command
+  that prints them (`bash scripts/local-ci.sh --list`) instead of a number.
+- **Five links pointed at headings that no longer exist** (docs,
+  2026-12-14): the shared-daemon link of `README.md` (the section moved to
+  `docs/guides/MCP_SERVER_SETUP.md`), and one anchor each in
+  `docs/SOUNDNESS.md`, `docs/guides/CLI_VELESQL_COOKBOOK.md`,
+  `docs/guides/INSTALLATION.md` and `docs/guides/TUNING_GUIDE.md`.
+- **Seven pages corrected against the engine** (docs, 2026-12-14): four
+  guides, the VelesQL specification, the API reference and the README of
+  the icon pack. `docs/guides/SERVER_REST_TOUR.md` queried a sparse index no
+  earlier step had written, on a collection the tour had deleted; the
+  section now upserts a point carrying both `sparse_vector` and a named
+  `sparse_vectors` entry (the index is created by that upsert), queries
+  each, and states the `400` / `VELES-009` answer for an index that does
+  not exist. Its edge deletion moved after the `MATCH` examples.
+  `docs/guides/GRAPH_PATTERNS.md` posted an edge to `/graph/edges` of a
+  collection it never created; it now creates the collection, says that the
+  name `knowledge` collides with other guides, and adds the edge through
+  `/relations`, the route a vector collection answers.
+  `docs/VELESQL_SPEC.md` and `docs/guides/MULTIMODEL_QUERIES.md` presented
+  `graph_score` as a component a query can rank by: the engine tags
+  `vector_score` and `bm25_score` only, the name is reserved and never
+  populated, and the examples that ordered or fused by it are rewritten on
+  components that exist. `docs/guides/USE_CASES.md` read fields
+  `matchQuery` does not return. `docs/reference/api-reference.md` now says
+  that the three `/indexes` routes serve vector collections and answer
+  `404` on the others. `velesdb_icon_pack/README.md` says which copy of the
+  icon each page reads.
+- **`cargo make`, the cargo aliases and `local-ci.ps1` run the workflows'
+  sweeps** (tooling, 2026-12-14). `Makefile.toml` described its one clippy
+  task as "mirrors CI": it passed three features fewer than the first sweep
+  of the `lint` job, never ran the second, and lacked the job's two `-A`
+  flags, so it denied two lints the workspace allows. `scripts/local-ci.ps1`
+  called the same shortened pass "word for word the strict clippy of
+  ci.yml" and ran its tests with `--all-features` and no exclusion, and the
+  `lint` and `test-all` aliases of `.cargo/config.toml` passed
+  `--all-features` too — the flag the contract says not to substitute,
+  since the workspace has features CI never enables together. The clippy
+  task is now the first sweep and a `clippy-no-gpu` task the second (`check`
+  and `ci` depend on both), the PowerShell script runs both, the aliases are
+  the first sweep and the contract's test command, and every workspace test
+  run leaves out the two binding crates. Task descriptions say what each
+  task runs; `cargo make ci` is described as a subset of the jobs
+  `CI Success` needs. Stale comments of `ci.yml` are corrected with no step
+  changed: its header said every job, `ci-success` included, carries the
+  title-edit guard (three do not, and `CI Success` mirrors the real run's
+  verdict instead), and another said `gate-contracts.yml` is not in
+  `CI Success`'s needs (it is).
+- **A local workspace sweep leaves out the crates the workflows' sweep of
+  that tool leaves out, and no others** (docs + tooling, 2026-12-14). This
+  is about which crates a run covers, not about its flags: the hooks are
+  fast subsets by design (the pre-push clippy run passes no feature and no
+  pedantic lint, the pre-commit one lints `--lib --bins` only), and the
+  local runs that mirror the `lint` job's two sweeps flag for flag are
+  `scripts/local-ci.sh`, which reads the job's `run:` blocks, and the
+  `cargo make` tasks, the `cargo lint` alias and `scripts/local-ci.ps1`
+  (see the entry above). `.githooks/pre-push` left
+  `velesdb-node` out of its clippy run for "N-API link on --all-targets",
+  and `.githooks/pre-commit` gave a link failure as the reason to leave it
+  out of the tests. Neither holds: napi's `dyn-symbols` feature resolves
+  Node-API at runtime, `cargo check -p velesdb-node --all-targets` builds,
+  and the two workspace clippy sweeps of the `lint` job lint the crate.
+  The pre-push clippy run no longer excludes it. For tests the workflows'
+  own workspace runs (`release.yml`, the coverage job) leave both binding
+  crates out and `node-binding-tests` runs the crate's unit tests; the hooks,
+  `CONTRIBUTING.md`, `QUALITY_BAR.md` and the `README.md` quality-bar line
+  now print that same exclusion, where three of them left only
+  `velesdb-python` out and the README printed a bare
+  `cargo test --workspace`. The pre-commit test step passes
+  `--test-threads=1` like every other test command of the contract, and the
+  first clippy sweep the pages print carries the `serve` feature the `lint`
+  job passes. `scripts/tests/test_local_command_contract.py` derives the two
+  exclusion sets from the workflows and holds every page and hook to them.
+- **The contributor contract says which rules a CI job holds, and a test
+  keeps it to that** (docs + tooling, 2026-12-14). The list of `AGENTS.md`
+  titled "CI-enforced — a PR breaking any cannot merge" held rules no job
+  checks: cyclomatic complexity and function length (measured by Codacy
+  Cloud, whose verdict is not an input of `CI Success`, the one required
+  check of `develop` and `main`), duplication, file NLOC, the lock crate,
+  and a std clock in wasm-reachable code. Each remaining rule now names the
+  job of `CI Success` that fails on a breach, the others are listed under
+  "Held by review" with what does report on them, and `CONTRIBUTING.md` and
+  `QUALITY_BAR.md` make the same split: the quality bar no longer says a
+  pull request breaking gates 5 to 7 cannot be merged, and no longer counts
+  the jobs of `CI Success` (the count was one behind). The table of jobs
+  the local replay does not cover named fewer than half of the
+  twenty-eight it leaves out; it now has a row for each. No enforcement is added or
+  removed. `scripts/tests/test_local_command_contract.py` derives all three
+  from `ci.yml`: a listed rule must cite a job `CI Success` reads, a cited
+  guard script must be run by a cited job, every needed job is replayed by
+  `scripts/local-ci.sh` or named in the table, and every `cargo test`
+  command the three pages print carries `--test-threads=1`.
+
+- **`SECURITY.md` names the current release line as the supported one, and
+  a guard holds it** (docs + tooling, 2026-12-14). The supported-versions
+  table still opened on `8.1.x` in the tree released as 8.2.0: no script
+  writes it and nothing read it. The table now follows the rule printed
+  under it (`8.2.x` supported, `8.1.x` and `8.0.x` security fixes only,
+  older lines not supported), and `scripts/check-version-sync.py` refuses a
+  tree whose first `X.Y.x` row is not the workspace `major.minor`, naming
+  both (`expected 8.3, found 8.2`). The rows after the first stay a support
+  decision made by hand; `docs/contributing/RELEASE.md` says so at the bump
+  step.
+
+- **The version bump no longer carries a stale clause in the `ROADMAP.md`
+  header** (tooling, 2026-12-14). The header written for 8.0.0 names the
+  packages published before that release. `scripts/bump_version.py`, the
+  only writer of the line, moved `covers vX.Y.Z (current)` and left the
+  clause, so 8.1.0 and 8.2.0 shipped a header naming predecessors that were
+  not theirs, on a line no PR may correct. The bump now drops the clause
+  from the sentence it rewrites; the header in the tree is left as it is
+  and loses the clause at the next release.
 
 - **`/query` answers `404` for a missing collection on every statement**
   (REST server, 2026-12-13). `DROP COLLECTION nope`, `DELETE FROM nope …`,
@@ -14655,7 +15574,7 @@ behaviour change.
   velesdb-mobile and tauri-plugin-velesdb bindings migrated to the safe
   `into_vector()` API; the Python SDK keeps `into_vector_unchecked` under
   a documented `// SAFETY:` block. See
-  [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — F2.2.
+  [`docs/reference/ARCHITECTURE.md`](docs/reference/ARCHITECTURE.md) — F2.2.
 
 - **`CsrCache::get_if_clean` renamed to `clean_snapshot`.** Aligns with
   VelesDB's existing `Snapshot` terminology (`Bm25Snapshot`, `HnswSnapshot`,

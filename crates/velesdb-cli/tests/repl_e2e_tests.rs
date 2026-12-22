@@ -12,12 +12,14 @@ use predicates::prelude::*;
 use tempfile::TempDir;
 use velesdb_core::{DistanceMetric, GraphEdge, GraphSchema, Point};
 
+mod common;
+
 // ============================================================================
 // Helpers
 // ============================================================================
 
 fn velesdb_cmd() -> Command {
-    Command::cargo_bin("velesdb").unwrap()
+    common::velesdb()
 }
 
 /// Runs a sequence of REPL commands (one per line) against `db_path` and returns

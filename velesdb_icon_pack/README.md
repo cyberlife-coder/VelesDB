@@ -129,6 +129,17 @@ Pour créer le fichier .icns sur macOS :
 iconutil -c icns velesdb.iconset
 ```
 
+## Où l'icône est lue dans le dépôt
+
+Quatre endroits du dépôt affichent l'icône, et un seul lit ce dossier :
+
+- le `README.md` racine affiche `velesdb_icon_pack/favicon/android-chrome-512x512.png` ;
+- `examples/wasm-browser-demo/index.html` lit `docs/assets/velesdb-icon.png` ;
+- `demos/rag-pdf-demo` sert sa propre copie, `static/velesdb-icon.png` ;
+- `demos/tauri-rag-app` importe la sienne, `src/assets/velesdb-icon.png`.
+
+Modifier un fichier de ce dossier ne change donc aucune des trois autres copies.
+
 ## Symbolisme
 
 L'icône représente le **symbole de Veles**, divinité slave de la sagesse et de la connaissance. Le design combine :

@@ -1,9 +1,8 @@
 # VelesDB Benchmark Dockerfile
 # The name is historical: this image once built on nightly for the anndists
 # dependency, which the workspace no longer has. It now builds with the
-# toolchain rust-toolchain.toml pins; scripts/bump_version.py,
-# scripts/bump-version.ps1 and scripts/check-version-sync.py still refer to it
-# by this name.
+# toolchain rust-toolchain.toml pins; scripts/bump_version.py and
+# scripts/check-version-sync.py still refer to it by this name.
 
 FROM rust:slim-bookworm AS builder
 

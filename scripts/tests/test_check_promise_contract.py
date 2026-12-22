@@ -438,8 +438,41 @@ class StaleMajorTests(unittest.TestCase):
         )
 
 
+class WorkspaceVersionTests(unittest.TestCase):
+    """The version the stale checks compare against is the one the manifest
+    reader reads (`doc_sources.owned_version`). A manifest it cannot read is
+    refused by name: the "unknown" it used to stand in made no claim stale,
+    so the major check passed on a tree it could not read.
+
+    Only the reader is exercised: the module is imported, never run."""
+
+    def _version(self, manifest: "str | None") -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            if manifest is not None:
+                (root / "Cargo.toml").write_text(manifest, encoding="utf-8")
+            return cpc.workspace_version(root)
+
+    def test_reads_the_version_of_the_package_table(self) -> None:
+        manifest = '[workspace.dependencies.x]\nversion = "1.2.3"\n[workspace.package]\nversion = "8.2.0"\n'
+        self.assertEqual(self._version(manifest), "8.2.0")
+
+    def test_a_later_table_does_not_lend_the_package_section_its_version(self) -> None:
+        manifest = '[workspace.package]\nedition = "2021"\n[workspace.dependencies.x]\nversion = "7.0.0"\n'
+        with self.assertRaisesRegex(RuntimeError, r"^cannot read .*Cargo\.toml: declares no version$"):
+            self._version(manifest)
+
+    def test_a_manifest_without_the_section_is_refused_not_unknown(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, r"^cannot read .*Cargo\.toml: has no \[workspace\.package\] section$"):
+            self._version("[workspace]\nmembers = []\n")
+
+    def test_a_missing_manifest_is_refused_by_name(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, r"^cannot read .*Cargo\.toml: it is missing$"):
+            self._version(None)
+
+
 class RealRegistryExecutableClaimsTests(unittest.TestCase):
-    """Integration tests against the real docs/reference/promise-contract.json."""
+    """Integration tests against the repository and its docs/reference/promise-contract.json."""
 
     def test_real_registry_executable_claims_all_pass_right_now(self) -> None:
         """Every claim currently marked executable in the real registry must
@@ -456,6 +489,14 @@ class RealRegistryExecutableClaimsTests(unittest.TestCase):
             len(executed), 0, "expected at least one claim to be marked executable"
         )
         self.assertEqual(failures, [], f"real executable claims failing: {failures}")
+
+    def test_the_gates_that_need_no_network_pass_on_the_repository(self) -> None:
+        """Only the release-asset gate reaches the network. The others are held
+        here too, so a page reworded away from its claim fails before a push.
+        """
+        for gate in (cpc.check_registry, cpc.check_capacity_mode_overclaim, cpc.check_mcpb_release_links):
+            with self.subTest(gate=gate.__name__):
+                self.assertEqual(gate(cpc.ROOT), [])
 
     def test_real_registry_has_both_executable_and_documentary_claims(self) -> None:
         import json

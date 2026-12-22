@@ -234,7 +234,7 @@ components = ["rustfmt", "clippy"]
 
 ### `.cargo/config.toml`
 
-Defines cargo aliases for common commands. Note: the `target-cpu=native` line must stay commented out to preserve CI compatibility.
+Defines the cargo aliases `cargo lint` and `cargo test-all`, the local forms of the CI lint and test runs. Its `[env]` table forces `VELESDB_NO_UPDATE_CHECK=1` on every process cargo runs, so a test, a bench and every binary they start never send the update check, and neither does `cargo run` in a checkout. A binary you build and start yourself is unchanged. Note: the `target-cpu=native` line must stay commented out to preserve CI compatibility.
 
 ### `.githooks/pre-commit`
 
