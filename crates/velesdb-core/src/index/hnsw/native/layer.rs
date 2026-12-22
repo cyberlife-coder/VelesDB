@@ -290,8 +290,8 @@ impl Layer {
     /// Phase 2 of [`Self::remap_ids`]: reorders the adjacency lists
     /// themselves. Extracts all lists (releases write locks), then applies
     /// the old→new permutation in-place via cycle decomposition so that slot
-    /// new_id ends up with the list that was at old_id — without allocating
-    /// a second full-size Vec<Vec<NodeId>>.
+    /// `new_id` ends up with the list that was at `old_id` — without
+    /// allocating a second full-size `Vec<Vec<NodeId>>`.
     fn permute_lists(&mut self, old_to_new: &[usize]) {
         let count = old_to_new.len();
         let mut extracted: Vec<Vec<NodeId>> = self
