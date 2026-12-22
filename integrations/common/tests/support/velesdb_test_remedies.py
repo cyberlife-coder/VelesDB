@@ -29,11 +29,11 @@ import re
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from unittest import mock
 
 from velesdb_common import statements
 from velesdb_common.aggregates import is_aggregate_row
 from velesdb_common.statements import CHANGES, NO_PLAN
+from velesdb_test_bindings import WithoutVerdicts, parsed_as
 
 __all__ = [
     "FOLLOW", "OTHER", "PARAM_SHAPES", "REACHED", "SHAPES", "SHAPES_ON", "Follower", "ListsOnly", "Outcome", "Remedy",
@@ -346,23 +346,15 @@ def _terminal(message: str) -> bool:
     return "does not parse" in message or _NO_PLAN.search(message) is not None
 
 
-class ListsOnly:
+class ListsOnly(WithoutVerdicts):
     """A parse that names the collections a statement reads (``docs``) and
     not whether it aggregates: what a velesdb with ``read_collections()``
     and no ``is_aggregation()`` answers, for a statement that reads
     ``docs`` only. Under it the engine checks the statement, and only a
     ``SELECT`` it cannot classify is refused."""
 
-    def __init__(self, parsed: Any) -> None:
-        self._parsed = parsed
-
     def read_collections(self) -> List[str]:
         return ["docs"]
-
-    def __getattr__(self, name: str) -> Any:
-        if name == "is_aggregation":
-            raise AttributeError(name)
-        return getattr(self._parsed, name)
 
 
 #: The methods that answer with a plan.
@@ -376,19 +368,25 @@ SELECTS = ("query",)
 #: The engine's own answer that ends a followed trail, by shape: the
 #: statement's error, not a remedy's. A ``GROUP BY`` that selects no
 #: aggregate; an aggregate as a ``UNION`` operand, which a binding that
-#: names the collections read hands the engine as written.
+#: names the collections read hands the engine as written; a subquery in a
+#: graph clause, which such a binding hands it too (8.2.0 runs it).
 ENGINE_ANSWERS = {
     "Fsim-arrowlike": "execute_aggregate requires aggregation functions in SELECT",
     "Aunion": "cannot be an operand of a compound query",
     "Gunion": "cannot be an operand of a compound query",
+    "Msub": "which runs no subquery",
 }
 
 
-def problem(shape: str, start: str, outcome: Outcome, answers_aggregates: bool, raw: Callable[[str], list]) -> Optional[str]:
+#: The rows ``Collection.query`` returns on a store's collection.
+Raw = Callable[[Any, str], list]
+
+
+def problem(shape: str, start: str, outcome: Outcome, answers_aggregates: bool, raw: Raw) -> Optional[str]:
     """What is wrong with where following ``start`` on ``shape`` ended:
     ``None``, or why it is not what was asked for. ``raw`` gives the rows
-    ``Collection.query`` returns for a statement, which a ``SELECT``
-    method converts. A shape handed a ``_collection`` parameter must end
+    ``Collection.query`` returns for a statement on a store's collection,
+    which a ``SELECT`` method converts. A shape handed a ``_collection`` parameter must end
     with rows, every one of the collection it names (:func:`_named_problem`)."""
     return _problem_of(shape, start, outcome, answers_aggregates, raw) or _named_problem(shape, start, outcome)
 
@@ -420,7 +418,7 @@ def _own_sources(row: Dict[str, Any]) -> "set":
     return {value for key, value in row.items() if key.split(".")[-1] == "src" and isinstance(value, str)}
 
 
-def _problem_of(shape: str, start: str, outcome: Outcome, answers_aggregates: bool, raw: Callable[[str], list]) -> Optional[str]:
+def _problem_of(shape: str, start: str, outcome: Outcome, answers_aggregates: bool, raw: Raw) -> Optional[str]:
     """:func:`problem`, before the rows of a ``_collection`` shape are read."""
     if outcome.error is not None:
         return _error_problem(shape, outcome, answers_aggregates)
@@ -439,14 +437,14 @@ def _plan_problem(outcome: Outcome) -> Optional[str]:
     return None if isinstance(answer, dict) and "tree" in answer else f"{outcome.calls[-1][0]}() gave no plan: {answer!r}"
 
 
-def _aggregate_problem(outcome: Outcome, raw: Callable[[str], list]) -> Optional[str]:
+def _aggregate_problem(outcome: Outcome, raw: Raw) -> Optional[str]:
     """An aggregate's rows: from ``aggregate()``, or the rows a ``SELECT``
     method converted (``raw``), never points. A change to an aggregate
     handed to a ``SELECT`` method names ``aggregate()`` to run it."""
     final, statement, _key = outcome.calls[-1]
     if final != "aggregate" and (final not in SELECTS or _rewritten_on_the_same_method(outcome)):
         return f"an aggregate answered by {final}() after {len(outcome.calls) - 1} remedies"
-    rows = outcome.answer if final == "aggregate" else raw(statement)
+    rows = outcome.answer if final == "aggregate" else raw(outcome.store, statement)
     return None if all(is_aggregate_row(row) for row in rows) else f"points for an aggregate from {final}()"
 
 
@@ -461,14 +459,28 @@ def _rewritten_on_the_same_method(outcome: Outcome) -> bool:
     return before == final and was != statement and not key.startswith("collection parameter")
 
 
-def _rows_problem(outcome: Outcome, raw: Callable[[str], list]) -> Optional[str]:
+def _rows_problem(outcome: Outcome, raw: Raw) -> Optional[str]:
     """Points or a ``MATCH``'s rows: never an aggregate's, and through
-    ``Database.execute_query`` those ``Collection.query`` returns."""
+    ``Database.execute_query`` those ``Collection.query`` returns, unless
+    it refuses the statement for reading another collection: the database
+    is then the one place that answers it."""
     final, statement, _key = outcome.calls[-1]
     if final == ENGINE:
-        same = sorted(map(_point_id, outcome.answer)) == sorted(map(_point_id, raw(statement)))
+        if _reads_past_the_handle(outcome, raw):
+            return None
+        same = sorted(map(_point_id, outcome.answer)) == sorted(map(_point_id, raw(outcome.store, statement)))
         return None if same else f"Database.execute_query answered {outcome.answer!r}, not the method's rows"
     return None if final != "aggregate" and not isinstance(outcome.answer, dict) else f"rows answered by {final}()"
+
+
+def _reads_past_the_handle(outcome: Outcome, raw: Raw) -> bool:
+    """Whether ``Collection.query`` refuses the last statement because it
+    reads another collection than the handle's (8.2.0 runs it)."""
+    try:
+        raw(outcome.store, outcome.calls[-1][1])
+    except ValueError as exc:
+        return "reads its own rows only" in str(exc)
+    return False
 
 
 def _point_id(row: Dict[str, Any]) -> Any:
@@ -503,20 +515,23 @@ def _kind_of(shape: str) -> str:
     return {**SHAPES, **PARAM_SHAPES}[shape][0]
 
 
-#: The shapes followed on each binding: the installed one, and the
+#: The bindings the shapes are followed on, each the installed one's parse
+#: with other verdicts, so the cases are the same whatever wheel it is.
+BINDINGS = {"names no collection": WithoutVerdicts, "lists collections": ListsOnly}
+#: The shapes followed on each: the one that names no collection, and the
 #: :class:`ListsOnly` double, which lists ``docs`` only, so it is not
 #: handed a JOIN, which reads another collection, nor a ``_collection``
 #: naming another one, whose remedy opens a store on it.
 SHAPES_ON = {
-    "installed": list(SHAPES) + list(PARAM_SHAPES),
+    "names no collection": list(SHAPES) + list(PARAM_SHAPES),
     "lists collections": [name for name, (_kind, statement) in SHAPES.items() if " JOIN " not in statement]
     + [name for name, (_kind, _statement, named) in PARAM_SHAPES.items() if named == "docs"],
 }
-#: The remedies each binding gives. The installed one refuses a comment
+#: The remedies each binding gives. The first refuses a comment
 #: before it classifies; the double refuses only what it cannot classify (an
 #: edge arrow or a comment the lexer cannot read past, a glued ``SELECT``).
 REACHED = {
-    "installed": set(CHANGES) - {"unclassified"},
+    "names no collection": set(CHANGES) - {"unclassified"},
     "lists collections": {
         "another kind", "arrow", "explain", "explained elsewhere", "keywords run together", "not a read", "unclassified",
         "collection parameter",
@@ -529,9 +544,7 @@ def follow_all(binding: str, follower: Follower, methods: Tuple[str, ...]) -> Di
     or the ``AssertionError`` of a dead end, by ``(shape, method)``."""
     outcomes: Dict[Tuple[str, str], Any] = {}
     with ExitStack() as stack:
-        if binding == "lists collections":
-            real = statements._parse
-            stack.enter_context(mock.patch.object(statements, "_parse", lambda query_str: ListsOnly(real(query_str))))
+        stack.enter_context(parsed_as(BINDINGS[binding]))
         for shape in SHAPES_ON[binding]:
             for method in methods:
                 outcomes[shape, method] = _followed(follower, shape, method)

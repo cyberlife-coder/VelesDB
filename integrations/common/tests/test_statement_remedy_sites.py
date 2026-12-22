@@ -156,7 +156,7 @@ def test_a_name_without_a_quoted_form_is_renamed_never_sent_to_an_unreleased_vel
 
 
 @pytest.mark.parametrize("statement", ["SELECTCOUNT(*) FROM docs", "LET x = 1 SELECTCOUNT(*) FROM docs"])
-def test_classify_names_a_select_run_together_as_the_reason(statement):
+def test_classify_names_a_select_run_together_as_the_reason(fallback, statement):
     with pytest.raises(ValueError) as refused:
         classify(statement)
 
@@ -167,7 +167,7 @@ def test_classify_names_a_select_run_together_as_the_reason(statement):
     assert "use a velesdb" not in message, message
 
 
-def test_classify_names_a_comment_as_the_reason_only_when_there_is_one():
+def test_classify_names_a_comment_as_the_reason_only_when_there_is_one(fallback):
     with pytest.raises(ValueError) as refused:
         classify("SELECT Count FROM docs -- a column or a call")
 

@@ -5,6 +5,18 @@ from __future__ import annotations
 import pytest
 
 from conftest import text_node
+from velesdb_test_bindings import WithoutVerdicts, parsed_as
+
+
+def _fallback_refusal(call) -> str:
+    """The refusal of ``call`` on a binding that names no collection a
+    statement reads, where the packages' fallback words it; the installed
+    binding refuses the statement too, whether or not it names them."""
+    with pytest.raises(ValueError, match="this store's collection 'docs'"):
+        call()
+    with parsed_as(WithoutVerdicts), pytest.raises(ValueError, match="this store's collection 'docs'") as refusal:
+        call()
+    return str(refusal.value)
 
 
 @pytest.fixture
@@ -63,10 +75,9 @@ SUBQUERY = "SELECT * FROM docs WHERE cat < (SELECT COUNT(*) FROM other WHERE pin
     ],
 )
 def test_a_statement_that_reads_another_collection_is_refused_by_name(store, call, construct):
-    with pytest.raises(ValueError) as refusal:
-        call(store)
+    refusal = _fallback_refusal(lambda: call(store))
 
-    assert f"this store's collection 'docs', and {construct}" in str(refusal.value)
+    assert f"this store's collection 'docs', and {construct}" in refusal
 
 
 @pytest.mark.parametrize(
@@ -113,10 +124,7 @@ GLUED = "SELECT * FROM docs WHERE cat <= (SELECTCOUNT(*) FROM other WHERE pin > 
     ids=["velesql", "explain", "aggregate", "union", "match-glued", "match-arrow-subquery", "match-arrow-annotation"],
 )
 def test_a_glued_keyword_or_an_arrow_does_not_hide_another_collection(store, call, refused):
-    with pytest.raises(ValueError, match="this store's collection 'docs'") as refusal:
-        call(store)
-
-    assert refused in str(refusal.value)
+    assert refused in _fallback_refusal(lambda: call(store))
 
 
 # Review r5 H1 (probe p3): a `-->` comment holding a quote hid the next line
@@ -136,9 +144,7 @@ def test_a_line_after_a_comment_does_not_reach_another_collection(store, stateme
         (lambda: store.velesql(statement), "Database.execute_query"),
         (lambda: store.explain(statement), "remove the '--' comment"),
     ):
-        with pytest.raises(ValueError) as refusal:
-            call()
-        message = str(refusal.value)
+        message = _fallback_refusal(call)
         assert "this store's collection 'docs', and the statement holds '--'" in message
         assert remedy in message, message
 

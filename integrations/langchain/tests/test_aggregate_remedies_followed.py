@@ -1,7 +1,7 @@
 """Following an ``aggregate()`` refusal's remedy as written gives the aggregate.
 
-Without the engine's list of the collections a statement reads (no
-released ``velesdb`` has it), ``aggregate()`` refuses a ``--`` comment and
+Without the engine's list of the collections a statement reads (the
+published 8.2.0 has none), ``aggregate()`` refuses a ``--`` comment and
 a ``UNION``. Its remedy used to be ``Database.execute_query``, which on
 velesdb 8.2.0 answers an aggregate with points and refuses an aggregation
 as a ``UNION`` operand. The remedy now says what to change, and the
@@ -16,6 +16,8 @@ import re
 
 import pytest
 
+from velesdb_test_bindings import WithoutVerdicts, parsed_as
+
 COUNT = "SELECT COUNT(*) FROM docs WHERE cat = 'a'"
 
 
@@ -23,7 +25,8 @@ COUNT = "SELECT COUNT(*) FROM docs WHERE cat = 'a'"
 def store(make_store):
     built = make_store()
     built.add_texts(["alpha", "beta", "gamma"], metadatas=[{"cat": "a"}, {"cat": "a"}, {"cat": "b"}], ids=["1", "2", "3"])
-    return built
+    with parsed_as(WithoutVerdicts):
+        yield built
 
 
 def _answers_aggregates(store) -> bool:

@@ -2,11 +2,11 @@
 
 The cases are generated: every read method of the store × every statement
 shape of :data:`velesdb_test_remedies.SHAPES` (the 33 reviewed
-shapes and those that reach the remaining remedies), on the installed
-``velesdb`` and on one whose parse lists the collections a statement reads
-(a double that lists ``docs``: no released ``velesdb`` has
-``read_collections()``; a ``JOIN`` reads another collection, so its shapes
-are followed on the installed one only). Each
+shapes and those that reach the remaining remedies), on a
+binding that names no collection a statement reads (the published 8.2.0)
+and on one that lists them, ``docs`` (both doubles over the installed
+one's parse; a ``JOIN`` reads another collection, so its shapes are
+followed on the first only). Each
 refusal's remedy is read back by the one table that words them
 (``statements.CHANGES``) and followed, step after step, to the answers it
 gives (:class:`~velesdb_test_remedies.Follower`). A remedy that
@@ -61,6 +61,11 @@ def _database(store):
     return store.client
 
 
+def _rows(store, statement):
+    """What ``Collection.query`` returns for ``statement`` on the store's collection."""
+    return store._statement_collection().query(statement, None)
+
+
 def _store(path):
     from langchain_velesdb import VelesDBVectorStore
 
@@ -86,7 +91,7 @@ def _opener(path):
 @pytest.fixture(scope="module")
 def followed(tmp_path_factory):
     """Each binding's cases followed once: the outcomes by case, the keys
-    reached, and the rows ``Collection.query`` returns for a statement."""
+    reached."""
     done: Dict[str, tuple] = {}
 
     def _on(binding: str) -> tuple:
@@ -97,7 +102,7 @@ def followed(tmp_path_factory):
                 store, lambda statement: _database(store).execute_query(statement, None), open_store=_opener(path)
             )
             outcomes = follow_all(binding, follower, METHODS)
-            done[binding] = outcomes, dict(follower.reached), store._statement_collection().query
+            done[binding] = outcomes, dict(follower.reached)
         return done[binding]
 
     return _on
@@ -108,10 +113,10 @@ CASES = [(binding, shape) for binding, shapes in SHAPES_ON.items() for shape in 
 
 @pytest.mark.parametrize("binding, shape", CASES, ids=[f"{binding}:{shape}" for binding, shape in CASES])
 def test_every_remedy_followed_gives_what_the_method_promised(followed, answers_aggregates, binding, shape):
-    outcomes, _reached, query = followed(binding)
+    outcomes, _reached = followed(binding)
 
     found = problems(
-        shape, outcomes, METHODS, answers_aggregates=answers_aggregates, raw=lambda statement: query(statement, None)
+        shape, outcomes, METHODS, answers_aggregates=answers_aggregates, raw=_rows
     )
 
     assert found == []
@@ -119,10 +124,10 @@ def test_every_remedy_followed_gives_what_the_method_promised(followed, answers_
 
 @pytest.mark.parametrize("binding", list(SHAPES_ON))
 def test_every_remedy_of_the_table_is_reached_and_followed(followed, binding):
-    _outcomes, reached, _query = followed(binding)
+    _outcomes, reached = followed(binding)
 
     assert set(FOLLOW) == set(CHANGES)
-    assert REACHED["installed"] | REACHED["lists collections"] == set(CHANGES)
+    assert REACHED["names no collection"] | REACHED["lists collections"] == set(CHANGES)
     assert set(reached) == REACHED[binding]
 
 
@@ -137,7 +142,7 @@ def test_a_collection_parameter_is_followed_to_the_rows_of_the_collection_it_nam
     the trail opens a store on it and runs the statement there; naming the
     store's own, it drops the parameter. Either way the rows are the named
     collection's (each row's ``src``)."""
-    outcomes, _reached, _query = followed("installed")
+    outcomes, _reached = followed("names no collection")
 
     for shape, method, key, named, count in (
         ("Pparam", "query", "collection parameter naming another", "other", 1),
@@ -157,15 +162,15 @@ def test_the_check_reads_the_rows_not_the_store_the_trail_ends_on(followed, answ
     it ended on: the trail handed ``other``, which ended on ``other``'s
     store, is named by :func:`~velesdb_test_remedies.problem`
     once its answer holds ``docs``' rows, both collections' or none."""
-    outcomes, _reached, query = followed("installed")
+    outcomes, _reached = followed("names no collection")
     [own], [param] = outcomes["Pown", "query"], outcomes["Pparam", "query"]
     docs_rows, other_rows = (list(getattr(outcome.answer, "nodes", outcome.answer)) for outcome in (own, param))
 
     for answer in (docs_rows, docs_rows + other_rows, []):
         judged = dataclasses.replace(param, answer=answer)
-        found = problem("Pparam", "query", judged, answers_aggregates, lambda statement: query(statement, None))
+        found = problem("Pparam", "query", judged, answers_aggregates, _rows)
         assert found == f"rows of {sorted(row_sources(answer))}, not of 'other', the collection the parameter named"
-    assert problem("Pparam", "query", param, answers_aggregates, lambda statement: query(statement, None)) is None
+    assert problem("Pparam", "query", param, answers_aggregates, _rows) is None
 
 
 def _ids(store) -> list:

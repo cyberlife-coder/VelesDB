@@ -22,6 +22,14 @@ from velesdb_common.statements import (  # noqa: E402
     admit_read_statement,
     refuse_collection_param,
 )
+from velesdb_test_bindings import WithoutVerdicts, parsed_as
+
+
+@pytest.fixture
+def fallback():
+    """The binding names no collection a statement reads: the fallback decides."""
+    with parsed_as(WithoutVerdicts):
+        yield
 
 
 @pytest.mark.parametrize(
@@ -35,7 +43,7 @@ from velesdb_common.statements import (  # noqa: E402
         ("SELECT * FROM docs EXCEPT SELECT * FROM other", "EXCEPT"),
     ],
 )
-def test_a_statement_reading_a_collection_the_parse_does_not_name_is_refused(statement, word):
+def test_a_statement_reading_a_collection_the_parse_does_not_name_is_refused(fallback, statement, word):
     try:
         velesdb.VelesQL.parse(statement)
     except velesdb.VelesQLSyntaxError:
