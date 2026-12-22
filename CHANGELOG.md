@@ -3052,18 +3052,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     place cannot be named without it, so nothing was removed`. The other
     modes refuse a missing source tree with the same first sentence.
   - A hook command is ours if and only if it is byte-identical to a
-    command an installer wrote for a file directly in the installed hook
-    tree, and an uninstall leaves any other handler in place and names it.
-    Every release from 5.0.0 and velesdb-memory 0.12.0 on writes one form,
-    `bash ` and the file's path quoted by `shlex.quote`; the reader is that
-    writer read backwards and parses no shell, so an edited command — an
-    option added, `~` or `$HOME` for the home directory, a second command,
-    a heredoc, a line continuation, an array, a function body, a brace or
-    an empty expansion — is not ours, and an install adds its own entry
-    beside it. Each such handler that names the tree is named by
+    command an installer wrote, or a release's by-hand instructions gave,
+    for a file directly in the installed hook tree. Every installer from
+    5.0.0 and velesdb-memory 0.12.0 on writes one form, `bash ` and the
+    file's path quoted by `shlex.quote`; the by-hand instructions gave
+    three, for the hook scripts they wire: `bash <path>`, `bash '<path>'`
+    and, for Devin, `bash "$HOME/.config/devin/hooks/velesdb-memory/<script>"`.
+    An install replaces such an entry with its own and an uninstall removes
+    it. No shell is parsed: an edited command — an option added, `~` or,
+    but in Devin's form, `$HOME` for the home directory, a second command, a heredoc, a line continuation,
+    an array, a function body, a brace or an empty expansion — is not ours,
+    and both leave it in place, an install adding its own entry beside it.
+    Each such handler that names the tree is named by `--install` and
     `--uninstall` (`left a handler under <event> in <registry>: it names
-    <tree>, and is not a command this installer writes`) and by its dry run
-    (`would leave a handler under …`). Every command an installer writes is
+    <tree>, and is not a command this installer writes`), by their dry runs
+    (`would leave a handler under …`) and by `--check` (`found a handler
+    under …`); `--check --strict` now fails when it names a hook script of
+    the tree, which would run twice (`a handler under Stop names stop.sh
+    and is not ours: an install leaves it, remove it by hand`). Every
+    command an installer writes is
     read back as ours whatever HOME holds (`$USER`, `${HOME}`, `~`, a
     backslash, a quote, a space, `;`, `*`, `é`, a leading `-`, a backtick,
     `$(id)`, a tab), and a second install under such a HOME adds no entry.
@@ -3100,7 +3107,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     line, never a traceback, while the script loads its modules included.
     What the line says is read off the disk, never off where the code
     stood, and the same way on every platform (nothing holds Ctrl-C off):
-    a rename happened if and only if its source is gone. A write stands
+    a rename a Ctrl-C stopped happened if and only if its source is gone
+    (one that failed with an error did not). A write stands
     once its last rename happened — the registry's, its staging file gone,
     for an install or an uninstall; the last tree's, its staged tree gone,
     for `--stage` — and what is put back is exactly what was done. Before
@@ -3139,7 +3147,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the agent-hooks README say so, and a run says nothing about it; two
     runs staging one `DIR` there can both write in it, and the one whose
     move finds the other's tree removes only the trees it moved, while its
-    line names the other run's trees and `DIR` as left behind. A run
+    line names the other run's trees as left behind, and `DIR` too when
+    `DIR` did not exist and this run made it. A run
     whose lock should have worked and cannot be taken — a lock directory
     that cannot be read or opened, `flock` refused (`EBADF`, `ENOLCK`,
     `EOPNOTSUPP`, as some network filesystems do) — goes on unlocked and

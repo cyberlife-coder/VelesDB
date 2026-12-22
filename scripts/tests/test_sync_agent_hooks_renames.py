@@ -1,10 +1,10 @@
 """Every rename the hooks code makes goes through one primitive, and every
 undo acts on what it recorded.
 
-A rename happened if and only if its source is gone. The primitive
-(`agent_hooks_renames.Renames`) records each rename before it is made and
-reads off the disk whether it happened when anything stops it, a Ctrl-C
-just after it returned included. An undo acts only on that record: it
+The primitive (`agent_hooks_renames.Renames`) records each rename before it
+is made. One that raised an `OSError` did not happen; when anything else
+stops it, a Ctrl-C just after it returned included, it happened if and only
+if its source is gone, read off the disk. An undo acts only on that record: it
 renames each move that happened back to its source, last first, so a user
 file a write moved aside (the registry's `.velesdb-backup`, a tree the
 install replaced) is put back, never deleted, and a destination another
@@ -13,7 +13,8 @@ was set by the next statement: a Ctrl-C between the two deleted the user's
 backup while the run said "rolled back" (review r16 L1), or left a new
 tree in place while it said "nothing changed" (L4).
 
-* No hooks module renames anything but through the primitive.
+* No hooks module renames anything but through the primitive, whatever name
+  it imports the rename under.
 * A Ctrl-C just after each rename of an install returns leaves the disk
   as the line says, byte for byte: "rolled back" with the tree, registry
   and backup as they were; "nothing changed" with HOME as it was;
@@ -52,21 +53,37 @@ NOTHING_CHANGED = "interrupted; nothing changed"
 ALL = ("--install", "--client", "all")
 
 
+#: What renames, by its full name; a `Path` method is also found by its call.
+RENAMERS = {"os.replace", "os.rename", "os.renames", "shutil.move", "pathlib.Path.rename", "pathlib.Path.replace"}
+
+
 def _renames(tree: ast.AST) -> "list[str]":
-    """Every rename TREE makes or names: `os.replace`, `os.rename`,
-    `os.renames`, `shutil.move` (called or not), and a call of a
-    `.rename`/`.replace` method with one argument (`Path.rename`,
-    `Path.replace`; `str.replace` takes two)."""
-    return [found for node in ast.walk(tree) for found in (_named_rename(node), _method_rename(node)) if found]
+    """Every rename TREE makes or names, whatever it imported it as: one of
+    `RENAMERS` (called or not), `getattr` or a star import giving one, and a
+    call of a `.rename`/`.replace` method with one argument (a path's;
+    `str.replace` takes two, and so does the primitive's own `rename`)."""
+    names = _imported(tree)
+    return [f"{found} at line {node.lineno}" for node in ast.walk(tree)
+            for found in (_named_rename(node, names), _method_rename(node), _hidden_rename(node)) if found]
 
 
-def _named_rename(node: ast.AST) -> "str | None":
-    """`os.replace`, `os.rename`, `os.renames` or `shutil.move` at NODE."""
-    if not (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)):
-        return None
-    if (node.value.id, node.attr) not in {("os", "replace"), ("os", "rename"), ("os", "renames"), ("shutil", "move")}:
-        return None
-    return f"{node.value.id}.{node.attr} at line {node.lineno}"
+def _imported(tree: ast.AST) -> "dict[str, str]":
+    """The full name of each name TREE imports, under the name it gives it."""
+    imports = [node for node in ast.walk(tree) if isinstance(node, (ast.Import, ast.ImportFrom))]
+    return {alias.asname or alias.name: f"{getattr(node, 'module', None) or ''}.{alias.name}".lstrip(".")
+            for node in imports for alias in node.names}
+
+
+def _full_name(node: ast.AST, names: "dict[str, str]") -> str:
+    if isinstance(node, ast.Name):
+        return names.get(node.id, node.id)
+    return f"{_full_name(node.value, names)}.{node.attr}" if isinstance(node, ast.Attribute) else ""
+
+
+def _named_rename(node: ast.AST, names: "dict[str, str]") -> "str | None":
+    """The one of `RENAMERS` NODE names, once NAMES are read as imported."""
+    name = _full_name(node, names)
+    return name if name in RENAMERS else None
 
 
 def _method_rename(node: ast.AST) -> "str | None":
@@ -75,7 +92,22 @@ def _method_rename(node: ast.AST) -> "str | None":
         return None
     if node.func.attr not in ("rename", "replace") or len(node.args) + len(node.keywords) != 1:
         return None
-    return f".{node.func.attr}() at line {node.lineno}"
+    return f".{node.func.attr}()"
+
+
+def _hidden_rename(node: ast.AST) -> "str | None":
+    """A `getattr` of a renamer's name, or `from os import *`, at NODE."""
+    if isinstance(node, ast.ImportFrom) and node.module in ("os", "shutil"):
+        return next((f"from {node.module} import *" for alias in node.names if alias.name == "*"), None)
+    if isinstance(node, ast.Call) and _full_name(node.func, {}) == "getattr":
+        return _renamer_s_name(node.args[1:2])
+    return None
+
+
+def _renamer_s_name(arguments: "list[ast.expr]") -> "str | None":
+    wanted = {name.rpartition(".")[2] for name in RENAMERS}
+    named = [argument.value for argument in arguments if isinstance(argument, ast.Constant)]
+    return next((f"getattr {name}" for name in named if name in wanted), None)
 
 
 class OneRenamePrimitive(unittest.TestCase):
@@ -89,9 +121,21 @@ class OneRenamePrimitive(unittest.TestCase):
                     self.assertEqual(found, [], f"{name} renames outside {PRIMITIVE}")
 
     def test_the_scan_finds_each_way_to_rename(self) -> None:
-        source = "os.replace(a, b)\nos.rename(a, b)\nf = os.replace\nshutil.move(a, b)\np.rename(q)\np.replace(q)\n"
-        self.assertEqual(len(_renames(ast.parse(source))), 6)
-        self.assertEqual(_renames(ast.parse("s.replace('a', 'b')\n")), [])
+        for source in ("import os\nos.replace(a, b)", "import os\nos.rename(a, b)", "import os\nf = os.replace",
+                       "import os\nos.renames(a, b)", "import shutil\nshutil.move(a, b)",
+                       "p.rename(q)", "p.replace(q)", "p.rename(target=q)",
+                       "from os import replace\nreplace(a, b)", "from os import rename as r\nr(a, b)",
+                       "import os as o\no.replace(a, b)", "from shutil import move\nmove(a, b)",
+                       "import shutil as s\ns.move(a, b)", "from os import *",
+                       "from pathlib import Path\nPath.rename(a, b)", "import pathlib\npathlib.Path.replace(a, b)",
+                       "from pathlib import Path as P\nP.rename(a, b)",
+                       "import os\ngetattr(os, 'replace')(a, b)", "getattr(p, 'rename')(q)"):
+            with self.subTest(source=source):
+                self.assertEqual(len(_renames(ast.parse(source))), 1)
+        for source in ("s.replace('a', 'b')", "commit.rename(a, b)", "getattr(error, 'standing', None)",
+                       "from os import path\npath.exists(a)"):
+            with self.subTest(source=source):
+                self.assertEqual(_renames(ast.parse(source)), [])
 
 
 def _after(pattern: str, raising=KeyboardInterrupt):
@@ -127,6 +171,38 @@ class _Renamed(_Interrupted):
             self.assertEqual(self.main(*CODEX)[0], 0)
         self.backup.write_bytes(b'{"the": "user\'s backup"}\n')
         (self.tree / "session-start.sh").write_text("# the tree before\n", encoding="utf-8")
+
+
+class AnErrorMeansTheRenameDidNotHappen(_Renamed):
+    """`os.replace` raising an `OSError` did not rename, whatever became of
+    the source: one another process removed does not make the move ours."""
+
+    def test_an_undo_leaves_the_destination_of_a_rename_that_failed(self) -> None:
+        renames = sys.modules["agent_hooks_renames"].Renames()
+        theirs = self.home / "theirs"
+        theirs.write_text("another run's\n", encoding="utf-8")
+
+        with self.assertRaises(FileNotFoundError):
+            renames.rename(self.home / "gone", theirs)
+
+        self.assertFalse(renames.moves[0].happened)
+        self.assertEqual((renames.undo(), renames.left()), ([], []))
+        self.assertEqual(theirs.read_text(encoding="utf-8"), "another run's\n")
+
+    def test_a_registry_whose_staging_file_went_is_not_installed(self) -> None:
+        self.installed_twice_with_a_backup()
+        before = _snapshot(self.home)
+        real = os.replace
+
+        def replace(src, dst, *args, **kwargs):
+            if re.fullmatch(REGISTRY, f"{Path(src).name} -> {Path(dst).name}"):
+                os.unlink(src)
+            real(src, dst, *args, **kwargs)
+
+        with mock.patch("os.replace", replace):
+            code, out, err = self.main(*CODEX)
+
+        self.assertEqual((code, _snapshot(self.home)), (1, before), out + err)
 
 
 class ACtrlCJustAfterEachRenameIsReadOffTheDisk(_Renamed):

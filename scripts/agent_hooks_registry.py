@@ -9,11 +9,11 @@ library and imports this module, which it ships beside (in a checkout, the
 source bundle and the packaged wizard alike: `BUNDLED_RESOURCES`).
 
 The registry belongs to its owner. A handler is ours if and only if its
-command is byte-identical to a command an installer wrote for a file
-directly in this installer's tree (`is_ours`, through
-`agent_hooks_commands`); every merge and strip works at hook granularity so
-a foreign hook in the same group survives, and the document is never
-printed. Every rename goes through `agent_hooks_renames`, and a write's
+command is byte-identical to a command an installer wrote, or a release's
+by-hand instructions gave, for a file directly in this installer's tree
+(`is_ours`, through `agent_hooks_commands`); every merge and strip works at
+hook granularity so a foreign hook in the same group survives, and the
+document is never printed. Every rename goes through `agent_hooks_renames`, and a write's
 undo acts only on what it recorded.
 """
 
@@ -22,13 +22,14 @@ from __future__ import annotations
 import errno
 import json
 import os
+import re
 import stat
 import sys
 import shutil
 from pathlib import Path
 from typing import Iterable
 
-from agent_hooks_commands import written_command, written_script
+from agent_hooks_commands import documented_script, written_command, written_script
 from agent_hooks_renames import Renames, new_file
 
 
@@ -192,10 +193,6 @@ def hooks_for(client: str) -> "tuple[tuple[str, str], ...]":
         "windsurf": WINDSURF_HOOKS,
         "devin": DEVIN_HOOKS,
     }[client]
-
-
-def marker_for(client: str) -> str:
-    return f"{hooks_target(client)}/"
 
 
 #: The edit tools a `PreToolUse` guard watches, per client (any other
@@ -468,24 +465,38 @@ def _ours(hook: dict, client: str) -> "tuple[bool, set[str]]":
     runs: one read of the command, so `is_ours`, `registered_scripts`,
     `--check` and `--uninstall` never disagree.
 
-    A handler is ours if and only if its command is byte-identical to the
-    command an installer wrote for a file directly in the tree
-    (`agent_hooks_commands.written_script`). Any other command is not,
-    whatever it runs: the user's handler stays theirs, and an uninstall
-    names one that names the tree (`handlers_left`).
+    A handler is ours if and only if its command is byte-identical to a
+    command an installer wrote (`agent_hooks_commands.written_script`), or
+    a release's by-hand instructions gave (`documented_script`), for a file
+    directly in the tree. Any other command is not, whatever it runs: the
+    user's handler stays theirs, and every mode names one that names the
+    tree (`handlers_left`).
     """
-    name = written_script(hook.get("command", ""), hooks_target(client))
+    command, tree = hook.get("command", ""), hooks_target(client)
+    scripts = [script for _event, script in hooks_for(client)]
+    name = written_script(command, tree) or documented_script(command, tree, scripts)
     return name is not None, ({name} if name is not None else set())
 
 
-def handlers_left(document: dict, client: str = "claude") -> "list[tuple[str, Path]]":
-    """`(event, registry)` for each handler in DOCUMENT that names CLIENT's
-    tree but is not ours: an uninstall leaves it in place and says so."""
+def handlers_left(document: dict, client: str = "claude") -> "list[tuple[str, str]]":
+    """`(event, command)` for each handler in DOCUMENT that names CLIENT's
+    tree but is not ours: an install and an uninstall leave it in place, and
+    every mode says so."""
     left = []
     for event, entries in document.get("hooks", {}).items():
         hooks = entries if client == "windsurf" else [hook for group in entries for hook in group.get("hooks", [])]
-        left += [(event, settings_path(client)) for hook in hooks if _names_tree(hook, client)]
+        left += [(event, hook["command"]) for hook in hooks if _names_tree(hook, client)]
     return left
+
+
+def rival_handlers(left: "list[tuple[str, str]]", client: str = "claude") -> "list[str]":
+    """A line for each of the handlers LEFT (`handlers_left`) that names a
+    hook script of CLIENT's tree: beside ours, that hook runs twice."""
+    scripts = "|".join(re.escape(script) for _event, script in hooks_for(client))
+    names_one = re.compile(rf"{INSTALL_DIR}\S*[/\\]({scripts})(?![\w.-])")
+    named = ((event, names_one.search(command)) for event, command in left)
+    return [f"a handler under {event} names {found[1]} and is not ours: an install leaves it, remove it by hand"
+            for event, found in named if found is not None]
 
 
 def _names_tree(hook: dict, client: str) -> bool:
@@ -597,9 +608,9 @@ class Commit:
     """A write's commit point, its last rename (`rename`, through the
     rename primitive): the write stands (`done`) once that rename happened,
     which is read off the disk (its source gone) at the first look after
-    anything stopped it, and kept, so the undo that follows a write that
-    did not stand, which removes that source too, cannot turn it into one
-    that did. A Ctrl-C anywhere, the instructions around the rename
+    a Ctrl-C stopped it, never after an `OSError`, and kept, so the undo
+    that follows a write that did not stand, which removes that source too,
+    cannot turn it into one that did. A Ctrl-C anywhere, the instructions around the rename
     included, is read the same way on every platform. `pending` is every
     path the write's run still has to remove once it stands (what a Ctrl-C
     after it names when still there); STANDS is a write that needs no

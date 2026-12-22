@@ -1,4 +1,4 @@
-"""A rename happened if and only if its source is gone, and a Ctrl-C is read so.
+"""A rename a Ctrl-C stopped happened if and only if its source is gone.
 
 Nothing holds Ctrl-C off a rename, on any platform: what a Ctrl-C reports
 is read off the disk once, at the first look after it. A registry write

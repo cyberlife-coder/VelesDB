@@ -17,6 +17,7 @@ import errno
 import io
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,6 +26,11 @@ from unittest import mock
 from scripts.tests.test_sync_agent_hooks import load_installer, run
 
 ALL_HOSTS = ("claude", "codex", "windsurf", "devin")
+
+
+def tree_of(root: Path) -> "list[str]":
+    """Every path under ROOT, relative, sorted — what a refused run must leave."""
+    return sorted(str(path.relative_to(root)) for path in root.rglob("*"))
 
 
 class StageValidatesEveryHostFirst(unittest.TestCase):
@@ -347,6 +353,189 @@ class StageHelpNamesItsHosts(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         stage_help = " ".join(result.stdout.rsplit("--stage DIR", 1)[-1].split())
         self.assertIn("--client", stage_help.split("--strict")[0])
+
+
+class StageBuildsANewTree(unittest.TestCase):
+    """`--stage DIR` builds trees that are not there yet, or says why not.
+
+    It never replaces a tree: a staged tree is something a reader copies
+    from or inspects, and a half-replaced one would mix two versions. What it
+    refuses, it refuses before writing anything and in one sentence — the
+    by-hand instructions run it, and a Python traceback is not an answer to
+    someone following a README.
+    """
+
+    def stage(self, target: Path, home: Path) -> "subprocess.CompletedProcess[str]":
+        return run("--stage", str(target), home=home)
+
+    def assert_refused(self, result: "subprocess.CompletedProcess[str]") -> None:
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("mktemp -d", result.stderr)
+
+    def test_an_empty_directory_is_a_valid_target(self) -> None:
+        """`mktemp -d` hands over a directory that already exists."""
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "made-by-mktemp"
+            target.mkdir()
+            result = self.stage(target, Path(tmp))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((target / "claude-code" / "lib" / "common.sh").is_file())
+
+    def test_a_second_run_on_the_same_directory_is_refused_in_one_sentence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "staged"
+            self.assertEqual(self.stage(target, Path(tmp)).returncode, 0)
+            before = tree_of(target)
+
+            result = self.stage(target, Path(tmp))
+
+            self.assert_refused(result)
+            self.assertIn("replaces nothing", result.stderr)
+            self.assertEqual(tree_of(target), before)
+
+    def test_a_directory_holding_one_host_tree_is_refused_before_any_write(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "partial"
+            (target / "windsurf").mkdir(parents=True)
+
+            result = self.stage(target, Path(tmp))
+
+            self.assert_refused(result)
+            self.assertEqual(tree_of(target), ["windsurf"])
+
+    def test_a_regular_file_is_refused_in_one_sentence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "a-file"
+            target.write_text("not a directory", encoding="utf-8")
+
+            result = self.stage(target, Path(tmp))
+
+            self.assert_refused(result)
+            self.assertIn("not a directory", result.stderr)
+            self.assertEqual(target.read_text(encoding="utf-8"), "not a directory")
+
+    def test_a_path_below_a_regular_file_is_refused_in_one_sentence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            blocker = Path(tmp) / "a-file"
+            blocker.write_text("not a directory", encoding="utf-8")
+
+            result = self.stage(blocker / "staged", Path(tmp))
+
+            self.assert_refused(result)
+
+    def test_an_empty_path_is_refused_and_installs_nothing(self) -> None:
+        """`--stage ""` is what a by-hand block passes when `mktemp -d`
+        failed. `--stage` given is `--stage` honoured: it must never be read
+        as "no mode", which fell through to a real `--install` into HOME."""
+        for empty in ("", "   "):
+            with self.subTest(path=empty), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp) / "home"
+                home.mkdir()
+
+                result = run("--stage", empty, home=home)
+
+                self.assert_refused(result)
+                self.assertIn("empty path", result.stderr)
+                self.assertEqual(tree_of(home), [], "nothing may be installed")
+
+    def test_a_dangling_symlink_is_refused_in_one_sentence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            link = Path(tmp) / "dangling"
+            link.symlink_to(Path(tmp) / "nowhere")
+
+            result = self.stage(link, Path(tmp))
+
+            self.assert_refused(result)
+            self.assertIn("does not exist", result.stderr)
+            self.assertTrue(link.is_symlink())
+            self.assertFalse((Path(tmp) / "nowhere").exists())
+
+    def test_a_path_below_a_dangling_symlink_is_refused_in_one_sentence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            link = Path(tmp) / "dangling"
+            link.symlink_to(Path(tmp) / "nowhere")
+
+            result = self.stage(link / "staged", Path(tmp))
+
+            self.assert_refused(result)
+            self.assertFalse((Path(tmp) / "nowhere").exists())
+
+
+class StageHonoursItsOptions(unittest.TestCase):
+    """`--stage` read neither `--dry-run` nor `--client`: a dry run wrote all
+    four trees, and `--client codex` staged every host. The options the
+    usage text offers for a mode are the mode's: a dry run of `--stage`
+    reports what it would build and writes nothing, and `--client` names the
+    hosts it builds (every host when it is not given, or `all`)."""
+
+    def test_a_dry_run_writes_nothing_and_says_what_it_would_stage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "staged"
+
+            result = run("--stage", str(target), "--dry-run", home=Path(tmp))
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(target.exists(), "a dry run writes nothing")
+            for host_dir in ("claude-code", "codex", "windsurf", "devin"):
+                self.assertIn(f"would stage {host_dir}", result.stdout)
+
+    def test_a_dry_run_still_refuses_what_a_real_run_refuses(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "partial"
+            (target / "codex").mkdir(parents=True)
+
+            result = run("--stage", str(target), "--dry-run", home=Path(tmp))
+
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("replaces nothing", result.stderr)
+            self.assertEqual(tree_of(target), ["codex"])
+
+    def test_client_names_the_one_host_staged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "staged"
+
+            result = run("--stage", str(target), "--client", "codex", home=Path(tmp))
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(sorted(p.name for p in target.iterdir()), ["codex"])
+            self.assertTrue((target / "codex" / "lib" / "common.sh").is_file())
+
+    def test_client_with_a_dry_run_names_only_that_host(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "staged"
+
+            result = run("--stage", str(target), "--client", "windsurf", "--dry-run", home=Path(tmp))
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(target.exists())
+            self.assertIn("would stage windsurf", result.stdout)
+            self.assertNotIn("claude-code", result.stdout)
+
+    def test_without_client_or_with_all_every_host_is_staged(self) -> None:
+        for extra in ((), ("--client", "all")):
+            with self.subTest(args=extra), tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp) / "staged"
+
+                result = run("--stage", str(target), *extra, home=Path(tmp))
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    sorted(p.name for p in target.iterdir()),
+                    ["claude-code", "codex", "devin", "windsurf"],
+                )
+
+    def test_install_still_defaults_to_claude(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+
+            result = run("--install", "--dry-run", home=home)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(".claude", result.stdout)
+            self.assertNotIn(".codex", result.stdout)
+            self.assertEqual(tree_of(home), [])
 
 
 if __name__ == "__main__":

@@ -146,29 +146,34 @@ setup).** One command does both halves — the scripts and the six
 python3 scripts/sync-agent-hooks.py --install
 ```
 
-It touches only entries whose command contains `.claude/hooks/velesdb-memory/`,
-merges at hook granularity (a foreign hook may share a group with ours), backs
+It touches only the entries that are *ours* (defined below), merges at hook
+granularity (a foreign hook may share a group with ours), backs
 `settings.json` up before writing, replaces it atomically, and never prints its
 contents. Three more modes are worth knowing:
 
 ```bash
-python3 scripts/sync-agent-hooks.py --check --strict   # in step / drifted / absent, per artefact
+python3 scripts/sync-agent-hooks.py --check --strict   # in step / drifted / absent, per artefact; absent and rival handlers fail
 python3 scripts/sync-agent-hooks.py --install --dry-run # say what would change, write nothing
 python3 scripts/sync-agent-hooks.py --uninstall         # remove ours, and only ours
 ```
 
 A hook command is *ours* if and only if it is byte-identical to a command an
-installer wrote for a file directly in the installed hook tree, and
-`--uninstall` leaves any other handler in place and names it. Every release
-writes one form, `bash ` and the file's path quoted by `shlex.quote`, and the
-reader is that writer read backwards: no shell is parsed, so an edited command
-(an option added, `~` or `$HOME` for the home directory, a second command, a
-heredoc, a line continuation) is not ours, and an install adds its own entry
-beside it. `--uninstall` names each such handler that names the tree (`left a
-handler under Stop in <registry>: it names <tree>, and is not a command this
-installer writes`), keeps every file only such a handler runs, and names that
-file too. What an installer writes is read back as ours whatever HOME holds
-(`$USER`, `${HOME}`, a quote, a space, a backtick).
+installer wrote, or a release's by-hand instructions gave, for a file directly
+in the installed hook tree. Every release's installer writes one form, `bash `
+and the file's path quoted by `shlex.quote`; the by-hand instructions gave
+three, for the hook scripts they wire: `bash <path>`, `bash '<path>'` and, for
+Devin, `bash "$HOME/.config/devin/hooks/velesdb-memory/<script>"`. So
+`--install` replaces a by-hand entry with its own, and `--uninstall` removes
+it. No shell is parsed: an edited command (an option added, `~` or, but in
+Devin's form, `$HOME` for the home directory, a second command, a heredoc, a
+line continuation) is not ours, and both leave it in place, an install adding its own entry beside it. Every mode
+names each such handler that names the tree (`left a handler under Stop in
+<registry>: it names <tree>, and is not a command this installer writes`;
+`--check` says `found`), and `--check --strict` fails when it names one of the
+hook scripts, which would run twice: remove it by hand. `--uninstall` keeps
+every file this repository does not ship that only such a handler runs, and
+names that file too. What an installer writes is read back as ours whatever
+HOME holds (`$USER`, `${HOME}`, a quote, a space, a backtick).
 
 Two runs never interleave: a run that writes takes an exclusive `flock` on
 HOME (and on a client root outside it), a check a shared one, and `--stage
@@ -179,8 +184,9 @@ devin`; a run stopped while another waits names only what it left). A run that f
 lock held says `waiting for another run of sync-agent-hooks` and waits.
 Ctrl-C at any point releases what the run locked and exits 130 with one
 line, never a traceback. What it says is read off the disk, the same way on
-every platform, and nothing holds Ctrl-C off: a rename happened if and only
-if its source is gone, and a write stands once its last rename happened (the
+every platform, and nothing holds Ctrl-C off: a rename a Ctrl-C stopped
+happened if and only if its source is gone (one that failed with an error
+did not), and a write stands once its last rename happened (the
 registry's, its staging file gone; `--stage`'s last tree, its staged tree
 gone). Before a client's write stands it is put back (an uninstall's
 removals are not): a first install says `interrupted; nothing changed`,
@@ -198,7 +204,7 @@ names what it left and what is missing. **On Windows, which has no `flock`,
 runs are not locked against each other**: do not run two at once there (two
 runs staging one `DIR` can both write in it; the one whose move finds the
 other's tree removes only its own, and its line names the other run's trees
-and `DIR` as left behind). Nothing is said about it on each run;
+as left behind, and `DIR` too when `DIR` did not exist and this run made it). Nothing is said about it on each run;
 `not locked: <reason> (<path>)` is said only when a lock that should have
 worked cannot be taken (a directory that cannot be opened, `flock` refused
 by a network filesystem), and the run goes on unlocked.
@@ -264,6 +270,10 @@ be relative to for a global install):
   }
 }
 ```
+
+A later `--install` replaces these entries with its own, and `--uninstall`
+removes them. Until then `--check` calls each one `drifted`: it runs the same
+script, spelled as the installer does not write it.
 
 </details>
 
@@ -361,8 +371,9 @@ section before relying on it.
 python3 scripts/sync-agent-hooks.py --install --client codex
 ```
 
-The installer atomically copies the four scripts and reconciles only entries
-whose command contains `.codex/hooks/velesdb-memory/`; foreign hooks remain
+The installer atomically copies the four scripts and reconciles only the
+entries of `~/.codex/hooks.json` that are ours (the rule under
+[Install — Claude Code](#install--claude-code)); foreign hooks remain
 untouched. Codex requires review of changed non-managed hooks: open `/hooks`,
 inspect these definitions, and trust them. The installer never bypasses that
 security step. Use `--client all` to reconcile Claude and Codex together.
@@ -382,7 +393,8 @@ python3 scripts/sync-agent-hooks.py --install --client devin
 ```
 
 The installer lays the five scripts under `~/.config/devin/hooks/velesdb-memory/`
-and reconciles only entries whose command contains that path inside the
+and reconciles only the entries that are ours (the rule under
+[Install — Claude Code](#install--claude-code)) inside the
 `"hooks"` key of `~/.config/devin/config.json`; foreign hooks — including the
 ones Devin picks up from `~/.claude/settings.json` — remain untouched. Use
 `--client all` to reconcile every supported client together.

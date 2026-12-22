@@ -1,16 +1,21 @@
-"""The command the installer writes for a hook script, and its inverse.
+"""The commands that are ours: what an installer writes for a hook script,
+and what the documentation says to write by hand.
 
 The command half of `agent_hooks_registry.is_ours`. A hook command is ours
-if and only if it is byte-identical to a command an installer writer
-produced for a file directly in our tree. Every writer has produced one
-form (`WRITTEN`, with the releases that wrote it): `bash`, a space, and the
-script's path quoted by `shlex.quote` (`written_command`). The reader is
-that writer read backwards (`written_script`), and nothing else: no shell
-is parsed, so no shell construct (a heredoc, a line continuation, an
-array, a function body, a brace or an empty expansion) can make a user's
+if and only if it is byte-identical to a command an installer wrote, or a
+release's by-hand instructions gave, for a file directly in our tree.
+
+* Every writer has produced one form (`WRITTEN`, with the releases that
+  wrote it): `bash`, a space, and the script's path quoted by
+  `shlex.quote` (`written_command`), read backwards by `written_script`.
+* The by-hand instructions gave three (`documented_commands`), each for the
+  client's hook scripts only (`documented_script`).
+
+No shell is parsed, so no shell construct (a heredoc, a line continuation,
+an array, a function body, a brace or an empty expansion) can make a user's
 handler ours. Any other command, however close (an option added, another
-quoting, `~` or `$HOME` for the home directory, a second command), is not
-ours: an uninstall leaves it in place and names it, and its files are
+quoting, `~` for the home directory, a second command), is not ours: an
+install and an uninstall leave it in place and name it, and its files are
 never removed for it.
 
 It ships beside the installer, as the registry half does (`BUNDLED_RESOURCES`).
@@ -19,8 +24,10 @@ It ships beside the installer, as the registry half does (`BUNDLED_RESOURCES`).
 from __future__ import annotations
 
 import os
+import re
 import shlex
 from pathlib import Path
+from typing import Iterable
 
 #: Every form an installer writer has produced, with the releases that wrote
 #: it: each release's own `command_for` (`git show <tag>:scripts/...`; the
@@ -38,6 +45,12 @@ WRITTEN = (
 )
 
 _PROGRAM = "bash "
+
+#: Devin's tree under HOME, as its hand-install snippet spells it.
+_DEVIN_TREE = ".config/devin/hooks/velesdb-memory"
+
+#: A path every shell reads as itself when it is not quoted.
+_BARE = re.compile(r"[\w@%+=:,./-]+")
 
 
 def written_command(tree: Path, script: str) -> str:
@@ -57,3 +70,32 @@ def written_script(command: object, tree: Path) -> "str | None":
     if folder != str(tree) or name in ("", ".", ".."):
         return None
     return name if written_command(tree, name) == command else None
+
+
+def documented_commands(tree: Path, script: str) -> "list[str]":
+    """Each command a release's by-hand instructions gave for SCRIPT in TREE.
+
+    Literal templates, off the release tags (the test that reads every tag's
+    documents checks none is missing). Each is given only where a shell
+    reads its path as SCRIPT's: a HOME holding a space, or a quote, does not
+    make an unquoted, or a quoted, one ours.
+    """
+    path = str(tree / script)
+    found = []
+    if _BARE.fullmatch(path):
+        # Claude Code and Codex up to v4.2.0, Windsurf up to v8.0.0.
+        found.append(f"bash {path}")
+    if "'" not in path:
+        # Claude Code and Codex from v5.0.0, Windsurf from v8.1.0.
+        found.append(f"bash '{path}'")
+    if tree == Path.home() / _DEVIN_TREE:
+        # devin/hooks.v1.json, from v8.2.0.
+        found.append(f'bash "$HOME/{_DEVIN_TREE}/{script}"')
+    return found
+
+
+def documented_script(command: object, tree: Path, scripts: "Iterable[str]") -> "str | None":
+    """The one of SCRIPTS (a client's hook scripts, the only ones the
+    by-hand instructions name) that COMMAND is a documented command of,
+    byte for byte; `None` for any other command."""
+    return next((script for script in scripts if command in documented_commands(tree, script)), None)

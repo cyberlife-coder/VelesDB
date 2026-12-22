@@ -1,12 +1,15 @@
-"""A handler is ours if and only if its command is one the installer wrote.
+"""A handler is ours if and only if its command is one an installer wrote
+or a release's by-hand instructions gave.
 
 The installer writes `bash <path>`, the path of a file directly in the
 client's tree quoted by `shlex.quote` (test_sync_agent_hooks_written holds
-every writer to it). Only that command, byte for byte, is ours: what it
-names is the file an uninstall removes as "registered as ours". Every other
-spelling of a command that runs or names a file of the tree (an option, a
-prefix, another quoting, `~` or `$HOME`, a symlink, a second command, a
-path only passed as an argument) is the user's: an uninstall leaves the
+every writer to it); the by-hand spellings are held by
+test_sync_agent_hooks_by_hand, for the client's hook scripts alone. Only
+those commands, byte for byte, are ours: what the written one names is the
+file an uninstall removes as "registered as ours". Every other spelling of
+a command that runs or names a file of the tree (an option, a prefix,
+another quoting, `~` or `$HOME`, a symlink, a second command, a path only
+passed as an argument) is the user's: an uninstall leaves the
 handler and the file, and names both. One reading serves `is_ours`,
 `registered_scripts`, `--check` and `--uninstall`, so what an uninstall
 removes and what it says agree in both directions.

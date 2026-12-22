@@ -1,16 +1,17 @@
-"""A hook command is ours if and only if an installer wrote it, byte for byte.
+"""A hook command is ours if and only if an installer wrote it, or a
+release's by-hand instructions gave it, byte for byte.
 
 Ownership is not read by parsing a shell: every construct a parser gets
 wrong (a heredoc body, a line continuation, an array, a function body, a
 brace expansion, an empty expansion) made a user's handler look like ours,
-and an uninstall then deleted it. A command is ours when it is exactly
-`bash <path>`, the path quoted by `shlex.quote`, for a file directly in the
-client's installed tree: the one form every release wrote
+and an uninstall then deleted it. This module holds the installers' half:
+exactly `bash <path>`, the path quoted by `shlex.quote`, for a file
+directly in the client's installed tree, the one form every release wrote
 (`agent_hooks_commands.WRITTEN`, read off each release's own writer
-below). The reader is that writer's literal inverse. Anything else,
-however close (an option added, another quoting, `~` or `$HOME` for the
-home directory, a second command), is not ours: an uninstall leaves the
-handler in place and names it.
+below); the reader is that writer's literal inverse. The by-hand half is
+test_sync_agent_hooks_by_hand's. Anything else, however close (an option
+added, another quoting, `~` for the home directory, a second command), is
+not ours: an uninstall leaves the handler in place and names it.
 
 * Every command every writer produced, for every client and every script
   it registered, is ours, and names its script: the writers of the
@@ -66,10 +67,14 @@ NOT_OURS = (
     "bash  {T}/stop.sh",
     " bash {T}/stop.sh",
     "bash {T}/stop.sh ",
-    "bash '{T}/stop.sh'",
+    "bash '{T}/mine.sh'",
+    "bash '{T}/stop.sh' --verbose",
+    "bash '{T}/stop.sh'; echo done",
+    "bash  '{T}/stop.sh'",
     'bash "{T}/stop.sh"',
     "bash ~/.codex/hooks/velesdb-memory/stop.sh",
     'bash "$HOME/.codex/hooks/velesdb-memory/stop.sh"',
+    'bash "$HOME/.config/devin/hooks/velesdb-memory/stop.sh"',
     "bash ${HOME}/.codex/hooks/velesdb-memory/stop.sh",
     "sh {T}/stop.sh",
     "/bin/bash {T}/stop.sh",

@@ -3,12 +3,12 @@
 The one rename primitive of the hooks code (`Renames.rename`): the
 registry's write, the backup it sets aside, the tree it swaps in,
 `--stage`'s moves and every undo of them go through it, and nothing else
-in the hooks code renames (test_sync_agent_hooks_renames scans for it). A
-rename happened if and only if its source is gone. Each one is recorded
-before it is made; when anything stops it, a Ctrl-C just after it returned
-included, whether it happened is read off the disk at the first look and
-kept (`Move.happened`). An undo acts only on that record (`Renames.undo`):
-it renames each move that happened back to its source, last first, so a
+in the hooks code renames (test_sync_agent_hooks_renames scans for it).
+Each one is recorded before it is made. One that raised an `OSError` did
+not happen; when anything else stops it, a Ctrl-C just after it returned
+included, it happened if and only if its source is gone, read off the disk
+at the first look and kept (`Move.happened`). An undo acts only on that
+record (`Renames.undo`): it renames each move that happened back to its source, last first, so a
 file the write moved aside is put back, never deleted, and a destination
 another run owns (a rename that did not happen) is never touched.
 
@@ -50,10 +50,14 @@ class Move:
         return self.happened and not (self.back is not None and self.back.happened)
 
     def make(self) -> None:
-        """Rename `source` to `target`; whatever stops it, whether it
-        happened is read off the disk then."""
+        """Rename `source` to `target`. An `OSError` is the system saying it
+        did not happen, whatever became of the source since; whether it
+        happened when anything else stopped it is read off the disk then."""
         try:
             os.replace(self.source, self.target)
+        except OSError:
+            self._happened = False
+            raise
         except BaseException:
             self.happened  # noqa: B018 - read now, before anything else touches the source
             raise

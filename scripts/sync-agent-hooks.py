@@ -30,13 +30,14 @@ script fails every session. Both are reported, per hook and per client.
 ## The settings file belongs to its owner
 
 It holds other people's hooks, a theme, permissions, a status line. This tool
-touches exactly the entries whose command contains
-`.claude/hooks/velesdb-memory/` and nothing else — measured on a real machine,
-that marker matched 4 entries and none of the 4 foreign ones, and no foreign
-entry mentions velesdb at all.
+touches exactly the entries that are ours: a hook command is ours if and only
+if it is byte-identical to a command an installer wrote, or a release's
+by-hand instructions gave, for a file directly in the installed hook tree. Any
+other handler stays in place; every mode names one that names the tree, and
+`--check --strict` fails on one that names a hook script of it.
 
-The merge works at HOOK granularity, never at group granularity: on that same
-machine `SessionStart` holds a foreign hook and ours in the SAME group, so
+The merge works at HOOK granularity, never at group granularity: on a real
+machine `SessionStart` held a foreign hook and ours in the SAME group, so
 replacing a group would silently delete the neighbour.
 
 The document is never printed. A hook command carries paths and project names,
@@ -54,7 +55,7 @@ repository (#2337).
 
 Usage:
     python3 scripts/sync-agent-hooks.py --check                    # Claude; drift fails
-    python3 scripts/sync-agent-hooks.py --check --strict           # Claude; absent fails too
+    python3 scripts/sync-agent-hooks.py --check --strict           # Claude; absent and rival handlers fail too
     python3 scripts/sync-agent-hooks.py --install --client codex   # repo -> ~/.codex
     python3 scripts/sync-agent-hooks.py --install --client windsurf # repo -> ~/.codeium/windsurf
     python3 scripts/sync-agent-hooks.py --install --client all     # every supported client
@@ -121,6 +122,7 @@ from agent_hooks_registry import (  # noqa: E402,F401
     owned_hooks,
     read_settings,
     registered_scripts,
+    rival_handlers,
     settings_path,
     settings_refusal,
     settings_write_target,
@@ -144,7 +146,9 @@ from agent_hooks_staging import (  # noqa: E402
     past_commit,
     remove_installed,
     replace_tree,
+    say_handlers,
     say_removal,
+    say_states,
     say_unexpected,
     stage_all,
     stage_refusal,
@@ -475,22 +479,6 @@ def _writing(path: Path, undone: bool = False):
         raise WriteFailed(path, undone) from exc
 
 
-def _print_states(
-    states: "tuple[list[str], list[str], list[str]]",
-    extras: "list[str]",
-    extra_entries: "list[str]",
-) -> None:
-    """One line per artefact: its state, then what is installed and not shipped."""
-    fine, drifted, absent = states
-    for label, names in (("in step", fine), ("drifted", drifted), ("absent", absent)):
-        for name in names:
-            print(f"  {name}: {label}")
-    for name in extras:
-        print(f"  {name}: unexpected (installed, not shipped by this repository)")
-    for name in extra_entries:
-        print(f"  {name}: unexpected registry state")
-
-
 def _missing_jq(installed: bool) -> "list[str]":
     """The missing runtime dependency of an installed tree, printed."""
     if not installed or shutil.which("jq") is not None:
@@ -505,9 +493,10 @@ def run_check(strict: bool, client: str = "claude") -> int:
         print(f"Unsafe agent-hook installation: {unsafe}", file=sys.stderr)
         return 1
     fine, drifted, absent = collect_states(client)
-    extras = extra_installed_files(client)
-    extra_entries = unexpected_owned_entries(read_settings(client), client)
-    _print_states((fine, drifted, absent), extras, extra_entries)
+    extras, document = extra_installed_files(client), read_settings(client)
+    extra_entries, kept = unexpected_owned_entries(document, client), handlers_left(document, client)
+    say_states((fine, drifted, absent), extras, extra_entries)
+    say_handlers("found", kept, client)
 
     dependency = _missing_jq(bool(fine or drifted))
 
@@ -516,7 +505,7 @@ def run_check(strict: bool, client: str = "claude") -> int:
         + extras
         + extra_entries
         + dependency
-        + (list(absent) if strict else [])
+        + (absent + rival_handlers(kept, client) if strict else [])
     )
     if problems:
         print(
@@ -572,9 +561,11 @@ def run_install(dry_run: bool, client: str = "claude") -> int:
     hooks_write_target(client)
     _, drifted, absent = collect_states(client)
     extras = extra_installed_files(client)
-    extra_entries = unexpected_owned_entries(read_settings(client), client)
+    document = read_settings(client)
+    extra_entries, kept = unexpected_owned_entries(document, client), handlers_left(document, client)
     if dry_run:
         _print_install_plan(client, drifted + absent, extras, extra_entries)
+        say_handlers("would leave", kept, client)
         return 0
     # The install stands once its registry's rename happened (COMMIT's done:
     # the staging file gone): a Ctrl-C after it says installed, wherever
@@ -585,6 +576,7 @@ def run_install(dry_run: bool, client: str = "claude") -> int:
         for _event, script in hooks_for(client):
             print(f"  installed {script}")
         print(f"  reconciled {len(hooks_for(client))} entr(y/ies) in {settings_path(client).name}")
+        say_handlers("left", kept, client)
         _say_leftovers(left)
     return 0
 
@@ -615,7 +607,8 @@ def run_uninstall(dry_run: bool, client: str = "claude") -> int:
     kept = handlers_left(document, client)
     if dry_run:
         say_removal("would remove", len(files), entries, target, registry)
-        say_unexpected(("would remove", "would leave"), ours, foreign, target, kept)
+        say_unexpected(("would remove", "would leave"), ours, foreign, target)
+        say_handlers("would leave", kept, client)
         for name in LOCAL_FILES:
             if (target / name).is_file():
                 print(f"  would preserve machine-local {name}")
@@ -648,7 +641,8 @@ def _say_uninstalled(client: str, found: "tuple[list[str], list[str], list[str],
     changed = bool(gone_files or gone_ours or entries)
     if changed or not stuck:
         say_removal("removed", len(gone_files), entries, hooks_target(client), settings_path(client))
-    say_unexpected(("removed", "left"), gone_ours, foreign, hooks_target(client), kept)
+    say_unexpected(("removed", "left"), gone_ours, foreign, hooks_target(client))
+    say_handlers("left", kept, client)
     if stuck:
         _raise_left_part_way(client, stuck, left, changed)
 
@@ -790,7 +784,8 @@ def parse_arguments(argv: "list[str] | None") -> argparse.Namespace:
         help="build the installable tree of each host --client names (every host "
         "when it is not given) under DIR, nothing installed",
     )
-    parser.add_argument("--strict", action="store_true", help="with --check: absent fails too")
+    parser.add_argument("--strict", action="store_true", help="with --check: absent fails too, and so does a "
+                        "handler that names a hook script of the tree and is not ours")
     parser.add_argument("--dry-run", action="store_true", help="report, write nothing")
     parser.add_argument(
         "--client",

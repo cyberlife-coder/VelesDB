@@ -8,15 +8,16 @@ way, the one description of a write that failed (`describe_failure`,
 `WriteFailed`, `stopped_report`), for every mode, the removal of an
 installed tree's files (`remove_installed`), and the advisory lock a run
 holds (`held`). Every rename goes through the one rename primitive
-(`agent_hooks_renames.Renames`: a rename happened if and only if its source
-is gone, read off the disk), and an undo renames back what it recorded:
+(`agent_hooks_renames.Renames`: one that raised an `OSError` did not
+happen, and one a Ctrl-C stopped did if and only if its source is gone, read
+off the disk), and an undo renames back what it recorded:
 a tree the install replaced is put back, never removed. Every removal goes
 through one checked helper (`removed`): what it cannot remove is named,
 never ignored. The installer owns the host trees and the composed library,
 so the build takes the function that stages one host (`build`) from it;
-this module imports only the client table, the failure type, that helper
-and the commit point (`Commit`) from the registry module. It ships beside
-the installer (in a checkout, the source bundle and the packaged wizard
+this module imports only the client table and paths, the failure type, that
+helper and the commit point (`Commit`) from the registry module. It ships
+beside the installer (in a checkout, the source bundle and the packaged wizard
 alike: `BUNDLED_RESOURCES`).
 """
 
@@ -30,7 +31,7 @@ import sys
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
-from agent_hooks_registry import HOST_DIRS, Commit, WriteFailed, client_root, removed
+from agent_hooks_registry import HOST_DIRS, Commit, WriteFailed, client_root, hooks_target, removed, settings_path
 from agent_hooks_renames import Renames, new_directory
 
 try:
@@ -544,8 +545,8 @@ def _listing(target: Path) -> "list[str] | None":
 def _move_into_place(target: Path, staging: Path, host_dirs: "list[str]", state: dict, commit: Commit) -> None:
     """Move each tree staged in STAGING into `target`, through the run's
     renames (`state["moves"]`), the last by COMMIT's rename (the stage's
-    commit point). `state["writing"]` is kept on the tree being moved. A
-    move happened if and only if its staged source is gone, so the undo
+    commit point). `state["writing"]` is kept on the tree being moved. Each
+    move is recorded with whether it happened, so the undo
     (`_stage_failure`) puts back exactly the trees this run moved, whatever
     stopped it: a rename that returned just before a Ctrl-C is put back,
     and a destination another run put there first (the rename refused it)
@@ -599,20 +600,35 @@ def say_removal(verb: str, files: int, entries: int, target: Path, registry: Pat
         print(f"  {verb} {entries} entr(y/ies) from {registry}")
 
 
-def say_unexpected(verbs: "tuple[str, str]", ours: "list[str]", foreign: "list[str]", target: Path,
-                   handlers: "list[tuple[str, Path]]" = ()) -> None:
+def say_unexpected(verbs: "tuple[str, str]", ours: "list[str]", foreign: "list[str]", target: Path) -> None:
     """Each installed file this source does not ship: removed (or would be)
-    when a handler of ours runs it, else left where it is, and named; then
-    each handler that names the tree TARGET but is not ours (HANDLERS: its
-    event and registry), left where it is, and named."""
+    when a handler of ours runs it, else left where it is, and named."""
     removing, leaving = verbs
     for name in ours:
         print(f"  {removing} {name} from {target}: not shipped by this repository, registered as ours")
     for name in foreign:
         print(f"  {leaving} {name} in {target}: not shipped by this repository, not registered as ours")
-    for event, registry in handlers:
-        print(f"  {leaving} a handler under {event} in {registry}: it names {target}, "
+
+
+def say_handlers(verb: str, handlers: "list[tuple[str, str]]", client: str) -> None:
+    """Name each of HANDLERS (`handlers_left`): it names CLIENT's tree but is
+    not ours, so it stays where it is (VERB "found", "left", "would leave")."""
+    for event, _command in handlers:
+        print(f"  {verb} a handler under {event} in {settings_path(client)}: it names {hooks_target(client)}, "
               "and is not a command this installer writes")
+
+
+def say_states(states: "tuple[list[str], list[str], list[str]]", extras: "list[str]",
+               extra_entries: "list[str]") -> None:
+    """One line per artefact a check compared: its state, then what is
+    installed and not shipped."""
+    for label, names in zip(("in step", "drifted", "absent"), states):
+        for name in names:
+            print(f"  {name}: {label}")
+    for name in extras:
+        print(f"  {name}: unexpected (installed, not shipped by this repository)")
+    for name in extra_entries:
+        print(f"  {name}: unexpected registry state")
 
 
 def say_staged(target: Path, clients: "tuple[str, ...]", dry_run: bool, left: Leftovers) -> None:
