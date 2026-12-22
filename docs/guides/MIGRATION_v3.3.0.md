@@ -1,6 +1,6 @@
-# Migrating to VelesDB 3.3.0
+# Migrating to VelesDB 3.3.0 <!-- veles:history -->
 
-VelesDB 3.3.0 is a **VelesQL correctness + cross-surface parity** release. It
+VelesDB 3.3.0 is a **VelesQL correctness + cross-surface parity** release. It <!-- veles:history -->
 fixes a large backlog of silent-wrong-result and clause-drop bugs across the
 core engine, REST server, CLI, WASM, and the Python / TypeScript SDKs.
 

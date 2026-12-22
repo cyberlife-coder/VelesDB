@@ -1,6 +1,6 @@
-# Migrating to VelesDB 8.0.0
+# Migrating to VelesDB 8.0.0 <!-- veles:history -->
 
-VelesDB 8.0.0 is versioned **MAJOR** for four reasons:
+VelesDB 8.0.0 is versioned **MAJOR** for four reasons: <!-- veles:history -->
 
 - API deprecated one major or more ago is removed, in Rust and in Python.
 - Inputs that used to be stored unreadably, dropped or answered wrongly are now

@@ -14,7 +14,9 @@ may move `latest`.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -214,6 +216,47 @@ class Main(Fixture):
         self.assertEqual(
             self.run_main("workspace", "8.1.1"), (0, "version=8.1.1\ntag=v8.1.1\nis_prerelease=false\nlatest=false\n")
         )
+
+
+class AManifestItCannotReadIsRefusedByItsPath(Fixture):
+    """The train's manifest is read through `scripts/doc_sources.py`, as every
+    version tool reads it: a manifest that is missing, a directory, not UTF-8,
+    not TOML or without its version is one refusal naming its path, exit 1,
+    never a traceback."""
+
+    CASES = {
+        "missing": (None, "it is missing"),
+        "a directory": ("dir", "it is a directory"),
+        "not UTF-8": (b'[workspace.package]\nversion = "8.2.0"\n\xff\n', "is not UTF-8"),
+        "not TOML": (b'[workspace.package\nversion = "8.2.0"\n', "is not TOML"),
+        "without its section": (b'[package]\nversion = "8.2.0"\n', "has no [workspace.package] section"),
+        "without a version": (b'[workspace.package]\nedition = "2021"\n', "declares no version"),
+    }
+
+    def test_each_form_is_one_named_refusal(self) -> None:
+        self.tags.write_text(f"{HEAD}\trefs/tags/v8.2.0\n", encoding="utf-8")
+        manifest = self.root / "Cargo.toml"
+        for case, (content, reason) in self.CASES.items():
+            with self.subTest(case=case):
+                if manifest.is_dir():
+                    manifest.rmdir()
+                manifest.unlink(missing_ok=True)
+                if content == "dir":
+                    manifest.mkdir()
+                elif content is not None:
+                    manifest.write_bytes(content)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(self.run_main("workspace", "8.2.0"), (1, ""))
+                self.assertIn(f"::error::cannot read {manifest}: {reason}", out.getvalue())
+
+    def test_the_memory_manifest_is_read_the_same_way(self) -> None:
+        manifest = self.root / "crates" / "velesdb-memory" / "Cargo.toml"
+        manifest.unlink()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.run_main("memory", "0.18.0"), (1, ""))
+        self.assertIn(f"::error::cannot read {manifest}: it is missing", out.getvalue())
 
 
 def git(root: Path, *args: str) -> str:

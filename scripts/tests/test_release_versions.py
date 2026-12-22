@@ -36,7 +36,6 @@ from scripts.tests.test_release_publish_gates import (
     WORKFLOW_DIR,
     ancestors,
     credentials,
-    expressions,
     jobs_of,
     load,
     publish_markers,

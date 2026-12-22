@@ -4,10 +4,10 @@
 
 | Version | Supported |
 |---------|-----------|
-| 8.1.x   | Yes       |
+| 8.2.x   | Yes       |
+| 8.1.x   | Security fixes only |
 | 8.0.x   | Security fixes only |
-| 7.1.x   | Security fixes only |
-| < 7.1   | No        |
+| < 8.0   | No        |
 
 > VelesDB ships weekly; this table is updated at every minor release. The latest minor always receives full support, and the two previous minors receive security fixes.
 >

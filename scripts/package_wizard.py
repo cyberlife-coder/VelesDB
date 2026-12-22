@@ -93,13 +93,18 @@ def target_os(target: str) -> str:
     return "macos" if target.endswith("apple-darwin") else "linux"
 
 
-def memory_version() -> str:
-    """The wizard ships with velesdb-memory, so it carries that crate's version."""
-    text = (REPO_ROOT / "crates" / "velesdb-memory" / "Cargo.toml").read_text(encoding="utf-8")
-    match = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
-    if match is None:
-        raise SystemExit("no version in crates/velesdb-memory/Cargo.toml")
-    return match.group(1)
+def memory_version(root: "Path | None" = None) -> str:
+    """The wizard ships with velesdb-memory, so it carries that crate's
+    version: its `[package]` version, read by `doc_sources`, the one manifest
+    reader of the version tools; one it cannot read stops the packaging."""
+    if str(Path(__file__).resolve().parent) not in sys.path:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import doc_sources
+
+    try:
+        return doc_sources.owned_version(root or REPO_ROOT, doc_sources.MEMORY)
+    except doc_sources.UnreadableSource as error:
+        raise SystemExit(f"cannot read {error}") from None
 
 
 def asset_names(target: str) -> list[str]:

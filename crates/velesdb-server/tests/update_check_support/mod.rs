@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+#[path = "home.rs"]
+mod home;
+pub use home::isolate_home;
+
 /// Kills and reaps the child when dropped, so a failing assertion cannot
 /// leave a server running.
 pub struct ChildGuard(pub Child);
@@ -121,15 +125,13 @@ pub fn write_config(
     path
 }
 
-/// Points every per-user location at `home` and drops the variables that
-/// would opt out or redirect the config, so the child cannot read or write
-/// the developer's real configuration.
+/// Points every per-user location at `home` (`isolate_home`) and drops the
+/// variables that would opt out of the check: cargo runs every test with
+/// `VELESDB_NO_UPDATE_CHECK=1`, and a wiring test that calls this turns the
+/// check on, against the loopback `Endpoint` it serves.
 pub fn isolate(command: &mut Command, home: &Path) {
+    isolate_home(command, home);
     command
-        .env("HOME", home)
-        .env("XDG_CONFIG_HOME", home.join(".config"))
-        .env("APPDATA", home)
         .env_remove("VELESDB_NO_UPDATE_CHECK")
-        .env_remove("VELESDB_UPDATE_CHECK")
-        .env_remove("VELESDB_CONFIG");
+        .env_remove("VELESDB_UPDATE_CHECK");
 }

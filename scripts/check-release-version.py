@@ -10,7 +10,11 @@ have SUCCEEDED. A version passes only when all of these hold:
   metadata, no leading zero in a number (pre-release numbers included);
 * the train's manifest says that exact version or its `X.Y.Z` -- the
   workspace's `[workspace.package]` for `vX.Y.Z` tags, the
-  `velesdb-memory` crate's `[package]` for `velesdb-memory-vX.Y.Z`;
+  `velesdb-memory` crate's `[package]` for `velesdb-memory-vX.Y.Z`; the
+  manifest is read through `doc_sources.py`, as every version tool reads
+  it, so one it cannot read (missing, a directory, not UTF-8, not TOML,
+  without its section or version, or inheriting the workspace's) is
+  refused by its path;
 * the version's tag exists in `--tags-file` (the output of `git ls-remote
   --tags`, peeled entries included) and names, peeled through an annotated
   tag, the checked-out commit (`--head`, by default `git rev-parse HEAD`).
@@ -52,8 +56,12 @@ import os
 import re
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import doc_sources  # noqa: E402  (a sibling module, not a package)
 
 NUMBER = r"(?:0|[1-9][0-9]*)"
 # A pre-release identifier: a number without a leading zero, or alphanumerics
@@ -63,10 +71,10 @@ VERSION = re.compile(rf"(?P<core>{NUMBER}\.{NUMBER}\.{NUMBER})(?:-{IDENTIFIER}(?
 FINAL = re.compile(rf"(?P<major>{NUMBER})\.(?P<minor>{NUMBER})\.(?P<patch>{NUMBER})")
 PEELED = "^{}"
 
-# train -> (manifest, the table holding its version, tag prefix, train workflow)
+# train -> (its manifest's key in doc_sources.MANIFESTS, tag prefix, train workflow)
 TRAINS = {
-    "workspace": ("Cargo.toml", ("workspace", "package"), "v", "release.yml"),
-    "memory": ("crates/velesdb-memory/Cargo.toml", ("package",), "velesdb-memory-v", "release-memory.yml"),
+    "workspace": ("velesdb-core", "v", "release.yml"),
+    "memory": ("velesdb-memory", "velesdb-memory-v", "release-memory.yml"),
 }
 # owner/repo/.github/workflows/<file>@<ref>: the workflow the run belongs to.
 CALLER = re.compile(r"/\.github/workflows/(?P<file>[^/@]+)@")
@@ -83,11 +91,9 @@ def version_problem(version: str, manifest: str) -> "str | None":
 
 
 def manifest_version(root: Path, train: str) -> str:
-    path, table, _, _ = TRAINS[train]
-    data = tomllib.loads((root / path).read_text(encoding="utf-8"))
-    for key in table:
-        data = data[key]
-    return str(data["version"])
+    """The version the train's manifest declares, read by `doc_sources`, the
+    one manifest reader of every version tool."""
+    return doc_sources.owned_version(root, TRAINS[train][0])
 
 
 def read_refs(text: str) -> "dict[str, str]":
@@ -150,7 +156,7 @@ def train_run_problem(answer: object, workflow: str, sha: str, tag: str) -> "str
 
 def dispatch_problem(train: str, tag: str, head: str, environ: "dict[str, str]") -> "str | None":
     """Why this run of a side publisher, outside its train's own call, may not publish."""
-    workflow = TRAINS[train][3]
+    workflow = TRAINS[train][2]
     caller = CALLER.search(environ.get("GITHUB_WORKFLOW_REF", ""))
     if caller is None:
         return "GITHUB_WORKFLOW_REF names no workflow: a train's call cannot be told from a dispatch"
@@ -177,7 +183,7 @@ def main(argv: "list[str] | None" = None) -> int:
     if problem:
         print(f"::error::{problem}")
         return 1
-    prefix = TRAINS[args.train][2]
+    prefix = TRAINS[args.train][1]
     print(f"{args.version} is the checked-out commit's {args.train} version, tagged {prefix}{args.version}.")
     latest = "true" if moves_latest(args.version, tag_names(refs), prefix) else "false"
     prerelease = "false" if FINAL.fullmatch(args.version) else "true"
@@ -197,15 +203,19 @@ def refusal(args: argparse.Namespace) -> "tuple[str | None, dict[str, str]]":
         head = args.head or _head(args.root)
     except (OSError, subprocess.CalledProcessError) as error:
         return f"cannot read the tags or the checked-out commit: {error}", {}
-    problem = commit_problem(refs, TRAINS[args.train][2] + args.version, head)
+    problem = commit_problem(refs, TRAINS[args.train][1] + args.version, head)
     if problem is None and args.train_run:
-        problem = dispatch_problem(args.train, TRAINS[args.train][2] + args.version, head, dict(os.environ))
+        problem = dispatch_problem(args.train, TRAINS[args.train][1] + args.version, head, dict(os.environ))
     return problem, refs
 
 
 def release_problem(args: argparse.Namespace) -> "str | None":
     """Why the version itself is refused, before any tag is read."""
-    problem = version_problem(args.version, manifest_version(args.root, args.train))
+    try:
+        manifest = manifest_version(args.root, args.train)
+    except doc_sources.UnreadableSource as error:
+        return f"cannot read {error}"
+    problem = version_problem(args.version, manifest)
     if problem is None and args.final and not FINAL.fullmatch(args.version):
         problem = f"{args.version!r} is a pre-release: this publisher takes final versions only"
     return problem
