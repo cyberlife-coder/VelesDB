@@ -250,19 +250,19 @@ impl Layer {
         // numbering goes whether or not the rebuild succeeds, and the
         // epochs restart under this exclusive access, so a graph whose
         // epochs ran out builds again.
-        self.reset_csr();
-        self.rebuild_csr();
+        self.restart_csr();
     }
 
     /// Restarts the CSR state (base layer only) over the nodes the lists
     /// hold, once they were written wholesale — `remap_ids`, graph load —
-    /// and before the forced rebuild: `live` is derived from the lists'
-    /// content, not from the writes that put it there.
-    pub(crate) fn reset_csr(&mut self) {
+    /// then forces the rebuild: `live` is derived from the lists' content,
+    /// not from the writes that put it there.
+    pub(crate) fn restart_csr(&mut self) {
         if self.base {
             let live = self.populated_nodes();
             self.csr.reset(live);
         }
+        self.rebuild_csr();
     }
 
     /// One past the highest slot holding a non-empty list.

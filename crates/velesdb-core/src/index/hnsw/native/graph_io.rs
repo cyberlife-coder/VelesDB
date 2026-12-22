@@ -930,8 +930,7 @@ impl<D: DistanceEngine + Send + Sync> NativeHnsw<D> {
         // restarts over the nodes the lists actually hold: the threshold,
         // the stamps and the build then follow those, not the capacity.
         if let Some(base) = layers.first_mut() {
-            base.reset_csr();
-            base.rebuild_csr();
+            base.restart_csr();
         }
 
         Ok(layers)
