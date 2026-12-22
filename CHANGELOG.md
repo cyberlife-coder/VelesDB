@@ -13687,7 +13687,7 @@ behaviour change.
   velesdb-mobile and tauri-plugin-velesdb bindings migrated to the safe
   `into_vector()` API; the Python SDK keeps `into_vector_unchecked` under
   a documented `// SAFETY:` block. See
-  [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — F2.2.
+  [`docs/reference/ARCHITECTURE.md`](docs/reference/ARCHITECTURE.md) — F2.2.
 
 - **`CsrCache::get_if_clean` renamed to `clean_snapshot`.** Aligns with
   VelesDB's existing `Snapshot` terminology (`Bm25Snapshot`, `HnswSnapshot`,
