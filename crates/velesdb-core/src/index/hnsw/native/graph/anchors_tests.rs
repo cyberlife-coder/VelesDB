@@ -1,6 +1,7 @@
 //! Tests for the reachability anchors (#2259).
 
 use super::super::super::distance::CachedSimdDistance;
+use super::super::super::layer::Layer;
 use super::super::NativeHnsw;
 use crate::distance::DistanceMetric;
 use std::sync::atomic::Ordering;
@@ -370,4 +371,65 @@ fn the_chain_check_fails_on_an_anchor_cycle() {
     base.set_anchor(b, a);
     drop(layers);
     assert_anchored_and_reachable(&g, n);
+}
+
+/// Node 0 holding `leaves` protected edges, one to each of nodes
+/// `1..=leaves`, and one more node, `leaves + 1`, that node 0 does not list.
+/// The snapshot serves every node.
+fn protected_star(g: &Graph, leaves: usize) -> Layer {
+    let rows: Vec<Vec<f32>> = (0..=leaves + 1).map(|i| random(i, 2, 13)).collect();
+    let refs: Vec<&[f32]> = rows.iter().map(Vec::as_slice).collect();
+    g.allocate_batch(&refs).expect("test: place");
+    let base = Layer::new_base(rows.len());
+    base.set_neighbors(0, (1..=leaves).collect());
+    for node in 1..=leaves + 1 {
+        base.set_neighbors(node, vec![0]);
+    }
+    for leaf in 1..=leaves {
+        base.set_anchor(leaf, 0);
+    }
+    base.rebuild_csr();
+    assert_eq!(base.csr_probe().served, rows.len());
+    base
+}
+
+/// Protecting an edge the list already holds writes an anchor, not the list:
+/// the owner stays on the snapshot and no rebuild comes closer.
+#[test]
+fn protecting_an_edge_already_held_keeps_its_owner_served() {
+    let g = graph(2, 8);
+    let base = protected_star(&g, 2);
+    base.clear_anchor(1);
+    let before = base.csr_probe();
+
+    assert!(g.with_vectors_read(|vectors| g.link_protected(0, 1, vectors, &base)));
+    assert_eq!(base.anchor_of(1), Some(0));
+    assert_eq!(base.get_neighbors(0), [1, 2]);
+    let after = base.csr_probe();
+    assert_eq!(after.served, before.served, "an unchanged list was stamped");
+    assert_eq!(after.dirty, before.dirty, "an unchanged list was dirtied");
+}
+
+/// A descent through a full list of protected edges leaves that list as it
+/// was: only the list one level down, which takes the edge, is stamped.
+#[test]
+fn a_descent_stamps_only_the_list_that_takes_the_edge() {
+    let g = graph(2, 64);
+    let leaves = g.max_connections_0;
+    let base = protected_star(&g, leaves);
+    let (child, full) = (leaves + 1, base.get_neighbors(0));
+    let before = base.csr_probe();
+
+    assert!(g.with_vectors_read(|vectors| g.link_protected(0, child, vectors, &base)));
+    assert_eq!(base.get_neighbors(0), full, "the descent changed the list");
+    let parent = base.anchor_of(child).expect("test: the child is anchored");
+    assert!((1..=leaves).contains(&parent), "no descent happened");
+    assert_eq!(base.get_neighbors(parent), [0, child]);
+    let after = base.csr_probe();
+    assert_eq!(
+        after.served,
+        before.served - 1,
+        "a descent stamped its list"
+    );
+    assert_eq!(after.dirty, before.dirty + 1, "a descent dirtied its list");
 }
