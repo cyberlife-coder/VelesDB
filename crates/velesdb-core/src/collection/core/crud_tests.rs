@@ -152,9 +152,12 @@ fn test_upsert_rejects_a_sparse_vector_with_unpaired_indices() {
     let dir = tempfile::tempdir().unwrap();
     let coll = Collection::create(dir.path().to_path_buf(), 4, DistanceMetric::Cosine).unwrap();
 
-    let unpaired: SparseVector =
-        serde_json::from_str(r#"{"indices":[1,2,3],"values":[0.5]}"#).unwrap();
-    assert_ne!(unpaired.indices.len(), unpaired.values.len(), "control");
+    // Deserialization refuses these arrays; the public fields still let a
+    // caller build them, so the upsert keeps its own check.
+    let unpaired = SparseVector {
+        indices: vec![1, 2, 3],
+        values: vec![0.5],
+    };
     let mut sv_map = BTreeMap::new();
     sv_map.insert(String::new(), unpaired);
     let point = Point::with_sparse(7, vec![0.1, 0.2, 0.3, 0.4], None, Some(sv_map));

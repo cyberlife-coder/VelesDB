@@ -1,6 +1,6 @@
 //! Core sparse vector types: `SparseVector`, `PostingEntry`, and `ScoredDoc`.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::cmp::Ordering;
 
 /// The canonical name used to identify the default (unnamed) sparse index.
@@ -17,12 +17,33 @@ pub const DEFAULT_SPARSE_INDEX_NAME: &str = "";
 /// - `indices` is sorted in ascending order with no duplicates.
 /// - Every corresponding `values` entry is nonzero.
 /// - `indices.len() == values.len()`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// [`Self::new`] and [`Self::try_from_parallel`] establish them, and
+/// deserialization runs `try_from_parallel`: unpaired arrays and non-finite
+/// weights are refused, unsorted or repeated indices and zero weights are
+/// normalized as `new` normalizes them. The fields stay public, so a value
+/// built field by field is checked again where it is stored
+/// ([`crate::validation::validate_sparse_vector_is_paired`]).
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SparseVector {
     /// Sorted unique dimension indices (ascending).
     pub indices: Vec<u32>,
     /// Weights corresponding to each index. Never zero.
     pub values: Vec<f32>,
+}
+
+/// The serialized shape of a [`SparseVector`], before it is checked.
+#[derive(Deserialize)]
+struct SparseVectorParts {
+    indices: Vec<u32>,
+    values: Vec<f32>,
+}
+
+impl<'de> Deserialize<'de> for SparseVector {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let parts = SparseVectorParts::deserialize(deserializer)?;
+        Self::try_from_parallel(&parts.indices, &parts.values).map_err(serde::de::Error::custom)
+    }
 }
 
 impl SparseVector {

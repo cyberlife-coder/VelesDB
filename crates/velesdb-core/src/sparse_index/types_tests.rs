@@ -117,3 +117,74 @@ fn test_sparse_vector_merge_cancellation() {
     assert_eq!(sv.indices, vec![2]);
     assert_eq!(sv.values, vec![3.0]);
 }
+
+// --- Deserialization goes through the validating constructor ---
+
+#[test]
+fn deserializing_unpaired_arrays_is_refused() {
+    let err = serde_json::from_str::<SparseVector>(r#"{"indices": [1, 2, 3], "values": [0.5]}"#)
+        .expect_err("three indices, one value");
+    assert!(
+        err.to_string()
+            .contains("sparse vector has 3 indices but 1 values"),
+        "{err}"
+    );
+}
+
+#[test]
+fn deserializing_normalizes_as_the_constructor_does() {
+    // Unsorted, a repeated index and a zero weight: the shape `new` sorts,
+    // sums and drops.
+    let sv: SparseVector = serde_json::from_str(
+        r#"{"indices": [9, 3, 5, 5, 7], "values": [1.0, 2.0, 0.25, 0.5, 0.0]}"#,
+    )
+    .expect("valid pairs");
+    assert_eq!(sv.indices, vec![3, 5, 9]);
+    assert_eq!(sv.values, vec![2.0, 0.75, 1.0]);
+}
+
+#[test]
+fn a_serialized_vector_reads_back_unchanged() {
+    let sv = SparseVector::new(vec![(4, 0.5), (1, -2.0)]);
+    let json = serde_json::to_string(&sv).expect("serialize");
+    let back: SparseVector = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(back, sv);
+}
+
+#[test]
+fn deserializing_an_infinite_weight_is_refused() {
+    // JSON cannot carry an infinite f32, so this goes through postcard, a
+    // binary format core already uses, which carries the value as given.
+    #[derive(serde::Serialize)]
+    struct Parts {
+        indices: Vec<u32>,
+        values: Vec<f32>,
+    }
+    let bytes = |weight: f32| {
+        postcard::to_allocvec(&Parts {
+            indices: vec![1],
+            values: vec![weight],
+        })
+        .expect("serialize")
+    };
+    let finite: SparseVector = postcard::from_bytes(&bytes(0.5)).expect("a finite weight");
+    assert_eq!(finite.values, vec![0.5]);
+    assert!(
+        postcard::from_bytes::<SparseVector>(&bytes(f32::INFINITY)).is_err(),
+        "an infinite weight is refused"
+    );
+}
+
+#[test]
+fn a_deserialized_point_carries_a_normalized_sparse_vector() {
+    // The input `Collection::upsert` used to store as given: a repeated
+    // index, an unsorted pair and a zero weight.
+    let point: crate::Point = serde_json::from_str(
+        r#"{"id": 1, "vector": [1.0],
+            "sparse_vector": {"indices": [5, 5, 9, 3], "values": [1.0, 1.0, 0.0, 2.0]}}"#,
+    )
+    .expect("a valid point");
+    let sparse = point.sparse_vectors.expect("a sparse vector");
+    assert_eq!(sparse[""].indices, vec![3, 5]);
+    assert_eq!(sparse[""].values, vec![2.0, 2.0]);
+}
