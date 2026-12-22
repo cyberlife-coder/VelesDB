@@ -7,27 +7,13 @@ use crate::types::{
     QueryErrorDetail, QueryErrorResponse, VelesqlErrorDetail, VelesqlErrorResponse,
 };
 
-/// Parse a VelesQL query string and run validation, returning an error response on failure.
+/// Parse a VelesQL query string, returning an error response on failure.
 ///
-/// The rows a statement may ask for (`V024`) are not the server's to
-/// refuse: the database bounds them itself — a `LIMIT` above
-/// `search.max_results` is its `VELES-027` however large, a page that holds
-/// rows past its deepest one its own `V024` — and every statement reaches it.
+/// Parsing alone: the database validates every statement it runs or plans,
+/// and [`velesql_execution_error`] answers its refusal.
 #[allow(clippy::result_large_err)]
-pub(crate) fn parse_and_validate(
-    query_str: &str,
-) -> Result<velesdb_core::velesql::Query, axum::response::Response> {
-    let parsed = velesql::Parser::parse(query_str).map_err(|e| velesql_parse_error(&e))?;
-    match velesql::QueryValidator::validate(&parsed) {
-        Err(e) if e.kind != velesql::ValidationErrorKind::LimitAboveCeiling => Err(velesql_error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "VELESQL_VALIDATION_ERROR",
-            &e.to_string(),
-            &e.suggestion,
-            None,
-        )),
-        _ => Ok(parsed),
-    }
+pub(crate) fn parse_statement(query_str: &str) -> Result<velesql::Query, axum::response::Response> {
+    velesql::Parser::parse(query_str).map_err(|e| velesql_parse_error(&e))
 }
 
 /// Build a VelesQL parse error response from a `ParseError`.
@@ -90,12 +76,13 @@ pub(crate) fn velesql_execution_status(error: &velesdb_core::Error) -> StatusCod
 
 /// Build the VelesQL error response for a statement that failed during
 /// execution, taking the status from [`velesql_execution_status`] and keeping
-/// the endpoint's `VELESQL_*` `code` — except for a `$name` the caller did
-/// not bind, or bound to a value its position cannot take
-/// ([`velesdb_core::Error::QueryParameter`], `VELES-038`): every endpoint
-/// answers that one `VELESQL_PARAMETER_ERROR`, naming the parameter in
-/// `details`, so a client tells it from a fault in the statement without
-/// reading the message.
+/// the endpoint's `VELESQL_*` `code` — except for two errors every endpoint
+/// answers alike, so a client tells them apart without reading the message:
+/// a `$name` the caller did not bind, or bound to a value its position
+/// cannot take ([`velesdb_core::Error::QueryParameter`], `VELES-038`), is
+/// `VELESQL_PARAMETER_ERROR`, naming the parameter in `details`; a statement
+/// the validator refuses ([`velesdb_core::Error::InvalidQuery`], `V0xx`) is
+/// `VELESQL_VALIDATION_ERROR`, with the validator's message and remedy.
 pub(crate) fn velesql_execution_error(
     error: &velesdb_core::Error,
     code: &str,
@@ -108,6 +95,15 @@ pub(crate) fn velesql_execution_error(
             &error.to_string(),
             "Bind every `$name` the statement references in `params`, with a value its position takes",
             Some(serde_json::json!({ "parameter": name })),
+        );
+    }
+    if let velesdb_core::Error::InvalidQuery(refusal) = error {
+        return velesql_error(
+            velesql_execution_status(error),
+            "VELESQL_VALIDATION_ERROR",
+            &refusal.to_string(),
+            &refusal.suggestion,
+            None,
         );
     }
     velesql_error(

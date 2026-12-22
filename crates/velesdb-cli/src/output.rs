@@ -178,7 +178,7 @@ fn core_exit_code(err: &velesdb_core::Error) -> i32 {
         | Error::EdgeNotFound(_)
         | Error::NodeNotFound(_) => 3,
         Error::Io(_) => 4,
-        Error::Query(_) | Error::QueryParameter { .. } => 5,
+        Error::Query(_) | Error::InvalidQuery(_) | Error::QueryParameter { .. } => 5,
         _ => 1,
     }
 }

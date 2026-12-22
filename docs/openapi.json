@@ -6183,7 +6183,7 @@
       },
       "ScrollRequest": {
         "type": "object",
-        "description": "`/points/scroll`'s request. Kept server-side, in place of core's\n`ScrollRequest` (whose `batch_size` defaults to 100), so that an omitted\n`batch_size` stays omitted: a default is not a request, and core pages\nwithin the ceiling when none is given\n(`SearchConfig::scroll_batch_size`). The wire body is unchanged.",
+        "description": "Request body for the scroll endpoint.",
         "properties": {
           "batch_size": {
             "type": [

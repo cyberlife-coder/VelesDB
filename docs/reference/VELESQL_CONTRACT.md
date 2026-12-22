@@ -255,7 +255,10 @@ binds to a value its position cannot take (`Error::QueryParameter`,
 VELES-038), answers `422` with `VELESQL_PARAMETER_ERROR` on every endpoint, in
 place of the endpoint's own code, and names the parameter in
 `details.parameter` (`{"parameter": "v"}`), so a client tells "supply the
-parameter" from "fix the statement" without reading the message. `WITH
+parameter" from "fix the statement" without reading the message. Likewise a
+statement the validator refuses (`Error::InvalidQuery`, any `V0XX`) answers
+`422` with `VELESQL_VALIDATION_ERROR` on every endpoint, the validator's
+remedy in `hint`. `WITH
 (timeout_ms = N)` can shorten the server's limit, never lengthen it, and `0`
 keeps it.
 

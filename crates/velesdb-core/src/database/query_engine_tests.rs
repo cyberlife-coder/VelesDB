@@ -81,18 +81,24 @@ fn test_execute_query_nonexistent_collection_returns_error() {
 }
 
 #[test]
-fn test_execute_query_validation_error_returns_query_error() {
+fn test_execute_query_validation_error_keeps_the_refusal() {
     let dir = tempdir().unwrap();
     let db = Database::open(dir.path()).unwrap();
     db.create_collection_typed("t", &crate::CollectionType::MetadataOnly)
         .unwrap();
     // Parses fine, but similarity() without a score context (no NEAR / similarity in WHERE)
-    // is rejected by QueryValidator -> execute_query maps it to Error::Query.
+    // is rejected by QueryValidator -> execute_query keeps its kind and remedy.
     let query = Parser::parse("SELECT similarity() FROM t WHERE name = 'x'").unwrap();
     let err = db
         .execute_query(&query, &std::collections::HashMap::new())
         .unwrap_err();
-    assert!(matches!(err, crate::Error::Query(_)));
+    let refusal = crate::velesql::QueryValidator::validate(&query).unwrap_err();
+    assert_eq!(err.code(), "VELES-010");
+    assert_eq!(
+        err.to_string(),
+        format!("[VELES-010] Query error: {refusal}")
+    );
+    assert!(matches!(err, crate::Error::InvalidQuery(kept) if kept == refusal));
 }
 
 // =========================================================================

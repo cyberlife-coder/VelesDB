@@ -1116,6 +1116,22 @@ fn scroll_request_cursor_accepts_number_id() {
     assert_eq!(req.cursor, Some(42));
 }
 
+/// A scroll body that names no page asks for none; one that names a page,
+/// however large, asks for it, so core can refuse it.
+#[test]
+fn scroll_request_tells_an_omitted_page_from_a_written_one() {
+    for (body, asked) in [
+        (json!({}), None),
+        (json!({ "batch_size": null }), None),
+        (json!({ "batch_size": 0 }), Some(0)),
+        (json!({ "batch_size": 50 }), Some(50)),
+        (json!({ "batch_size": u32::MAX }), Some(4_294_967_294)),
+    ] {
+        let req: ScrollRequest = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(req.page_size(), asked, "{body}");
+    }
+}
+
 /// `ScrollRequest::cursor` accepts null / absent (start from beginning).
 #[test]
 fn scroll_request_cursor_accepts_null() {

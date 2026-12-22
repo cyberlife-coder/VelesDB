@@ -19,7 +19,7 @@ use crate::AppState;
 use crate::handlers::helpers::run_blocking;
 use aggregation::execute_aggregation_query;
 use velesql_helpers::{
-    parse_and_validate, velesql_collection_not_found, velesql_error, velesql_execution_error,
+    parse_statement, velesql_collection_not_found, velesql_error, velesql_execution_error,
 };
 
 /// Returns `true` when the query should bypass collection resolution and go
@@ -80,7 +80,7 @@ pub async fn query(
     let start = std::time::Instant::now();
     state.operational_metrics.inc_queries();
 
-    let parsed = match parse_and_validate(&req.query) {
+    let parsed = match parse_statement(&req.query) {
         Ok(q) => q,
         Err(resp) => {
             state.operational_metrics.inc_errors();

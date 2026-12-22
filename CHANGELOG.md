@@ -35,8 +35,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checked first — the REST server included, which no longer refuses a
   `LIMIT` above 100,000 with the validator's `V024` (422
   `VELESQL_VALIDATION_ERROR`) before the database sees it, on `/query`,
-  `/aggregate` and `/query/explain`: the database answers, its `V024`
-  for a page past row 100,000 under the endpoint's own code. `/query`
+  `/aggregate` and `/query/explain`: the server parses a statement and
+  the database alone validates it. Every refusal of the validator, `V024`
+  included, is still a 422 `VELESQL_VALIDATION_ERROR` with its remedy as
+  the hint; a `MATCH` that names no collection, or a statement `/aggregate`
+  does not take, is refused for that first. In Rust such a refusal is the
+  new `Error::InvalidQuery`, which keeps the `ValidationError`; its message
+  and code (`VELES-010`) are those `Error::Query` gave it. `/query`
   runs `SELECT EDGES` as the read it is (core's `Query::read_limit`): its
   errors carry `VELESQL_EXECUTION_ERROR`, a write's
   `VELESQL_MUTATION_ERROR` before. An engine without a `Database` (a collection opened on

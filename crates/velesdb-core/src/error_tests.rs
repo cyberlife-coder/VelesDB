@@ -66,6 +66,7 @@ fn every_variant() -> Vec<Error> {
             name: "v".into(),
             reason: "not bound".into(),
         },
+        Error::InvalidQuery(crate::velesql::ValidationError::multiple_similarity("x")),
     ]
 }
 
@@ -113,6 +114,7 @@ fn variant_index(err: &Error) -> usize {
         Error::IncompatibleSchemaVersion { .. } => 35,
         Error::AccessDenied(_) => 36,
         Error::QueryParameter { .. } => 37,
+        Error::InvalidQuery(_) => 38,
     }
 }
 
@@ -124,12 +126,18 @@ fn test_every_variant_is_listed() {
         indices, expected,
         "every_variant lists each variant once, in order"
     );
-    assert_eq!(indices.len(), 38, "a variant is missing from every_variant");
+    assert_eq!(indices.len(), 39, "a variant is missing from every_variant");
 }
 
+/// One code per variant, `InvalidQuery` apart: it is a `Query` error whose
+/// validation refusal is kept typed, so it shares that variant's code.
 #[test]
 fn test_error_codes_are_unique() {
-    let codes: Vec<&str> = every_variant().iter().map(Error::code).collect();
+    let codes: Vec<&str> = every_variant()
+        .iter()
+        .filter(|err| !matches!(err, Error::InvalidQuery(_)))
+        .map(Error::code)
+        .collect();
 
     let mut unique_codes = codes.clone();
     unique_codes.sort_unstable();

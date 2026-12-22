@@ -331,8 +331,7 @@ pub struct ListIndexesResponse {
 /// (precision-safe) that keeps the cursor-specific "resume after" semantics
 /// rather than the generic point-ID description.
 #[cfg(feature = "openapi")]
-#[must_use]
-pub fn scroll_cursor_schema() -> utoipa::openapi::schema::OneOfBuilder {
+fn scroll_cursor_schema() -> utoipa::openapi::schema::OneOfBuilder {
     use utoipa::openapi::schema::{ObjectBuilder, Type};
     // `cursor` is `Option<u64>`: the deserializer accepts an integer, a
     // precision-safe string, or `null` (= start from the beginning). The
@@ -358,17 +357,45 @@ pub struct ScrollRequest {
     #[cfg_attr(feature = "openapi", schema(schema_with = scroll_cursor_schema))]
     pub cursor: Option<u64>,
     /// Points per batch: at least 1, at most the database's
-    /// `search.max_results` (core refuses a larger page). Default 100.
-    #[serde(default = "default_scroll_batch_size")]
+    /// `search.max_results` (core refuses a larger page). Omitted: 100, or
+    /// `search.max_results` when that is lower.
+    // Omitted is `u32::MAX`, which `page_size` reads back: the field is
+    // published as a `u32`.
+    #[serde(
+        default = "omitted_batch_size",
+        deserialize_with = "deserialize_batch_size"
+    )]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<u32>))]
     pub batch_size: u32,
     /// Optional filter expression.
     #[serde(default)]
     pub filter: Option<serde_json::Value>,
 }
 
-/// Default batch size for scroll requests.
-fn default_scroll_batch_size() -> u32 {
-    100
+impl ScrollRequest {
+    /// The page this request asks for, or `None` when it names none
+    /// (`batch_size` omitted, held as `u32::MAX`): what
+    /// [`SearchConfig::scroll_batch_size`](crate::config::SearchConfig::scroll_batch_size)
+    /// takes, a default being no request.
+    #[must_use]
+    pub fn page_size(&self) -> Option<usize> {
+        (self.batch_size != omitted_batch_size())
+            .then(|| usize::try_from(self.batch_size).unwrap_or(usize::MAX))
+    }
+}
+
+/// What `batch_size` holds when the body names none.
+const fn omitted_batch_size() -> u32 {
+    u32::MAX
+}
+
+/// A `batch_size` as written, one below [`omitted_batch_size`] at most: far
+/// above every ceiling, so it stays a request core refuses. `null` is omitted.
+fn deserialize_batch_size<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u32, D::Error> {
+    let written = Option::<u32>::deserialize(deserializer)?;
+    Ok(written.map_or_else(omitted_batch_size, |size| size.min(u32::MAX - 1)))
 }
 
 /// Response from the scroll endpoint.

@@ -239,15 +239,13 @@ impl Database {
         })
     }
 
-    /// [`Self::explain_analyze_query`] past its report: validation, the
-    /// plan, then the executed read.
+    /// [`Self::explain_analyze_query`] past its report: the plan, which
+    /// validates the statement, then the executed read.
     fn explain_analyze_unreported(
         &self,
         query: &Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<ExplainOutput> {
-        crate::velesql::QueryValidator::validate(query)?;
-
         // One memo for the plan read and the executed read: EXPLAIN ANALYZE
         // is a single statement, so each collection it reads is decided once
         // (issue #2588).

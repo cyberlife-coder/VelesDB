@@ -11,7 +11,7 @@ use crate::types::{
 use crate::AppState;
 
 use super::velesql_helpers::{
-    parse_and_validate, velesql_collection_not_found, velesql_execution_error,
+    parse_statement, velesql_collection_not_found, velesql_execution_error,
 };
 use velesdb_core::Error as CoreError;
 
@@ -37,7 +37,7 @@ pub async fn explain(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ExplainRequest>,
 ) -> impl IntoResponse {
-    let parsed = match parse_and_validate(&req.query) {
+    let parsed = match parse_statement(&req.query) {
         Ok(q) => q,
         Err(resp) => return resp,
     };

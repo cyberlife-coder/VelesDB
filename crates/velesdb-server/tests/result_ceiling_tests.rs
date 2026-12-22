@@ -163,26 +163,59 @@ async fn a_statement_limit_above_the_ceiling_is_the_databases_refusal_at_every_s
 
 /// `EXPLAIN` hands back a plan, never rows, so the ceiling does not measure
 /// it, with or without `analyze`; a `LIMIT` above what any engine returns is
-/// the database's own refusal, under the endpoint's code.
+/// a statement the database's validator refuses.
 #[tokio::test]
 async fn explain_answers_a_limit_as_the_database_does() {
     let (_dir, app) = ceiled_app(1000);
-    for (analyze, code) in [
-        (false, "VELESQL_EXPLAIN_ERROR"),
-        (true, "VELESQL_EXPLAIN_ANALYZE_ERROR"),
-    ] {
+    for analyze in [false, true] {
         let explain = |limit: u64| json!({"query": format!("SELECT * FROM c LIMIT {limit}"), "analyze": analyze});
         let (status, body) = post(&app, "/query/explain", explain(1001)).await;
         assert_eq!(status, StatusCode::OK, "analyze {analyze}: {body}");
         let (status, body) = post(&app, "/query/explain", explain(200_000)).await;
-        assert_eq!(
-            status,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "analyze {analyze}: {body}"
-        );
-        assert_eq!(body["error"]["code"], code, "analyze {analyze}: {body}");
-        let message = body["error"]["message"].as_str().unwrap_or_default();
-        assert!(message.contains("V024"), "analyze {analyze}: {body}");
+        assert_v024(&format!("analyze {analyze}"), status, &body);
+    }
+}
+
+/// `body` is the validator's `V024`, answered as every other `V0xx` is.
+fn assert_v024(context: &str, status: StatusCode, body: &Value) {
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{context}: {body}"
+    );
+    let error = &body["error"];
+    assert_eq!(
+        error["code"], "VELESQL_VALIDATION_ERROR",
+        "{context}: {body}"
+    );
+    let message = error["message"].as_str().unwrap_or_default();
+    assert!(message.starts_with("[V024]"), "{context}: {body}");
+    assert_ne!(error["hint"], "", "{context}: {body}");
+}
+
+/// A page that holds its rows past row 100,000 is refused as any statement
+/// the validator refuses, on every endpoint that runs one.
+#[tokio::test]
+async fn a_ranked_page_past_the_deepest_row_is_a_validation_error() {
+    let (_dir, app) = ceiled_app(1000);
+    let page = "LIMIT 10 OFFSET 99995";
+    for (uri, sql) in [
+        ("/query", format!("SELECT * FROM c ORDER BY n {page}")),
+        (
+            "/query",
+            format!("SELECT n, COUNT(*) FROM c GROUP BY n {page}"),
+        ),
+        (
+            "/aggregate",
+            format!("SELECT n, COUNT(*) FROM c GROUP BY n {page}"),
+        ),
+        (
+            "/query/explain",
+            format!("SELECT * FROM c ORDER BY n {page}"),
+        ),
+    ] {
+        let (status, body) = post(&app, uri, json!({ "query": sql })).await;
+        assert_v024(&format!("{uri} {sql}"), status, &body);
     }
 }
 

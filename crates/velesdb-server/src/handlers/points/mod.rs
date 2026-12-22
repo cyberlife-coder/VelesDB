@@ -320,10 +320,7 @@ pub async fn scroll_points(
         Err(resp) => return resp,
     };
 
-    let requested = req
-        .batch_size
-        .map(|size| usize::try_from(size).unwrap_or(usize::MAX));
-    let batch_size = state.db.config().search.scroll_batch_size(requested);
+    let batch_size = state.db.config().search.scroll_batch_size(req.page_size());
     let cursor = req.cursor;
 
     // The read gate and scroll_batch (storage reads) are blocking.
