@@ -472,7 +472,7 @@ class WorkspaceVersionTests(unittest.TestCase):
 
 
 class RealRegistryExecutableClaimsTests(unittest.TestCase):
-    """Integration tests against the real docs/reference/promise-contract.json."""
+    """Integration tests against the repository and its docs/reference/promise-contract.json."""
 
     def test_real_registry_executable_claims_all_pass_right_now(self) -> None:
         """Every claim currently marked executable in the real registry must
@@ -489,6 +489,14 @@ class RealRegistryExecutableClaimsTests(unittest.TestCase):
             len(executed), 0, "expected at least one claim to be marked executable"
         )
         self.assertEqual(failures, [], f"real executable claims failing: {failures}")
+
+    def test_the_gates_that_need_no_network_pass_on_the_repository(self) -> None:
+        """Only the release-asset gate reaches the network. The others are held
+        here too, so a page reworded away from its claim fails before a push.
+        """
+        for gate in (cpc.check_registry, cpc.check_capacity_mode_overclaim, cpc.check_mcpb_release_links):
+            with self.subTest(gate=gate.__name__):
+                self.assertEqual(gate(cpc.ROOT), [])
 
     def test_real_registry_has_both_executable_and_documentary_claims(self) -> None:
         import json
