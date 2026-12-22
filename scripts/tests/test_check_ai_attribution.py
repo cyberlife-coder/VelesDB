@@ -333,10 +333,10 @@ class SurfaceLabelTests(unittest.TestCase):
 class RemedyTests(unittest.TestCase):
     """The remedy must be sufficient, not merely correct.
 
-    Telling an author to edit the body is true and incomplete: the edit
-    re-runs this guard (`pr-governance` carries no retarget guard) but not
-    `CI Success`, which is skipped on `edited` and keeps the failing
-    conclusion. Three pull requests in a row looped on that gap.
+    Telling an author to edit the body is true and incomplete: the run the
+    edit starts only repeats the verdict of the run that did the work, so
+    `CI Success` keeps the failing conclusion until that one is run again.
+    Three pull requests in a row looped on that gap.
     """
 
     def _stderr(self, surface: str) -> str:
@@ -355,17 +355,17 @@ class RemedyTests(unittest.TestCase):
             finally:
                 sys.stdout, sys.stderr = out, err
 
-    def test_a_pull_request_surface_is_told_to_push(self) -> None:
+    def test_a_pull_request_surface_is_told_to_re_run_the_failed_jobs(self) -> None:
         for surface in ("pull request title", "pull request body"):
             with self.subTest(surface=surface):
                 message = self._stderr(surface)
-                self.assertIn("PUSH", message)
+                self.assertIn("re-run the failed jobs", message)
                 self.assertIn("CI Success", message)
 
     def test_a_non_pull_request_surface_is_not(self) -> None:
-        """The push half is specific to the required-chain gap, not general.
+        """The re-run half is specific to the required-chain gap, not general.
 
-        Asserting only that "PUSH" is absent passed on an EMPTY stderr, so a
+        Asserting only that it is absent passed on an EMPTY stderr, so a
         change that stopped auditing the issue surface altogether would have
         left this green (#2246, P2-c). The refusal itself is required first.
         """
@@ -376,9 +376,9 @@ class RemedyTests(unittest.TestCase):
             "Edit the issue",
             message,
             "the issue surface must still be refused -- and told how to fix it -- "
-            "before the absence of the push step means anything",
+            "before the absence of the re-run step means anything",
         )
-        self.assertNotIn("PUSH", message)
+        self.assertNotIn("re-run", message)
 
 
 class SingleSourceTests(unittest.TestCase):

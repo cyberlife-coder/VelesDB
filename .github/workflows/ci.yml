@@ -2968,7 +2968,8 @@ jobs:
   #
   # `permissions:` is explicit because a called workflow cannot exceed its
   # caller: ci.yml grants `contents: read` at the top level, and
-  # pr-governance.yml declares `pull-requests: read` too.
+  # pr-governance.yml needs `pull-requests: read` too, to read the title and
+  # body as they are when it runs.
   #
   # Deliberately carries NO retarget guard, for the same class of reason
   # mcp-doc-contract does not: the guard admits `edited` only when the base
