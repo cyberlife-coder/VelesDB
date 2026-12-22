@@ -2707,6 +2707,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   any, and the two edge reads ask first. Collection names stay listable
   without the gate (`SHOW COLLECTIONS`, `listCollections`).
 
+- **es-toolkit and semver patched in the Node binding's lockfile** (deps,
+  2026-12-22). The `npm advisories (crates/velesdb-node)` job failed on every
+  pull request: `es-toolkit 1.49.0` compiles attacker-controlled `template`
+  options into code (GHSA-mc5p-3gj7-h877, high). `semver 7.8.5` can be slow on
+  a crafted range (GHSA-rfgr-cjwv-66j6, moderate). Both come with
+  `@napi-rs/cli`, the build tool; the published package does not hold them.
+  Lockfile-only bump to es-toolkit 1.54.0 and semver 7.8.6.
+
 - **serde_json patched for three RustSec advisories** (deps, 2026-12-12).
   The Security Audit job failed on every pull request: `serde_json 1.0.154`
   deserializes a `RawValue` from a map without validating the JSON
