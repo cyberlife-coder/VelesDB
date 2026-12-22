@@ -371,3 +371,28 @@ fn only_a_bare_or_grouped_near_is_an_unfiltered_native_prefix() {
         assert_eq!(extracted.is_unfiltered_near(), pure, "{predicate}");
     }
 }
+
+/// The rows `sql` fetches as an unordered page: its `OFFSET + LIMIT`.
+fn page_fetch(sql: &str) -> usize {
+    let query = Parser::parse(sql).expect("test: parse");
+    crate::collection::Collection::compute_fetch_limit(&query.select).1
+}
+
+/// A scan reads its page however deep; a page that holds its rows reads down
+/// to row 100 000, the deepest validation admits.
+#[test]
+fn a_page_fetch_is_its_offset_plus_its_limit_uncut() {
+    assert_eq!(page_fetch("SELECT * FROM c LIMIT 10 OFFSET 99995"), 100_005);
+    assert_eq!(
+        page_fetch("SELECT * FROM c ORDER BY n LIMIT 10 OFFSET 99990"),
+        100_000
+    );
+}
+
+/// Validation refuses a deeper one (`V024`), so none reaches the fetch.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "validation refuses a materialised page past row 100000")]
+fn a_materialised_page_past_the_deepest_row_never_reaches_the_fetch() {
+    page_fetch("SELECT * FROM c ORDER BY n LIMIT 10 OFFSET 99995");
+}

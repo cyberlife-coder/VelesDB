@@ -116,9 +116,10 @@ impl Collection {
     /// without an explicit LIMIT clause the engine default
     /// [`DEFAULT_SELECT_LIMIT`](crate::velesql::DEFAULT_SELECT_LIMIT) applies.
     /// `fetch_limit` adds the OFFSET so that post-processing can skip rows and still
-    /// return `limit` results: at most [`MAX_LIMIT`] for a page that
-    /// [materialises](crate::velesql::SelectStatement::page_materialises),
-    /// which validation refuses deeper; a scan reads its page however deep.
+    /// return `limit` results. A page that
+    /// [materialises](crate::velesql::SelectStatement::page_materialises)
+    /// reads at most [`MAX_LIMIT`] rows, validation having refused a deeper
+    /// one (`V024`); a scan reads its page however deep.
     pub(super) fn compute_fetch_limit(stmt: &crate::velesql::SelectStatement) -> (usize, usize) {
         let limit = usize::try_from(stmt.limit.unwrap_or(crate::velesql::DEFAULT_SELECT_LIMIT))
             .unwrap_or(MAX_LIMIT)
@@ -127,9 +128,10 @@ impl Collection {
             .offset
             .map_or(0, |o| usize::try_from(o).unwrap_or(usize::MAX));
         let fetch_limit = limit.saturating_add(offset_val);
-        if stmt.page_materialises() {
-            return (limit, fetch_limit.min(MAX_LIMIT));
-        }
+        debug_assert!(
+            fetch_limit <= MAX_LIMIT || !stmt.page_materialises(),
+            "validation refuses a materialised page past row {MAX_LIMIT}: {fetch_limit}"
+        );
         (limit, fetch_limit)
     }
 
