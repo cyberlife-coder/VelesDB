@@ -159,6 +159,21 @@ class WhatTheRegistrysUndoLeftIsKept(_Undone):
         self.assertEqual(_named(line, "left behind"), set(map(str, left)))
         self.assertEqual(_named(line, "missing"), {str(self.tree)})
 
+    def test_when_nothing_is_left_and_the_backup_is_gone(self) -> None:
+        """What was moved away was removed there (by another program): it is
+        named missing, and the client left part way, with nothing to name left."""
+        self.reinstall()
+
+        def replace(src: Path, dst: Path):
+            if ".kept-" in src.name:
+                src.unlink()
+            return KeyboardInterrupt() if dst == self.registry else None
+
+        with _failing(replace=replace):
+            line = self.interrupted(*CODEX)
+
+        self.assertEqual(line, f"interrupted; left part way: codex (missing: {self.backup})")
+
     def test_when_a_ctrl_c_started_it_and_a_step_failed(self) -> None:
         self.reinstall()
 

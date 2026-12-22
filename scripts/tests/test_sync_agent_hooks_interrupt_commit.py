@@ -29,6 +29,7 @@ from unittest import mock
 
 from scripts.tests.test_sync_agent_hooks_interrupt import _environment
 from scripts.tests.test_sync_agent_hooks_rollback import FOREIGN, SCRIPT, _broken, _failing, _Run
+from scripts.tests.test_sync_agent_hooks_wait import _needs_flock
 
 CODEX = ("--install", "--client", "codex")
 
@@ -68,10 +69,10 @@ def _saying(prefix: str, nth: int = 1):
 
 class _Interrupted(_Run):
     def interrupted(self, *argv: str) -> str:
-        """The line `main(ARGV)` ends with on the Ctrl-C it must raise."""
+        """The line `main(ARGV)` ends with on the Ctrl-C it must raise, as `as_command` says it."""
         with self.assertRaises(KeyboardInterrupt) as raised:
             self.main(*argv)
-        return raised.exception.line
+        return getattr(raised.exception, "line", None) or "interrupted; nothing changed"
 
     def previous(self) -> "list[Path]":
         return sorted(self.tree.parent.glob(".velesdb-memory.previous-*"))
@@ -118,6 +119,21 @@ class AnInstallPastItsCommitPointIsDone(_Interrupted):
 
         self.assertEqual(line, "interrupted; installed: claude, codex; not attempted: windsurf, devin")
 
+    def test_a_dry_run_interrupted_on_a_later_client_installed_none(self) -> None:
+        with _saying("codex:"):
+            line = self.interrupted("--install", "--client", "all", "--dry-run")
+
+        self.assertEqual(line, "interrupted; nothing changed")
+
+    def test_a_failure_s_report_interrupted_still_says_what_it_left(self) -> None:
+        def replace(src: Path, dst: Path):
+            return _broken("registry") if dst == self.registry else None
+
+        with _failing(replace=replace), _removing(".staging-", lambda: _broken("staging")), _saying("--install"):
+            line = self.interrupted(*CODEX)
+
+        self.assertRegex(line, r"^interrupted; left part way: codex \(left behind: .*\.staging-\d+")
+
 
 class AnUninstallPastItsRegistryWriteIsLeftPartWay(_Interrupted):
     def setUp(self) -> None:
@@ -142,6 +158,62 @@ class AnUninstallPastItsRegistryWriteIsLeftPartWay(_Interrupted):
 
         self.assertEqual(line, "interrupted; uninstalled: codex")
         self.assertFalse((self.tree / "session-start.sh").exists())
+
+
+class ACtrlCWhileTheLockIsReleasedSaysWhatWasDone(_Interrupted):
+    def released(self, *argv: str, directory: "Path | None" = None, **failing) -> str:
+        """The line ARGV ends with on a Ctrl-C as its lock on DIRECTORY (HOME) is released."""
+        _needs_flock(self)
+        locked, real = os.stat(directory or self.home).st_ino, os.close
+
+        def close(descriptor: int) -> None:
+            releasing = os.fstat(descriptor).st_ino == locked
+            real(descriptor)
+            if releasing:
+                raise KeyboardInterrupt
+
+        with _failing(**failing), mock.patch("os.close", close):
+            return self.interrupted(*argv)
+
+    def test_by_an_install_and_an_uninstall(self) -> None:
+        self.assertEqual(self.released(*CODEX), "interrupted; installed: codex")
+        self.assertInstalled()
+        self.assertEqual(self.released("--install", "--client", "all"),
+                         "interrupted; installed: claude, codex, windsurf, devin")
+        self.assertEqual(self.released("--uninstall", "--client", "codex"), "interrupted; uninstalled: codex")
+
+    def test_by_a_stage(self) -> None:
+        out = self.home / "staged"
+        out.mkdir()
+        self.assertEqual(self.released("--stage", str(out), "--client", "codex", directory=out),
+                         "interrupted; staged: codex")
+
+    def test_by_a_run_that_writes_nothing(self) -> None:
+        for argv in (("--check", "--client", "codex"), (*CODEX, "--dry-run"), ("--uninstall", "--client", "all", "--dry-run")):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.released(*argv), "interrupted; nothing changed")
+
+    def test_by_a_run_that_refused(self) -> None:
+        self.registry.parent.mkdir()
+        self.registry.write_text("not json", encoding="utf-8")
+        self.assertEqual(self.released(*CODEX), "interrupted; nothing changed")
+
+    def test_by_a_run_that_failed_or_was_interrupted_and_left_something(self) -> None:
+        self.assertEqual(self.main(*CODEX)[0], 0)
+        for error in (_broken, lambda _step: KeyboardInterrupt()):
+
+            def replace(src: Path, dst: Path, error=error):
+                if dst == self.registry:
+                    return error("registry")
+                return _broken("restore") if ".previous-" in src.name else None
+
+            with self.subTest(error=error("registry")):
+                line = self.released(*CODEX, replace=replace)
+                previous = self.previous()[0]
+                self.assertIn("interrupted; left part way: codex (left behind: ", line)
+                self.assertIn(str(previous), line)
+                shutil.rmtree(self.tree, ignore_errors=True)
+                os.replace(previous, self.tree)
 
 
 class AStagePastItsCommitPointIsDone(_Interrupted):

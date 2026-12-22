@@ -54,6 +54,11 @@ class WriteFailed(Exception):
         self.restores = tuple(restores)
         self.unchanged = unchanged
 
+    @property
+    def standing(self) -> str:
+        """Where the write left its client, as `Interrupted.standing` says it."""
+        return "unchanged" if self.unchanged else "undone" if self.undone else "left"
+
 
 class Interrupted(KeyboardInterrupt):
     """Ctrl-C, and where it left the client it landed on (`standing`: one of

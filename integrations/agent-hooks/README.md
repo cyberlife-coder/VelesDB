@@ -168,9 +168,12 @@ it. No shell is parsed: an edited command (an option added, `~` or, but in
 Devin's form, `$HOME` for the home directory, a second command, a heredoc, a
 line continuation) is not ours, and both leave it in place, an install adding
 its own entry beside it. Such a handler *names the tree* if and only if its
-command holds, quotes aside, the path of that client's hook tree (absolute, or
-from the home directory as `~`, `$HOME` or `${HOME}`), starting and ending
-where a path does (no letter, digit or one of `_.+~@%-` beside it): `/backup/Users/you/.claude/hooks/velesdb-memory`,
+command holds, quotes aside and with or without its backslashes, the path of
+that client's hook tree (absolute, from the home directory as `~`, `$HOME` or
+`${HOME}`, or, when it is set and the tree is under it, from `$CODEX_HOME` or
+`$DEVIN_CONFIG_HOME`, in braces or not), starting and ending where a path does
+(no letter, digit or one of `_.+~@%-` beside it, no `}` before it):
+`/backup/Users/you/.claude/hooks/velesdb-memory`, `${ROOT}/Users/you/…`,
 `…/velesdb-memory-old`, another client's tree and a project's own copy are
 other paths. Every mode names each one that does (`left a handler under Stop in
 <registry>: it names <tree>, and is not a command this installer writes`;

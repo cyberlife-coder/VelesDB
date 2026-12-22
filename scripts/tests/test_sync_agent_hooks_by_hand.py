@@ -203,13 +203,13 @@ class AHandlerThatIsNotOursIsNamed(_Written):
         return (f"  {verb} a handler under Stop in {self.registry}: it names {self.tree}, "
                 "and is not a command this installer writes\n")
 
-    def checked(self, command: str) -> "tuple[bool, int]":
+    def checked(self, command: str, client: str = "codex") -> "tuple[bool, int]":
         """Whether `--check` names COMMAND's handler, and what `--strict` exits with."""
         before = self.registry.read_bytes()
         self.add(command)
-        code, out, err = self.main("--check", "--client", "codex")
+        code, out, err = self.main("--check", "--client", client)
         self.assertEqual(code, 0, out + err)
-        strict, strict_out, strict_err = self.main("--check", "--strict", "--client", "codex")
+        strict, strict_out, strict_err = self.main("--check", "--strict", "--client", client)
         self.registry.write_bytes(before)
         named = self.line("found") in out
         self.assertEqual(self.line("found") in strict_out, named)
@@ -234,11 +234,34 @@ class AHandlerThatIsNotOursIsNamed(_Written):
             "bash /opt/team/hooks/velesdb-memory/stop.sh", "bash {home}/.claude/hooks/velesdb-memory/stop.sh",
             'bash "$CLAUDE_PROJECT_DIR/.codex/hooks/velesdb-memory/stop.sh"', "bash /mnt/backup{tree}/stop.sh",
             "bash {tree}-old/stop.sh", "bash {tree}.bak/stop.sh", "bash {tree}2/stop.sh", "bash ~/{below}-old/stop.sh",
-            "bash $HOME/work/{below}/stop.sh",
+            "bash $HOME/work/{below}/stop.sh", 'bash "${{ROOT}}{tree}/stop.sh"', "bash ${{ROOT}}/{below}/stop.sh",
+            "bash {tree}~/stop.sh", "bash {tree}+x/stop.sh", "bash {tree}@2/stop.sh", "bash {tree}%/stop.sh",
+            "bash $CODEX_HOME/hooks/velesdb-memory/stop.sh",
         ):
             command = command.format(tree=self.tree, below=self.tree.relative_to(self.home), home=self.home)
             with self.subTest(command=command):
                 self.assertEqual(self.checked(command), (False, 0))
+
+    def test_whatever_a_shell_escapes_in_its_path(self) -> None:
+        for name in ("two words", "it's", "$USER", "a;b"):
+            self.home = self.at_home(name)
+            self.assertEqual(self.main("--install", "--client", "codex")[0], 0)
+            self.tree = _registry().hooks_target("codex")
+            self.registry = _registry().settings_path("codex")
+            escaped = re.sub(r"([^\w/.-])", r"\\\1", str(self.tree))
+            for command in (f"bash {escaped}/stop.sh", f'bash -x "{self.tree}/stop.sh"', "bash -x "
+                            + shlex.quote(f"{self.tree}/stop.sh")):
+                with self.subTest(command=command):
+                    self.assertEqual(self.checked(command), (True, 1))
+            self.assertEqual(self.checked(f"bash /mnt{escaped}/stop.sh"), (False, 0))
+
+    def test_a_handler_that_runs_no_command_names_none(self) -> None:
+        document = json.loads(self.registry.read_text(encoding="utf-8"))
+        document["hooks"]["Stop"][0]["hooks"].append({"type": "prompt", "prompt": f"read {self.tree}/LOCAL.md"})
+        self.registry.write_text(json.dumps(document), encoding="utf-8")
+
+        code, out, err = self.main("--check", "--strict", "--client", "codex")
+        self.assertEqual((code, self.line("found") in out), (0, False), out + err)
 
     def test_a_tree_moved_by_codex_home_is_the_one_named(self) -> None:
         elsewhere = self.home / "elsewhere"
@@ -248,6 +271,19 @@ class AHandlerThatIsNotOursIsNamed(_Written):
             self.tree = elsewhere / "hooks" / "velesdb-memory"
             self.assertEqual(self.checked(f"bash -x {here}/stop.sh"), (False, 0))
             self.assertEqual(self.checked("bash ~/elsewhere/hooks/velesdb-memory/stop.sh"), (True, 1))
+            self.assertEqual(self.checked("bash $DEVIN_CONFIG_HOME/hooks/velesdb-memory/stop.sh"), (False, 0))
+
+    def test_a_tree_moved_by_its_variable_is_named_by_it(self) -> None:
+        for client, variable, registry in (("codex", "CODEX_HOME", "hooks.json"),
+                                           ("devin", "DEVIN_CONFIG_HOME", "config.json")):
+            root = self.home / f"moved-{client}"
+            with mock.patch.dict(os.environ, {variable: str(root)}):
+                self.assertEqual(self.main("--install", "--client", client)[0], 0)
+                self.tree, self.registry = root / "hooks" / "velesdb-memory", root / registry
+                for form in ('bash "${}/hooks/velesdb-memory/stop.sh"', "bash ${{{}}}/hooks/velesdb-memory/stop.sh"):
+                    command = form.format(variable)
+                    with self.subTest(command=command):
+                        self.assertEqual(self.checked(command, client), (True, 1))
 
     def test_a_windows_tree_is_named_with_either_separator(self) -> None:
         names_tree = sys.modules["agent_hooks_commands"].names_tree

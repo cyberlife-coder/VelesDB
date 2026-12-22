@@ -690,7 +690,7 @@ def _standings(labels: "tuple[str, ...]", clients: "tuple[str, ...]", index: int
     """Where each client stands, one line per label, the failed one's
     leftovers named with it."""
     done, undone, unchanged, left, unreached = labels
-    stood = unchanged if failed.unchanged else undone if failed.undone else left
+    stood = {"undone": undone, "unchanged": unchanged, "left": left}[failed.standing]
     standing = {}
     for label, names in ((done, clients[:index]), (stood, [_named_with_leftovers(clients[index], failed)]),
                          (unreached, clients[index + 1:])):
@@ -760,26 +760,28 @@ def staged_when_interrupted(clients: "tuple[str, ...]") -> Iterator[None]:
         raise Interrupted("done", interrupt.leftovers, line=line) from None
 
 
-def interrupted_line(mode: str, clients: "tuple[str, ...]", done: int, interrupt: BaseException) -> str:
+def interrupted_line(mode: str, clients: "tuple[str, ...]", done: int, stop: BaseException) -> str:
     """The one line a Ctrl-C ends a run with: what is left as it was found
     is "nothing changed"; otherwise where each client stands, by the
-    outcomes of `STOPPED` (the one interrupted named with what it left)."""
+    outcomes of `STOPPED`, the one STOP (the Ctrl-C, or the `WriteFailed`
+    before it) landed on named with what it left. MODE is "check" for a
+    run that writes nothing."""
     labels = dict(zip(("done", "undone", "unchanged", "left", "unreached"), STOPPED[mode]))
-    standing = getattr(interrupt, "standing", "unchanged")
+    standing = getattr(stop, "standing", "unchanged")
     if mode == "check" or (not done and standing == "unchanged"):
         return "interrupted; nothing changed"
     stood = {}
-    for label, names in ((labels["done"], clients[:done]), (labels[standing], _interrupted(clients, done, interrupt)),
+    for label, names in ((labels["done"], clients[:done]), (labels[standing], _stopped_on(clients, done, stop)),
                          (labels["unreached"], clients[done + 1:])):
         stood.setdefault(label, []).extend(names)
     return "interrupted; " + "; ".join(f"{label}: {', '.join(names)}" for label, names in stood.items() if names)
 
 
-def _interrupted(clients: "tuple[str, ...]", done: int, interrupt: BaseException) -> "list[str]":
-    """The client the interrupt landed on, with what it left; none past the last."""
+def _stopped_on(clients: "tuple[str, ...]", done: int, stop: BaseException) -> "list[str]":
+    """The client STOP landed on, with what it left; none past the last."""
     if done >= len(clients):
         return []
-    named = (("left behind", getattr(interrupt, "leftovers", ())), ("missing", getattr(interrupt, "missing", ())))
+    named = (("left behind", getattr(stop, "leftovers", ())), ("missing", getattr(stop, "missing", ())))
     parts = [f"{label}: {', '.join(str(path) for path in paths)}" for label, paths in named if paths]
     return [f"{clients[done]} ({'; '.join(parts)})" if parts else clients[done]]
 

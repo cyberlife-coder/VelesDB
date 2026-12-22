@@ -3070,9 +3070,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     under …`); `--check --strict` now fails on it (`a handler under Stop
     names the installed hook tree and is not ours: an install leaves it,
     remove it by hand`). A handler names the tree if and only if its
-    command holds, quotes aside, the path of that client's tree (absolute,
-    or from the home directory as `~`, `$HOME` or `${HOME}`), starting and
-    ending where a path does. Every
+    command holds, quotes aside and with or without its backslashes, the
+    path of that client's tree (absolute, from the home directory as `~`,
+    `$HOME` or `${HOME}`, or from `$CODEX_HOME` or `$DEVIN_CONFIG_HOME`
+    when set), starting and ending where a path does. Every
     command an installer writes is
     read back as ours whatever HOME holds (`$USER`, `${HOME}`, `~`, a
     backslash, a quote, a space, `;`, `*`, `é`, a leading `-`, a backtick,
@@ -3130,7 +3131,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     nothing changed`. Once it stands, a Ctrl-C as the rename completes, in
     the registry's symbolic-link check that follows it, while the
     replaced tree (`.previous-<pid>`) or the registry backup set aside
-    (`.kept-`) is removed, or while the run reports, says the client is
+    (`.kept-`) is removed, while the run reports, or while it releases
+    its lock, says the client is
     done and names every path left (`interrupted; installed: codex`, or
     `interrupted; installed: codex (left behind: <path>)`; `interrupted;
     staged: claude, codex, windsurf, devin; left behind:

@@ -57,6 +57,9 @@ _BARE = re.compile(r"[\w@%+=:,./-]+")
 #: part of another path.
 _NAME = r"[\w.+~@%-]"
 
+#: The variables that move a client's root (`agent_hooks_registry.client_root`).
+ROOT_VARIABLES = ("CODEX_HOME", "DEVIN_CONFIG_HOME")
+
 
 def written_command(tree: Path, script: str) -> str:
     """The command the installer writes for SCRIPT, a file directly in TREE."""
@@ -107,17 +110,26 @@ def documented_script(command: object, tree: Path, scripts: "Iterable[str]") -> 
 
 
 def names_tree(command: object, tree: Path) -> bool:
-    """Whether COMMAND names TREE: it holds, quotes aside, the path of TREE
-    (absolute, or from the home directory as `~`, `$HOME` or `${HOME}`),
-    starting and ending where a path does (no `_NAME` on either side)."""
-    if not isinstance(command, str):
-        return False
-    spellings, home = [str(tree), tree.as_posix()], Path.home()
-    if home in tree.parents:
-        spellings += [f"{start}/{tree.relative_to(home).as_posix()}" for start in ("~", "$HOME", "${HOME}")]
-    paths = "|".join(re.escape(_unquoted(spelling)) for spelling in spellings)
-    return re.search(rf"(?<!{_NAME})(?:{paths})(?!{_NAME})", _unquoted(command)) is not None
+    """Whether COMMAND names TREE: it holds, quotes aside and with or
+    without its backslashes, a spelling of TREE's path (`_spellings`) that
+    starts and ends where a path does (no `_NAME` on either side, and no
+    `}` before it: `${ROOT}/a` is not `/a`)."""
+    return isinstance(command, str) and any(_holds(command, _spellings(tree), aside) for aside in ("'\"", "'\"\\"))
 
 
-def _unquoted(text: str) -> str:
-    return text.replace("'", "").replace('"', "")
+def _spellings(tree: Path) -> "list[str]":
+    """TREE's path: absolute, or from the home directory (`~`, `$HOME`) or
+    the directory a client's variable (`ROOT_VARIABLES`) is set to, a
+    variable's name in braces or not."""
+    starts = {"~": Path.home(), "$HOME": Path.home(), "${HOME}": Path.home()}
+    for name in filter(os.environ.get, ROOT_VARIABLES):
+        starts[f"${name}"] = starts[f"${{{name}}}"] = Path(os.environ[name]).expanduser()
+    below = [f"{start}/{tree.relative_to(root).as_posix()}" for start, root in starts.items() if root in tree.parents]
+    return [str(tree), tree.as_posix(), *below]
+
+
+def _holds(command: str, paths: "list[str]", aside: str) -> bool:
+    """Whether COMMAND holds one of PATHS whole, the characters ASIDE dropped from both."""
+    drop = str.maketrans("", "", aside)
+    spelled = "|".join(re.escape(path.translate(drop)) for path in paths)
+    return re.search(rf"(?<!}})(?<!{_NAME})(?:{spelled})(?!{_NAME})", command.translate(drop)) is not None

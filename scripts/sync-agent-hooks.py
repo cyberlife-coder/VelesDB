@@ -34,9 +34,11 @@ touches exactly the entries that are ours: a hook command is ours if and only
 if it is byte-identical to a command an installer wrote, or a release's
 by-hand instructions gave, for a file directly in the installed hook tree. Any
 other handler stays in place. One names the tree if and only if its command
-holds, quotes aside, the path of that client's tree (absolute, or from the home
-directory as `~`, `$HOME` or `${HOME}`), starting and ending where a path does:
-every mode names each such handler, and `--check --strict` fails on it.
+holds, quotes aside and with or without its backslashes, the path of that
+client's tree (absolute, from the home directory as `~`, `$HOME` or `${HOME}`,
+or from `$CODEX_HOME` or `$DEVIN_CONFIG_HOME` when set), starting and ending
+where a path does: every mode names each such handler, and `--check --strict`
+fails on it.
 
 The merge works at HOOK granularity, never at group granularity: on a real
 machine `SessionStart` held a foreign hook and ours in the SAME group, so
@@ -811,39 +813,46 @@ def main(argv: "list[str] | None" = None, on_wait: "Callable[[str], None]" = say
     args = parse_arguments(argv)
     if args.mode == "stage":
         return run_stage(args.stage, chosen_clients(args.client, "all"), args.dry_run)
-    clients = chosen_clients(args.client, "claude")
-    with held(lock_directories(clients), exclusive=args.mode != "check", on_wait=on_wait):
-        return _run_clients(args, clients)
+    return _run_clients(args, chosen_clients(args.client, "claude"), on_wait)
 
 
-def _run_clients(args: argparse.Namespace, clients: "tuple[str, ...]") -> int:
-    """Refuse, or run the mode on each of CLIENTS until one fails; a Ctrl-C
-    is raised as an `Interrupted` that says where each client stands."""
-    refused = check_refusals(clients) if args.mode == "check" else write_refusals(clients, args.mode == "install")
-    if refused:
-        return 1
+def _run_clients(args: argparse.Namespace, clients: "tuple[str, ...]", on_wait: "Callable[[str], None]") -> int:
+    """Refuse, or run the mode on each of CLIENTS until one fails, under the
+    lock; a Ctrl-C, until the lock is released, is raised as an
+    `Interrupted` that says where each client stands."""
     results: "list[int]" = []
+    stops: "list[BaseException]" = []
     try:
-        return _each_client(args, clients, results)
+        with held(lock_directories(clients), exclusive=args.mode != "check", on_wait=on_wait):
+            return 1 if _refused(args, clients) else _each_client(args, clients, results, stops)
     except KeyboardInterrupt as interrupt:
-        raise Interrupted(line=interrupted_line(args.mode, clients, len(results), interrupt)) from None
+        mode = "check" if args.dry_run else args.mode
+        raise Interrupted(line=interrupted_line(mode, clients, len(results), [*stops, interrupt][0])) from None
 
 
-def _each_client(args: argparse.Namespace, clients: "tuple[str, ...]", results: "list[int]") -> int:
-    """Run the mode on each of CLIENTS until one fails, each result added to RESULTS."""
+def _refused(args: argparse.Namespace, clients: "tuple[str, ...]") -> "list[str]":
+    return check_refusals(clients) if args.mode == "check" else write_refusals(clients, args.mode == "install")
+
+
+def _each_client(
+    args: argparse.Namespace, clients: "tuple[str, ...]", results: "list[int]", stops: "list[BaseException]"
+) -> int:
+    """Run the mode on each of CLIENTS until one fails, each result added to
+    RESULTS; what stops it on one, a failure or a Ctrl-C, is added to STOPS."""
     for index, client in enumerate(clients):
         if len(clients) > 1:
             print(f"{client}:")
         try:
             results.append(_run_client(args, client))
-        except OSError as exc:
-            # A read that failed (a race, a permission): nothing was written
-            # for CLIENT, and no later client is written.
-            say_stopped(args.mode, clients, index, read_failure(exc, client), exc)
+        except (OSError, WriteFailed) as exc:
+            # An `OSError` is a read that failed (a race, a permission):
+            # nothing was written for CLIENT. No later client is written.
+            stops.append(exc if isinstance(exc, WriteFailed) else read_failure(exc, client))
+            say_stopped(args.mode, clients, index, stops[0], exc.__cause__ if stops[0] is exc else exc)
             return 1
-        except WriteFailed as failed:
-            say_stopped(args.mode, clients, index, failed, failed.__cause__)
-            return 1
+        except KeyboardInterrupt as interrupt:
+            stops.append(interrupt)
+            raise
     return max(results, default=0)
 
 
