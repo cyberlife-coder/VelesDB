@@ -4239,23 +4239,6 @@
       "last_updated": "2026-09-13"
     },
     {
-      "id": "rustdoc_memory_write_vs_read_950x",
-      "file": "crates/velesdb-memory/src/migration/tests/performance.rs",
-      "must_contain": "is ~950x the cost of reading",
-      "validation_command": "cargo test -p velesdb-memory --release -- --ignored past_the_ceiling_the_offset_walk_truncates_and_the_cursor_does_not",
-      "executable": false,
-      "source": "the ignored diagnostic test's doc comment, committed by 83784a92 (2026-08-03, #1762), whose message says its 'Diagnostic benchmarks are #[ignore]d and carry their measurements in their doc comments': 'seeding took 1242 s for 100 001 facts - 12.4 ms per fact, against 13.1 US per fact to read one back'; ~950x is 12.4 ms over 13.1 us. measured_version is the workspace version of that commit.",
-      "measured_on": "2026-08-03 (date of commit 83784a92, which records the run)",
-      "measured_machine": "unknown (neither the doc comment nor commit 83784a92 names it)",
-      "measured_version": "4.2.0",
-      "stale_accepted": {
-        "reason": "The test's own recorded measurement (83784a92, 4.2.0); re-running it writes 100 001 facts and, per its #[ignore], wants a machine at rest - not done in this change. Carried over from the 6.x waiver (2026-09-13 or 2026-09-23): not re-measured and not re-verified for 7.0.0. Carried over from the 7.x waiver (2026-10-25): not re-measured and not re-verified for 8.0.0.",
-        "granted": "2026-10-29",
-        "for_workspace_major": 8
-      },
-      "last_updated": "2026-09-13"
-    },
-    {
       "id": "rustdoc_memory_payload_write_5us",
       "file": "crates/velesdb-memory/src/migration/tests/performance.rs",
       "must_contain": "costs ~5 us per point",
@@ -4404,23 +4387,6 @@
       "measured_version": "4.2.0",
       "stale_accepted": {
         "reason": "One configuration recorded with the change it informed (8ef88b6a, 4.2.0); re-running it needs bge-m3 served locally and a machine at rest, not done in this change. Carried over from the 6.x waiver (2026-09-13 or 2026-09-23): not re-measured and not re-verified for 7.0.0. Carried over from the 7.x waiver (2026-10-25): not re-measured and not re-verified for 8.0.0.",
-        "granted": "2026-10-29",
-        "for_workspace_major": 8
-      },
-      "last_updated": "2026-09-13"
-    },
-    {
-      "id": "rustdoc_memory_cursor_walk_13us",
-      "file": "crates/velesdb-memory/src/migration/tests/performance.rs",
-      "must_contain": "100 001 rows in 1.31 s (13.1 us/fact)",
-      "validation_command": "cargo test -p velesdb-memory --release -- --ignored past_the_ceiling_the_offset_walk_truncates_and_the_cursor_does_not",
-      "executable": false,
-      "source": "past_the_ceiling_the_offset_walk_truncates_and_the_cursor_does_not's doc comment, committed by 83784a92 (2026-08-03, #1762): 'Measured 2026-08-03 (macOS, 100 001 facts seeded in 1242 s)': the cursor walk read 100 001 rows in 1.31 s, 13.1 us per fact. measured_version is the workspace version of that commit.",
-      "measured_on": "2026-08-03 (date of commit 83784a92, which records the run)",
-      "measured_machine": "macOS (the doc comment names no model)",
-      "measured_version": "4.2.0",
-      "stale_accepted": {
-        "reason": "The test's own recorded measurement (83784a92, 4.2.0); re-running it writes 100 001 facts and, per its #[ignore], wants a machine at rest - not done in this change. Carried over from the 6.x waiver (2026-09-13 or 2026-09-23): not re-measured and not re-verified for 7.0.0. Carried over from the 7.x waiver (2026-10-25): not re-measured and not re-verified for 8.0.0.",
         "granted": "2026-10-29",
         "for_workspace_major": 8
       },
@@ -5373,23 +5339,6 @@
       "last_updated": "2026-09-13"
     },
     {
-      "id": "rustdoc_memory_seeding_1242s",
-      "file": "crates/velesdb-memory/src/migration/tests/performance.rs",
-      "must_contain": "seeding took 1242 s for 100 001",
-      "validation_command": "cargo test -p velesdb-memory --release -- --ignored past_the_ceiling_the_offset_walk_truncates_and_the_cursor_does_not",
-      "executable": false,
-      "source": "commit 83784a92 (2026-08-03) recorded it in the doc comment of past_the_ceiling_the_offset_walk_truncates_and_the_cursor_does_not ('Measured 2026-08-03 (macOS, 100 001 facts seeded in 1242 s)'); 6a64778e moved it here unchanged. measured_version is the workspace version of that commit.",
-      "measured_on": "2026-08-03 (date of commit 83784a92, which records the run)",
-      "measured_machine": "macOS (the doc comment names no model)",
-      "measured_version": "4.2.0",
-      "stale_accepted": {
-        "reason": "The test's own recorded measurement (83784a92, 4.2.0); re-running it writes 100 001 facts and, per its #[ignore], wants a machine at rest - not done in this change. Carried over from the 6.x waiver (2026-09-13 or 2026-09-23): not re-measured and not re-verified for 7.0.0. Carried over from the 7.x waiver (2026-10-25): not re-measured and not re-verified for 8.0.0.",
-        "granted": "2026-10-29",
-        "for_workspace_major": 8
-      },
-      "last_updated": "2026-09-13"
-    },
-    {
       "id": "timing_results_node_median",
       "file": "docs/quickstart/timing-results.md",
       "must_contain": "The Node scenario median (0.48 s)",
@@ -5465,23 +5414,6 @@
       "measured_version": "3.12.0",
       "stale_accepted": {
         "reason": "Deterministic token counts published with their campaign in examples/real-session-benchmark; re-running offline.mjs needs the Node binding built from the current tree, not done in this change. Carried over from the 6.x waiver (2026-09-13 or 2026-09-23): not re-measured and not re-verified for 7.0.0. Carried over from the 7.x waiver (2026-10-25): not re-measured and not re-verified for 8.0.0.",
-        "granted": "2026-10-29",
-        "for_workspace_major": 8
-      },
-      "last_updated": "2026-09-13"
-    },
-    {
-      "id": "rustdoc_memory_seeding_1242s_header",
-      "file": "crates/velesdb-memory/src/migration/tests/performance.rs",
-      "must_contain": "Measured 2026-08-03 (macOS, 100 001 facts seeded in 1242 s):",
-      "validation_command": "cargo test -p velesdb-memory --release -- --ignored past_the_ceiling_the_offset_walk_truncates_and_the_cursor_does_not",
-      "executable": false,
-      "source": "commit 83784a92 (2026-08-03) recorded it in the doc comment of past_the_ceiling_the_offset_walk_truncates_and_the_cursor_does_not ('Measured 2026-08-03 (macOS, 100 001 facts seeded in 1242 s)'); 6a64778e moved it here unchanged. measured_version is the workspace version of that commit.",
-      "measured_on": "2026-08-03 (date of commit 83784a92, which records the run)",
-      "measured_machine": "macOS (the doc comment names no model)",
-      "measured_version": "4.2.0",
-      "stale_accepted": {
-        "reason": "The test's own recorded measurement (83784a92, 4.2.0); re-running it writes 100 001 facts and, per its #[ignore], wants a machine at rest - not done in this change. Carried over from the 6.x waiver (2026-09-13 or 2026-09-23): not re-measured and not re-verified for 7.0.0. Carried over from the 7.x waiver (2026-10-25): not re-measured and not re-verified for 8.0.0.",
         "granted": "2026-10-29",
         "for_workspace_major": 8
       },
@@ -5754,23 +5686,6 @@
       "measured_machine": "n/a",
       "measured_version": "n/a",
       "last_updated": "2026-09-13"
-    },
-    {
-      "id": "rustdoc_memory_offset_ceiling_21min",
-      "file": "crates/velesdb-memory/src/migration/tests/performance.rs",
-      "must_contain": "and it takes ~21 minutes",
-      "validation_command": "cargo test -p velesdb-memory --release -- --ignored past_the_ceiling_the_offset_walk_truncates_and_the_cursor_does_not",
-      "executable": false,
-      "source": "The seeding of commit 83784a92's run ('Measured 2026-08-03 (macOS, 100 001 facts seeded in 1242 s)'), stated in minutes; 6a64778e moved it here unchanged. measured_version is the workspace version of that commit.",
-      "measured_on": "2026-08-03 (date of commit 83784a92, which records the run)",
-      "measured_machine": "macOS (the doc comment names no model)",
-      "measured_version": "4.2.0",
-      "stale_accepted": {
-        "reason": "The test's own recorded measurement (83784a92, 4.2.0); re-running it writes 100 001 facts and, per its #[ignore], wants a machine at rest - not done in this change. Carried over from the 6.x waiver (2026-09-13 or 2026-09-23): not re-measured and not re-verified for 7.0.0. Carried over from the 7.x waiver (2026-10-25): not re-measured and not re-verified for 8.0.0.",
-        "granted": "2026-10-29",
-        "for_workspace_major": 8
-      },
-      "last_updated": "2026-09-14"
     },
     {
       "id": "hnsw_batch_pool_handoff_flat_cost",
