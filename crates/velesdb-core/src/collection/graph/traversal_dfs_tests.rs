@@ -193,7 +193,7 @@ fn counted_dfs(store: &EdgeStore, source: u64, cfg: &TraversalConfig) -> (usize,
 }
 
 #[test]
-fn a_chain_with_shortcuts_costs_linear_expansions() {
+fn a_chain_with_shortcuts_expands_each_node_at_most_once() {
     // The chain 0 -> ... -> 2999 plus a shortcut 0 -> k to every node, chain
     // edge first: depth-first meets every node deep before shallow.
     let n = 3_000u64;
@@ -201,11 +201,11 @@ fn a_chain_with_shortcuts_costs_linear_expansions() {
     edges.extend((2..n).map(|k| (n + k, 0, k, "A")));
     let (reached, expansions) = counted_dfs(&store_with(&edges), 0, &config(1, 3_000, 10_000));
     assert_eq!(reached as u64, n - 1, "every node is reached");
-    assert!(expansions as u64 <= 2 * n, "{expansions} expansions");
+    assert!(expansions as u64 <= n, "{expansions} expansions");
 }
 
 #[test]
-fn a_complete_digraph_costs_linear_expansions() {
+fn a_complete_digraph_expands_each_node_at_most_once() {
     let n = 200u64;
     let edges: Vec<(u64, u64, u64, &str)> = (0..n)
         .flat_map(|s| {
@@ -216,7 +216,7 @@ fn a_complete_digraph_costs_linear_expansions() {
         .collect();
     let (reached, expansions) = counted_dfs(&store_with(&edges), 0, &config(1, 199, 10_000));
     assert_eq!(reached as u64, n - 1, "every node is reached");
-    assert!(expansions as u64 <= 2 * n, "{expansions} expansions");
+    assert!(expansions as u64 <= n, "{expansions} expansions");
 }
 
 #[test]

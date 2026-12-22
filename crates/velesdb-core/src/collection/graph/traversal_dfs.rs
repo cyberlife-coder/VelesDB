@@ -21,9 +21,11 @@ use crate::graph_walk::{ShortestDepthFirst, WalkBounds};
 /// One result per node within `max_depth` hops, in depth-first order, each
 /// at its fewest-hops depth with a fewest-hops edge-ID path from
 /// `source_id`; the source itself is never a result, and a node with two
-/// edges into it is one result. The walk lists each node's edges at most
-/// twice (see [`ShortestDepthFirst`]), and the results a `limit` keeps are
-/// the first ones of the unlimited walk. `config.min_depth`, `max_depth`,
+/// edges into it is one result. The results a `limit` keeps are the first
+/// ones of the unlimited walk. `limit` does not bound what the walk reads:
+/// the `max_depth` neighbourhood is discovered, each node's edges listed at
+/// most once, before the first result (see [`ShortestDepthFirst`]), and only
+/// `deadline` ends that early. `config.min_depth`, `max_depth`,
 /// `limit`, `rel_types` and `deadline` are honoured as by a collection's
 /// `traverse_dfs_config`, which runs the same loop, and at most
 /// [`MAX_VISITED_SIZE`] nodes, the source included, are discovered.
@@ -40,8 +42,8 @@ pub fn dfs_traverse(
 ///
 /// `outgoing` is asked for a node's edges only when that node is expanded,
 /// so an owned (`ConcurrentEdgeStore`) or borrowed (`EdgeStore`) edge list
-/// both work without an extra copy. A deadline that passes ends the walk
-/// with the results so far, none if it passes while depths are measured.
+/// both work without an extra copy. A deadline that passes ends the
+/// discovery; the nodes discovered by then are the partial result.
 pub(crate) fn dfs_traverse_with<E, F>(
     source_id: u64,
     config: &TraversalConfig,

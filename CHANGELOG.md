@@ -1790,18 +1790,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the same graph returns `{2, 3, 4}`. The WASM `GraphStore.dfs_traverse`
   ran its own copy of that walk. After: one walk
   (`graph_walk::ShortestDepthFirst`), which core's DFS and the WASM
-  `GraphStore` both run, first measures each node's fewest-hops depth with
-  a bounded breadth-first pass, then goes depth first along the edges that
-  lead exactly one level deeper. Every node within `max_depth` hops is
-  reached once, up to `limit` and the 100 000-node bound, and each node's
-  edges are listed at most twice whatever the graph's shape; the results a
-  `limit` keeps are the first ones of the unlimited walk. A result's depth
-  is now its fewest-hops depth and its path a fewest-hops path, where it
-  was the depth and path the walk first took: depth-first and breadth-first
-  now agree on which nodes `min_depth` keeps, and differ in order only. The
-  breadth-first pass reads the whole `max_depth` neighbourhood (bounded as
-  above) before the first result, whatever the `limit`, and a `deadline`
-  that passes during it returns no result.
+  `GraphStore` both run, discovers the nodes with a bounded breadth-first
+  pass, keeps the edge that discovered each one, and yields that tree depth
+  first. Every node within `max_depth` hops is reached once, up to `limit`
+  and the 100 000-node bound, and each node's edges are listed at most once
+  whatever the graph's shape; the results a `limit` keeps are the first ones
+  of the unlimited walk. A result's depth is now its fewest-hops depth and
+  its path a fewest-hops path, where it was the depth and path the walk
+  first took: depth-first and breadth-first now agree on which nodes
+  `min_depth` keeps, and differ in order only. The breadth-first pass reads
+  the whole `max_depth` neighbourhood (bounded as above) before the first
+  result, whatever the `limit`; a `deadline` that passes during it returns
+  the nodes discovered so far.
 
 - **A vector write behind an unreplayable WAL survives the next open** (core,
   2026-12-13). A `vectors.wal` in which the scan from its first byte

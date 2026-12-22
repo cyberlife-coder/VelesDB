@@ -548,13 +548,16 @@ impl GraphStore {
     /// Core's walk (`velesdb_core::graph_walk::ShortestDepthFirst`), the one a
     /// collection's DFS runs: every node within `max_depth` hops is listed
     /// once, at its fewest-hops depth, and a smaller `limit` lists a prefix
-    /// of a larger one.
+    /// of a larger one — it does not make the walk read less, unless it is 0.
     pub(crate) fn dfs(
         &self,
         source_id: u64,
         max_depth: usize,
         limit: usize,
     ) -> Vec<(PointId, usize)> {
+        if limit == 0 {
+            return Vec::new();
+        }
         let bounds = WalkBounds {
             max_depth: u32::try_from(max_depth).unwrap_or(u32::MAX),
             max_nodes: usize::MAX,
