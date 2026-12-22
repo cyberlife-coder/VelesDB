@@ -1022,7 +1022,7 @@
           "vector": "an undeclared field under a comment holding an apostrophe, run by /usr/bin/curl",
           "files": {
             "docs/openapi.json": "{\"openapi\": \"3.1.0\", \"paths\": {\"/collections\": {\"post\": {\"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/CreateCollectionRequest\"}}}}}}}, \"components\": {\"schemas\": {\"CreateCollectionRequest\": {\"type\": \"object\", \"required\": [\"name\"], \"properties\": {\"name\": {}, \"dimension\": {}, \"collection_type\": {}}}}}}\n",
-            "docs/guides/TOUR.md": "# Tour\n\n```bash\n# don't forget the header\n/usr/bin/curl -X POST http://localhost:8080/collections \\\n  -d '{\"name\": \"docs\", \"dimenson\": 4}'\n```\n"
+            "docs/guides/TOUR.md": "# Tour\n\n```bash\n# don't forget the header\n/usr/bin/curl -X POST http://localhost:8080/collections \\\n  -d '{\"name\": \"docs\", \"dims\": 4}'\n```\n"
           },
           "accepts": {
             "docs/openapi.json": "{\"openapi\": \"3.1.0\", \"paths\": {\"/collections\": {\"post\": {\"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/CreateCollectionRequest\"}}}}}}}, \"components\": {\"schemas\": {\"CreateCollectionRequest\": {\"type\": \"object\", \"required\": [\"name\"], \"properties\": {\"name\": {}, \"dimension\": {}, \"collection_type\": {}}}}}}\n",

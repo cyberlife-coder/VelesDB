@@ -69,8 +69,8 @@ class CommandWordTests(Verdicts):
 
     def test_a_prompt_ending_in_an_angle_bracket_does_not_hide_it(self) -> None:
         self.assertRefused(fence(f"> {POST} -d '{BAD}'"), UNKNOWN)
-        self.assertRefused(fence(f'PS C:\\> curl.exe -X POST {URL} -d \'{{"name": "docs", "dimenson": 4}}\'', language="powershell"), UNKNOWN)
-        self.assertRefused(fence(f'C:\\> curl -X POST {URL} -d "{{\\"name\\": \\"docs\\", \\"dimenson\\": 4}}"', language="cmd"), UNKNOWN)
+        self.assertRefused(fence(f'PS C:\\> curl.exe -X POST {URL} -d \'{{"name": "docs", "dims": 4}}\'', language="powershell"), UNKNOWN)
+        self.assertRefused(fence(f'C:\\> curl -X POST {URL} -d "{{\\"name\\": \\"docs\\", \\"dims\\": 4}}"', language="cmd"), UNKNOWN)
 
     def test_a_command_inside_a_substitution_is_read(self) -> None:
         self.assertRefused(fence(f"ID=$({POST} -d '{BAD}' | jq -r .id)"), UNKNOWN)
@@ -252,7 +252,7 @@ class HostTests(Verdicts):
     def test_a_windows_variable_host_reaches_its_route(self) -> None:
         for language, url in WINDOWS_HOSTS:
             with self.subTest(url=url):
-                self.assertRefused(fence(f'curl.exe -X POST {url} -d "{{""name"": ""docs"", ""dimenson"": 4}}"', language=language), UNKNOWN)
+                self.assertRefused(fence(f'curl.exe -X POST {url} -d "{{""name"": ""docs"", ""dims"": 4}}"', language=language), UNKNOWN)
 
     def test_a_url_that_is_only_a_variable_is_refused_in_every_shell(self) -> None:
         for language, url in (("sh", "$URL"), ("sh", '"${URL}"'), ("powershell", "$env:URL"), ("powershell", "$url"), ("cmd", "%URL%")):
@@ -287,7 +287,7 @@ class WindowsBodyTests(Verdicts):
     def test_every_powershell_spelling_of_a_bad_body_is_refused(self) -> None:
         for spelling in self.POWERSHELL:
             with self.subTest(spelling=spelling):
-                self.assertRefused(self.powershell(spelling, "dimenson"), UNKNOWN)
+                self.assertRefused(self.powershell(spelling, "dims"), UNKNOWN)
 
     def test_a_powershell_continuation_is_one_command(self) -> None:
         self.assertEqual(page_verdicts(self.powershell(self.POWERSHELL[0], "dimension"))[0][0], 2)
@@ -296,10 +296,10 @@ class WindowsBodyTests(Verdicts):
         for spelling in ('"{\\"name\\": \\"docs\\", \\"FIELD\\": 4}"', '"{""name"": ""docs"", ""FIELD"": 4}"'):
             with self.subTest(spelling=spelling):
                 self.assertAccepted(fence(f"curl -X POST {URL} ^", f"  -d {spelling.replace('FIELD', 'dimension')}", language="cmd"))
-                self.assertRefused(fence(f"curl -X POST {URL} ^", f"  -d {spelling.replace('FIELD', 'dimenson')}", language="bat"), UNKNOWN)
+                self.assertRefused(fence(f"curl -X POST {URL} ^", f"  -d {spelling.replace('FIELD', 'dims')}", language="bat"), UNKNOWN)
 
     def test_an_odd_quote_on_a_cmd_line_above_does_not_hide_the_command(self) -> None:
-        body = '"{\\"name\\":\\"docs\\",\\"dimenson\\":4}"'
+        body = '"{\\"name\\":\\"docs\\",\\"dims\\":4}"'
         for above in ('echo Creating the 5" collection', 'rem the "name field', 'REM a "note'):
             with self.subTest(above=above):
                 self.assertRefused(fence(above, f"curl -X POST {URL} -d {body}", language="cmd"), UNKNOWN, line=3)

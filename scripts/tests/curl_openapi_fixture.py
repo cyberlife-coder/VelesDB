@@ -77,9 +77,9 @@ SPEC = {
 
 URL = "http://localhost:8080/collections"
 GOOD = '{"name": "docs", "dimension": 4}'
-BAD = '{"name": "docs", "dimenson": 4}'
+BAD = '{"name": "docs", "dims": 4}'
 #: What the guard says of `BAD`.
-UNKNOWN = "unknown field `dimenson`"
+UNKNOWN = "unknown field `dims`"
 
 
 def fence(*lines: str, language: str = "sh") -> str:

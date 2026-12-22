@@ -145,7 +145,7 @@ class NotReadTests(Verdicts):
                 self.assertUnseen(fence(f"curl -X POST {URL} {option} {self.BODY}"))
 
     def test_another_client_is_not_read(self) -> None:
-        for command in (f"wget --post-data={self.BODY} {URL}", f"http POST {URL} dimenson=4", f"Invoke-RestMethod -Method Post -Uri {URL} -Body {self.BODY}"):
+        for command in (f"wget --post-data={self.BODY} {URL}", f"http POST {URL} dims=4", f"Invoke-RestMethod -Method Post -Uri {URL} -Body {self.BODY}"):
             with self.subTest(command=command):
                 self.assertUnseen(fence(command))
 
@@ -239,7 +239,7 @@ class CommandLineTests(unittest.TestCase):
         root = tree(self, {"docs/guides/a.md": "# A\n\n" + post("/collections", BAD)})
         code, out = run(root)
         self.assertEqual(code, 1, out)
-        self.assertIn("docs/guides/a.md:4: POST /collections: unknown field `dimenson`", out)
+        self.assertIn("docs/guides/a.md:4: POST /collections: unknown field `dims`", out)
         self.assertIn("findings in 1 of 1 curl requests carrying a body", out)
 
     def test_what_is_not_judged_is_printed_and_counted_without_failing(self) -> None:
