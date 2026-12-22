@@ -2,7 +2,8 @@
  * Streaming Backend Tests — trainPq (S4-02 / S4-07)
  *
  * Tests for the trainPq helper that POSTs a VelesQL TRAIN QUANTIZER
- * statement to /query.
+ * statement to /query, and returns the `status` of the one row the server
+ * answers it with.
  *
  * Split from the original streaming-backend.test.ts to keep each test
  * file under the 500-line file-size limit. Sibling files:
@@ -19,6 +20,15 @@ import {
 } from '../src/errors';
 import { buildTransport } from './helpers/build-streaming-transport';
 
+/** What `/query` answers a TRAIN QUANTIZER with (core `database/training.rs`). */
+const TRAINED = {
+  results: [{ id: 0, status: 'trained', type: 'pq', m: 8, k: 256, codebook_size: 2048, training_vectors: 600 }],
+  timing_ms: 12.5,
+  took_ms: 13,
+  rows_returned: 1,
+  meta: { velesql_contract_version: '3.0.0', count: 1 },
+};
+
 describe('trainPq', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -27,8 +37,8 @@ describe('trainPq', () => {
   it('uses defaults m=8, k=256 without opq', async () => {
     const transport = buildTransport();
     (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-      data: { message: 'PQ training initiated' },
-    } satisfies TransportResponse<{ message: string }>);
+      data: TRAINED,
+    } satisfies TransportResponse<typeof TRAINED>);
 
     await trainPq(transport, 'docs');
 
@@ -42,7 +52,7 @@ describe('trainPq', () => {
   it('reflects explicit m=16, k=512 in the query', async () => {
     const transport = buildTransport();
     (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-      data: { message: 'ok' },
+      data: TRAINED,
     });
 
     await trainPq(transport, 'docs', { m: 16, k: 512 });
@@ -59,7 +69,7 @@ describe('trainPq', () => {
   it('sends type=opq when options.opq is set', async () => {
     const transport = buildTransport();
     (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-      data: { message: 'ok' },
+      data: TRAINED,
     });
 
     await trainPq(transport, 'docs', { m: 8, k: 256, opq: true });
@@ -71,24 +81,28 @@ describe('trainPq', () => {
     );
   });
 
-  it('returns the server-provided message', async () => {
+  it("returns the status the server answers (`'trained'`)", async () => {
     const transport = buildTransport();
     (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-      data: { message: 'Training started for docs (PQ m=8 k=256)' },
+      data: TRAINED,
     });
 
     const result = await trainPq(transport, 'docs');
-    expect(result).toBe('Training started for docs (PQ m=8 k=256)');
+    expect(result).toBe('trained');
   });
 
-  it('falls back to "PQ training initiated" when data.message is missing', async () => {
+  // The server never sends a `message`: the text this method used to return
+  // for every call was a default, never the server's answer.
+  it.each([
+    ['no body', undefined],
+    ['the message the server never sends', { message: 'PQ training initiated' }],
+    ['no row', { ...TRAINED, results: [] }],
+    ['a row without its status', { ...TRAINED, results: [{ id: 0, type: 'pq' }] }],
+  ])('refuses %s with INVALID_RESPONSE', async (_what, data) => {
     const transport = buildTransport();
-    (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-      data: {} as { message: string },
-    });
+    (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ data });
 
-    const result = await trainPq(transport, 'docs');
-    expect(result).toBe('PQ training initiated');
+    await expect(trainPq(transport, 'docs')).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
   });
 
   it('throws a typed VelesError on error payload', async () => {
@@ -122,10 +136,10 @@ describe('trainPq', () => {
         (
           transport.requestJson as ReturnType<typeof vi.fn>
         ).mockResolvedValueOnce({
-          data: { message: 'ok' },
+          data: TRAINED,
         });
 
-        await expect(trainPq(transport, name)).resolves.toBe('ok');
+        await expect(trainPq(transport, name)).resolves.toBe('trained');
         expect(transport.requestJson).toHaveBeenCalledTimes(1);
       });
     }

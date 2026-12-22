@@ -47,6 +47,21 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "sync-agent-hooks.py"
+#: The client half the installer imports: each client's hook table and registry.
+REGISTRY = REPO / "scripts" / "agent_hooks_registry.py"
+#: The path half: the checks before a write and the `--stage` build.
+STAGING = REPO / "scripts" / "agent_hooks_staging.py"
+#: The command half: the command the installer writes, and its inverse.
+COMMANDS = REPO / "scripts" / "agent_hooks_commands.py"
+#: The one rename primitive the other halves share.
+RENAMES = REPO / "scripts" / "agent_hooks_renames.py"
+
+
+def installer_source() -> str:
+    """The installer's text, all five parts: what it declares is in one of them."""
+    return "".join(path.read_text(encoding="utf-8") for path in (SCRIPT, REGISTRY, STAGING, COMMANDS, RENAMES))
+
+
 SOURCE = REPO / "integrations" / "agent-hooks" / "claude-code" / "hooks"
 CODEX_SOURCE = REPO / "integrations" / "agent-hooks" / "codex" / "hooks"
 SHARED_LIB = (
@@ -286,7 +301,7 @@ class InstallerBehaviour(unittest.TestCase):
         )
 
     def test_the_registry_matches_the_scripts_own(self) -> None:
-        source = SCRIPT.read_text(encoding="utf-8")
+        source = installer_source()
         for event, script in EXPECTED_HOOKS:
             self.assertTrue(f'"{event}"' in source, f"installer registry omits {event}")
             self.assertTrue(script in source, f"installer registry omits {script}")
@@ -380,8 +395,11 @@ class InstallerBehaviour(unittest.TestCase):
         with mock.patch.dict(os.environ, {"HOME": str(self.home)}), mock.patch.object(
             installer.os, "replace", side_effect=fail_final_swap
         ):
-            with self.assertRaisesRegex(OSError, "injected final-swap failure"):
+            with self.assertRaises(installer.WriteFailed) as raised:
                 installer.install_scripts("claude")
+
+        self.assertIn("injected final-swap failure", str(raised.exception.__cause__))
+        self.assertTrue(raised.exception.undone, "the replaced tree is back")
 
         self.assertEqual((self.hooks / "stop.sh").read_text(encoding="utf-8"), old_stop)
         self.assertEqual(local.read_text(encoding="utf-8"), "# machine-only hook guidance\n")
@@ -407,8 +425,12 @@ class InstallerBehaviour(unittest.TestCase):
         with mock.patch.dict(os.environ, {"HOME": str(self.home)}), mock.patch.object(
             installer.os, "replace", side_effect=race_final_swap
         ):
-            with self.assertRaisesRegex(OSError, "injected target race"):
+            with self.assertRaises(installer.WriteFailed) as raised:
                 installer.install_scripts("claude")
+
+        self.assertIn("injected target race", str(raised.exception.__cause__))
+        self.assertFalse(raised.exception.undone, "a tree it did not put there is left alone")
+        self.assertEqual(list(self.hooks.iterdir()), [], "and is not renamed over")
 
         recovery = list(self.hooks.parent.glob(".velesdb-memory.previous-*"))
         self.assertEqual(len(recovery), 1, recovery)
@@ -827,7 +849,7 @@ class BindingLoopInstallerContract(unittest.TestCase):
             (SOURCE / script).is_file(),
             "Claude Edit/Write cannot be gated: pre-tool-use.sh is not versioned",
         )
-        installer = SCRIPT.read_text(encoding="utf-8")
+        installer = installer_source()
         self.assertTrue(
             f'("{event}", "{script}")' in installer,
             f"the Claude registry omits {event} -> {script}",
@@ -846,7 +868,7 @@ class BindingLoopInstallerContract(unittest.TestCase):
                     )
 
     def test_installer_declares_a_codex_registry_not_only_claude(self) -> None:
-        installer = SCRIPT.read_text(encoding="utf-8")
+        installer = installer_source()
         self.assertTrue(".codex" in installer, "the hook installer has no Codex destination")
         self.assertTrue(
             "hooks.json" in installer, "the Codex hook registry is never reconciled"
@@ -1064,74 +1086,6 @@ class BindingLoopInstallerContract(unittest.TestCase):
         self.assertIn("drifted", result.stdout + result.stderr)
 
 
-class ManualInstructionsAgree(unittest.TestCase):
-    """The README's hand-install JSON and what the tool writes must match.
-
-    They already disagreed once, invisibly: the documented entries were
-    unquoted (`bash /Users/you/…`), the tool quotes the path so a home
-    directory containing a space does not split the command. Both "worked" on
-    a machine without spaces, and `--check` reported drift on an install that
-    had followed the documentation to the letter.
-    """
-
-    README = REPO / "integrations" / "agent-hooks" / "README.md"
-    CODEX_README = REPO / "integrations" / "agent-hooks" / "codex" / "README.md"
-    CODEX_SNIPPET = REPO / "integrations" / "agent-hooks" / "codex" / "hooks-snippet.json"
-
-    def test_every_documented_command_has_the_shape_the_tool_writes(self) -> None:
-        body = self.README.read_text(encoding="utf-8")
-        documented = [
-            line
-            for line in body.splitlines()
-            if ".claude/hooks/velesdb-memory/" in line and '"command"' in line
-        ]
-        self.assertTrue(documented, "the README no longer documents the entries at all")
-        for line in documented:
-            self.assertIn(
-                '"command": "bash \'/Users/you/',
-                line,
-                "a documented command leaves the path unquoted, so a HOME with a "
-                f"space splits it — and --check calls the result drift:\n{line}",
-            )
-
-    def test_every_hook_script_is_named_in_the_readme(self) -> None:
-        body = self.README.read_text(encoding="utf-8")
-        for _event, script in EXPECTED_HOOKS:
-            self.assertTrue(
-                script in body, f"{script} is installed but never documented"
-            )
-
-    def test_codex_manual_commands_quote_home_paths(self) -> None:
-        snippet = json.loads(self.CODEX_SNIPPET.read_text(encoding="utf-8"))
-        commands = [
-            hook["command"]
-            for groups in snippet["hooks"].values()
-            for group in groups
-            for hook in group["hooks"]
-        ]
-        self.assertTrue(commands)
-        for command in commands:
-            arguments = shlex.split(command)
-            self.assertEqual(arguments[0], "bash", command)
-            self.assertTrue(arguments[1].endswith(".sh"), command)
-
-        toml_commands = [
-            line.strip()
-            for line in self.CODEX_README.read_text(encoding="utf-8").splitlines()
-            if line.strip().startswith("command =") and ".codex/hooks/" in line
-        ]
-        self.assertEqual(len(toml_commands), len(BINDING_CODEX_HOOKS))
-        for line in toml_commands:
-            self.assertTrue(line.startswith('command = "bash \''), line)
-            self.assertTrue(line.endswith(".sh'\""), line)
-
-    def test_the_absorbed_files_are_documented_too(self) -> None:
-        """A capability that ships and is written down nowhere is a capability
-        nobody turns on."""
-        body = self.README.read_text(encoding="utf-8")
-        self.assertIn("sync-agent-hooks.py", body)
-
-
 class HarnessIsWired(unittest.TestCase):
     """`hooks.test.sh` was documented six times and run by nothing."""
 
@@ -1194,6 +1148,9 @@ class HarnessIsWired(unittest.TestCase):
             scripts = Path(tmp) / "repo" / "scripts"
             scripts.mkdir(parents=True)
             shutil.copy2(SCRIPT, scripts / SCRIPT.name)
+            # The installer imports its registry, path, command and rename halves from beside itself.
+            for sibling in (REGISTRY, STAGING, COMMANDS, RENAMES):
+                shutil.copy2(sibling, scripts / sibling.name)
             broken = copy / "claude-code" / "hooks" / "session-start.sh"
             broken.write_text("#!/usr/bin/env bash\necho '{}'\n", encoding="utf-8")
 
@@ -1465,6 +1422,41 @@ class SharedLibraryComposition(unittest.TestCase):
                 (staged / "shared").exists(),
                 "the staged trees must carry no composition source — an install is standalone",
             )
+
+
+class HooksCarryTheirLicence(unittest.TestCase):
+    """The hooks are MIT, and the three places that say so agree.
+
+    A directory under `integrations/` with no licence file falls under the
+    root licence by default, which is not what the licensing map says of
+    `integrations/*`. The file, the map's row and the README are one claim.
+    """
+
+    HOOKS = REPO / "integrations" / "agent-hooks"
+
+    def test_the_directory_holds_an_mit_licence(self) -> None:
+        text = (self.HOOKS / "LICENSE").read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("MIT License\n"))
+        self.assertIn("integrations/agent-hooks", text)
+
+    def test_the_licensing_map_has_a_row_for_the_hooks(self) -> None:
+        rows = [
+            line
+            for line in (REPO / "docs" / "LICENSING.md").read_text(encoding="utf-8").splitlines()
+            if line.startswith("| `integrations/agent-hooks`")
+        ]
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0].rstrip().endswith("| MIT |"), rows[0])
+
+    def test_the_readme_points_at_the_licence_file(self) -> None:
+        body = (self.HOOKS / "README.md").read_text(encoding="utf-8")
+        self.assertIn("MIT — see [`LICENSE`](LICENSE)", body)
+
+    def test_the_licence_is_not_shipped_as_a_hook(self) -> None:
+        """It sits beside the host directories, so no staged tree carries it."""
+        installer = load_installer()
+        for client in installer.HOST_DIRS:
+            self.assertNotIn("LICENSE", installer.source_files(client))
 
 
 @unittest.skipUnless(

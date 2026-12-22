@@ -11,8 +11,15 @@ from typing import Any, List, Optional
 from llama_index.core.schema import TextNode
 from llama_index.core.vector_stores.types import VectorStoreQueryResult
 
-from velesdb_common.aggregates import is_aggregate_row
-from velesdb_common.graph_ops_base import GraphOpsBase
+from velesdb_common.statements import (
+    AGGREGATE,
+    CHANGES,
+    MATCH_ONLY,
+    SELECT_AND_MATCH,
+    admit_read_statement,
+)
+from velesdb_common.arguments import refuse_unknown_kwargs
+from velesdb_common.graph_ops_base import MATCH_OPTIONS, GraphOpsBase
 from llamaindex_velesdb.security import validate_query
 
 
@@ -20,8 +27,12 @@ class GraphOpsMixin(GraphOpsBase):
     """Mixin providing VelesQL query and graph operations for VelesDBVectorStore.
 
     Expects the host class to provide:
-        - ``self._collection``: Optional VelesDB collection (may be None)
+        - ``self._open_existing_collection()``: The stored collection, or
+          ``None``; never creates one
     """
+
+    #: This store runs a ``SELECT`` that returns points through ``velesql()``.
+    _SELECTS_WITH = "velesql"
 
     def velesql(
         self,
@@ -34,7 +45,7 @@ class GraphOpsMixin(GraphOpsBase):
         Args:
             query_str: VelesQL query string.
             params: Optional dict of query parameters.
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             Query result with nodes and similarities. Scores are read in the
@@ -44,22 +55,30 @@ class GraphOpsMixin(GraphOpsBase):
 
         Raises:
             SecurityError: If query fails validation.
-            ValueError: If the query is an aggregate (``COUNT``, ``SUM``,
-                ``AVG``, ``MIN``, ``MAX`` or ``GROUP BY``): its rows are
-                values, not nodes with a similarity. Read them with
-                ``store.client.execute_query(query_str, params)``, which
-                returns them as dicts.
+            ValueError: If the store's collection does not exist yet, or
+                the statement is an aggregate (``COUNT``, ``SUM``, ``AVG``,
+                ``MIN``, ``MAX`` or ``GROUP BY`` — a ``GROUP BY`` on a
+                vector search is a grouped search, which runs here), whose
+                rows are values, not nodes with a similarity —
+                :meth:`aggregate` returns them; does not parse; is neither
+                a ``SELECT`` nor a ``MATCH`` (a write or a schema change —
+                those run through ``Database.execute_query`` — ``SELECT
+                EDGES``, an ``EXPLAIN``); may read another collection than
+                the store's
+                (:func:`velesdb_common.statements.admit_collections`);
+                holds a ``--`` this binding cannot read; selects a column
+                named like an aggregate that this binding cannot classify;
+                or its ``params`` hold ``_collection``.
         """
-        validate_query(query_str)
-        if self._collection is None:
-            return VectorStoreQueryResult(nodes=[], similarities=[], ids=[])
-        results = self._collection.query(query_str, params)
-        if any(is_aggregate_row(result) for result in results):
+        refuse_unknown_kwargs("velesql", kwargs)
+        statement = self._admitted("velesql", query_str, params, SELECT_AND_MATCH)
+        if statement.kind == AGGREGATE:
             raise ValueError(
-                "velesql() returns nodes, and an aggregate (COUNT, SUM, AVG, MIN, "
-                "MAX or GROUP BY) returns rows of values: read them with "
-                "store.client.execute_query(query_str, params)"
+                "velesql() runs SELECT and MATCH statements that return nodes, and this one is "
+                "an aggregate (COUNT, SUM, AVG, MIN, MAX or GROUP BY), whose rows are values: "
+                + CHANGES["another kind"].format(method="aggregate")
             )
+        results = self._run_admitted("velesql", statement, query_str, params)
         return self._build_query_result(
             results, higher_is_better=self._metric_higher_is_better()
         )
@@ -75,19 +94,31 @@ class GraphOpsMixin(GraphOpsBase):
         Args:
             query_str: MATCH query string.
             params: Optional dict of query parameters.
-            **kwargs: Additional arguments.
+            **kwargs: ``vector`` and ``threshold``, forwarded to the
+                engine's ``match_query``. Any other keyword is a
+                ``TypeError``.
 
         Returns:
             Query result with nodes and similarities.
 
         Raises:
             SecurityError: If query fails validation.
+            ValueError: If the store's collection does not exist yet, or
+                the statement does not parse, is not a ``MATCH`` (a
+                ``SELECT`` is named with the method that runs it; a write,
+                a schema change, ``SELECT EDGES``, an ``EXPLAIN``), may
+                read another collection than the store's (a ``MATCH`` node
+                annotation naming another collection, a subquery), holds a
+                ``--`` this binding cannot read, or its ``params`` hold
+                ``_collection``, which never changes the collection it reads.
         """
+        refuse_unknown_kwargs("match_query", kwargs, MATCH_OPTIONS)
         validate_query(query_str)
-        if self._collection is None:
-            return VectorStoreQueryResult(nodes=[], similarities=[], ids=[])
-
-        results = self._collection.match_query(query_str, params=params, **kwargs)
+        admit_read_statement(
+            "match_query", query_str, self.collection_name, params, runs=MATCH_ONLY, selects_with=self._SELECTS_WITH
+        )
+        collection = self._statement_collection()
+        results = collection.match_query(query_str, params=params, **kwargs)
         nodes: List[TextNode] = []
         similarities: List[float] = []
         ids: List[str] = []

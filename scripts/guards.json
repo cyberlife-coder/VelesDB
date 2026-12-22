@@ -1910,6 +1910,46 @@
       ]
     },
     {
+      "script": "scripts/run-integration-suite.py",
+      "purpose": "The Python integration suites, each in an environment of its own: the binding, velesdb-common and the package resolved in one `pip install`, `pip check`, the installed binding asserted, then pytest. Also the five packages installed together, and a package's suite on the lowest framework versions it declares.",
+      "workflow": ".github/workflows/ci.yml",
+      "job": "python-integrations",
+      "required": true,
+      "mode": "strict",
+      "self_test": "scripts.tests.test_run_integration_suite",
+      "self_test_required": true,
+      "blind_spot": {
+        "issue": null,
+        "summary": "Also run by propagation-guard.yml (`integrations-python`, `haystack-real-integration`) on the published floor wheel; scripts/tests/test_propagation_guard_integrations.py pins that the three jobs install no integration package outside it. The vector drives `--plan`, which reads the declarations and runs no step: that the steps themselves end the run at the first failure is the self-test's, with an injected runner, and the suites' own results are the jobs'."
+      },
+      "must_refuse": [
+        {
+          "vector": "a floor leg asked of a package whose framework requirement declares no lower bound: there is no floor to pin, and resolving it to the newest release would pass as one",
+          "files": {
+            "integrations/common/pyproject.toml": "[project]\nname = \"velesdb-common\"\nversion = \"8.2.0\"\ndependencies = [\"velesdb>=8.2.0\"]\n",
+            "integrations/haystack/pyproject.toml": "[project]\nname = \"haystack-velesdb\"\nversion = \"8.2.0\"\ndependencies = [\"haystack-ai<4.0.0\", \"velesdb>=8.2.0\", \"velesdb-common>=8.2.0\"]\n\n[project.optional-dependencies]\ndev = [\"pytest>=7.0,<9.0\"]\n",
+            "integrations/haystack/tests/test_x.py": "def test_x():\n    pass\n"
+          },
+          "accepts": {
+            "integrations/common/pyproject.toml": "[project]\nname = \"velesdb-common\"\nversion = \"8.2.0\"\ndependencies = [\"velesdb>=8.2.0\"]\n",
+            "integrations/haystack/pyproject.toml": "[project]\nname = \"haystack-velesdb\"\nversion = \"8.2.0\"\ndependencies = [\"haystack-ai>=2.0.0,<4.0.0\", \"velesdb>=8.2.0\", \"velesdb-common>=8.2.0\"]\n\n[project.optional-dependencies]\ndev = [\"pytest>=7.0,<9.0\"]\n",
+            "integrations/haystack/tests/test_x.py": "def test_x():\n    pass\n"
+          },
+          "argv": [
+            "haystack",
+            "--root",
+            "{root}",
+            "--envs",
+            "{root}/envs",
+            "--binding",
+            "floor",
+            "--lowest",
+            "--plan"
+          ]
+        }
+      ]
+    },
+    {
       "script": "scripts/check-error-codes.py",
       "purpose": "docs/reference/ERROR_CODES.md is a second source of truth for the VELES-XXX engine codes (crates/velesdb-core/src/error.rs) and the E0XX parser codes (crates/velesdb-core/src/velesql/error.rs), and until this guard nothing compared the two (parity audit 2026-08-21, section D). Set equality in both directions: a variant added to error.rs without a doc line, or a doc line outliving its variant, fails the PR that caused it. The REST VELESQL_* identifiers are excluded — their declared canonical source is VELESQL_CONTRACT.md, not this document.",
       "workflow": ".github/workflows/ci.yml",

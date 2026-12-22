@@ -6,118 +6,28 @@ and the actual Haystack 2.x runtime — e.g., a missing ``@component``
 decorator, a renamed pipeline socket, or a filter format change. This
 file fills that gap.
 
-The whole module is skipped when ``haystack`` (or any of its required
-sub-packages) cannot be imported, so the suite still runs locally without
-the heavy ``haystack-ai`` install. CI installs ``haystack-ai`` in a
-dedicated job and exercises this file end-to-end.
+``haystack-ai`` is a dependency of the connector, so a missing or broken
+install fails this module; it is never skipped. CI also runs every
+``test_real_haystack_*.py`` file alone on a minimal install of the
+published ``velesdb`` floor.
 
 Each test creates its own ``VelesDBDocumentStore`` against a tmp dir, so
 the suite is self-contained and parallelizable.
 """
 from __future__ import annotations
 
-import importlib
-import sys
 import time
 from typing import List
 
 import pytest
 
-# ---------------------------------------------------------------------------
-# Skip the whole file unless the *real* haystack-ai package is installed.
-#
-# The unit-test file (test_document_store.py) injects lightweight stubs into
-# sys.modules under the names 'haystack', 'haystack.dataclasses', etc.
-# Those stubs are sufficient for the unit suite but obviously cannot stand
-# in for haystack-ai here. Detect a stub vs a real install by looking for
-# the 'haystack.components' subpackage, which the stub never provides.
-# ---------------------------------------------------------------------------
-
-
-def _purge_stub(name: str) -> None:
-    """Remove any *stub* of ``name`` (and sub-modules) from ``sys.modules``.
-
-    The unit-test file (``test_document_store.py``) injects lightweight
-    stubs such as ``SimpleNamespace(Database=_FakeDatabase)`` into
-    ``sys.modules`` so its offline suite runs without the heavy real
-    distributions. Those stubs lack a real ``__file__`` (and often
-    ``__spec__``); identify them by that absence so the real package
-    underneath (if installed) is preserved.
-    """
-    for mod_name in [
-        m for m in list(sys.modules)
-        if m == name or m.startswith(f"{name}.")
-    ]:
-        if getattr(sys.modules[mod_name], "__file__", None) is None:
-            del sys.modules[mod_name]
-
-
-def _purge_module_tree(name: str) -> None:
-    """Unconditionally remove ``name`` and every sub-module from
-    ``sys.modules``, regardless of ``__file__`` presence.
-
-    Used to force a complete re-import of a package whose internal
-    ``import x`` references may have been bound to a stub at the
-    original load time. The stub-loaded ``haystack_velesdb.document_store``
-    is a real-file module (so ``_purge_stub`` would skip it), but its
-    module-level ``import velesdb`` was resolved against the test stub
-    of velesdb, freezing that reference in the module object. The only
-    way to re-bind ``velesdb`` to the real wheel is to drop the entire
-    ``haystack_velesdb`` tree and let the real ``__init__.py`` reload it
-    against the now-real ``sys.modules['velesdb']``.
-    """
-    for mod_name in [
-        m for m in list(sys.modules)
-        if m == name or m.startswith(f"{name}.")
-    ]:
-        del sys.modules[mod_name]
-
-
-def _is_real_install(name: str, *, probe_submodule: str | None = None) -> bool:
-    """Return True only when *name* resolves to a genuine installed package.
-
-    Detects stubs (no ``__file__``) and missing installs robustly:
-    any stub is purged from ``sys.modules`` before the probe so the
-    decision is made against the real environment, never against the
-    leaked test stub. ``probe_submodule`` lets callers force resolution
-    of a sub-package the stub never defines (e.g. ``haystack.components``).
-    """
-    _purge_stub(name)
-    try:
-        importlib.import_module(name)
-    except ImportError:
-        return False
-    if probe_submodule:
-        try:
-            importlib.import_module(f"{name}.{probe_submodule}")
-        except ImportError:
-            return False
-    return True
-
-
-if not _is_real_install("haystack", probe_submodule="components"):
-    pytest.skip(
-        "haystack-ai not installed; install with `pip install haystack-ai` "
-        "to exercise the real integration tests",
-        allow_module_level=True,
-    )
-if not _is_real_install("velesdb"):
-    pytest.skip(
-        "velesdb wheel not installed; required for real integration tests",
-        allow_module_level=True,
-    )
-
-# Force a full re-import of haystack_velesdb so document_store.py's
-# module-level ``import velesdb`` re-resolves against the *real* velesdb
-# now in sys.modules. ``_purge_stub`` is not enough here: the stub-loaded
-# document_store is a real-file module (has __file__) and would survive
-# stub-purging, even though its velesdb reference was frozen against the
-# test stub at original load time.
-_purge_module_tree("haystack_velesdb")
-
+# The whole file needs the real haystack-ai; the stubbed unit tests in
+# ``test_document_store.py`` leave nothing of theirs in ``sys.modules``, so a
+# plain import here is the real package whatever was collected first.
 from haystack import Pipeline, component  # noqa: E402
 from haystack.dataclasses import Document  # noqa: E402
 from haystack.document_stores.types import DuplicatePolicy  # noqa: E402
+from haystack.utils import expit  # noqa: E402
 
 from haystack_velesdb import VelesDBDocumentStore  # noqa: E402
 
@@ -265,10 +175,10 @@ def test_duplicate_policy_skip_with_real_haystack(tmp_path) -> None:
 # ---------------------------------------------------------------------------
 # Streaming ingestion — real velesdb Collection.stream_insert (issue #1548)
 #
-# The real binding requires ``Collection.enable_streaming()`` before
-# ``stream_insert`` will accept points (it raises "streaming is not
-# configured on this collection" otherwise) — same caller-managed contract
-# already documented for LangChain/LlamaIndex in ECOSYSTEM_PARITY.md.
+# The real binding requires streaming to be enabled before ``stream_insert``
+# will accept points (it raises "streaming is not configured on this
+# collection" otherwise): the store's ``enable_streaming()``, as in the
+# LangChain and LlamaIndex stores.
 # ---------------------------------------------------------------------------
 
 
@@ -277,7 +187,7 @@ def test_stream_insert_round_trips_via_real_velesdb(tmp_path) -> None:
     flush interval, default ~50ms) — poll for eventual visibility instead of
     asserting immediately after ``stream_insert`` returns."""
     store = _store(tmp_path)
-    store._get_collection().enable_streaming()
+    store.enable_streaming()
 
     count = store.stream_insert(_docs())
     assert count == 3
@@ -290,7 +200,7 @@ def test_stream_insert_round_trips_via_real_velesdb(tmp_path) -> None:
 
 def test_write_documents_streaming_round_trips_via_real_velesdb(tmp_path) -> None:
     store = _store(tmp_path)
-    store._get_collection().enable_streaming()
+    store.enable_streaming()
 
     written = store.write_documents_streaming(_docs(), batch_size=2)
     assert written == 3
@@ -460,3 +370,48 @@ def test_filter_documents_pages_within_a_ceiling_below_the_default_page(tmp_path
     ]
     store.write_documents(docs)
     assert len(store.filter_documents()) == 120
+
+
+# ---------------------------------------------------------------------------
+# scale_score: 0 to 1, higher is closer, under every metric
+# ---------------------------------------------------------------------------
+
+_DENSE = {"near": [3.0, 0.0, 0.0, 0.0], "side": [0.0, 3.0, 0.0, 0.0], "far": [-3.0, 0.0, 0.0, 0.0]}
+_BINARY = {"near": [1.0, 1.0, 0.0, 0.0], "side": [1.0, 0.0, 1.0, 0.0], "far": [0.0, 0.0, 1.0, 1.0]}
+_SCALED = {
+    "cosine": (_DENSE, [1.0, 0.5, 0.0]),
+    "euclidean": (_DENSE, [1.0, 1 / (1 + 18 ** 0.5), 1 / (1 + 6.0)]),
+    "dot": (_DENSE, [expit(9.0 / 100), expit(0.0), expit(-9.0 / 100)]),
+    "hamming": (_BINARY, [1.0, 1 / 3, 1 / 5]),
+    "jaccard": (_BINARY, [1.0, 1 / 3, 0.0]),
+}
+
+
+@pytest.mark.parametrize("metric", sorted(_SCALED))
+def test_scale_score_is_between_0_and_1_and_higher_is_closer(tmp_path, metric) -> None:
+    """What ``scale_score=True`` means in Haystack: "a range of 0 to 1, where
+    1 means extremely relevant". A raw inner product is neither bounded nor
+    comparable with the other metrics' scores, so it is scaled the way
+    Haystack's own stores scale it."""
+    vectors, expected = _SCALED[metric]
+    store = VelesDBDocumentStore(
+        path=str(tmp_path / "db"), collection_name="scaled", embedding_dim=4, metric=metric
+    )
+    store.write_documents(
+        [Document(id=name, content=name, embedding=vector) for name, vector in vectors.items()]
+    )
+    store.flush()
+
+    scaled = store.embedding_retrieval(vectors["near"], top_k=3, scale_score=True)
+
+    assert [doc.id for doc in scaled] == ["near", "side", "far"]
+    assert [doc.score for doc in scaled] == pytest.approx(expected, abs=1e-6)
+    assert all(0.0 <= doc.score <= 1.0 for doc in scaled)
+
+
+def test_the_dot_product_scaling_factor_is_haystacks_own() -> None:
+    from haystack.document_stores.in_memory import document_store as in_memory
+
+    from haystack_velesdb import document_store as ours
+
+    assert ours.DOT_PRODUCT_SCALING_FACTOR == in_memory.DOT_PRODUCT_SCALING_FACTOR

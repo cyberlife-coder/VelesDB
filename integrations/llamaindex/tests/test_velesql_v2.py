@@ -202,7 +202,7 @@ class TestVelesQLv2Integration:
         store.add(nodes)
 
         # Delete
-        store.delete("del1")
+        store.delete_nodes(["del1"])
 
         # Query should return fewer results
         query = VectorStoreQuery(

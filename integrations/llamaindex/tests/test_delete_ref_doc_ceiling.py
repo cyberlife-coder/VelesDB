@@ -8,14 +8,9 @@ database with its own ``config`` or was handed one opened elsewhere.
 Run with: pytest tests/test_delete_ref_doc_ceiling.py -v
 """
 
-import pytest
-
-try:
-    import velesdb
-    from llama_index.core.schema import NodeRelationship, RelatedNodeInfo, TextNode
-    from llamaindex_velesdb import VelesDBVectorStore
-except ImportError:
-    pytest.skip("Dependencies not installed", allow_module_level=True)
+import velesdb
+from llama_index.core.schema import NodeRelationship, RelatedNodeInfo, TextNode
+from llamaindex_velesdb import VelesDBVectorStore
 
 _CEILING = 5
 

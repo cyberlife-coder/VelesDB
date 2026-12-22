@@ -27,22 +27,27 @@ from langchain_core.vectorstores import VectorStore
 import velesdb
 
 from langchain_velesdb.security import (
+    DEFAULT_STORAGE_MODE,
     validate_path,
     validate_search_quality,
     validate_text,
     validate_metric,
-    validate_storage_mode,
+    validate_optional_storage_mode,
     validate_batch_size,
     validate_collection_name,
     validate_named_sparse_vector,
 )
-from velesdb_common.collection_admin import CollectionAdminMixin
+from velesdb_common.arguments import refuse_unknown_kwargs, require_count, require_one_per_item
+from velesdb_common.collection_admin import CollectionAdminMixin, Setting
+from velesdb_common.ids import point_id as _point_id
 from velesdb_common.ids import stable_hash_id as _stable_hash_id
 from langchain_velesdb._common import (
+    ID_FIELD as _ID_FIELD,
     open_database as _open_database,
-    payload_to_doc_parts,
+    result_to_doc as _result_to_doc,
 )
 from langchain_velesdb.point_builder import build_point as _build_point, flush_stream_batches as _flush_stream_batches
+from langchain_velesdb.point_builder import refuse_payload_fields as _refuse_payload_fields
 from langchain_velesdb.search_ops import SearchOpsMixin
 from langchain_velesdb.graph_ops import GraphOpsMixin
 from langchain_velesdb.scroll_ops import (  # noqa: F401  # pylint: disable=unused-import
@@ -87,7 +92,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         path: str = "./velesdb_data",
         collection_name: str = "langchain",
         metric: str = "cosine",
-        storage_mode: str = "full",
+        storage_mode: Optional[str] = None,
         search_quality: Optional[str] = None,
         config: Optional[velesdb.VelesConfigOptions] = None,
         **kwargs: Any,
@@ -104,10 +109,13 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 - "dot": Dot product (inner product)
                 - "hamming": Hamming distance (for binary vectors)
                 - "jaccard": Jaccard similarity (for binary vectors)
-            storage_mode: Storage mode — canonical name or alias (case-insensitive).
-                Canonical names:
+            storage_mode: Storage mode — canonical name or alias
+                (case-insensitive), or ``None`` (default): ask for none,
+                open a stored collection whatever its mode and create a new
+                one in ``"full"``. A mode given by name must be the stored
+                collection's (``ValueError`` otherwise). Canonical names:
 
-                - "full": Full f32 precision (default). Alias: "f32".
+                - "full": Full f32 precision. Alias: "f32".
                 - "sq8": 8-bit scalar quantization (4x memory reduction). Alias: "int8".
                 - "binary": 1-bit binary quantization (32x memory reduction). Alias: "bit".
                 - "pq": Product quantization (compression of 2 × dim / m, dim/4
@@ -126,7 +134,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 configuration, forwarded verbatim to ``velesdb.Database``
                 when the connection is opened. ``None`` (default) keeps the
                 engine defaults — the database is opened exactly as before.
-            **kwargs: Additional arguments passed to the database.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Raises:
             SecurityError: If any parameter fails validation.
@@ -139,10 +147,11 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 "files); to talk to a remote velesdb-server use its REST "
                 "API instead."
             )
+        refuse_unknown_kwargs("VelesDBVectorStore", kwargs)
         self._path = validate_path(path)
         self._collection_name = validate_collection_name(collection_name)
         self._metric = validate_metric(metric)
-        self._storage_mode = validate_storage_mode(storage_mode)
+        self._storage_mode = validate_optional_storage_mode(storage_mode)
         self._search_quality: Optional[str] = None
         if search_quality is not None:
             self._search_quality = validate_search_quality(search_quality)
@@ -151,6 +160,7 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         self._config = config
         self._db: Optional[velesdb.Database] = None
         self._collection: Optional[velesdb.Collection] = None
+        self._streaming: Optional[dict] = None
 
     @property
     def collection_name(self) -> str:
@@ -168,37 +178,48 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             self._db = _open_database(self._path, self._config)
         return self._db
 
+    @property
+    def client(self) -> velesdb.Database:
+        """The ``velesdb.Database`` this store reads and writes.
+
+        For what the store does not wrap, such as creating the graph
+        collection a ``GraphRetriever`` in native mode expands through. It
+        is the store's own handle: a database can be open once per process.
+        """
+        return self._get_db()
+
     def _get_collection(self, dimension: int) -> velesdb.Collection:
-        """Get or create the collection.
+        """The collection a write goes to: the stored one, or a new one.
+
+        Only the write paths call this. A read goes through
+        ``_open_existing_collection`` and creates nothing.
 
         Args:
-            dimension: Vector dimension for the collection.
+            dimension: Vector dimension for a collection created here.
 
         Returns:
             The VelesDB collection.
         """
-        if self._collection is None:
-            db = self._get_db()
-            self._collection = db.get_collection(self._collection_name)
-            if self._collection is None:
-                self._collection = db.create_collection(
-                    self._collection_name,
-                    dimension=dimension,
-                    metric=self._metric,
-                    storage_mode=self._storage_mode,
-                )
-        return self._collection
+        collection = self._open_existing_collection()
+        if collection is None:
+            collection = self._get_db().create_collection(
+                self._collection_name,
+                dimension=dimension,
+                metric=self._metric,
+                storage_mode=self._storage_mode or DEFAULT_STORAGE_MODE,
+            )
+            self._bind(collection)
+        return collection
+
+    def _persisted_settings(self) -> List[Setting]:
+        """The settings a stored collection must have for this store."""
+        return [("metric", "metric", self._metric), ("storage_mode", "storage_mode", self._storage_mode)]
 
     @staticmethod
     def _to_point_id(id_str: str) -> int:
-        """Convert external id string into the internal numeric point id."""
-        try:
-            parsed = int(id_str)
-            if parsed >= 0:
-                return parsed
-        except ValueError:
-            pass
-        return _stable_hash_id(id_str)
+        """The point a document id is stored under: the integrations' one
+        rule, :func:`velesdb_common.ids.point_id`."""
+        return _point_id(id_str)
 
     def _generate_auto_id(self) -> tuple[str, int]:
         """Generate a process-independent document id and matching point id."""
@@ -213,14 +234,25 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         self,
         texts_list: List[str],
         sparse_vectors: Optional[List[dict]] = None,
+        **per_text: Optional[list],
     ) -> None:
-        """Validate batch size, text content, and optional sparse vectors."""
+        """Validate a write before anything is embedded or stored.
+
+        Batch size, text content, sparse vectors, metadata keys (none may be
+        a payload field the store writes itself), and that every per-text
+        list (``sparse_vectors`` and the ``per_text`` ones: ``metadatas``,
+        ``ids``, ``embeddings``) has one entry per text.
+        """
         validate_batch_size(len(texts_list))
+        require_one_per_item(
+            "text", len(texts_list), sparse_vectors=sparse_vectors, **per_text
+        )
         for text in texts_list:
             validate_text(text)
-        if sparse_vectors is not None:
-            for sv in sparse_vectors:
-                validate_named_sparse_vector(sv)
+        for sv in sparse_vectors or ():
+            validate_named_sparse_vector(sv)
+        for metadata in per_text.get("metadatas") or ():
+            _refuse_payload_fields(metadata)
 
     def _texts_to_points(
         self,
@@ -236,24 +268,32 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         for i, (text, embedding) in enumerate(zip(texts_list, embeddings)):
             doc_id, int_id = self._resolve_point_id(ids, i)
             result_ids.append(doc_id)
-            sv = sparse_vectors[i] if sparse_vectors is not None and i < len(sparse_vectors) else None
-            meta = metadatas[i] if metadatas and i < len(metadatas) else None
-            points.append(_build_point(int_id, text, embedding, metadata=meta, sparse_vector=sv))
+            sv = sparse_vectors[i] if sparse_vectors is not None else None
+            meta = metadatas[i] if metadatas is not None else None
+            points.append(
+                _build_point(
+                    int_id, text, embedding, metadata=meta, sparse_vector=sv, doc_id=doc_id
+                )
+            )
         return result_ids, points
 
     def _resolve_point_id(
         self, ids: Optional[List[str]], index: int
     ) -> tuple[str, int]:
-        """Return (doc_id, int_id) from explicit ids or auto-generate."""
-        if ids and index < len(ids):
+        """Return (doc_id, int_id) from explicit ids or auto-generate.
+
+        An entry of ``ids`` that is ``None`` is no id: LangChain's
+        ``add_documents`` passes one for each ``Document`` without an ``id``,
+        and gets a generated one back in its place, as its own stores do.
+        """
+        if ids is not None and ids[index] is not None:
             doc_id = ids[index]
             return doc_id, self._to_point_id(doc_id)
         return self._generate_auto_id()
 
     def _to_document(self, result: dict) -> Document:
         """Convert a VelesDB search result into a LangChain Document."""
-        text, metadata = payload_to_doc_parts(result)
-        return Document(page_content=text, metadata=metadata)
+        return _result_to_doc(result)
 
     def add_texts(
         self,
@@ -275,46 +315,67 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 ``{"bge_m3": {0: 1.5}}`` creates the named sparse index
                 ``bge_m3`` so it can later be queried with
                 ``sparse_index_name="bge_m3"``.
-            **kwargs: Additional arguments.
+            **kwargs: ``batch_size`` is accepted, because LangChain's
+                indexing API passes it to ``add_documents``; the engine
+                does its own batching. Any other keyword is a ``TypeError``.
 
         Returns:
             List of IDs for the added texts.
+
+        Raises:
+            ValueError: If ``metadatas``, ``ids`` or ``sparse_vectors`` does
+                not have exactly one entry per text.
         """
+        refuse_unknown_kwargs("add_texts", kwargs, ("batch_size",))
         texts_list = list(texts)
         if not texts_list:
             return []
 
-        self._validate_texts_and_sparse(texts_list, sparse_vectors)
+        self._validate_texts_and_sparse(
+            texts_list, sparse_vectors, metadatas=metadatas, ids=ids
+        )
 
         embeddings = self._embedding.embed_documents(texts_list)
-        collection = self._get_collection(len(embeddings[0]))
-
         result_ids, points = self._texts_to_points(
             texts_list, embeddings, metadatas, ids, sparse_vectors,
         )
 
-        collection.upsert(points)
+        self._write_points(embeddings, lambda collection: collection.upsert(points))
         return result_ids
 
     def delete(self, ids: Optional[List[str]] = None, **kwargs: Any) -> Optional[bool]:
         """Delete documents by ID.
 
         Args:
-            ids: List of document IDs to delete.
-            **kwargs: Additional arguments.
+            ids: List of document IDs to delete. Required: ``None`` would be
+                "delete everything" in LangChain's contract, and this store
+                does not do that implicitly.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             True if deletion was successful, False if no collection exists,
-            None if no IDs were provided.
+            None if ``ids`` is empty.
+
+        Raises:
+            ValueError: ``ids`` is ``None``; the message names the call that
+                removes every document.
         """
+        refuse_unknown_kwargs("delete", kwargs)
+        if ids is None:
+            raise ValueError(
+                "delete() needs the ids to delete; it does not delete everything "
+                "implicitly. To remove every document, drop the collection with "
+                "store.delete_collection(): the next write creates it again."
+            )
         if not ids:
             return None
 
-        if self._collection is None:
+        collection = self._open_existing_collection()
+        if collection is None:
             return False
 
         int_ids = [self._to_point_id(id_str) for id_str in ids]
-        self._collection.delete(int_ids)
+        collection.delete(int_ids)
         return True
 
     @classmethod
@@ -394,20 +455,20 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             texts: Iterable of strings to add.
             metadatas: Optional list of metadata dicts.
             ids: Optional list of IDs.
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             List of IDs for the added texts.
         """
+        refuse_unknown_kwargs("add_texts_bulk", kwargs)
         texts_list = list(texts)
         if not texts_list:
             return []
 
-        self._validate_texts_and_sparse(texts_list)
+        self._validate_texts_and_sparse(texts_list, metadatas=metadatas, ids=ids)
         embeddings = self._embedding.embed_documents(texts_list)
-        collection = self._get_collection(len(embeddings[0]))
         result_ids, points = self._texts_to_points(texts_list, embeddings, metadatas, ids)
-        collection.upsert_bulk(points)
+        self._write_points(embeddings, lambda collection: collection.upsert_bulk(points))
         return result_ids
 
     def get_by_ids(self, ids: List[str], **kwargs: Any) -> List[Document]:
@@ -415,21 +476,29 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
 
         Args:
             ids: List of document IDs to retrieve.
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
-            List of Documents (or empty for missing IDs).
+            The Documents found, each with its ``id`` set, in the order of
+            ``ids``; an id that names no stored point is left out. A point
+            written before the store kept document ids is returned under
+            the id it was asked for.
         """
-        if not ids or self._collection is None:
+        refuse_unknown_kwargs("get_by_ids", kwargs)
+        collection = self._open_existing_collection() if ids else None
+        if collection is None:
             return []
 
-        int_ids = [self._to_point_id(id_str) for id_str in ids]
-        points = self._collection.get(int_ids)
-        return [
-            self._to_document(point)
-            for point in points
-            if point is not None
-        ]
+        points = collection.get([self._to_point_id(id_str) for id_str in ids])
+        documents = []
+        for asked, point in zip(ids, points):
+            if point is None:
+                continue
+            document = self._to_document(point)
+            if _ID_FIELD not in (point.get("payload") or {}):
+                document.id = str(asked)
+            documents.append(document)
+        return documents
 
     def get_collection_info(self) -> dict:
         """Get collection configuration information.
@@ -437,7 +506,8 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         Returns:
             Dict with name, dimension, metric, storage_mode, point_count.
         """
-        if self._collection is None:
+        collection = self._open_existing_collection()
+        if collection is None:
             return {
                 "name": self._collection_name,
                 "dimension": 0,
@@ -445,12 +515,13 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 "point_count": 0,
             }
 
-        return self._collection.info()
+        return collection.info()
 
     def flush(self) -> None:
         """Flush all pending changes to disk."""
-        if self._collection is not None:
-            self._collection.flush()
+        collection = self._open_existing_collection()
+        if collection is not None:
+            collection.flush()
 
     def is_empty(self) -> bool:
         """Check if the collection is empty.
@@ -458,9 +529,8 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         Returns:
             True if empty, False otherwise.
         """
-        if self._collection is None:
-            return True
-        return self._collection.is_empty()
+        collection = self._open_existing_collection()
+        return collection is None or collection.is_empty()
 
     def stream_insert(
         self,
@@ -477,25 +547,36 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
             metadatas: Optional metadata dicts.
             sparse_vectors: Optional sparse vector dicts.
             ids: Optional string IDs.
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             Number of points inserted.
+
+        Raises:
+            RuntimeError: Streaming is not configured and the collection
+                does not exist yet (call :meth:`enable_streaming` first);
+                nothing is embedded or created.
         """
+        refuse_unknown_kwargs("stream_insert", kwargs)
         texts_list = list(texts)
         if not texts_list:
             return 0
 
-        self._validate_texts_and_sparse(texts_list, sparse_vectors)
+        self._validate_texts_and_sparse(
+            texts_list, sparse_vectors, metadatas=metadatas, ids=ids
+        )
+        # Before the embedding: a refused call embeds nothing.
+        self._refuse_unconfigured_streaming()
 
         embeddings = self._embedding.embed_documents(texts_list)
-        collection = self._get_collection(len(embeddings[0]))
-
         _result_ids, points = self._texts_to_points(
             texts_list, embeddings, metadatas, ids, sparse_vectors,
         )
 
-        collection.stream_insert(points)
+        self._write_points(
+            embeddings,
+            lambda collection: self._with_streaming(collection).stream_insert(points),
+        )
         return len(points)
 
     def add_texts_streaming(
@@ -520,32 +601,44 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
                 embeddings are generated via the configured embedding model.
             ids: Optional list of IDs for each text.
             batch_size: Number of points per streaming batch. Defaults to 100.
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             List of IDs for the added texts.
 
         Raises:
             SecurityError: If parameters fail validation.
+            TypeError, ValueError: ``batch_size`` is not a whole number of
+                at least 1.
+            RuntimeError: Streaming is not configured and the collection
+                does not exist yet (call :meth:`enable_streaming` first).
+
+        Every check comes before the first side effect: a refused call
+        embeds nothing and creates no collection.
         """
+        refuse_unknown_kwargs("add_texts_streaming", kwargs)
+        require_count("batch_size", batch_size)
         texts_list = list(texts)
         if not texts_list:
             return []
 
-        validate_batch_size(len(texts_list))
-        for text in texts_list:
-            validate_text(text)
+        self._validate_texts_and_sparse(
+            texts_list, metadatas=metadatas, ids=ids, embeddings=embeddings
+        )
+        # Before the embedding: a refused call embeds nothing.
+        self._refuse_unconfigured_streaming()
 
         if embeddings is None:
             embeddings = self._embedding.embed_documents(texts_list)
 
-        if not embeddings:
-            return []
-
-        collection = self._get_collection(len(embeddings[0]))
         result_ids, points = self._texts_to_points(texts_list, embeddings, metadatas, ids)
 
-        _flush_stream_batches(collection, points, batch_size)
+        self._write_points(
+            embeddings,
+            lambda collection: _flush_stream_batches(
+                self._with_streaming(collection), points, batch_size
+            ),
+        )
 
         return result_ids
 

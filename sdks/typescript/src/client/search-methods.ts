@@ -9,7 +9,6 @@
 
 import type {
   IVelesDBBackend,
-  VelesDBConfig,
   VectorDocument,
   SearchOptions,
   SearchResult,
@@ -38,6 +37,7 @@ import type {
 } from '../types';
 import type { FilterInput } from '../filter';
 import { ValidationError, VelesDBError } from '../types';
+import { parsePointId } from '../backends/point-id';
 import {
   requireNonEmptyString,
   requireVector,
@@ -181,22 +181,20 @@ export function enableStreaming(
 /** Stream-insert documents with backpressure support. */
 export function streamInsert(
   backend: IVelesDBBackend,
-  config: VelesDBConfig,
   collection: string,
   docs: VectorDocument[]
 ): Promise<void> {
-  validateDocsBatch(docs, doc => { validateDocument(doc, config); });
+  validateDocsBatch(docs, doc => { validateDocument(doc); });
   return backend.streamInsert(collection, docs);
 }
 
 /** Batch upsert points via the NDJSON streaming endpoint. */
 export function streamUpsertPoints(
   backend: IVelesDBBackend,
-  config: VelesDBConfig,
   collection: string,
   docs: VectorDocument[]
 ): Promise<StreamUpsertResponse> {
-  validateDocsBatch(docs, doc => { validateDocument(doc, config); });
+  validateDocsBatch(docs, doc => { validateDocument(doc); });
   return backend.streamUpsertPoints(collection, docs);
 }
 
@@ -211,6 +209,10 @@ export function scroll(
   request?: ScrollRequest
 ): Promise<ScrollResponse> {
   requireNonEmptyString(collection, 'Collection name');
+
+  if (request?.cursor !== undefined) {
+    parsePointId(request.cursor, 'Scroll cursor');
+  }
   return backend.scroll(collection, request);
 }
 

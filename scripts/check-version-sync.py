@@ -31,6 +31,7 @@ TARGETS: "list[tuple[str, str]]" = [
     ("integrations/langchain/pyproject.toml", "pip_common_floor"),
     ("integrations/llamaindex/pyproject.toml", "pip_common_floor"),
     ("integrations/haystack/pyproject.toml", "pip_common_floor"),
+    ("integrations/langgraph/pyproject.toml", "pip_common_floor"),
     # Haystack `__init__.py` carries its own `__version__` constant exposed
     # to users at runtime (`haystack_velesdb.__version__`); must track
     # pyproject.toml. Devin found this drifting at "1.0.0" while pyproject

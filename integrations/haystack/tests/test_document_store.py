@@ -1,17 +1,33 @@
 """Unit tests for VelesDBDocumentStore.
 
-All external dependencies (haystack, velesdb) are replaced with lightweight
-stubs so no server or framework install is required to run the suite.
+``document_store.py`` is loaded here against lightweight stand-ins for
+Haystack and for the ``velesdb`` binding, so the store's own logic is
+exercised without the framework and without touching a disk.
+
+The stand-ins exist only while the module under test is being loaded:
+``_load_module`` puts ``sys.modules`` back exactly as it found it. This file
+used to leave its stubs of ``haystack``, ``velesdb`` and ``velesdb_common``
+installed for the rest of the session, so every test file collected after
+it imported fakes, and the real-Haystack suite had to purge them first.
+``velesdb_common`` is the real package, read from the real binding; only its
+``security`` validators and its fusion builder are replaced, because the
+fake collection takes the fake's own strategies.
 """
 from __future__ import annotations
 
+import importlib
 import importlib.util
+import math
+import pkgutil
 import sys
 import types
+from unittest import mock
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+import pytest
 
 # ---------------------------------------------------------------------------
 # Haystack 2.x stubs — mirror the public API surface used by document_store.py
@@ -25,6 +41,14 @@ class Document:
     embedding: Optional[List[float]] = None
     meta: Dict[str, Any] = field(default_factory=dict)
     score: Optional[float] = None
+    blob: Optional["ByteStream"] = None
+
+
+@dataclass
+class ByteStream:
+    data: bytes = b""
+    meta: Dict[str, Any] = field(default_factory=dict)
+    mime_type: Optional[str] = None
 
 
 class DuplicatePolicy(Enum):
@@ -35,6 +59,10 @@ class DuplicatePolicy(Enum):
 
 
 class DuplicateDocumentError(Exception):
+    pass
+
+
+class FilterError(Exception):
     pass
 
 
@@ -54,6 +82,13 @@ class _FakeFusionStrategy:
     def __init__(self, name: str, params: Optional[dict] = None) -> None:
         self.name = name
         self.params = params or {}
+
+    def fused_higher_is_better(self, metric: str) -> bool:
+        """The direction the real strategy of that name answers."""
+        import velesdb
+
+        real = velesdb.FusionStrategy.from_name(self.name)
+        return real.fused_higher_is_better(metric)
 
     @staticmethod
     def average() -> "_FakeFusionStrategy":
@@ -90,6 +125,13 @@ class _FakeFusionStrategy:
             "relative_score",
             {"dense_weight": dense_weight, "sparse_weight": sparse_weight},
         )
+
+
+def _optional_fake_fusion(
+    fusion: Optional[str], fusion_params: Optional[dict] = None
+) -> Optional[_FakeFusionStrategy]:
+    """Stand-in for velesdb_common.fusion.optional_fusion_strategy."""
+    return None if fusion is None else _build_fake_fusion(fusion, fusion_params)
 
 
 def _build_fake_fusion(
@@ -137,8 +179,12 @@ class _FakeSearchOptions:
 
 
 class _FakeCollection:
-    def __init__(self) -> None:
+    def __init__(self, dimension: int = 768, metric: str = "cosine") -> None:
         self._points: dict = {}  # int_id -> point dict
+        self._info = {"dimension": dimension, "metric": metric}
+
+    def info(self) -> dict:
+        return dict(self._info)
 
     def upsert(self, points: list) -> int:
         for p in points:
@@ -240,15 +286,14 @@ class _FakeDatabase:
     def __init__(self, path: str) -> None:
         self._collections: dict = {}
 
-    def get_collection(self, name: str) -> _FakeCollection:
-        if name not in self._collections:
-            raise KeyError(name)
-        return self._collections[name]
+    def get_collection(self, name: str) -> Optional[_FakeCollection]:
+        # The binding answers None for a collection that is not stored.
+        return self._collections.get(name)
 
     def create_collection(
         self, name: str, dimension: int, metric: str
     ) -> _FakeCollection:
-        col = _FakeCollection()
+        col = _FakeCollection(dimension, metric)
         self._collections[name] = col
         return col
 
@@ -258,9 +303,12 @@ class _FakeDatabase:
 # ---------------------------------------------------------------------------
 
 
-def _load_module() -> types.ModuleType:
-    root = Path(__file__).resolve().parents[1] / "src" / "haystack_velesdb"
+def _passthrough(value: Any, *args: Any, **kwargs: Any) -> Any:
+    return value
 
+
+def _haystack_stubs() -> Dict[str, Any]:
+    """The part of Haystack 2.x that ``document_store.py`` imports."""
     haystack_pkg = types.ModuleType("haystack")
     haystack_pkg.default_to_dict = lambda obj, **kw: {  # type: ignore[attr-defined]
         "type": type(obj).__name__,
@@ -269,107 +317,110 @@ def _load_module() -> types.ModuleType:
     haystack_pkg.default_from_dict = lambda cls, d: cls(  # type: ignore[attr-defined]
         **d.get("init_parameters", {})
     )
-    sys.modules["haystack"] = haystack_pkg
-
     dc_mod = types.ModuleType("haystack.dataclasses")
     dc_mod.Document = Document  # type: ignore[attr-defined]
-    sys.modules["haystack.dataclasses"] = dc_mod
-
-    ds_pkg = types.ModuleType("haystack.document_stores")
-    sys.modules["haystack.document_stores"] = ds_pkg
+    dc_mod.ByteStream = ByteStream  # type: ignore[attr-defined]
     types_mod = types.ModuleType("haystack.document_stores.types")
     types_mod.DuplicatePolicy = DuplicatePolicy  # type: ignore[attr-defined]
-    sys.modules["haystack.document_stores.types"] = types_mod
     errors_mod = types.ModuleType("haystack.document_stores.errors")
     errors_mod.DuplicateDocumentError = DuplicateDocumentError  # type: ignore[attr-defined]
-    sys.modules["haystack.document_stores.errors"] = errors_mod
+    haystack_errors = types.ModuleType("haystack.errors")
+    haystack_errors.FilterError = FilterError  # type: ignore[attr-defined]
+    return {
+        "haystack": haystack_pkg,
+        "haystack.dataclasses": dc_mod,
+        "haystack.document_stores": types.ModuleType("haystack.document_stores"),
+        "haystack.document_stores.types": types_mod,
+        "haystack.document_stores.errors": errors_mod,
+        "haystack.errors": haystack_errors,
+    }
 
-    sys.modules["velesdb"] = types.SimpleNamespace(  # type: ignore
-        Database=_FakeDatabase,
-        SearchOptions=_FakeSearchOptions,
-        FusionStrategy=_FakeFusionStrategy,
-    )
 
-    # Stub velesdb_common.security with no-op validators (real package has its own tests).
-    def _passthrough(value: Any, *args: Any, **kwargs: Any) -> Any:
-        return value
-
-    vc_mod = types.ModuleType("velesdb_common")
-    sys.modules["velesdb_common"] = vc_mod
-
-    # Load the REAL velesdb_common.ids (pure stdlib) so the store exercises the
-    # canonical stable_hash_id rather than a forked copy (single-source-of-truth
-    # + license hygiene — see docs/planning/CORE_PARITY_REMEDIATION.md T3).
-    _ids_path = Path(__file__).resolve().parents[2] / "common" / "src" / "velesdb_common" / "ids.py"
-    _ids_spec = importlib.util.spec_from_file_location("velesdb_common.ids", _ids_path)
-    assert _ids_spec and _ids_spec.loader
-    vc_ids = importlib.util.module_from_spec(_ids_spec)
-    sys.modules["velesdb_common.ids"] = vc_ids
-    _ids_spec.loader.exec_module(vc_ids)
-
-    # Load the REAL velesdb_common.collection_admin (pure stdlib, same reasoning
-    # as ids.py above) so the store exercises the canonical CollectionAdminMixin
-    # rather than a forked copy — single-source-of-truth + license hygiene.
-    _admin_path = (
-        Path(__file__).resolve().parents[2] / "common" / "src" / "velesdb_common" / "collection_admin.py"
-    )
-    _admin_spec = importlib.util.spec_from_file_location(
-        "velesdb_common.collection_admin", _admin_path
-    )
-    assert _admin_spec and _admin_spec.loader
-    vc_admin = importlib.util.module_from_spec(_admin_spec)
-    sys.modules["velesdb_common.collection_admin"] = vc_admin
-    _admin_spec.loader.exec_module(vc_admin)
-
-    # The REAL velesdb_common.scores too: it imports velesdb lazily-guarded
-    # and, against this fake binding, uses its literal fallbacks, so the
-    # store's score direction is the canonical one.
-    _scores_path = (
-        Path(__file__).resolve().parents[2] / "common" / "src" / "velesdb_common" / "scores.py"
-    )
-    _scores_spec = importlib.util.spec_from_file_location("velesdb_common.scores", _scores_path)
-    assert _scores_spec and _scores_spec.loader
-    vc_scores = importlib.util.module_from_spec(_scores_spec)
-    sys.modules["velesdb_common.scores"] = vc_scores
-    _scores_spec.loader.exec_module(vc_scores)
-
+def _binding_stubs() -> Dict[str, Any]:
+    """The fake binding, and the two ``velesdb_common`` modules that must
+    speak its language: validators that let the fake's values through, and
+    a fusion builder that returns the fake's strategies."""
+    real_security = importlib.import_module("velesdb_common.security")
     vc_sec = types.ModuleType("velesdb_common.security")
-    vc_sec.validate_path = _passthrough  # type: ignore[attr-defined]
-    vc_sec.validate_collection_name = _passthrough  # type: ignore[attr-defined]
-    vc_sec.validate_metric = _passthrough  # type: ignore[attr-defined]
-    vc_sec.validate_named_sparse_vector = _passthrough  # type: ignore[attr-defined]
-    vc_sec.SecurityError = ValueError  # type: ignore[attr-defined]
-    # Mirrors velesdb_common.security._FALLBACK_CONDITION_TYPES: the store's
-    # import-time drift guard reads this set.
-    vc_sec.ALLOWED_CONDITION_TYPES = frozenset(  # type: ignore[attr-defined]
-        {
-            "eq", "neq", "gt", "gte", "lt", "lte", "in", "contains",
-            "is_null", "is_not_null", "and", "or", "not", "like", "ilike",
-            "array_contains", "array_contains_any", "array_contains_all",
-            "geo_distance", "geo_bbox",
-        }
+    vc_sec.__dict__.update(
+        {name: value for name, value in vars(real_security).items() if not name.startswith("__")}
     )
-    sys.modules["velesdb_common.security"] = vc_sec
+    for validator in (
+        "validate_path",
+        "validate_collection_name",
+        "validate_metric",
+        "validate_named_sparse_vector",
+    ):
+        setattr(vc_sec, validator, _passthrough)
+    vc_sec.SecurityError = ValueError  # type: ignore[attr-defined]
 
     vc_fusion = types.ModuleType("velesdb_common.fusion")
     vc_fusion.build_fusion_strategy = _build_fake_fusion  # type: ignore[attr-defined]
-    sys.modules["velesdb_common.fusion"] = vc_fusion
+    vc_fusion.optional_fusion_strategy = _optional_fake_fusion  # type: ignore[attr-defined]
+    return {
+        "velesdb": types.SimpleNamespace(
+            Database=_FakeDatabase,
+            SearchOptions=_FakeSearchOptions,
+            FusionStrategy=_FakeFusionStrategy,
+        ),
+        "velesdb_common.security": vc_sec,
+        "velesdb_common.fusion": vc_fusion,
+    }
 
+
+def _import_real_common() -> None:
+    """Import every real ``velesdb_common`` module before the stand-ins go
+    in, so none is first imported — against the fake binding — while they
+    are there, then dropped when ``sys.modules`` is put back."""
+    package = importlib.import_module("velesdb_common")
+    for module in pkgutil.iter_modules(package.__path__, "velesdb_common."):
+        importlib.import_module(module.name)
+
+
+def _load_module() -> types.ModuleType:
+    """Load ``document_store.py`` against the stand-ins, then restore
+    ``sys.modules``: nothing this file fakes outlives the load."""
+    root = Path(__file__).resolve().parents[1] / "src" / "haystack_velesdb"
+    _import_real_common()
     pkg = types.ModuleType("haystack_velesdb")
     pkg.__path__ = [str(root)]  # type: ignore[attr-defined]
-    sys.modules["haystack_velesdb"] = pkg
-
     spec = importlib.util.spec_from_file_location(
         "haystack_velesdb.document_store", root / "document_store.py"
     )
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
-    sys.modules["haystack_velesdb.document_store"] = mod
-    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    _STAND_INS.update(
+        {**_haystack_stubs(), **_binding_stubs(), "haystack_velesdb": pkg, spec.name: mod}
+    )
+    with mock.patch.dict(sys.modules, _STAND_INS):
+        spec.loader.exec_module(mod)
     return mod
 
 
+#: What ``_load_module`` put in ``sys.modules`` for the time of the load.
+_STAND_INS: Dict[str, Any] = {}
 _MOD = _load_module()
+
+
+@pytest.fixture(autouse=True)
+def _the_registry_opens_the_stand_in(monkeypatch):
+    """The store opens its database through ``velesdb_common.database``, which
+    loads the real binding. Here the binding is the stand-in the store was
+    loaded against, and each test starts with no handle open."""
+    import weakref
+
+    from velesdb_common import database
+
+    monkeypatch.setattr(database, "load_binding", lambda: _MOD.velesdb)
+    monkeypatch.setattr(database, "_HANDLES", weakref.WeakValueDictionary())
+
+
+def test_loading_the_store_against_stand_ins_leaves_sys_modules_alone() -> None:
+    """Whatever is collected after this file imports the real packages."""
+    assert {"haystack", "velesdb", "velesdb_common.security", "haystack_velesdb"} <= set(_STAND_INS)
+    leaked = {name for name, stand_in in _STAND_INS.items() if sys.modules.get(name) is stand_in}
+    assert leaked == set()
+    assert _MOD.velesdb is _STAND_INS["velesdb"]
 
 
 # ---------------------------------------------------------------------------
@@ -378,7 +429,7 @@ _MOD = _load_module()
 
 
 def test_write_and_count() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_write")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=3, path="/tmp/hs", collection_name="t_write")
     docs = [
         Document(id="a", content="alpha", embedding=[0.1, 0.2, 0.3]),
         Document(id="b", content="beta", embedding=[0.4, 0.5, 0.6]),
@@ -393,7 +444,7 @@ def test_write_empty_returns_zero() -> None:
 
 
 def test_embedding_retrieval_returns_documents() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_retrieval")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=3, path="/tmp/hs", collection_name="t_retrieval")
     store.write_documents([Document(id="x", content="hello", embedding=[0.1, 0.2, 0.3])])
     results = store.embedding_retrieval([0.1, 0.2, 0.3], top_k=5)
     assert len(results) >= 1
@@ -402,7 +453,7 @@ def test_embedding_retrieval_returns_documents() -> None:
 
 
 def test_scale_score_normalises_cosine() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_score")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=2, path="/tmp/hs", collection_name="t_score")
     store.write_documents([Document(id="y", content="world", embedding=[1.0, 0.0])])
     scaled = store.embedding_retrieval([1.0, 0.0], scale_score=True)
     raw = store.embedding_retrieval([1.0, 0.0], scale_score=False)
@@ -411,7 +462,7 @@ def test_scale_score_normalises_cosine() -> None:
 
 
 def test_filter_documents_returns_all_when_none() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_filter")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=2, path="/tmp/hs", collection_name="t_filter")
     store.write_documents([
         Document(id="p", content="foo", embedding=[0.1, 0.2]),
         Document(id="q", content="bar", embedding=[0.7, 0.8]),
@@ -420,7 +471,7 @@ def test_filter_documents_returns_all_when_none() -> None:
 
 
 def test_scale_score_maps_a_distance_to_a_higher_is_closer_score() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_score_nc", metric="euclidean")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_score_nc", metric="euclidean")
     store.write_documents([Document(id="z", content="raw", embedding=[1.0])])
     scaled = store.embedding_retrieval([1.0], scale_score=True)
     raw = store.embedding_retrieval([1.0], scale_score=False)
@@ -430,14 +481,18 @@ def test_scale_score_maps_a_distance_to_a_higher_is_closer_score() -> None:
     assert raw[0].score == 0.9
 
 
-def test_scale_score_keeps_a_dot_similarity() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_score_dot", metric="dot")
+def test_scale_score_scales_a_dot_product_as_haystacks_own_stores_do() -> None:
+    """An inner product is unbounded; ``scale_score`` promises 0 to 1.
+    Haystack's stores scale it with ``expit(score / 100)``."""
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_score_dot", metric="dot")
     store.write_documents([Document(id="d", content="dot", embedding=[1.0])])
-    assert store.embedding_retrieval([1.0], scale_score=True)[0].score == 0.9
+    scaled = store.embedding_retrieval([1.0], scale_score=True)[0].score
+    assert scaled == pytest.approx(1.0 / (1.0 + math.exp(-0.9 / 100)), abs=1e-12)
+    assert store.embedding_retrieval([1.0], scale_score=False)[0].score == 0.9
 
 
 def test_score_space_fusion_over_a_distance_is_higher_is_closer() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_fused_l2", metric="euclidean")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_fused_l2", metric="euclidean")
     store.write_documents([Document(id="f", content="fused", embedding=[1.0])])
     averaged = store.embedding_retrieval([1.0], fusion="average")
     ranked = store.embedding_retrieval([1.0], fusion="rrf")
@@ -446,17 +501,18 @@ def test_score_space_fusion_over_a_distance_is_higher_is_closer() -> None:
 
 
 def test_scroll_limit_is_respected() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_limit", scroll_limit=1)
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_limit", scroll_limit=1)
     store.write_documents([
         Document(id="r", content="one", embedding=[0.1]),
         Document(id="s", content="two", embedding=[0.2]),
     ])
-    # With scroll_limit=1 the fake scroll caps at 1 result.
-    assert len(store.filter_documents()) == 1
+    # Two documents match a cap of one: a cap never cuts the answer short.
+    with pytest.raises(RuntimeError, match="scroll_limit=1"):
+        store.filter_documents()
 
 
 def test_delete_documents() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_delete")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=2, path="/tmp/hs", collection_name="t_delete")
     store.write_documents([
         Document(id="del1", content="remove me", embedding=[0.1, 0.2]),
         Document(id="keep1", content="keep me", embedding=[0.3, 0.4]),
@@ -469,7 +525,7 @@ def test_delete_documents() -> None:
 
 
 def test_document_metadata_round_trips() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_meta")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_meta")
     store.write_documents([
         Document(id="m1", content="meta test", embedding=[0.5], meta={"source": "wiki"})
     ])
@@ -477,33 +533,36 @@ def test_document_metadata_round_trips() -> None:
     assert docs[0].meta.get("source") == "wiki"
 
 
-def test_reserved_meta_keys_do_not_corrupt_payload() -> None:
-    """doc.meta containing reserved keys must not overwrite canonical fields."""
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_reserved")
-    # A user accidentally sets meta keys that clash with our reserved names.
-    store.write_documents([
-        Document(
-            id="safe",
-            content="real content",
-            embedding=[0.1],
-            meta={"_doc_id": "evil_id", "content": "evil content"},
-        )
-    ])
-    docs = store.filter_documents()
-    assert docs[0].id == "safe", "_doc_id must come from doc.id, not meta"
-    assert docs[0].content == "real content", "content must come from doc.content, not meta"
-    # Reserved keys should not leak back into meta on retrieval.
-    assert "_doc_id" not in docs[0].meta
-    assert "content" not in docs[0].meta
+@pytest.mark.parametrize("key", ["_doc_id", "content"])
+def test_a_meta_key_named_like_a_payload_field_is_refused(key: str) -> None:
+    """Such a key used to be dropped from the payload without a word."""
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_reserved")
+
+    with pytest.raises(ValueError, match=f"Metadata key '{key}' is a payload field"):
+        store.write_documents([
+            Document(id="safe", content="real content", embedding=[0.1], meta={key: "evil"})
+        ])
+
+    assert store._collection is None
 
 
-def test_get_collection_catches_key_error_and_creates_collection() -> None:
-    """_get_collection catches KeyError from get_collection and falls back to create_collection."""
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_key_error_path")
-    # The fake raises KeyError for unknown collections; _get_collection should
-    # catch it and call create_collection instead of letting the error propagate.
+def test_a_read_on_a_store_with_no_collection_creates_none() -> None:
+    """Counting used to go through the create-on-write path."""
+    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_read_creates_none")
+
     assert store.count_documents() == 0
-    assert store._collection is not None
+    assert store.filter_documents() == []
+    assert store._collection is None
+    assert store._get_db()._collections == {}
+
+
+def test_a_write_creates_the_collection_it_does_not_find() -> None:
+    store = _MOD.VelesDBDocumentStore(embedding_dim=2, path="/tmp/hs", collection_name="t_write_creates")
+
+    store.write_documents([_MOD.Document(id="a", content="x", embedding=[0.1, 0.2])])
+
+    assert store.count_documents() == 1
+    assert list(store._get_db()._collections) == ["t_write_creates"]
 
 
 def test_write_documents_skip_policy_does_not_overwrite_existing() -> None:
@@ -512,7 +571,7 @@ def test_write_documents_skip_policy_does_not_overwrite_existing() -> None:
     silently fell through to col.upsert(...) for SKIP, violating the Haystack
     DocumentStore contract.
     """
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_skip")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=2, path="/tmp/hs", collection_name="t_skip")
     original = Document(id="dup", content="original content", embedding=[0.1, 0.2])
     store.write_documents([original])
     # Re-write with SKIP — the new document has different content/embedding,
@@ -533,7 +592,7 @@ def test_write_documents_skip_policy_all_existing_returns_zero() -> None:
     """Regression: when every incoming document is already in the store, SKIP
     must return 0 and not call col.upsert at all (no spurious side-effects).
     """
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_skip_all")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_skip_all")
     docs = [Document(id="a", content="1", embedding=[0.1]),
             Document(id="b", content="2", embedding=[0.2])]
     store.write_documents(docs)
@@ -543,7 +602,7 @@ def test_write_documents_skip_policy_all_existing_returns_zero() -> None:
 
 def test_write_documents_fail_policy_raises_on_duplicate() -> None:
     """DuplicatePolicy.FAIL raises DuplicateDocumentError when a document already exists."""
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_fail_dup")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=2, path="/tmp/hs", collection_name="t_fail_dup")
     doc = Document(id="dup1", content="original", embedding=[0.1, 0.2])
     store.write_documents([doc])
 
@@ -554,7 +613,7 @@ def test_write_documents_fail_policy_raises_on_duplicate() -> None:
 
 def test_write_documents_fail_policy_succeeds_for_new_docs() -> None:
     """DuplicatePolicy.FAIL succeeds when none of the documents already exist."""
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_fail_new")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_fail_new")
     doc = Document(id="new_only", content="fresh", embedding=[0.5])
     result = store.write_documents([doc], policy=DuplicatePolicy.FAIL)
     assert result == 1
@@ -586,7 +645,7 @@ def test_filter_documents_drives_scroll_iterator_across_batches() -> None:
     in the fake, a 2-document collection yields a single 2-element batch,
     and the helper must collect both.
     """
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_iter_drive")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_iter_drive")
     store.write_documents(
         [
             Document(id="i1", content="one", embedding=[0.1]),
@@ -597,254 +656,23 @@ def test_filter_documents_drives_scroll_iterator_across_batches() -> None:
     assert {d.id for d in docs} == {"i1", "i2"}
 
 
-def test_result_to_doc_raises_on_missing_doc_id() -> None:
-    """Regression: a VelesDB point with no `_doc_id` payload key must raise
-    rather than silently fall back to str(int_id). The previous fallback
-    corrupted delete_documents() because str(int_id) re-hashes via SHA-256
-    to a different integer, so the delete would no-op without raising.
-    """
-    import pytest
+def test_a_point_without_doc_id_is_the_document_of_its_decimal_id() -> None:
+    """Inverted: this test pinned a ``ValueError`` for a point with no
+    ``_doc_id``, because ``str(int_id)`` used to hash to another point and a
+    delete by that id reached nothing. Under the one point-id rule a
+    canonical decimal *is* its point, so the id round-trips."""
+    from velesdb_common.ids import point_id
 
     raw = {"id": 12345, "score": 0.9, "payload": {"content": "orphan"}}
-    with pytest.raises(ValueError, match="no '_doc_id'"):
-        _MOD._result_to_doc(raw)
+    doc = _MOD._result_to_doc(raw)
 
-
-def test_get_collection_returns_none_and_creates_collection() -> None:
-    """_get_collection handles SDK returning None (the production SDK behavior)."""
-    class _FakeDatabaseReturnsNone:
-        def __init__(self, path: str) -> None:
-            self._collections: dict = {}
-
-        def get_collection(self, name: str) -> Optional[_FakeCollection]:
-            return None  # Real VelesDB SDK returns None for unknown collections.
-
-        def create_collection(
-            self, name: str, dimension: int, metric: str
-        ) -> _FakeCollection:
-            col = _FakeCollection()
-            self._collections[name] = col
-            return col
-
-    original_velesdb = _MOD.velesdb
-    try:
-        _MOD.velesdb = types.SimpleNamespace(Database=_FakeDatabaseReturnsNone)  # type: ignore
-        store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_none_path")
-        assert store.count_documents() == 0
-        assert store._collection is not None
-    finally:
-        _MOD.velesdb = original_velesdb
+    assert (doc.id, doc.content) == ("12345", "orphan")
+    assert point_id(doc.id) == 12345
 
 
 # ---------------------------------------------------------------------------
-# Haystack-filter -> VelesDB-filter translator tests
+# Filters reach the engine translated (the translation itself: test_filters.py)
 # ---------------------------------------------------------------------------
-
-
-def test_translate_filter_none_passes_through() -> None:
-    assert _MOD._translate_haystack_filter(None) is None
-
-
-def test_translate_filter_wraps_top_level_in_condition() -> None:
-    """The entry point wraps the translated condition under the
-    VelesDB ``Filter`` shape (``{"condition": ...}``); recursive
-    ``_translate_condition()`` returns the inner shape directly.
-    """
-    out = _MOD._translate_haystack_filter(
-        {"field": "meta.x", "operator": "==", "value": 1}
-    )
-    assert out == {"condition": {"type": "eq", "field": "x", "value": 1}}
-
-
-def test_translate_filter_simple_eq_strips_meta_prefix() -> None:
-    out = _MOD._translate_haystack_filter(
-        {"field": "meta.source", "operator": "==", "value": "wiki"}
-    )
-    assert out == {
-        "condition": {"type": "eq", "field": "source", "value": "wiki"}
-    }
-
-
-def test_translate_filter_keeps_field_when_no_meta_prefix() -> None:
-    out = _MOD._translate_haystack_filter(
-        {"field": "_doc_id", "operator": "==", "value": "doc1"}
-    )
-    assert out == {
-        "condition": {"type": "eq", "field": "_doc_id", "value": "doc1"}
-    }
-
-
-def test_translate_filter_all_comparison_operators() -> None:
-    cases = [
-        ("==", "eq"),
-        ("!=", "neq"),
-        (">", "gt"),
-        (">=", "gte"),
-        ("<", "lt"),
-        ("<=", "lte"),
-    ]
-    for hs_op, veles_op in cases:
-        out = _MOD._translate_haystack_filter(
-            {"field": "meta.x", "operator": hs_op, "value": 42}
-        )
-        assert out == {
-            "condition": {"type": veles_op, "field": "x", "value": 42}
-        }, hs_op
-
-
-def test_translate_filter_in_remaps_value_to_values() -> None:
-    out = _MOD._translate_haystack_filter(
-        {"field": "meta.tag", "operator": "in", "value": ["a", "b", "c"]}
-    )
-    assert out == {
-        "condition": {"type": "in", "field": "tag", "values": ["a", "b", "c"]}
-    }
-
-
-def test_translate_filter_in_rejects_scalar_value() -> None:
-    import pytest
-
-    with pytest.raises(ValueError, match="'in' operator requires"):
-        _MOD._translate_haystack_filter(
-            {"field": "meta.tag", "operator": "in", "value": "scalar"}
-        )
-
-
-def test_translate_filter_not_in_wraps_in_with_not() -> None:
-    out = _MOD._translate_haystack_filter(
-        {"field": "meta.tag", "operator": "not in", "value": ["x", "y"]}
-    )
-    assert out == {
-        "condition": {
-            "type": "not",
-            "condition": {"type": "in", "field": "tag", "values": ["x", "y"]},
-        }
-    }
-
-
-def test_translate_filter_logical_and() -> None:
-    out = _MOD._translate_haystack_filter({
-        "operator": "AND",
-        "conditions": [
-            {"field": "meta.source", "operator": "==", "value": "wiki"},
-            {"field": "meta.score", "operator": ">", "value": 0.5},
-        ],
-    })
-    assert out == {
-        "condition": {
-            "type": "and",
-            "conditions": [
-                {"type": "eq", "field": "source", "value": "wiki"},
-                {"type": "gt", "field": "score", "value": 0.5},
-            ],
-        }
-    }
-
-
-def test_translate_filter_logical_or() -> None:
-    out = _MOD._translate_haystack_filter({
-        "operator": "OR",
-        "conditions": [
-            {"field": "meta.lang", "operator": "==", "value": "en"},
-            {"field": "meta.lang", "operator": "==", "value": "fr"},
-        ],
-    })
-    assert out == {
-        "condition": {
-            "type": "or",
-            "conditions": [
-                {"type": "eq", "field": "lang", "value": "en"},
-                {"type": "eq", "field": "lang", "value": "fr"},
-            ],
-        }
-    }
-
-
-def test_translate_filter_nested_and_inside_or() -> None:
-    out = _MOD._translate_haystack_filter({
-        "operator": "OR",
-        "conditions": [
-            {"field": "meta.a", "operator": "==", "value": 1},
-            {
-                "operator": "AND",
-                "conditions": [
-                    {"field": "meta.b", "operator": ">", "value": 0},
-                    {"field": "meta.c", "operator": "<", "value": 10},
-                ],
-            },
-        ],
-    })
-    assert out == {
-        "condition": {
-            "type": "or",
-            "conditions": [
-                {"type": "eq", "field": "a", "value": 1},
-                {
-                    "type": "and",
-                    "conditions": [
-                        {"type": "gt", "field": "b", "value": 0},
-                        {"type": "lt", "field": "c", "value": 10},
-                    ],
-                },
-            ],
-        }
-    }
-
-
-def test_translate_filter_not_wraps_single_condition() -> None:
-    out = _MOD._translate_haystack_filter({
-        "operator": "NOT",
-        "conditions": [{"field": "meta.x", "operator": "==", "value": 1}],
-    })
-    assert out == {
-        "condition": {
-            "type": "not",
-            "condition": {"type": "eq", "field": "x", "value": 1},
-        }
-    }
-
-
-def test_translate_filter_not_rejects_multi_condition() -> None:
-    import pytest
-
-    with pytest.raises(ValueError, match="NOT must wrap exactly one"):
-        _MOD._translate_haystack_filter({
-            "operator": "NOT",
-            "conditions": [
-                {"field": "meta.x", "operator": "==", "value": 1},
-                {"field": "meta.y", "operator": "==", "value": 2},
-            ],
-        })
-
-
-def test_translate_filter_unknown_operator_raises() -> None:
-    import pytest
-
-    with pytest.raises(NotImplementedError, match="Unsupported Haystack filter operator"):
-        _MOD._translate_haystack_filter(
-            {"field": "meta.x", "operator": "regex", "value": ".*"}
-        )
-
-
-def test_translate_filter_non_dict_raises() -> None:
-    import pytest
-
-    with pytest.raises(ValueError, match="must be a dict"):
-        _MOD._translate_haystack_filter("not a dict")  # type: ignore[arg-type]
-
-
-def test_translate_filter_logical_empty_conditions_raises() -> None:
-    import pytest
-
-    with pytest.raises(ValueError, match="non-empty 'conditions'"):
-        _MOD._translate_haystack_filter({"operator": "AND", "conditions": []})
-
-
-def test_translate_filter_comparison_missing_field_raises() -> None:
-    import pytest
-
-    with pytest.raises(ValueError, match="non-empty 'field'"):
-        _MOD._translate_haystack_filter({"operator": "==", "value": 1})
 
 
 def test_filter_documents_translates_haystack_filter_to_veles_shape() -> None:
@@ -962,7 +790,7 @@ def test_embedding_retrieval_translates_haystack_filter_to_veles_shape() -> None
 
 
 def _store_with_three_docs(name: str) -> Any:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name=name)
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name=name)
     store.write_documents([
         Document(id="d1", content="one", embedding=[0.1]),
         Document(id="d2", content="two", embedding=[0.2]),
@@ -1096,30 +924,27 @@ def test_write_documents_forwards_named_sparse_vectors() -> None:
         _MOD.velesdb = original_velesdb
 
 
-def test_id_hashing_uses_canonical_stable_hash_id():
-    """T3: the store delegates string->int ID hashing to the shared
-    velesdb_common.ids.stable_hash_id, not a forked local copy. This keeps the
-    same logical document mapped to the same VelesDB point ID across every
-    integration (single source of truth) and avoids re-implementing the hash in
-    an MIT package (license hygiene). See docs/planning/CORE_PARITY_REMEDIATION.md.
+def test_the_point_id_rule_is_the_shared_one():
+    """The store derives a point id through ``velesdb_common.ids.point_id``,
+    the rule of every integration, and keeps no copy or variant of it: the
+    same document id is the same VelesDB point whichever package wrote it.
     """
     import hashlib
 
     import velesdb_common.ids as canonical_ids
 
-    # the module imported the canonical helper, and the forked copy is gone
-    assert _MOD.stable_hash_id is canonical_ids.stable_hash_id
-    assert not hasattr(_MOD, "_str_id_to_int")
-    assert not hasattr(_MOD, "_INT63_MASK")
+    assert _MOD.point_id is canonical_ids.point_id
+    for forked in ("stable_hash_id", "_str_id_to_int", "_INT63_MASK"):
+        assert not hasattr(_MOD, forked)
 
-    # and it yields the canonical positive-63-bit value
+    # a non-decimal id keeps the positive-63-bit SHA-256 value it always had
     for doc_id in ["", "doc-1", "héllo-世界", "Document_42::chunk#3", "a" * 500]:
         expected = (
             int.from_bytes(hashlib.sha256(doc_id.encode("utf-8")).digest()[:8], "big")
             & 0x7FFFFFFFFFFFFFFF
         )
-        assert _MOD.stable_hash_id(doc_id) == expected
-        assert 0 <= _MOD.stable_hash_id(doc_id) <= 0x7FFFFFFFFFFFFFFF
+        assert _MOD.point_id(doc_id) == expected
+    assert _MOD.point_id("42") == 42
 
 
 # ---------------------------------------------------------------------------
@@ -1135,7 +960,7 @@ def test_id_hashing_uses_canonical_stable_hash_id():
 def test_stream_insert_calls_collection_stream_insert() -> None:
     """stream_insert must build points and forward them in one call to
     Collection.stream_insert, returning the number of points inserted."""
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_stream")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=2, path="/tmp/hs", collection_name="t_stream")
     inserted_points: List[dict] = []
 
     class _MockCollection:
@@ -1165,7 +990,7 @@ def test_stream_insert_empty_list_returns_zero() -> None:
 
 
 def test_stream_insert_forwards_named_sparse_vectors() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_stream_sparse")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_stream_sparse")
     inserted_points: List[dict] = []
 
     class _MockCollection:
@@ -1186,7 +1011,7 @@ def test_stream_insert_forwards_named_sparse_vectors() -> None:
 def test_write_documents_streaming_batches_via_stream_insert() -> None:
     """write_documents_streaming must chunk points into batch_size-sized
     calls to Collection.stream_insert (backpressure-friendly bulk loading)."""
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_stream_batches")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_stream_batches")
     call_batches: List[list] = []
 
     class _MockCollection:
@@ -1217,7 +1042,7 @@ def test_write_documents_streaming_empty_returns_zero() -> None:
 def test_write_documents_streaming_skip_policy_does_not_overwrite_existing() -> None:
     """write_documents_streaming must honour DuplicatePolicy.SKIP exactly like
     write_documents: existing documents are left untouched."""
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_stream_skip")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=2, path="/tmp/hs", collection_name="t_stream_skip")
     original = Document(id="dup", content="original content", embedding=[0.1, 0.2])
     store.write_documents([original])
 
@@ -1232,7 +1057,7 @@ def test_write_documents_streaming_skip_policy_does_not_overwrite_existing() -> 
 
 
 def test_write_documents_streaming_forwards_sparse_vectors() -> None:
-    store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_stream_sparse_batch")
+    store = _MOD.VelesDBDocumentStore(embedding_dim=1, path="/tmp/hs", collection_name="t_stream_sparse_batch")
     call_batches: List[list] = []
 
     class _MockCollection:
@@ -1333,9 +1158,6 @@ def test_is_metadata_only_delegates_to_collection() -> None:
     store = _MOD.VelesDBDocumentStore(path="/tmp/hs", collection_name="t_meta_only")
 
     class _MockCollection:
-        def is_metadata_only(self) -> bool:
-            return False
-
         def is_metadata_only(self) -> bool:
             return True
 

@@ -25,16 +25,18 @@ classifiers = [
 requires-python = ">=3.10"
 dependencies = [
     "langchain-core>=0.3.0,<2.0.0",
-    # 5.0.0 is the first wheel whose load_working_context returns the
-    # {found, working, other_sessions} envelope the toolkit relays; see
-    # README.md's "Compatibility" section.
-    "velesdb>=5.0.0",
+    # The one floor of every VelesDB Python integration (see
+    # velesdb_common._binding.FLOOR); README.md, "Compatibility".
+    "velesdb>=8.2.0",
+    # The per-process handle registry (velesdb_common.database): two sets of
+    # tools on one path share one MemoryService.
+    "velesdb-common>=8.2.0",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0,<9.0",
-    "langgraph>=0.2.0",
+    "langgraph>=0.2.17",
 ]
 
 [project.urls]

@@ -214,14 +214,13 @@ describe('getEdges', () => {
     expect(edges[0]!.properties).toBeUndefined();
   });
 
-  it('returns [] when edges field is missing', async () => {
+  it('refuses an answer that carries no edges', async () => {
     const transport = buildTransport();
     (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       data: { count: 0 },
     });
 
-    const edges = await getEdges(transport, 'kg');
-    expect(edges).toEqual([]);
+    await expect(getEdges(transport, 'kg')).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
   });
 
   it('throws CollectionNotFoundError on VELES-002', async () => {
@@ -343,14 +342,36 @@ describe('getNodeDegree', () => {
     expect(result).toEqual({ inDegree: 3, outDegree: 7 });
   });
 
-  it('defaults to 0/0 when fields are missing', async () => {
+  // Inverted: this test used to pin `{ inDegree: 0, outDegree: 0 }` for a
+  // response that carries no degree. A node with no edge answers 0/0 too, so
+  // a proxy page, an empty body or a renamed field read as "this node is
+  // isolated". A response that does not say the degree is not an answer.
+  it.each([
+    ['an empty object', {}],
+    ['no body', undefined],
+    ['null', null],
+    ['one field only', { in_degree: 3 }],
+    ['a string where a count belongs', { in_degree: '3', out_degree: 7 }],
+    ['a negative count', { in_degree: -1, out_degree: 7 }],
+    ['a fraction', { in_degree: 1.5, out_degree: 7 }],
+  ])('refuses a response that carries no degree: %s', async (_what, data) => {
+    const transport = buildTransport();
+    (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ data });
+
+    await expect(getNodeDegree(transport, 'kg', 42)).rejects.toMatchObject({
+      name: 'VelesDBError',
+      code: 'INVALID_RESPONSE',
+      message: expect.stringContaining("node 42 of collection 'kg'"),
+    });
+  });
+
+  it('returns 0/0 for a node the server says has no edge', async () => {
     const transport = buildTransport();
     (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-      data: {},
+      data: { in_degree: 0, out_degree: 0 },
     });
 
-    const result = await getNodeDegree(transport, 'kg', 42);
-    expect(result).toEqual({ inDegree: 0, outDegree: 0 });
+    expect(await getNodeDegree(transport, 'kg', 42)).toEqual({ inDegree: 0, outDegree: 0 });
   });
 
   it('throws CollectionNotFoundError on VELES-002', async () => {

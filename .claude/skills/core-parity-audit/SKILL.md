@@ -14,7 +14,7 @@ Audit whether every component that depends on `velesdb-core` has kept up with it
 
 2. **Respect the VelesDB Core License boundary.** See [references/license-boundary.md](references/license-boundary.md). In short:
    - `velesdb-core`, all Rust crates, and the TS SDK are under **VelesDB Core License 1.0** (source-available, Elastic-2.0-based). Its *protected capabilities* are query, administration, indexing, ingestion, storage, graph traversal, knowledge-graph, and columnar filtering.
-   - `integrations/{langchain,llamaindex,haystack,common}` are **MIT**.
+   - `integrations/{langchain,langgraph,llamaindex,haystack,common}` and `integrations/agent-hooks` are **MIT**.
    - **A reimplementation or copy of core's protected logic inside an MIT integration is BOTH an architecture smell AND a license-leakage risk.** Flag it at higher severity. The only valid remediation is **"expose it via the binding and have the MIT layer *call* it"** — never "copy core logic into the integration," never relicense Core code as MIT or vice-versa.
    - Never recommend stripping `VelesDB®` notices or paid-feature gating. Follow the project **no-AI-attribution** rule in any report/PR/commit you generate.
 

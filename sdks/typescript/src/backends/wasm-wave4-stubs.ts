@@ -78,19 +78,19 @@ export function wasmListNodes(_c: string): Promise<ListNodesResponse> {
 }
 
 export function wasmGetNodeEdges(
-  _c: string, _id: number, _o?: GetNodeEdgesOptions
+  _c: string, _id: GraphNodeId, _o?: GetNodeEdgesOptions
 ): Promise<GraphEdge[]> {
   return Promise.resolve(wasmNotSupported('Graph node edges'));
 }
 
 export function wasmGetNodePayload(
-  _c: string, _id: number
+  _c: string, _id: GraphNodeId
 ): Promise<NodePayloadResponse> {
   return Promise.resolve(wasmNotSupported('Graph node payload (read)'));
 }
 
 export function wasmUpsertNodePayload(
-  _c: string, _id: number, _p: Record<string, unknown>
+  _c: string, _id: GraphNodeId, _p: Record<string, unknown>
 ): Promise<void> {
   return Promise.resolve(wasmNotSupported('Graph node payload (upsert)'));
 }

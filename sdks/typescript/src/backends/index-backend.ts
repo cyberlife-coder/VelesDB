@@ -11,6 +11,16 @@ import type {
 } from '../types';
 import type { BaseTransport } from './shared';
 import { throwOnError, isAddressedResourceAbsent, collectionPath } from './shared';
+import { answerOf, arrayField } from './response-fields';
+
+/** One index as `GET /collections/{name}/indexes` lists it. */
+interface IndexWire {
+  label: string;
+  property: string;
+  index_type: string;
+  cardinality: number;
+  memory_bytes: number;
+}
 
 /** Minimal transport interface for index operations. */
 export type IndexTransport = BaseTransport;
@@ -37,20 +47,15 @@ export async function listIndexes(
   transport: IndexTransport,
   collection: string
 ): Promise<IndexInfo[]> {
-  const response = await transport.requestJson<{ indexes: Array<{
-    label: string;
-    property: string;
-    index_type: string;
-    cardinality: number;
-    memory_bytes: number;
-  }>; total: number }>(
+  const response = await transport.requestJson<{ indexes: IndexWire[]; total: number }>(
     'GET',
     `${collectionPath(collection)}/indexes`
   );
 
   throwOnError(response, `Collection '${collection}'`);
 
-  return (response.data?.indexes ?? []).map(idx => ({
+  const indexes = arrayField<IndexWire>(response.data, 'indexes', `the indexes of collection '${collection}'`);
+  return indexes.map(idx => ({
     label: idx.label,
     property: idx.property,
     indexType: idx.index_type as 'hash' | 'range',
@@ -75,7 +80,7 @@ export async function dropIndex(
   label: string,
   property: string
 ): Promise<boolean> {
-  const response = await transport.requestJson<{ dropped: boolean }>(
+  const response = await transport.requestJson<{ label: string; property: string }>(
     'DELETE',
     `${collectionPath(collection)}/indexes/${encodeURIComponent(label)}/${encodeURIComponent(property)}`
   );
@@ -86,7 +91,11 @@ export async function dropIndex(
     return false;
   }
 
-  // BUG-2 FIX: Success without error = index was dropped
-  // API may return 200/204 without body, so default to true on success
-  return response.data?.dropped ?? true;
+  // The server answers a drop with `{ message, label, property }`: the index
+  // it removed. That answer is read, not assumed from the status alone.
+  answerOf(response.data, `the index dropped on ${label}.${property} of collection '${collection}'`, {
+    label: 'text',
+    property: 'text',
+  });
+  return true;
 }

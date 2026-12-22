@@ -140,7 +140,7 @@ BUILD_RE = re.compile(
     + r"|\bmaturin\s+(?:build|develop)\b"
     + r"|\bwasm-pack\b"
     + r"|\bnapi\s+build\b"
-    + r"|\bpip\s+install\b[^\n]*\./crates/"
+    + r"|\bpip\s+(?:install|wheel)\b[^\n]*\./crates/"
 )
 PLUS_RE = re.compile(r"(?<![\w.-])(?:cargo|rustc|rustdoc)(?:\.exe)?\s+\+([^\s\"'`;&|)]+)")
 RUSTUP_RE = re.compile(
@@ -1877,6 +1877,16 @@ class ScriptAndConditionTests(unittest.TestCase):
                 self.assertTrue(_has(_in_repository(f"      - run: {form}\n"), f"j: step 1 {REACHES_THE_FILE}"))
                 self.assertEqual([], _in_repository(INSTALL_STEP + f"      - run: {form}\n"))
 
+    def test_building_a_wheel_from_a_crate_is_a_build_like_installing_it(self) -> None:
+        """`pip wheel ./crates/...` runs the same PEP 517 build as
+        `pip install ./crates/...`: Python Integrations builds one wheel and
+        hands it to every environment."""
+        for verb in ("install", "wheel"):
+            with self.subTest(verb=verb):
+                step = f"      - run: pip {verb} ./crates/velesdb-python --no-deps\n"
+                self.assertTrue(_has(_in_repository(step), f"j: step 1 {REACHES_THE_FILE}"))
+                self.assertEqual([], _in_repository(INSTALL_STEP + step))
+
     def test_a_script_that_reaches_no_tool_is_not_a_build(self) -> None:
         self.assertEqual([], _in_repository("      - run: python3 scripts/lint.py\n"))
 
@@ -2142,7 +2152,7 @@ class RealWorkflowTests(unittest.TestCase):
         for name in ("python-integrations", "python-sdk-tests"):
             with self.subTest(job=name):
                 steps = jobs[name].steps
-                build = next(i for i, s in enumerate(steps) if "pip install ./crates/" in s.run)
+                build = next(i for i, s in enumerate(steps) if BUILD_RE.search(s.run) and "./crates/" in s.run)
                 install = next((i for i, s in enumerate(steps) if _installs_from_the_file(s.run)), None)
                 self.assertIsNotNone(install, "no `rustup toolchain install` from the file")
                 self.assertLess(install, build)

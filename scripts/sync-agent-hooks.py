@@ -30,13 +30,18 @@ script fails every session. Both are reported, per hook and per client.
 ## The settings file belongs to its owner
 
 It holds other people's hooks, a theme, permissions, a status line. This tool
-touches exactly the entries whose command contains
-`.claude/hooks/velesdb-memory/` and nothing else — measured on a real machine,
-that marker matched 4 entries and none of the 4 foreign ones, and no foreign
-entry mentions velesdb at all.
+touches exactly the entries that are ours: a hook command is ours if and only
+if it is byte-identical to a command an installer wrote, or a release's
+by-hand instructions gave, for a file directly in the installed hook tree. Any
+other handler stays in place. One names the tree if and only if its command
+holds, quotes aside and with or without its backslashes, the path of that
+client's tree (absolute, from the home directory as `~`, `$HOME` or `${HOME}`,
+or from `$CODEX_HOME` or `$DEVIN_CONFIG_HOME` when set), starting and ending
+where a path does: every mode names each such handler, and `--check --strict`
+fails on it.
 
-The merge works at HOOK granularity, never at group granularity: on that same
-machine `SessionStart` holds a foreign hook and ours in the SAME group, so
+The merge works at HOOK granularity, never at group granularity: on a real
+machine `SessionStart` held a foreign hook and ours in the SAME group, so
 replacing a group would silently delete the neighbour.
 
 The document is never printed. A hook command carries paths and project names,
@@ -54,33 +59,113 @@ repository (#2337).
 
 Usage:
     python3 scripts/sync-agent-hooks.py --check                    # Claude; drift fails
-    python3 scripts/sync-agent-hooks.py --check --strict           # Claude; absent fails too
+    python3 scripts/sync-agent-hooks.py --check --strict           # Claude; absent, or not ours and naming the tree, fails
     python3 scripts/sync-agent-hooks.py --install --client codex   # repo -> ~/.codex
     python3 scripts/sync-agent-hooks.py --install --client windsurf # repo -> ~/.codeium/windsurf
     python3 scripts/sync-agent-hooks.py --install --client all     # every supported client
     python3 scripts/sync-agent-hooks.py --install --dry-run        # say it, write nothing
     python3 scripts/sync-agent-hooks.py --uninstall --client codex # remove ours, only ours
-    python3 scripts/sync-agent-hooks.py --stage /tmp/hooks         # installable trees, nowhere near HOME
+    python3 scripts/sync-agent-hooks.py --stage "$(mktemp -d)"     # installable trees, nowhere near HOME
+    python3 scripts/sync-agent-hooks.py --stage DIR --client codex --dry-run # one host's tree, said, not written
+
+A run that writes locks HOME (and a client root outside it) against every
+other run, `--stage DIR` locks DIR once it is made, and a check takes a
+shared lock. On Windows, which has no flock, runs
+are not locked against each other: do not run two at once there. Ctrl-C
+releases what the run locked and exits 130 with one line: before a client's
+write stands, the write is put back (an uninstall's removals are not) and
+the line says "interrupted; nothing changed", or where each client stands;
+once it stands, the client is done and every path left behind is named.
 """
 
 from __future__ import annotations
 
-import argparse
-import json
-import os
-import re
-import shlex
-import shutil
-import stat
+import signal
 import sys
-import tempfile
-from pathlib import Path
+
+
+def _stopped_while_loading(_signal: int, _frame: object) -> None:
+    """The SIGINT handler while this script loads its modules: a Ctrl-C
+    then changed nothing, and ends the run as one (exit 130, one line, no
+    traceback). `as_command` puts the default handler back."""
+    print("interrupted; nothing changed", file=sys.stderr)
+    raise SystemExit(130)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGINT, _stopped_while_loading)
+
+import argparse  # noqa: E402
+import contextlib  # noqa: E402
+import os  # noqa: E402
+import re  # noqa: E402
+import shutil  # noqa: E402
+from pathlib import Path  # noqa: E402
+from typing import Callable, Iterable  # noqa: E402
+
+# The client half — each client's root, hook table and JSON registry — sits
+# beside this file in a checkout, the source bundle and the packaged wizard
+# (which loads this script by path, so its directory is not on sys.path).
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+# devin_root and matcher_for are not used here: they are this script's
+# names for the wizard and the installer's tests, as before the split.
+from agent_hooks_registry import (  # noqa: E402,F401
+    HOST_DIRS,
+    client_root,
+    devin_root,
+    entry_state,
+    handlers_left,
+    hooks_for,
+    hooks_target,
+    hooks_write_target,
+    matcher_for,
+    merge_entries,
+    owned_hooks,
+    read_settings,
+    registered_scripts,
+    settings_path,
+    settings_refusal,
+    settings_write_target,
+    source_for,
+    strip_entries,
+    unexpected_owned_entries,
+    write_settings,
+)
+from agent_hooks_staging import (  # noqa: E402
+    Leftovers,
+    Interrupted,
+    WriteFailed,
+    RunCommit,
+    as_command,
+    held,
+    interrupted_line,
+    lock_directories,
+    say_waiting,
+    leftover_report,
+    gone,
+    past_commit,
+    remove_installed,
+    replace_tree,
+    say_handlers,
+    say_removal,
+    say_states,
+    say_unexpected,
+    stage_all,
+    stage_refusal,
+    say_staged,
+    staged_when_interrupted,
+    read_failure,
+    refused_stage,
+    say_stopped,
+    uninstall_standing,
+    unusable_path,
+    unwritable_path,
+)
 
 REPO = Path(__file__).resolve().parents[1]
-SOURCE = REPO / "integrations" / "agent-hooks" / "claude-code" / "hooks"
-CODEX_SOURCE = REPO / "integrations" / "agent-hooks" / "codex" / "hooks"
-WINDSURF_SOURCE = REPO / "integrations" / "agent-hooks" / "windsurf" / "hooks"
-DEVIN_SOURCE = REPO / "integrations" / "agent-hooks" / "devin" / "hooks"
 
 #: The one place the shared library lives. Each host's `lib/common.sh` is
 #: composed from it into the staged tree at install time, so the repository
@@ -91,257 +176,16 @@ SHARED_LIB = REPO / "integrations" / "agent-hooks" / "shared" / "hooks" / "lib" 
 ONLY_BEGIN = re.compile(r"^# >>> only: ([a-z-]+(?: +[a-z-]+)*)$")
 ONLY_END = "# <<< only"
 
-#: Installer client -> host directory under `integrations/agent-hooks/`.
-#: `only:` regions name directories, not clients, so a marker's spelling is
-#: the same one a reader sees in the tree.
-HOST_DIRS = {
-    "claude": "claude-code",
-    "codex": "codex",
-    "windsurf": "windsurf",
-    "devin": "devin",
-}
 
 #: The composed artefact every staged tree carries. Not committed per host:
 #: a copy under a host directory would be a second source of truth.
 COMPOSED_LIB = "lib/common.sh"
 
-#: `(settings.json event, script file)`. An explicit list, not a scan of the
-#: source directory: `lib/` and `update-daemon.sh` ship with the hooks but are
-#: not themselves events, and inventing an entry for them would register a
-#: library as a hook.
-HOOKS: "tuple[tuple[str, str], ...]" = (
-    ("SessionStart", "session-start.sh"),
-    ("Stop", "stop.sh"),
-    ("PreCompact", "pre-compact.sh"),
-    ("PreToolUse", "pre-tool-use.sh"),
-    ("PostToolUse", "post-tool-use.sh"),
-    ("PostToolUseFailure", "post-tool-use-failure.sh"),
-)
-
-CODEX_HOOKS: "tuple[tuple[str, str], ...]" = (
-    ("SessionStart", "session-start.sh"),
-    ("Stop", "stop.sh"),
-    ("PreToolUse", "pre-tool-use.sh"),
-    ("PostToolUse", "post-tool-use.sh"),
-)
-
-#: Windsurf's registry is `~/.codeium/windsurf/hooks.json`, and its per-event
-#: value is a flat list of handlers — `{"command": …, "show_output": true}` —
-#: not the matcher/group/hooks nesting Claude Code and Codex share.
-WINDSURF_HOOKS: "tuple[tuple[str, str], ...]" = (
-    ("pre_user_prompt", "pre-user-prompt.sh"),
-)
-
-#: Devin's registry is `~/.config/devin/config.json` under a top-level
-#: `hooks` key with the same group/matcher nesting Claude uses — but its
-#: lifecycle differs: no PreCompact (PostCompaction instead, after the fact)
-#: and no PostToolUseFailure (one PostToolUse carries `success`).
-DEVIN_HOOKS: "tuple[tuple[str, str], ...]" = (
-    ("SessionStart", "session-start.sh"),
-    ("Stop", "stop.sh"),
-    ("PostCompaction", "post-compaction.sh"),
-    ("PreToolUse", "pre-tool-use.sh"),
-    ("PostToolUse", "post-tool-use.sh"),
-)
-
-#: The installed directory name. Ownership is resolved from the client's
-#: actual root so a non-default CODEX_HOME is checked instead of ~/.codex.
-INSTALL_DIR = "velesdb-memory"
-
-CODEX_STATUS_MESSAGES: "dict[str, str]" = {
-    "SessionStart": "velesdb-memory: resume working context",
-    "Stop": "velesdb-memory: save working context",
-    "PreToolUse": "velesdb-memory: require recall before edit",
-    "PostToolUse": "velesdb-memory: record recall and working context",
-}
 
 #: Files an installed tree may hold that the repo does not ship. Same rule as
 #: the skill installer's: one named file, never "anything extra", so a stale
 #: script from an older version is still reported.
 LOCAL_FILES: "tuple[str, ...]" = ("LOCAL.md",)
-
-
-def claude_root() -> Path:
-    """`~/.claude`, resolved through the running HOME so the whole tool can be
-    exercised against a fake one."""
-    return Path.home() / ".claude"
-
-
-def codex_root() -> Path:
-    """Codex's configured home, defaulting to `~/.codex`."""
-    override = os.environ.get("CODEX_HOME")
-    if override:
-        root = Path(override).expanduser()
-        if not root.is_absolute():
-            raise SystemExit("CODEX_HOME must be an absolute path")
-        return root
-    return Path.home() / ".codex"
-
-
-def windsurf_root() -> Path:
-    """`~/.codeium/windsurf`, resolved through the running HOME."""
-    return Path.home() / ".codeium" / "windsurf"
-
-
-def devin_root() -> Path:
-    """Devin's config home: `~/.config/devin` (`%APPDATA%\\devin` on Windows),
-    overridable for tests through DEVIN_CONFIG_HOME."""
-    override = os.environ.get("DEVIN_CONFIG_HOME")
-    if override:
-        root = Path(override).expanduser()
-        if not root.is_absolute():
-            raise SystemExit("DEVIN_CONFIG_HOME must be an absolute path")
-        return root
-    appdata = os.environ.get("APPDATA")
-    if sys.platform == "win32" and appdata:
-        return Path(appdata) / "devin"
-    return Path.home() / ".config" / "devin"
-
-
-def client_root(client: str) -> Path:
-    return {
-        "claude": claude_root,
-        "codex": codex_root,
-        "windsurf": windsurf_root,
-        "devin": devin_root,
-    }[client]()
-
-
-def source_for(client: str) -> Path:
-    return {
-        "claude": SOURCE,
-        "codex": CODEX_SOURCE,
-        "windsurf": WINDSURF_SOURCE,
-        "devin": DEVIN_SOURCE,
-    }[client]
-
-
-def hooks_for(client: str) -> "tuple[tuple[str, str], ...]":
-    return {
-        "claude": HOOKS,
-        "codex": CODEX_HOOKS,
-        "windsurf": WINDSURF_HOOKS,
-        "devin": DEVIN_HOOKS,
-    }[client]
-
-
-def marker_for(client: str) -> str:
-    return f"{hooks_target(client)}/"
-
-
-def matcher_for(client: str, event: str) -> "str | None":
-    if event == "PreToolUse":
-        if client == "claude":
-            return "^(Edit|Write)$"
-        if client == "devin":
-            return "^(edit|write|notebook_edit|apply_patch|Edit|Write)$"
-        return "^(apply_patch|Edit|Write)$"
-    if client == "claude" and event == "PostToolUseFailure":
-        # Only a failed shell command is a check outcome; every other tool's
-        # failure costs the hook nothing.
-        return "^Bash$"
-    if client == "codex" and event == "PostToolUse":
-        return "^mcp__velesdb[-_]memory__(recall|recall_fused|recall_where|compile_context|entity|why|save_working_context|load_working_context)$"
-    if client == "devin" and event == "PostToolUse":
-        # exec carries check outcomes; the velesdb-memory tools carry recall
-        # evidence and working-context sessions. Everything else is skipped
-        # before the hook spawns.
-        return "^(exec|mcp__velesdb[-_]memory__.*)$"
-    return None
-
-
-def hooks_target(client: str = "claude") -> Path:
-    return client_root(client) / "hooks" / INSTALL_DIR
-
-
-def hooks_write_target(client: str = "claude") -> Path:
-    """Refuse a managed-tree symlink before any recursive replacement.
-
-    Following an arbitrary directory link would let a mistaken dotfile target
-    widen the atomic swap to a home directory or even the repository source.
-    Replacing the link itself would silently break dotfile management. Neither
-    is within this installer's ownership boundary.
-    """
-    target = hooks_target(client)
-    if target.is_symlink():
-        raise SystemExit(f"refusing symlinked hook tree {target}")
-    if target.exists() and not target.is_dir():
-        raise SystemExit(
-            f"refusing hook tree {target}: existing target is not a directory"
-        )
-    if target.is_dir():
-        linked = [path for path in target.rglob("*") if path.is_symlink()]
-        if linked:
-            raise SystemExit(f"refusing linked path inside hook tree {linked[0]}")
-    return target
-
-
-def settings_path(client: str = "claude") -> Path:
-    if client == "claude":
-        name = "settings.json"
-    elif client == "devin":
-        # Devin's hooks live under the top-level "hooks" key of its general
-        # config file, beside "agent", "mcp_config" etc. — not a dedicated
-        # registry.
-        name = "config.json"
-    else:
-        name = "hooks.json"
-    return client_root(client) / name
-
-
-def settings_write_target(client: str = "claude") -> Path:
-    """Resolve a registry symlink without replacing the link itself.
-
-    Dotfile managers commonly link the client registry into another tree. A
-    direct ``os.replace(..., settings_path)`` would silently replace that link
-    with a regular file. Broken or non-file links are refused before any hook
-    tree is changed because there is no safe owner document to reconcile.
-    """
-    path = settings_path(client)
-    if not path.is_symlink():
-        if path.exists() and not path.is_file():
-            raise SystemExit(
-                f"refusing registry {path}: existing target is not a file"
-            )
-        target = path
-    else:
-        try:
-            target = path.resolve(strict=True)
-        except (OSError, RuntimeError) as exc:
-            raise SystemExit(f"refusing to replace broken registry symlink {path}: {exc}")
-        if not target.is_file():
-            raise SystemExit(f"refusing registry symlink {path}: target is not a file")
-    resolved_hook_tree = hooks_target(client).resolve(strict=False)
-    try:
-        target.resolve(strict=False).relative_to(resolved_hook_tree)
-    except ValueError:
-        pass
-    else:
-        raise SystemExit(
-            f"refusing registry {path}: its target aliases managed hook tree "
-            f"{hooks_target(client)}"
-        )
-    backup = target.with_name(target.name + ".velesdb-backup")
-    if backup.exists() and not backup.is_file() and not backup.is_symlink():
-        raise SystemExit(f"refusing registry backup {backup}: target is not replaceable")
-    return target
-
-
-def command_for(script: str, client: str = "claude") -> str:
-    """The exact command an entry must carry, built from the running HOME."""
-    return f"bash {shlex.quote(str(hooks_target(client) / script))}"
-
-
-def handler_for(event: str, script: str, client: str = "claude") -> dict:
-    """The exact handler fields this installer owns for one event."""
-    if client == "windsurf":
-        return {"command": command_for(script, client), "show_output": True}
-    handler: dict = {"type": "command", "command": command_for(script, client)}
-    if client == "codex":
-        handler.update(timeout=10, statusMessage=CODEX_STATUS_MESSAGES[event])
-    elif client == "devin":
-        handler["timeout"] = 10
-    return handler
 
 
 def source_files(client: str = "claude") -> "list[str]":
@@ -367,86 +211,108 @@ def compose_library(host_dir: str) -> str:
     if host_dir not in HOST_DIRS.values():
         raise SystemExit(f"compose_library: unknown hook host {host_dir!r}")
     out: list[str] = []
-    depth = 0
-    keeping = True
+    # None outside a region; inside one, whether host_dir keeps its lines.
+    region: "bool | None" = None
     for lineno, line in enumerate(
         SHARED_LIB.read_text(encoding="utf-8").splitlines(keepends=True), start=1
     ):
-        text = line.rstrip("\n")
-        opened = ONLY_BEGIN.match(text)
-        if opened:
-            if depth:
-                raise SystemExit(
-                    f"{SHARED_LIB}:{lineno}: nested `only:` region — regions "
-                    "stay flat so a reader can see what each host gets"
-                )
-            unknown = set(opened.group(1).split()) - set(HOST_DIRS.values())
-            if unknown:
-                raise SystemExit(
-                    f"{SHARED_LIB}:{lineno}: `only:` names unknown host(s) "
-                    f"{sorted(unknown)} — known hosts: {sorted(HOST_DIRS.values())}"
-                )
-            depth = 1
-            keeping = host_dir in opened.group(1).split()
-            continue
-        if text == ONLY_END:
-            if not depth:
-                raise SystemExit(f"{SHARED_LIB}:{lineno}: `# <<< only` opens nothing")
-            depth = 0
-            keeping = True
-            continue
-        if keeping:
-            out.append(line)
-    if depth:
+        state = _region_after(line.rstrip("\n"), lineno, region, host_dir)
+        if state is _NOT_A_DIRECTIVE:
+            if region is not False:
+                out.append(line)
+        else:
+            region = state
+    if region is not None:
         raise SystemExit(f"{SHARED_LIB}: an `only:` region is never closed")
     return "".join(out)
+
+
+#: What `_region_after` returns for a line that is no region directive.
+_NOT_A_DIRECTIVE = object()
+
+
+def _region_after(text: str, lineno: int, region: "bool | None", host_dir: str):
+    """The region state after the directive TEXT, or `_NOT_A_DIRECTIVE`."""
+    opened = ONLY_BEGIN.match(text)
+    if opened:
+        return host_dir in _region_hosts(opened.group(1).split(), lineno, region)
+    if text == ONLY_END:
+        if region is None:
+            raise SystemExit(f"{SHARED_LIB}:{lineno}: `# <<< only` opens nothing")
+        return None
+    return _NOT_A_DIRECTIVE
+
+
+def _region_hosts(hosts: "list[str]", lineno: int, region: "bool | None") -> "list[str]":
+    """The hosts an `only:` directive names, refused nested or unknown."""
+    if region is not None:
+        raise SystemExit(
+            f"{SHARED_LIB}:{lineno}: nested `only:` region — regions "
+            "stay flat so a reader can see what each host gets"
+        )
+    unknown = set(hosts) - set(HOST_DIRS.values())
+    if unknown:
+        raise SystemExit(
+            f"{SHARED_LIB}:{lineno}: `only:` names unknown host(s) "
+            f"{sorted(unknown)} — known hosts: {sorted(HOST_DIRS.values())}"
+        )
+    return hosts
+
+
+def host_refusal(client: str) -> "str | None":
+    """Why CLIENT's tree cannot be built, read without writing anything, or None.
+
+    The one check of a host, for `stage_source` and for `--stage` (whose
+    dry run must refuse what its real run refuses): every precondition the
+    writer needs. The host's source tree must be a directory; a committed
+    `lib/common.sh` under it would mean two sources of truth; the shared
+    library must be readable UTF-8 and well formed, or it cannot be composed.
+    """
+    missing = source_refusal(client)
+    if missing is not None:
+        return missing
+    committed = source_for(client) / "lib" / "common.sh"
+    if committed.exists():
+        return (
+            f"{committed} must not exist — lib/common.sh is composed from "
+            f"{SHARED_LIB.relative_to(REPO)}; a committed copy is the duplication "
+            "this composition removes"
+        )
+    try:
+        compose_library(HOST_DIRS[client])
+    except SystemExit as exc:
+        return str(exc)
+    except (OSError, UnicodeDecodeError) as exc:
+        reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
+        return f"{SHARED_LIB} cannot be read ({reason}): lib/common.sh is composed from it"
+    return None
+
+
+def source_refusal(client: str) -> "str | None":
+    """Why the repository has no hook tree for CLIENT, or None: the one
+    check of it, for every mode (an uninstall names what it removes from it)."""
+    source = source_for(client)
+    if not source.is_dir():
+        return f"{source} is not a directory: the repository has no {HOST_DIRS[client]} hook tree"
+    return None
 
 
 def stage_source(client: str, staging: Path) -> None:
     """Build CLIENT's installable hooks tree at `staging`.
 
     The host's own scripts are copied; `lib/common.sh` is composed from the
-    shared source so the staged tree is standalone. A committed
-    `lib/common.sh` under the host would mean two sources of truth, so it
-    refuses rather than silently shadowing it.
+    shared source so the staged tree is standalone. A host `host_refusal`
+    refuses is refused before anything is copied.
     """
+    refusal = host_refusal(client)
+    if refusal is not None:
+        raise SystemExit(refusal)
     source = source_for(client)
-    committed = source / "lib" / "common.sh"
-    if committed.exists():
-        raise SystemExit(
-            f"{committed} must not exist — lib/common.sh is composed from "
-            f"{SHARED_LIB.relative_to(REPO)}; a committed copy is the duplication "
-            "this composition removes"
-        )
     shutil.copytree(source, staging)
     (staging / "lib").mkdir(parents=True, exist_ok=True)
     # Bytes, not text: a native Windows Python (the packaged install wizard)
     # would translate "\n" to "\r\n", and bash cannot parse a CRLF library.
     (staging / COMPOSED_LIB).write_bytes(compose_library(HOST_DIRS[client]).encode("utf-8"))
-
-
-def read_settings(client: str = "claude") -> dict:
-    path = settings_path(client)
-    if not path.is_file():
-        return {}
-    # utf-8-sig: an editor-written registry may start with a BOM.
-    return json.loads(path.read_text(encoding="utf-8-sig"))
-
-
-def is_ours(hook: dict, client: str = "claude") -> bool:
-    command = hook.get("command", "")
-    # `<client>/hooks/velesdb-memory/` appears inside every installed path —
-    # `.claude/hooks/…`, `.codex/hooks/…` and `.codeium/windsurf/hooks/…` alike.
-    legacy = f"{client}/hooks/{INSTALL_DIR}/"
-    try:
-        arguments = shlex.split(command)
-    except ValueError:
-        arguments = []
-    installed_path = (
-        len(arguments) >= 2
-        and Path(arguments[1]).parent == hooks_target(client)
-    )
-    return installed_path or marker_for(client) in command or legacy in command
 
 
 def expected_bytes(script: str, client: str = "claude") -> bytes:
@@ -469,41 +335,9 @@ def script_state(script: str, client: str = "claude") -> str:
     return "in step"
 
 
-def entry_state(document: dict, event: str, script: str, client: str = "claude") -> str:
-    """Same three states for the `settings.json` entry."""
-    if client == "windsurf":
-        ours = [
-            hook
-            for hook in document.get("hooks", {}).get(event, [])
-            if is_ours(hook, client)
-        ]
-        if not ours:
-            return "absent"
-        if len(ours) != 1 or ours[0] != handler_for(event, script, client):
-            return "drifted"
-        return "in step"
-    ours = [
-        (group, hook)
-        for group in document.get("hooks", {}).get(event, [])
-        for hook in group.get("hooks", [])
-        if is_ours(hook, client)
-    ]
-    if not ours:
-        return "absent"
-    if len(ours) != 1:
-        return "drifted"
-    expected_matcher = matcher_for(client, event)
-    group, hook = ours[0]
-    if (
-        hook != handler_for(event, script, client)
-        or group.get("matcher") != expected_matcher
-    ):
-        return "drifted"
-    return "in step"
-
-
 def extra_installed_files(client: str = "claude") -> "list[str]":
-    """Installed files the repo does not ship, minus the permitted local layer."""
+    """Installed files the repo does not ship, minus the permitted local layer:
+    the one set `--check` reports as unexpected and `--uninstall` names."""
     target = hooks_target(client)
     if not target.is_dir():
         return []
@@ -515,175 +349,49 @@ def extra_installed_files(client: str = "claude") -> "list[str]":
     return sorted(present - set(source_files(client)) - set(LOCAL_FILES))
 
 
-def unexpected_owned_entries(document: dict, client: str = "claude") -> list[str]:
-    """VelesDB handlers living under an event this version does not own."""
-    expected_events = {event for event, _script in hooks_for(client)}
-    unexpected = []
-    for event, groups in document.get("hooks", {}).items():
-        if event in expected_events:
-            continue
-        if client == "windsurf":
-            count = sum(1 for hook in groups if is_ours(hook, client))
-        else:
-            count = sum(
-                1
-                for group in groups
-                for hook in group.get("hooks", [])
-                if is_ours(hook, client)
-            )
-        if count:
-            unexpected.append(f"{event}: {count} unexpected owned entr(y/ies)")
-    return unexpected
-
-
-def merge_entries(document: dict, client: str = "claude") -> dict:
-    """Put this client's entries in, leaving every foreign hook untouched."""
-    document = strip_entries(document, client)
-    hooks = document.setdefault("hooks", {})
-    for event, script in hooks_for(client):
-        if client == "windsurf":
-            hooks.setdefault(event, []).append(handler_for(event, script, client))
-            continue
-        group: dict = {"hooks": [handler_for(event, script, client)]}
-        matcher = matcher_for(client, event)
-        if matcher is not None:
-            group["matcher"] = matcher
-        hooks.setdefault(event, []).append(group)
-    return document
-
-
-def strip_entries(document: dict, client: str = "claude") -> dict:
-    """Remove ours, and only ours. An event left with no hook at all loses its
-    key, so an uninstall does not leave empty scaffolding behind."""
-    hooks = document.get("hooks", {})
-    if client == "windsurf":
-        for event in list(hooks):
-            survivors = [hook for hook in hooks[event] if not is_ours(hook, client)]
-            if survivors:
-                hooks[event] = survivors
-            else:
-                del hooks[event]
-        if not hooks:
-            document.pop("hooks", None)
-        return document
-    for event in list(hooks):
-        groups = []
-        for group in hooks[event]:
-            survivors = [
-                hook for hook in group.get("hooks", []) if not is_ours(hook, client)
-            ]
-            if survivors:
-                kept = dict(group)
-                kept["hooks"] = survivors
-                groups.append(kept)
-        if groups:
-            hooks[event] = groups
-        else:
-            del hooks[event]
-    if not hooks:
-        document.pop("hooks", None)
-    return document
-
-
-def write_settings(document: dict, client: str = "claude") -> None:
-    """Back up, then replace atomically.
-
-    The document is serialized consistently with two-space indentation and a
-    trailing newline. Semantic content outside this tool's entries is kept.
-    Existing permissions are preserved; a new registry starts private (0600).
-    """
-    registry = settings_path(client)
-    path = settings_write_target(client)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    mode = stat.S_IMODE(path.stat().st_mode) if path.is_file() else 0o600
-    if path.is_file():
-        backup = path.with_name(path.name + ".velesdb-backup")
-        backup_fd, backup_staging_name = tempfile.mkstemp(
-            dir=path.parent,
-            prefix=f".{path.name}.backup-staging-",
-        )
-        backup_staging = Path(backup_staging_name)
-        try:
-            with path.open("rb") as source, os.fdopen(backup_fd, "wb") as target:
-                shutil.copyfileobj(source, target)
-            os.chmod(backup_staging, mode)
-            os.replace(backup_staging, backup)
-        finally:
-            backup_staging.unlink(missing_ok=True)
-    descriptor, staging_name = tempfile.mkstemp(
-        dir=path.parent,
-        prefix=f".{path.name}.staging-",
-    )
-    staging = Path(staging_name)
-    try:
-        # mkstemp creates mode 0600 before the first byte is written, avoiding
-        # a transient world-readable registry under a permissive umask.
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps(document, indent=2, ensure_ascii=False) + "\n")
-        os.chmod(staging, mode)
-        os.replace(staging, path)
-    finally:
-        staging.unlink(missing_ok=True)
-    if registry.is_symlink() and not registry.samefile(path):
-        raise SystemExit(f"registry symlink changed during update: {registry}")
-
-
-def install_scripts(client: str = "claude") -> None:
-    """Replace the hook tree by rename, carrying the local layer across."""
+def install_scripts(client: str = "claude", then: "Callable[[], Leftovers] | None" = None, commit=None) -> Leftovers:
+    """Replace CLIENT's hook tree by rename, carrying the local layer across,
+    then run THEN (the registry write, by COMMIT) with the new tree in place;
+    a failure of either before COMMIT is done puts back what was there
+    (`replace_tree`). Returns what could not be removed once both were in
+    place."""
     target = hooks_write_target(client)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    staging = target.parent / f".{target.name}.staging-{os.getpid()}"
-    previous = target.parent / f".{target.name}.previous-{os.getpid()}"
-    shutil.rmtree(staging, ignore_errors=True)
-    shutil.rmtree(previous, ignore_errors=True)
-    installed = False
-    restored = False
-    try:
-        stage_source(client, staging)
-        for name in LOCAL_FILES:
-            if (target / name).is_file():
-                shutil.copy2(target / name, staging / name)
-        if target.exists():
-            os.replace(target, previous)
-        os.replace(staging, target)
-        installed = True
-    except BaseException:
-        # The old tree has already moved when the final swap fails. Restore it
-        # before propagating the error; deleting `previous` here would turn a
-        # failed install into loss of both the hooks and their LOCAL.md layer.
-        if previous.exists() and not target.exists():
-            os.replace(previous, target)
-            restored = True
-        raise
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
-        # If rollback itself failed, keep `previous` for manual recovery.
-        if installed or restored:
-            shutil.rmtree(previous, ignore_errors=True)
+    return replace_tree(target, lambda staging: _stage_with_local_layer(client, target, staging), then, commit)
 
 
-def uninstall_scripts(client: str = "claude") -> None:
-    """Remove shipped files while preserving machine-local files."""
-    target = hooks_write_target(client)
+def _stage_with_local_layer(client: str, target: Path, staging: Path) -> None:
+    """Stage CLIENT's tree, carrying the installed local layer across."""
+    stage_source(client, staging)
+    for name in LOCAL_FILES:
+        if (target / name).is_file():
+            shutil.copy2(target / name, staging / name)
+
+
+def installed_shipped_files(client: str = "claude") -> "list[str]":
+    """The files this repository ships that are installed for CLIENT."""
+    target = hooks_target(client)
     if not target.is_dir():
-        return
-    for relative in source_files(client):
-        path = target / relative
-        if path.is_file() or path.is_symlink():
-            path.unlink()
-    for directory in sorted(
-        (path for path in target.rglob("*") if path.is_dir()),
-        key=lambda path: len(path.parts),
-        reverse=True,
-    ):
-        try:
-            directory.rmdir()
-        except OSError:
-            pass
-    try:
-        target.rmdir()
-    except OSError:
-        pass
+        return []
+    return [name for name in source_files(client) if (target / name).is_file() or (target / name).is_symlink()]
+
+
+def our_entry_count(document: dict, client: str = "claude") -> int:
+    """How many handlers of ours the registry DOCUMENT holds, under any event."""
+    return sum(len(owned_hooks(entries, client)) for entries in document.get("hooks", {}).values())
+
+
+def uninstall_scripts(client: str, names: "list[str]") -> Leftovers:
+    """Remove NAMES from CLIENT's installed tree as far as it goes, keeping
+    machine-local files; what could not be removed (`remove_installed`)."""
+    return remove_installed(hooks_write_target(client), names)
+
+
+def unexpected_files(client: str, document: dict) -> "tuple[list[str], list[str]]":
+    """The installed files this source does not ship (`extra_installed_files`),
+    split: those a handler of ours in DOCUMENT runs, then the others."""
+    ours = registered_scripts(document, client)
+    extras = extra_installed_files(client)
+    return [name for name in extras if name in ours], [name for name in extras if name not in ours]
 
 
 def collect_states(client: str = "claude") -> "tuple[list[str], list[str], list[str]]":
@@ -707,35 +415,105 @@ def collect_states(client: str = "claude") -> "tuple[list[str], list[str], list[
     return fine, drifted, absent
 
 
-def run_check(strict: bool, client: str = "claude") -> int:
+def _link_refusal(client: str) -> "str | None":
+    """A registry that is not a file or a link to one, or a hook tree that
+    is a link or holds one: what no mode follows. `None` otherwise."""
     try:
         settings_write_target(client)
         hooks_write_target(client)
     except SystemExit as exc:
-        print(f"Unsafe agent-hook installation: {exc}", file=sys.stderr)
+        return str(exc)
+    return None
+
+
+def _unsafe_destination(client: str, installing: bool) -> "str | None":
+    """Why the registry or the hook tree may not be written, or `None`.
+
+    Read off the paths alone: what `_link_refusal` refuses; for an install
+    a directory either is to be created in that cannot be (a link to
+    nothing, or a file) — an uninstall creates nothing: where no directory
+    can be, nothing is installed and it has nothing to do; and, in both, a
+    directory written in that cannot be written.
+    """
+    refusal = _link_refusal(client)
+    if refusal is None and installing:
+        refusal = unusable_path(settings_path(client).parent) or unusable_path(hooks_target(client).parent)
+    if refusal is not None:
+        return refusal
+    found = (unwritable_path(path) for path in _written_directories(client, installing))
+    return next((message for message in found if message is not None), None)
+
+
+def _written_directories(client: str, installing: bool) -> "list[Path]":
+    """The directories an install or an uninstall of CLIENT writes in.
+
+    An install writes beside the registry and beside the hook tree (each
+    directory created as needed, so its nearest existing ancestor is what
+    is written), and empties the tree it replaces. An uninstall writes only
+    where something of ours is: beside a registry that holds an entry of
+    ours, and in each directory holding a shipped file (an emptied
+    directory is removed where it can be, and kept where it cannot).
+    """
+    registry, tree = settings_write_target(client), hooks_target(client)
+    if not installing:
+        return _uninstalled_directories(client, registry, tree)
+    found = [registry.parent, tree.parent]
+    if tree.is_dir():
+        found += [tree, *(path for path in tree.rglob("*") if path.is_dir())]
+    return found
+
+
+def _uninstalled_directories(client: str, registry: Path, tree: Path) -> "list[Path]":
+    """Where an uninstall of CLIENT writes: beside a registry holding an
+    entry of ours (a document that cannot be used is refused by name,
+    `settings_refusal`, never read here), and beside each shipped file."""
+    readable = registry.is_file() and settings_refusal(client) is None
+    ours = readable and our_entry_count(read_settings(client), client) > 0
+    files = {(tree / name).parent for name in installed_shipped_files(client)}
+    return ([registry.parent] if ours else []) + sorted(files)
+
+
+@contextlib.contextmanager
+def _writing(path: Path, undone: bool = False):
+    """Raise an `OSError` while PATH is written as `WriteFailed(PATH, UNDONE)`."""
+    try:
+        yield
+    except OSError as exc:
+        raise WriteFailed(path, undone) from exc
+
+
+def _missing_jq(installed: bool) -> "list[str]":
+    """The missing runtime dependency of an installed tree, printed."""
+    if not installed or shutil.which("jq") is not None:
+        return []
+    print("  jq: absent (installed hooks cannot evaluate their payloads)")
+    return ["runtime dependency missing: jq"]
+
+
+#: What `--check --strict` says of each handler that names the tree and is not ours.
+_REFUSED_BY_STRICT = ("a handler under {event} names the installed hook tree and is not ours: "
+                      "an install leaves it, remove it by hand")
+
+
+def run_check(strict: bool, client: str = "claude") -> int:
+    unsafe = _link_refusal(client)
+    if unsafe is not None:
+        print(f"Unsafe agent-hook installation: {unsafe}", file=sys.stderr)
         return 1
     fine, drifted, absent = collect_states(client)
-    extras = extra_installed_files(client)
-    extra_entries = unexpected_owned_entries(read_settings(client), client)
-    for label, names in (("in step", fine), ("drifted", drifted), ("absent", absent)):
-        for name in names:
-            print(f"  {name}: {label}")
-    for name in extras:
-        print(f"  {name}: unexpected (installed, not shipped by this repository)")
-    for name in extra_entries:
-        print(f"  {name}: unexpected registry state")
+    extras, document = extra_installed_files(client), read_settings(client)
+    extra_entries, kept = unexpected_owned_entries(document, client), handlers_left(document, client)
+    say_states((fine, drifted, absent), extras, extra_entries)
+    say_handlers("found", kept, client)
 
-    dependency = []
-    if (fine or drifted) and shutil.which("jq") is None:
-        dependency.append("runtime dependency missing: jq")
-        print("  jq: absent (installed hooks cannot evaluate their payloads)")
+    dependency = _missing_jq(bool(fine or drifted))
 
     problems = (
         list(drifted)
         + extras
         + extra_entries
         + dependency
-        + (list(absent) if strict else [])
+        + (absent + [_REFUSED_BY_STRICT.format(event=event) for event in kept] if strict else [])
     )
     if problems:
         print(
@@ -751,16 +529,39 @@ def run_check(strict: bool, client: str = "claude") -> int:
     return 0
 
 
-def run_install(dry_run: bool, client: str = "claude") -> int:
-    source = source_for(client)
-    if not source.is_dir():
-        print(f"{source} is missing from the repository", file=sys.stderr)
-        return 1
+def _jq_refusal() -> "str | None":
+    """Why no hook may be installed on this machine, or `None`."""
     if shutil.which("jq") is None:
-        print(
-            "jq is required by every installed hook; refusing to install an inert guard",
-            file=sys.stderr,
-        )
+        return "jq is required by every installed hook; refusing to install an inert guard"
+    return None
+
+
+def _print_install_plan(
+    client: str, pending: "list[str]", extras: "list[str]", extra_entries: "list[str]"
+) -> None:
+    """What `--install` would do, as `--dry-run` reports it."""
+    print(
+        f"  would install {len(source_files(client))} file(s) "
+        f"into {hooks_target(client)}"
+    )
+    print(
+        f"  would reconcile {len(hooks_for(client))} entr(y/ies) "
+        f"in {settings_path(client)}"
+    )
+    for name in pending:
+        print(f"  would repair: {name}")
+    for name in extras:
+        print(f"  would remove unexpected file: {name}")
+    for name in extra_entries:
+        print(f"  would remove unexpected registry entry: {name}")
+    if not pending and not extras and not extra_entries:
+        print("  would change nothing — already in step")
+
+
+def run_install(dry_run: bool, client: str = "claude") -> int:
+    refusal = host_refusal(client) or _jq_refusal()
+    if refusal is not None:
+        print(refusal, file=sys.stderr)
         return 1
     # Validate linked destinations before any mutation so a broken dotfile
     # link cannot leave an otherwise refused install half-applied.
@@ -768,73 +569,218 @@ def run_install(dry_run: bool, client: str = "claude") -> int:
     hooks_write_target(client)
     _, drifted, absent = collect_states(client)
     extras = extra_installed_files(client)
-    extra_entries = unexpected_owned_entries(read_settings(client), client)
+    document = read_settings(client)
+    extra_entries, kept = unexpected_owned_entries(document, client), handlers_left(document, client)
     if dry_run:
-        pending = drifted + absent
-        print(
-            f"  would install {len(source_files(client))} file(s) "
-            f"into {hooks_target(client)}"
-        )
-        print(
-            f"  would reconcile {len(hooks_for(client))} entr(y/ies) "
-            f"in {settings_path(client)}"
-        )
-        for name in pending:
-            print(f"  would repair: {name}")
-        for name in extras:
-            print(f"  would remove unexpected file: {name}")
-        for name in extra_entries:
-            print(f"  would remove unexpected registry entry: {name}")
-        if not pending and not extras and not extra_entries:
-            print("  would change nothing — already in step")
+        _print_install_plan(client, drifted + absent, extras, extra_entries)
+        say_handlers("would leave", kept, client)
         return 0
-    install_scripts(client)
-    write_settings(merge_entries(read_settings(client), client), client)
-    for _event, script in hooks_for(client):
-        print(f"  installed {script}")
-    print(f"  reconciled {len(hooks_for(client))} entr(y/ies) in {settings_path(client).name}")
+    # The install stands once its registry's rename happened (COMMIT's done:
+    # the staging file gone): a Ctrl-C after it says installed, wherever
+    # the code stood.
+    commit = RunCommit()
+    with past_commit(commit):
+        left = install_scripts(client, then=lambda: _register(client, commit), commit=commit)
+        for _event, script in hooks_for(client):
+            print(f"  installed {script}")
+        print(f"  reconciled {len(hooks_for(client))} entr(y/ies) in {settings_path(client).name}")
+        say_handlers("left", kept, client)
+        _say_leftovers(left)
     return 0
+
+
+def _register(client: str, commit: RunCommit) -> Leftovers:
+    """Write CLIENT's entries into its registry: the second half of an install.
+    An `OSError` from `write_settings` left the registry as it was; one
+    whose undoing failed is a `WriteFailed` naming what it left. Its rename
+    (COMMIT's) is the install's commit point."""
+    with _writing(settings_path(client), undone=True):
+        return write_settings(merge_entries(read_settings(client), client), client, commit)
+
+
+def _say_leftovers(left: Leftovers) -> None:
+    """Name what a run that succeeded could not remove: it stands, and those are left."""
+    for line in leftover_report(left):
+        print(line)
 
 
 def run_uninstall(dry_run: bool, client: str = "claude") -> int:
-    target = hooks_target(client)
-    registry = settings_path(client)
+    target, registry = hooks_target(client), settings_path(client)
     # Refuse unsafe links before changing either half of the installation.
     settings_write_target(client)
     hooks_write_target(client)
+    document = read_settings(client)
+    files, entries = installed_shipped_files(client), our_entry_count(document, client)
+    ours, foreign = unexpected_files(client, document)
+    kept = handlers_left(document, client)
     if dry_run:
-        print(f"  would remove shipped hook files from {target}")
+        say_removal("would remove", len(files), entries, target, registry)
+        say_unexpected(("would remove", "would leave"), ours, foreign, target)
+        say_handlers("would leave", kept, client)
         for name in LOCAL_FILES:
             if (target / name).is_file():
                 print(f"  would preserve machine-local {name}")
-        print(f"  would remove {len(hooks_for(client))} entr(y/ies) from {settings_path(client)}")
         return 0
-    if registry.is_file():
-        write_settings(strip_entries(read_settings(client), client), client)
-    uninstall_scripts(client)
-    print(f"  removed shipped hook files from {target}")
-    print(f"  removed {len(hooks_for(client))} entr(y/ies) from {settings_path(client).name}")
+    # A registry holding none of ours is not rewritten, nor backed up: the
+    # first file removed is then the change. Its registry written (COMMIT's
+    # done), an uninstall stands part way until its files go, and a Ctrl-C
+    # names every hook file still there.
+    hook_files = [hooks_write_target(client) / name for name in files + ours]
+    commit, left = RunCommit(hook_files, stands=not entries), []
+    with past_commit(commit, lambda: uninstall_standing(hook_files, bool(entries))):
+        if entries:
+            with _writing(registry, undone=True):
+                left = write_settings(strip_entries(document, client), client, commit)
+        stuck = _removed_files(client, files + ours)
+        _say_uninstalled(client, (files, ours, foreign, kept), entries, (stuck, left))
+        _say_leftovers(left)
     return 0
 
 
-def run_stage(target: Path) -> int:
-    """Build every host's installable hooks tree under `target/<host>/`.
+def _say_uninstalled(client: str, found: "tuple[list[str], list[str], list[str], list]", entries: int,
+                     stopped: "tuple[dict[str, BaseException], Leftovers]") -> None:
+    """Say what an uninstall removed from CLIENT's tree, and the handlers it
+    left (FOUND's last); when a file could not be removed (STOPPED's
+    first), raise how it stands (`_raise_left_part_way`, STOPPED's second
+    named with it)."""
+    files, ours, foreign, kept = found
+    stuck, left = stopped
+    gone_files, gone_ours = gone(files, stuck), gone(ours, stuck)
+    changed = bool(gone_files or gone_ours or entries)
+    if changed or not stuck:
+        say_removal("removed", len(gone_files), entries, hooks_target(client), settings_path(client))
+    say_unexpected(("removed", "left"), gone_ours, foreign, hooks_target(client))
+    say_handlers("left", kept, client)
+    if stuck:
+        _raise_left_part_way(client, stuck, left, changed)
+
+
+def _removed_files(client: str, names: "list[str]") -> "dict[str, BaseException]":
+    """Remove NAMES from CLIENT's tree; each one still there, with the error
+    that kept it (a failure that names none keeps every one still there)."""
+    tree = hooks_write_target(client)
+    try:
+        stuck = {str(path.relative_to(tree)): error for path, error in uninstall_scripts(client, names)}
+    except OSError as exc:
+        stuck = {name: exc for name in names if os.path.lexists(tree / name)}
+        stuck = stuck or {"": exc}
+    return stuck
+
+
+def _raise_left_part_way(client: str, stuck: "dict[str, BaseException]", left: Leftovers, changed: bool) -> None:
+    """Raise what kept an uninstall from removing every file: left part way,
+    every path left named, once it changed something; unchanged otherwise."""
+    tree = hooks_write_target(client)
+    leftovers = [tree / name for name in stuck if name] + [path for path, _error in left]
+    failed = WriteFailed(hooks_target(client), False, leftovers if changed else (), unchanged=not changed)
+    raise failed from next(iter(stuck.values()))
+
+
+def stage_refusals(raw: str, clients: "tuple[str, ...]", holding: bool = True) -> "list[str]":
+    """Everything that refuses `--stage raw` for `clients`, decided before
+    anything is written: the target first (what it holds only when
+    HOLDING: a run that writes reads that under its lock, `stage_all`),
+    then every host (each message once — a malformed shared library
+    refuses every host alike)."""
+    refusal = stage_refusal(raw, holding)
+    if refusal is not None:
+        return [refused_stage(refusal)]
+    found = (host_refusal(client) for client in clients)
+    return list(dict.fromkeys(message for message in found if message is not None))
+
+
+def run_stage(raw: str, clients: "tuple[str, ...]" = tuple(HOST_DIRS), dry_run: bool = False) -> int:
+    """Build the installable hooks tree of each of `clients` under `target/<host>/`.
 
     What `--install` would lay down, written nowhere near HOME: the harness
     runs hooks from these staged trees, which is also how the composed
-    library gets exercised with `shared/` absent.
+    library gets exercised with `shared/` absent. Every selected host is
+    validated before anything is written, in both modes: a dry run refuses
+    what a real run refuses, and a refused real run leaves no host staged.
+    A dry run then says which trees it would build and writes nothing.
+
+    A new tree every time: a staged tree is copied from or inspected, and one
+    replaced in part would mix two versions of the hooks.
     """
-    for client, host_dir in HOST_DIRS.items():
-        try:
-            stage_source(client, target / host_dir)
-        except SystemExit as exc:
-            print(exc, file=sys.stderr)
+    refusals = stage_refusals(raw, clients, holding=dry_run)
+    for message in refusals:
+        print(message, file=sys.stderr)
+    if refusals:
+        return 1
+    target = Path(raw)
+    commit = RunCommit()
+    with staged_when_interrupted(clients), past_commit(commit):
+        failure, left = stage_all(target, clients, stage_source, commit) if not dry_run else (None, [])
+        if failure is not None:
+            print(failure, file=sys.stderr)
             return 1
-        print(f"  staged {host_dir}")
+        say_staged(target, clients, dry_run, left)
     return 0
 
 
-def main(argv: "list[str] | None" = None) -> int:
+def _client_refusals(client: str, installing: bool) -> "list[str]":
+    """CLIENT's full no-write check: its document, its destinations, and for
+    an install its source tree — present, and everything `--stage` checks
+    of it (`host_refusal`), since an install stages it the same way."""
+    found = [settings_refusal(client), _unsafe_destination(client, installing)]
+    if installing:
+        found.append(host_refusal(client) or _jq_refusal())
+    else:
+        found.append(_uninstall_source_refusal(client))
+    return [message for message in found if message is not None]
+
+
+def _uninstall_source_refusal(client: str) -> "str | None":
+    """An uninstall removes the files the repository ships for CLIENT, named
+    from its source tree: without one it cannot tell which, and removes none."""
+    missing = source_refusal(client)
+    if missing is None:
+        return None
+    return f"{missing}: the hook files an install put in place cannot be named without it, so nothing was removed"
+
+
+def write_refusals(clients: "tuple[str, ...]", installing: bool) -> "list[str]":
+    """Print and return why `--install` or `--uninstall` may not write for
+    any of `clients`, each message once.
+
+    Every selected client is checked before any is written, dry run or not:
+    `--client all` writes nothing when one client's document, destination
+    or source refuses, and its dry run refuses what its real run refuses.
+    """
+    return _said(message for client in clients for message in _client_refusals(client, installing))
+
+
+def check_refusals(clients: "tuple[str, ...]") -> "list[str]":
+    """Print and return why `--check` cannot compare any of `clients`.
+
+    A registry document that cannot be used, and a host tree that cannot be
+    built as an install would build it (`host_refusal`: what the installed
+    files are compared with), each message once.
+    """
+    return _said(message for client in clients for message in (settings_refusal(client), host_refusal(client)))
+
+
+def _said(messages: "Iterable[str | None]") -> "list[str]":
+    """MESSAGES without `None` and repeats, each printed to stderr."""
+    refusals = list(dict.fromkeys(message for message in messages if message is not None))
+    for message in refusals:
+        print(message, file=sys.stderr)
+    return refusals
+
+
+def chosen_clients(client: "str | None", default: str) -> "tuple[str, ...]":
+    """The hosts `--client` names: `all` (or, for `--stage`, no `--client`)
+    is every host; no `--client` is `default` for the other modes."""
+    named = client if client is not None else default
+    return tuple(HOST_DIRS) if named == "all" else (named,)
+
+
+#: The modes, as parsed. A message names its mode as `--<mode>`.
+MODES = ("check", "install", "uninstall", "stage")
+
+
+def parse_arguments(argv: "list[str] | None") -> argparse.Namespace:
+    """The command line, with `mode` set to the one of `MODES` it chose."""
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true", help="report drift, exit 1 if any")
@@ -843,36 +789,81 @@ def main(argv: "list[str] | None" = None) -> int:
     mode.add_argument(
         "--stage",
         metavar="DIR",
-        help="build every host's installable tree under DIR, nothing installed",
+        help="build the installable tree of each host --client names (every host "
+        "when it is not given) under DIR, nothing installed",
     )
-    parser.add_argument("--strict", action="store_true", help="with --check: absent fails too")
+    parser.add_argument("--strict", action="store_true", help="with --check: absent fails too, and so does a "
+                        "handler that names the client's hook tree and is not ours")
     parser.add_argument("--dry-run", action="store_true", help="report, write nothing")
     parser.add_argument(
         "--client",
-        choices=("claude", "codex", "windsurf", "devin", "all"),
-        default="claude",
-        help="client to reconcile (default: claude)",
+        choices=(*HOST_DIRS, "all"),
+        default=None,
+        help="client to reconcile (default: claude; with --stage, every host)",
     )
     args = parser.parse_args(argv)
-    if args.stage:
-        return run_stage(Path(args.stage))
-    clients = (
-        ("claude", "codex", "windsurf", "devin")
-        if args.client == "all"
-        else (args.client,)
-    )
-    results = []
-    for client in clients:
+    # `--stage` given is `--stage` honoured: an empty DIR is a refusal of
+    # this mode, never a reason to fall through to the install below.
+    args.mode = "stage" if args.stage is not None else next(mode for mode in MODES if getattr(args, mode))
+    return args
+
+
+def main(argv: "list[str] | None" = None, on_wait: "Callable[[str], None]" = say_waiting) -> int:
+    """Run the mode ARGV names; ON_WAIT is told when the run waits for another (`held`)."""
+    args = parse_arguments(argv)
+    if args.mode == "stage":
+        return run_stage(args.stage, chosen_clients(args.client, "all"), args.dry_run)
+    return _run_clients(args, chosen_clients(args.client, "claude"), on_wait)
+
+
+def _run_clients(args: argparse.Namespace, clients: "tuple[str, ...]", on_wait: "Callable[[str], None]") -> int:
+    """Refuse, or run the mode on each of CLIENTS until one fails, under the
+    lock; a Ctrl-C, until the lock is released, is raised as an
+    `Interrupted` that says where each client stands."""
+    results: "list[int]" = []
+    stops: "list[BaseException]" = []
+    try:
+        with held(lock_directories(clients), exclusive=args.mode != "check", on_wait=on_wait):
+            return 1 if _refused(args, clients) else _each_client(args, clients, results, stops)
+    except KeyboardInterrupt as interrupt:
+        mode = "check" if args.dry_run else args.mode
+        raise Interrupted(line=interrupted_line(mode, clients, len(results), [*stops, interrupt][0])) from None
+
+
+def _refused(args: argparse.Namespace, clients: "tuple[str, ...]") -> "list[str]":
+    return check_refusals(clients) if args.mode == "check" else write_refusals(clients, args.mode == "install")
+
+
+def _each_client(
+    args: argparse.Namespace, clients: "tuple[str, ...]", results: "list[int]", stops: "list[BaseException]"
+) -> int:
+    """Run the mode on each of CLIENTS until one fails, each result added to
+    RESULTS; what stops it on one, a failure or a Ctrl-C, is added to STOPS."""
+    for index, client in enumerate(clients):
         if len(clients) > 1:
             print(f"{client}:")
-        if args.check:
-            results.append(run_check(args.strict, client))
-        elif args.uninstall:
-            results.append(run_uninstall(args.dry_run, client))
-        else:
-            results.append(run_install(args.dry_run, client))
+        try:
+            results.append(_run_client(args, client))
+        except (OSError, WriteFailed) as exc:
+            # An `OSError` is a read that failed (a race, a permission):
+            # nothing was written for CLIENT. No later client is written.
+            stops.append(exc if isinstance(exc, WriteFailed) else read_failure(exc, client))
+            say_stopped(args.mode, clients, index, stops[0], exc.__cause__ if stops[0] is exc else exc)
+            return 1
+        except KeyboardInterrupt as interrupt:
+            stops.append(interrupt)
+            raise
     return max(results, default=0)
 
 
+def _run_client(args: argparse.Namespace, client: str) -> int:
+    """Run the mode ARGS chose for one client."""
+    if args.mode == "check":
+        return run_check(args.strict, client)
+    if args.mode == "uninstall":
+        return run_uninstall(args.dry_run, client)
+    return run_install(args.dry_run, client)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(as_command(main))

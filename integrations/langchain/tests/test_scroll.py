@@ -14,13 +14,10 @@ from typing import List
 
 import pytest
 
-try:
-    from langchain_core.documents import Document
-    from langchain_core.embeddings import Embeddings
-    from langchain_velesdb import VelesDBVectorStore
-    from langchain_velesdb.scroll_ops import _scroll_one_batch
-except ImportError:
-    pytest.skip("Dependencies not installed", allow_module_level=True)
+from langchain_core.documents import Document
+from langchain_core.embeddings import Embeddings
+from langchain_velesdb import VelesDBVectorStore
+from langchain_velesdb.scroll_ops import _scroll_one_batch
 
 
 class FakeEmbeddings(Embeddings):

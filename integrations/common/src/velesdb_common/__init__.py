@@ -9,10 +9,13 @@ directly.
 from velesdb_common.aggregates import is_aggregate_row
 from velesdb_common.collection_admin import CollectionAdminMixin
 from velesdb_common.graph_ops_base import GraphOpsBase
-from velesdb_common.ids import make_initial_id_counter, stable_hash_id
+from velesdb_common.ids import make_initial_id_counter, point_id, stable_hash_id
 from velesdb_common.memory import (
     chronological,
     format_procedural_results,
+    newest_event_timestamp,
+    next_event_timestamp,
+    open_event_clock,
     parse_event_entry,
     resolve_procedure_id,
     store_procedure,
@@ -23,6 +26,7 @@ from velesdb_common.security import (
     ALLOWED_METRICS,
     ALLOWED_STORAGE_MODES,
     STORAGE_MODE_ALIASES,
+    DEFAULT_STORAGE_MODE,
     DEFAULT_TIMEOUT_MS,
     MAX_BATCH_SIZE,
     MAX_DIMENSION,
@@ -43,6 +47,7 @@ from velesdb_common.security import (
     validate_query,
     validate_search_quality,
     validate_sparse_vector,
+    validate_optional_storage_mode,
     validate_storage_mode,
     validate_text,
     validate_timeout,
@@ -62,6 +67,9 @@ from velesdb_common.graph import (
     open_native_graph,
     parse_graph_traverse_response,
     parse_graph_traverse_results,
+    refuse_other_mode_arguments,
+    traversal_strategy,
+    traverse_graph_rest,
 )
 
 __all__ = [
@@ -75,10 +83,14 @@ __all__ = [
     "GraphOpsBase",
     # ids
     "make_initial_id_counter",
+    "point_id",
     "stable_hash_id",
     # memory
     "chronological",
     "format_procedural_results",
+    "newest_event_timestamp",
+    "next_event_timestamp",
+    "open_event_clock",
     "parse_event_entry",
     "resolve_procedure_id",
     "store_procedure",
@@ -88,6 +100,7 @@ __all__ = [
     "ALLOWED_METRICS",
     "ALLOWED_STORAGE_MODES",
     "STORAGE_MODE_ALIASES",
+    "DEFAULT_STORAGE_MODE",
     "DEFAULT_TIMEOUT_MS",
     "MAX_BATCH_SIZE",
     "MAX_DIMENSION",
@@ -108,6 +121,7 @@ __all__ = [
     "validate_query",
     "validate_search_quality",
     "validate_sparse_vector",
+    "validate_optional_storage_mode",
     "validate_storage_mode",
     "validate_text",
     "validate_timeout",
@@ -124,4 +138,7 @@ __all__ = [
     "open_native_graph",
     "parse_graph_traverse_response",
     "parse_graph_traverse_results",
+    "refuse_other_mode_arguments",
+    "traversal_strategy",
+    "traverse_graph_rest",
 ]
